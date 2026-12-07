@@ -34,7 +34,7 @@ const DISPLACED_ROLE: &str = "hidden";
 ///
 /// A typedef is deliberately not one: a hidden typedef name cannot be spelled
 /// at all, so keeping it would only produce C++ which doesn't compile.
-fn is_unshadowable_type<P: AnalysisPhase>(api: &Api<P>) -> bool {
+const fn is_unshadowable_type<P: AnalysisPhase>(api: &Api<P>) -> bool {
     matches!(
         api,
         Api::Struct { .. } | Api::Enum { .. } | Api::ForwardDeclaration { .. }
@@ -42,7 +42,7 @@ fn is_unshadowable_type<P: AnalysisPhase>(api: &Api<P>) -> bool {
 }
 
 /// Whether this is one of the stubs we file for a function a type displaced.
-fn is_displaced_function<P: AnalysisPhase>(api: &Api<P>) -> bool {
+const fn is_displaced_function<P: AnalysisPhase>(api: &Api<P>) -> bool {
     matches!(
         api,
         Api::IgnoredItem {
@@ -86,7 +86,7 @@ fn displaced_function_name<P: AnalysisPhase>(stub: &Api<P>) -> Ident {
 /// the naming-uniqueness-invariant remains, so any such mutation should
 /// allow mutation only of other fields, not the name.
 #[derive(Debug)]
-pub(crate) struct ApiVec<P: AnalysisPhase> {
+pub struct ApiVec<P: AnalysisPhase> {
     apis: Vec<Api<P>>,
     names: HashSet<QualifiedName>,
 }
@@ -117,7 +117,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
         if api.discard_duplicates() {
             // This is already an IgnoredItem or something else where
             // we can silently drop it.
-            log::info!("Discarding duplicate API for {}", name);
+            log::info!("Discarding duplicate API for {name}");
             return;
         }
 
@@ -149,15 +149,14 @@ impl<P: AnalysisPhase> ApiVec<P> {
         }
 
         log::info!(
-            "Duplicate API for {} - removing all of them and replacing with an IgnoredItem.",
-            name
+            "Duplicate API for {name} - removing all of them and replacing with an IgnoredItem."
         );
         self.retain(|api| api.name() != &name);
         self.push(Api::IgnoredItem {
             name: ApiName::new_from_qualified_name(name.clone()),
             err: ConvertErrorFromCpp::DuplicateItemsFoundInParsing,
             ctx: Some(ErrorContext::new_for_item(name.get_final_ident())),
-        })
+        });
     }
 
     /// Add an API whose name we have already established is free.
@@ -191,9 +190,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
             )),
         ));
         log::info!(
-            "Function {} is hidden by a type of the same name; recording it as {}",
-            hidden,
-            filed_under
+            "Function {hidden} is hidden by a type of the same name; recording it as {filed_under}"
         );
         let display = filed_under.get_final_ident();
         self.insert(Api::IgnoredItem {
@@ -262,14 +259,14 @@ impl<P: AnalysisPhase> ApiVec<P> {
         Self::default()
     }
 
-    pub(crate) fn append(&mut self, more: &mut ApiVec<P>) {
-        self.extend(more.apis.drain(..))
+    pub(crate) fn append(&mut self, more: &mut Self) {
+        self.extend(more.apis.drain(..));
     }
 
     pub(crate) fn extend(&mut self, it: impl Iterator<Item = Api<P>>) {
         // Could be optimized in future
         for api in it {
-            self.push(api)
+            self.push(api);
         }
     }
 
@@ -281,7 +278,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
         self.apis.into_iter()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.apis.is_empty()
     }
 
@@ -291,23 +288,22 @@ impl<P: AnalysisPhase> ApiVec<P> {
     {
         self.apis.retain(f);
         self.names.clear();
-        self.names
-            .extend(self.apis.iter().map(|api| api.name()).cloned());
+        self.names.extend(self.apis.iter().map(Api::name).cloned());
     }
 }
 
 impl<P: AnalysisPhase> Default for ApiVec<P> {
     fn default() -> Self {
         Self {
-            apis: Default::default(),
-            names: Default::default(),
+            apis: Vec::default(),
+            names: HashSet::default(),
         }
     }
 }
 
 impl<P: AnalysisPhase> FromIterator<Api<P>> for ApiVec<P> {
     fn from_iter<I: IntoIterator<Item = Api<P>>>(iter: I) -> Self {
-        let mut this = ApiVec::new();
+        let mut this = Self::new();
         for i in iter {
             // Could be optimized in future
             this.push(i);
@@ -362,7 +358,7 @@ mod tests {
                 provenance: Provenance::Bindgen,
                 ident: ident.into(),
                 doc_attrs: Vec::new(),
-                inputs: Default::default(),
+                inputs: syn::punctuated::Punctuated::default(),
                 variadic: false,
                 output: parse_quote! {},
                 vis: parse_quote! { pub },

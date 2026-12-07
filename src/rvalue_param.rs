@@ -44,11 +44,11 @@ where
         // Safety: we won't move/swap the contents of the outer pin, nor of the
         // type stored within the UniquePtr.
         unsafe {
-            (Pin::into_inner_unchecked(
+            std::ptr::from_mut::<T>(Pin::into_inner_unchecked(
                 (*Pin::into_inner_unchecked(stack))
                     .as_mut()
                     .expect("Passed a NULL UniquePtr as a C++ rvalue parameter"),
-            )) as *mut T
+            ))
         }
     }
 }
@@ -58,7 +58,9 @@ unsafe impl<T> RValueParam<T> for Pin<Box<T>> {
         // Safety: we won't move/swap the contents of the outer pin, nor of the
         // type stored within the UniquePtr.
         unsafe {
-            (Pin::into_inner_unchecked((*Pin::into_inner_unchecked(stack)).as_mut())) as *mut T
+            std::ptr::from_mut::<T>(Pin::into_inner_unchecked(
+                (*Pin::into_inner_unchecked(stack)).as_mut(),
+            ))
         }
     }
 }
@@ -68,7 +70,9 @@ unsafe impl<T> RValueParam<T> for Pin<MoveRef<'_, T>> {
         // Safety: we won't move/swap the contents of the outer pin, nor of the
         // type stored within the UniquePtr.
         unsafe {
-            (Pin::into_inner_unchecked((*Pin::into_inner_unchecked(stack)).as_mut())) as *mut T
+            std::ptr::from_mut::<T>(Pin::into_inner_unchecked(
+                (*Pin::into_inner_unchecked(stack)).as_mut(),
+            ))
         }
     }
 }
@@ -110,7 +114,7 @@ impl<T, RVP: RValueParam<T>> RValueParamHandler<T, RVP> {
         // Structural pinning, as documented in [`std::pin`].
         // Safety: we will not move the contents of the pin.
         unsafe {
-            *Pin::into_inner_unchecked(self.map_unchecked_mut(|s| &mut s.space)) = Some(param)
+            *Pin::into_inner_unchecked(self.map_unchecked_mut(|s| &mut s.space)) = Some(param);
         }
     }
 
@@ -118,6 +122,11 @@ impl<T, RVP: RValueParam<T>> RValueParamHandler<T, RVP> {
     /// Per the unsafety contract of [`populate`], the object must not have moved
     /// since it was created, and [`populate`] has been called exactly once
     /// prior to this call.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this storage has not been populated by [`populate`].
+    #[must_use]
     pub fn get_ptr(self: Pin<&mut Self>) -> *mut T {
         // Structural pinning, as documented in [`std::pin`]. `map_unchecked_mut` doesn't play
         // nicely with `unwrap`, so we have to do it manually.

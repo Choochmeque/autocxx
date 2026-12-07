@@ -48,7 +48,7 @@ use crate::{
 /// This is standing in for a `TrivialReason::ArrayElement` cxx does not have.
 /// Should cxx gain one, the whole of this - the set, the declaration and the
 /// definition - is deletable.
-pub(crate) fn array_element_witnesses(apis: &ApiVec<FnPhase>) -> IndexSet<QualifiedName> {
+pub fn array_element_witnesses(apis: &ApiVec<FnPhase>) -> IndexSet<QualifiedName> {
     let mut witnesses = IndexSet::new();
     for api in apis.iter() {
         match api {
@@ -60,7 +60,7 @@ pub(crate) fn array_element_witnesses(apis: &ApiVec<FnPhase>) -> IndexSet<Qualif
                 if analysis.ignore_reason.is_err() || !analysis.externally_callable {
                     continue;
                 }
-                for param in analysis.params.iter() {
+                for param in &analysis.params {
                     note_fn_arg(param, &mut witnesses);
                 }
                 note_return(&analysis.ret_type, &mut witnesses);
@@ -71,13 +71,13 @@ pub(crate) fn array_element_witnesses(apis: &ApiVec<FnPhase>) -> IndexSet<Qualif
             // certificate follows the signature rather than the other way
             // round, if that restriction is ever lifted.
             Api::RustFn { details, .. } => {
-                for param in details.sig.inputs.iter() {
+                for param in &details.sig.inputs {
                     note_fn_arg(param, &mut witnesses);
                 }
                 note_return(&details.sig.output, &mut witnesses);
             }
             Api::RustSubclassFn { details, .. } => {
-                for param in details.params.iter() {
+                for param in &details.params {
                     note_fn_arg(param, &mut witnesses);
                 }
                 note_return(&details.ret, &mut witnesses);
@@ -139,7 +139,7 @@ fn note_element(ty: &Type, witnesses: &mut IndexSet<QualifiedName>) {
 /// down any C++ identifier containing a double one - cxx-gen 0.7.200
 /// `src/syntax/ident.rs:15` - and a class called `Elem_` would otherwise make
 /// one when the rest of the name is appended.
-pub(crate) fn witness_name(config: &IncludeCppConfig, ty: &QualifiedName) -> String {
+pub fn witness_name(config: &IncludeCppConfig, ty: &QualifiedName) -> String {
     generated_names::per_bridge(
         config,
         &generated_names::companion(

@@ -205,13 +205,13 @@ fn main() {
     // things the person driving the reduction has to act on - a creduce we
     // can't run, a reduction which gave up - and a backtrace round them helps
     // nobody.
-    if let Err(err) = run(matches) {
+    if let Err(err) = run(&matches) {
         eprintln!("autocxx-reduce: {err}");
         std::process::exit(1);
     }
 }
 
-fn run(matches: ArgMatches) -> Result<(), std::io::Error> {
+fn run(matches: &ArgMatches) -> Result<(), std::io::Error> {
     let keep_tmp = matches.get_flag("keep");
     let tmp_dir = TempDir::new()?;
     let r = do_run(matches, &tmp_dir);
@@ -230,7 +230,7 @@ struct ReproCase {
     header: String,
 }
 
-fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> {
+fn do_run(matches: &ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> {
     let rs_path = tmp_dir.path().join("input.rs");
     let concat_path = tmp_dir.path().join("concat.h");
     match matches.subcommand_matches("repro") {
@@ -251,7 +251,7 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
                 .unwrap_or_default()
                 .map(String::as_str)
                 .collect();
-            assert!(!headers.is_empty());
+            assert_ne!(headers, [] as [&str; 0]);
             let listing_path = tmp_dir.path().join("listing.h");
             create_concatenated_header(&headers, &listing_path)?;
             announce_progress(&format!(
@@ -283,7 +283,7 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
             if let Some(header) = submatches.get_one::<String>("header") {
                 std::fs::copy(PathBuf::from(header), &concat_path)?;
             } else {
-                create_file(&concat_path, &case.header)?
+                create_file(&concat_path, &case.header)?;
             }
         }
     }
@@ -311,14 +311,16 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
         .map(|s| Cow::Borrowed(s.as_str()))
         .chain(cxx_suppressions.into_iter().map(Cow::Owned))
         .collect();
-    let extra_clang_args: Vec<&str> = extra_clang_args.iter().map(|s| s.as_ref()).collect_vec();
+    let extra_clang_args: Vec<&str> = extra_clang_args
+        .iter()
+        .map(std::convert::AsRef::as_ref)
+        .collect_vec();
 
     let gen_cmd = matches.get_one::<String>("gen-cmd").unwrap().as_str();
-    if !Path::new(gen_cmd).exists() {
-        panic!(
-            "autocxx-gen not found in {gen_cmd}. hint: autocxx-reduce --gen-cmd /path/to/autocxx-gen"
-        );
-    }
+    assert!(
+        Path::new(gen_cmd).exists(),
+        "autocxx-gen not found in {gen_cmd}. hint: autocxx-reduce --gen-cmd /path/to/autocxx-gen"
+    );
 
     run_sample_gen_cmd(gen_cmd, &rs_path, tmp_dir.path(), &extra_clang_args)?;
     // Create and run an interestingness test which does not filter its output through grep.
@@ -326,7 +328,7 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
     std::fs::create_dir(&demo_interestingness_test_dir).unwrap();
     let interestingness_test = demo_interestingness_test_dir.join("test-demo.sh");
     create_interestingness_test(
-        &matches,
+        matches,
         gen_cmd,
         &interestingness_test,
         None,
@@ -340,7 +342,7 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
     // Now the main interestingness test
     let interestingness_test = tmp_dir.path().join("test.sh");
     create_interestingness_test(
-        &matches,
+        matches,
         gen_cmd,
         &interestingness_test,
         Some(matches.get_one::<String>("problem").unwrap().as_str()),
@@ -363,7 +365,7 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
         Some(output_path) => {
             std::fs::copy(&concat_path, PathBuf::from(output_path))?;
         }
-    };
+    }
     Ok(())
 }
 
@@ -516,7 +518,7 @@ enum ReductionOutcome {
 /// announcement, because that goes to creduce's stdout, which it inherits from
 /// us so that a reduction can be watched while it runs - capturing it to read
 /// one sentence would take that away.
-fn classify_reduction(exited_cleanly: bool, reduced_size: Option<u64>) -> ReductionOutcome {
+const fn classify_reduction(exited_cleanly: bool, reduced_size: Option<u64>) -> ReductionOutcome {
     match (exited_cleanly, reduced_size) {
         // Empty means reduced away, whatever creduce made of it.
         (_, Some(0)) => ReductionOutcome::ReducedToNothing,
@@ -632,8 +634,11 @@ fn format_gen_cmd<'a>(
         "--".to_string(),
     ]
     .to_vec();
-    args.into_iter()
-        .chain(extra_clang_args.iter().map(|s| s.to_string()))
+    args.into_iter().chain(
+        extra_clang_args
+            .iter()
+            .map(std::string::ToString::to_string),
+    )
 }
 
 fn create_interestingness_test(
@@ -743,7 +748,7 @@ fn create_rs_file(rs_path: &Path, directives: &[String]) -> Result<(), std::io::
     for directive in directives {
         file.write_all(directive.as_bytes())?;
     }
-    file.write_all(");\n".as_bytes())?;
+    file.write_all(b");\n")?;
     Ok(())
 }
 

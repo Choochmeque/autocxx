@@ -9,7 +9,7 @@
 use proc_macro2::Span;
 use syn::{parse_quote, Attribute};
 
-pub(crate) fn make_doc_attrs(label: String) -> Vec<Attribute> {
+pub fn make_doc_attrs(label: &str) -> Vec<Attribute> {
     let hexathorpe = syn::token::Pound(Span::call_site());
     vec![parse_quote! {
         #hexathorpe [doc = #label]

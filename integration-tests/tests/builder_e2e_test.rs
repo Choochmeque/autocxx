@@ -9,14 +9,14 @@
 //! True end-to-end tests driving `cargo build` on a fixture crate,
 //! for behavior which only manifests in a real build.rs + macro
 //! expansion round trip (e.g. `Builder::custom_gendir` path handling,
-//! https://github.com/google/autocxx/issues/1499).
+//! <https://github.com/google/autocxx/issues/1499>).
 
 use std::fs::{create_dir_all, write};
 use std::path::Path;
 use std::process::Command;
 
 /// Build a minimal fixture crate using autocxx with the given
-/// custom_gendir expression (or none), returning (success, stderr).
+/// `custom_gendir` expression (or none), returning (success, stderr).
 /// Windows paths contain backslashes, which are escape characters in
 /// both TOML basic strings and Rust string literals; forward slashes
 /// are valid on all platforms.
@@ -67,10 +67,10 @@ autocxx-build = {{ path = "{ws}/gen/build" }}
     .unwrap();
     write(
         root.join("src").join("input.h"),
-        r#"#pragma once
+        r"#pragma once
 #include <cstdint>
 inline uint32_t give_int() { return 4; }
-"#,
+",
     )
     .unwrap();
     write(
@@ -111,8 +111,8 @@ fn main() {
     )
 }
 
-/// https://github.com/google/autocxx/issues/1499: a *relative*
-/// custom_gendir generated code correctly but include_cpp! then
+/// <https://github.com/google/autocxx/issues/1499>: a *relative*
+/// `custom_gendir` generated code correctly but `include_cpp!` then
 /// tried to include it relative to the source file, producing a
 /// doubled path (src/src/...) and failing the build.
 #[test]
@@ -129,7 +129,7 @@ fn test_relative_custom_gendir() {
     );
 }
 
-/// Control: an absolute custom_gendir has always worked and must
+/// Control: an absolute `custom_gendir` has always worked and must
 /// keep working.
 #[test]
 fn test_absolute_custom_gendir() {

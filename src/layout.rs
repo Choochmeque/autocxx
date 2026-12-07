@@ -112,10 +112,10 @@ impl Message {
         // unless the capacity cut a character in half; back off to the
         // boundary before it.
         loop {
-            match core::str::from_utf8(written) {
-                Ok(text) => return text,
-                Err(_) => (written, _) = written.split_at(written.len() - 1),
+            if let Ok(text) = core::str::from_utf8(written) {
+                return text;
             }
+            (written, _) = written.split_at(written.len() - 1);
         }
     }
 }

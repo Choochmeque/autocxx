@@ -141,7 +141,7 @@ pub enum ConvertErrorFromCpp {
     CallbackDirectiveRefused {
         request: String,
         function: String,
-        reason: Box<ConvertErrorFromCpp>,
+        reason: Box<Self>,
     },
     #[error("The 'callback' directive for '{request}' reaches {function}, which is not in the bindings: something it depends on was left out, or nothing names it in a 'generate' directive.")]
     CallbackDirectiveNotGenerated { request: String, function: String },
@@ -191,7 +191,7 @@ pub enum ConvertErrorFromCpp {
     StaticDataHolderAlreadyTaken(QualifiedName),
     #[error("Encountered typedef to itself - this is a known bindgen bug: {0}")]
     InfinitelyRecursiveTypedef(QualifiedName),
-    #[error("Unexpected 'use' statement encountered: {}", .0.as_ref().map(|s| s.as_str()).unwrap_or("<unknown>"))]
+    #[error("Unexpected 'use' statement encountered: {}", .0.as_ref().map_or("<unknown>", |s| s.as_str()))]
     UnexpectedUseStatement(Option<String>),
     #[error("Type {} was parameterized over something complex which we don't yet support", .0.to_cpp_name_for_diagnostics())]
     TemplatedTypeContainingNonPathArg(QualifiedName),
@@ -216,11 +216,11 @@ pub enum ConvertErrorFromCpp {
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. bindgen appends an underscore to the name of a namespace named after a Rust keyword. A directive has to use the name bindgen gave it: if '{0}' is spelled correctly, write '{1}' instead.")]
     DidNotGenerateAnythingUnderKeywordName(String, String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any usable code being generated, because autocxx couldn't generate bindings for it: {1}")]
-    DidNotGenerateAnythingUsable(String, Box<ConvertErrorFromCpp>),
+    DidNotGenerateAnythingUsable(String, Box<Self>),
     #[error("exception!(\"{0}\") names nothing autocxx found. Name the class or enum as C++ spells it, with its namespaces and any enclosing classes, as in exception!(\"ns::Outer::Error\").")]
     ExceptionClassNotFound(String),
     #[error("exception!(\"{0}\") names a class autocxx could not generate bindings for: {1}")]
-    ExceptionClassNotGenerated(String, Box<ConvertErrorFromCpp>),
+    ExceptionClassNotGenerated(String, Box<Self>),
     #[error("exception!(\"{0}\") names something other than a class or an enum, such as a typedef or a template instantiation. Name the class or enum itself; for a typedef of a built-in type such as int, register that type.")]
     ExceptionClassNotAClass(String),
     #[error("exception!(\"{0}\") names an enum take_as cannot hand over by value: {1}.")]
@@ -238,9 +238,9 @@ pub enum ConvertErrorFromCpp {
     #[error(
         "iterable!(\"{0}\") names a type autocxx cannot represent: {1} could not be bound ({2})."
     )]
-    IterableRangeUnrepresentable(String, String, Box<ConvertErrorFromCpp>),
+    IterableRangeUnrepresentable(String, String, Box<Self>),
     #[error("iterable!(\"{0}\") names a type autocxx could not generate bindings for: {1}")]
-    IterableRangeNotGenerated(String, Box<ConvertErrorFromCpp>),
+    IterableRangeNotGenerated(String, Box<Self>),
     #[error("iterable!(\"{0}\") names a type which {1}. iterable! adds iteration to a class, a class template instantiation or a typedef of a standard library container which this include_cpp! block generates.")]
     IterableRangeUnsupported(String, String),
     #[error("iterable!(\"{0}\") names a type this block takes from another through extern_cpp_type! or extern_cpp_opaque_type!. Name it in the include_cpp! block which generates it.")]
@@ -258,7 +258,7 @@ pub enum ConvertErrorFromCpp {
     #[error("iterable!(\"{0}\") names a range of {1}, which iterable! does not hand out. Elements may be a class or typedef autocxx binds, std::string, bool, an integer type, float or double.")]
     IterableElementUnsupported(String, String),
     #[error("iterable!(\"{0}\") names a range whose element type autocxx could not generate bindings for: {1}")]
-    IterableElementNotGenerated(String, Box<ConvertErrorFromCpp>),
+    IterableElementNotGenerated(String, Box<Self>),
     #[error("iterable!(\"{0}\") would give its range a method called iter, and the range already has one in Rust.")]
     IterableMethodClash(String),
     #[error("iterable!(\"{0}\") would generate an iterator type called {1}, and the header already has an item of that name beside the range.")]
@@ -270,14 +270,14 @@ pub enum ConvertErrorFromCpp {
         subclass: String,
         superclass: QualifiedName,
         method: String,
-        err: Box<ConvertErrorFromCpp>,
+        err: Box<Self>,
     },
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the virtual method {method}, and the subclass's default implementation of it calls the superclass's own by name, which C++ cannot resolve: {err}", .superclass.to_cpp_name_for_diagnostics())]
     SubclassSuperCallAmbiguous {
         subclass: String,
         superclass: QualifiedName,
         method: String,
-        err: Box<ConvertErrorFromCpp>,
+        err: Box<Self>,
     },
     #[error("The 'derive' directive for '{0}' matched nothing autocxx generated. Perhaps this was mis-spelled, or you didn't qualify the name with any namespaces, or there is no 'generate' directive for it?")]
     DeriveDirectiveMatchedNothing(String),
@@ -314,7 +314,7 @@ pub enum ConvertErrorFromCpp {
     TypeContainingUngeneratableTypedef {
         name: QualifiedName,
         culprit: QualifiedName,
-        reason: Box<ConvertErrorFromCpp>,
+        reason: Box<Self>,
     },
     /// A template instantiation on a type the header only declares. The
     /// instantiation itself is a complete type, so C++ is happy to name one
@@ -337,8 +337,8 @@ pub enum ConvertErrorFromCpp {
     #[error("Found an attempt at using {}. C++ writes {}'s destructor in this translation unit, because {} provides none of its own - writing no destructor and defaulting one come to the same thing here - and writing it destroys {}, which needs {} to be complete. {} is a type this header only declares. Naming this class is fine, and so is holding a reference or a pointer to one. Define {} where autocxx can see it, or give {} a destructor of its own with a body, if you need this position.", .class.to_cpp_name_for_diagnostics(), .class.to_cpp_name_for_diagnostics(), .class.to_cpp_name_for_diagnostics(), .held, .argument.to_cpp_name_for_diagnostics(), .argument.to_cpp_name_for_diagnostics(), .argument.to_cpp_name_for_diagnostics(), .class.to_cpp_name_for_diagnostics())]
     MemberOfInstantiationOnIncompleteType {
         class: QualifiedName,
-        /// What it holds that cannot be destroyed, as a phrase: `its member
-        /// \`value\`` or `its base class \`Owner\``.
+        /// What it holds that cannot be destroyed, as a phrase:
+        /// ``its member `value` `` or ``its base class `Owner` ``.
         held: String,
         argument: QualifiedName,
     },
@@ -396,7 +396,7 @@ pub enum ConvertErrorFromCpp {
         /// something already discarded inherits that item's reason, so the
         /// message a user reads always names the thing that actually went
         /// wrong rather than a chain of items which merely depended on it.
-        reason: Box<ConvertErrorFromCpp>,
+        reason: Box<Self>,
     },
     #[error(transparent)]
     InvalidIdent(InvalidIdentError),
@@ -524,7 +524,7 @@ pub enum ConvertErrorFromCpp {
     ConversionOperatorNotBound {
         target: String,
         #[source]
-        reason: Box<ConvertErrorFromCpp>,
+        reason: Box<Self>,
     },
     #[error("autocxx cannot write the type this conversion operator converts to, {0}, in the C++ it generates: a pointer or reference to a function or an array, or a type in an unnamed namespace, cannot follow `operator` in a name qualified from the global namespace.")]
     ConversionTargetNotSpellable(String),
@@ -535,7 +535,7 @@ pub enum ConvertErrorFromCpp {
     #[error("C++ declares a call operator here, with parameters of its own ({0} of them), and bindgen generated no function for it, so autocxx has nothing to bind: it is deleted, or bindgen declined it. Add a named C++ method which does what the operator does, and bind that instead.")]
     CallOperator(usize),
     #[error("C++ declares a call operator here, which autocxx cannot bind: {0} Add a named C++ method which does what the operator does, and bind that instead.")]
-    CallOperatorNotBound(#[source] Box<ConvertErrorFromCpp>),
+    CallOperatorNotBound(#[source] Box<Self>),
     #[error("autocxx does not let a Rust subclass override a call operator: the C++ peer class would have to declare it as `operator()`, which autocxx does not write. The subclass gets no override for it, and the superclass's own implementation stands where it has one.")]
     OverrideOfCallOperator,
     #[error("This member function of a class template has a signature which mentions a template parameter, and bindgen reports nothing about a specialization, so autocxx has no way to know what that parameter became in this instantiation. Only the members whose signatures mention no template parameter can be generated for an instantiation. See https://github.com/google/autocxx/issues/723.")]
@@ -574,7 +574,7 @@ pub enum ConvertErrorFromCpp {
     #[error("Found an attempt at using a specialization of {}, a template autocxx could not generate: {}", .name.to_cpp_name_for_diagnostics(), .reason)]
     ConcreteVersionOfIgnoredTemplate {
         name: QualifiedName,
-        reason: Box<ConvertErrorFromCpp>,
+        reason: Box<Self>,
     },
     /// Two `concrete!` directives whose texts name one C++ type.
     #[error(
@@ -653,7 +653,7 @@ pub enum ConvertErrorFromCpp {
     Argument {
         arg: String,
         #[source]
-        err: Box<ConvertErrorFromCpp>,
+        err: Box<Self>,
     },
     #[error("autocxx could not tell what C++ reference this function returns. A reference return reaches the code which builds the conversion either as a Rust reference or as the raw pointer the type converter makes of one, and this was neither - it was `{0}`. This is an autocxx bug rather than anything wrong with the C++; please report the header which produced it.")]
     UnexpectedReferenceReturn(String),
@@ -784,14 +784,14 @@ struct PhantomSanitized;
 /// This is used to generate suitable rustdoc in the output codegen so that
 /// the errors can be revealed in rust-analyzer-based IDEs, etc.
 #[derive(Clone, Debug)]
-pub(crate) struct ErrorContext(Box<ErrorContextType>, PhantomSanitized);
+pub struct ErrorContext(Box<ErrorContextType>, PhantomSanitized);
 
 /// The idents in this structure are sanitized against the names autocxx
 /// builds in, but not against Rust itself: a name bindgen gave an item can
 /// still be a word Rust reserves. Ask [`ErrorContextType::is_declarable`]
 /// before generating anything under one of them.
 #[derive(Clone, Debug)]
-pub(crate) enum ErrorContextType {
+pub enum ErrorContextType {
     Item(Ident),
     /// An item whose name we had to change because generating code under
     /// its real name wouldn't be safe - it collides with a type autocxx
@@ -926,7 +926,7 @@ impl std::fmt::Display for ErrorContext {
 }
 
 #[derive(Clone)]
-pub(crate) struct ConvertErrorWithContext(
+pub struct ConvertErrorWithContext(
     pub(crate) ConvertErrorFromCpp,
     pub(crate) Option<ErrorContext>,
 );
@@ -976,7 +976,7 @@ mod tests {
     /// ```
     ///
     /// No test on a libstdc++ or libc++ host can produce that - there
-    /// std::function is erased before autocxx sees the name - so this assembles
+    /// `std::function` is erased before autocxx sees the name - so this assembles
     /// it by hand and checks the advice survives both wrappers, which is what
     /// `test_std_function_parameter_says_what_went_wrong` asserts.
     #[test]

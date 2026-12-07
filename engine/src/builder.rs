@@ -20,7 +20,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// Errors returned during creation of a [`cc::Build`] from an include_cxx
+/// Errors returned during creation of a [`cc::Build`] from an `include_cxx`
 /// macro.
 #[derive(Error, Diagnostic, Debug)]
 #[cfg_attr(feature = "nightly", doc(cfg(feature = "build")))]
@@ -100,7 +100,7 @@ pub type BuilderBuild = cc::Build;
 /// does, and why it runs too late to be told about.
 ///
 /// Split from the call site so the decision can be tested on its own.
-fn msvc_flags(msvc_like: bool) -> &'static [&'static str] {
+const fn msvc_flags(msvc_like: bool) -> &'static [&'static str] {
     if msvc_like {
         &["/Zc:__cplusplus", "/EHsc"]
     } else {
@@ -120,7 +120,7 @@ fn apply_msvc_flags(builder: &mut BuilderBuild, msvc_like: bool) {
 ///
 /// Split from [`add_sanitizer_flags`] so the decision can be tested without a
 /// test reaching into the process environment.
-fn sanitizer_flags(asan: bool) -> &'static [&'static str] {
+const fn sanitizer_flags(asan: bool) -> &'static [&'static str] {
     if asan {
         // gcc, clang and clang-cl's spelling; cl.exe takes `-` for `/` and has
         // had `/fsanitize=address` since VS 16.9.
@@ -259,19 +259,25 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// knows the C++ standard, another which knows the `-D`s - keeps every
     /// piece's flags. What a repeated option then means is clang's to decide; it
     /// takes the last `-std=`.
+    #[must_use]
     pub fn extra_clang_args(mut self, extra_clang_args: &[&str]) -> Self {
-        self.extra_clang_args
-            .extend(extra_clang_args.iter().map(|s| s.to_string()));
+        self.extra_clang_args.extend(
+            extra_clang_args
+                .iter()
+                .map(std::string::ToString::to_string),
+        );
         self
     }
 
     /// Where to generate the code.
+    #[must_use]
     pub fn custom_gendir(mut self, custom_gendir: PathBuf) -> Self {
         self.custom_gendir = Some(custom_gendir);
         self
     }
 
     /// Update C++ code generation options. See [`CppCodegenOptions`] for details.
+    #[must_use]
     pub fn cpp_codegen_options<F>(mut self, modifier: F) -> Self
     where
         F: FnOnce(&mut CppCodegenOptions),
@@ -294,6 +300,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     ///
     /// proves to be a promising or helpful direction, autocxx would be happy
     /// to accept pull requests to remove some of these limitations.
+    #[must_use]
     pub fn auto_allowlist(mut self, do_it: bool) -> Self {
         self.auto_allowlist = do_it;
         self
@@ -303,6 +310,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// Whether to force autocxx always to generate extra Rust and C++
     /// side shims. This is only used by the integration test suite to
     /// exercise more code paths - don't use it!
+    #[must_use]
     pub fn force_wrapper_generation(mut self, do_it: bool) -> Self {
         self.codegen_options.force_wrapper_gen = do_it;
         self
@@ -313,6 +321,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// but can occasionally be useful if you're reducing a test case and you
     /// have a preprocessed header file which already contains absolutely everything
     /// that the bindings could ever need.
+    #[must_use]
     pub fn suppress_system_headers(mut self, do_it: bool) -> Self {
         self.codegen_options
             .cpp_codegen_options
@@ -322,6 +331,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
 
     /// An annotation optionally to include on each C++ function.
     /// For example to export the symbol from a library.
+    #[must_use]
     pub fn cxx_impl_annotations(mut self, cxx_impl_annotations: Option<String>) -> Self {
         self.codegen_options
             .cpp_codegen_options
@@ -347,6 +357,14 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// `-std=c++17` flag. However, this won't affect the header parsing which
     /// autocxx does internally (by means of bindgen) so you _additionally_
     /// should call [`extra_clang_args`] with that same option.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`BuilderError`] when the Rust file cannot be parsed or holds
+    /// no `include_cpp!` block, when generating the bindings fails, when the
+    /// output directories or generated files cannot be written, when two
+    /// blocks would write the same files or when the linked cxx and cxx-gen
+    /// name their symbols differently.
     pub fn build(self) -> Result<BuilderBuild, BuilderError> {
         self.build_listing_files().map(|r| r.0)
     }
@@ -354,6 +372,10 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// For use in tests only, this does the build and returns additional information
     /// about the files generated which can subsequently be examined for correctness.
     /// In production, please use simply [`build`].
+    ///
+    /// # Errors
+    ///
+    /// As [`build`].
     pub fn build_listing_files(self) -> Result<BuilderSuccess, BuilderError> {
         let clang_args = &self
             .extra_clang_args
@@ -362,10 +384,9 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
             .collect::<Vec<_>>();
         rust_version_check();
         cxx_version_check()?;
-        let gen_location_strategy = match self.custom_gendir {
-            None => FileLocationStrategy::new(),
-            Some(custom_dir) => FileLocationStrategy::Custom(custom_dir),
-        };
+        let gen_location_strategy = self
+            .custom_gendir
+            .map_or_else(FileLocationStrategy::new, FileLocationStrategy::Custom);
         let incdir = gen_location_strategy.get_include_dir();
         ensure_created(&incdir)?;
         let cxxdir = gen_location_strategy.get_cxx_dir();
@@ -558,9 +579,10 @@ fn write_to_file(
 }
 
 fn rust_version_check() {
-    if !version_check::is_min_version("1.54.0").unwrap_or(false) {
-        panic!("Rust 1.54 or later is required.")
-    }
+    assert!(
+        version_check::is_min_version("1.54.0").unwrap_or(false),
+        "Rust 1.54 or later is required."
+    );
 }
 
 /// Refuse to generate C++ which the `cxx` this build links could never link
@@ -627,7 +649,7 @@ mod flag_tests {
     #[test]
     fn the_msvc_flags_arrive_with_no_compiler_to_probe_with() {
         let args = args_with_no_compiler_to_probe_with("x86_64-pc-windows-msvc", |b| {
-            apply_msvc_flags(b, true)
+            apply_msvc_flags(b, true);
         });
         for flag in ["/Zc:__cplusplus", "/EHsc"] {
             assert!(
@@ -645,7 +667,7 @@ mod flag_tests {
     #[test]
     fn the_sanitizer_flag_arrives_with_no_compiler_to_probe_with() {
         let args = args_with_no_compiler_to_probe_with("x86_64-unknown-linux-gnu", |b| {
-            apply_sanitizer_flags(b, true)
+            apply_sanitizer_flags(b, true);
         });
         assert!(
             args.iter().any(|a| a == "-fsanitize=address"),
@@ -663,8 +685,8 @@ mod flag_tests {
         // A build which did not ask for the sanitizer is not instrumented behind
         // the caller's back, and gcc and clang read `/Zc:__cplusplus` as the name
         // of a file to compile.
-        assert!(msvc_flags(false).is_empty());
-        assert!(sanitizer_flags(false).is_empty());
+        assert_eq!(msvc_flags(false), [] as [&str; 0]);
+        assert_eq!(sanitizer_flags(false), [] as [&str; 0]);
     }
 }
 

@@ -25,7 +25,7 @@ use crate::types::QualifiedName;
 /// One entry of the C++ holder a block's `throws!` wrappers fill: what it
 /// keeps of a thrown object and how.
 #[derive(Debug, Clone)]
-pub(crate) enum ExceptionEntry {
+pub enum ExceptionEntry {
     /// A copy of a class, made by its copy constructor and allocated with
     /// `new`, which `take_as` hands over in a `UniquePtr`.
     Class(QualifiedName),
@@ -44,7 +44,7 @@ pub(crate) enum ExceptionEntry {
 /// What `exception!` registers in one block, in the order of the entries the
 /// block's C++ copy holder keeps: entry `i` keeps what is thrown as the `i`th.
 #[derive(Default)]
-pub(crate) struct ExceptionClasses(Vec<ExceptionEntry>);
+pub struct ExceptionClasses(Vec<ExceptionEntry>);
 
 /// What makes two registrations one entry.
 #[derive(PartialEq, Eq, Hash)]
@@ -63,7 +63,7 @@ impl ExceptionClasses {
         config: &IncludeCppConfig,
         apis: &ApiVec<FnPhase>,
     ) -> Result<Self, ConvertErrorFromCpp> {
-        let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+        let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
         let mut entries: HashMap<EntryKey, ExceptionEntry> = HashMap::new();
         for request in config.exception_requests() {
             match request {
@@ -115,11 +115,11 @@ impl ExceptionClasses {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test(entries: Vec<ExceptionEntry>) -> Self {
+    pub(crate) const fn for_test(entries: Vec<ExceptionEntry>) -> Self {
         Self(entries)
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 

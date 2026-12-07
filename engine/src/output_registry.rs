@@ -90,7 +90,7 @@ fn lock() -> MutexGuard<'static, BTreeMap<PathBuf, GenDirRecord>> {
 
 /// Two blocks whose generated code would land in one file.
 #[derive(Debug)]
-pub(crate) struct OutputCollision {
+pub struct OutputCollision {
     /// The file both of them reach, spelled as the filesystem spells it.
     pub(crate) path: PathBuf,
     /// The Rust file whose block got there first.
@@ -100,7 +100,7 @@ pub(crate) struct OutputCollision {
 }
 
 /// One builder's view of the generation directory it shares with the others.
-pub(crate) struct OutputRegistry {
+pub struct OutputRegistry {
     gen_dir: PathBuf,
     /// This builder, as against another builder generating for the same Rust
     /// file: what a record is forgotten by is which builder wrote it, and two
@@ -120,6 +120,8 @@ impl OutputRegistry {
     /// `gen_dir` is the directory holding all of one builder's output, and
     /// `origin` the Rust file being generated for.
     pub(crate) fn open(gen_dir: &Path, origin: &Path) -> Self {
+        static BUILDERS: AtomicU64 = AtomicU64::new(0);
+
         let gen_dir = canonical(gen_dir);
         let marker = gen_dir.join(RUN_MARKER);
         let mut generated = lock();
@@ -136,7 +138,6 @@ impl OutputRegistry {
                 taken: BTreeSet::new(),
                 written: BTreeMap::new(),
             });
-        static BUILDERS: AtomicU64 = AtomicU64::new(0);
         Self {
             gen_dir,
             builder: BUILDERS.fetch_add(1, Ordering::Relaxed),
@@ -238,14 +239,14 @@ fn hash_of(content: &[u8]) -> u64 {
 /// writers of one file and different for writers of two, and a path nothing
 /// can be learnt about answers that as well as it can be answered; a path
 /// which cannot be opened at all fails at the write with the reason.
-pub(crate) fn resolve_destination(path: &Path) -> PathBuf {
+pub fn resolve_destination(path: &Path) -> PathBuf {
     resolve(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 /// The file to write, which unlike the key above cannot be guessed at: a
 /// rename does not follow the link it lands on, so a chain which does not end
 /// would have its first link replaced by a file rather than being reported.
-pub(crate) fn destination_to_write(path: &Path) -> std::io::Result<PathBuf> {
+pub fn destination_to_write(path: &Path) -> std::io::Result<PathBuf> {
     resolve(path).ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,

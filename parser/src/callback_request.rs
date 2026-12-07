@@ -36,24 +36,26 @@ pub enum CallbackScope {
 
 impl CallbackScope {
     /// Every scope, in the order the directive's documentation lists them.
-    pub fn all() -> &'static [CallbackScope] {
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
         &[
-            CallbackScope::Call,
-            CallbackScope::Notified,
-            CallbackScope::Forever,
-            CallbackScope::Manual,
-            CallbackScope::Once,
+            Self::Call,
+            Self::Notified,
+            Self::Forever,
+            Self::Manual,
+            Self::Once,
         ]
     }
 
     /// The spelling `scope = ..` takes.
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            CallbackScope::Call => "call",
-            CallbackScope::Notified => "notified",
-            CallbackScope::Forever => "forever",
-            CallbackScope::Manual => "manual",
-            CallbackScope::Once => "once",
+            Self::Call => "call",
+            Self::Notified => "notified",
+            Self::Forever => "forever",
+            Self::Manual => "manual",
+            Self::Once => "once",
         }
     }
 
@@ -193,7 +195,7 @@ impl CallbackRequest {
                  function has one function pointer and one void* to pair",
             ));
         }
-        Ok(CallbackRequest {
+        Ok(Self {
             scope,
             callback,
             context,

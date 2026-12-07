@@ -48,6 +48,11 @@ pub trait TryWithinUniquePtr {
     /// freed without any destructor being run on it: the object never came
     /// into existence, and C++ has already destroyed whichever of its
     /// sub-objects had been constructed by the time the exception was thrown.
+    ///
+    /// # Errors
+    ///
+    /// Returns the constructor's error: for a `throws!` constructor, the
+    /// [`crate::Exception`] it threw.
     fn try_within_unique_ptr(self) -> Result<UniquePtr<Self::Inner>, Self::Error>;
 }
 
@@ -82,9 +87,19 @@ pub trait TryWithinBox {
     ///
     /// If the constructor throws, the box's storage is released without any
     /// destructor being run on it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the constructor's error: for a `throws!` constructor, the
+    /// [`crate::Exception`] it threw.
     fn try_within_box(self) -> Result<Pin<Box<Self::Inner>>, Self::Error>;
     /// Create this item inside a [`CppPin`], or report why the C++ constructor
     /// refused to make it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the constructor's error: for a `throws!` constructor, the
+    /// [`crate::Exception`] it threw.
     fn try_within_cpp_pin(self) -> Result<CppPin<Self::Inner>, Self::Error>;
 }
 
@@ -163,6 +178,11 @@ impl<'frame, T> StackSlot<'frame, T> {
     /// an `Err`. A generated constructor's own value parameters are evaluated
     /// inside the recipe it hands back, though, so a null `UniquePtr` passed
     /// to one panics here and does abort.
+    ///
+    /// # Errors
+    ///
+    /// Returns the constructor's error: for a `throws!` constructor, the
+    /// [`crate::Exception`] it threw.
     pub fn try_emplace<N: TryNew<Output = T>>(
         self,
         new: N,
@@ -263,7 +283,7 @@ mod tests {
     }
 
     fn drops() -> usize {
-        DROPS.with(|d| d.get())
+        DROPS.with(std::cell::Cell::get)
     }
 
     /// A constructor which fails part-way, as a throwing C++ one does. The

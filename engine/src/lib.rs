@@ -1,6 +1,6 @@
 //! The core of the `autocxx` engine, used by both the
 //! `autocxx_macro` and also code generators (e.g. `autocxx_build`).
-//! See [IncludeCppEngine] for general description of how this engine works.
+//! See [`IncludeCppEngine`] for general description of how this engine works.
 
 // Copyright 2020 Google LLC
 //
@@ -332,10 +332,11 @@ const AUTOCXX_CLANG_ARGS: &[&str; 8] = &[
     "-DBINDGEN",
 ];
 
-/// Implement to learn of the files this build process reads - the Rust
-/// source containing `include_cpp!` and every header the preprocessor
-/// opened while parsing it - such that your build system can choose to
-/// rerun the build process if any of them changes in future.
+/// Implement to learn of the files this build process reads, so that your
+/// build system can choose to rerun it if any of them changes in future.
+///
+/// The files are the Rust source containing `include_cpp!` and every header
+/// the preprocessor opened while parsing it.
 pub trait RebuildDependencyRecorder: std::fmt::Debug {
     /// Records that this autocxx build read the given file, so that a
     /// change to it invalidates what this build produced. Headers arrive
@@ -491,16 +492,23 @@ impl Parse for IncludeCppEngine {
 }
 
 impl IncludeCppEngine {
+    /// Parses the body of an `include_cpp!` macro found in `file_contents`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MacroParsing`] when the body is not a valid
+    /// `include_cpp!` configuration.
     pub fn new_from_syn(mac: Macro, file_contents: Rc<String>) -> Result<Self> {
         let mut this = mac
-            .parse_body::<IncludeCppEngine>()
+            .parse_body::<Self>()
             .map_err(|e| Error::MacroParsing(LocatedSynError::new(e, &file_contents)))?;
         this.source_code = Some(file_contents);
         Ok(this)
     }
 
-    /// Used if we find that we're asked to auto-discover extern_rust_type and similar
-    /// but didn't have any include_cpp macro at all.
+    /// Used if we find that we're asked to auto-discover `extern_rust_type` and similar
+    /// but didn't have any `include_cpp` macro at all.
+    #[must_use]
     pub fn new_for_autodiscover() -> Self {
         let config = IncludeCppConfig::default();
         let config_hash = config.get_hash();
@@ -513,14 +521,22 @@ impl IncludeCppEngine {
     }
 
     /// The key this block's bindings are filed under in a JSON archive.
-    pub fn config_hash(&self) -> ConfigHash {
+    #[must_use]
+    pub const fn config_hash(&self) -> ConfigHash {
         self.config_hash
     }
 
-    pub fn get_config(&self) -> &IncludeCppConfig {
+    #[must_use]
+    pub const fn get_config(&self) -> &IncludeCppConfig {
         &self.config
     }
 
+    /// The configuration, to change before bindings are generated.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the engine is still waiting to generate: after a
+    /// successful [`Self::generate`], or for a `parse_only` configuration.
     pub fn config_mut(&mut self) -> &mut IncludeCppConfig {
         assert!(
             matches!(self.state, State::NotGenerated),
@@ -837,11 +853,19 @@ impl IncludeCppEngine {
         builder
     }
 
+    #[must_use]
     pub fn get_rs_filename(&self) -> String {
         self.config.get_rs_filename()
     }
 
     /// Generate the Rust bindings. Call `generate` first.
+    ///
+    /// # Panics
+    ///
+    /// Panics while the engine is still waiting to generate: before a
+    /// successful [`Self::generate`], or after a failed one. A `parse_only`
+    /// configuration has no bindings and does not panic.
+    #[must_use]
     pub fn get_rs_output(&self) -> RsOutput<'_> {
         RsOutput {
             config: &self.config,
@@ -856,11 +880,12 @@ impl IncludeCppEngine {
 
     /// Returns the name of the mod which this `include_cpp!` will generate.
     /// Can and should be used to ensure multiple mods in a file don't conflict.
+    #[must_use]
     pub fn get_mod_name(&self) -> String {
         self.config.get_mod_name().to_string()
     }
 
-    fn parse_bindings(&self, bindings: bindgen::Bindings) -> Result<ItemMod> {
+    fn parse_bindings(bindings: &bindgen::Bindings) -> Result<ItemMod> {
         // This bindings object is actually a TokenStream internally and we're wasting
         // effort converting to and from string. We could enhance the bindgen API
         // in future.
@@ -868,7 +893,7 @@ impl IncludeCppEngine {
         // Manually add the mod ffi {} so that we can ask syn to parse
         // into a single construct.
         let bindings = format!("mod bindgen {{ {bindings} }}");
-        info!("Bindings: {}", bindings);
+        info!("Bindings: {bindings}");
         syn::parse_str::<ItemMod>(&bindings)
             .map_err(|e| Error::BindingsParsing(LocatedSynError::new(e, &bindings)))
     }
@@ -878,6 +903,17 @@ impl IncludeCppEngine {
     /// headers properly.
     ///
     /// See documentation for this type for flow diagrams and more details.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`](enum@Error) when bindgen cannot parse the headers or its output,
+    /// when the headers or directives ask for something autocxx refuses, or when
+    /// a probe compilation fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an earlier call generated bindings successfully. For a
+    /// `parse_only` configuration every call does nothing and returns `Ok`.
     pub fn generate(
         &mut self,
         inc_dirs: Vec<PathBuf>,
@@ -937,7 +973,7 @@ impl IncludeCppEngine {
         let concrete_probes = conversion::concrete_probe::ConcreteProbes::new(&self.config);
         let concrete_probe_line = header_and_prelude.lines().count() + 1;
         let header_and_prelude = format!("{header_and_prelude}{}", concrete_probes.probe_text());
-        log::info!("Header and prelude for bindgen:\n{}", header_and_prelude);
+        log::info!("Header and prelude for bindgen:\n{header_and_prelude}");
         builder = builder.header_contents(PARSED_HEADER, &header_and_prelude);
 
         let bindings = builder.generate().map_err(|err| {
@@ -950,18 +986,17 @@ impl IncludeCppEngine {
             .or_else(|| concrete_probe_failure(&err, concrete_probe_line, &concrete_probes))
             .unwrap_or(Error::Bindgen(err))
         })?;
-        let mut bindings = self.parse_bindings(bindings)?;
+        let mut bindings = Self::parse_bindings(&bindings)?;
         let parse_cplusplus = cpp_standard::take_parse_standard(&mut bindings);
         let parse_callback_results = parse_callback_results.take();
-        log::info!("Parse callback results: {:?}", parse_callback_results);
+        log::info!("Parse callback results: {parse_callback_results:?}");
 
         // Source code contents just used for diagnostics - if we don't have it,
         // use a blank string and miette will not attempt to annotate it nicely.
         let source_file_contents = self
             .source_code
-            .as_ref()
-            .cloned()
-            .unwrap_or_else(|| Rc::new("".to_string()));
+            .clone()
+            .unwrap_or_else(|| Rc::new(String::new()));
 
         let converter = BridgeConverter::new(
             &self.config.inclusions,
@@ -973,10 +1008,10 @@ impl IncludeCppEngine {
         let conversion = converter
             .convert(
                 bindings,
-                parse_callback_results.index(
+                &parse_callback_results.index(
                     cpp_standard::exception_specifications_are_part_of_the_type(parse_cplusplus),
                 ),
-                self.config.unsafe_policy.clone(),
+                &self.config.unsafe_policy,
                 header_contents,
                 codegen_options,
                 &source_file_contents,
@@ -1007,7 +1042,7 @@ impl IncludeCppEngine {
         Ok(())
     }
 
-    /// Return the include directories used for this include_cpp invocation.
+    /// Return the include directories used for this `include_cpp` invocation.
     #[cfg(any(test, feature = "build"))]
     fn include_dirs(&self) -> impl Iterator<Item = &PathBuf> {
         match &self.state {
@@ -1083,7 +1118,7 @@ impl IncludeCppEngine {
 /// C++ by cxx. We only use this when `AUTOCXX_PERPROCESS` is set to true,
 /// in an attempt to make the resulting preprocessed header more hermetic.
 /// We clearly should _not_ use this in any other circumstance; obviously
-/// we'd then want to add an API to cxx_gen such that we could retrieve
+/// we'd then want to add an API to `cxx_gen` such that we could retrieve
 /// that information from source.
 static ALL_KNOWN_SYSTEM_HEADERS: &[&str] = &[
     "memory",
@@ -1107,6 +1142,11 @@ static ALL_KNOWN_SYSTEM_HEADERS: &[&str] = &[
     "sys/types.h",
 ];
 
+/// Generates the C++ side of the bridge `rs` declares.
+///
+/// # Errors
+///
+/// Returns cxx's error when it refuses the bridge.
 pub fn do_cxx_cpp_generation(
     rs: TokenStream2,
     cpp_codegen_options: &CppCodegenOptions,
@@ -1129,6 +1169,7 @@ pub fn do_cxx_cpp_generation(
     })
 }
 
+#[must_use]
 pub fn get_cxx_header_bytes(suppress_system_headers: bool) -> Vec<u8> {
     strip_system_headers(cxx_gen::HEADER.as_bytes().to_vec(), suppress_system_headers)
 }
@@ -1168,13 +1209,18 @@ impl CppBuildable for IncludeCppEngine {
                     files.push(cpp_file_pair.clone());
                 }
             }
-        };
+        }
         Ok(GeneratedCpp(files))
     }
 }
 
 /// Get clang args as if we were operating clang the same way as we operate
 /// bindgen.
+///
+/// # Panics
+///
+/// The returned iterator panics on an include directory whose path is not
+/// valid UTF-8.
 pub fn make_clang_args<'a>(
     incs: &'a [PathBuf],
     extra_args: &'a [&str],
@@ -1186,14 +1232,23 @@ pub fn make_clang_args<'a>(
     // argument) can be overridden by extra_args.
     AUTOCXX_CLANG_ARGS
         .iter()
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
         .chain(target_arg)
         .chain(incs.iter().map(|i| format!("-I{}", i.to_str().unwrap())))
-        .chain(extra_args.iter().map(|s| s.to_string()))
+        .chain(extra_args.iter().map(std::string::ToString::to_string))
 }
 
 /// Preprocess a file using the same options
-/// as is used by autocxx. Input: listing_path, output: preprocess_path.
+/// as is used by autocxx. Input: `listing_path`, output: `preprocess_path`.
+///
+/// # Errors
+///
+/// Returns the I/O error from creating or writing `preprocess_path`.
+///
+/// # Panics
+///
+/// Panics if `listing_path` or an include directory is not valid UTF-8, if
+/// clang cannot be run or if it fails to preprocess the file.
 pub fn preprocess(
     listing_path: &Path,
     preprocess_path: &Path,
@@ -1215,6 +1270,7 @@ pub fn preprocess(
 
 /// Get the path to clang which is effective for any preprocessing
 /// operations done by autocxx.
+#[must_use]
 pub fn get_clang_path() -> String {
     // `CLANG_PATH` is the environment variable that clang-sys uses to specify
     // the path to Clang, so in most cases where someone is using a compiler
@@ -1286,11 +1342,11 @@ pub struct CppCodegenOptions<'a> {
     /// You may wish to do this to make a hermetic test case with no
     /// external dependencies.
     pub suppress_system_headers: bool,
-    /// Optionally, a prefix to go at `#include "*here*cxx.h". This is a header file from the `cxx`
-    /// crate.
+    /// Optionally, a prefix to put before `cxx.h` in `#include "cxx.h"`. This is a header file
+    /// from the `cxx` crate.
     pub path_to_cxx_h: Option<String>,
-    /// Optionally, a prefix to go at `#include "*here*cxxgen.h". This is a header file which we
-    /// generate.
+    /// Optionally, a prefix to put before `cxxgen.h` in `#include "cxxgen.h"`. This is a header
+    /// file which we generate.
     pub path_to_cxxgen_h: Option<String>,
     /// Optionally, a function called to determine the name that will be used
     /// for the autocxxgen.h file.

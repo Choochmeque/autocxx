@@ -27,7 +27,7 @@ pub enum BorrowSource {
 
 /// Why a `returns_borrow_from!` second argument was rejected.
 #[derive(Debug)]
-pub(crate) enum BorrowSourceError {
+pub enum BorrowSourceError {
     /// Neither a parameter name nor a `#0` position.
     NotAParameter,
     /// A `#`, and then something which is not a number.
@@ -43,7 +43,7 @@ impl BorrowSource {
     /// for.
     pub(crate) fn parse(spelling: &str) -> Result<Self, BorrowSourceError> {
         if spelling == "self" || spelling == "this" {
-            return Ok(BorrowSource::Receiver);
+            return Ok(Self::Receiver);
         }
         if let Some(position) = spelling.strip_prefix('#') {
             return position
@@ -54,7 +54,7 @@ impl BorrowSource {
         if !is_plain_identifier(spelling) {
             return Err(BorrowSourceError::NotAParameter);
         }
-        Ok(BorrowSource::Named(spelling.to_string()))
+        Ok(Self::Named(spelling.to_string()))
     }
 }
 
@@ -63,9 +63,9 @@ impl Display for BorrowSource {
     /// reproduction case has to write and what a diagnostic quotes.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BorrowSource::Receiver => write!(f, "self"),
-            BorrowSource::Named(name) => write!(f, "{name}"),
-            BorrowSource::Position(position) => write!(f, "#{position}"),
+            Self::Receiver => write!(f, "self"),
+            Self::Named(name) => write!(f, "{name}"),
+            Self::Position(position) => write!(f, "#{position}"),
         }
     }
 }

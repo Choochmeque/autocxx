@@ -102,7 +102,8 @@ pub struct CppRef<T: ?Sized>(*const T);
 
 impl<T: ?Sized> CppRef<T> {
     /// Retrieve the underlying C++ pointer.
-    pub fn as_ptr(&self) -> *const T {
+    #[must_use]
+    pub const fn as_ptr(&self) -> *const T {
         self.0
     }
 
@@ -117,13 +118,14 @@ impl<T: ?Sized> CppRef<T> {
     ///
     /// Callers must also be sure that the C++ reference is properly
     /// aligned, not null, pointing to valid data, etc.
-    pub unsafe fn as_ref(&self) -> &T {
+    #[must_use]
+    pub const unsafe fn as_ref(&self) -> &T {
         // Safety: rests on the caller's promises above.
         unsafe { &*self.as_ptr() }
     }
 
     /// Create a C++ reference from a raw pointer.
-    pub fn from_ptr(ptr: *const T) -> Self {
+    pub const fn from_ptr(ptr: *const T) -> Self {
         Self(ptr)
     }
 
@@ -138,8 +140,9 @@ impl<T: ?Sized> CppRef<T> {
     /// Because we never dereference a `CppRef` in Rust, this cannot create
     /// undefined behavior _within Rust_ and is therefore not unsafe. It is
     /// however generally unwise, just as it is in C++. Use sparingly.
-    pub fn const_cast(&self) -> CppMutRef<T> {
-        CppMutRef(self.0 as *mut T)
+    #[must_use]
+    pub const fn const_cast(&self) -> CppMutRef<T> {
+        CppMutRef(self.0.cast_mut())
     }
 }
 
@@ -172,7 +175,7 @@ impl<T: ?Sized> Deref for CppLtRef<'_, T> {
     fn deref(&self) -> &Self::Target {
         // Safety: this type is transparent and contains a CppRef<T> as
         // its only non-zero field.
-        unsafe { std::mem::transmute(self) }
+        unsafe { &*std::ptr::from_ref(self).cast::<CppRef<T>>() }
     }
 }
 
@@ -204,12 +207,13 @@ impl<T: ?Sized> CppLtRef<'_, T> {
     /// Because `CppRef`s are never dereferenced in Rust, misuse of this API
     /// cannot lead to undefined behavior _in Rust_ and is therefore not
     /// unsafe. Nevertheless this can lead to UB in C++, so use carefully.
-    pub fn lifetime_cast(&self) -> CppRef<T> {
+    #[must_use]
+    pub const fn lifetime_cast(&self) -> CppRef<T> {
         CppRef(self.ptr.as_ptr())
     }
 
     /// Create a C++ reference from a raw pointer.
-    pub fn from_ptr(ptr: *const T) -> Self {
+    pub const fn from_ptr(ptr: *const T) -> Self {
         Self {
             ptr: CppRef::from_ptr(ptr),
             phantom: PhantomData,
@@ -217,9 +221,11 @@ impl<T: ?Sized> CppLtRef<'_, T> {
     }
 }
 
-/// A C++ non-const reference. These are different from Rust's `&mut T` in that
-/// several C++ references can exist to the same underlying data ("aliasing")
-/// and that's not permitted for regular Rust references.
+/// A C++ non-const reference.
+///
+/// These are different from Rust's `&mut T` in that several C++ references can
+/// exist to the same underlying data ("aliasing") and that's not permitted for
+/// regular Rust references.
 ///
 /// See [`CppRef`] for details on safety, usage models and implementation.
 ///
@@ -229,7 +235,8 @@ pub struct CppMutRef<T: ?Sized>(*mut T);
 
 impl<T: ?Sized> CppMutRef<T> {
     /// Retrieve the underlying C++ pointer.
-    pub fn as_mut_ptr(&self) -> *mut T {
+    #[must_use]
+    pub const fn as_mut_ptr(&self) -> *mut T {
         self.0
     }
 
@@ -250,7 +257,7 @@ impl<T: ?Sized> CppMutRef<T> {
     }
 
     /// Create a C++ reference from a raw pointer.
-    pub fn from_ptr(ptr: *mut T) -> Self {
+    pub const fn from_ptr(ptr: *mut T) -> Self {
         Self(ptr)
     }
 }
@@ -263,7 +270,7 @@ impl<T: ?Sized> Deref for CppMutRef<T> {
     fn deref(&self) -> &Self::Target {
         // Safety: `CppMutRef<T>` and `CppRef<T>` have the same
         // layout.
-        unsafe { std::mem::transmute(self) }
+        unsafe { &*std::ptr::from_ref(self).cast::<CppRef<T>>() }
     }
 }
 
@@ -290,12 +297,12 @@ pub struct CppMutLtRef<'a, T: ?Sized> {
 impl<T: ?Sized> CppMutLtRef<'_, T> {
     /// Extend the lifetime of the returned reference beyond normal Rust
     /// borrow checker rules. See [`CppLtRef::lifetime_cast`].
-    pub fn lifetime_cast(&mut self) -> CppMutRef<T> {
+    pub const fn lifetime_cast(&mut self) -> CppMutRef<T> {
         CppMutRef(self.ptr.as_mut_ptr())
     }
 
     /// Create a C++ reference from a raw pointer.
-    pub fn from_ptr(ptr: *mut T) -> Self {
+    pub const fn from_ptr(ptr: *mut T) -> Self {
         Self {
             ptr: CppMutRef::from_ptr(ptr),
             phantom: PhantomData,
@@ -320,7 +327,7 @@ pub trait AsCppMutRef<T: ?Sized>: AsCppRef<T> {
 
 impl<T: ?Sized> AsCppRef<T> for CppMutRef<T> {
     fn as_cpp_ref(&self) -> CppRef<T> {
-        CppRef::from_ptr(self.0 as *const T)
+        CppRef::from_ptr(self.0.cast_const())
     }
 }
 
@@ -396,6 +403,7 @@ impl<T: ?Sized> CppPin<T> {
     ///
     /// If the item is already in a `Box`, this is slightly more efficient than
     /// `new` because it will avoid moving/reallocating it.
+    #[must_use]
     pub fn from_box(mut item: Box<T>) -> Self {
         let ptr = std::ptr::addr_of_mut!(*item);
         Self(item, CppMutRef(ptr))
@@ -408,6 +416,7 @@ impl<T: ?Sized> CppPin<T> {
     ///
     /// If the item is already in a `Box`, this is slightly more efficient than
     /// `new` because it will avoid moving/reallocating it.
+    #[must_use]
     pub fn from_pinned_box(item: Pin<Box<T>>) -> Self {
         // Safety: it's OK to un-pin the Box because we'll be putting it
         // into a CppPin which upholds the same pinned-ness contract.
@@ -415,6 +424,7 @@ impl<T: ?Sized> CppPin<T> {
     }
 
     /// Get an immutable pointer to the underlying object.
+    #[must_use]
     pub fn as_ptr(&self) -> *const T {
         // The address of a place, as in [`Self::as_mut_ptr`], so no Rust
         // reference to the contents is made here either. What it gets is a
@@ -449,6 +459,7 @@ impl<T: ?Sized> CppPin<T> {
     ///
     /// You must guarantee that C++ will not mutate the object while the
     /// reference exists.
+    #[must_use]
     pub unsafe fn as_ref(&self) -> &T {
         // Safety: rests on the caller's promises above.
         unsafe { &*self.as_ptr() }
@@ -483,6 +494,7 @@ impl<T: ?Sized> CppPin<T> {
     /// Callers promise that no remaining C++ references exist either
     /// in the form of Rust [`CppRef`]/[`CppMutRef`] or any remaining pointers/
     /// references within C++.
+    #[must_use]
     pub unsafe fn extract(self) -> Box<T> {
         self.0
     }
@@ -514,9 +526,10 @@ impl<T: ?Sized> DerefMut for CppPin<T> {
     }
 }
 
-/// Any newtype wrapper which causes the contained [`UniquePtr`] target to obey C++ reference
-/// semantics rather than Rust reference semantics. That is, multiple aliasing
-/// mutable C++ references may exist to the contents.
+/// Any newtype wrapper which causes the contained [`UniquePtr`] target to obey
+/// C++ reference semantics rather than Rust reference semantics.
+///
+/// That is, multiple aliasing mutable C++ references may exist to the contents.
 ///
 /// C++ references are permitted to alias one another, and commonly do.
 /// Rust references must alias according only to the narrow rules of the
@@ -527,6 +540,7 @@ impl<T: UniquePtrTarget> CppUniquePtrPin<T> {
     /// Imprison the type within a `CppPin`. This eliminates any remaining
     /// Rust references (since we take the item by value) and this object
     /// subsequently only vends C++ style references, not Rust references.
+    #[must_use]
     pub fn new(item: UniquePtr<T>) -> Self {
         let ptr = item.as_mut_ptr();
         Self(item, CppMutRef::from_ptr(ptr))
@@ -538,6 +552,7 @@ impl<T: UniquePtrTarget> CppUniquePtrPin<T> {
     ///
     /// Panics if the [`UniquePtr`] is null, since a C++ reference can never
     /// be null and so there is nothing to point at.
+    #[must_use]
     pub fn as_ptr(&self) -> *const T {
         // Deliberately *not* `self.0.as_ref()`. Materializing even a transient
         // Rust `&T` would assert Rust's aliasing rules over an object whose

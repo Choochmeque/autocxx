@@ -23,10 +23,7 @@ use super::fun::FnPhase;
 /// `void` and the C++ character types - used in the [Api]s, and append those
 /// as extra APIs so that the generated C++ declares a typedef for each.
 /// `also_used` are types generated code names beside the [Api]s'.
-pub(crate) fn append_ctype_information(
-    apis: &mut ApiVec<FnPhase>,
-    also_used: &HashSet<QualifiedName>,
-) {
+pub fn append_ctype_information(apis: &mut ApiVec<FnPhase>, also_used: &HashSet<QualifiedName>) {
     let ctypes: HashMap<Ident, QualifiedName> = apis
         .iter()
         .flat_map(|api| api.deps())

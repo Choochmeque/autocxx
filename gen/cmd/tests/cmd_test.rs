@@ -298,7 +298,7 @@ enum RsGenMode {
 
 fn base_test<F>(
     tmp_dir: &TempDir,
-    rs_gen_mode: RsGenMode,
+    rs_gen_mode: &RsGenMode,
     arg_modifier: F,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
@@ -320,7 +320,7 @@ where
 
 fn base_test_ex<F>(
     tmp_dir: &TempDir,
-    rs_gen_mode: RsGenMode,
+    rs_gen_mode: &RsGenMode,
     arg_modifier: F,
     files_to_write: HashMap<&str, &[u8]>,
     files_to_process: Vec<&str>,
@@ -360,7 +360,7 @@ where
 #[test]
 fn test_gen() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
-    base_test(&tmp_dir, RsGenMode::Single, |_| {})?;
+    base_test(&tmp_dir, &RsGenMode::Single, |_| {})?;
     std::env::set_var("OUT_DIR", tmp_dir.path().to_str().unwrap());
     let r = build_from_folder(
         tmp_dir.path(),
@@ -395,7 +395,7 @@ fn test_asan_working_as_expected_for_cpp_from_folder() -> Result<(), Box<dyn std
     files.insert("input.h", DOOM_H.as_bytes());
     files.insert("doom.cc", DOOM_CC.as_bytes());
     files.insert("main.rs", DOOM_RS.as_bytes());
-    base_test_ex(&tmp_dir, RsGenMode::Single, |_| {}, files, vec!["main.rs"])?;
+    base_test_ex(&tmp_dir, &RsGenMode::Single, |_| {}, files, vec!["main.rs"])?;
     let err = build_from_folder(
         tmp_dir.path(),
         &tmp_dir.path().join("demo/main.rs"),
@@ -426,7 +426,7 @@ fn test_asan_working_as_expected_for_cpp_from_folder() -> Result<(), Box<dyn std
 #[test]
 fn test_gen_archive() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
-    base_test(&tmp_dir, RsGenMode::Archive, |_| {})?;
+    base_test(&tmp_dir, &RsGenMode::Archive, |_| {})?;
     let r = build_from_folder(
         tmp_dir.path(),
         &tmp_dir.path().join("demo/main.rs"),
@@ -453,7 +453,13 @@ fn test_gen_archive_with_discovered_extern_rust_fn() -> Result<(), Box<dyn std::
     let mut files = HashMap::new();
     files.insert("input.h", INPUT_H.as_bytes());
     files.insert("main.rs", EXTERN_RUST_FN_RS.as_bytes());
-    base_test_ex(&tmp_dir, RsGenMode::Archive, |_| {}, files, vec!["main.rs"])?;
+    base_test_ex(
+        &tmp_dir,
+        &RsGenMode::Archive,
+        |_| {},
+        files,
+        vec!["main.rs"],
+    )?;
     let r = build_from_folder(
         tmp_dir.path(),
         &tmp_dir.path().join("demo/main.rs"),
@@ -474,7 +480,7 @@ fn test_gen_nested_mod() -> Result<(), Box<dyn std::error::Error>> {
     let mut files = HashMap::new();
     files.insert("input.h", INPUT_H.as_bytes());
     files.insert("main.rs", NESTED_MOD_RS.as_bytes());
-    base_test_ex(&tmp_dir, RsGenMode::Single, |_| {}, files, vec!["main.rs"])?;
+    base_test_ex(&tmp_dir, &RsGenMode::Single, |_| {}, files, vec!["main.rs"])?;
     std::env::set_var("OUT_DIR", tmp_dir.path().to_str().unwrap());
     let r = build_from_folder(
         tmp_dir.path(),
@@ -496,7 +502,7 @@ fn test_gen_nested_mod_with_discovered_extern_rust_fn() -> Result<(), Box<dyn st
     let mut files = HashMap::new();
     files.insert("input.h", INPUT_H.as_bytes());
     files.insert("main.rs", NESTED_MOD_EXTERN_RUST_FN_RS.as_bytes());
-    base_test_ex(&tmp_dir, RsGenMode::Single, |_| {}, files, vec!["main.rs"])?;
+    base_test_ex(&tmp_dir, &RsGenMode::Single, |_| {}, files, vec!["main.rs"])?;
     // The block these bindings are for is the nested one - there is no other -
     // so the discovered function has reached it. Had it gone to a block
     // synthesised beside it, this file would be that block's and would not
@@ -524,7 +530,7 @@ fn test_gen_nested_mod_with_discovered_extern_rust_fn() -> Result<(), Box<dyn st
 #[test]
 fn test_gen_archive_first_entry() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
-    base_test(&tmp_dir, RsGenMode::Archive, |_| {})?;
+    base_test(&tmp_dir, &RsGenMode::Archive, |_| {})?;
     let r = build_from_folder(
         tmp_dir.path(),
         &tmp_dir.path().join("demo/main.rs"),
@@ -548,7 +554,7 @@ fn test_gen_archive_first_entry() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn test_gen_archive_second_entry() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
-    base_test(&tmp_dir, RsGenMode::Archive, |_| {})?;
+    base_test(&tmp_dir, &RsGenMode::Archive, |_| {})?;
     let r = build_from_folder(
         tmp_dir.path(),
         &tmp_dir.path().join("demo/main.rs"),
@@ -581,7 +587,7 @@ fn test_gen_multiple_in_archive() -> Result<(), Box<dyn std::error::Error>> {
     files.insert("directive2.rs", DIRECTIVE2_RS.as_bytes());
     base_test_ex(
         &tmp_dir,
-        RsGenMode::Archive,
+        &RsGenMode::Archive,
         |cmd| {
             cmd.arg("--generate-exact").arg("8");
         },
@@ -590,7 +596,10 @@ fn test_gen_multiple_in_archive() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     // We've asked to create 8 C++ files, mostly blank. Build 'em all.
     let cpp_files = (0..7).map(|id| format!("gen{id}.cc")).collect_vec();
-    let cpp_files = cpp_files.iter().map(|s| s.as_str()).collect_vec();
+    let cpp_files = cpp_files
+        .iter()
+        .map(std::string::String::as_str)
+        .collect_vec();
     let r = build_from_folder(
         tmp_dir.path(),
         &tmp_dir.path().join("demo/main.rs"),
@@ -605,10 +614,102 @@ fn test_gen_multiple_in_archive() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// One block generated under both naming modes gives two headers for the same
+/// configuration. A translation unit including both has to see its helpers
+/// defined once, so the guard follows the configuration, not the file name.
+#[test]
+fn test_same_block_under_both_header_names_in_one_unit() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp_dir = tempdir()?;
+    base_test(&tmp_dir, &RsGenMode::Single, |_| {})?;
+    std::fs::create_dir(tmp_dir.path().join("exact"))?;
+    let mut cmd = Command::cargo_bin("autocxx-gen")?;
+    cmd.arg("--inc")
+        .arg(tmp_dir.path().join("demo"))
+        .arg("--outdir")
+        .arg(tmp_dir.path().join("exact"))
+        .arg("--gen-cpp")
+        .arg("--generate-exact")
+        .arg("2")
+        .arg(tmp_dir.path().join("demo/main.rs"))
+        .assert()
+        .success();
+    write_to_file(
+        tmp_dir.path(),
+        "both.cc",
+        b"#include \"autocxxgen_ffi.h\"\n#include \"exact/autocxxgen0.h\"\n",
+    );
+    std::env::set_var("OUT_DIR", tmp_dir.path().to_str().unwrap());
+    let r = build_from_folder(
+        tmp_dir.path(),
+        &tmp_dir.path().join("demo/main.rs"),
+        vec![tmp_dir.path().join("autocxx-ffi-default-gen.rs")],
+        &["gen0.cc", "both.cc"],
+        RsFindMode::AutocxxRs,
+    );
+    if KEEP_TEMPDIRS {
+        println!("Tempdir: {:?}", tmp_dir.keep().to_str());
+    }
+    r.unwrap();
+    Ok(())
+}
+
+/// The headers of two different blocks included in one translation unit both
+/// contribute their declarations.
+#[test]
+fn test_two_blocks_headers_in_one_unit() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp_dir = tempdir()?;
+    let mut files = HashMap::new();
+    files.insert("input2.h", INPUT2_H.as_bytes());
+    files.insert("input3.h", INPUT3_H.as_bytes());
+    files.insert("main.rs", MAIN2_RS.as_bytes());
+    files.insert("directive1.rs", DIRECTIVE1_RS.as_bytes());
+    files.insert("directive2.rs", DIRECTIVE2_RS.as_bytes());
+    base_test_ex(
+        &tmp_dir,
+        &RsGenMode::Archive,
+        |cmd| {
+            cmd.arg("--generate-exact").arg("4");
+        },
+        files,
+        vec!["directive1.rs", "directive2.rs"],
+    )?;
+    let headers = ["autocxxgen0.h", "autocxxgen1.h"]
+        .iter()
+        .map(|h| std::fs::read_to_string(tmp_dir.path().join(h)).unwrap())
+        .join("\n");
+    let wrapper = |function: &str| {
+        let start = headers
+            .find(&format!("{function}_autocxx_wrapper_"))
+            .unwrap_or_else(|| panic!("no wrapper for {function}"));
+        headers[start..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect::<String>()
+    };
+    let unit = format!(
+        "#include \"autocxxgen0.h\"\n#include \"autocxxgen1.h\"\nvoid both_blocks() {{ static_cast<void>(&{}); static_cast<void>(&{}); }}\n",
+        wrapper("get_hello"),
+        wrapper("get_goodbye"),
+    );
+    write_to_file(tmp_dir.path(), "both.cc", unit.as_bytes());
+    let r = build_from_folder(
+        tmp_dir.path(),
+        &tmp_dir.path().join("demo/main.rs"),
+        vec![tmp_dir.path().join("gen.rs.json")],
+        &["gen0.cc", "gen1.cc", "gen2.cc", "gen3.cc", "both.cc"],
+        RsFindMode::AutocxxRsArchive,
+    );
+    if KEEP_TEMPDIRS {
+        println!("Tempdir: {:?}", tmp_dir.keep().to_str());
+    }
+    r.unwrap();
+    Ok(())
+}
+
 #[test]
 fn test_include_prefixes() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
-    base_test(&tmp_dir, RsGenMode::Single, |cmd| {
+    base_test(&tmp_dir, &RsGenMode::Single, |cmd| {
         cmd.arg("--cxx-h-path")
             .arg("foo/")
             .arg("--cxxgen-h-path")
@@ -627,7 +728,7 @@ fn test_include_prefixes() -> Result<(), Box<dyn std::error::Error>> {
 fn test_gen_fixed_num() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
     let depfile = tmp_dir.path().join("test.d");
-    base_test(&tmp_dir, RsGenMode::Single, |cmd| {
+    base_test(&tmp_dir, &RsGenMode::Single, |cmd| {
         cmd.arg("--generate-exact")
             .arg("2")
             .arg("--fix-rs-include-name")
@@ -664,7 +765,7 @@ fn test_gen_fixed_num() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn test_gen_rs_has_generated_marker() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
-    base_test(&tmp_dir, RsGenMode::Single, |_| {})?;
+    base_test(&tmp_dir, &RsGenMode::Single, |_| {})?;
     let rs = std::fs::read_to_string(tmp_dir.path().join("autocxx-ffi-default-gen.rs"))?;
     let first_line = rs.lines().next().unwrap_or_default();
     // The rest of the file is one enormous line of tokens, so quote only enough
@@ -702,7 +803,7 @@ fn test_wasm_target_keeps_functions() -> Result<(), Box<dyn std::error::Error>> 
     files.insert("main.rs", WASM_RS.as_bytes());
     base_test_ex(
         &tmp_dir,
-        RsGenMode::Single,
+        &RsGenMode::Single,
         |cmd| {
             cmd.env("TARGET", "wasm32-wasip1");
         },
@@ -735,7 +836,7 @@ fn test_function_value_in_msvc_shape() -> Result<(), Box<dyn std::error::Error>>
     let mut files = HashMap::new();
     files.insert("input.h", MSVC_FUNCTION_H.as_bytes());
     files.insert("main.rs", MSVC_FUNCTION_RS.as_bytes());
-    base_test_ex(&tmp_dir, RsGenMode::Single, |_| {}, files, vec!["main.rs"])?;
+    base_test_ex(&tmp_dir, &RsGenMode::Single, |_| {}, files, vec!["main.rs"])?;
     let rs = std::fs::read_to_string(tmp_dir.path().join("autocxx-ffi-default-gen.rs"))?;
     let tokens = rs.replace(' ', "");
     for expected in [
@@ -791,7 +892,7 @@ fn test_gen_rs_pretty() -> Result<(), Box<dyn std::error::Error>> {
         let mut files = HashMap::new();
         files.insert("input.h", INPUT_H.as_bytes());
         files.insert("main.rs", main_rs.as_bytes());
-        base_test_ex(&tmp_dir, RsGenMode::Single, |_| {}, files, vec!["main.rs"])?;
+        base_test_ex(&tmp_dir, &RsGenMode::Single, |_| {}, files, vec!["main.rs"])?;
         Ok(std::fs::read_to_string(
             tmp_dir.path().join("autocxx-ffi-default-gen.rs"),
         )?)
@@ -832,7 +933,7 @@ fn test_gen_rs_pretty() -> Result<(), Box<dyn std::error::Error>> {
 fn test_gen_rs_is_reproducible() -> Result<(), Box<dyn std::error::Error>> {
     let read_generated_rs = || -> Result<String, Box<dyn std::error::Error>> {
         let tmp_dir = tempdir()?;
-        base_test(&tmp_dir, RsGenMode::Single, |_| {})?;
+        base_test(&tmp_dir, &RsGenMode::Single, |_| {})?;
         Ok(std::fs::read_to_string(
             tmp_dir.path().join("autocxx-ffi-default-gen.rs"),
         )?)
@@ -845,7 +946,7 @@ fn test_gen_rs_is_reproducible() -> Result<(), Box<dyn std::error::Error>> {
 fn test_gen_preprocess() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
     let prepro_path = tmp_dir.path().join("preprocessed.h");
-    base_test(&tmp_dir, RsGenMode::Single, |cmd| {
+    base_test(&tmp_dir, &RsGenMode::Single, |cmd| {
         cmd.env("AUTOCXX_PREPROCESS", prepro_path.to_str().unwrap());
     })?;
     assert_contentful(&tmp_dir, "preprocessed.h");
@@ -859,7 +960,7 @@ fn test_gen_preprocess() -> Result<(), Box<dyn std::error::Error>> {
 fn test_gen_repro() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
     let repro_path = tmp_dir.path().join("repro.json");
-    base_test(&tmp_dir, RsGenMode::Single, |cmd| {
+    base_test(&tmp_dir, &RsGenMode::Single, |cmd| {
         cmd.env("AUTOCXX_REPRO_CASE", repro_path.to_str().unwrap());
     })?;
     assert_contentful(&tmp_dir, "repro.json");
@@ -971,9 +1072,7 @@ fn write_to_file(dir: &Path, filename: &str, content: &[u8]) {
 
 fn assert_contentful(outdir: &TempDir, fname: &str) {
     let p = outdir.path().join(fname);
-    if !p.exists() {
-        panic!("File {} didn't exist", p.to_string_lossy());
-    }
+    assert!(p.exists(), "File {} didn't exist", p.to_string_lossy());
     assert!(
         p.metadata().unwrap().len() > BLANK.len().try_into().unwrap(),
         "File {fname} is empty"
@@ -982,9 +1081,7 @@ fn assert_contentful(outdir: &TempDir, fname: &str) {
 
 fn assert_not_contentful(outdir: &TempDir, fname: &str) {
     let p = outdir.path().join(fname);
-    if !p.exists() {
-        panic!("File {} didn't exist", p.to_string_lossy());
-    }
+    assert!(p.exists(), "File {} didn't exist", p.to_string_lossy());
     assert!(
         p.metadata().unwrap().len() <= BLANK.len().try_into().unwrap(),
         "File {} is not empty; it contains {}",
@@ -1008,7 +1105,7 @@ fn assert_contains(outdir: &TempDir, fname: &str, pattern: &str) {
 fn test_depfile_names_the_rust_input() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
     let depfile = tmp_dir.path().join("test.d");
-    base_test(&tmp_dir, RsGenMode::Single, |cmd| {
+    base_test(&tmp_dir, &RsGenMode::Single, |cmd| {
         cmd.arg("--depfile").arg(&depfile);
     })?;
     let contents = std::fs::read_to_string(&depfile)?;

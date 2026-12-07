@@ -52,8 +52,8 @@ struct FieldDependency {
 }
 
 impl StructDetails {
-    fn new(state: PodState) -> Self {
-        StructDetails {
+    const fn new(state: PodState) -> Self {
+        Self {
             state,
             dependent_structs: Vec::new(),
         }
@@ -62,8 +62,8 @@ impl StructDetails {
 
 /// Type which is able to check whether it's safe to make a type
 /// fully representable by cxx. For instance if it is a struct containing
-/// a struct containing a std::string, the answer is no, because that
-/// std::string contains a self-referential pointer.
+/// a struct containing a `std::string`, the answer is no, because that
+/// `std::string` contains a self-referential pointer.
 /// It is possible that this is duplicative of the information stored
 /// elsewhere in the `Api` list and could possibly be removed or simplified.
 /// In general this is one of the oldest parts of autocxx and
@@ -110,7 +110,7 @@ impl ByValueChecker {
             };
             results.insert(tn.clone(), StructDetails::new(safety));
         }
-        ByValueChecker {
+        Self {
             results,
             virtually_inherited: HashSet::new(),
             has_bases: HashSet::new(),
@@ -119,14 +119,14 @@ impl ByValueChecker {
         }
     }
 
-    /// Scan APIs to work out which are by-value safe. Constructs a [ByValueChecker]
+    /// Scan APIs to work out which are by-value safe. Constructs a [`ByValueChecker`]
     /// that others can use to query the results.
     pub(crate) fn new_from_apis(
         apis: &ApiVec<TypedefPhase>,
         config: &IncludeCppConfig,
         parse_callback_results: &ParseCallbackResults,
-    ) -> Result<ByValueChecker, ConvertErrorFromCpp> {
-        let mut byvalue_checker = ByValueChecker::new();
+    ) -> Result<Self, ConvertErrorFromCpp> {
+        let mut byvalue_checker = Self::new();
         byvalue_checker.virtually_inherited = parse_callback_results
             .types_inheriting_virtually()
             .cloned()
@@ -134,7 +134,7 @@ impl ByValueChecker {
         byvalue_checker.has_bases = parse_callback_results.types_with_bases().cloned().collect();
         let with_volatile_member = |bitfield: bool| -> HashSet<QualifiedName> {
             apis.iter()
-                .map(|api| api.name())
+                .map(Api::name)
                 .filter(|name| {
                     parse_callback_results
                         .data_members(name)
@@ -182,10 +182,9 @@ impl ByValueChecker {
                         },
                     }
                     .map(|target_tn| {
-                        match known_types().consider_substitution(&target_tn) {
-                            Some(typ) => QualifiedName::from_type_path(&typ),
-                            None => target_tn,
-                        }
+                        known_types()
+                            .consider_substitution(&target_tn)
+                            .map_or(target_tn, |typ| QualifiedName::from_type_path(&typ))
                     });
                     // A typedef to a raw pointer is trivially
                     // copyable regardless of pointee, exactly like a
@@ -231,7 +230,7 @@ impl ByValueChecker {
             }
         }
         for (def, ns) in Self::structs_in_dependency_order(apis) {
-            byvalue_checker.ingest_struct(def, ns)
+            byvalue_checker.ingest_struct(def, ns);
         }
         // A `pod!` may name a nested type the way C++ does - `Outer::Inner` -
         // where we know it by the flattened `Outer_Inner` bindgen gave it, so
@@ -281,6 +280,15 @@ impl ByValueChecker {
     /// one ever appeared it would simply be emitted where it was reached
     /// rather than followed round for ever.
     fn structs_in_dependency_order(apis: &ApiVec<TypedefPhase>) -> Vec<(&ItemStruct, &Namespace)> {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Progress {
+            Unseen,
+            /// Reached, and somewhere below us on the stack, so anything
+            /// naming it again is naming a cycle.
+            UnderWay,
+            Ordered,
+        }
+
         let structs: Vec<(&QualifiedName, &ItemStruct)> = apis
             .iter()
             .filter_map(|api| match api {
@@ -293,14 +301,6 @@ impl ByValueChecker {
             .enumerate()
             .map(|(position, (name, _))| (*name, position))
             .collect();
-        #[derive(Clone, Copy, PartialEq)]
-        enum Progress {
-            Unseen,
-            /// Reached, and somewhere below us on the stack, so anything
-            /// naming it again is naming a cycle.
-            UnderWay,
-            Ordered,
-        }
         let mut order = Vec::with_capacity(structs.len());
         let mut progress = vec![Progress::Unseen; structs.len()];
         // An explicit stack rather than recursion: the depth is the depth of
@@ -573,7 +573,7 @@ impl ByValueChecker {
 
     /// Return whether a given type is POD (i.e. can be represented by value in Rust) or not.
     /// Unless we've got a definite record that it _is_, we return false.
-    /// Some types won't be in our `results` map. For example: (a) AutocxxConcrete types
+    /// Some types won't be in our `results` map. For example: (a) `AutocxxConcrete` types
     /// which we've synthesized; (b) types we couldn't parse but returned ignorable
     /// errors so that we could continue. Assume non-POD for all such cases.
     pub fn is_pod(&self, ty_id: &QualifiedName) -> bool {
@@ -662,7 +662,7 @@ impl ByValueChecker {
                         continue;
                     }
                     results.push(FieldDependency {
-                        field: f.ident.as_ref().map(|id| id.to_string()),
+                        field: f.ident.as_ref().map(std::string::ToString::to_string),
                         ty: QualifiedName::from_type_path(p),
                     });
                 }
@@ -688,7 +688,7 @@ impl ByValueChecker {
 
     fn has_vtable(def: &ItemStruct) -> bool {
         for f in &def.fields {
-            if f.ident.as_ref().map(|id| id == "vtable_").unwrap_or(false) {
+            if f.ident.as_ref().is_some_and(|id| id == "vtable_") {
                 return true;
             }
         }
@@ -700,12 +700,9 @@ impl ByValueChecker {
     /// bases room for their own types - see `third_party/patches/
     /// 18-base-class-extent.patch`.
     fn bases_are_opaque_bytes(def: &ItemStruct) -> bool {
-        def.fields.iter().any(|f| {
-            f.ident
-                .as_ref()
-                .map(|id| id == "__bindgen_bases")
-                .unwrap_or(false)
-        })
+        def.fields
+            .iter()
+            .any(|f| f.ident.as_ref().is_some_and(|id| id == "__bindgen_bases"))
     }
 }
 
@@ -1214,7 +1211,7 @@ mod tests {
     /// A member whose name merely starts with `_base_` - a `_base_ref`, say -
     /// on a class which does have bases. Only `_base` and `_base_<digits>` are
     /// bindgen's base-subobject fields, so this is a member and must be blamed
-    /// as one, has_bases notwithstanding.
+    /// as one, `has_bases` notwithstanding.
     #[test]
     fn test_blob_member_with_base_prefix_is_still_a_member() {
         let mut bvc = ByValueChecker::new();

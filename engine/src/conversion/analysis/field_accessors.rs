@@ -99,13 +99,13 @@ const ACCESSOR_ROLE: &str = "field";
 /// (`UnrepresentableMember::Volatile`), because it would leave the reading to
 /// Rust - and because the `const T&` it returns will not bind to a
 /// `const volatile T` anyway.
-pub(crate) fn add_field_accessors(
+pub fn add_field_accessors(
     apis: ApiVec<PodPhase>,
     config: &IncludeCppConfig,
     parse_callback_results: &ParseCallbackResults,
     function_signatures: &FunctionSignatures,
 ) -> ApiVec<PodPhase> {
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let types = TypeFacts {
         pod_safe: pod_safe_types(&apis),
         enums: apis
@@ -245,7 +245,7 @@ fn accessor_for(
                     self_ty.get_final_item(),
                     name,
                 ),
-                ..getter(self_ty, &api_name, field, cpp_name, shape, types)
+                ..getter(self_ty, &api_name, field, cpp_name, &shape, types)
             }),
             analysis: (),
         },
@@ -288,7 +288,7 @@ fn nameable_types<T: crate::conversion::api::AnalysisPhase>(
     nested_cpp_names: &NestedCppNames,
 ) -> HashSet<QualifiedName> {
     apis.iter()
-        .map(|api| api.name())
+        .map(Api::name)
         .filter(|name| nested_cpp_names.is_on_allowlist(name))
         .chain(apis.iter().filter_map(|api| match api {
             Api::ConcreteType { .. } => Some(api.name()),
@@ -306,7 +306,7 @@ fn getter(
     api_name: &QualifiedName,
     field: &Field,
     cpp_name: &str,
-    shape: Shape,
+    shape: &Shape,
     types: &TypeFacts,
 ) -> FuncToConvert {
     let self_ty_path = self_ty.to_type_path();
@@ -330,7 +330,7 @@ fn getter(
         provenance: Provenance::SynthesizedOther,
         ident: api_name.get_final_ident(),
         doc_attrs: accessor_doc(cpp_name),
-        inputs: [this].into_iter().collect(),
+        inputs: std::iter::once(this).collect(),
         variadic: false,
         output,
         vis: parse_quote! { pub },

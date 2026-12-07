@@ -71,7 +71,7 @@ fn subclass_impl(attr: TokenStream, item: TokenStream) -> Result<proc_macro2::To
                 #new_field
             }
         }),
-        _ => return Err(Error::new(Span::call_site(), "Expect a struct with named fields - use struct A{} or struct A; as opposed to struct A()")),
+        Fields::Unnamed(_) => return Err(Error::new(Span::call_site(), "Expect a struct with named fields - use struct A{} or struct A; as opposed to struct A()")),
     };
     let subclass_attrs: SubclassAttrs = syn::parse(attr)
         .map_err(|_| Error::new(Span::call_site(), "Unable to parse attributes"))?;
@@ -102,13 +102,13 @@ fn subclass_impl(attr: TokenStream, item: TokenStream) -> Result<proc_macro2::To
 /// in the `extern "Rust"` section of the generated `cxx` bindings.
 #[proc_macro_attribute]
 pub fn extern_rust_type(attr: TokenStream, input: TokenStream) -> TokenStream {
-    match check_extern_rust_type(attr, input.clone()) {
+    match check_extern_rust_type(&attr, input.clone()) {
         Ok(()) => input,
         Err(err) => refuse(err),
     }
 }
 
-fn check_extern_rust_type(attr: TokenStream, input: TokenStream) -> Result<()> {
+fn check_extern_rust_type(attr: &TokenStream, input: TokenStream) -> Result<()> {
     if !attr.is_empty() {
         return Err(Error::new(Span::call_site(), "Expected no attributes"));
     }
@@ -124,13 +124,13 @@ fn check_extern_rust_type(attr: TokenStream, input: TokenStream) -> Result<()> {
 /// in the `extern "Rust"` section of the generated `cxx` bindings.
 #[proc_macro_attribute]
 pub fn extern_rust_function(attr: TokenStream, input: TokenStream) -> TokenStream {
-    match check_extern_rust_function(attr, input.clone()) {
+    match check_extern_rust_function(&attr, input.clone()) {
         Ok(()) => input,
         Err(err) => refuse(err),
     }
 }
 
-fn check_extern_rust_function(attr: TokenStream, input: TokenStream) -> Result<()> {
+fn check_extern_rust_function(attr: &TokenStream, input: TokenStream) -> Result<()> {
     if !attr.is_empty() {
         return Err(Error::new(Span::call_site(), "Expected no attributes"));
     }
@@ -142,10 +142,12 @@ fn check_extern_rust_function(attr: TokenStream, input: TokenStream) -> Result<(
     }
 }
 
-/// Attribute which should never be encountered in real life: it marks Rust
-/// source which is bindgen output on its way through autocxx-engine, and which
-/// rustc should therefore never compile. Nothing emits it today; bindgen's
-/// C++ facts reach the engine through parse callbacks.
+/// Attribute which should never be encountered in real life.
+///
+/// It marks Rust source which is bindgen output on its way through
+/// autocxx-engine, and which rustc should therefore never compile. Nothing
+/// emits it today; bindgen's C++ facts reach the engine through parse
+/// callbacks.
 #[proc_macro_attribute]
 pub fn cpp_semantics(_attr: TokenStream, _input: TokenStream) -> TokenStream {
     refuse(Error::new(

@@ -9,7 +9,7 @@
 use autocxx_parser::IncludeCppConfig;
 use syn::{parse_quote, Ident, Item};
 
-pub(crate) fn create_impl_items(
+pub fn create_impl_items(
     id: &Ident,
     movable: bool,
     destroyable: bool,
@@ -35,7 +35,7 @@ pub(crate) fn create_impl_items(
     if movable {
         results.push(Item::Impl(parse_quote! {
             impl CxxVector<#id> {}
-        }))
+        }));
     }
     results
 }

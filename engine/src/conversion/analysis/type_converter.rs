@@ -39,7 +39,7 @@ use crate::{
         },
         ConvertErrorFromCpp,
     },
-    known_types::{known_types, CxxGenericType},
+    known_types::{known_types, CxxGenericType, TypeDatabase},
     parse_callbacks::ParseCallbackResults,
     types::{is_va_list, make_ident, Namespace, QualifiedName},
     vendored_bindgen::callbacks::SpecialMemberKind,
@@ -62,7 +62,7 @@ use super::tdef::TypedefAnalysis;
 
 /// Certain kinds of type may require special handling by callers.
 #[derive(Debug, Clone)]
-pub(crate) enum TypeKind {
+pub enum TypeKind {
     Regular,
     Pointer,
     SubclassHolder(crate::minisyn::Ident),
@@ -82,7 +82,7 @@ pub(crate) enum TypeKind {
 /// first kind has to be passed as a value to move from rather than as a
 /// pointer. See google/autocxx#1363.
 #[derive(Debug, Clone)]
-pub(crate) struct TypedefTargetInfo {
+pub struct TypedefTargetInfo {
     ty: Type,
     kind: TypeKind,
     /// Whether C++ qualified the target `const` in its own right. Same reason
@@ -102,7 +102,7 @@ pub(crate) struct TypedefTargetInfo {
 /// that back to the type the function declared depends on how deep the
 /// qualifier is. See [`TypeConverter::bury_volatile`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum UnwrittenVolatile {
+pub enum UnwrittenVolatile {
     #[default]
     Nowhere,
     /// On the pointee, where [`Annotated::has_volatile_pointee`] would have
@@ -119,7 +119,7 @@ pub(crate) enum UnwrittenVolatile {
 /// they are read from the typedef's own analysis and applied to each use of
 /// the alias. See [`TypedefAnalysis::target_is_const`].
 #[derive(Clone, Copy, Default)]
-pub(crate) struct TargetFacts {
+pub struct TargetFacts {
     is_const: bool,
     is_std_array: bool,
 }
@@ -127,7 +127,7 @@ pub(crate) struct TargetFacts {
 /// Results of some type conversion, annotated with a list of every type encountered,
 /// and optionally any extra APIs we need in order to use this type.
 #[derive(Debug)]
-pub(crate) struct Annotated<T> {
+pub struct Annotated<T> {
     pub(crate) ty: T,
     pub(crate) types_encountered: HashSet<QualifiedName>,
     pub(crate) extra_apis: ApiVec<NullPhase>,
@@ -163,7 +163,7 @@ impl<T> Annotated<T> {
         Self::new(ty, HashSet::new(), ApiVec::new(), kind)
     }
 
-    fn new(
+    const fn new(
         ty: T,
         types_encountered: HashSet<QualifiedName>,
         extra_apis: ApiVec<NullPhase>,
@@ -183,14 +183,14 @@ impl<T> Annotated<T> {
 
     /// Records that C++ qualified this type's pointee `volatile`. See
     /// [`Self::has_volatile_pointee`].
-    fn marked_volatile_pointee_if(mut self, has_volatile_pointee: bool) -> Self {
+    const fn marked_volatile_pointee_if(mut self, has_volatile_pointee: bool) -> Self {
         self.has_volatile_pointee = has_volatile_pointee;
         self
     }
 
     /// Every `volatile` this type points at which its converted form does not
     /// show, for a typedef to remember on behalf of its uses.
-    pub(crate) fn volatile_lost_to_an_alias(&self) -> UnwrittenVolatile {
+    pub(crate) const fn volatile_lost_to_an_alias(&self) -> UnwrittenVolatile {
         if self.has_volatile_pointee {
             UnwrittenVolatile::Pointee
         } else {
@@ -206,7 +206,7 @@ impl<T> Annotated<T> {
     /// never in place of it. That conversion sees through aliases the
     /// typedef's own analysis could not, so the two may each know of a
     /// `volatile` the other does not.
-    fn with_volatile_lost_to_an_alias(mut self, lost: UnwrittenVolatile) -> Self {
+    const fn with_volatile_lost_to_an_alias(mut self, lost: UnwrittenVolatile) -> Self {
         match lost {
             UnwrittenVolatile::Nowhere => {}
             UnwrittenVolatile::Pointee => self.has_volatile_pointee = true,
@@ -216,13 +216,13 @@ impl<T> Annotated<T> {
     }
 
     /// Records that C++ qualified this `const`. See [`Self::is_const`].
-    fn marked_const(mut self) -> Self {
+    const fn marked_const(mut self) -> Self {
         self.is_const = true;
         self
     }
 
     /// [`Self::marked_const`], for a constness which is only sometimes there.
-    fn marked_const_if(self, is_const: bool) -> Self {
+    const fn marked_const_if(self, is_const: bool) -> Self {
         if is_const {
             self.marked_const()
         } else {
@@ -232,13 +232,13 @@ impl<T> Annotated<T> {
 
     /// Records that this array is what a `std::array` was lowered to. See
     /// [`Self::is_std_array`].
-    fn marked_std_array(mut self) -> Self {
+    const fn marked_std_array(mut self) -> Self {
         self.is_std_array = true;
         self
     }
 
     /// [`Self::marked_std_array`], for a fact which is only sometimes there.
-    fn marked_std_array_if(self, is_std_array: bool) -> Self {
+    const fn marked_std_array_if(self, is_std_array: bool) -> Self {
         if is_std_array {
             self.marked_std_array()
         } else {
@@ -247,7 +247,7 @@ impl<T> Annotated<T> {
     }
 
     /// Applies what a typedef's target carried for it. See [`TargetFacts`].
-    fn marked_from(self, facts: TargetFacts) -> Self {
+    const fn marked_from(self, facts: TargetFacts) -> Self {
         self.marked_const_if(facts.is_const)
             .marked_std_array_if(facts.is_std_array)
     }
@@ -313,8 +313,8 @@ impl Annotated<Box<Type>> {
 /// __, whereas cxx doesn't. If we could identify cases where
 /// a type will only ever be used in a bindgen context,
 /// we could be more liberal. At the moment though, all outputs
-/// from [TypeConverter] _might_ be used in the [cxx::bridge].
-pub(crate) enum TypeConversionContext {
+/// from [`TypeConverter`] _might_ be used in the [`cxx::bridge`].
+pub enum TypeConversionContext {
     /// Behind a reference, a pointer, or an array element of whatever we were
     /// asked to convert. `within_struct_field` remembers whether that
     /// outermost thing was a struct field, because a couple of the things
@@ -348,7 +348,7 @@ pub(crate) enum TypeConversionContext {
 }
 
 impl TypeConversionContext {
-    fn allow_instantiation_of_forward_declaration(&self) -> bool {
+    const fn allow_instantiation_of_forward_declaration(&self) -> bool {
         matches!(self, Self::WithinReference { .. } | Self::WithinTypedef)
     }
 
@@ -356,7 +356,7 @@ impl TypeConversionContext {
     /// the bridge yet: a struct field or something inside one, which Rust only
     /// ever sees as a raw pointer, or a typedef target, which has no place of
     /// use so far.
-    fn pointee_is_only_data(&self) -> bool {
+    const fn pointee_is_only_data(&self) -> bool {
         self.within_struct_field() || matches!(self, Self::WithinTypedef)
     }
 
@@ -367,7 +367,7 @@ impl TypeConversionContext {
     /// transparent to this, even when the container itself is a field: cxx
     /// spells the payload type out in the bridge, so nothing which can only be
     /// stored as bytes can go there whether or not a field holds the container.
-    fn within_struct_field(&self) -> bool {
+    const fn within_struct_field(&self) -> bool {
         match self {
             Self::WithinStructField { .. } => true,
             Self::WithinReference {
@@ -385,7 +385,7 @@ impl TypeConversionContext {
 
     /// The context for the type behind a reference or pointer, or for the
     /// element type of an array.
-    fn behind_reference(&self) -> Self {
+    const fn behind_reference(&self) -> Self {
         Self::WithinReference {
             within_struct_field: self.within_struct_field(),
         }
@@ -400,12 +400,12 @@ impl TypeConversionContext {
 /// A type which can convert from a type encountered in `bindgen`
 /// output to the sort of type we should represeent to `cxx`.
 /// As a simple example, `std::string` should be replaced
-/// with [CxxString]. This also involves keeping track
+/// with [`CxxString`]. This also involves keeping track
 /// of typedefs, and any instantiated concrete types.
 ///
 /// To do this conversion correctly, this type relies on
 /// inspecting the pre-existing list of APIs.
-pub(crate) struct TypeConverter<'a> {
+pub struct TypeConverter<'a> {
     types_found: HashSet<QualifiedName>,
     typedefs: HashMap<QualifiedName, TypedefTargetInfo>,
     concrete_templates: HashMap<String, QualifiedName>,
@@ -484,7 +484,7 @@ impl IdentityFacts for ConverterIdentityFacts<'_> {
 /// Why a class may not be destroyed here: the member which cannot be
 /// destroyed, and the incomplete type its destruction would have needed.
 #[derive(Clone, Debug)]
-pub(crate) struct UndestroyableMember {
+pub struct UndestroyableMember {
     /// What the class holds that cannot be destroyed, as a phrase naming it:
     /// a member or a base.
     pub(crate) held: String,
@@ -730,10 +730,10 @@ impl<'a> TypeConverter<'a> {
                             true,
                         )?;
                         Some(UndestroyableMember {
-                            held: match &field.ident {
-                                Some(id) => format!("its member `{id}`"),
-                                None => "an unnamed member of it".to_string(),
-                            },
+                            held: field.ident.as_ref().map_or_else(
+                                || "an unnamed member of it".to_string(),
+                                |id| format!("its member `{id}`"),
+                            ),
                             argument,
                         })
                     })
@@ -1006,7 +1006,7 @@ impl<'a> TypeConverter<'a> {
             // A template already refused keeps its own reason.
             if let Type::Path(inner) = ty {
                 let qn = QualifiedName::from_type_path(inner);
-                self.refuse_ignored_template(&qn, known_types().is_identity_template(&qn))?;
+                self.refuse_ignored_template(&qn, TypeDatabase::is_identity_template(&qn))?;
             }
             Err(ConvertErrorFromCpp::WrittenArgumentsDiffer)
         } else if let Some(ty) = unwrap_float128(&typ) {
@@ -1111,7 +1111,7 @@ impl<'a> TypeConverter<'a> {
                         unwritten_volatile: *unwritten_volatile,
                         target,
                     };
-                    return self.convert_reference_target(referent, stored, ns, ctx, deps);
+                    return self.convert_reference_target(referent, &stored, ns, ctx, deps);
                 }
                 let resolved_tn = QualifiedName::from_type_path(resolved_tp);
                 deps.insert(resolved_tn.clone());
@@ -1187,7 +1187,7 @@ impl<'a> TypeConverter<'a> {
                             unwritten_volatile: *unwritten_volatile,
                             target,
                         };
-                        return self.convert_reference_target(referent, stored, ns, ctx, deps);
+                        return self.convert_reference_target(referent, &stored, ns, ctx, deps);
                     }
                     // `&str`, which is a `rust::Str` *value* and no reference
                     // to anything C++ wrote.
@@ -1235,7 +1235,7 @@ impl<'a> TypeConverter<'a> {
     fn convert_reference_target(
         &mut self,
         referent: Type,
-        stored: StoredReference,
+        stored: &StoredReference,
         ns: &Namespace,
         ctx: &TypeConversionContext,
         deps: &mut HashSet<QualifiedName>,
@@ -1646,7 +1646,8 @@ impl<'a> TypeConverter<'a> {
             if known.is_known_type(&qn) {
                 continue;
             }
-            let completed = known.is_identity_template(&qn) || names_a_marked_specialization(&path);
+            let completed =
+                TypeDatabase::is_identity_template(&qn) || names_a_marked_specialization(&path);
             let is_template = completed
                 || self.dropping_templates.contains_key(&qn)
                 || path.path.segments.iter().any(|s| !s.arguments.is_empty());
@@ -1950,31 +1951,28 @@ impl<'a> TypeConverter<'a> {
 
         // Now let's see if it's a known type.
         // (We may entirely reject some types at this point too.)
-        let mut typ = match known_types().consider_substitution(&tn) {
-            Some(mut substitute_type) => {
-                if let Some(last_seg_args) = typ
-                    .path
-                    .segments
-                    .into_iter()
-                    .next_back()
-                    .map(|ps| ps.arguments)
-                {
-                    let last_seg = substitute_type.path.segments.last_mut().unwrap();
-                    last_seg.arguments = last_seg_args;
-                }
-                substitute_type
+        let mut typ = if let Some(mut substitute_type) = known_types().consider_substitution(&tn) {
+            if let Some(last_seg_args) = typ
+                .path
+                .segments
+                .into_iter()
+                .next_back()
+                .map(|ps| ps.arguments)
+            {
+                let last_seg = substitute_type.path.segments.last_mut().unwrap();
+                last_seg.arguments = last_seg_args;
             }
-            None => {
-                // Pass through as-is, but replacing `root` with `output`
-                // in the first path element. We don't just create a whole
-                // new `TypePath` because that would discard any generics.
-                if let Some(first_seg) = typ.path.segments.get_mut(0) {
-                    if first_seg.ident == "root" {
-                        first_seg.ident = make_ident("output").0;
-                    }
+            substitute_type
+        } else {
+            // Pass through as-is, but replacing `root` with `output`
+            // in the first path element. We don't just create a whole
+            // new `TypePath` because that would discard any generics.
+            if let Some(first_seg) = typ.path.segments.get_mut(0) {
+                if first_seg.ident == "root" {
+                    first_seg.ident = make_ident("output").0;
                 }
-                typ
             }
+            typ
         };
 
         let mut extra_apis = ApiVec::new();
@@ -1983,70 +1981,7 @@ impl<'a> TypeConverter<'a> {
         // Finally let's see if it's generic.
         if let Some(last_seg) = Self::get_generic_args(&mut typ) {
             let forward_declarations_ok = generic_behavior == CxxGenericType::Rust;
-            if generic_behavior != CxxGenericType::Not {
-                // this is a type of generic understood by cxx (e.g. CxxVector)
-                // so let's convert any generic type arguments. This recurses.
-                if let PathArguments::AngleBracketed(ref mut ab) = last_seg.arguments {
-                    // The smart pointers were lowered above. The rest of what
-                    // cxx spells generically - `CxxVector<T>`, `rust::Box<T>` -
-                    // names its payload as a plain type with no room for a
-                    // qualifier, and is not lowered. For `std::vector` it
-                    // cannot be: an opaque holder has to be a complete type
-                    // for cxx, and completing a `std::vector<const T>` is
-                    // ill-formed. `rust::Box<const T>` would complete, but
-                    // nothing else about it is worked out - cxx's Rust-side
-                    // `Box<T>` has no room for the qualifier either - so it is
-                    // turned down alongside. Either way, say what is wrong
-                    // rather than declare a container of a mutable payload and
-                    // leave the C++ compiler to complain about a
-                    // specialization nobody wrote.
-                    if payload_is_const {
-                        return Err(ConvertErrorFromCpp::ConstCxxContainerPayload(tn.clone()));
-                    }
-                    // The payload names as bindgen wrote them, read before
-                    // conversion because that is the only moment an alias can
-                    // be told from what it resolves to.
-                    let payloads_as_written = payload_names_as_written(&ab.args);
-                    let mut innerty = self.convert_punctuated(
-                        ab.args.clone(),
-                        ns,
-                        &TypeConversionContext::WithinContainer,
-                    )?;
-                    ab.args = innerty.ty;
-                    match generic_behavior {
-                        CxxGenericType::CppUniquePtr => {
-                            rename_unique_ptr_payloads(
-                                &mut ab.args,
-                                &payloads_as_written,
-                                &mut deps,
-                            );
-                        }
-                        CxxGenericType::CppSharedPtr => {
-                            refuse_aliased_atom_payload(&ab.args, &payloads_as_written)?;
-                        }
-                        _ => {}
-                    }
-                    // Converting the payload may have manufactured a type -
-                    // the opaque holder of a `std::shared_ptr<const T>`, or
-                    // any other concrete instantiation - and the bridge names
-                    // it in this container's own declaration, so its `Api` has
-                    // to travel out with the type. Dropping it left the
-                    // enclosing function refused for depending on a type
-                    // nothing declared. See google/autocxx#799.
-                    extra_apis.append(&mut innerty.extra_apis);
-                    kind = self.confirm_inner_type_is_acceptable_generic_payload(
-                        &ab.args,
-                        &tn,
-                        generic_behavior,
-                        forward_declarations_ok,
-                    )?;
-                    deps.extend(innerty.types_encountered.drain(..));
-                } else {
-                    return Err(ConvertErrorFromCpp::TemplatedTypeContainingNonPathArg(
-                        tn.clone(),
-                    ));
-                }
-            } else {
+            if generic_behavior == CxxGenericType::Not {
                 // Oh poop. It's a generic type which cxx won't be able to handle.
                 // We'll have to come up with a concrete type in both the cxx::bridge (in Rust)
                 // and a corresponding typedef in C++.
@@ -2054,7 +1989,7 @@ impl<'a> TypeConverter<'a> {
                 // param of the surrounding struct.
                 for seg in &typ.path.segments {
                     if let PathArguments::AngleBracketed(args) = &seg.arguments {
-                        for arg in args.args.iter() {
+                        for arg in &args.args {
                             if let GenericArgument::Type(Type::Path(typ)) = arg {
                                 if let Some(seg) = typ.path.segments.last() {
                                     if typ.path.segments.len() == 1
@@ -2090,7 +2025,7 @@ impl<'a> TypeConverter<'a> {
                     Type::Path(typ) => typ,
                     _ => unreachable!("a path's arguments are replaced, not the path"),
                 };
-                let map = known_types().is_identity_template(&qn);
+                let map = TypeDatabase::is_identity_template(&qn);
                 // Completed from bindgen's specialization marker, every
                 // argument named: see `conversion::parse::specializations`.
                 let completed = map || names_a_marked_specialization(&typ);
@@ -2194,6 +2129,69 @@ impl<'a> TypeConverter<'a> {
                 }
                 typ = new_tn.to_type_path();
                 deps.insert(new_tn);
+            } else {
+                // this is a type of generic understood by cxx (e.g. CxxVector)
+                // so let's convert any generic type arguments. This recurses.
+                if let PathArguments::AngleBracketed(ref mut ab) = last_seg.arguments {
+                    // The smart pointers were lowered above. The rest of what
+                    // cxx spells generically - `CxxVector<T>`, `rust::Box<T>` -
+                    // names its payload as a plain type with no room for a
+                    // qualifier, and is not lowered. For `std::vector` it
+                    // cannot be: an opaque holder has to be a complete type
+                    // for cxx, and completing a `std::vector<const T>` is
+                    // ill-formed. `rust::Box<const T>` would complete, but
+                    // nothing else about it is worked out - cxx's Rust-side
+                    // `Box<T>` has no room for the qualifier either - so it is
+                    // turned down alongside. Either way, say what is wrong
+                    // rather than declare a container of a mutable payload and
+                    // leave the C++ compiler to complain about a
+                    // specialization nobody wrote.
+                    if payload_is_const {
+                        return Err(ConvertErrorFromCpp::ConstCxxContainerPayload(tn.clone()));
+                    }
+                    // The payload names as bindgen wrote them, read before
+                    // conversion because that is the only moment an alias can
+                    // be told from what it resolves to.
+                    let payloads_as_written = payload_names_as_written(&ab.args);
+                    let mut innerty = self.convert_punctuated(
+                        ab.args.clone(),
+                        ns,
+                        &TypeConversionContext::WithinContainer,
+                    )?;
+                    ab.args = innerty.ty;
+                    match generic_behavior {
+                        CxxGenericType::CppUniquePtr => {
+                            rename_unique_ptr_payloads(
+                                &mut ab.args,
+                                &payloads_as_written,
+                                &mut deps,
+                            );
+                        }
+                        CxxGenericType::CppSharedPtr => {
+                            refuse_aliased_atom_payload(&ab.args, &payloads_as_written)?;
+                        }
+                        _ => {}
+                    }
+                    // Converting the payload may have manufactured a type -
+                    // the opaque holder of a `std::shared_ptr<const T>`, or
+                    // any other concrete instantiation - and the bridge names
+                    // it in this container's own declaration, so its `Api` has
+                    // to travel out with the type. Dropping it left the
+                    // enclosing function refused for depending on a type
+                    // nothing declared. See google/autocxx#799.
+                    extra_apis.append(&mut innerty.extra_apis);
+                    kind = self.confirm_inner_type_is_acceptable_generic_payload(
+                        &ab.args,
+                        &tn,
+                        generic_behavior,
+                        forward_declarations_ok,
+                    )?;
+                    deps.extend(innerty.types_encountered.drain(..));
+                } else {
+                    return Err(ConvertErrorFromCpp::TemplatedTypeContainingNonPathArg(
+                        tn.clone(),
+                    ));
+                }
             }
         }
         Ok(Annotated::new(Type::Path(typ), deps, extra_apis, kind).marked_from(target))
@@ -2218,7 +2216,7 @@ impl<'a> TypeConverter<'a> {
         let mut new_pun = Punctuated::new();
         let mut types_encountered = HashSet::new();
         let mut extra_apis = ApiVec::new();
-        for arg in pun.into_iter() {
+        for arg in pun {
             new_pun.push(match arg {
                 GenericArgument::Type(t) => {
                     let mut innerty = self.convert_type(t, ns, ctx)?;
@@ -2308,10 +2306,10 @@ impl<'a> TypeConverter<'a> {
         let mut tn = tn.clone();
         while seen.insert(tn.clone()) {
             let Some(target) = self.alias_targets.get(&tn) else {
-                return match self.ignored_types.get(&tn) {
-                    Some(reason) => Err(reason.clone()),
-                    None => Ok(None),
-                };
+                return self
+                    .ignored_types
+                    .get(&tn)
+                    .map_or_else(|| Ok(None), |reason| Err(reason.clone()));
             };
             match target {
                 Type::Path(target_tp) => {
@@ -2425,7 +2423,7 @@ impl<'a> TypeConverter<'a> {
     /// which converts the alias asks again: the typedef arm of
     /// `convert_type_path_which_is_not_a_reference` re-converts a pointer
     /// target against that position's own context. See
-    /// https://github.com/google/autocxx/issues/1278.
+    /// <https://github.com/google/autocxx/issues/1278>.
     ///
     /// Asked of the referent as converted, so that a pointer behind an alias -
     /// `typedef int* P; void f(P&&)` - is the pointer it names.
@@ -2466,7 +2464,7 @@ impl<'a> TypeConverter<'a> {
         Ok(UnwrittenVolatile::Deeper)
     }
 
-    fn ensure_buried_volatile_converts(
+    const fn ensure_buried_volatile_converts(
         mutable: bool,
         ctx: &TypeConversionContext,
     ) -> Result<(), ConvertErrorFromCpp> {
@@ -2500,7 +2498,7 @@ impl<'a> TypeConverter<'a> {
         else {
             return Ok(false);
         };
-        for arg in args.args.iter() {
+        for arg in &args.args {
             if let GenericArgument::Type(Type::Path(inner)) = arg {
                 if self.arg_is_const_qualified(inner)? {
                     return Ok(true);
@@ -2685,10 +2683,8 @@ impl<'a> TypeConverter<'a> {
             ));
         };
         let payload_is_const = self.arg_is_const_qualified(argument)?;
-        let stripped = match unwrap_const(argument) {
-            Some(inner) => inner.clone(),
-            None => Type::Path(argument.clone()),
-        };
+        let stripped = unwrap_const(argument)
+            .map_or_else(|| Type::Path(argument.clone()), std::clone::Clone::clone);
         // Asked again of what the marker wrapped: `MyPtr<int* const>` arrives
         // as a path, bindgen's `const` marker being one, and what it qualifies
         // is the pointer the check above turns down.
@@ -2967,9 +2963,9 @@ impl<'a> TypeConverter<'a> {
                         return self.look_through_anonymous_aliases(target.ty.clone());
                     }
                 }
-                for segment in typ.path.segments.iter_mut() {
+                for segment in &mut typ.path.segments {
                     if let PathArguments::AngleBracketed(args) = &mut segment.arguments {
-                        for arg in args.args.iter_mut() {
+                        for arg in &mut args.args {
                             if let GenericArgument::Type(inner) = arg {
                                 *inner = self.look_through_anonymous_aliases(inner.clone());
                             }
@@ -3065,105 +3061,97 @@ impl<'a> TypeConverter<'a> {
         // We just use this as a hash key, essentially.
         let cpp_definition = self.original_name_map.type_to_cpp(rs_definition)?;
         let e = self.concrete_templates.get(&cpp_definition);
-        match e {
-            Some(tn) => {
-                if let Some(found @ None) = self.found_definitions.get_mut(tn) {
-                    *found = Some(rs_definition.clone());
-                }
-                Ok((tn.clone(), None))
+        if let Some(tn) = e {
+            if let Some(found @ None) = self.found_definitions.get_mut(tn) {
+                *found = Some(rs_definition.clone());
             }
-            None => {
-                // Another block's type, which this one declares and makes
-                // nothing of.
-                if let Some(imported) = self.import_for(rs_definition) {
-                    self.concrete_templates
-                        .insert(cpp_definition, imported.clone());
-                    return Ok((imported, None));
-                }
-                let directive_name = self.directive_name_for(rs_definition);
-                // Another spelling of the type a directive named made it
-                // already, in this phase or an earlier one.
-                if let Some((name, identity)) = &directive_name {
-                    let made = self
-                        .concrete_templates
-                        .values()
-                        .find(|made| {
-                            made.get_namespace().is_empty() && made.get_final_item() == name
-                        })
-                        .cloned();
-                    if let Some(made) = made {
-                        if self.identity_of_made(&made) != Some(identity) {
-                            return Err(ConvertErrorFromCpp::ConcreteNameOfAnotherType(
-                                name.clone(),
-                            ));
-                        }
-                        self.concrete_templates.insert(cpp_definition, made.clone());
-                        return Ok((made, None));
-                    }
-                }
-                let synthetic_ident = match directive_name {
-                    Some((name, identity)) => {
-                        self.directive_identities
-                            .insert(QualifiedName::new_from_cpp_name(&name), identity);
-                        name
-                    }
-                    None => self.generated_concrete_name(&cpp_definition, provenance, count),
-                };
-                // The arguments are read here, before anything converts them,
-                // because this is the only place they are looked at at all: a
-                // later phase finds this instantiation by name in
-                // `concrete_templates` and never sees what it was built from.
-                let incomplete_argument = self.incomplete_argument_of(rs_definition);
-                let holder_surface = match provenance {
-                    ConcreteProvenance::Written | ConcreteProvenance::Directive => None,
-                    ConcreteProvenance::CanonicalSpecialization => 'surface: {
-                        let Some(container) =
-                            canonical_template(rs_definition, &cpp_definition).map()
-                        else {
-                            break 'surface None;
-                        };
-                        let lookup = self.map_lookup(rs_definition, container);
-                        let lookup = match key_class(rs_definition, container) {
-                            Some((key, key_cpp)) => MapLookup::KeyUnsettled {
-                                key,
-                                key_cpp,
-                                container,
-                                lookup: Box::new(lookup),
-                            },
-                            None => lookup,
-                        };
-                        Some(HolderSurface::Map {
-                            lookup,
-                            container,
-                            construction: construction(rs_definition, container),
-                        })
-                    }
-                };
-                let api = UnanalyzedApi::ConcreteType {
-                    name: ApiName::new_in_root_namespace(make_ident(synthetic_ident)),
-                    cpp_definition: cpp_definition.clone(),
-                    rs_definition: Some(Box::new(rs_definition.clone().into())),
-                    holder_surface,
-                    constructor_and_allocator_deps: Vec::new(),
-                    incomplete_argument: incomplete_argument.clone(),
-                    provenance,
-                    std_container: None,
-                };
-                if provenance == ConcreteProvenance::CanonicalSpecialization {
-                    self.canonical_specializations.insert(
-                        api.name().clone(),
-                        canonical_template(rs_definition, &cpp_definition),
-                    );
-                }
-                if let Some(argument) = incomplete_argument {
-                    self.instantiations_on_incomplete_types
-                        .insert(api.name().clone(), argument);
-                }
-                self.note_pair(rs_definition, api.name());
+            Ok((tn.clone(), None))
+        } else {
+            // Another block's type, which this one declares and makes
+            // nothing of.
+            if let Some(imported) = self.import_for(rs_definition) {
                 self.concrete_templates
-                    .insert(cpp_definition, api.name().clone());
-                Ok((api.name().clone(), Some(api)))
+                    .insert(cpp_definition, imported.clone());
+                return Ok((imported, None));
             }
+            let directive_name = self.directive_name_for(rs_definition);
+            // Another spelling of the type a directive named made it
+            // already, in this phase or an earlier one.
+            if let Some((name, identity)) = &directive_name {
+                let made = self
+                    .concrete_templates
+                    .values()
+                    .find(|made| made.get_namespace().is_empty() && made.get_final_item() == name)
+                    .cloned();
+                if let Some(made) = made {
+                    if self.identity_of_made(&made) != Some(identity) {
+                        return Err(ConvertErrorFromCpp::ConcreteNameOfAnotherType(name.clone()));
+                    }
+                    self.concrete_templates.insert(cpp_definition, made.clone());
+                    return Ok((made, None));
+                }
+            }
+            let synthetic_ident = match directive_name {
+                Some((name, identity)) => {
+                    self.directive_identities
+                        .insert(QualifiedName::new_from_cpp_name(&name), identity);
+                    name
+                }
+                None => self.generated_concrete_name(&cpp_definition, provenance, count),
+            };
+            // The arguments are read here, before anything converts them,
+            // because this is the only place they are looked at at all: a
+            // later phase finds this instantiation by name in
+            // `concrete_templates` and never sees what it was built from.
+            let incomplete_argument = self.incomplete_argument_of(rs_definition);
+            let holder_surface = match provenance {
+                ConcreteProvenance::Written | ConcreteProvenance::Directive => None,
+                ConcreteProvenance::CanonicalSpecialization => 'surface: {
+                    let Some(container) = canonical_template(rs_definition, &cpp_definition).map()
+                    else {
+                        break 'surface None;
+                    };
+                    let lookup = self.map_lookup(rs_definition, container);
+                    let lookup = match key_class(rs_definition, container) {
+                        Some((key, key_cpp)) => MapLookup::KeyUnsettled {
+                            key,
+                            key_cpp,
+                            container,
+                            lookup: Box::new(lookup),
+                        },
+                        None => lookup,
+                    };
+                    Some(HolderSurface::Map {
+                        lookup,
+                        container,
+                        construction: construction(rs_definition, container),
+                    })
+                }
+            };
+            let api = UnanalyzedApi::ConcreteType {
+                name: ApiName::new_in_root_namespace(make_ident(synthetic_ident)),
+                cpp_definition: cpp_definition.clone(),
+                rs_definition: Some(Box::new(rs_definition.clone().into())),
+                holder_surface,
+                constructor_and_allocator_deps: Vec::new(),
+                incomplete_argument: incomplete_argument.clone(),
+                provenance,
+                std_container: None,
+            };
+            if provenance == ConcreteProvenance::CanonicalSpecialization {
+                self.canonical_specializations.insert(
+                    api.name().clone(),
+                    canonical_template(rs_definition, &cpp_definition),
+                );
+            }
+            if let Some(argument) = incomplete_argument {
+                self.instantiations_on_incomplete_types
+                    .insert(api.name().clone(), argument);
+            }
+            self.note_pair(rs_definition, api.name());
+            self.concrete_templates
+                .insert(cpp_definition, api.name().clone());
+            Ok((api.name().clone(), Some(api)))
         }
     }
 
@@ -3181,7 +3169,7 @@ impl<'a> TypeConverter<'a> {
         let Type::Path(inner_path) = &inner else {
             return Ok(None);
         };
-        if !known_types().is_identity_template(&QualifiedName::from_type_path(inner_path)) {
+        if !TypeDatabase::is_identity_template(&QualifiedName::from_type_path(inner_path)) {
             return Ok(None);
         }
         let own = self.original_name_map.type_to_cpp(&inner)?;
@@ -3435,9 +3423,8 @@ impl<'a> TypeConverter<'a> {
                                 .is_subclass_holder(&inner_qn.get_final_ident().to_string())
                             {
                                 return Ok(TypeKind::SubclassHolder(inner_qn.get_final_ident()));
-                            } else {
-                                return Ok(TypeKind::Regular);
                             }
+                            return Ok(TypeKind::Regular);
                         }
                         CxxGenericType::CppUniquePtr => {
                             if !known_types().permissible_within_unique_ptr(&inner_qn) {
@@ -3463,7 +3450,7 @@ impl<'a> TypeConverter<'a> {
                                 return Err(ConvertErrorFromCpp::GenericsWithinVector);
                             }
                         }
-                        _ => {}
+                        CxxGenericType::Not => {}
                     }
                 }
                 _ => {
@@ -3803,7 +3790,7 @@ fn sibling_shared_ptr(typ: &TypePath) -> TypePath {
 /// Processing functions sometimes results in new types being materialized.
 /// These types haven't been through the analysis phases (chicken and egg
 /// problem) but fortunately, don't need to. We need to keep the type
-/// system happy by adding an [ApiAnalysis] but in practice, for the sorts
+/// system happy by adding an [`ApiAnalysis`] but in practice, for the sorts
 /// of things that get created, it's always blank.
 /// Put onto each holder the accessor surface a conversion worked out for it
 /// after it already existed.
@@ -3818,7 +3805,7 @@ fn sibling_shared_ptr(typ: &TypePath) -> TypePath {
 ///
 /// A holder which already has a surface keeps it, which is the rule
 /// [`TypeConverter::manufacture_holder`] follows for the holders it makes.
-pub(crate) fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
+pub fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
     type_converter: &mut TypeConverter,
     apis: ApiVec<P>,
 ) -> ApiVec<P> {
@@ -3855,7 +3842,7 @@ pub(crate) fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
         .collect()
 }
 
-pub(crate) fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
+pub fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
     match api {
         Api::ConcreteType {
             name,
@@ -3880,7 +3867,7 @@ pub(crate) fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
         _ => panic!("Function analysis created an unexpected type of extra API"),
     }
 }
-pub(crate) trait TypedefTarget {
+pub trait TypedefTarget {
     fn get_target(&self) -> Option<TypedefTargetInfo>;
 }
 
@@ -3905,7 +3892,7 @@ impl TypedefTarget for TypedefAnalysis {
     }
 }
 
-pub(crate) fn find_types<A: AnalysisPhase>(apis: &ApiVec<A>) -> HashSet<QualifiedName> {
+pub fn find_types<A: AnalysisPhase>(apis: &ApiVec<A>) -> HashSet<QualifiedName> {
     apis.iter()
         .filter_map(|api| match api {
             Api::ForwardDeclaration { .. }
@@ -4067,9 +4054,9 @@ fn nested_bindgen_paths(typ: &TypePath) -> Vec<TypePath> {
         }
     }
     let mut collect = Collect(Vec::new());
-    for segment in typ.path.segments.iter() {
+    for segment in &typ.path.segments {
         if let PathArguments::AngleBracketed(args) = &segment.arguments {
-            for arg in args.args.iter() {
+            for arg in &args.args {
                 if let GenericArgument::Type(arg) = arg {
                     collect.visit_type_mut(&mut arg.clone());
                 }
@@ -4119,7 +4106,7 @@ fn identity_template_argument_within(typ: &TypePath, bare: bool) -> Option<Quali
                 return None;
             };
             let qn = QualifiedName::from_type_path(arg);
-            if known_types().is_identity_template(&qn)
+            if TypeDatabase::is_identity_template(&qn)
                 && !(bare && arg.path.segments.iter().any(|s| !s.arguments.is_empty()))
             {
                 return Some(qn);
@@ -4130,7 +4117,7 @@ fn identity_template_argument_within(typ: &TypePath, bare: bool) -> Option<Quali
 
 /// What [`TypeConverter::member_qualification`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemberQualification {
+pub enum MemberQualification {
     Plain,
     Reference,
     Volatile,

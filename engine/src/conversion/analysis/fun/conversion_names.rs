@@ -105,7 +105,7 @@ fn is_keyword(word: &str) -> bool {
 /// alone. `None` for a spelling which cannot follow `operator` or which holds
 /// something unrecognised: a pointer or reference to a function or an array,
 /// a type in an unnamed namespace, anything with a parenthesis or a bracket.
-pub(crate) fn globally_qualified(spelling: &str) -> Option<String> {
+pub fn globally_qualified(spelling: &str) -> Option<String> {
     let (tokens, skipped) = tokenize(spelling);
     if skipped || tokens.is_empty() {
         return None;
@@ -244,7 +244,7 @@ pub(super) fn conversion_names<'a>(
 
 /// A spelling with no space beside punctuation, so that `const Unit &` and
 /// `const Unit&` compare equal.
-pub(crate) fn compact(spelling: &str) -> String {
+pub fn compact(spelling: &str) -> String {
     let mut out = String::new();
     let mut pending_space = false;
     for c in spelling.chars() {
@@ -266,7 +266,7 @@ pub(crate) fn compact(spelling: &str) -> String {
 /// type, as the declaration spells it or as the canonical type, each with or
 /// without the spaces beside punctuation. A typedef and the type it names
 /// declare conversion functions to one type, so either names it.
-pub(crate) fn conversion_function_names(target: &ConversionTarget) -> Vec<String> {
+pub fn conversion_function_names(target: &ConversionTarget) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for spelling in [&target.written, &target.canonical] {
         for name in [

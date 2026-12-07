@@ -29,7 +29,7 @@ use super::specializations::{cpp_name_parts, marker_parts};
 
 /// One C++ type, the same for every spelling of it which bindgen marked.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct InstantiationIdentity(String);
+pub struct InstantiationIdentity(String);
 
 impl InstantiationIdentity {
     #[cfg(test)]
@@ -43,7 +43,7 @@ impl InstantiationIdentity {
 /// written back as. A written form two different instantiations share - a
 /// template bindgen writes without arguments - has none.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct WrittenIdentities(HashMap<String, Option<InstantiationIdentity>>);
+pub struct WrittenIdentities(HashMap<String, Option<InstantiationIdentity>>);
 
 impl WrittenIdentities {
     pub(crate) fn record(&mut self, written: &Type, identity: InstantiationIdentity) {
@@ -79,7 +79,7 @@ fn key(typ: &TypePath) -> String {
 }
 
 /// What [`identity_of`] may look up beyond the type in front of it.
-pub(crate) trait IdentityFacts {
+pub trait IdentityFacts {
     fn written(&self) -> &WrittenIdentities;
     /// The target bindgen wrote for the alias `name`, if it is one.
     fn alias_target(&self, name: &QualifiedName) -> Option<&Type>;
@@ -96,12 +96,12 @@ impl IdentityFacts for WrittenIdentities {
 
 /// The identity of `ty`, which is a marker, a completed instantiation or one
 /// bindgen wrote back.
-pub(crate) fn identity_of(ty: &Type, facts: &dyn IdentityFacts) -> InstantiationIdentity {
+pub fn identity_of(ty: &Type, facts: &dyn IdentityFacts) -> InstantiationIdentity {
     InstantiationIdentity(render(ty, facts, &mut HashSet::new()))
 }
 
 /// The identity of the marker `written`, `arguments`.
-pub(crate) fn identity_of_marker(written: &Type, arguments: &Type) -> InstantiationIdentity {
+pub fn identity_of_marker(written: &Type, arguments: &Type) -> InstantiationIdentity {
     InstantiationIdentity(render_marker(
         written,
         arguments,
@@ -149,7 +149,7 @@ fn render(ty: &Type, facts: &dyn IdentityFacts, seen: &mut HashSet<QualifiedName
                     .collect(),
                 _ => Vec::new(),
             };
-            with_arguments(typ, arguments)
+            with_arguments(typ, &arguments)
         }
         Type::Ptr(ptr) => format!(
             "{}({})",
@@ -184,11 +184,11 @@ fn render_marker(
     match (written, arguments) {
         (Type::Path(written), Type::Tuple(arguments)) => with_arguments(
             written,
-            arguments
+            &arguments
                 .elems
                 .iter()
                 .map(|argument| render(argument, facts, seen))
-                .collect(),
+                .collect::<Vec<_>>(),
         ),
         _ => written.to_token_stream().to_string(),
     }
@@ -196,7 +196,7 @@ fn render_marker(
 
 /// The template `typ` names, by bindgen's path to it, applied to
 /// `arguments`; a path without arguments where there are none.
-fn with_arguments(typ: &TypePath, arguments: Vec<String>) -> String {
+fn with_arguments(typ: &TypePath, arguments: &[String]) -> String {
     let template = typ
         .path
         .segments

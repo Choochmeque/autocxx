@@ -24,11 +24,11 @@ use syn::{GenericParam, Generics, Ident, Path, TypeParamBound, WherePredicate};
 
 /// The prefix bindgen gives such a trait. The name it looks up is the rest of
 /// it, so `__bindgen_has_inner_type_value_type` is the trait for `value_type`.
-pub(crate) const INNER_TYPE_TRAIT_PREFIX: &str = "__bindgen_has_inner_type_";
+pub const INNER_TYPE_TRAIT_PREFIX: &str = "__bindgen_has_inner_type_";
 
 /// The inner-type trait a path names, however bindgen spelled the path: bare
 /// from inside its root module, or through that module from anywhere else.
-pub(crate) fn inner_type_trait_named(path: &Path) -> Option<Ident> {
+pub fn inner_type_trait_named(path: &Path) -> Option<Ident> {
     if path.leading_colon.is_some() {
         return None;
     }
@@ -50,7 +50,7 @@ pub(crate) fn inner_type_trait_named(path: &Path) -> Option<Ident> {
 
 /// The inner type a trait of this name looks up: `value_type` for
 /// `__bindgen_has_inner_type_value_type`.
-pub(crate) fn inner_type_looked_up(trait_name: &Ident) -> String {
+pub fn inner_type_looked_up(trait_name: &Ident) -> String {
     trait_name
         .to_string()
         .trim_start_matches(INNER_TYPE_TRAIT_PREFIX)
@@ -62,7 +62,7 @@ pub(crate) fn inner_type_looked_up(trait_name: &Ident) -> String {
 ///
 /// Empty for a parameter with no such bound, so the result is as long as the
 /// parameter list and can be indexed by the position of a template argument.
-pub(crate) fn inner_types_required_of_params(generics: &Generics) -> Vec<Vec<String>> {
+pub fn inner_types_required_of_params(generics: &Generics) -> Vec<Vec<String>> {
     let params: Vec<&Ident> = generics
         .params
         .iter()
@@ -105,19 +105,22 @@ mod tests {
     use super::*;
     use syn::parse_quote;
 
-    fn required_of(item: syn::ItemStruct) -> Vec<Vec<String>> {
+    fn required_of(item: &syn::ItemStruct) -> Vec<Vec<String>> {
         inner_types_required_of_params(&item.generics)
     }
 
     #[test]
     fn no_parameters_needs_nothing() {
-        assert!(required_of(parse_quote! { struct A { a: u8 } }).is_empty());
+        assert_eq!(
+            required_of(&parse_quote! { struct A { a: u8 } }),
+            Vec::<Vec<String>>::new()
+        );
     }
 
     #[test]
     fn an_unbounded_parameter_needs_nothing() {
         assert_eq!(
-            required_of(parse_quote! { struct A<T> { a: T } }),
+            required_of(&parse_quote! { struct A<T> { a: T } }),
             vec![Vec::<String>::new()]
         );
     }
@@ -125,7 +128,7 @@ mod tests {
     #[test]
     fn a_bound_is_read_through_the_root_module() {
         assert_eq!(
-            required_of(parse_quote! {
+            required_of(&parse_quote! {
                 struct A<T> where T: root::__bindgen_has_inner_type_value_type { a: T }
             }),
             vec![vec!["value_type".to_string()]]
@@ -135,7 +138,7 @@ mod tests {
     #[test]
     fn a_bare_bound_is_read_too() {
         assert_eq!(
-            required_of(parse_quote! {
+            required_of(&parse_quote! {
                 struct A<T> where T: __bindgen_has_inner_type_size_type { a: T }
             }),
             vec![vec!["size_type".to_string()]]
@@ -145,7 +148,7 @@ mod tests {
     #[test]
     fn each_parameter_is_answered_at_its_own_position() {
         assert_eq!(
-            required_of(parse_quote! {
+            required_of(&parse_quote! {
                 struct A<T, U, V>
                 where
                     V: root::__bindgen_has_inner_type_value_type,
@@ -159,7 +162,7 @@ mod tests {
     #[test]
     fn two_inner_types_of_one_parameter_are_both_kept() {
         assert_eq!(
-            required_of(parse_quote! {
+            required_of(&parse_quote! {
                 struct A<T>
                 where
                     T: root::__bindgen_has_inner_type_value_type
@@ -173,7 +176,7 @@ mod tests {
     #[test]
     fn an_unrelated_bound_is_not_one_of_these() {
         assert_eq!(
-            required_of(parse_quote! { struct A<T> where T: Clone { a: T } }),
+            required_of(&parse_quote! { struct A<T> where T: Clone { a: T } }),
             vec![Vec::<String>::new()]
         );
     }
@@ -181,7 +184,7 @@ mod tests {
     #[test]
     fn a_lifetime_is_not_a_type_parameter() {
         assert_eq!(
-            required_of(parse_quote! {
+            required_of(&parse_quote! {
                 struct A<'a, T> where T: root::__bindgen_has_inner_type_value_type { a: &'a T }
             }),
             vec![vec!["value_type".to_string()]]

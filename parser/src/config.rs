@@ -52,14 +52,14 @@ pub enum UnsafePolicy {
 impl Parse for UnsafePolicy {
     fn parse(input: ParseStream) -> ParseResult<Self> {
         if input.parse::<Option<Token![unsafe]>>()?.is_some() {
-            return Ok(UnsafePolicy::AllFunctionsSafe);
+            return Ok(Self::AllFunctionsSafe);
         }
         let r = match input.parse::<Option<syn::Ident>>()? {
             Some(id) => {
                 if id == "unsafe_ffi" {
-                    Ok(UnsafePolicy::AllFunctionsSafe)
+                    Ok(Self::AllFunctionsSafe)
                 } else if id == "unsafe_references_wrapped" {
-                    Ok(UnsafePolicy::ReferencesWrappedAllFunctionsSafe)
+                    Ok(Self::ReferencesWrappedAllFunctionsSafe)
                 } else {
                     Err(syn::Error::new(
                         id.span(),
@@ -67,7 +67,7 @@ impl Parse for UnsafePolicy {
                     ))
                 }
             }
-            None => Ok(UnsafePolicy::AllFunctionsUnsafe),
+            None => Ok(Self::AllFunctionsUnsafe),
         };
         if !input.is_empty() {
             return Err(syn::Error::new(
@@ -81,18 +81,19 @@ impl Parse for UnsafePolicy {
 
 impl ToTokens for UnsafePolicy {
     fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
-        if *self == UnsafePolicy::AllFunctionsSafe {
-            tokens.extend(quote! { unsafe })
-        } else if *self == UnsafePolicy::ReferencesWrappedAllFunctionsSafe {
-            tokens.extend(quote! { unsafe_references_wrapped })
+        if *self == Self::AllFunctionsSafe {
+            tokens.extend(quote! { unsafe });
+        } else if *self == Self::ReferencesWrappedAllFunctionsSafe {
+            tokens.extend(quote! { unsafe_references_wrapped });
         }
     }
 }
 
 impl UnsafePolicy {
     /// Whether we are treating C++ references as a different thing from Rust
-    /// references and therefore have to generate lots of code for a CppRef type
-    pub fn requires_cpprefs(&self) -> bool {
+    /// references and therefore have to generate lots of code for a `CppRef` type
+    #[must_use]
+    pub const fn requires_cpprefs(&self) -> bool {
         matches!(self, Self::ReferencesWrappedAllFunctionsSafe)
     }
 }
@@ -111,8 +112,8 @@ impl AllowlistEntry {
     /// [`bindgen_spellings`].
     fn to_bindgen_items(&self) -> Box<dyn Iterator<Item = String>> {
         match self {
-            AllowlistEntry::Item(i) => Box::new(bindgen_spellings(i.clone())),
-            AllowlistEntry::Namespace(ns) => Box::new(std::iter::once(format!("{ns}::.*"))),
+            Self::Item(i) => Box::new(bindgen_spellings(i)),
+            Self::Namespace(ns) => Box::new(std::iter::once(format!("{ns}::.*"))),
         }
     }
 }
@@ -126,8 +127,11 @@ impl AllowlistEntry {
 /// every split: for `a::b::c` that is `a::b::c`, `a::b_c` and `a_b_c`. Only
 /// one can match anything, and an allowlist entry which matches nothing costs
 /// nothing. See google/autocxx#1422.
-fn bindgen_spellings(item: String) -> impl Iterator<Item = String> {
-    let segments: Vec<String> = item.split("::").map(|s| s.to_string()).collect();
+fn bindgen_spellings(item: &str) -> impl Iterator<Item = String> {
+    let segments: Vec<String> = item
+        .split("::")
+        .map(std::string::ToString::to_string)
+        .collect();
     // Split point `k` treats everything from segment `k` on as one nested
     // type name, so those segments join with `_` and the namespaces before
     // them keep their `::`. `k == segments.len() - 1` reproduces what the
@@ -154,13 +158,14 @@ fn bindgen_spellings(item: String) -> impl Iterator<Item = String> {
 /// A name may also be written without its namespaces, which is the latitude
 /// `throws!` gives and carries the same cost: a short name claims every
 /// template of that name, in every namespace.
+#[must_use]
 pub fn name_matches_directive(cpp_name: &str, directive: &str) -> bool {
     // Both sides are split, not just the directive: the name a template is
     // known by is bindgen's where a conversion asks, and C++'s where it was
     // rebuilt from a `concrete!` expression, and a directive written either way
     // means the same template.
-    let candidates: Vec<String> = bindgen_spellings(cpp_name.to_string()).collect();
-    bindgen_spellings(directive.to_string()).any(|spelling| {
+    let candidates: Vec<String> = bindgen_spellings(cpp_name).collect();
+    bindgen_spellings(directive).any(|spelling| {
         candidates.iter().any(|candidate| {
             *candidate == spelling || candidate.ends_with(&format!("::{spelling}"))
         })
@@ -250,6 +255,7 @@ pub enum ThrowsDesignation {
 impl ThrowsDesignation {
     /// The designation of a function asked about under several names: a
     /// request naming it under any of them outweighs wildcards.
+    #[must_use]
     pub fn strongest(a: Option<Self>, b: Option<Self>) -> Option<Self> {
         match (a, b) {
             (Some(named @ Self::Named(_)), _) | (_, Some(named @ Self::Named(_))) => Some(named),
@@ -261,7 +267,7 @@ impl ThrowsDesignation {
 /// Refuses a `throws!` request with a `*` anywhere but in the two places
 /// [`throws_request_matches`] reads one, or in the name of an operator, such as
 /// a conversion operator to a pointer.
-pub(crate) fn check_throws_request(request: &str) -> Result<(), String> {
+pub fn check_throws_request(request: &str) -> Result<(), String> {
     let in_operator_name = !request.ends_with(THROWS_SCOPE_SUFFIX)
         && request
             .find("operator")
@@ -351,7 +357,8 @@ impl DirectiveList {
         self.0.iter().map(|request| request.text.as_str())
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
@@ -408,7 +415,7 @@ impl DirectiveList {
 /// archives: it feeds the hasher nothing while empty, so a block which does not
 /// use the directive keeps the hash it had before the directive existed.
 #[derive(Debug, Default)]
-pub(crate) struct AddedDirectiveList(pub(crate) DirectiveList);
+pub struct AddedDirectiveList(pub(crate) DirectiveList);
 
 impl Hash for AddedDirectiveList {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -422,7 +429,7 @@ impl Hash for AddedDirectiveList {
 /// empty, also feeds the hasher the directive's name, so that a block
 /// registering a class never hashes like one writing a `movable!` of it.
 #[derive(Debug, Default)]
-pub(crate) struct ExceptionClassList(pub(crate) DirectiveList);
+pub struct ExceptionClassList(pub(crate) DirectiveList);
 
 impl Hash for ExceptionClassList {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -436,7 +443,7 @@ impl Hash for ExceptionClassList {
 /// The `iterable!` requests: an [`AddedDirectiveList`] which, when not empty,
 /// also feeds the hasher the directive's name, as [`ExceptionClassList`] does.
 #[derive(Debug, Default)]
-pub(crate) struct IterableList(pub(crate) DirectiveList);
+pub struct IterableList(pub(crate) DirectiveList);
 
 impl Hash for IterableList {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -527,10 +534,9 @@ impl BorrowSourceList {
                 Some(_) => {}
             }
         }
-        match found {
-            None => BorrowSourceMatch::None,
-            Some(source) => BorrowSourceMatch::One(source.clone()),
-        }
+        found.map_or(BorrowSourceMatch::None, |source| {
+            BorrowSourceMatch::One(source.clone())
+        })
     }
 
     /// Every request, as written. For a caller which hands the whole list
@@ -616,6 +622,7 @@ impl CallbackList {
     }
 
     /// The function name of the request at `index`, as written.
+    #[must_use]
     pub fn function(&self, index: usize) -> &str {
         self.functions.iter().nth(index).unwrap_or_default()
     }
@@ -653,26 +660,26 @@ pub enum AllowlistErr {
 impl Allowlist {
     pub fn push(&mut self, item: AllowlistEntry) -> Result<(), AllowlistErr> {
         match self {
-            Allowlist::Unspecified(ref mut uncommitted_list) => {
+            Self::Unspecified(ref mut uncommitted_list) => {
                 let new_list = uncommitted_list
                     .drain(..)
                     .chain(std::iter::once(item))
                     .collect();
-                *self = Allowlist::Specific(new_list);
+                *self = Self::Specific(new_list);
             }
-            Allowlist::All => {
+            Self::All => {
                 return Err(AllowlistErr::ConflictingGenerateAndGenerateAll);
             }
-            Allowlist::Specific(list) => list.push(item),
-        };
+            Self::Specific(list) => list.push(item),
+        }
         Ok(())
     }
 
     pub(crate) fn set_all(&mut self) -> Result<(), AllowlistErr> {
-        if matches!(self, Allowlist::Specific(..)) {
+        if matches!(self, Self::Specific(..)) {
             return Err(AllowlistErr::ConflictingGenerateAndGenerateAll);
         }
-        *self = Allowlist::All;
+        *self = Self::All;
         Ok(())
     }
 }
@@ -680,7 +687,7 @@ impl Allowlist {
 #[allow(clippy::derivable_impls)] // nightly-only
 impl Default for Allowlist {
     fn default() -> Self {
-        Allowlist::Unspecified(Vec::new())
+        Self::Unspecified(Vec::new())
     }
 }
 
@@ -802,7 +809,7 @@ pub struct IncludeCppConfig {
 
 impl Parse for IncludeCppConfig {
     fn parse(input: ParseStream) -> ParseResult<Self> {
-        let mut config = IncludeCppConfig::default();
+        let mut config = Self::default();
 
         while !input.is_empty() {
             let has_hexathorpe = input.parse::<Option<syn::token::Pound>>()?.is_some();
@@ -845,16 +852,17 @@ impl IncludeCppConfig {
         self.pod_requests.iter()
     }
 
+    #[must_use]
     pub fn get_mod_name(&self) -> Ident {
         self.mod_name
-            .as_ref()
-            .cloned()
+            .clone()
             .unwrap_or_else(|| Ident::new("ffi", Span::call_site()))
     }
 
     /// Whether to avoid generating the standard helpful utility
     /// functions which we normally include in every mod.
-    pub fn exclude_utilities(&self) -> bool {
+    #[must_use]
+    pub const fn exclude_utilities(&self) -> bool {
         self.exclude_utilities
     }
 
@@ -889,7 +897,6 @@ impl IncludeCppConfig {
                         self.pod_requests
                             .iter()
                             .chain(self.exception_classes())
-                            .map(ToString::to_string)
                             .flat_map(bindgen_spellings),
                     )
                     .chain(self.active_utilities())
@@ -942,6 +949,7 @@ impl IncludeCppConfig {
     ///
     /// This second pass may seem redundant. But sometimes bindgen generates
     /// unnecessary stuff.
+    #[must_use]
     pub fn is_on_allowlist(&self, cpp_name: &str) -> bool {
         self.active_utilities().iter().any(|item| *item == cpp_name)
             || self.is_subclass_or_superclass(cpp_name)
@@ -996,6 +1004,7 @@ impl IncludeCppConfig {
     /// inside `Outer` is `Outer_MyPtr`. A directive may be written either way -
     /// `smart_pointer!("Outer::MyPtr")` is what C++ calls it - and may leave the
     /// namespaces off, as `throws!` may for a function.
+    #[must_use]
     pub fn is_smart_pointer_template(&self, cpp_name: &str) -> bool {
         // Deliberately not recorded: `confirm_smart_pointer_directives_obeyed`
         // already reports an unmatched `smart_pointer!`, and it asks a
@@ -1013,7 +1022,8 @@ impl IncludeCppConfig {
     }
 
     /// The `callback!` directives, as written.
-    pub fn callback_requests(&self) -> &CallbackList {
+    #[must_use]
+    pub const fn callback_requests(&self) -> &CallbackList {
         &self.callbacks
     }
 
@@ -1083,6 +1093,12 @@ impl IncludeCppConfig {
     }
 
     /// Everything `exception!` registers, in the order written.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a request [`ExceptionRequest::new`] refuses. Parsing the
+    /// `exception!` directive refuses those, so a parsed configuration holds
+    /// none.
     pub fn exception_requests(&self) -> impl Iterator<Item = ExceptionRequest<'_>> {
         self.exception_classes.0.iter().map(|request| {
             ExceptionRequest::new(request).expect("exception! refuses what it cannot register")
@@ -1136,6 +1152,7 @@ impl IncludeCppConfig {
     }
 
     /// The `enum_style!` a given C++ type was given, if any.
+    #[must_use]
     pub fn enum_style(&self, cpp_name: &str) -> Option<EnumStyle> {
         self.enum_styles.get(cpp_name)
     }
@@ -1152,6 +1169,7 @@ impl IncludeCppConfig {
     }
 
     /// Whether any `derive!` was written at all.
+    #[must_use]
     pub fn has_derives(&self) -> bool {
         !self.derives.is_empty()
     }
@@ -1178,6 +1196,7 @@ impl IncludeCppConfig {
     ///
     /// Only an archive key while the block is still as the user wrote it - see
     /// [`ConfigHash`].
+    #[must_use]
     pub fn get_hash(&self) -> ConfigHash {
         ConfigHash(stable_hash(self))
     }
@@ -1185,14 +1204,17 @@ impl IncludeCppConfig {
     /// In case there are multiple sets of ffi mods in a single binary,
     /// endeavor to return a name which can be used to make symbols
     /// unique.
+    #[must_use]
     pub fn uniquify_name_per_mod(&self, name: &str) -> String {
         format!("{}_{:#x}", name, self.get_hash().0)
     }
 
+    #[must_use]
     pub fn get_makestring_name(&self) -> String {
         self.uniquify_name_per_mod("autocxx_make_string")
     }
 
+    #[must_use]
     pub fn is_rust_type(&self, id: &Ident) -> bool {
         let id_string = id.to_string();
         self.is_rust_type_name(&id_string) || self.is_subclass_holder(&id_string)
@@ -1217,6 +1239,7 @@ impl IncludeCppConfig {
         uniquified.into_iter()
     }
 
+    #[must_use]
     pub fn is_subclass_holder(&self, id: &str) -> bool {
         self.subclasses
             .iter()
@@ -1235,8 +1258,7 @@ impl IncludeCppConfig {
             "autocxx-{}-gen.rs",
             self.mod_name
                 .as_ref()
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| "ffi-default".into())
+                .map_or_else(|| "ffi-default".into(), std::string::ToString::to_string)
         )
     }
 
@@ -1250,8 +1272,8 @@ impl IncludeCppConfig {
     /// to be confirmed, and six of them reached this codebase unconfirmed,
     /// among them `throws!`, whose silence costs a `std::terminate` rather
     /// than a missing binding.
-    fn name_matching_directives(&self) -> [(&'static str, &DirectiveList); 7] {
-        let IncludeCppConfig {
+    const fn name_matching_directives(&self) -> [(&'static str, &DirectiveList); 7] {
+        let Self {
             // Confirmed here, each against the query the conversion itself
             // asked. Three of these remove what they match, so this is the only
             // place the evidence still exists.
@@ -1329,6 +1351,7 @@ impl IncludeCppConfig {
     /// A `Vec` rather than an iterator so that the borrow of the `Cell`s ends
     /// here: the caller reports what is already decided, not a view which
     /// could still change under it.
+    #[must_use]
     pub fn unmatched_directives(&self) -> Vec<UnmatchedDirective> {
         self.name_matching_directives()
             .into_iter()
@@ -1377,7 +1400,7 @@ impl ToTokens for IncludeCppConfig {
             for output in directive.output(self) {
                 tokens.extend(quote! {
                     #hexathorpe #id #output
-                })
+                });
             }
         }
         for (id, directive) in &directives.need_exclamation {
@@ -1385,7 +1408,7 @@ impl ToTokens for IncludeCppConfig {
             for output in directive.output(self) {
                 tokens.extend(quote! {
                     #id ! (#output)
-                })
+                });
             }
         }
     }
@@ -1519,7 +1542,7 @@ mod parse_tests {
     }
 
     fn vec_of(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| name.to_string()).collect()
+        names.iter().map(std::string::ToString::to_string).collect()
     }
 
     /// Each `derive!` request with its traits written back out as strings,
@@ -1832,7 +1855,7 @@ mod parse_tests {
         let us: UnsafePolicy = parse_quote! {
             unsafe
         };
-        assert_eq!(us, UnsafePolicy::AllFunctionsSafe)
+        assert_eq!(us, UnsafePolicy::AllFunctionsSafe);
     }
 
     #[test]
@@ -1840,13 +1863,13 @@ mod parse_tests {
         let us: UnsafePolicy = parse_quote! {
             unsafe_ffi
         };
-        assert_eq!(us, UnsafePolicy::AllFunctionsSafe)
+        assert_eq!(us, UnsafePolicy::AllFunctionsSafe);
     }
 
     #[test]
     fn test_safety_safe() {
         let us: UnsafePolicy = parse_quote! {};
-        assert_eq!(us, UnsafePolicy::AllFunctionsUnsafe)
+        assert_eq!(us, UnsafePolicy::AllFunctionsUnsafe);
     }
 
     /// The archive key crosses a process boundary - `autocxx-gen` writes it and
@@ -1879,7 +1902,7 @@ mod parse_tests {
             #hexathorpe include "a.h"
             generate!("Foo")
         };
-        assert_eq!(plain.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        assert_eq!(plain.get_hash(), ConfigHash(0xdeb8_238f_4441_6b7b));
 
         let with_syn_types: IncludeCppConfig = parse_quote! {
             #hexathorpe include "a.h"
@@ -1893,11 +1916,11 @@ mod parse_tests {
             derive!("Foo", "Clone")
             enum_style!(BitfieldEnum, "Flags")
         };
-        assert_eq!(with_syn_types.get_hash(), ConfigHash(0x2aa913dcb2295b51));
+        assert_eq!(with_syn_types.get_hash(), ConfigHash(0x2aa9_13dc_b229_5b51));
         // The point of the second config is the `syn` types, so it is worth
         // knowing they are in there rather than silently dropped.
         assert!(!with_syn_types.extern_rust_funs.is_empty());
-        assert!(!with_syn_types.rust_types.is_empty());
+        assert_ne!(with_syn_types.rust_types, []);
         assert!(with_syn_types.mod_name.is_some());
 
         // And a third for the name-matching directive lists the two above
@@ -1916,7 +1939,10 @@ mod parse_tests {
             opaque!("Blob")
             returns_borrow_from!("Foo::set", "self")
         };
-        assert_eq!(directive_lists.get_hash(), ConfigHash(0x390ede57956b7071));
+        assert_eq!(
+            directive_lists.get_hash(),
+            ConfigHash(0x390e_de57_956b_7071)
+        );
     }
 
     /// `movable!` moves the hash where it is written and nowhere else: the
@@ -1929,7 +1955,7 @@ mod parse_tests {
             generate!("Foo")
             movable!("ns::V")
         };
-        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8_238f_4441_6b7b));
         let other: IncludeCppConfig = parse_quote! {
             #hexathorpe include "a.h"
             generate!("Foo")
@@ -1948,7 +1974,7 @@ mod parse_tests {
             generate!("Foo")
             exception!("ns::Error")
         };
-        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8_238f_4441_6b7b));
         let other: IncludeCppConfig = parse_quote! {
             #hexathorpe include "a.h"
             generate!("Foo")
@@ -2118,7 +2144,7 @@ mod parse_tests {
             generate!("Foo")
             iterable!("ns::Range")
         };
-        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8_238f_4441_6b7b));
         let other: IncludeCppConfig = parse_quote! {
             #hexathorpe include "a.h"
             generate!("Foo")
@@ -2647,7 +2673,7 @@ mod parse_tests {
             generate!("Foo")
             callback!("each", scope = call)
         };
-        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8_238f_4441_6b7b));
         let other: IncludeCppConfig = parse_quote! {
             #hexathorpe include "a.h"
             generate!("Foo")

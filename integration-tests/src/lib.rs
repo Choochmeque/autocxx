@@ -29,8 +29,8 @@ mod fixture;
 
 const KEEP_TEMPDIRS: bool = false;
 
-/// What the suite logs when `RUST_LOG` says nothing - env_logger's
-/// default-filter spec, in env_logger's own syntax, and overridden entirely by
+/// What the suite logs when `RUST_LOG` says nothing - `env_logger`'s
+/// default-filter spec, in `env_logger`'s own syntax, and overridden entirely by
 /// `RUST_LOG` the moment anyone sets it.
 ///
 /// The bare `warn` is the level everything gets; the named directives raise or
@@ -43,7 +43,7 @@ const KEEP_TEMPDIRS: bool = false;
 /// produces something like eighty-five thousand WARN lines from it and about
 /// five hundred INFO lines from everything else: "invalid type", "could not
 /// resolve type reference, falling back to opaque blob", "unhandled comp
-/// member (kind FriendDecl)", almost all of it bindgen's running commentary on
+/// member (kind `FriendDecl`)", almost all of it bindgen's running commentary on
 /// parsing the C++ standard library, which autocxx deliberately does not try to
 /// bind. A test which fails is then reported somewhere inside a hundred
 /// thousand lines of that. Nothing is being swept away permanently:
@@ -75,14 +75,25 @@ fn init_logging() {
 ///
 /// Writes nothing into this process's environment: the mdbook preprocessor
 /// calls this from several threads at once.
+///
+/// # Errors
+///
+/// Returns a [`TestError`] naming the step which failed: generating the
+/// bindings, building the C++ or the Rust, or a check of the generated code.
 pub fn doctest(cxx_code: &str, header_code: &str, rust_code: TokenStream) -> Result<(), TestError> {
     doctest_with_std(cxx_code, header_code, rust_code, None)
 }
 
 /// As [`doctest`], for an example which needs a C++ standard other than the
 /// C++14 the rest of the book is built at - `Some("c++17")` for one which
-/// mentions `std::string_view`, say. Both halves of the build are told, since
-/// nothing else makes them agree.
+/// mentions `std::string_view`, say.
+///
+/// Both halves of the build are told, since nothing else makes them agree.
+///
+/// # Errors
+///
+/// Returns a [`TestError`] naming the step which failed: generating the
+/// bindings, building the C++ or the Rust, or a check of the generated code.
 pub fn doctest_with_std(
     cxx_code: &str,
     header_code: &str,
@@ -193,6 +204,7 @@ fn warnings_are_errors_flag(target: &str) -> &'static str {
 /// separate runs, leaving `/WX` to make each fixture's own declared warning
 /// fatal. Deciding from the target instead keeps the scope and the `/WX` it
 /// answers to in step; no probe could be made to agree with `/WX` at all.
+#[must_use]
 pub fn make_msvc_warning_scope(warnings: &[u32]) -> Option<BuilderModifier> {
     Some(Box::new(MsvcWarningScope(msvc_warning_scope_flags(
         warnings,
@@ -370,8 +382,10 @@ mod flag_tests {
 }
 
 /// Environment variables telling generated code where to find its bindings, as
-/// name/value pairs. Applied to the process that builds the code, on top of a
-/// cleared set of `RS_FIND_KEYS` (the `AUTOCXX_RS*` variables).
+/// name/value pairs.
+///
+/// Applied to the process that builds the code, on top of a cleared set of
+/// `RS_FIND_KEYS` (the `AUTOCXX_RS*` variables).
 pub type RsFindEnv = Vec<(String, OsString)>;
 
 /// Works out the [`RsFindEnv`] for a build, given the temporary directory the
@@ -393,6 +407,15 @@ pub enum RsFindMode {
 }
 
 /// API to test building pre-generated files.
+///
+/// # Errors
+///
+/// Returns [`TestError::CppBuild`] or [`TestError::RsBuild`] when the C++ or
+/// the Rust fails to build.
+///
+/// # Panics
+///
+/// Panics if the target directory cannot be created inside `folder`.
 pub fn build_from_folder(
     folder: &Path,
     main_rs_file: &Path,
@@ -408,7 +431,7 @@ pub fn build_from_folder(
     // function's job to ask for what the engine's would have added. The Rust
     // half below is sanitized by `fixture_rustflags` either way.
     add_sanitizer_flags(&mut b);
-    for cpp_file in cpp_files.iter() {
+    for cpp_file in cpp_files {
         b.file(folder.join(cpp_file));
     }
     let b = configure_builder(&mut b)
@@ -553,16 +576,13 @@ impl LaneDirs {
     /// Two suite processes at once against one target directory share these
     /// lanes and are not supported. Within one `cargo test` invocation they
     /// cannot overlap: cargo runs test binaries one after another.
-    fn lanes() -> Vec<LaneDirs> {
+    fn lanes() -> Vec<Self> {
         let count = match std::env::var(LANES_VAR) {
             Ok(count) => count
                 .parse()
                 .unwrap_or_else(|err| panic!("{LANES_VAR} is not a number of lanes: {err}")),
-            Err(_) => DEFAULT_LANES.min(
-                std::thread::available_parallelism()
-                    .map(|threads| threads.get())
-                    .unwrap_or(1),
-            ),
+            Err(_) => DEFAULT_LANES
+                .min(std::thread::available_parallelism().map_or(1, std::num::NonZero::get)),
         };
         assert!(count > 0, "{LANES_VAR} has to leave at least one lane");
         // Under `tests`, so that emptying it - which is what anyone short of
@@ -575,7 +595,7 @@ impl LaneDirs {
             .map(|lane| {
                 let build_dir = lanes.join(lane.to_string());
                 std::fs::create_dir_all(&build_dir).unwrap();
-                LaneDirs {
+                Self {
                     temp_dir: tempdir().unwrap(),
                     build_dir,
                 }
@@ -921,6 +941,10 @@ fn write_to_file(tdir: &TempDir, filename: &str, content: &str) -> PathBuf {
 }
 
 /// A positive test, we expect to pass.
+///
+/// # Panics
+///
+/// Panics if the test fails.
 #[track_caller]
 pub fn run_test(
     cxx_code: &str,
@@ -940,15 +964,25 @@ pub fn run_test(
         "unsafe_ffi",
         None,
     )
-    .unwrap()
+    .unwrap();
 }
 
 // A trait for objects which can check the output of the code creation
 // process.
 pub trait CodeCheckerFns {
+    /// Checks the generated Rust.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TestError`] saying what the check found wrong.
     fn check_rust(&self, _rs: syn::File) -> Result<(), TestError> {
         Ok(())
     }
+    /// Checks the generated C++ files.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TestError`] saying what the check found wrong.
     fn check_cpp(&self, _cpp: &[PathBuf]) -> Result<(), TestError> {
         Ok(())
     }
@@ -975,6 +1009,10 @@ pub trait BuilderModifierFns {
 pub type BuilderModifier = Box<dyn BuilderModifierFns>;
 
 /// A positive test, we expect to pass.
+///
+/// # Panics
+///
+/// Panics if the test fails.
 #[allow(clippy::too_many_arguments)] // least typing for each test
 pub fn run_test_ex(
     cxx_code: &str,
@@ -996,7 +1034,7 @@ pub fn run_test_ex(
         "unsafe_ffi",
         None,
     )
-    .unwrap()
+    .unwrap();
 }
 
 pub fn run_generate_all_test(header_code: &str) {
@@ -1050,11 +1088,13 @@ pub fn run_test_expect_fail_with_error(
         generate,
         generate_pods,
         &[expected],
-    )
+    );
 }
 
 /// As [`run_test_expect_fail_with_error`], but insists on several things at
-/// once, for a diagnostic which no single substring pins down - a C++
+/// once.
+///
+/// This is for a diagnostic which no single substring pins down - a C++
 /// compiler's, say, where each compiler words the complaint differently and
 /// only the type and verb they have in common can be relied upon.
 pub fn run_test_expect_fail_with_errors(
@@ -1096,7 +1136,7 @@ pub fn run_test_expect_fail_with_error_ex(
         directives,
         None,
         &[expected],
-    )
+    );
 }
 
 /// As [`run_test_expect_fail_with_error_ex`], but insisting on several things
@@ -1201,26 +1241,27 @@ pub enum TestError {
 impl std::fmt::Debug for TestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TestError::AutoCxx(err) => write!(f, "AutoCxx({err:?})"),
-            TestError::CppBuild(diagnostics) => {
+            Self::AutoCxx(err) => write!(f, "AutoCxx({err:?})"),
+            Self::CppBuild(diagnostics) => {
                 write!(f, "CppBuild: the C++ failed to build:\n{diagnostics}")
             }
-            TestError::RsBuild(diagnostics) => {
+            Self::RsBuild(diagnostics) => {
                 write!(
                     f,
                     "RsBuild: the generated Rust failed to build:\n{diagnostics}"
                 )
             }
-            TestError::NoRs => write!(f, "NoRs"),
-            TestError::RsFileOpen(err) => write!(f, "RsFileOpen({err:?})"),
-            TestError::RsFileRead(err) => write!(f, "RsFileRead({err:?})"),
-            TestError::RsFileParse(err) => write!(f, "RsFileParse({err:?})"),
-            TestError::RsCodeExaminationFail(msg) => write!(f, "RsCodeExaminationFail({msg:?})"),
-            TestError::CppCodeExaminationFail => write!(f, "CppCodeExaminationFail"),
+            Self::NoRs => write!(f, "NoRs"),
+            Self::RsFileOpen(err) => write!(f, "RsFileOpen({err:?})"),
+            Self::RsFileRead(err) => write!(f, "RsFileRead({err:?})"),
+            Self::RsFileParse(err) => write!(f, "RsFileParse({err:?})"),
+            Self::RsCodeExaminationFail(msg) => write!(f, "RsCodeExaminationFail({msg:?})"),
+            Self::CppCodeExaminationFail => write!(f, "CppCodeExaminationFail"),
         }
     }
 }
 
+#[must_use]
 pub fn directives_from_lists(
     generate: &[&str],
     generate_pods: &[&str],
@@ -1243,6 +1284,13 @@ pub fn directives_from_lists(
     }
 }
 
+/// Generates bindings for `header_code`, builds them with `cxx_code` and runs
+/// `rust_code` against them.
+///
+/// # Errors
+///
+/// Returns a [`TestError`] naming the step which failed: generating the
+/// bindings, building the C++ or the Rust, or a check of the generated code.
 #[allow(clippy::too_many_arguments)] // least typing for each test
 pub fn do_run_test(
     cxx_code: &str,
@@ -1293,6 +1341,17 @@ impl BuilderContext for TestBuilderContext {
     }
 }
 
+/// As [`do_run_test`], with `rust_code` holding the whole `include_cpp!`
+/// block.
+///
+/// # Errors
+///
+/// Returns a [`TestError`] naming the step which failed: generating the
+/// bindings, building the C++ or the Rust, or a check of the generated code.
+///
+/// # Panics
+///
+/// Panics if the temporary directory or the files in it cannot be created.
 pub fn do_run_test_manual(
     cxx_code: &str,
     header_code: &str,
@@ -1300,10 +1359,11 @@ pub fn do_run_test_manual(
     builder_modifier: Option<BuilderModifier>,
     rust_code_checker: Option<CodeChecker>,
 ) -> Result<(), TestError> {
+    const HEADER_NAME: &str = "input.h";
+
     init_logging();
     let builder_modifier = consider_forcing_wrapper_generation(builder_modifier);
 
-    const HEADER_NAME: &str = "input.h";
     // Step 2: Write the C++ header snippet to a temp file
     let tdir = tempdir().unwrap();
     write_to_file(&tdir, HEADER_NAME, &format!("#pragma once\n{header_code}"));
@@ -1313,7 +1373,7 @@ pub fn do_run_test_manual(
         #[link(name="autocxx-demo")]
         extern "C" {}
     });
-    info!("Unexpanded Rust: {}", rust_code);
+    info!("Unexpanded Rust: {rust_code}");
 
     let write_rust_to_file = |ts: &TokenStream| -> PathBuf {
         // Step 3: Write the Rust code to a temp file
@@ -1388,7 +1448,7 @@ pub fn do_run_test_manual(
     Ok(())
 }
 
-/// If AUTOCXX_FORCE_WRAPPER_GENERATION is set, always force both C++
+/// If `AUTOCXX_FORCE_WRAPPER_GENERATION` is set, always force both C++
 /// and Rust side shims, for extra testing of obscure code paths.
 fn consider_forcing_wrapper_generation(
     existing_builder_modifier: Option<BuilderModifier>,

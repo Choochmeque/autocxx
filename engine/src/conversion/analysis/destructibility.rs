@@ -61,7 +61,7 @@ use crate::{
 /// particular it can't be done back in [`super::allocators`], which
 /// synthesizes the `MakeCppStorage` alloc/free pair before any of that is
 /// known.
-pub(crate) fn remove_ownership_of_non_destructible_types(
+pub fn remove_ownership_of_non_destructible_types(
     apis: ApiVec<FnPrePhase3>,
 ) -> ApiVec<FnPrePhase3> {
     let non_destructible: HashMap<QualifiedName, ConvertErrorFromCpp> = apis
@@ -225,7 +225,7 @@ pub(crate) fn remove_ownership_of_non_destructible_types(
                             analysis.ignore_reason = Err(ConvertErrorWithContext(err, Some(ctx)));
                         }
                     }
-                    _ => {}
+                    FnKind::TraitMethod { .. } => {}
                 }
             }
             api

@@ -15,15 +15,15 @@ mod ref_qualifier;
 mod shadowed_types;
 mod specializations;
 
-pub(crate) use function_signatures::{
+pub use function_signatures::{
     closure_referent, is_scalar as is_signature_scalar, read_and_strip_function_signatures,
     FunctionPointerKind, FunctionSignature, FunctionSignatures, ParamSignature, Passing,
     SignatureShape, SignatureTypeKind, UnsupportedSignature,
 };
-pub(crate) use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
-pub(crate) use parse_bindgen::{ParseBindgen, ParsedItems};
-pub(crate) use ref_qualifier::CppRefQualifier;
-pub(crate) use shadowed_types::find_shadowed_types;
-pub(crate) use specializations::{
+pub use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
+pub use parse_bindgen::{ParseBindgen, ParsedItems};
+pub use ref_qualifier::CppRefQualifier;
+pub use shadowed_types::find_shadowed_types;
+pub use specializations::{
     cpp_name_parts, items_for_analysis, strip_specialization_markers, TemplateFacts,
 };

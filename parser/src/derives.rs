@@ -33,7 +33,7 @@ impl std::hash::Hash for DeriveMap {
 }
 
 /// Why a `derive!` argument was rejected.
-pub(crate) enum DeriveError {
+pub enum DeriveError {
     /// The type name isn't a plain `::`-separated identifier path.
     NotAPlainName,
     /// This trait was already asked for on this type.
@@ -64,6 +64,7 @@ impl DeriveMap {
             .map(|(name, traits)| (name.as_str(), traits.as_slice()))
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

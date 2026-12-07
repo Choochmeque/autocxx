@@ -46,7 +46,7 @@ impl Parse for SubclassAttrs {
                     ))
                 }
                 None => {}
-            };
+            }
             let comma = input.parse::<Option<Comma>>()?;
             if comma.is_none() {
                 break;

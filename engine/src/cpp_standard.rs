@@ -29,7 +29,7 @@ use syn::{Expr, ExprLit, Item, ItemMod, Lit};
 /// The constant the parse records `__cplusplus` in. A name of autocxx's own,
 /// like the helpers its generated C++ declares, which a header declaring the
 /// same name would collide with.
-pub(crate) const PARSE_STANDARD_PROBE: &str = "autocxx_parse_standard_probe";
+pub const PARSE_STANDARD_PROBE: &str = "autocxx_parse_standard_probe";
 
 /// The value of `__cplusplus` from C++17 on.
 const CPLUSPLUS_17: u32 = 201703;
@@ -37,7 +37,7 @@ const CPLUSPLUS_17: u32 = 201703;
 /// What to append to the header bindgen parses. Marked unused because nothing
 /// uses it, which `-Wunused-const-variable` would otherwise report, and the
 /// caller's clang arguments may make that an error.
-pub(crate) fn parse_standard_probe() -> String {
+pub fn parse_standard_probe() -> String {
     format!("constexpr long {PARSE_STANDARD_PROBE} __attribute__((unused)) = __cplusplus;\n")
 }
 
@@ -45,7 +45,7 @@ pub(crate) fn parse_standard_probe() -> String {
 /// bindgen's output so that nothing downstream sees the constant.
 ///
 /// `None` where bindgen reported no such constant.
-pub(crate) fn take_parse_standard(bindings: &mut ItemMod) -> Option<u32> {
+pub fn take_parse_standard(bindings: &mut ItemMod) -> Option<u32> {
     let items = &mut bindings.content.as_mut()?.1;
     let root = items.iter_mut().find_map(|item| match item {
         Item::Mod(m) if m.ident == "root" => Some(m),
@@ -73,7 +73,7 @@ pub(crate) fn take_parse_standard(bindings: &mut ItemMod) -> Option<u32> {
 ///
 /// An unknown standard reads as "no": the refusal that answer leads to is the
 /// one autocxx gave before it read canonical types at all.
-pub(crate) fn exception_specifications_are_part_of_the_type(parse_cplusplus: Option<u32>) -> bool {
+pub fn exception_specifications_are_part_of_the_type(parse_cplusplus: Option<u32>) -> bool {
     parse_cplusplus.is_some_and(|value| value >= CPLUSPLUS_17)
 }
 

@@ -15,7 +15,7 @@ use std::{
 
 /// Type which knows how to write a .d file. All outputs depend on all
 /// dependencies.
-pub(crate) struct Depfile {
+pub struct Depfile {
     file: File,
     outputs: Vec<PathBuf>,
     dependencies: Vec<PathBuf>,
@@ -25,7 +25,7 @@ pub(crate) struct Depfile {
 impl Depfile {
     pub(crate) fn new(depfile: &Path) -> std::io::Result<Self> {
         let file = File::create(depfile)?;
-        let dir = depfile.parent().unwrap_or(Path::new(""));
+        let dir = depfile.parent().unwrap_or_else(|| Path::new(""));
         Ok(Self {
             file,
             outputs: Vec::new(),
@@ -39,11 +39,11 @@ impl Depfile {
     }
 
     pub(crate) fn add_dependency(&mut self, dependency: &Path) {
-        self.dependencies.push(dependency.to_path_buf())
+        self.dependencies.push(dependency.to_path_buf());
     }
 
     pub(crate) fn add_output(&mut self, output: &Path) {
-        self.outputs.push(output.to_path_buf())
+        self.outputs.push(output.to_path_buf());
     }
 
     pub(crate) fn write(&mut self) -> std::io::Result<()> {
@@ -60,7 +60,7 @@ impl Depfile {
             .collect::<std::io::Result<Vec<_>>>()?;
         for output in outputs {
             self.file
-                .write_all(format!("{output}: {dependency_list}\n\n").as_bytes())?
+                .write_all(format!("{output}: {dependency_list}\n\n").as_bytes())?;
         }
         Ok(())
     }

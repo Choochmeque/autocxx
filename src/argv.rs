@@ -34,11 +34,11 @@ pub enum ArgvError {
 impl fmt::Display for ArgvError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ArgvError::InteriorNul { index, position } => write!(
+            Self::InteriorNul { index, position } => write!(
                 f,
                 "argument {index} has a zero byte at offset {position}, so C would not see past it"
             ),
-            ArgvError::TooManyArguments { count } => {
+            Self::TooManyArguments { count } => {
                 write!(f, "{count} arguments is more than a C int can count")
             }
         }
@@ -129,7 +129,7 @@ impl ArgvHolder {
     pub fn new<S: AsRef<[u8]>>(args: impl IntoIterator<Item = S>) -> Result<Self, ArgvError> {
         // Built into the holder as we go, so that an early return frees
         // whatever has already been allocated.
-        let mut holder = ArgvHolder {
+        let mut holder = Self {
             argv: Vec::new(),
             owned: Vec::new(),
         };
@@ -143,7 +143,9 @@ impl ArgvHolder {
             storage.push(0);
             let storage = storage.into_boxed_slice();
             let len = storage.len();
-            holder.owned.push((Box::into_raw(storage) as *mut u8, len));
+            holder
+                .owned
+                .push((Box::into_raw(storage).cast::<u8>(), len));
         }
         if c_int::try_from(holder.owned.len()).is_err() {
             return Err(ArgvError::TooManyArguments {
@@ -164,7 +166,8 @@ impl ArgvHolder {
     /// This is `std::os::raw::c_int`, the plain integer a C declaration wants,
     /// not autocxx's [`crate::c_int`] newtype. A generated autocxx signature
     /// asking for the latter takes `autocxx::c_int(holder.argc())`.
-    pub fn argc(&self) -> c_int {
+    #[must_use]
+    pub const fn argc(&self) -> c_int {
         // The count was checked to fit in `new`, and nothing adds to it after.
         (self.argv.len() - 1) as c_int
     }
@@ -174,7 +177,7 @@ impl ArgvHolder {
     ///
     /// Taking `&mut self` because C is free to write through this - to the
     /// array, as `getopt` does, or to the strings it addresses.
-    pub fn argv(&mut self) -> *mut *mut c_char {
+    pub const fn argv(&mut self) -> *mut *mut c_char {
         self.argv.as_mut_ptr()
     }
 }
@@ -229,12 +232,10 @@ mod tests {
         // SAFETY: `argv` is the holder's own array, `argc` its length, and the
         // holder outlives this read.
         unsafe {
-            assert!(
-                (*argv.add(argc as usize)).is_null(),
-                "argv is not NULL-terminated"
-            );
+            let argc = usize::try_from(argc).expect("argc is not negative");
+            assert!((*argv.add(argc)).is_null(), "argv is not NULL-terminated");
             (0..argc)
-                .map(|i| CStr::from_ptr(*argv.add(i as usize)).to_bytes().to_vec())
+                .map(|i| CStr::from_ptr(*argv.add(i)).to_bytes().to_vec())
                 .collect()
         }
     }
@@ -355,9 +356,9 @@ mod tests {
         let argv = holder.argv();
         // SAFETY: the first entry is our own two-byte-plus-NUL allocation.
         unsafe {
-            assert_eq!(*(*argv) as u8, 0x80);
-            assert_eq!(*(*argv).add(1) as u8, 0x7f);
-            assert_eq!(*(*argv).add(2) as u8, 0);
+            assert_eq!((*(*argv)).to_ne_bytes(), [0x80]);
+            assert_eq!((*(*argv).add(1)).to_ne_bytes(), [0x7f]);
+            assert_eq!((*(*argv).add(2)).to_ne_bytes(), [0]);
         }
     }
 }

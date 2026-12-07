@@ -61,37 +61,35 @@ pub(super) enum SpecialMemberFound {
 impl SpecialMemberFound {
     /// Whether nobody may call it: for a destructor, which every class has,
     /// one C++ deleted.
-    pub(super) fn is_deleted(&self) -> bool {
+    pub(super) const fn is_deleted(self) -> bool {
         matches!(self, Self::NotPresent)
     }
 
     /// Returns whether code outside of subclasses can call this special member function.
-    pub fn callable_any(&self) -> bool {
+    pub const fn callable_any(self) -> bool {
         matches!(self, Self::Explicit(CppVisibility::Public) | Self::Implicit)
     }
 
     /// Returns whether code in a subclass can call this special member function.
-    pub fn callable_subclass(&self) -> bool {
+    pub const fn callable_subclass(self) -> bool {
         matches!(
             self,
-            Self::Explicit(CppVisibility::Public)
-                | Self::Explicit(CppVisibility::Protected)
-                | Self::Implicit
+            Self::Explicit(CppVisibility::Public | CppVisibility::Protected) | Self::Implicit
         )
     }
 
     /// Returns whether this exists at all. Note that this will return true even if it's private,
     /// which is generally not very useful, but does come into play for some rules around which
     /// default special member functions are deleted vs don't exist.
-    pub fn exists(&self) -> bool {
+    pub const fn exists(self) -> bool {
         matches!(self, Self::Explicit(_) | Self::Implicit)
     }
 
-    pub fn exists_implicit(&self) -> bool {
+    pub const fn exists_implicit(self) -> bool {
         matches!(self, Self::Implicit)
     }
 
-    pub fn exists_explicit(&self) -> bool {
+    pub const fn exists_explicit(self) -> bool {
         matches!(self, Self::Explicit(_))
     }
 }
@@ -103,7 +101,7 @@ impl SpecialMemberFound {
 /// docs, and every fact needed to explain it is right here in this analysis.
 /// See <https://github.com/google/autocxx/issues/1034>.
 #[derive(Debug, Clone)]
-pub(crate) enum WhyNoSpecialMember {
+pub enum WhyNoSpecialMember {
     /// autocxx doesn't understand some of this class's own bases or fields
     /// well enough to run C++'s rules, so it declined to guess. Describes the
     /// ones it couldn't work out, where it knows which they were.
@@ -252,7 +250,7 @@ impl WhyNoSpecialMember {
 /// constructors of its own, and so gets no implicit ones: those classes have
 /// visible constructors already, and a note on each of them would be noise.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct WhyNoConstructors {
+pub struct WhyNoConstructors {
     pub(crate) default_constructor: Option<WhyNoSpecialMember>,
     pub(crate) copy_constructor: Option<WhyNoSpecialMember>,
     pub(crate) move_constructor: Option<WhyNoSpecialMember>,
@@ -402,32 +400,32 @@ pub(super) struct ItemsFound {
 impl ItemsFound {
     /// Returns whether we should generate a default constructor wrapper, because bindgen won't do
     /// one for the implicit default constructor which exists.
-    pub(super) fn implicit_default_constructor_needed(&self) -> bool {
+    pub(super) const fn implicit_default_constructor_needed(&self) -> bool {
         self.default_constructor.exists_implicit()
     }
 
     /// Returns whether we should generate a wrapper for an implicitly declared
     /// `T(const T&)`, because bindgen won't do one.
-    pub(super) fn implicit_const_copy_constructor_needed(&self) -> bool {
+    pub(super) const fn implicit_const_copy_constructor_needed(&self) -> bool {
         self.const_copy_constructor.exists_implicit() && self.no_explicit_copy_constructor()
     }
 
     /// Whether the class declares a copy constructor of its own, of either
     /// shape, in which case bindgen has already given us a function for it.
-    fn no_explicit_copy_constructor(&self) -> bool {
+    const fn no_explicit_copy_constructor(&self) -> bool {
         !(self.const_copy_constructor.exists_explicit()
             || self.non_const_copy_constructor.exists_explicit())
     }
 
     /// Returns whether we should generate a move constructor wrapper, because bindgen won't do one
     /// for the implicit move constructor which exists.
-    pub(super) fn implicit_move_constructor_needed(&self) -> bool {
+    pub(super) const fn implicit_move_constructor_needed(&self) -> bool {
         self.move_constructor.exists_implicit()
     }
 
     /// Returns whether we should generate a destructor wrapper, because bindgen won't do one for
     /// the implicit destructor which exists.
-    pub(super) fn implicit_destructor_needed(&self) -> bool {
+    pub(super) const fn implicit_destructor_needed(&self) -> bool {
         self.destructor.exists_implicit()
     }
 }
@@ -471,7 +469,7 @@ enum ExplicitFound {
 }
 
 /// Whether this was declared `= default`.
-fn is_defaulted(explicit: Option<&ExplicitFound>) -> bool {
+const fn is_defaulted(explicit: Option<&ExplicitFound>) -> bool {
     matches!(explicit, Some(ExplicitFound::Defaulted(_)))
 }
 
@@ -479,7 +477,7 @@ fn is_defaulted(explicit: Option<&ExplicitFound>) -> bool {
 /// A `= default`ed one is a real declaration which bindgen has already given
 /// us a function for, and which may not be public; an absent one is implicit
 /// and always public.
-fn found_as_declared(explicit: Option<&ExplicitFound>) -> SpecialMemberFound {
+const fn found_as_declared(explicit: Option<&ExplicitFound>) -> SpecialMemberFound {
     match explicit {
         Some(ExplicitFound::Defaulted(visibility)) => SpecialMemberFound::Explicit(*visibility),
         _ => SpecialMemberFound::Implicit,
@@ -489,7 +487,7 @@ fn found_as_declared(explicit: Option<&ExplicitFound>) -> SpecialMemberFound {
 /// What to report for one of a pair of members - the const and non-const copy
 /// constructors - where the user wrote `= default` on at least one of them,
 /// and so said which of the two the class has.
-fn found_only_if_defaulted(explicit: Option<&ExplicitFound>) -> SpecialMemberFound {
+const fn found_only_if_defaulted(explicit: Option<&ExplicitFound>) -> SpecialMemberFound {
     match explicit {
         Some(ExplicitFound::Defaulted(visibility)) => SpecialMemberFound::Explicit(*visibility),
         _ => SpecialMemberFound::NotPresent,
@@ -498,7 +496,7 @@ fn found_only_if_defaulted(explicit: Option<&ExplicitFound>) -> SpecialMemberFou
 
 /// What to report when the implicit rules don't apply to this member at all,
 /// so only a user-written definition would give it to us.
-fn found_if_user_defined(explicit: Option<&ExplicitFound>) -> SpecialMemberFound {
+const fn found_if_user_defined(explicit: Option<&ExplicitFound>) -> SpecialMemberFound {
     match explicit {
         Some(ExplicitFound::UserDefined(visibility)) => SpecialMemberFound::Explicit(*visibility),
         _ => SpecialMemberFound::NotPresent,
@@ -508,7 +506,7 @@ fn found_if_user_defined(explicit: Option<&ExplicitFound>) -> SpecialMemberFound
 /// Analyzes which constructors are present for each type.
 ///
 /// If a type has explicit constructors, bindgen will generate corresponding
-/// constructor functions, which we'll have already converted to make_unique methods.
+/// constructor functions, which we'll have already converted to `make_unique` methods.
 /// For types with implicit constructors, we enumerate them here.
 ///
 /// It is tempting to make this a separate analysis phase, to be run later than
@@ -597,11 +595,11 @@ pub(super) fn find_constructors_present(
                         // An enum is an integer with a name on it.
                         destructor_is_trivial: true,
                         name: Some(name.clone()),
-                        why_no_constructors: Default::default(),
+                        why_no_constructors: WhyNoConstructors::default(),
                     })
                 } else if let Some(constructor_details) = known_types().get_constructor_details(qn)
                 {
-                    Some(known_type_items_found(constructor_details))
+                    Some(known_type_items_found(&constructor_details))
                 } else {
                     all_items_found.get(qn).cloned()
                 }
@@ -702,7 +700,7 @@ pub(super) fn find_constructors_present(
                             // pointee; C++ leaves that to whoever owns it.
                             destructor_is_trivial: true,
                             name: Some(name.clone()),
-                            why_no_constructors: Default::default(),
+                            why_no_constructors: WhyNoConstructors::default(),
                         }),
                         // A reference field, by contrast, does delete the implicit default
                         // constructor unless it has a default member initializer.
@@ -719,7 +717,7 @@ pub(super) fn find_constructors_present(
                             // something it does not own.
                             destructor_is_trivial: true,
                             name: Some(name.clone()),
-                            why_no_constructors: Default::default(),
+                            why_no_constructors: WhyNoConstructors::default(),
                         }),
                     }?;
                     // A member with a default member initializer is built by
@@ -1022,15 +1020,15 @@ pub(super) fn find_constructors_present(
                             // Either shape of copy constructor will do, so
                             // only report one as missing when neither is here.
                             copy_constructor: why(is_explicit(ExplicitKind::ConstCopyConstructor))
-                                .and(why(is_explicit(ExplicitKind::NonConstCopyConstructor))),
+                                .and_then(|_| {
+                                    why(is_explicit(ExplicitKind::NonConstCopyConstructor))
+                                }),
                             move_constructor: why(is_explicit(ExplicitKind::MoveConstructor)),
                         }
                     },
                 };
                 log::info!(
-                    "Special member functions (explicits only) found for {:?}: {:?}",
-                    name,
-                    items_found
+                    "Special member functions (explicits only) found for {name:?}: {items_found:?}"
                 );
                 items_found
             } else {
@@ -1115,10 +1113,10 @@ pub(super) fn find_constructors_present(
                                 })
                             })
                         };
-                        match blocker {
-                            None => (found_as_declared(explicit), None),
-                            Some(blocker) => (SpecialMemberFound::NotPresent, Some(blocker)),
-                        }
+                        blocker.map_or_else(
+                            || (found_as_declared(explicit), None),
+                            |blocker| (SpecialMemberFound::NotPresent, Some(blocker)),
+                        )
                     } else {
                         (found_if_user_defined(explicit), None)
                     }
@@ -1326,10 +1324,10 @@ pub(super) fn find_constructors_present(
                                 )]
                             })
                         });
-                        match blocker {
-                            None => (found_as_declared(explicit), None),
-                            Some(blocker) => (SpecialMemberFound::NotPresent, Some(blocker)),
-                        }
+                        blocker.map_or_else(
+                            || (found_as_declared(explicit), None),
+                            |blocker| (SpecialMemberFound::NotPresent, Some(blocker)),
+                        )
                     } else {
                         (found_if_user_defined(explicit), None)
                     }
@@ -1380,11 +1378,7 @@ pub(super) fn find_constructors_present(
                         move_constructor: why_no_move_constructor,
                     },
                 };
-                log::info!(
-                    "Special member items found for {:?}: {:?}",
-                    name,
-                    items_found
-                );
+                log::info!("Special member items found for {name:?}: {items_found:?}");
                 items_found
             };
             assert!(
@@ -1443,7 +1437,7 @@ pub(super) fn find_constructors_present(
                     // destroying one does nothing.
                     destructor_is_trivial: false,
                     name: Some(name.clone()),
-                    why_no_constructors: Default::default(),
+                    why_no_constructors: WhyNoConstructors::default(),
                 },
             );
         }
@@ -1586,7 +1580,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 Some(SpecialMemberKind::AssignmentOperator)
             ) =>
             {
-                merge_fun(impl_for.clone(), assignment_operator_kind(&fun.inputs), fun)
+                merge_fun(impl_for.clone(), assignment_operator_kind(&fun.inputs), fun);
             }
             Api::Function {
                 analysis:
@@ -1647,7 +1641,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 _ => None,
             }
             .map_or((), |explicit_kind| {
-                merge_fun(impl_for.clone(), explicit_kind, fun)
+                merge_fun(impl_for.clone(), explicit_kind, fun);
             }),
             Api::Function {
                 analysis:
@@ -1692,7 +1686,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 _ => None,
             }
             .map_or((), |explicit_kind| {
-                merge_fun(impl_for.clone(), explicit_kind, fun)
+                merge_fun(impl_for.clone(), explicit_kind, fun);
             }),
             _ => (),
         }
@@ -1799,7 +1793,7 @@ fn source_is_const_volatile_reference(
 }
 
 /// Returns the information for a given known type.
-fn known_type_items_found(constructor_details: KnownTypeConstructorDetails) -> ItemsFound {
+fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> ItemsFound {
     let exists_public = SpecialMemberFound::Explicit(CppVisibility::Public);
     let exists_public_if = |exists| {
         if exists {
@@ -1817,7 +1811,7 @@ fn known_type_items_found(constructor_details: KnownTypeConstructorDetails) -> I
         const_move_constructor: None,
         destructor_is_trivial: constructor_details.destructor_is_trivial,
         name: None,
-        why_no_constructors: Default::default(),
+        why_no_constructors: WhyNoConstructors::default(),
     }
 }
 

@@ -28,7 +28,7 @@ use cxx::{memory::UniquePtrTarget, UniquePtr};
 ///   #[subclass(superclass("MyCppSuperclass"))]
 ///   struct Bar {};
 ///   ```
-/// * as a directive within the [crate::include_cpp] macro, in which case you
+/// * as a directive within the [`crate::include_cpp`] macro, in which case you
 ///   must provide two arguments of the superclass and then the
 ///   subclass:
 ///   ```
@@ -84,10 +84,11 @@ pub enum CppSubclassRustPeerHolder<T> {
 }
 
 impl<T> CppSubclassRustPeerHolder<T> {
+    #[must_use]
     pub fn get(&self) -> Option<Rc<RefCell<T>>> {
         match self {
-            CppSubclassRustPeerHolder::Owned(strong) => Some(strong.clone()),
-            CppSubclassRustPeerHolder::Unowned(weak) => weak.upgrade(),
+            Self::Owned(strong) => Some(strong.clone()),
+            Self::Unowned(weak) => weak.upgrade(),
         }
     }
     /// The non-owning form of this holder, leaving `self` - and so the strong
@@ -102,14 +103,11 @@ impl<T> CppSubclassRustPeerHolder<T> {
     /// moved-from across it - and destroys whatever the subclass owns,
     /// including the peer itself where the pair is self-owned. See
     /// `CppCodeGenerator::generate_subclass`.
+    #[must_use]
     pub fn unowned(&self) -> Self {
         match self {
-            CppSubclassRustPeerHolder::Owned(strong) => {
-                CppSubclassRustPeerHolder::Unowned(Rc::downgrade(strong))
-            }
-            CppSubclassRustPeerHolder::Unowned(weak) => {
-                CppSubclassRustPeerHolder::Unowned(weak.clone())
-            }
+            Self::Owned(strong) => Self::Unowned(Rc::downgrade(strong)),
+            Self::Unowned(weak) => Self::Unowned(weak.clone()),
         }
     }
 }
@@ -128,9 +126,9 @@ pub enum CppSubclassCppPeerHolder<CppPeer: CppSubclassCppPeer> {
 impl<CppPeer: CppSubclassCppPeer> CppSubclassCppPeerHolder<CppPeer> {
     fn pin_mut(&mut self) -> Pin<&mut CppPeer> {
         match self {
-            CppSubclassCppPeerHolder::Empty => panic!("Peer not set up"),
-            CppSubclassCppPeerHolder::Owned(peer) => peer.pin_mut(),
-            CppSubclassCppPeerHolder::Unowned(peer) => unsafe {
+            Self::Empty => panic!("Peer not set up"),
+            Self::Owned(peer) => peer.pin_mut(),
+            Self::Unowned(peer) => unsafe {
                 // Safety: guaranteed safe because this is a pointer to a C++ object,
                 // and C++ never moves things in memory.
                 Pin::new_unchecked(peer.as_mut().unwrap())
@@ -139,11 +137,11 @@ impl<CppPeer: CppSubclassCppPeer> CppSubclassCppPeerHolder<CppPeer> {
     }
     fn get(&self) -> &CppPeer {
         match self {
-            CppSubclassCppPeerHolder::Empty => panic!("Peer not set up"),
-            CppSubclassCppPeerHolder::Owned(peer) => peer.as_ref(),
+            Self::Empty => panic!("Peer not set up"),
+            Self::Owned(peer) => peer.as_ref(),
             // Safety: guaranteed safe because this is a pointer to a C++ object,
             // and C++ never moves things in memory.
-            CppSubclassCppPeerHolder::Unowned(peer) => unsafe { peer.as_ref().unwrap() },
+            Self::Unowned(peer) => unsafe { peer.as_ref().unwrap() },
         }
     }
     fn set_owned(&mut self, peer: UniquePtr<CppPeer>) {
@@ -208,13 +206,15 @@ where
 }
 
 /// A trait to be implemented by a subclass which knows how to construct its C++
-/// peer object. Specifically, the implementation here will arrange to call one
-/// or other of the `new` methods to be found on the peer type. If the C++
-/// superclass has a single trivial constructor, then this is implemented
-/// automatically for you. If there are multiple constructors, or a single
-/// constructor which takes parameters, or the peer's constructor is named by a
-/// `throws!` directive, you'll need to implement this trait for your subclass in
-/// order to call the correct constructor.
+/// peer object.
+///
+/// Specifically, the implementation here will arrange to call one or other of
+/// the `new` methods to be found on the peer type. If the C++ superclass has a
+/// single trivial constructor, then this is implemented automatically for you.
+/// If there are multiple constructors, or a single constructor which takes
+/// parameters, or the peer's constructor is named by a `throws!` directive,
+/// you'll need to implement this trait for your subclass in order to call the
+/// correct constructor.
 pub trait CppPeerConstructor<CppPeer: CppSubclassCppPeer>: Sized {
     /// Create the C++ peer. This method will be automatically generated
     /// for you *except* in cases where the superclass has multiple constructors,
@@ -263,6 +263,11 @@ pub trait CppPeerConstructor<CppPeer: CppSubclassCppPeer>: Sized {
     ///
     /// The default implementation is for the overwhelming majority of
     /// subclasses, whose peer constructor cannot fail.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`crate::Exception`] the C++ peer constructor threw. The
+    /// default implementation never fails.
     fn try_make_peer(
         &mut self,
         peer_holder: CppSubclassRustPeerHolder<Self>,
@@ -399,8 +404,12 @@ pub trait CppSubclass<CppPeer: CppSubclassCppPeer>: CppPeerConstructor<CppPeer> 
     ///
     /// If the C++ constructor throws, no peer is created and this subclass
     /// instance is dropped; nothing is left registered anywhere.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`crate::Exception`] the C++ peer constructor threw.
     fn try_new_cpp_owned(me: Self) -> Result<UniquePtr<CppPeer>, crate::Exception> {
-        make_cpp_owned_peer(me, |obj, holder| obj.try_make_peer(holder))
+        make_cpp_owned_peer(me, Self::try_make_peer)
     }
 
     /// Creates a new instance of this subclass. This instance is not owned
@@ -419,12 +428,14 @@ pub trait CppSubclass<CppPeer: CppSubclassCppPeer>: CppPeerConstructor<CppPeer> 
 
     /// As [`CppSubclass::new_rust_owned`], but for a subclass whose peer
     /// constructor can throw - see [`CppPeerConstructor::try_make_peer`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`crate::Exception`] the C++ peer constructor threw.
     fn try_new_rust_owned(me: Self) -> Result<Rc<RefCell<Self>>, crate::Exception> {
-        make_owning_peer(
-            me,
-            |obj, holder| obj.try_make_peer(holder),
-            |me| CppSubclassRustPeerHolder::Unowned(Rc::downgrade(&me)),
-        )
+        make_owning_peer(me, Self::try_make_peer, |me| {
+            CppSubclassRustPeerHolder::Unowned(Rc::downgrade(&me))
+        })
     }
 }
 
@@ -453,19 +464,19 @@ pub trait CppSubclassSelfOwned<CppPeer: CppSubclassCppPeer>: CppSubclass<CppPeer
     /// As [`CppSubclassSelfOwned::new_self_owned`], but for a subclass whose
     /// peer constructor can throw - see
     /// [`CppPeerConstructor::try_make_peer`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`crate::Exception`] the C++ peer constructor threw.
     fn try_new_self_owned(me: Self) -> Result<Rc<RefCell<Self>>, crate::Exception> {
-        make_owning_peer(
-            me,
-            |obj, holder| obj.try_make_peer(holder),
-            CppSubclassRustPeerHolder::Owned,
-        )
+        make_owning_peer(me, Self::try_make_peer, CppSubclassRustPeerHolder::Owned)
     }
 
     /// Relinquishes ownership from the C++ side. If there are no outstanding
     /// references from the Rust side, this will result in the destruction
     /// of this subclass instance.
     fn delete_self(&self) {
-        self.peer().relinquish_ownership()
+        self.peer().relinquish_ownership();
     }
 }
 

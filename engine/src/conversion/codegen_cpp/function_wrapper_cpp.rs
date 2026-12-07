@@ -391,7 +391,7 @@ impl TypeConversionPolicy {
     /// Whether [`Self::cpp_conversion`] names `std::string_view`, so that
     /// callers know to ask for `<string_view>` and for the C++17 check which
     /// goes with it.
-    pub(super) fn builds_a_string_view(&self) -> bool {
+    pub(super) const fn builds_a_string_view(&self) -> bool {
         matches!(
             self,
             Self::Whole {
@@ -403,7 +403,7 @@ impl TypeConversionPolicy {
 
     /// Whether [`Self::cpp_conversion`] casts to a function pointer, whose
     /// prelude checks it may.
-    pub(super) fn uses_function_pointer_prelude(&self) -> bool {
+    pub(super) const fn uses_function_pointer_prelude(&self) -> bool {
         matches!(
             self,
             Self::Whole {
@@ -418,7 +418,7 @@ impl TypeConversionPolicy {
     /// `autocxx_move_or_copy` helper, so that callers know to emit its
     /// definition. Keep in step with that function; over-reporting only costs
     /// an unused template definition, under-reporting fails to compile.
-    pub(super) fn may_use_move_or_copy_helper(&self) -> bool {
+    pub(super) const fn may_use_move_or_copy_helper(&self) -> bool {
         matches!(
             self,
             Self::Whole {
@@ -441,7 +441,7 @@ fn reference_type(
 ) -> Result<String, ConvertErrorFromCpp> {
     let ty = Type::Reference(TypeReference {
         attrs: Vec::new(),
-        and_token: Default::default(),
+        and_token: syn::token::And::default(),
         lifetime: None,
         mutability: pointer.is_mut().then(Default::default),
         elem: Box::new(pointer.pointee().clone()),

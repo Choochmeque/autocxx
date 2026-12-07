@@ -13,12 +13,12 @@ use std::{fs::File, path::PathBuf};
 use crate::{multi_bindings::MultiBindings, multi_bindings::MultiBindingsErr, IncludeCpp};
 
 /// The strategy used to generate, and to find generated, files.
-/// As standard, these are based off the OUT_DIR set by Cargo,
-/// but our code can't assume it can read OUT_DIR as it may
-/// be running in the rust-analyzer proc macro server where it's
-/// not available. We need to give provision for custom locations
-/// and we need our code generator build script to be able to pass
-/// locations through to the proc macro by env vars.
+///
+/// As standard, these are based off the `OUT_DIR` set by Cargo, but our code
+/// can't assume it can read `OUT_DIR` as it may be running in the rust-analyzer
+/// proc macro server where it's not available. We need to give provision for
+/// custom locations and we need our code generator build script to be able to
+/// pass locations through to the proc macro by env vars.
 ///
 /// On the whole this class concerns itself with directory names
 /// and allows the actual file name to be determined elsewhere
@@ -42,24 +42,26 @@ static AUTOCXX_RS_FILE: &str = "AUTOCXX_RS_FILE";
 static AUTOCXX_RS_JSON_ARCHIVE: &str = "AUTOCXX_RS_JSON_ARCHIVE";
 
 impl FileLocationStrategy {
+    #[must_use]
     pub fn new() -> Self {
         match std::env::var_os(AUTOCXX_RS_JSON_ARCHIVE) {
-            Some(of) => FileLocationStrategy::FromAutocxxRsJsonArchive(PathBuf::from(of)),
+            Some(of) => Self::FromAutocxxRsJsonArchive(PathBuf::from(of)),
             None => match std::env::var_os(AUTOCXX_RS_FILE) {
-                Some(of) => FileLocationStrategy::FromAutocxxRsFile(PathBuf::from(of)),
+                Some(of) => Self::FromAutocxxRsFile(PathBuf::from(of)),
                 None => match std::env::var_os(AUTOCXX_RS) {
-                    None => match std::env::var_os("OUT_DIR") {
-                        None => FileLocationStrategy::UnknownMaybeFromOutdir,
-                        Some(od) => FileLocationStrategy::FromOutDir(PathBuf::from(od)),
-                    },
-                    Some(acrs) => FileLocationStrategy::FromAutocxxRs(PathBuf::from(acrs)),
+                    None => std::env::var_os("OUT_DIR")
+                        .map_or(Self::UnknownMaybeFromOutdir, |od| {
+                            Self::FromOutDir(PathBuf::from(od))
+                        }),
+                    Some(acrs) => Self::FromAutocxxRs(PathBuf::from(acrs)),
                 },
             },
         }
     }
 
+    #[must_use]
     pub fn new_custom(gen_dir: PathBuf) -> Self {
-        FileLocationStrategy::Custom(gen_dir)
+        Self::Custom(gen_dir)
     }
 
     /// Make a macro to include a given generated Rust file name.
@@ -68,18 +70,26 @@ impl FileLocationStrategy {
     ///
     /// Takes the whole [`IncludeCpp`] rather than its parts so that the name
     /// and the archive key cannot come from two different blocks.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a [`Self::Custom`] location, which only a build script uses;
+    /// if the path of the generated file is not valid UTF-8; and, for a JSON
+    /// archive, if none of the listed archives opens, it is not an archive or
+    /// it holds no valid bindings for this block.
+    #[must_use]
     pub fn make_include(&self, include_cpp: &IncludeCpp) -> TokenStream {
         let config = include_cpp.get_config();
         match self {
-            FileLocationStrategy::FromAutocxxRs(custom_dir) => {
+            Self::FromAutocxxRs(custom_dir) => {
                 let fname = config.get_rs_filename();
                 let fname = custom_dir.join(fname).to_str().unwrap().to_string();
                 quote! {
                     include!( #fname );
                 }
             }
-            FileLocationStrategy::Custom(_) => panic!("Should never happen in the macro"),
-            FileLocationStrategy::UnknownMaybeFromOutdir | FileLocationStrategy::FromOutDir(_) => {
+            Self::Custom(_) => panic!("Should never happen in the macro"),
+            Self::UnknownMaybeFromOutdir | Self::FromOutDir(_) => {
                 let fname = config.get_rs_filename();
                 let fname = format!("/{BUILD_DIR_NAME}/{RS_DIR_NAME}/{fname}");
                 // rust-analyzer works better if we ask Rust to do the path
@@ -91,7 +101,7 @@ impl FileLocationStrategy {
                     include!(concat!(env!("OUT_DIR"), #fname));
                 }
             }
-            FileLocationStrategy::FromAutocxxRsFile(fname) => {
+            Self::FromAutocxxRsFile(fname) => {
                 let fname = fname
                     .to_str()
                     .expect("AUTOCXX_RS_FILE environment variable contained non-UTF8 characters");
@@ -99,7 +109,7 @@ impl FileLocationStrategy {
                     include!( #fname );
                 }
             }
-            FileLocationStrategy::FromAutocxxRsJsonArchive(fnames) => {
+            Self::FromAutocxxRsJsonArchive(fnames) => {
                 // The first of the listed paths which opens is the archive;
                 // the rest are not consulted, so a diagnostic about a missing
                 // entry has to name this one and not the list.
@@ -132,16 +142,15 @@ impl FileLocationStrategy {
 
     fn get_gen_dir(&self, suffix: &str) -> PathBuf {
         let root = match self {
-            FileLocationStrategy::Custom(gen_dir)
-            | FileLocationStrategy::FromAutocxxRs(gen_dir) => gen_dir.clone(),
-            FileLocationStrategy::FromOutDir(out_dir) => out_dir.join(BUILD_DIR_NAME),
-            FileLocationStrategy::UnknownMaybeFromOutdir => {
+            Self::Custom(gen_dir) | Self::FromAutocxxRs(gen_dir) => gen_dir.clone(),
+            Self::FromOutDir(out_dir) => out_dir.join(BUILD_DIR_NAME),
+            Self::UnknownMaybeFromOutdir => {
                 panic!("Could not determine OUT_DIR or AUTOCXX_RS dir")
             }
-            FileLocationStrategy::FromAutocxxRsFile(_) => {
+            Self::FromAutocxxRsFile(_) => {
                 panic!("It's invalid to set AUTOCXX_RS_FILE during the codegen phase.")
             }
-            FileLocationStrategy::FromAutocxxRsJsonArchive(_) => {
+            Self::FromAutocxxRsJsonArchive(_) => {
                 panic!("It's invalid to set AUTOCXX_RS_JSON_ARCHIVE during the codegen phase.")
             }
         };
@@ -149,24 +158,32 @@ impl FileLocationStrategy {
     }
 
     /// Location to generate Rust files.
+    #[must_use]
     pub fn get_rs_dir(&self) -> PathBuf {
         self.get_gen_dir(RS_DIR_NAME)
     }
 
     /// Location to generate C++ header files.
+    #[must_use]
     pub fn get_include_dir(&self) -> PathBuf {
         self.get_gen_dir("include")
     }
 
     /// Location to generate C++ code.
+    #[must_use]
     pub fn get_cxx_dir(&self) -> PathBuf {
         self.get_gen_dir("cxx")
     }
 
     /// From a build script, inform cargo how to set environment variables
     /// to make them available to the procedural macro.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the path of the generated Rust directory is not valid UTF-8,
+    /// or if it is relative and the current directory cannot be read.
     pub fn set_cargo_env_vars_for_build(&self) {
-        if let FileLocationStrategy::Custom(_) = self {
+        if let Self::Custom(_) = self {
             println!(
                 "cargo:rustc-env={}={}",
                 AUTOCXX_RS,

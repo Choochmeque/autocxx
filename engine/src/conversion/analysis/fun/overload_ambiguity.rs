@@ -62,7 +62,7 @@ use crate::{
 
 /// How C++ declared a parameter, as far as telling two overloads apart goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ParamPassing {
+pub enum ParamPassing {
     Value(String),
     Reference(String, ReferenceKind),
     /// Anything else, compared by its whole spelling.
@@ -70,7 +70,7 @@ pub(crate) enum ParamPassing {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReferenceKind {
+pub enum ReferenceKind {
     Const,
     Mutable,
     RValue,
@@ -419,7 +419,7 @@ fn wrapper_argument(
 
 /// What a subclass's `_super` helper passes for `param`: its own parameter,
 /// named, so an lvalue.
-fn super_argument(param: &ArgumentAnalysis) -> Option<Argument> {
+const fn super_argument(param: &ArgumentAnalysis) -> Option<Argument> {
     match &param.passing {
         ParamPassing::Value(_) | ParamPassing::Reference(_, ReferenceKind::Mutable) => {
             Some(Argument::LValue)
@@ -581,7 +581,7 @@ fn refusal(analysis: &FnAnalysis, tie: Tie) -> ConvertErrorWithContext {
 /// A virtual method whose `_super` helper, which a Rust subclass's default
 /// implementation calls, C++ cannot resolve.
 #[derive(Clone, Debug)]
-pub(crate) struct AmbiguousSuperCall {
+pub struct AmbiguousSuperCall {
     pub(crate) method: String,
     pub(crate) err: ConvertErrorFromCpp,
 }
@@ -592,7 +592,7 @@ pub(crate) struct AmbiguousSuperCall {
 ///
 /// Linear in the parameters of all the functions, plus the square of the size
 /// of each overload set which mixes a value and a reference at one position.
-pub(crate) fn refuse_ambiguous_overloads(
+pub fn refuse_ambiguous_overloads(
     apis: ApiVec<FnPrePhase1>,
     items_found: &HashMap<QualifiedName, ItemsFound>,
     super_helpers: &HashMap<QualifiedName, Vec<QualifiedName>>,

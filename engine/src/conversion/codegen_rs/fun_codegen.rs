@@ -49,41 +49,38 @@ use crate::{
 impl UnsafetyNeeded {
     pub(crate) fn bridge_token(&self) -> Option<Unsafe> {
         match self {
-            UnsafetyNeeded::None => None,
+            Self::None => None,
             _ => Some(parse_quote! { unsafe }),
         }
     }
 
     pub(crate) fn wrapper_token(&self) -> Option<Unsafe> {
         match self {
-            UnsafetyNeeded::Always => Some(parse_quote! { unsafe }),
+            Self::Always => Some(parse_quote! { unsafe }),
             _ => None,
         }
     }
 
     pub(crate) fn from_param_details(params: &[ArgumentAnalysis], ignore_placements: bool) -> Self {
-        params.iter().fold(UnsafetyNeeded::None, |accumulator, pd| {
-            if matches!(accumulator, UnsafetyNeeded::Always) {
-                UnsafetyNeeded::Always
+        params.iter().fold(Self::None, |accumulator, pd| {
+            if matches!(accumulator, Self::Always) {
+                Self::Always
             } else if (pd.self_type.is_some() || pd.is_placement_return_destination)
                 && ignore_placements
             {
-                if matches!(
-                    pd.requires_unsafe,
-                    UnsafetyNeeded::Always | UnsafetyNeeded::JustBridge
-                ) {
-                    UnsafetyNeeded::JustBridge
+                if matches!(pd.requires_unsafe, Self::Always | Self::JustBridge) {
+                    Self::JustBridge
                 } else {
                     accumulator
                 }
-            } else if matches!(pd.requires_unsafe, UnsafetyNeeded::Always) {
-                UnsafetyNeeded::Always
-            } else if matches!(accumulator, UnsafetyNeeded::JustBridge)
-                || matches!(pd.requires_unsafe, UnsafetyNeeded::JustBridge)
+            } else if matches!(pd.requires_unsafe, Self::Always) {
+                Self::Always
+            } else if matches!(accumulator, Self::JustBridge)
+                || matches!(pd.requires_unsafe, Self::JustBridge)
             {
-                UnsafetyNeeded::JustBridge
+                Self::JustBridge
             } else {
-                UnsafetyNeeded::None
+                Self::None
             }
         })
     }
@@ -102,7 +99,7 @@ pub(super) fn gen_function(
     analysis: FnAnalysis,
     non_pod_types: &HashSet<QualifiedName>,
     types_with_no_rust_storage: &HashSet<QualifiedName>,
-    naming: FunctionNaming<'_>,
+    naming: &FunctionNaming<'_>,
     exception_copies: Option<&Ident>,
 ) -> RsCodegenResult {
     if analysis.ignore_reason.is_err() || !analysis.externally_callable {
@@ -138,13 +135,12 @@ pub(super) fn gen_function(
     // give this - which only exists where the two names differ.
     let mut doc_attrs = minisynize_vec(fun.doc_attrs);
     doc_attrs.extend(minisynize_vec(analysis.rename_doc));
-    let deprecation = fun
-        .deprecation
-        .as_ref()
-        .map(|deprecation| match deprecation.message() {
-            Some(note) => parse_quote! { #[deprecated(note = #note)] },
-            None => parse_quote! { #[deprecated] },
-        });
+    let deprecation = fun.deprecation.as_ref().map(|deprecation| {
+        deprecation.message().map_or_else(
+            || parse_quote! { #[deprecated] },
+            |note| parse_quote! { #[deprecated(note = #note)] },
+        )
+    });
 
     let mut cpp_name_attr = Vec::new();
     let mut impl_entry = None;
@@ -168,7 +164,7 @@ pub(super) fn gen_function(
         params,
         Cow::Borrowed(&ret_type),
         non_pod_types,
-        &ret_conversion,
+        ret_conversion.as_ref(),
     );
 
     let mut output_mod_items = Vec::new();
@@ -200,7 +196,7 @@ pub(super) fn gen_function(
             FnKind::TraitMethod { ref details, .. } => {
                 trait_impl_entry = Some(fn_generator.generate_trait_impl(details));
             }
-            _ => {
+            FnKind::Function => {
                 // Generate plain old function
                 output_mod_items.push(fn_generator.generate_function_impl());
             }
@@ -245,7 +241,7 @@ pub(super) fn gen_function(
             ReturnType::Type(arrow, ty) => parse_quote! { #arrow Result<#ty> },
         }
     } else {
-        ret_type.clone()
+        ret_type
     };
 
     // And we need to make an attribute for the namespace that the function
@@ -394,7 +390,7 @@ impl<'a> FnGenerator<'a> {
     fn common_parts<'b>(
         &'b self,
         avoid_self: bool,
-        parameter_reordering: &Option<Vec<usize>>,
+        parameter_reordering: Option<&[usize]>,
         ret_type: Option<ReturnType>,
     ) -> (
         Option<TokenStream>,
@@ -406,9 +402,8 @@ impl<'a> FnGenerator<'a> {
         let mut local_variables = Vec::new();
         let mut arg_list = Vec::new();
         let mut ptr_arg_name = None;
-        let mut ret_type: Cow<'a, _> = ret_type
-            .map(Cow::Owned)
-            .unwrap_or_else(|| Cow::Borrowed(self.ret_type));
+        let mut ret_type: Cow<'a, _> =
+            ret_type.map_or_else(|| Cow::Borrowed(self.ret_type), Cow::Owned);
         let mut any_conversion_requires_unsafe = false;
         let parameter_names: Vec<String> = self
             .param_details
@@ -424,7 +419,7 @@ impl<'a> FnGenerator<'a> {
             };
             let rust_for_param = pd
                 .conversion
-                .rust_conversion(parse_quote! { #wrapper_arg_name }, &mut locals);
+                .rust_conversion(&parse_quote! { #wrapper_arg_name }, &mut locals);
             match rust_for_param {
                 RustParamConversion::Param {
                     ty,
@@ -472,7 +467,7 @@ impl<'a> FnGenerator<'a> {
             wrapper_params,
             ret_type,
             self.non_pod_types,
-            self.ret_conversion,
+            self.ret_conversion.as_ref(),
         );
 
         let cxxbridge_name = self.cxxbridge_name;
@@ -486,11 +481,10 @@ impl<'a> FnGenerator<'a> {
         // error `?` converts to `autocxx::Exception` - except for a placement
         // return, where the closure below is itself required to return
         // `Result<(), autocxx::Exception>`, so the error is converted in place.
-        let to_exception = if let Some(slot) = slot {
-            quote! { |e| #slot.into_exception(e) }
-        } else {
-            quote! { autocxx::Exception::from }
-        };
+        let to_exception = slot.map_or_else(
+            || quote! { autocxx::Exception::from },
+            |slot| quote! { |e| #slot.into_exception(e) },
+        );
         let bridge_call = if self.may_throw && !is_placement_return && slot.is_none() {
             quote! {
                 cxxbridge::#cxxbridge_name ( #(#arg_list),* )?
@@ -536,7 +530,7 @@ impl<'a> FnGenerator<'a> {
                 //   do_return_conversion(temp_ret_val)
                 // by returning a vector of MaybeUnsafes within call_body.
                 let expr = maybe_unsafes_to_tokens(vec![call_body], context_is_unsafe);
-                let conv = ret_conversion.rust_conversion(parse_quote! { #expr }, &mut locals);
+                let conv = ret_conversion.rust_conversion(&parse_quote! { #expr }, &mut locals);
                 let (conversion, requires_unsafe, ty) = match conv {
                     RustParamConversion::Param {
                         local_variables, ..
@@ -662,7 +656,7 @@ impl<'a> FnGenerator<'a> {
         impl_block_type_name: &QualifiedName,
     ) -> Box<ImplBlockDetails> {
         let (lifetime_tokens, wrapper_params, ret_type, call_body) =
-            self.common_parts(avoid_self, &None, None);
+            self.common_parts(avoid_self, None, None);
         let rust_name = make_ident(self.rust_name);
         let unsafety = self.unsafety.wrapper_token();
         let doc_attrs = self.doc_attrs;
@@ -698,8 +692,11 @@ impl<'a> FnGenerator<'a> {
     /// therefore reaches Rust unmarked. The generated C++ still gets the
     /// pragma which keeps its own build clean.
     fn generate_trait_impl(&self, details: &TraitMethodDetails) -> Box<TraitImplBlockDetails> {
-        let (lifetime_tokens, wrapper_params, ret_type, call_body) =
-            self.common_parts(details.avoid_self, &details.parameter_reordering, None);
+        let (lifetime_tokens, wrapper_params, ret_type, call_body) = self.common_parts(
+            details.avoid_self,
+            details.parameter_reordering.as_deref(),
+            None,
+        );
         let doc_attrs = self.doc_attrs;
         let unsafety = self.unsafety.wrapper_token();
         let key = details.trt.clone();
@@ -741,7 +738,7 @@ impl<'a> FnGenerator<'a> {
     ) -> Box<ImplBlockDetails> {
         let ret_type = placement_return_type(&parse_quote! { Self }, self.may_throw);
         let (lifetime_tokens, wrapper_params, ret_type, call_body) =
-            self.common_parts(true, &None, Some(ret_type));
+            self.common_parts(true, None, Some(ret_type));
         let (ret_type, call_body) = if size_unknown_in_rust {
             if self.may_throw {
                 (
@@ -783,7 +780,7 @@ impl<'a> FnGenerator<'a> {
     /// Generate a function call wrapper
     fn generate_function_impl(&self) -> Item {
         let (lifetime_tokens, wrapper_params, ret_type, call_body) =
-            self.common_parts(false, &None, None);
+            self.common_parts(false, None, None);
         let rust_name = make_ident(self.rust_name);
         let doc_attrs = self.doc_attrs;
         let deprecation = self.deprecation;
@@ -817,11 +814,11 @@ mod tests {
     use quote::ToTokens;
     use syn::{parse_quote, ReturnType};
 
-    fn must_use_message(ret_type: ReturnType) -> Option<String> {
-        must_use_attr_if_impl_new(&ret_type).map(|attr| attr.to_token_stream().to_string())
+    fn must_use_message(ret_type: &ReturnType) -> Option<String> {
+        must_use_attr_if_impl_new(ret_type).map(|attr| attr.to_token_stream().to_string())
     }
 
-    fn is_must_use(ret_type: ReturnType) -> bool {
+    fn is_must_use(ret_type: &ReturnType) -> bool {
         must_use_message(ret_type).is_some()
     }
 
@@ -829,12 +826,12 @@ mod tests {
     fn impl_new_returns_are_marked() {
         // What a constructor gets.
         assert!(is_must_use(
-            parse_quote! { -> impl autocxx::moveit::new::New<Output=Self> }
+            &parse_quote! { -> impl autocxx::moveit::new::New<Output=Self> }
         ));
         // What a function returning a non-POD type by value gets, after
         // `add_explicit_lifetime_if_necessary` has been at it.
         assert!(is_must_use(
-            parse_quote! { -> impl autocxx::moveit::new::New<Output = Bob> + 'a }
+            &parse_quote! { -> impl autocxx::moveit::new::New<Output = Bob> + 'a }
         ));
     }
 
@@ -843,7 +840,7 @@ mod tests {
     #[test]
     fn impl_try_new_returns_are_marked_with_the_fallible_finishers() {
         let message = must_use_message(
-            parse_quote! { -> impl autocxx::moveit::new::TryNew<Output=Self, Error = autocxx::Exception> },
+            &parse_quote! { -> impl autocxx::moveit::new::TryNew<Output=Self, Error = autocxx::Exception> },
         )
         .expect("a TryNew return should be must_use");
         assert!(
@@ -852,23 +849,23 @@ mod tests {
         );
         // And the lifetime-annotated form a non-POD by-value return gets.
         assert!(is_must_use(
-            parse_quote! { -> impl autocxx::moveit::new::TryNew<Output = Bob, Error = autocxx::Exception> + 'a }
+            &parse_quote! { -> impl autocxx::moveit::new::TryNew<Output = Bob, Error = autocxx::Exception> + 'a }
         ));
     }
 
     #[test]
     fn ordinary_returns_are_left_alone() {
-        assert!(!is_must_use(ReturnType::Default));
-        assert!(!is_must_use(parse_quote! { -> u32 }));
-        assert!(!is_must_use(parse_quote! { -> cxx::UniquePtr<Bob> }));
+        assert!(!is_must_use(&ReturnType::Default));
+        assert!(!is_must_use(&parse_quote! { -> u32 }));
+        assert!(!is_must_use(&parse_quote! { -> cxx::UniquePtr<Bob> }));
         // A `Result` of something else is already `#[must_use]` by virtue of
         // being a `Result`, and has no object to emplace.
         assert!(!is_must_use(
-            parse_quote! { -> Result<u32, autocxx::Exception> }
+            &parse_quote! { -> Result<u32, autocxx::Exception> }
         ));
         // Not every `impl Trait` we could ever return is a `New`.
         assert!(!is_must_use(
-            parse_quote! { -> impl std::iter::Iterator<Item = u32> }
+            &parse_quote! { -> impl std::iter::Iterator<Item = u32> }
         ));
     }
 

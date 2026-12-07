@@ -43,7 +43,7 @@ use syn::{parse_quote, Fields, Ident, ImplItem, Item, Type, TypePath, UseTree};
 use super::parse_foreign_mod::ParseForeignMod;
 
 /// Parses a bindgen mod in order to understand the APIs within it.
-pub(crate) struct ParseBindgen<'a> {
+pub struct ParseBindgen<'a> {
     config: &'a IncludeCppConfig,
     apis: ApiVec<NullPhase>,
     parse_callback_results: &'a ParseCallbackResults,
@@ -52,7 +52,7 @@ pub(crate) struct ParseBindgen<'a> {
 }
 
 /// What [`ParseBindgen::parse_items`] found.
-pub(crate) struct ParsedItems {
+pub struct ParsedItems {
     pub(crate) apis: ApiVec<NullPhase>,
     /// The enums `block!` kept out of the `Api`s.
     pub(crate) blocked_enums: HashSet<QualifiedName>,
@@ -71,7 +71,7 @@ pub(super) fn api_name(
     ApiName::new_from_qualified_name_and_cpp_name(qn, cpp_name)
 }
 
-pub(crate) fn api_name_qualified(
+pub fn api_name_qualified(
     ns: &Namespace,
     id: Ident,
     callback_results: &ParseCallbackResults,
@@ -114,14 +114,14 @@ impl<'a> ParseBindgen<'a> {
         text_directives: &HashSet<String>,
         concrete_names: &ConcreteNames,
     ) -> Result<ParsedItems, ConvertError> {
-        let items = Self::find_items_in_root(items).map_err(ConvertError::Cpp)?;
+        let items = Self::find_items_in_root(items);
         if !self.config.exclude_utilities() {
             generate_utilities(&mut self.apis, self.config);
         }
         self.add_apis_from_config(source_file_contents, text_directives)
             .map_err(ConvertError::Rust)?;
         let root_ns = Namespace::new();
-        self.parse_mod_items(items, root_ns);
+        self.parse_mod_items(items, &root_ns);
         self.confirm_all_generate_directives_obeyed()
             .map_err(ConvertError::Cpp)?;
         self.replace_extern_cpp_types(concrete_names);
@@ -154,7 +154,7 @@ impl<'a> ParseBindgen<'a> {
                     &fun.sig,
                     source_file_contents,
                 )?,
-            })
+            });
         }
         let unique_rust_types: HashSet<&RustPath> = self.config.rust_types.iter().collect();
         self.apis.extend(unique_rust_types.into_iter().map(|path| {
@@ -281,24 +281,24 @@ impl<'a> ParseBindgen<'a> {
         self.apis.extend(replacements.into_iter().map(|(_, v)| v));
     }
 
-    fn find_items_in_root(items: &[Item]) -> Result<Option<&Vec<Item>>, ConvertErrorFromCpp> {
+    fn find_items_in_root(items: &[Item]) -> Option<&Vec<Item>> {
         for item in items {
             if let Item::Mod(root_mod) = item {
                 // With namespaces enabled, bindgen always puts everything
                 // in a mod called 'root'. We don't want to pass that
                 // onto cxx, so jump right into it.
-                assert!(root_mod.ident == "root");
+                assert_eq!(root_mod.ident, "root");
                 if let Some((_, items)) = &root_mod.content {
-                    return Ok(Some(items));
+                    return Some(items);
                 }
             }
         }
-        Ok(None)
+        None
     }
 
     /// Interpret the bindgen-generated .rs for a particular
     /// mod, which corresponds to a C++ namespace.
-    fn parse_mod_items(&mut self, items: Option<&Vec<Item>>, ns: Namespace) {
+    fn parse_mod_items(&mut self, items: Option<&Vec<Item>>, ns: &Namespace) {
         // This object maintains some state specific to this namespace, i.e.
         // this particular mod.
         let mut mod_converter = ParseForeignMod::new(ns.clone(), self.parse_callback_results);
@@ -307,8 +307,8 @@ impl<'a> ParseBindgen<'a> {
         let items = items.unwrap_or(&empty_vec);
         let impls = ImplFacts::of(items);
         for item in items {
-            report_any_error(&ns, &mut more_apis, || {
-                self.parse_item(item, &mut mod_converter, &ns, &impls)
+            report_any_error(ns, &mut more_apis, || {
+                self.parse_item(item, &mut mod_converter, ns, &impls)
             });
         }
         self.apis.append(&mut more_apis);
@@ -558,7 +558,7 @@ impl<'a> ParseBindgen<'a> {
             Item::Mod(itm) => {
                 if let Some((_, items)) = &itm.content {
                     let new_ns = ns.push(itm.ident.to_string());
-                    self.parse_mod_items(Some(items), new_ns);
+                    self.parse_mod_items(Some(items), &new_ns);
                 }
                 Ok(())
             }
@@ -866,7 +866,10 @@ mod tests {
 
     #[test]
     fn test_names_an_overload() {
-        let stems: HashSet<String> = ["daft", "N::kk"].iter().map(|s| s.to_string()).collect();
+        let stems: HashSet<String> = ["daft", "N::kk"]
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         assert!(names_an_overload("daft3", &stems));
         assert!(names_an_overload("daft42", &stems));
         assert!(names_an_overload("N::kk2", &stems));
@@ -884,7 +887,9 @@ mod tests {
         // The overloads of a C++ foo1 are called foo11, foo12... There is
         // no function called foo, so the stem can't be found by trimming
         // digits off the directive.
-        let stems: HashSet<String> = ["foo1"].iter().map(|s| s.to_string()).collect();
+        let stems: HashSet<String> = std::iter::once(&"foo1")
+            .map(std::string::ToString::to_string)
+            .collect();
         assert!(names_an_overload("foo11", &stems));
         assert!(names_an_overload("foo12", &stems));
         assert!(!names_an_overload("foo1", &stems));

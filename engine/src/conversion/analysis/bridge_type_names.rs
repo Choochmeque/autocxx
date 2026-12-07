@@ -34,7 +34,7 @@ use super::fun::FnPhase;
 /// Only the bridge's own view of a type is renamed. The type's
 /// [`QualifiedName`] - the identity everything else in the engine refers to it
 /// by, including dependency edges and `type_id!` strings - never changes.
-pub(crate) struct BridgeTypeNames(HashMap<QualifiedName, Ident>);
+pub struct BridgeTypeNames(HashMap<QualifiedName, Ident>);
 
 /// The names `cxx` keeps for its own vocabulary.
 ///
@@ -99,7 +99,7 @@ impl BridgeTypeNames {
     pub(crate) fn new(apis: &ApiVec<FnPhase>) -> (Self, HashMap<QualifiedName, InvalidIdentError>) {
         let mut taken: HashSet<String> = CXX_RESERVED_NAMES
             .iter()
-            .map(|name| name.to_string())
+            .map(std::string::ToString::to_string)
             .chain(apis.iter().flat_map(fixed_bridge_names))
             .collect();
         let mut names = HashMap::new();
@@ -135,7 +135,7 @@ impl BridgeTypeNames {
 /// friends, `extern "Rust"` types, subclass machinery - are named by something
 /// outside our control, so they get to keep their names and everything else
 /// works around them.
-pub(super) fn declares_bridge_type(api: &Api<FnPhase>) -> bool {
+pub(super) const fn declares_bridge_type(api: &Api<FnPhase>) -> bool {
     matches!(
         api,
         Api::Struct { .. }
@@ -247,8 +247,10 @@ mod tests {
     use indexmap::set::IndexSet as HashSet;
 
     fn allocate_all(names: &[&str], already_taken: &[&str]) -> Vec<String> {
-        let mut taken: HashSet<String> =
-            already_taken.iter().map(|name| name.to_string()).collect();
+        let mut taken: HashSet<String> = already_taken
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         names
             .iter()
             .map(|name| {

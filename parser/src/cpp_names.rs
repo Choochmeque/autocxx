@@ -16,7 +16,7 @@
 /// bindgen definition to put a `derive!`'s traits on - match the name
 /// literally. Rather than let the two readings drift apart silently, they
 /// insist on a name that means the same thing either way.
-pub(crate) fn is_plain_qualified_name(name: &str) -> bool {
+pub fn is_plain_qualified_name(name: &str) -> bool {
     !name.is_empty()
         && name.split("::").all(|segment| {
             let mut chars = segment.chars();

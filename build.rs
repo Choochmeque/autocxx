@@ -12,7 +12,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(nightly)");
     if let Some(ver) = rustc_version() {
         if ver.contains("nightly") {
-            println!("cargo:rustc-cfg=nightly")
+            println!("cargo:rustc-cfg=nightly");
         }
     }
     build_c_type_vector_glue();

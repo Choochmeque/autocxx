@@ -38,7 +38,7 @@ use crate::{
 };
 
 #[derive(std::fmt::Debug)]
-pub(crate) struct TypedefAnalysis {
+pub struct TypedefAnalysis {
     pub(crate) kind: TypedefKind,
     /// What sort of thing the converted target turned out to be. Kept because
     /// converting throws the distinction away in one case: a C++ rvalue
@@ -69,7 +69,7 @@ pub(crate) struct TypedefAnalysis {
 /// Analysis phase where typedef analysis has been performed but no other
 /// analyses just yet.
 #[derive(std::fmt::Debug)]
-pub(crate) struct TypedefPhase;
+pub struct TypedefPhase;
 
 impl AnalysisPhase for TypedefPhase {
     type TypedefAnalysis = TypedefAnalysis;
@@ -79,7 +79,7 @@ impl AnalysisPhase for TypedefPhase {
 }
 
 #[allow(clippy::needless_collect)] // we need the extra collect because the closure borrows extra_apis
-pub(crate) fn convert_typedef_targets(
+pub fn convert_typedef_targets(
     config: &IncludeCppConfig,
     apis: ApiVec<NullPhase>,
     parse_callback_results: &ParseCallbackResults,
@@ -95,7 +95,7 @@ pub(crate) fn convert_typedef_targets(
         Api::fun_unchanged,
         Api::struct_unchanged,
         Api::enum_unchanged,
-        |name, item, old_tyname, _| {
+        |name, item, old_tyname, ()| {
             Ok(Box::new(std::iter::once(match item {
                 TypedefKind::Type(ity) => get_replacement_typedef(
                     config,
@@ -342,7 +342,7 @@ fn get_replacement_typedef(
 /// generates for such a base and in the base it reports. C++'s rules about
 /// special members and about pure virtuals run over the class the typedef
 /// names, so the analyses which run them have to follow it.
-pub(crate) fn typedef_targets<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
+pub fn typedef_targets<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
     apis: &ApiVec<P>,
 ) -> HashMap<QualifiedName, QualifiedName> {
     apis.iter()
@@ -419,7 +419,7 @@ struct ConcreteInstantiation<'a> {
     can_be_instantiable: bool,
 }
 
-pub(crate) fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
+pub fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
     apis: &ApiVec<P>,
     config: &IncludeCppConfig,
 ) -> HashSet<QualifiedName> {
@@ -466,7 +466,7 @@ pub(crate) fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = Typ
     if concrete.is_empty() {
         return HashSet::new();
     }
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let spellings = |name: &QualifiedName, extra: Option<&str>| -> Vec<String> {
         nested_cpp_names
             .spellings(name)
@@ -540,7 +540,7 @@ pub(crate) fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = Typ
 
 /// For each template instantiation autocxx made a concrete type for, every
 /// typedef which finally names it, chains of typedefs included.
-pub(crate) fn concrete_type_aliases<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
+pub fn concrete_type_aliases<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
     apis: &ApiVec<P>,
 ) -> HashMap<QualifiedName, Vec<QualifiedName>> {
     let concrete: HashSet<&QualifiedName> = apis
@@ -571,7 +571,7 @@ pub(crate) fn concrete_type_aliases<P: AnalysisPhase<TypedefAnalysis = TypedefAn
 /// A chain of typedefs is finite, but nothing proves the map built above is
 /// acyclic, so this stops after as many steps as there are typedefs and
 /// answers with whatever it reached.
-pub(crate) fn resolve_typedefs(
+pub fn resolve_typedefs(
     targets: &HashMap<QualifiedName, QualifiedName>,
     name: &QualifiedName,
 ) -> QualifiedName {

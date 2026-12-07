@@ -32,7 +32,7 @@ use super::generated_names;
 /// The names the probe declares for one block's requests, each made
 /// per-bridge so that a header is unlikely to declare one too. One that does
 /// fails the parse with [`ProbeFailure::NameTaken`].
-pub(crate) struct ProbeNames {
+pub struct ProbeNames {
     /// The namespace of the lookup helpers.
     detail: String,
     /// Per request, the alias naming the range and the alias naming what
@@ -65,7 +65,7 @@ impl ProbeNames {
         }
     }
 
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.aliases.is_empty()
     }
 
@@ -167,7 +167,7 @@ impl ProbeNames {
 
 /// Which of a request's two aliases clang refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FailedAlias {
+pub enum FailedAlias {
     /// The request names no type.
     Range,
     /// The type has no `begin` and `end` callable on a `const` object, or
@@ -177,7 +177,7 @@ pub(crate) enum FailedAlias {
 
 /// Why clang refused the probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProbeFailure {
+pub enum ProbeFailure {
     /// The headers already declare one of the probe's names.
     NameTaken,
     /// The `index`th request's alias.
@@ -222,7 +222,7 @@ fn failed_request(
 
 /// Each error or fatal error clang reported in `diagnostics` on a line of
 /// `file`, with that line's number.
-pub(crate) fn clang_errors_in<'a>(
+pub fn clang_errors_in<'a>(
     diagnostics: &'a str,
     file: &str,
 ) -> impl Iterator<Item = (usize, &'a str)> {
@@ -249,7 +249,7 @@ pub(crate) fn clang_errors_in<'a>(
 
 /// What the item alias of one request was, as bindgen wrote it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RawItem {
+pub enum RawItem {
     /// An lvalue reference, `T&` or `const T&`.
     LvalueReference,
     /// Anything else: a value, such as a proxy object, or an rvalue
@@ -380,7 +380,7 @@ fn recognise_std_string(ty: &mut Type) {
         return;
     }
     if let PathArguments::AngleBracketed(args) = &mut segment.arguments {
-        for arg in args.args.iter_mut() {
+        for arg in &mut args.args {
             if let GenericArgument::Type(inner) = arg {
                 match inner {
                     Type::Ptr(ptr) => recognise_std_string(&mut ptr.elem),
@@ -409,7 +409,7 @@ fn probe_alias<'a>(items: &'a mut [Item], name: &str) -> Option<&'a mut ItemType
 /// Reads whether each item alias is an lvalue reference, before anything
 /// converts them, and rewrites a `std::string` element to the typedef autocxx
 /// recognises.
-pub(crate) fn read_raw_items(module: &mut ItemMod, names: &ProbeNames) -> Vec<RawItem> {
+pub fn read_raw_items(module: &mut ItemMod, names: &ProbeNames) -> Vec<RawItem> {
     let request_count = names.aliases.len();
     let Some(items) = root_items(module) else {
         return vec![RawItem::Missing; request_count];
@@ -433,7 +433,7 @@ pub(crate) fn read_raw_items(module: &mut ItemMod, names: &ProbeNames) -> Vec<Ra
 
 /// Removes the probe from the bindgen mod, which is otherwise emitted
 /// verbatim.
-pub(crate) fn strip_from_bindgen_mod(module: &mut ItemMod, names: &ProbeNames) {
+pub fn strip_from_bindgen_mod(module: &mut ItemMod, names: &ProbeNames) {
     if names.is_empty() {
         return;
     }
@@ -448,7 +448,7 @@ pub(crate) fn strip_from_bindgen_mod(module: &mut ItemMod, names: &ProbeNames) {
 
 /// What a request's range alias resolved to.
 #[derive(Debug, Clone)]
-pub(crate) enum FoundRange {
+pub enum FoundRange {
     /// A type whose Rust binding iterates by itself: a `cxx::CxxVector` or an
     /// array.
     Native,
@@ -458,7 +458,7 @@ pub(crate) enum FoundRange {
 
 /// What the probe found for one request.
 #[derive(Debug, Clone)]
-pub(crate) struct Discovery {
+pub struct Discovery {
     pub(crate) request: String,
     pub(crate) range: Result<FoundRange, ConvertErrorFromCpp>,
     /// The element type, converted, without the reference.
@@ -469,7 +469,7 @@ fn find<'a>(apis: &'a ApiVec<PodPhase>, name: &QualifiedName) -> Option<&'a Api<
     apis.iter().find(|api| api.name() == name)
 }
 
-fn is_non_public(err: &ConvertErrorFromCpp) -> bool {
+const fn is_non_public(err: &ConvertErrorFromCpp) -> bool {
     matches!(err, ConvertErrorFromCpp::NonPublicNestedType)
 }
 
@@ -527,7 +527,7 @@ fn probe_target<'a>(
     }
 }
 
-fn which(range: bool) -> &'static str {
+const fn which(range: bool) -> &'static str {
     if range {
         "range"
     } else {
@@ -641,7 +641,7 @@ fn resolve_item(
 /// out of `apis`. Read after the typedefs are converted and those naming
 /// something autocxx cannot represent are made opaque, which is when the
 /// aliases name what a signature spelling the same types would.
-pub(crate) fn discover(
+pub fn discover(
     apis: ApiVec<PodPhase>,
     names: &ProbeNames,
     requests: &[&str],
@@ -719,7 +719,7 @@ mod tests {
             "{text}"
         );
         let none: IncludeCppConfig = parse_quote! { generate!("A") };
-        assert!(ProbeNames::new(&none).probe_text(&[]).is_empty());
+        assert_eq!(ProbeNames::new(&none).probe_text(&[]), "");
     }
 
     #[test]

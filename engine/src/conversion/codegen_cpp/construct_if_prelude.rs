@@ -21,7 +21,7 @@ use super::silence_deprecation;
 pub(super) fn construct_if_prelude() -> String {
     format!(
         "#ifndef AUTOCXX_CONSTRUCT_IF_PRELUDE\n#define AUTOCXX_CONSTRUCT_IF_PRELUDE\n{}\n#endif // AUTOCXX_CONSTRUCT_IF_PRELUDE\n",
-        silence_deprecation(CONSTRUCT_IF.to_string())
+        silence_deprecation(CONSTRUCT_IF)
     )
 }
 

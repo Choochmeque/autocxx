@@ -26,7 +26,7 @@ use super::fun::FnPhase;
 /// Do some final checks that the names we've come up with can be represented
 /// within cxx, and settle on the name each type will go by inside the bridge
 /// mod, whose namespace is flat.
-pub(crate) fn check_names(apis: ApiVec<FnPhase>) -> (ApiVec<FnPhase>, BridgeTypeNames) {
+pub fn check_names(apis: ApiVec<FnPhase>) -> (ApiVec<FnPhase>, BridgeTypeNames) {
     // If any items have names which can't be represented by cxx,
     // abort. This check should ideally be done at the times we fill in the
     // `name` field of each `api` in the first place, at parse time, though
@@ -112,7 +112,7 @@ pub(crate) fn check_names(apis: ApiVec<FnPhase>) -> (ApiVec<FnPhase>, BridgeType
 
 /// Whether cxx can represent the name of a type, as C++ and as Rust spell
 /// it.
-pub(crate) fn check_type_name(name: &ApiName) -> Result<(), ConvertErrorFromCpp> {
+pub fn check_type_name(name: &ApiName) -> Result<(), ConvertErrorFromCpp> {
     validate_all_segments_ok_for_cxx(name.name.segment_iter())?;
     refuse_names_reserved_for_generated_ones(name)?;
     if let Some(cpp_name) = name.cpp_name_if_present() {
@@ -126,7 +126,7 @@ pub(crate) fn check_type_name(name: &ApiName) -> Result<(), ConvertErrorFromCpp>
 /// Refuses every item in a namespace C++ spells more than one way, whose C++
 /// name could not be written. Done as soon as the items are parsed, while each
 /// still goes by the name a directive gives it.
-pub(crate) fn refuse_items_in_ambiguous_namespaces<P: AnalysisPhase + 'static>(
+pub fn refuse_items_in_ambiguous_namespaces<P: AnalysisPhase + 'static>(
     apis: ApiVec<P>,
     namespace_spellings: &NamespaceSpellings,
 ) -> ApiVec<P> {
@@ -160,10 +160,10 @@ fn bridge_name(api: &Api<FnPhase>, bridge_type_names: &BridgeTypeNames) -> Optio
 /// Refuses an item from C++ named where autocxx names the companions it
 /// generates beside a holder, so the two can never meet.
 fn refuse_names_reserved_for_generated_ones(name: &ApiName) -> Result<(), ConvertErrorFromCpp> {
-    let spelled = match name.cpp_name_if_present() {
-        Some(cpp_name) => cpp_name.for_validation(),
-        None => name.name.get_final_item(),
-    };
+    let spelled = name.cpp_name_if_present().map_or_else(
+        || name.name.get_final_item(),
+        |cpp_name| cpp_name.for_validation(),
+    );
     let last = spelled.rsplit("::").next().unwrap_or(spelled);
     if generated_names::is_reserved_for_holder_companions(last) {
         return Err(ConvertErrorFromCpp::InvalidIdent(

@@ -40,7 +40,7 @@ use crate::conversion::concrete_probe::ConcreteNames;
 
 #[derive(std::fmt::Debug)]
 
-pub(crate) struct FieldInfo {
+pub struct FieldInfo {
     /// The field's name, as bindgen spelled it. Absent for the members of an
     /// anonymous union, which bindgen doesn't name. Only used to explain
     /// things to the user, never to generate code.
@@ -71,7 +71,7 @@ pub(crate) struct FieldInfo {
 }
 
 #[derive(std::fmt::Debug)]
-pub(crate) struct PodAnalysis {
+pub struct PodAnalysis {
     pub(crate) kind: TypeKind,
     /// Every base class, whether or not bindgen generated a field for it.
     pub(crate) bases: HashSet<QualifiedName>,
@@ -103,11 +103,11 @@ pub(crate) struct PodAnalysis {
     /// because otherwise we don't know whether they're
     /// abstract or not.
     pub(crate) castable_bases: HashSet<QualifiedName>,
-    /// All field types. e.g. for std::unique_ptr<A>, this would include
-    /// both std::unique_ptr and A
+    /// All field types. e.g. for `std::unique_ptr<A>`, this would include
+    /// both `std::unique_ptr` and A
     pub(crate) field_deps: HashSet<QualifiedName>,
     /// Types within fields where we need a definition, e.g. for
-    /// std::unique_ptr<A> it would just be std::unique_ptr.
+    /// `std::unique_ptr<A>` it would just be `std::unique_ptr`.
     pub(crate) field_definition_deps: HashSet<QualifiedName>,
     pub(crate) field_info: Vec<FieldInfo>,
     /// The fields whose type the type converter turned down, each with the
@@ -128,7 +128,7 @@ pub(crate) struct PodAnalysis {
 }
 
 #[derive(std::fmt::Debug)]
-pub(crate) struct PodPhase;
+pub struct PodPhase;
 
 impl AnalysisPhase for PodPhase {
     type TypedefAnalysis = TypedefAnalysis;
@@ -142,7 +142,7 @@ impl AnalysisPhase for PodPhase {
 /// as such. Return a set of APIs annotated with extra metadata,
 /// and an object which can be used to query the POD status of any
 /// type whether or not it's one of the [Api]s.
-pub(crate) fn analyze_pod_apis(
+pub fn analyze_pod_apis(
     apis: ApiVec<TypedefPhase>,
     config: &IncludeCppConfig,
     parse_callback_results: &ParseCallbackResults,
@@ -155,7 +155,7 @@ pub(crate) fn analyze_pod_apis(
     let byvalue_checker = ByValueChecker::new_from_apis(&apis, config, parse_callback_results)?;
     // A base class may be a nested type which the user allowlisted by the name
     // C++ gives it; see google/autocxx#1422.
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let mut extra_apis = ApiVec::new();
     let mut type_converter =
         TypeConverter::new(config, &apis, parse_callback_results, concrete_names);
@@ -164,7 +164,7 @@ pub(crate) fn analyze_pod_apis(
         apis,
         &mut results,
         Api::fun_unchanged,
-        |name, details, _| {
+        |name, details, ()| {
             analyze_struct(
                 &byvalue_checker,
                 &mut type_converter,
@@ -219,7 +219,7 @@ pub(crate) fn analyze_pod_apis(
 /// Everything else crosses in a `cxx::UniquePtr` or behind a reference, so
 /// this set is what decides the shape of any signature autocxx writes for
 /// itself as well as the ones it converts.
-pub(crate) fn pod_safe_types(apis: &ApiVec<PodPhase>) -> HashSet<QualifiedName> {
+pub fn pod_safe_types(apis: &ApiVec<PodPhase>) -> HashSet<QualifiedName> {
     apis.iter()
         .filter_map(|api| match api {
             Api::Struct {
@@ -412,7 +412,7 @@ fn get_struct_field_types(
                             .insert(QualifiedName::from_type_path(typ));
                     }
                     facts.info.push(FieldInfo {
-                        name: f.ident.as_ref().map(|id| id.to_string()),
+                        name: f.ident.as_ref().map(std::string::ToString::to_string),
                         ty: r.ty,
                         type_kind: r.kind,
                         is_const: r.is_const,
@@ -433,15 +433,14 @@ fn get_struct_field_types(
                         bindgen_opaque_data: f
                             .ident
                             .as_ref()
-                            .map(|id| id == "_bindgen_opaque_blob")
-                            .unwrap_or_default(),
+                            .is_some_and(|id| id == "_bindgen_opaque_blob"),
                     });
                 }
             }
             Err(e) => {
                 if is_member(f) {
                     facts.unconverted.push(FieldInfo {
-                        name: f.ident.as_ref().map(|id| id.to_string()),
+                        name: f.ident.as_ref().map(std::string::ToString::to_string),
                         ty: f.ty.clone(),
                         type_kind: type_converter::TypeKind::Regular,
                         is_const: false,
@@ -451,9 +450,9 @@ fn get_struct_field_types(
                         bindgen_opaque_data: false,
                     });
                 }
-                facts.errors.push(e)
+                facts.errors.push(e);
             }
-        };
+        }
     }
     facts
 }

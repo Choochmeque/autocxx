@@ -76,11 +76,18 @@ impl Parse for IncludeCpp {
 }
 
 impl IncludeCpp {
+    /// Parses the body of an `include_cpp!` macro.
+    ///
+    /// # Errors
+    ///
+    /// Returns the parse error for a body which is not a valid `include_cpp!`
+    /// configuration.
     pub fn new_from_syn(mac: Macro) -> ParseResult<Self> {
-        mac.parse_body::<IncludeCpp>()
+        mac.parse_body::<Self>()
     }
 
     /// Generate the Rust bindings.
+    #[must_use]
     pub fn generate_rs(&self) -> TokenStream2 {
         if self.config.parse_only {
             return TokenStream2::new();
@@ -88,12 +95,14 @@ impl IncludeCpp {
         FileLocationStrategy::new().make_include(self)
     }
 
-    pub fn get_config(&self) -> &IncludeCppConfig {
+    #[must_use]
+    pub const fn get_config(&self) -> &IncludeCppConfig {
         &self.config
     }
 
     /// The key this block's bindings are filed under in a JSON archive.
-    pub fn config_hash(&self) -> ConfigHash {
+    #[must_use]
+    pub const fn config_hash(&self) -> ConfigHash {
         self.config_hash
     }
 }

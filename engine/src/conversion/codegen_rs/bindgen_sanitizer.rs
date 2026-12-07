@@ -442,7 +442,7 @@ fn normalise_newtype_enums_in_mod(item_mod: &mut ItemMod, ns: &Namespace, enums:
             }
             Item::Mod(m) => {
                 let inner = ns.push(m.ident.to_string());
-                normalise_newtype_enums_in_mod(m, &inner, enums)
+                normalise_newtype_enums_in_mod(m, &inner, enums);
             }
             _ => {}
         }
@@ -452,24 +452,8 @@ fn normalise_newtype_enums_in_mod(item_mod: &mut ItemMod, ns: &Namespace, enums:
 /// In a bitfield setter or constructor, store a newtype enum by its field:
 /// bindgen writes `let val: u32 = val as _;`, which only a Rust enum casts.
 fn cast_newtype_enum_bitfields(f: &mut ImplItemFn, enums: &NewtypeEnums) {
-    let params: HashMap<String, bool> = f
-        .sig
-        .inputs
-        .iter()
-        .filter_map(|arg| match arg {
-            FnArg::Typed(pat) => match &*pat.pat {
-                Pat::Ident(ident) => enums
-                    .field_of_type(&pat.ty)
-                    .map(|field| (ident.ident.to_string(), field.wrapped)),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    if params.is_empty() {
-        return;
-    }
     struct Casts(HashMap<String, bool>);
+
     impl syn::visit_mut::VisitMut for Casts {
         fn visit_expr_cast_mut(&mut self, cast: &mut syn::ExprCast) {
             syn::visit_mut::visit_expr_cast_mut(self, cast);
@@ -488,6 +472,24 @@ fn cast_newtype_enum_bitfields(f: &mut ImplItemFn, enums: &NewtypeEnums) {
                 None => {}
             }
         }
+    }
+
+    let params: HashMap<String, bool> = f
+        .sig
+        .inputs
+        .iter()
+        .filter_map(|arg| match arg {
+            FnArg::Typed(pat) => match &*pat.pat {
+                Pat::Ident(ident) => enums
+                    .field_of_type(&pat.ty)
+                    .map(|field| (ident.ident.to_string(), field.wrapped)),
+                _ => None,
+            },
+            FnArg::Receiver(_) => None,
+        })
+        .collect();
+    if params.is_empty() {
+        return;
     }
     syn::visit_mut::VisitMut::visit_block_mut(&mut Casts(params), &mut f.block);
 }
@@ -528,10 +530,10 @@ fn is_zero_filling_default_impl(item: &Item) -> bool {
     if imp.modifiers.polarity.is_some() {
         return false;
     }
-    if !trait_path
+    if trait_path
         .segments
         .last()
-        .is_some_and(|seg| seg.ident == "Default")
+        .is_none_or(|seg| seg.ident != "Default")
     {
         return false;
     }
@@ -702,7 +704,7 @@ fn rewrite_bitfield_getter(f: &mut ImplItemFn, aliases: &TypeAliases) -> bool {
     let Some(converted) = safe_conversion(arg.clone(), &cast.ty, dest, aliases) else {
         return false;
     };
-    f.block = accessor_body(needs_unsafe, vec![Stmt::Expr(converted, None)]);
+    f.block = accessor_body(needs_unsafe, &[Stmt::Expr(converted, None)]);
     true
 }
 
@@ -743,7 +745,7 @@ fn rewrite_bitfield_setter(f: &mut ImplItemFn, aliases: &TypeAliases) -> bool {
         return false;
     };
     let stmts = vec![Stmt::Local(rewritten), tail.clone()];
-    f.block = accessor_body(needs_unsafe, stmts);
+    f.block = accessor_body(needs_unsafe, &stmts);
     true
 }
 
@@ -956,7 +958,7 @@ fn integer_kind(ty: &Type) -> Option<IntegerKind> {
     let name = match (tp.path.leading_colon.is_some(), segments.as_slice()) {
         // A Rust primitive is a bare name and nothing else.
         (false, [name]) => *name,
-        (true, ["std", "os", "raw", name]) | (true, ["core", "ffi", name]) => *name,
+        (true, ["std", "os", "raw", name] | ["core", "ffi", name]) => *name,
         _ => return None,
     };
     match name {
@@ -1070,7 +1072,7 @@ fn is_self(expr: &Expr) -> bool {
 }
 
 /// An accessor body holding `stmts`, inside an `unsafe` block or not.
-fn accessor_body(needs_unsafe: StillUnsafe, stmts: Vec<Stmt>) -> Block {
+fn accessor_body(needs_unsafe: StillUnsafe, stmts: &[Stmt]) -> Block {
     match needs_unsafe {
         StillUnsafe::Yes => parse_quote! { { unsafe { #(#stmts)* } } },
         StillUnsafe::No => parse_quote! { { #(#stmts)* } },
@@ -1296,7 +1298,7 @@ fn collapse_in_mod(
 
 /// The identifier an item binds in the type namespace, for the kinds of
 /// item bindgen generates from C++ types.
-fn type_namespace_item_ident(item: &Item) -> Option<&Ident> {
+const fn type_namespace_item_ident(item: &Item) -> Option<&Ident> {
     match item {
         Item::Struct(s) => Some(&s.ident),
         Item::Enum(e) => Some(&e.ident),
@@ -1557,7 +1559,7 @@ fn unbind_in_mod(
                 else {
                     continue;
                 };
-                for field in s.fields.iter_mut() {
+                for field in &mut s.fields {
                     let Some((_, reason)) = unbound
                         .iter()
                         .find(|(name, _)| field.ident.as_ref().is_some_and(|id| id == name))
@@ -1584,7 +1586,6 @@ mod tests {
     use syn::parse_quote;
 
     fn count_aliases(item_mod: &ItemMod) -> usize {
-        let mut count = 0;
         fn walk(item_mod: &ItemMod, count: &mut usize) {
             if let Some((_, items)) = &item_mod.content {
                 for item in items {
@@ -1596,6 +1597,8 @@ mod tests {
                 }
             }
         }
+
+        let mut count = 0;
         walk(item_mod, &mut count);
         count
     }
@@ -1813,9 +1816,8 @@ mod tests {
             }
         };
         collapse_colliding_type_names(&mut m, &duplicated_names(&["iterator"]));
-        let root = match &m.content.as_ref().unwrap().1[0] {
-            Item::Mod(root) => root,
-            _ => panic!("expected root mod"),
+        let Item::Mod(root) = &m.content.as_ref().unwrap().1[0] else {
+            panic!("expected root mod")
         };
         let placeholder = root
             .content
@@ -2027,13 +2029,12 @@ mod tests {
     }
 
     fn default_impl_self_types(item_mod: &ItemMod) -> Vec<String> {
-        let mut found = Vec::new();
         fn walk(item_mod: &ItemMod, found: &mut Vec<String>) {
             if let Some((_, items)) = &item_mod.content {
                 for item in items {
                     match item {
                         Item::Impl(i) if i.trait_.is_some() => {
-                            found.push(i.self_ty.to_token_stream().to_string())
+                            found.push(i.self_ty.to_token_stream().to_string());
                         }
                         Item::Mod(m) => walk(m, found),
                         _ => {}
@@ -2041,6 +2042,8 @@ mod tests {
                 }
             }
         }
+
+        let mut found = Vec::new();
         walk(item_mod, &mut found);
         found
     }
@@ -2177,7 +2180,10 @@ mod tests {
             derives_at(&m, &["root", "Point"]),
             vec!["Default", "Debug", "PartialEq"]
         );
-        assert!(derives_at(&m, &["root", "ns", "Point"]).is_empty());
+        assert_eq!(
+            derives_at(&m, &["root", "ns", "Point"]),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -2226,7 +2232,6 @@ mod tests {
     }
 
     fn attrs_of(item_mod: &ItemMod, name: &str) -> Vec<Attribute> {
-        let mut found = Vec::new();
         fn walk(item_mod: &ItemMod, name: &str, found: &mut Vec<Attribute>) {
             if let Some((_, items)) = &item_mod.content {
                 for item in items {
@@ -2239,6 +2244,8 @@ mod tests {
                 }
             }
         }
+
+        let mut found = Vec::new();
         walk(item_mod, name, &mut found);
         found
     }
@@ -2247,7 +2254,6 @@ mod tests {
     /// the whitespace normalized away, so that a test can say what it expects
     /// without minding how `quote` spaces it.
     fn method_tokens(item_mod: &ItemMod, name: &str) -> String {
-        let mut found = None;
         fn walk(item_mod: &ItemMod, name: &str, found: &mut Option<String>) {
             if let Some((_, items)) = &item_mod.content {
                 for item in items {
@@ -2267,6 +2273,8 @@ mod tests {
                 }
             }
         }
+
+        let mut found = None;
         walk(item_mod, name, &mut found);
         found.unwrap_or_else(|| panic!("no method called {name}"))
     }
@@ -2394,7 +2402,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "plain_int"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn plain_int(&self) -> ::std::os::raw::c_int {
                     self._bitfield_1.get(4usize, 4u8) as u32 as ::std::os::raw::c_int
@@ -2403,7 +2411,7 @@ mod tests {
         );
         assert_eq!(
             method_tokens(&m, "set_plain_int"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn set_plain_int(&mut self, val: ::std::os::raw::c_int) {
                     let val: u32 = val as u32;
@@ -2422,7 +2430,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "plain_unsigned"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn plain_unsigned(&self) -> ::std::os::raw::c_uint {
                     self._bitfield_1.get(0usize, 4u8) as u32
@@ -2431,7 +2439,7 @@ mod tests {
         );
         assert_eq!(
             method_tokens(&m, "set_plain_unsigned"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn set_plain_unsigned(&mut self, val: ::std::os::raw::c_uint) {
                     let val: u32 = val;
@@ -2448,7 +2456,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "flag"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn flag(&self) -> bool {
                     self._bitfield_1.get(8usize, 1u8) as u8 != 0
@@ -2457,7 +2465,7 @@ mod tests {
         );
         assert_eq!(
             method_tokens(&m, "set_flag"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn set_flag(&mut self, val: bool) {
                     let val: u8 = val as u8;
@@ -2495,7 +2503,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "new_bitfield_1"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn new_bitfield_1(
                     plain_int: ::std::os::raw::c_int,
@@ -2570,7 +2578,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "flag"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn flag(&self) -> bool {
                     unsafe { self._bitfield_1.as_ref().get(0usize, 1u8) as u8 != 0 }
@@ -2579,7 +2587,7 @@ mod tests {
         );
         assert_eq!(
             method_tokens(&m, "set_flag"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn set_flag(&mut self, val: bool) {
                     unsafe {
@@ -2612,7 +2620,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "sz"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn sz(&self) -> usize {
                     self._bitfield_1.get(0usize, 8u8) as u64 as usize
@@ -2656,7 +2664,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "handle"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn handle(&self) -> root::Alias {
                     self._bitfield_1.get(0usize, 4u8) as u32 as root::Alias
@@ -2665,7 +2673,7 @@ mod tests {
         );
         assert_eq!(
             method_tokens(&m, "set_flag"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn set_flag(&mut self, val: root::Flag) {
                     let val: u8 = val as u8;
@@ -2755,7 +2763,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "deep"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn deep(&self) -> #last {
                     self._bitfield_1.get(0usize, 4u8) as u32 as #last
@@ -2852,7 +2860,7 @@ mod tests {
 
     /// An expected method, rendered the same way `method_tokens` renders the
     /// real one so that the two are comparable.
-    fn expected_method(f: syn::ImplItemFn) -> String {
+    fn expected_method(f: &syn::ImplItemFn) -> String {
         f.to_token_stream().to_string()
     }
 }

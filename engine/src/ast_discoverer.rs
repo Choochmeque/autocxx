@@ -25,7 +25,7 @@ use syn::{
 use thiserror::Error;
 
 #[derive(Default)]
-pub(super) struct Discoveries {
+pub struct Discoveries {
     pub(super) cpp_list: HashSet<String>,
     pub(super) extern_rust_funs: Vec<RustFun>,
     pub(super) extern_rust_types: Vec<RustPath>,
@@ -58,7 +58,7 @@ impl Discoveries {
         !self.cpp_list.is_empty()
     }
 
-    pub(crate) fn found_rust(&self) -> bool {
+    pub(crate) const fn found_rust(&self) -> bool {
         !self.extern_rust_funs.is_empty() || !self.extern_rust_types.is_empty()
     }
 
@@ -76,17 +76,17 @@ struct PerModDiscoveries<'a> {
 
 impl PerModDiscoveries<'_> {
     fn deeper_path(&self, id: &Ident) -> RustPath {
-        match &self.mod_path {
-            None => RustPath::new_from_ident(id.clone()),
-            Some(mod_path) => mod_path.append(id.clone()),
-        }
+        self.mod_path.as_ref().map_or_else(
+            || RustPath::new_from_ident(id.clone()),
+            |mod_path| mod_path.append(id.clone()),
+        )
     }
 
     fn search_item(&mut self, item: &Item) -> Result<(), DiscoveryErr> {
         match item {
             Item::Fn(fun) => {
                 for stmt in &fun.block.stmts {
-                    self.search_stmt(stmt)?
+                    self.search_stmt(stmt)?;
                 }
                 self.search_return_type(&fun.sig.output)?;
                 for i in &fun.sig.inputs {
@@ -128,7 +128,7 @@ impl PerModDiscoveries<'_> {
                     },
                 };
                 for item in &imp.items {
-                    self.search_impl_item(item, receiver.as_ref())?
+                    self.search_impl_item(item, receiver.as_ref())?;
                 }
             }
             Item::Mod(md) => {
@@ -139,13 +139,13 @@ impl PerModDiscoveries<'_> {
                         mod_path,
                     };
                     for item in items {
-                        new_mod.search_item(item)?
+                        new_mod.search_item(item)?;
                     }
                 }
             }
             Item::Trait(tr) => {
                 for item in &tr.items {
-                    self.search_trait_item(item)?
+                    self.search_trait_item(item)?;
                 }
             }
             Item::Struct(ItemStruct { ident, attrs, .. })
@@ -170,7 +170,7 @@ impl PerModDiscoveries<'_> {
                     .insert(seg_iter.map(|seg| seg.ident.to_string()).join("::"));
             }
         }
-        for seg in path.segments.iter() {
+        for seg in &path.segments {
             self.search_path_arguments(&seg.arguments)?;
         }
         Ok(())
@@ -179,7 +179,7 @@ impl PerModDiscoveries<'_> {
     fn search_trait_item(&mut self, itm: &TraitItem) -> Result<(), DiscoveryErr> {
         if let TraitItem::Fn(itm) = itm {
             if let Some(block) = &itm.default {
-                self.search_stmts(block.stmts.iter())?
+                self.search_stmts(block.stmts.iter())?;
             }
         }
         Ok(())
@@ -190,7 +190,7 @@ impl PerModDiscoveries<'_> {
         stmts: impl Iterator<Item = &'a Stmt>,
     ) -> Result<(), DiscoveryErr> {
         for stmt in stmts {
-            self.search_stmt(stmt)?
+            self.search_stmt(stmt)?;
         }
         Ok(())
     }
@@ -199,7 +199,7 @@ impl PerModDiscoveries<'_> {
         match stmt {
             Stmt::Local(lcl) => {
                 if let Some(LocalInit { expr, .. }) = &lcl.init {
-                    self.search_expr(expr)?
+                    self.search_expr(expr)?;
                 }
                 self.search_pat(&lcl.pat)
             }
@@ -223,10 +223,10 @@ impl PerModDiscoveries<'_> {
             }
             Expr::Async(ass) => self.search_stmts(ass.block.stmts.iter())?,
             Expr::Await(ExprAwait { base, .. }) | Expr::Field(ExprField { base, .. }) => {
-                self.search_expr(base)?
+                self.search_expr(base)?;
             }
             Expr::Block(ExprBlock { block, .. }) | Expr::Const(ExprConst { block, .. }) => {
-                self.search_stmts(block.stmts.iter())?
+                self.search_stmts(block.stmts.iter())?;
             }
             Expr::Break(ExprBreak {
                 expr: Some(expr), ..
@@ -280,8 +280,8 @@ impl PerModDiscoveries<'_> {
                 self.search_exprs(mtc.args.iter())?;
             }
             Expr::Range(exr) => {
-                self.search_option_expr(&exr.start)?;
-                self.search_option_expr(&exr.end)?;
+                self.search_option_expr(exr.start.as_deref())?;
+                self.search_option_expr(exr.end.as_deref())?;
             }
             Expr::Repeat(exr) => {
                 self.search_expr(&exr.expr)?;
@@ -296,7 +296,7 @@ impl PerModDiscoveries<'_> {
                 for f in &exst.fields {
                     self.search_expr(&f.expr)?;
                 }
-                self.search_option_expr(&exst.rest)?;
+                self.search_option_expr(exst.rest.as_deref())?;
             }
             Expr::TryBlock(extb) => self.search_stmts(extb.block.stmts.iter())?,
             Expr::Tuple(ext) => self.search_exprs(ext.elems.iter())?,
@@ -305,13 +305,13 @@ impl PerModDiscoveries<'_> {
                 self.search_expr(&exw.cond)?;
                 self.search_stmts(exw.body.stmts.iter())?;
             }
-            Expr::Yield(exy) => self.search_option_expr(&exy.expr)?,
+            Expr::Yield(exy) => self.search_option_expr(exy.expr.as_deref())?,
             _ => {}
         }
         Ok(())
     }
 
-    fn search_option_expr(&mut self, expr: &Option<Box<Expr>>) -> Result<(), DiscoveryErr> {
+    fn search_option_expr(&mut self, expr: Option<&Expr>) -> Result<(), DiscoveryErr> {
         if let Some(expr) = &expr {
             self.search_expr(expr)?;
         }
@@ -342,19 +342,19 @@ impl PerModDiscoveries<'_> {
                     // We have a method which we want to put into the cxx::bridge's
                     // "extern Rust" block.
                     let sig = add_receiver(&itm.sig, receiver.get_final_ident())?;
-                    assert!(receiver.len() == 1);
+                    assert_eq!(receiver.len(), 1);
                     self.discoveries.extern_rust_funs.push(RustFun {
                         path: self.deeper_path(&itm.sig.ident),
                         sig,
                         has_receiver: true,
                     });
-                    self.discoveries.extern_rust_types.push(receiver.clone())
+                    self.discoveries.extern_rust_types.push(receiver.clone());
                 } else {
                     return Err(DiscoveryErr::FoundExternRustFunOnTypeWithoutClearReceiver);
                 }
             }
             for stmt in &itm.block.stmts {
-                self.search_stmt(stmt)?
+                self.search_stmt(stmt)?;
             }
         }
         Ok(())
@@ -364,7 +364,7 @@ impl PerModDiscoveries<'_> {
         match pat {
             Pat::Const(const_) => {
                 for stmt in &const_.block.stmts {
-                    self.search_stmt(stmt)?
+                    self.search_stmt(stmt)?;
                 }
                 Ok(())
             }
@@ -424,7 +424,7 @@ impl PerModDiscoveries<'_> {
             Type::ImplTrait(tyit) => {
                 for b in &tyit.bounds {
                     if let syn::TypeParamBound::Trait(tyt) = b {
-                        self.search_path(&tyt.path)?
+                        self.search_path(&tyt.path)?;
                     }
                 }
             }
@@ -433,7 +433,7 @@ impl PerModDiscoveries<'_> {
             Type::TraitObject(tto) => self.search_type_param_bounds(&tto.bounds)?,
             Type::Tuple(tt) => {
                 for e in &tt.elems {
-                    self.search_type(e)?
+                    self.search_type(e)?;
                 }
             }
             _ => {}
@@ -447,7 +447,7 @@ impl PerModDiscoveries<'_> {
     ) -> Result<(), DiscoveryErr> {
         for b in bounds {
             if let syn::TypeParamBound::Trait(tpbt) = b {
-                self.search_path(&tpbt.path)?
+                self.search_path(&tpbt.path)?;
             }
         }
         Ok(())
@@ -473,14 +473,14 @@ impl PerModDiscoveries<'_> {
                         syn::GenericArgument::Lifetime(_) => {}
                         syn::GenericArgument::Type(ty)
                         | syn::GenericArgument::AssocType(AssocType { ty, .. }) => {
-                            self.search_type(ty)?
+                            self.search_type(ty)?;
                         }
                         syn::GenericArgument::Constraint(c) => {
-                            self.search_type_param_bounds(&c.bounds)?
+                            self.search_type_param_bounds(&c.bounds)?;
                         }
                         syn::GenericArgument::Const(value)
                         | syn::GenericArgument::AssocConst(AssocConst { value, .. }) => {
-                            self.search_expr(value)?
+                            self.search_expr(value)?;
                         }
                         _ => {}
                     }
@@ -501,8 +501,7 @@ impl PerModDiscoveries<'_> {
             attr.path()
                 .segments
                 .last()
-                .map(|seg| seg.ident == attr_name)
-                .unwrap_or_default()
+                .is_some_and(|seg| seg.ident == attr_name)
         })
     }
 }
@@ -512,7 +511,7 @@ struct SelfSubstituter<'a> {
 }
 
 impl<'a> SelfSubstituter<'a> {
-    pub fn new(self_ty: &'a Ident) -> Self {
+    pub const fn new(self_ty: &'a Ident) -> Self {
         Self { self_ty }
     }
 }
@@ -582,7 +581,7 @@ mod tests {
 
     fn assert_cpp_found(discoveries: &Discoveries) {
         assert!(!discoveries.cpp_list.is_empty());
-        assert!(discoveries.cpp_list.iter().next().unwrap() == "xxx");
+        assert_eq!(discoveries.cpp_list.iter().next().unwrap(), "xxx");
     }
 
     #[test]
@@ -633,7 +632,7 @@ mod tests {
         };
         discoveries.search_item(&itm, None).unwrap();
         assert!(!discoveries.cpp_list.is_empty());
-        assert!(discoveries.cpp_list.iter().next().unwrap() == "a::b::xxx");
+        assert_eq!(discoveries.cpp_list.iter().next().unwrap(), "a::b::xxx");
     }
 
     #[test]
@@ -691,7 +690,10 @@ mod tests {
             }
         };
         discoveries.search_item(&itm, None).unwrap();
-        assert!(discoveries.extern_rust_funs.first().unwrap().sig.ident == "bar");
+        assert_eq!(
+            discoveries.extern_rust_funs.first().unwrap().sig.ident,
+            "bar"
+        );
     }
 
     #[test]
@@ -705,7 +707,10 @@ mod tests {
             }
         };
         discoveries.search_item(&itm, None).unwrap();
-        assert!(discoveries.extern_rust_funs.first().unwrap().sig.ident == "bar");
+        assert_eq!(
+            discoveries.extern_rust_funs.first().unwrap().sig.ident,
+            "bar"
+        );
     }
 
     #[test]
@@ -718,13 +723,13 @@ mod tests {
             }
         };
         discoveries.search_item(&itm, None).unwrap();
-        assert!(
+        assert_eq!(
             discoveries
                 .extern_rust_types
                 .first()
                 .unwrap()
-                .get_final_ident()
-                == "Bar"
+                .get_final_ident(),
+            "Bar"
         );
     }
 

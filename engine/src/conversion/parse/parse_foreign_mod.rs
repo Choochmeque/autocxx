@@ -30,6 +30,7 @@ use crate::{
     types::{Namespace, QualifiedName},
 };
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use syn::{
     Attribute, Block, Expr, ExprCall, ExprLit, ForeignItem, Ident, ImplItem, ItemImpl, Lit, Meta,
     MetaNameValue, PathArguments, Stmt, Type, TypePath,
@@ -41,7 +42,7 @@ use super::ref_qualifier::CppRefQualifier;
 /// Parses a given bindgen-generated 'mod' into suitable
 /// [Api]s. In bindgen output, a given mod concerns
 /// a specific C++ namespace.
-pub(crate) struct ParseForeignMod<'a> {
+pub struct ParseForeignMod<'a> {
     ns: Namespace,
     // We mostly act upon the functions we see within the 'extern "C"'
     // block of bindgen output, but we can't actually do this until
@@ -101,7 +102,7 @@ impl<'a> ParseForeignMod<'a> {
                 self.funcs_to_convert.push(FuncToConvert {
                     provenance: Provenance::Bindgen,
                     self_ty: None,
-                    ident: unsuffixed_name.clone().into(),
+                    ident: unsuffixed_name.into(),
                     doc_attrs: minisynize_vec(doc_attrs),
                     inputs: minisynize_punctuated(item.sig.inputs.clone()),
                     output: item.sig.output.clone().into(),
@@ -209,7 +210,7 @@ impl<'a> ParseForeignMod<'a> {
                 ),
                 fun: Box::new(fun),
                 analysis: (),
-            })
+            });
         }
     }
 }
@@ -278,7 +279,8 @@ fn analyze_static(
     if matches!(strip_const_markers(ty), Type::Path(typ) if unwrap_function_pointer(typ).is_some())
     {
         if let Some(anonymous) = find_in_paths(ty, &mut |path| {
-            Some(QualifiedName::from_type_path(path)).filter(|qn| qn.is_in_anonymous_namespace())
+            Some(QualifiedName::from_type_path(path))
+                .filter(QualifiedName::is_in_anonymous_namespace)
         }) {
             return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous));
         }
@@ -395,11 +397,13 @@ fn cpp_name_is_the_rust_ident(attrs: &[Attribute], ns: &Namespace, ident: &Ident
         // Itanium leaves an unqualified variable's name alone.
         name.clone()
     } else {
-        let components: String = ns
-            .iter()
-            .chain(std::iter::once(name.as_str()))
-            .map(|segment| format!("{}{segment}", segment.len()))
-            .collect();
+        let components = ns.iter().chain(std::iter::once(name.as_str())).fold(
+            String::new(),
+            |mut out, segment| {
+                let _ = write!(out, "{}{segment}", segment.len());
+                out
+            },
+        );
         format!("_ZN{components}E")
     };
     // MSVC writes the scopes after the name, innermost first, and then encodes
@@ -410,8 +414,10 @@ fn cpp_name_is_the_rust_ident(attrs: &[Attribute], ns: &Namespace, ident: &Ident
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
-            .map(|s| format!("{s}@"))
-            .collect::<String>()
+            .fold(String::new(), |mut out, s| {
+                let _ = write!(out, "{s}@");
+                out
+            })
     );
     // An ABI tag, which libstdc++ puts on a variable whose type is its
     // `std::string`, follows the name: `_Z8global_sB5cxx11`.

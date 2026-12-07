@@ -68,7 +68,10 @@ const CODEGEN_ENV_VARS: &[&str] = &[
 /// Split from the printing so the set can be tested without a test reaching
 /// into the process environment.
 fn env_directives(target: Option<&str>) -> Vec<String> {
-    let mut vars: Vec<String> = CODEGEN_ENV_VARS.iter().map(|v| v.to_string()).collect();
+    let mut vars: Vec<String> = CODEGEN_ENV_VARS
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect();
     if let Some(target) = target {
         vars.push(format!("BINDGEN_EXTRA_CLANG_ARGS_{target}"));
         let underscored = target.replace('-', "_");

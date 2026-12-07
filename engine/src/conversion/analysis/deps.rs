@@ -7,7 +7,7 @@
 // except according to those terms.
 
 use crate::{
-    conversion::api::{Api, TypeKind},
+    conversion::api::{Api, HolderSurface, TypeKind},
     types::QualifiedName,
 };
 
@@ -17,41 +17,41 @@ use super::{
     tdef::TypedefAnalysis,
 };
 
-pub(crate) trait HasDependencies {
+pub trait HasDependencies {
     fn deps(&self) -> Box<dyn Iterator<Item = &QualifiedName> + '_>;
 }
 
 impl HasDependencies for Api<FnPrePhase1> {
     fn deps(&self) -> Box<dyn Iterator<Item = &QualifiedName> + '_> {
         match self {
-            Api::Typedef {
+            Self::Typedef {
                 old_tyname,
                 analysis: TypedefAnalysis { deps, .. },
                 ..
             } => Box::new(old_tyname.iter().chain(deps.iter())),
-            Api::Struct {
+            Self::Struct {
                 analysis: PodAnalysis {
                     bases, field_deps, ..
                 },
                 ..
             } => Box::new(field_deps.iter().chain(bases.iter())),
-            Api::Function { analysis, .. } => Box::new(analysis.deps.iter()),
-            Api::Subclass {
+            Self::Function { analysis, .. } => Box::new(analysis.deps.iter()),
+            Self::Subclass {
                 name: _,
                 superclass,
                 ..
             } => Box::new(std::iter::once(superclass)),
-            Api::RustSubclassFn { details, .. } => Box::new(details.dependencies.iter()),
-            Api::RustFn { deps, .. } => Box::new(deps.iter()),
-            Api::Static { cpp_ty, .. } => Box::new(cpp_ty.iter()),
-            Api::ConcreteType {
+            Self::RustSubclassFn { details, .. } => Box::new(details.dependencies.iter()),
+            Self::RustFn { deps, .. } => Box::new(deps.iter()),
+            Self::Static { cpp_ty, .. } => Box::new(cpp_ty.iter()),
+            Self::ConcreteType {
                 holder_surface,
                 constructor_and_allocator_deps,
                 ..
             } => Box::new(
                 holder_surface
                     .iter()
-                    .flat_map(|surface| surface.deps())
+                    .flat_map(HolderSurface::deps)
                     .chain(constructor_and_allocator_deps.iter()),
             ),
             _ => Box::new(std::iter::empty()),
@@ -63,12 +63,12 @@ impl HasDependencies for Api<FnPhase> {
     /// Any dependencies on other APIs which this API has.
     fn deps(&self) -> Box<dyn Iterator<Item = &QualifiedName> + '_> {
         match self {
-            Api::Typedef {
+            Self::Typedef {
                 old_tyname,
                 analysis: TypedefAnalysis { deps, .. },
                 ..
             } => Box::new(old_tyname.iter().chain(deps.iter())),
-            Api::Struct {
+            Self::Struct {
                 analysis:
                     PodAndDepAnalysis {
                         pod:
@@ -88,7 +88,7 @@ impl HasDependencies for Api<FnPhase> {
                     .chain(bases.iter())
                     .chain(constructor_and_allocator_deps.iter()),
             ),
-            Api::Struct {
+            Self::Struct {
                 analysis:
                     PodAndDepAnalysis {
                         constructor_and_allocator_deps,
@@ -96,23 +96,23 @@ impl HasDependencies for Api<FnPhase> {
                     },
                 ..
             } => Box::new(constructor_and_allocator_deps.iter()),
-            Api::Function { analysis, .. } => Box::new(analysis.deps.iter()),
-            Api::Subclass {
+            Self::Function { analysis, .. } => Box::new(analysis.deps.iter()),
+            Self::Subclass {
                 name: _,
                 superclass,
                 ..
             } => Box::new(std::iter::once(superclass)),
-            Api::RustSubclassFn { details, .. } => Box::new(details.dependencies.iter()),
-            Api::RustFn { deps, .. } => Box::new(deps.iter()),
-            Api::Static { cpp_ty, .. } => Box::new(cpp_ty.iter()),
-            Api::ConcreteType {
+            Self::RustSubclassFn { details, .. } => Box::new(details.dependencies.iter()),
+            Self::RustFn { deps, .. } => Box::new(deps.iter()),
+            Self::Static { cpp_ty, .. } => Box::new(cpp_ty.iter()),
+            Self::ConcreteType {
                 holder_surface,
                 constructor_and_allocator_deps,
                 ..
             } => Box::new(
                 holder_surface
                     .iter()
-                    .flat_map(|surface| surface.deps())
+                    .flat_map(HolderSurface::deps)
                     .chain(constructor_and_allocator_deps.iter()),
             ),
             _ => Box::new(std::iter::empty()),

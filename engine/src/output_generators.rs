@@ -38,13 +38,21 @@ impl RsOutput<'_> {
     }
 }
 
-/// Creates an on-disk archive (actually a JSON file) of the Rust side of the bindings
-/// for multiple `include_cpp` macros. If you use this, you will want to tell
-/// `autocxx_macro` how to find this file using the `AUTOCXX_RS_JSON_ARCHIVE`
-/// environment variable.
+/// Creates an on-disk archive (actually a JSON file) of the Rust side of the
+/// bindings for multiple `include_cpp` macros.
+///
+/// If you use this, you will want to tell `autocxx_macro` how to find this file
+/// using the `AUTOCXX_RS_JSON_ARCHIVE` environment variable.
+///
+/// # Errors
 ///
 /// Fails where two blocks would claim one entry with different bindings; see
 /// [`MultiBindings::insert`].
+///
+/// # Panics
+///
+/// Does not panic in practice: the archive maps integers to strings, which
+/// JSON always encodes.
 pub fn generate_rs_archive<'a>(
     rs_outputs: impl Iterator<Item = RsOutput<'a>>,
 ) -> Result<String, ConflictingBindingsErr> {
@@ -90,6 +98,7 @@ const GENERATED_MARKER: &str = concat!(
 /// Gets the Rust code corresponding to a single [`RsOutput`]. You can write this
 /// to a file which can simply be `include!`ed by `autocxx_macro` when you give
 /// it the `AUTOCXX_RS_FILE` environment variable.
+#[must_use]
 pub fn generate_rs_single(rs_output: RsOutput) -> RsInclude {
     // `pretty!()` costs a `prettyplease` pass over the whole mod and is worth
     // it only to someone who intends to read the file, so it stays off unless

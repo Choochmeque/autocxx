@@ -43,7 +43,7 @@ fn run_cpprefs_test(
             #![feature(arbitrary_self_types_pointers)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }
 
 /// As [`run_cpprefs_test`], but also examines the code that was generated -
@@ -74,7 +74,7 @@ fn run_cpprefs_test_with_checks(
             #![feature(arbitrary_self_types_pointers)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }
 
 /// As [`run_cpprefs_test`], but for tests which need their own directives
@@ -104,7 +104,7 @@ fn run_cpprefs_test_ex(
             #![feature(arbitrary_self_types_pointers)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn test_method_call_mut() {
         },
         &["Goat"],
         &[],
-    )
+    );
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn test_method_call_const() {
         },
         &["Goat"],
         &[],
-    )
+    );
 }
 
 /// A mutable reference parameter spelled with a typedef, which is how C++
@@ -1471,7 +1471,7 @@ fn test_reference_to_pointer_param_is_unsafe_cpprefs() {
             #![deny(unused_unsafe)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }
 
 /// `returns_borrow_from!` does nothing under `unsafe_references_wrapped`:
@@ -1521,5 +1521,5 @@ fn test_returns_borrow_from_is_inert_cpprefs() {
             #![feature(arbitrary_self_types_pointers)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }

@@ -12,7 +12,7 @@ mod apivec;
 mod array_witness;
 mod codegen_cpp;
 mod codegen_rs;
-pub(crate) mod concrete_probe;
+pub mod concrete_probe;
 #[cfg(test)]
 mod conversion_tests;
 mod convert_error;
@@ -20,26 +20,26 @@ mod derives;
 mod doc_attr;
 mod error_reporter;
 mod exception_classes;
-pub(crate) mod generated_names;
+pub mod generated_names;
 mod inner_type_traits;
-pub(crate) mod iterable_probe;
-pub(crate) mod iterables;
+pub mod iterable_probe;
+pub mod iterables;
 mod layout_assertions;
 mod parse;
 mod std_containers;
 mod type_helpers;
 mod utilities;
 
-pub(crate) use super::parse_callbacks::CppOriginalName;
+pub use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::ClassKey;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use analysis::fun::{CallbackFacts, FnAnalyzer};
-pub(crate) use api::ConversionTarget;
+pub use api::ConversionTarget;
 use autocxx_parser::{
     name_matches_directive, IncludeCppConfig, UnmatchedDirective, MOVABLE, RETURNS_BORROW_FROM,
 };
-pub(crate) use codegen_cpp::CppCodeGenerator;
-pub(crate) use convert_error::ConvertError;
+pub use codegen_cpp::CppCodeGenerator;
+pub use convert_error::ConvertError;
 use convert_error::{ConvertErrorFromCpp, ConvertErrorWithContext, ErrorContext};
 use exception_classes::ExceptionClasses;
 use indexmap::map::IndexMap as HashMap;
@@ -98,7 +98,7 @@ const LOG_APIS: bool = true;
 /// At the moment this crate takes the view that it's OK to panic
 /// if the bindgen output is not as expected. It may be in future that
 /// we need to be a bit more graceful, but for now, that's OK.
-pub(crate) struct BridgeConverter<'a> {
+pub struct BridgeConverter<'a> {
     include_list: &'a [String],
     config: &'a IncludeCppConfig,
     /// What the generated C++ is to assert `sizeof(wchar_t)` is. Decided where
@@ -112,14 +112,14 @@ pub(crate) struct BridgeConverter<'a> {
 }
 
 /// C++ and Rust code generation output.
-pub(crate) struct CodegenResults {
+pub struct CodegenResults {
     pub(crate) rs: Vec<Item>,
     pub(crate) cpp: Option<CppFilePair>,
     pub(crate) cxxgen_header_name: String,
 }
 
 impl<'a> BridgeConverter<'a> {
-    pub fn new(
+    pub const fn new(
         include_list: &'a [String],
         config: &'a IncludeCppConfig,
         wchar_t_size: u32,
@@ -142,7 +142,7 @@ impl<'a> BridgeConverter<'a> {
                     .map(|api| { format!("  {api:?}") })
                     .sorted()
                     .join("\n")
-            )
+            );
         }
     }
 
@@ -166,7 +166,7 @@ impl<'a> BridgeConverter<'a> {
             .any(|name| self.config.is_smart_pointer_template(&name))
     }
 
-    /// Convert a TokenStream of bindgen-generated bindings to a form
+    /// Convert a `TokenStream` of bindgen-generated bindings to a form
     /// suitable for cxx.
     ///
     /// This is really the heart of autocxx. It parses the output of `bindgen`
@@ -175,8 +175,8 @@ impl<'a> BridgeConverter<'a> {
     pub(crate) fn convert(
         &self,
         mut bindgen_mod: ItemMod,
-        parse_callback_results: ParseCallbackResults,
-        unsafe_policy: UnsafePolicy,
+        parse_callback_results: &ParseCallbackResults,
+        unsafe_policy: &UnsafePolicy,
         inclusions: String,
         codegen_options: &CodegenOptions,
         source_file_contents: &str,
@@ -243,7 +243,7 @@ impl<'a> BridgeConverter<'a> {
                 // happen before parsing, which discards the hiding declaration.
                 let shadowed_types = find_shadowed_types(items);
                 // Parse the bindgen mod.
-                let parser = ParseBindgen::new(self.config, &parse_callback_results);
+                let parser = ParseBindgen::new(self.config, parse_callback_results);
                 let parse::ParsedItems {
                     apis,
                     blocked_enums,
@@ -288,7 +288,7 @@ impl<'a> BridgeConverter<'a> {
                 let apis = convert_typedef_targets(
                     self.config,
                     apis,
-                    &parse_callback_results,
+                    parse_callback_results,
                     &concrete_names,
                 );
                 let apis = concrete_probes
@@ -302,7 +302,7 @@ impl<'a> BridgeConverter<'a> {
                 // This returns a new list of `Api`s, which will be parameterized with
                 // the analysis results.
                 let analyzed_apis =
-                    analyze_pod_apis(apis, self.config, &parse_callback_results, &concrete_names)
+                    analyze_pod_apis(apis, self.config, parse_callback_results, &concrete_names)
                         .map_err(ConvertError::Cpp)?;
                 Self::dump_apis("pod analysis", &analyzed_apis);
                 // A variable can only be re-exported if its type is one which
@@ -325,7 +325,7 @@ impl<'a> BridgeConverter<'a> {
                 let analyzed_apis = add_field_accessors(
                     analyzed_apis,
                     self.config,
-                    &parse_callback_results,
+                    parse_callback_results,
                     &function_signatures,
                 );
                 let analyzed_apis = create_alloc_and_frees(analyzed_apis, self.config);
@@ -348,9 +348,9 @@ impl<'a> BridgeConverter<'a> {
                     .collect();
                 let analyzed_apis = FnAnalyzer::analyze_functions(
                     analyzed_apis,
-                    &unsafe_policy,
+                    unsafe_policy,
                     self.config,
-                    &parse_callback_results,
+                    parse_callback_results,
                     &concrete_names,
                     codegen_options.force_wrapper_gen,
                     CallbackFacts {
@@ -395,7 +395,7 @@ impl<'a> BridgeConverter<'a> {
                 // which cannot be bound costs a std::map its `get` alone.
                 let analyzed_apis = analysis::map_lookup::settle_map_lookups(
                     analyzed_apis,
-                    &parse_callback_results,
+                    parse_callback_results,
                     self.config,
                     &blocked_enums,
                 );
@@ -413,12 +413,12 @@ impl<'a> BridgeConverter<'a> {
                 // Before garbage collection, which keeps an element only an
                 // iteration which is generated names.
                 let analyzed_apis =
-                    iterables::withhold_automatic_iteration(analyzed_apis, &unsafe_policy);
+                    iterables::withhold_automatic_iteration(analyzed_apis, unsafe_policy);
 
                 // After maps are settled, which says whether a map's own
                 // iterator stands.
                 let pending_iterables =
-                    iterables::settle_native(iterable_discoveries, &analyzed_apis, &unsafe_policy);
+                    iterables::settle_native(iterable_discoveries, &analyzed_apis, unsafe_policy);
                 callback_late_refusals.extend(late_refusals(&analyzed_apis));
                 // We now garbage collect the ones we don't need...
                 let mut analyzed_apis = filter_apis_by_following_edges_from_allowlist(
@@ -514,7 +514,7 @@ impl<'a> BridgeConverter<'a> {
                 .map_err(ConvertError::Cpp)?;
                 let rs = RsCodeGenerator::generate_rs_code(
                     analyzed_apis,
-                    &unsafe_policy,
+                    unsafe_policy,
                     self.include_list,
                     bindgen_mod,
                     self.config,
@@ -541,7 +541,7 @@ impl<'a> BridgeConverter<'a> {
 /// parsed, but which the code generators still need. The later analysis phases
 /// and the garbage collector discard the items these are derived from, so they
 /// have to be gathered up front and carried along.
-pub(crate) struct ParseObservations {
+pub struct ParseObservations {
     /// The type names C++ won't look up unqualified because a variable or
     /// function of the same name hides them, per [`find_shadowed_types`].
     pub(crate) shadowed_types: HashSet<QualifiedName>,
@@ -560,7 +560,7 @@ pub(crate) struct ParseObservations {
 }
 
 /// What the C++ code generator needs to know beyond the `Api`s themselves.
-pub(crate) struct CppCodegenInputs<'a> {
+pub struct CppCodegenInputs<'a> {
     /// See [`ParseObservations::shadowed_types`].
     pub(crate) shadowed_types: &'a HashSet<QualifiedName>,
     /// See [`ParseObservations::shadowed_classes`].
@@ -578,7 +578,7 @@ pub(crate) struct CppCodegenInputs<'a> {
 }
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.
-pub(crate) struct RsCodegenInputs<'a> {
+pub struct RsCodegenInputs<'a> {
     /// See [`ParseObservations`].
     pub(crate) parse_observations: &'a ParseObservations,
     /// See [`BridgeTypeNames`].
@@ -629,7 +629,7 @@ fn find_names_duplicated_by_bindgen(apis: &ApiVec<NullPhase>) -> HashSet<Qualifi
 /// string comes from, so that no Rust identifier becomes a C++ name without
 /// something having said why it may. The sources are: a name bindgen reported
 /// ([`CppOriginalName::to_effective_name`], and [`Self::from_api_details`]
-/// where an API is asked for its name); a name in the cxx::bridge mod, which
+/// where an API is asked for its name); a name in the `cxx::bridge` mod, which
 /// cxx spells identically in the C++ it generates
 /// ([`Self::from_cxxbridge_name`]); a name autocxx built for C++ out of a
 /// [`QualifiedName`] ([`Self::from_fully_qualified_name_for_subclass`]); and
@@ -648,23 +648,23 @@ impl CppEffectiveName {
     /// anonymous or enclosed by an anonymous type, that being the one thing
     /// bindgen reports no name for; and every caller asks about a type or
     /// about a method, a method always having a name reported for it. So the
-    /// segment a caller would get - the identifier for a type, the cxx::bridge
+    /// segment a caller would get - the identifier for a type, the `cxx::bridge`
     /// name for a function - stays hypothetical. `conversion_tests` is where
     /// it does not: converting a hand-written bindgen mod records no callback
     /// results at all, so every item there falls back on its identifier, which
     /// is the name such a mod stands for C++ using.
-    fn from_api_details(original_name: &Option<CppOriginalName>, api_name: &QualifiedName) -> Self {
-        match original_name {
-            Some(original_name) => original_name.to_effective_name(),
-            None => Self(api_name.get_final_item().to_string()),
-        }
+    fn from_api_details(original_name: Option<&CppOriginalName>, api_name: &QualifiedName) -> Self {
+        original_name.map_or_else(
+            || Self(api_name.get_final_item().to_string()),
+            super::parse_callbacks::CppOriginalName::to_effective_name,
+        )
     }
 
     fn to_string_for_cpp_generation(&self) -> &str {
         &self.0
     }
 
-    /// The C++ name of a function declared in the cxx::bridge mod, which is
+    /// The C++ name of a function declared in the `cxx::bridge` mod, which is
     /// simply the name it has there: cxx spells a bridge entry the same way in
     /// the C++ it generates unless asked for a `#[cxx_name]`, and neither
     /// caller asks.
@@ -673,7 +673,7 @@ impl CppEffectiveName {
     /// calls to reach the Rust implementation of an overridden method. The
     /// other hands a generated C++ wrapper its own bridge name, for want of an
     /// original C++ name that bindgen never reported.
-    fn from_cxxbridge_name(cxxbridge_name: &str) -> CppEffectiveName {
+    fn from_cxxbridge_name(cxxbridge_name: &str) -> Self {
         Self(cxxbridge_name.to_string())
     }
 
@@ -682,7 +682,7 @@ impl CppEffectiveName {
     /// [`CppOriginalName::from_function_without_a_reported_cpp_name`], which
     /// this mirrors, for why such a function has no C++ original and what the
     /// assertion is for.
-    fn from_function_without_a_reported_cpp_name(name: &str) -> CppEffectiveName {
+    fn from_function_without_a_reported_cpp_name(name: &str) -> Self {
         debug_assert!(
             !name.contains("::"),
             "`{name}` is qualified, so it is a C++ spelling from somewhere and not a name autocxx gave a function of its own"
@@ -694,18 +694,18 @@ impl CppEffectiveName {
     /// `receiver.operator()(args)` or `Class::operator()(args)`: a call
     /// written `receiver(args)` would let a conversion to a pointer to
     /// function take part as a surrogate call function.
-    pub(crate) fn of_call_operator() -> CppEffectiveName {
+    pub(crate) fn of_call_operator() -> Self {
         Self(crate::parse_callbacks::CALL_OPERATOR.to_string())
     }
 
     /// `operator` and a conversion function's target type qualified from the
     /// global namespace, which names exactly the conversion functions to that
     /// type in a call written `receiver.operator T()`.
-    fn of_conversion_function(globally_qualified_target: &str) -> CppEffectiveName {
+    fn of_conversion_function(globally_qualified_target: &str) -> Self {
         Self(format!("operator {globally_qualified_target}"))
     }
 
-    fn from_fully_qualified_name_for_subclass(to_cpp_name: &str) -> CppEffectiveName {
+    fn from_fully_qualified_name_for_subclass(to_cpp_name: &str) -> Self {
         Self(to_cpp_name.to_string())
     }
 
@@ -736,7 +736,7 @@ fn confirm_all_generate_directives_still_obeyed(
     config: &IncludeCppConfig,
     apis: &ApiVec<FnPhase>,
 ) -> Result<(), ConvertErrorFromCpp> {
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let mut generated: HashSet<String> = HashSet::new();
     let mut discarded: HashMap<String, &ConvertErrorFromCpp> = HashMap::new();
     for api in apis.iter() {
@@ -1207,7 +1207,7 @@ fn check_for_fatal_attrs(
 
 /// What [`check_for_fatal_attrs`] refuses `name` for, other than bindgen
 /// having dropped one of its template parameters.
-pub(crate) fn fatal_attr_besides_a_dropped_parameter(
+pub fn fatal_attr_besides_a_dropped_parameter(
     callback_results: &ParseCallbackResults,
     name: &QualifiedName,
 ) -> Option<ConvertErrorFromCpp> {

@@ -30,6 +30,7 @@ use crate::{
         ConvertErrorFromCpp, CppEffectiveName,
     },
     minisyn::FnArg,
+    parse_callbacks::CppOriginalName,
 };
 use crate::{
     conversion::{api::Api, apivec::ApiVec},
@@ -55,7 +56,7 @@ impl Signature {
         params: &Punctuated<FnArg, Comma>,
         constness: ReceiverMutability,
     ) -> Self {
-        Signature {
+        Self {
             conversion_to: fun
                 .conversion_target
                 .as_ref()
@@ -107,7 +108,7 @@ struct PureVirtual {
 }
 
 /// Spot types with pure virtual functions and mark them abstract.
-pub(crate) fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
+pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
     #[derive(Default, Debug, Clone)]
     struct ClassAbstractState {
         /// Pure virtuals with no overrider, declared here or reached through a
@@ -277,7 +278,7 @@ pub(crate) fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhas
             let mut self_cs = class_states.get(&name.name).cloned().unwrap_or_default();
 
             // then add pure virtuals of bases
-            for base in bases.iter() {
+            for base in bases {
                 // Whether the inheritance is virtual is recorded against the
                 // name the base was reported under; which class's pure virtuals
                 // those are is a question for the class that name resolves to.
@@ -395,12 +396,14 @@ pub(crate) fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhas
                             .find(|(class, unoverridable)| {
                                 class == &pure.declared_by && unoverridable.method == method
                             })
-                            .map(|(_, unoverridable)| unoverridable.err.clone())
-                            .unwrap_or_else(|| {
-                                ConvertErrorFromCpp::InheritedPureVirtual(
-                                    pure.declared_by.to_cpp_name(),
-                                )
-                            });
+                            .map_or_else(
+                                || {
+                                    ConvertErrorFromCpp::InheritedPureVirtual(
+                                        pure.declared_by.to_cpp_name(),
+                                    )
+                                },
+                                |(_, unoverridable)| unoverridable.err.clone(),
+                            );
                         analysis.unoverridable_pure_virtual =
                             Some(UnoverridablePureVirtual { method, err });
                     }
@@ -449,12 +452,7 @@ pub(crate) fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhas
                     ..
                 },
             ..
-        } if api
-            .cpp_name()
-            .as_ref()
-            .map(|n| n.is_nested())
-            .unwrap_or_default() =>
-        {
+        } if api.cpp_name().is_some_and(CppOriginalName::is_nested) => {
             Err(ConvertErrorFromCpp::AbstractNestedType)
         }
         _ => Ok(Box::new(std::iter::once(api))),
@@ -463,7 +461,7 @@ pub(crate) fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhas
     results
 }
 
-pub(crate) fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
     // Some APIs can't be generated, e.g. because they're protected.
     // Now we've finished analyzing abstract types and constructors, we'll
     // convert them to IgnoredItems.

@@ -80,9 +80,8 @@ fn main() {
             == Some("html")
         {
             process::exit(0);
-        } else {
-            process::exit(1);
         }
+        process::exit(1);
     }
     preprocess(&matches).unwrap();
 }
@@ -132,7 +131,7 @@ fn preprocess(args: &ArgMatches) -> Result<(), Error> {
                     if case.cpp17 { Some("c++17") } else { None },
                 );
                 let desc = match err {
-                    Ok(_) => "passed".to_string(),
+                    Ok(()) => "passed".to_string(),
                     Err(ref err) => format!("failed: {err:?}"),
                 };
                 eprintln!(
@@ -160,13 +159,12 @@ fn preprocess(args: &ArgMatches) -> Result<(), Error> {
         if !stdout_str.is_empty() {
             eprintln!("Stdout from tests:\n{stdout_str}");
         }
-        if !fails.is_empty() {
-            panic!(
-                "One or more tests failed: {}. To rerun an individual test use {}.",
-                fails.into_iter().sorted().map(|s| s.to_string()).join(", "),
-                RUST_MDBOOK_SINGLE_TEST
-            );
-        }
+        assert!(
+            fails.is_empty(),
+            "One or more tests failed: {}. To rerun an individual test use {}.",
+            fails.into_iter().sorted().map(|s| s.to_string()).join(", "),
+            RUST_MDBOOK_SINGLE_TEST
+        );
     }
 
     serde_json::to_writer(io::stdout(), &book)?;
@@ -207,7 +205,7 @@ fn substitute_chapter(chapter: &str, filename: &str, test_cases: &mut Vec<TestCa
                         filename: filename.to_string(),
                         start_line: line_no - lines.len(),
                     };
-                    out.extend(handle_code_block(flags, lines, location, test_cases));
+                    out.extend(handle_code_block(&flags, &lines, location, test_cases));
                     push_line = false;
                     ChapterParseState::Start
                 }
@@ -275,7 +273,9 @@ enum LineType {
 
 fn code_block_flags(line: &str) -> HashSet<String> {
     let line = &line[3..];
-    line.split(',').map(|s| s.to_string()).collect()
+    line.split(',')
+        .map(std::string::ToString::to_string)
+        .collect()
 }
 
 fn recognize_line(line: &str) -> LineType {
@@ -294,22 +294,21 @@ fn recognize_line(line: &str) -> LineType {
 }
 
 fn handle_code_block(
-    flags: HashSet<String>,
-    lines: Vec<String>,
+    flags: &HashSet<String>,
+    lines: &[String],
     location: MiniSpan,
     test_cases: &mut Vec<TestCase>,
 ) -> impl Iterator<Item = String> {
     let input_str = lines.join("\n");
     let fn_call = syn::parse_str::<syn::Expr>(&input_str)
         .unwrap_or_else(|_| panic!("Unable to parse outer function at {location}"));
-    let fn_call = match fn_call {
-        Expr::Call(expr) => expr,
-        _ => panic!("Parsing unexpected"),
+    let Expr::Call(fn_call) = fn_call else {
+        panic!("Parsing unexpected")
     };
     let mut args_iter = fn_call.args.iter();
-    let cpp = unescape_quotes(&extract_span(&lines, args_iter.next().unwrap().span()));
-    let hdr = unescape_quotes(&extract_span(&lines, args_iter.next().unwrap().span()));
-    let rs = extract_span(&lines, args_iter.next().unwrap().span());
+    let cpp = unescape_quotes(&extract_span(lines, args_iter.next().unwrap().span()));
+    let hdr = unescape_quotes(&extract_span(lines, args_iter.next().unwrap().span()));
+    let rs = extract_span(lines, args_iter.next().unwrap().span());
     // Labels are italic paragraphs, not headings or bold: a chapter has many
     // examples, and headings would repeat and skip levels in its outline,
     // while bold would mark the same few words as important over and over.
@@ -318,14 +317,14 @@ fn handle_code_block(
         String::new(),
         "*C++ header:*".to_string(),
         "```cpp".to_string(),
-        hdr.to_string(),
+        hdr.clone(),
         "```".to_string(),
     ];
     if !cpp.is_empty() && !flags.contains("hidecpp") {
         output.push(String::new());
         output.push("*C++ implementation:*".to_string());
         output.push("```cpp".to_string());
-        output.push(cpp.to_string());
+        output.push(cpp.clone());
         output.push("```".to_string());
     }
     output.push(String::new());

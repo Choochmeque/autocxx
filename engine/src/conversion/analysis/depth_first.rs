@@ -16,7 +16,7 @@ use crate::types::QualifiedName;
 
 /// A little like `HasDependencies` but accounts for only direct fiele
 /// and bases.
-pub(crate) trait HasFieldsAndBases {
+pub trait HasFieldsAndBases {
     fn name(&self) -> &QualifiedName;
     /// Return field and base class dependencies of this item.
     /// This should only include those items where a definition is required,
@@ -54,19 +54,18 @@ impl<'a, T: HasFieldsAndBases + Debug> Iterator for DepthFirstIter<'a, T> {
                 return Some(candidate);
             }
             self.queue.push_back(candidate);
-            if self.queue.front().map(|api| api.name()) == first_candidate {
-                panic!(
-                    "Failed to find a candidate; there must be a circular dependency. Queue is {}",
-                    self.queue
-                        .iter()
-                        .map(|item| format!(
-                            "{}: {}",
-                            item.name(),
-                            item.field_and_base_deps().join(",")
-                        ))
-                        .join("\n")
-                );
-            }
+            assert!(
+                self.queue.front().map(|api| api.name()) != first_candidate,
+                "Failed to find a candidate; there must be a circular dependency. Queue is {}",
+                self.queue
+                    .iter()
+                    .map(|item| format!(
+                        "{}: {}",
+                        item.name(),
+                        item.field_and_base_deps().join(",")
+                    ))
+                    .join("\n")
+            );
         }
         None
     }

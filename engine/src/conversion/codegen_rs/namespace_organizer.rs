@@ -15,7 +15,7 @@ pub trait HasNs {
 
 pub struct NamespaceEntries<'a, T: HasNs> {
     entries: Vec<&'a T>,
-    children: BTreeMap<&'a str, NamespaceEntries<'a, T>>,
+    children: BTreeMap<&'a str, Self>,
 }
 
 impl<'a, T: HasNs> NamespaceEntries<'a, T> {
@@ -55,7 +55,7 @@ impl<'a, T: HasNs> NamespaceEntries<'a, T> {
             root.entries.push(api);
         }
 
-        for (k, v) in kids_by_child_ns.into_iter() {
+        for (k, v) in kids_by_child_ns {
             root.children
                 .insert(k, Self::sort_by_inner_namespace(v, depth + 1));
         }
@@ -127,10 +127,7 @@ mod tests {
     }
 
     fn make_api(ns: Option<&str>, id: &'static str) -> TestApi {
-        let ns = match ns {
-            Some(st) => Namespace::from_user_input(st),
-            None => Namespace::new(),
-        };
+        let ns = ns.map_or_else(Namespace::new, Namespace::from_user_input);
         TestApi(id, ns)
     }
 }

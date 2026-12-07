@@ -126,7 +126,7 @@ where
         // Safety: it's OK to (briefly) create a reference to the T because we
         // populated it within `populate_stack_space`. It's OK to unpack the pin
         // because we're not going to move the contents.
-        unsafe { Pin::into_inner_unchecked(stack).assume_init_mut() as *mut T }
+        unsafe { std::ptr::from_mut::<T>(Pin::into_inner_unchecked(stack).assume_init_mut()) }
     }
 
     unsafe fn do_drop(stack: Pin<&mut Self::StackStorage>) {
@@ -137,7 +137,7 @@ where
 }
 
 unsafe impl<T> ValueParam<T> for CppPin<T> {
-    type StackStorage = CppPin<T>;
+    type StackStorage = Self;
 
     unsafe fn populate_stack_space(self, mut stack: Pin<&mut Option<Self::StackStorage>>) {
         // Safety: we will not move the contents of the pin.
@@ -162,7 +162,7 @@ unsafe impl<T> ValueParam<T> for CppUniquePtrPin<T>
 where
     T: UniquePtrTarget,
 {
-    type StackStorage = CppUniquePtrPin<T>;
+    type StackStorage = Self;
 
     unsafe fn populate_stack_space(self, mut stack: Pin<&mut Option<Self::StackStorage>>) {
         // Safety: we will not move the contents of the pin.
@@ -203,7 +203,7 @@ unsafe impl<T> ValueParam<T> for UniquePtr<T>
 where
     T: UniquePtrTarget,
 {
-    type StackStorage = UniquePtr<T>;
+    type StackStorage = Self;
 
     unsafe fn populate_stack_space(self, mut stack: Pin<&mut Option<Self::StackStorage>>) {
         // Safety: we will not move the contents of the pin.
@@ -214,17 +214,17 @@ where
         // Safety: we won't move/swap the contents of the outer pin, nor of the
         // type stored within the UniquePtr.
         unsafe {
-            (Pin::into_inner_unchecked(
+            std::ptr::from_mut::<T>(Pin::into_inner_unchecked(
                 (*Pin::into_inner_unchecked(stack))
                     .as_mut()
                     .expect("Passed a NULL UniquePtr as a C++ value parameter"),
-            )) as *mut T
+            ))
         }
     }
 }
 
 unsafe impl<T> ValueParam<T> for Pin<Box<T>> {
-    type StackStorage = Pin<Box<T>>;
+    type StackStorage = Self;
 
     unsafe fn populate_stack_space(self, mut stack: Pin<&mut Option<Self::StackStorage>>) {
         // Safety: we will not move the contents of the pin.
@@ -235,14 +235,16 @@ unsafe impl<T> ValueParam<T> for Pin<Box<T>> {
         // Safety: we won't move/swap the contents of the outer pin, nor of the
         // type stored within the UniquePtr.
         unsafe {
-            (Pin::into_inner_unchecked((*Pin::into_inner_unchecked(stack)).as_mut())) as *mut T
+            std::ptr::from_mut::<T>(Pin::into_inner_unchecked(
+                (*Pin::into_inner_unchecked(stack)).as_mut(),
+            ))
         }
     }
 }
 
-unsafe impl<'a, T: 'a> ValueParam<T> for &'a UniquePtr<T>
+unsafe impl<'a, T> ValueParam<T> for &'a UniquePtr<T>
 where
-    T: UniquePtrTarget + CopyNew,
+    T: 'a + UniquePtrTarget + CopyNew,
 {
     type StackStorage = <&'a T as ValueParam<T>>::StackStorage;
 
@@ -251,7 +253,7 @@ where
         unsafe {
             self.as_ref()
                 .expect("Passed a NULL &UniquePtr as a C++ value parameter")
-                .populate_stack_space(stack)
+                .populate_stack_space(stack);
         }
     }
 
@@ -266,9 +268,9 @@ where
     }
 }
 
-unsafe impl<'a, T: 'a> ValueParam<T> for &'a Pin<Box<T>>
+unsafe impl<'a, T> ValueParam<T> for &'a Pin<Box<T>>
 where
-    T: CopyNew,
+    T: 'a + CopyNew,
 {
     type StackStorage = <&'a T as ValueParam<T>>::StackStorage;
 
@@ -329,7 +331,9 @@ unsafe impl<N: New> ValueParam<N::Output> for ByNew<N> {
         // Safety: it's OK to (briefly) create a reference to the N::Output because we
         // populated it within `populate_stack_space`. It's OK to unpack the pin
         // because we're not going to move the contents.
-        unsafe { Pin::into_inner_unchecked(stack).assume_init_mut() as *mut N::Output }
+        unsafe {
+            std::ptr::from_mut::<N::Output>(Pin::into_inner_unchecked(stack).assume_init_mut())
+        }
     }
 
     unsafe fn do_drop(stack: Pin<&mut Self::StackStorage>) {
@@ -380,6 +384,11 @@ impl<T, VP: ValueParam<T>> ValueParamHandler<T, VP> {
     ///
     /// Per the unsafety contract of [`populate`], [`populate`] has been called exactly once
     /// prior to this call.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this storage has not been populated by [`populate`].
+    #[must_use]
     pub fn get_ptr(self: Pin<&mut Self>) -> *mut T {
         // Structural pinning, as documented in [`std::pin`]. `map_unchecked_mut` doesn't play
         // nicely with `unwrap`, so we have to do it manually.

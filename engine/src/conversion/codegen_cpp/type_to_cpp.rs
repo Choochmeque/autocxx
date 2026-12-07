@@ -71,7 +71,7 @@ const UNSHADOWING_ROLE: &str = "unshadowed";
 /// all, and a mismatch is a compile error rather than anything worse. Types
 /// brought in with `extern_cpp_type!` take their identity from the other bridge
 /// and so are deliberately left alone here.
-pub(crate) struct UnshadowingAlias {
+pub struct UnshadowingAlias {
     /// `struct`, `class`, `union` or `enum`: the class-key C++ defined the type
     /// with. `struct` and `class` are interchangeable here, but the other one
     /// draws `-Wmismatched-tags` from clang and C4099 from MSVC, which the
@@ -84,12 +84,12 @@ pub(crate) struct UnshadowingAlias {
     pub(crate) alias: String,
 }
 
-/// Map from QualifiedName to original C++ name. Original C++ name does not
-/// include the namespace, which is the namespace in the QualifiedName, spelled
+/// Map from `QualifiedName` to original C++ name. Original C++ name does not
+/// include the namespace, which is the namespace in the `QualifiedName`, spelled
 /// as C++ does by the [`NamespaceSpellings`] given.
 /// The "original C++ name" is mostly relevant in the case of nested types,
-/// where the typename might be A::B within a namespace C::D.
-pub(crate) struct CppNameMap {
+/// where the typename might be `A::B` within a namespace `C::D`.
+pub struct CppNameMap {
     original_names: HashMap<QualifiedName, CppOriginalName>,
     /// Types whose plain C++ name is hidden by a variable or function, and the
     /// typedef we generate to get at them anyway.
@@ -111,7 +111,6 @@ impl CppNameMap {
             .iter()
             .filter_map(|api| {
                 api.cpp_name()
-                    .as_ref()
                     .map(|cpp_name| (api.name().clone(), cpp_name.clone()))
             })
             .collect();
@@ -158,7 +157,7 @@ impl CppNameMap {
 
     /// Spell namespaces bindgen renamed as C++ does.
     pub(crate) fn with_namespace_spellings(mut self, spellings: NamespaceSpellings) -> Self {
-        for (name, alias) in self.unshadowing_aliases.iter_mut() {
+        for (name, alias) in &mut self.unshadowing_aliases {
             alias.original_cpp_name = unaliased_cpp_name(&self.original_names, &spellings, name);
         }
         self.namespace_spellings = spellings;
@@ -208,9 +207,9 @@ impl CppNameMap {
             .map(|alias| alias.alias.as_str())
     }
 
-    /// Imagine a nested struct in namespace::outer::inner
-    /// This function converts from the bindgen name, namespace::outer_inner,
-    /// to namespace::outer::inner.
+    /// Imagine a nested struct in `namespace::outer::inner`
+    /// This function converts from the bindgen name, `namespace::outer_inner`,
+    /// to `namespace::outer::inner`.
     pub(crate) fn map(&self, qual_name: &QualifiedName) -> String {
         if let Some(alias) = self.unshadowing_aliases.get(qual_name) {
             return self
@@ -298,7 +297,7 @@ impl CppNameMap {
                             .iter()
                             .map(|x| match x {
                                 syn::GenericArgument::Type(gat) => self.type_to_cpp(gat),
-                                _ => Ok("".to_string()),
+                                _ => Ok(String::new()),
                             })
                             .collect();
                         Some(results?.join(", "))
@@ -448,11 +447,13 @@ fn unaliased_cpp_name(
     namespace_spellings: &NamespaceSpellings,
     qual_name: &QualifiedName,
 ) -> String {
-    if let Some(cpp_name) = original_names.get(qual_name) {
-        namespace_spellings.cpp_name_with_final_item(qual_name, cpp_name.for_original_name_map())
-    } else {
-        respell_namespace(namespace_spellings, qual_name)
-    }
+    original_names.get(qual_name).map_or_else(
+        || respell_namespace(namespace_spellings, qual_name),
+        |cpp_name| {
+            namespace_spellings
+                .cpp_name_with_final_item(qual_name, cpp_name.for_original_name_map())
+        },
+    )
 }
 
 fn respell_namespace(
@@ -511,57 +512,60 @@ mod tests {
     use indexmap::map::IndexMap as HashMap;
     use syn::{parse_quote, Type};
 
-    fn spell(ty: Type) -> String {
+    fn spell(ty: &Type) -> String {
         let map = CppNameMap {
             original_names: HashMap::new(),
             unshadowing_aliases: HashMap::new(),
             namespace_spellings: NamespaceSpellings::default(),
         };
-        map.type_to_cpp(&ty).unwrap()
+        map.type_to_cpp(ty).unwrap()
     }
 
     #[test]
     fn const_goes_before_a_pointee_which_is_not_a_pointer() {
-        assert_eq!(spell(parse_quote! { *const Foo }), "const Foo*");
-        assert_eq!(spell(parse_quote! { *mut Foo }), "Foo*");
-        assert_eq!(spell(parse_quote! { &Foo }), "const Foo&");
-        assert_eq!(spell(parse_quote! { &mut Foo }), "Foo&");
-        assert_eq!(spell(parse_quote! { *mut *const Foo }), "const Foo**");
+        assert_eq!(spell(&parse_quote! { *const Foo }), "const Foo*");
+        assert_eq!(spell(&parse_quote! { *mut Foo }), "Foo*");
+        assert_eq!(spell(&parse_quote! { &Foo }), "const Foo&");
+        assert_eq!(spell(&parse_quote! { &mut Foo }), "Foo&");
+        assert_eq!(spell(&parse_quote! { *mut *const Foo }), "const Foo**");
     }
 
     #[test]
     fn const_goes_after_a_pointee_which_is_a_pointer() {
-        assert_eq!(spell(parse_quote! { *const *mut Foo }), "Foo* const*");
+        assert_eq!(spell(&parse_quote! { *const *mut Foo }), "Foo* const*");
         assert_eq!(
-            spell(parse_quote! { *const *const Foo }),
+            spell(&parse_quote! { *const *const Foo }),
             "const Foo* const*"
         );
         assert_eq!(
-            spell(parse_quote! { *const *const *mut Foo }),
+            spell(&parse_quote! { *const *const *mut Foo }),
             "Foo* const* const*"
         );
-        assert_eq!(spell(parse_quote! { *mut *const *mut Foo }), "Foo* const**");
-        assert_eq!(spell(parse_quote! { &*mut Foo }), "Foo* const&");
-        assert_eq!(spell(parse_quote! { &*const Foo }), "const Foo* const&");
-        assert_eq!(spell(parse_quote! { &mut *const Foo }), "const Foo*&");
+        assert_eq!(
+            spell(&parse_quote! { *mut *const *mut Foo }),
+            "Foo* const**"
+        );
+        assert_eq!(spell(&parse_quote! { &*mut Foo }), "Foo* const&");
+        assert_eq!(spell(&parse_quote! { &*const Foo }), "const Foo* const&");
+        assert_eq!(spell(&parse_quote! { &mut *const Foo }), "const Foo*&");
     }
 
     #[test]
     fn const_marker_on_a_pointee_is_said_once() {
         assert_eq!(
-            spell(parse_quote! { *const __bindgen_marker_Const<Foo> }),
+            spell(&parse_quote! { *const __bindgen_marker_Const<Foo> }),
             "const Foo*"
         );
         assert_eq!(
-            spell(parse_quote! { *const __bindgen_marker_Const<*mut Foo> }),
+            spell(&parse_quote! { *const __bindgen_marker_Const<*mut Foo> }),
             "Foo* const*"
         );
         assert_eq!(
-            spell(parse_quote! { &__bindgen_marker_Const<*mut Foo> }),
+            spell(&parse_quote! { &__bindgen_marker_Const<*mut Foo> }),
             "Foo* const&"
         );
         assert_eq!(
-            spell(parse_quote! {
+            spell(&parse_quote! {
                 *const __bindgen_marker_Const<*const __bindgen_marker_Const<*mut Foo>>
             }),
             "Foo* const* const*"
@@ -571,17 +575,17 @@ mod tests {
     #[test]
     fn qualifiers_on_a_volatile_pointer_stay_on_the_pointer() {
         assert_eq!(
-            spell(parse_quote! { *const __bindgen_marker_Volatile<*mut Foo> }),
+            spell(&parse_quote! { *const __bindgen_marker_Volatile<*mut Foo> }),
             "Foo* volatile const*"
         );
         assert_eq!(
-            spell(parse_quote! {
+            spell(&parse_quote! {
                 __bindgen_marker_Const<__bindgen_marker_Volatile<*mut Foo>>
             }),
             "Foo* volatile const"
         );
         assert_eq!(
-            spell(parse_quote! {
+            spell(&parse_quote! {
                 __bindgen_marker_Const<__bindgen_marker_Volatile<Foo>>
             }),
             "const volatile Foo"

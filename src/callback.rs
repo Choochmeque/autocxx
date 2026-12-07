@@ -39,7 +39,7 @@ impl<F: Send + Sync + 'static> SharedClosure<F> {
     /// Move `closure` to the heap, holding the one reference C++ is given,
     /// and return the context C++ hands back.
     pub fn into_context(closure: F) -> *mut c_void {
-        Box::into_raw(Box::new(SharedClosure {
+        Box::into_raw(Box::new(Self {
             references: AtomicUsize::new(1),
             closure,
         }))
@@ -53,8 +53,9 @@ impl<F: Send + Sync + 'static> SharedClosure<F> {
     /// `context` is one [`Self::into_context`] returned for this `F`, and
     /// some reference to it is held until this returns: C++'s, which it does
     /// not release while a call is entering.
+    #[must_use]
     pub unsafe fn enter(context: *const c_void) -> SharedClosureCall<F> {
-        let shared: *const SharedClosure<F> = context.cast();
+        let shared: *const Self = context.cast();
         // SAFETY: the allocation is live while a reference is held, which
         // the caller promises for the duration of this call.
         let previous = unsafe { &(*shared).references }.fetch_add(1, Ordering::Relaxed);
@@ -79,7 +80,8 @@ impl<F: Send + Sync + 'static> SharedClosure<F> {
 
 impl<F> SharedClosureCall<F> {
     /// The closure, for as long as this call holds its reference.
-    pub fn closure(&self) -> &F {
+    #[must_use]
+    pub const fn closure(&self) -> &F {
         // SAFETY: this call's reference keeps the allocation live for as long
         // as `self`, and nothing but the last release takes `&mut` to it.
         unsafe { &(*self.shared).closure }
@@ -117,7 +119,7 @@ unsafe fn release<F>(shared: *const SharedClosure<F>) {
 /// and nothing ever frees it.
 #[doc(hidden)]
 pub fn leak_closure<F: Send + Sync + 'static>(closure: F) -> *mut c_void {
-    (Box::leak(Box::new(closure)) as *mut F).cast()
+    std::ptr::from_mut::<F>(Box::leak(Box::new(closure))).cast()
 }
 
 /// What Rust keeps of a closure passed for a callback a [`callback!`]
@@ -155,12 +157,12 @@ impl CallbackHandle {
         /// `closure` is the `Box<F>` `into_context` made, freed once.
         unsafe fn free<F>(closure: *mut c_void) {
             // SAFETY: as the caller promises.
-            drop(unsafe { Box::from_raw(closure.cast::<F>()) })
+            drop(unsafe { Box::from_raw(closure.cast::<F>()) });
         }
         let closure: *mut c_void = Box::into_raw(Box::new(closure)).cast();
         (
             closure,
-            CallbackHandle {
+            Self {
                 closure,
                 free: free::<F>,
             },
@@ -183,7 +185,7 @@ impl CallbackHandle {
 
     /// Leave the closure alive for the rest of the program, as dropping the
     /// handle does, saying so.
-    pub fn leak(self) {}
+    pub const fn leak(self) {}
 }
 
 impl std::fmt::Debug for CallbackHandle {
@@ -241,13 +243,14 @@ mod tests {
 
     #[test]
     fn test_handle_frees_on_release_only() {
+        // The context stays where the C++ which kept the closure would hold
+        // it, so the closure left alive stays reachable.
+        static KEPT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
+
         let (drops, closure) = counted();
         let (_context, handle) = super::CallbackHandle::into_context(closure);
         unsafe { handle.release() };
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        // The context stays where the C++ which kept the closure would hold
-        // it, so the closure left alive stays reachable.
-        static KEPT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
         let (drops, closure) = counted();
         let (context, handle) = super::CallbackHandle::into_context(closure);
         KEPT.store(context, Ordering::SeqCst);

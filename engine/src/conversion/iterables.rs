@@ -44,7 +44,7 @@ const PRIMITIVES: &[&str] = &[
 
 /// Why a range is iterated.
 #[derive(Debug)]
-pub(crate) enum IterableOrigin {
+pub enum IterableOrigin {
     /// The first `iterable!` request which resolved to this range, as
     /// written.
     Requested(String),
@@ -54,7 +54,7 @@ pub(crate) enum IterableOrigin {
 
 /// One range iteration is generated for.
 #[derive(Debug)]
-pub(crate) struct IterableEntry {
+pub struct IterableEntry {
     pub(crate) origin: IterableOrigin,
     /// The range.
     pub(crate) range: QualifiedName,
@@ -74,7 +74,7 @@ pub(crate) struct IterableEntry {
 /// An operation autocxx adds to a standard container with no directive,
 /// withheld, and why.
 #[derive(Debug)]
-pub(crate) struct WithheldOperation {
+pub struct WithheldOperation {
     /// The Rust method.
     pub(crate) method: &'static str,
     pub(crate) why: Withheld,
@@ -83,7 +83,7 @@ pub(crate) struct WithheldOperation {
 /// The ranges one block generates iteration for, each once, and the
 /// operations withheld from standard containers in the table.
 #[derive(Debug, Default)]
-pub(crate) struct Iterables {
+pub struct Iterables {
     entries: Vec<IterableEntry>,
     withheld: IndexMap<QualifiedName, Vec<WithheldOperation>>,
     sizes: IndexMap<QualifiedName, ContainerSize>,
@@ -95,7 +95,7 @@ pub(crate) struct Iterables {
 /// The methods changing a standard container generated for it, each with
 /// its shims.
 #[derive(Debug)]
-pub(crate) struct ContainerMutation {
+pub struct ContainerMutation {
     pub(crate) container: StdContainer,
     /// The key or the element the methods taking one take, converted, and
     /// how: a `std::string` by reference, so that each such method has a
@@ -112,7 +112,7 @@ pub(crate) struct ContainerMutation {
 /// The C++ functions behind one method changing a container: C++ names, and
 /// the bridge's.
 #[derive(Debug)]
-pub(crate) struct MutatorShims {
+pub struct MutatorShims {
     /// Taking each `std::string` as one.
     pub(crate) shim: String,
     /// Taking the key or the element as a Rust string.
@@ -126,7 +126,7 @@ pub(crate) struct MutatorShims {
 
 /// What a method changing a container takes, converted.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct MutatorOperands {
+pub struct MutatorOperands {
     /// The key or the element, for a method taking one.
     pub(crate) operand: Option<LookupKey>,
     /// A multimap's mapped value, for `insert`.
@@ -136,7 +136,7 @@ pub(crate) struct MutatorOperands {
 /// The methods taking a key generated for a keyed container, each where it
 /// is.
 #[derive(Debug)]
-pub(crate) struct ContainerLookup {
+pub struct ContainerLookup {
     pub(crate) container: StdContainer,
     /// The key, converted.
     pub(crate) key: Type,
@@ -150,7 +150,7 @@ pub(crate) struct ContainerLookup {
 
 /// `get_all` of a keyed container which may hold a key more than once.
 #[derive(Debug)]
-pub(crate) struct GetAll {
+pub struct GetAll {
     /// Starting a walk over the elements with the key, with the cursor and
     /// `next` of the container's iteration.
     pub(crate) shim: KeyedShim,
@@ -165,7 +165,7 @@ pub(crate) struct GetAll {
 /// The C++ functions behind one method taking a key: C++ names, and the
 /// bridge's.
 #[derive(Debug)]
-pub(crate) struct KeyedShim {
+pub struct KeyedShim {
     /// Taking the key as `key_type`.
     pub(crate) shim: String,
     /// Taking a Rust string, for a `std::string` key.
@@ -174,7 +174,7 @@ pub(crate) struct KeyedShim {
 
 /// The accessors generated for a pair, each where it is.
 #[derive(Debug)]
-pub(crate) struct PairAccessors {
+pub struct PairAccessors {
     pub(crate) first: Option<PairAccessor>,
     pub(crate) second: Option<PairAccessor>,
 }
@@ -190,7 +190,7 @@ impl PairAccessors {
 
 /// One accessor of a pair.
 #[derive(Debug)]
-pub(crate) struct PairAccessor {
+pub struct PairAccessor {
     /// The C++ function behind it: its C++ name, and the bridge's.
     pub(crate) shim: String,
     /// The member's type, converted.
@@ -198,7 +198,7 @@ pub(crate) struct PairAccessor {
 }
 
 impl Iterables {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
@@ -261,7 +261,7 @@ impl Iterables {
 /// The operations a standard container in the table gets with no
 /// directive, each with its reason where withheld.
 #[derive(Debug)]
-pub(crate) struct AutomaticOperations {
+pub struct AutomaticOperations {
     pub(crate) container: StdContainer,
     /// `iter`, with the element it hands out.
     pub(crate) iteration: Result<Type, Withheld>,
@@ -285,7 +285,7 @@ pub(crate) struct AutomaticOperations {
 /// The C++ functions behind a standard container's `len` and `is_empty`,
 /// each where it is generated: C++ names, and the bridge's.
 #[derive(Debug)]
-pub(crate) struct ContainerSize {
+pub struct ContainerSize {
     pub(crate) len: Option<String>,
     pub(crate) is_empty: Option<String>,
 }
@@ -294,7 +294,7 @@ pub(crate) struct ContainerSize {
 /// standard container with no directive, and which. `None` for any type
 /// outside [`super::std_containers`]'s table. Every reason one is withheld
 /// is decided here.
-pub(crate) fn automatic_operations(
+pub fn automatic_operations(
     api: &Api<FnPhase>,
     apis: &ApiVec<FnPhase>,
     policy: &UnsafePolicy,
@@ -480,22 +480,21 @@ pub(crate) fn automatic_operations(
 /// settled before garbage collection, or as `apis` say where that has not
 /// happened yet.
 fn destruction(facts: &StdContainerFacts, apis: &ApiVec<FnPhase>) -> Result<(), Withheld> {
-    match &facts.destruction {
-        Some(settled) => settled.clone(),
-        None => {
-            let outcomes: Vec<_> = facts
-                .parts
-                .iter()
-                .map(|part| part_destruction(part, apis))
-                .collect();
-            // A part known to have no destructor is the answer whatever the
-            // others are.
-            outcomes
-                .iter()
-                .find(|outcome| matches!(outcome, Err(Withheld::NoDestructor(..))))
-                .cloned()
-                .unwrap_or_else(|| outcomes.into_iter().collect())
-        }
+    if let Some(settled) = &facts.destruction {
+        settled.clone()
+    } else {
+        let outcomes: Vec<_> = facts
+            .parts
+            .iter()
+            .map(|part| part_destruction(part, apis))
+            .collect();
+        // A part known to have no destructor is the answer whatever the
+        // others are.
+        outcomes
+            .iter()
+            .find(|outcome| matches!(outcome, Err(Withheld::NoDestructor(..))))
+            .cloned()
+            .unwrap_or_else(|| outcomes.into_iter().collect())
     }
 }
 
@@ -621,7 +620,7 @@ fn class_insertion(class: &ClassValue, apis: &ApiVec<FnPhase>) -> Result<(), Wit
 /// reported as naming nothing. It is not asked about an enum, blocked or
 /// not. Nothing here keeps a class from garbage collection: a container
 /// never binds its element.
-pub(crate) fn settle_class_values(
+pub fn settle_class_values(
     apis: ApiVec<FnPhase>,
     config: &IncludeCppConfig,
     blocked_enums: &HashSet<QualifiedName>,
@@ -732,7 +731,7 @@ fn settle_class_value(
 /// abstract or cannot be destroyed - or a member is a reference, or under
 /// the `unsafe_references_wrapped` policy. Then each on its own, as
 /// iteration is for an element.
-pub(crate) fn pair_accessors(
+pub fn pair_accessors(
     api: &Api<FnPhase>,
     apis: &ApiVec<FnPhase>,
     policy: &UnsafePolicy,
@@ -795,7 +794,7 @@ pub(crate) fn pair_accessors(
 }
 
 /// Whether `why`, said of one member of a pair, withholds both accessors.
-fn pair_wide(why: &Withheld) -> bool {
+const fn pair_wide(why: &Withheld) -> bool {
     matches!(
         why,
         Withheld::ReferenceMember
@@ -824,7 +823,7 @@ fn whole_pair_problem(element: &ContainerElement, apis: &ApiVec<FnPhase>) -> Opt
 /// that the collector keeps no element or member only something which is not
 /// generated would have named; and whether C++ may destroy what each holds,
 /// while every class the headers declare is still there to ask.
-pub(crate) fn withhold_automatic_iteration(
+pub fn withhold_automatic_iteration(
     apis: ApiVec<FnPhase>,
     policy: &UnsafePolicy,
 ) -> ApiVec<FnPhase> {
@@ -928,7 +927,7 @@ struct Generated {
 
 /// What became of each request once maps are settled.
 #[derive(Debug)]
-pub(crate) struct PendingIterables(Vec<(String, Result<Option<Generated>, ConvertErrorFromCpp>)>);
+pub struct PendingIterables(Vec<(String, Result<Option<Generated>, ConvertErrorFromCpp>)>);
 
 impl PendingIterables {
     /// What garbage collection keeps for these requests: each range autocxx
@@ -964,7 +963,7 @@ fn element_name(item: &Type) -> Option<QualifiedName> {
 /// binding already iterates: a `cxx::CxxVector`, an array or a bound map
 /// whose `iter` is generated. Those generate nothing and their element is not
 /// checked. A map whose `iter` is withheld is refused, saying why.
-pub(crate) fn settle_native(
+pub fn settle_native(
     discoveries: Vec<Discovery>,
     apis: &ApiVec<FnPhase>,
     policy: &UnsafePolicy,
@@ -1010,7 +1009,7 @@ pub(crate) fn settle_native(
 /// for any reason is an error; two requests resolving to one range generate
 /// its iteration once, and a request naming a container which iterates with
 /// no directive generates nothing more.
-pub(crate) fn settle(
+pub fn settle(
     pending: PendingIterables,
     config: &IncludeCppConfig,
     apis: &ApiVec<FnPhase>,
@@ -1140,7 +1139,7 @@ pub(crate) fn settle(
                     ] {
                         if let Some(part) = part {
                             if let Some(class) = &part.class {
-                                moved.get_or_insert(class.cpp.clone());
+                                moved.get_or_insert_with(|| class.cpp.clone());
                             }
                             taken.get_or_insert(((*part.ty).clone().into(), part.form()));
                         }
@@ -1433,7 +1432,7 @@ fn has_method(range: &QualifiedName, method: &str, apis: &ApiVec<FnPhase>) -> bo
 /// accessor whose member does. Asked before the container's own dependencies
 /// are, so that the element costs the container its iteration and not its
 /// binding.
-pub(crate) fn withhold_iteration_over_ignored(
+pub fn withhold_iteration_over_ignored(
     mut api: Api<FnPhase>,
     ignored: &IndexMap<QualifiedName, ConvertErrorFromCpp>,
     declared: impl Fn(&QualifiedName) -> bool,
@@ -1505,7 +1504,7 @@ fn unstorable(name: &QualifiedName, apis: &ApiVec<FnPhase>) -> Option<&'static s
 /// Every name the iteration or the methods taking a key of a standard
 /// container which still stands need, for the C types the generated C++ has
 /// to declare: unlike an `iterable!` range's, nothing roots them.
-pub(crate) fn automatic_element_names(apis: &ApiVec<FnPhase>) -> HashSet<QualifiedName> {
+pub fn automatic_element_names(apis: &ApiVec<FnPhase>) -> HashSet<QualifiedName> {
     apis.iter()
         .filter_map(|api| match api {
             Api::ConcreteType {
@@ -1526,7 +1525,7 @@ pub(crate) fn automatic_element_names(apis: &ApiVec<FnPhase>) -> HashSet<Qualifi
 
 /// Every element type the generated iteration names, for the C types the
 /// generated C++ has to declare.
-pub(crate) fn element_names(iterables: &PendingIterables) -> HashSet<QualifiedName> {
+pub fn element_names(iterables: &PendingIterables) -> HashSet<QualifiedName> {
     iterables
         .0
         .iter()
@@ -1584,12 +1583,12 @@ mod tests {
         }
     }
 
-    fn iteration(apis: &ApiVec<FnPhase>, policy: UnsafePolicy) -> Result<(), Withheld> {
+    fn iteration(apis: &ApiVec<FnPhase>, policy: &UnsafePolicy) -> Result<(), Withheld> {
         let api = apis
             .iter()
             .find(|api| api.name().get_final_item() == "ItemList")
             .unwrap();
-        automatic_operations(api, apis, &policy)
+        automatic_operations(api, apis, policy)
             .unwrap()
             .iteration
             .map(|_| ())
@@ -1604,13 +1603,13 @@ mod tests {
         });
         apis.push(list(None));
         assert_eq!(
-            iteration(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            iteration(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             Err(Withheld::IncompleteElement("Item".into()))
         );
         let mut apis = ApiVec::new();
         apis.push(list(Some("Fwd")));
         assert_eq!(
-            iteration(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            iteration(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             Err(Withheld::IncompleteArgument("Fwd".into()))
         );
     }
@@ -1635,7 +1634,7 @@ mod tests {
         let operations =
             automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
         let incomplete = Err(Withheld::IncompleteArgument("Fwd".into()));
-        assert_eq!(operations.len, incomplete.clone());
+        assert_eq!(operations.len, incomplete);
         assert_eq!(operations.is_empty, incomplete);
     }
 
@@ -1663,7 +1662,7 @@ mod tests {
         let mut apis = ApiVec::new();
         apis.push(list(None));
         assert_eq!(
-            iteration(&apis, UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            iteration(&apis, &UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
             Err(Withheld::WrappedReferences)
         );
     }
@@ -1673,7 +1672,7 @@ mod tests {
             Ok(ContainerElement {
                 ty: Box::new(ty.into()),
                 cpp: cpp.into(),
-                deps: Default::default(),
+                deps: indexmap::IndexSet::default(),
             })
         };
         Api::ConcreteType {
@@ -1774,14 +1773,14 @@ mod tests {
         api
     }
 
-    fn int_key() -> Result<LookupKey, Withheld> {
+    fn int_key() -> LookupKey {
         let ty: syn::Type = parse_quote! { autocxx::c_int };
-        Ok(LookupKey {
+        LookupKey {
             ty: Box::new(ty.into()),
             string: false,
-            deps: Default::default(),
+            deps: indexmap::IndexSet::default(),
             class: None,
-        })
+        }
     }
 
     #[test]
@@ -1795,7 +1794,7 @@ mod tests {
             (StdContainer::UnorderedMultimap, true),
         ] {
             let mut apis = ApiVec::new();
-            apis.push(keyed(container, int_key()));
+            apis.push(keyed(container, Ok(int_key())));
             let api = apis.iter().next().unwrap();
             let operations =
                 automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
@@ -1814,7 +1813,7 @@ mod tests {
     #[test]
     fn a_method_of_the_same_name_withholds_that_lookup_alone() {
         let mut apis = ApiVec::new();
-        apis.push(keyed(StdContainer::Multiset, int_key()));
+        apis.push(keyed(StdContainer::Multiset, Ok(int_key())));
         apis.push(Api::IgnoredItem {
             name: name("ItemList_contains"),
             err: ConvertErrorFromCpp::UnusedTemplateParam,
@@ -1849,7 +1848,7 @@ mod tests {
         assert!(matches!(&operations.count, Some(Err(why)) if *why == unsupported));
         assert_eq!(operations.len, Ok(()));
         let mut usable = ApiVec::new();
-        usable.push(keyed(StdContainer::Multiset, int_key()));
+        usable.push(keyed(StdContainer::Multiset, Ok(int_key())));
         let usable = automatic_operations(
             usable.iter().next().unwrap(),
             &usable,
@@ -1865,7 +1864,7 @@ mod tests {
     #[test]
     fn wrapped_references_withhold_the_lookups_and_keep_the_size() {
         let mut apis = ApiVec::new();
-        apis.push(keyed(StdContainer::Multiset, int_key()));
+        apis.push(keyed(StdContainer::Multiset, Ok(int_key())));
         let api = apis.iter().next().unwrap();
         let operations =
             automatic_operations(api, &apis, &UnsafePolicy::ReferencesWrappedAllFunctionsSafe)
@@ -1895,7 +1894,7 @@ mod tests {
     #[test]
     fn get_all_needs_iteration_and_its_own_names() {
         let mut apis = ApiVec::new();
-        let mut multiset = keyed(StdContainer::Multiset, int_key());
+        let mut multiset = keyed(StdContainer::Multiset, Ok(int_key()));
         if let Api::ConcreteType {
             std_container: Some(facts),
             ..
@@ -1905,7 +1904,7 @@ mod tests {
             facts.element = Ok(ContainerElement {
                 ty: Box::new(ty.into()),
                 cpp: "int".into(),
-                deps: Default::default(),
+                deps: indexmap::IndexSet::default(),
             });
         }
         apis.push(multiset);
@@ -1930,13 +1929,13 @@ mod tests {
     /// decided.
     fn mutators(
         apis: &ApiVec<FnPhase>,
-        policy: UnsafePolicy,
+        policy: &UnsafePolicy,
     ) -> Vec<(&'static str, Result<(), Withheld>)> {
         let api = apis
             .iter()
             .find(|api| api.name().get_final_item() == "ItemList")
             .unwrap();
-        automatic_operations(api, apis, &policy)
+        automatic_operations(api, apis, policy)
             .unwrap()
             .mutators
             .into_iter()
@@ -1946,7 +1945,7 @@ mod tests {
 
     /// `keyed` over `int`, holding `int`.
     fn int_container(container: StdContainer) -> Api<FnPhase> {
-        let mut api = keyed(container, int_key());
+        let mut api = keyed(container, Ok(int_key()));
         if let Api::ConcreteType {
             std_container: Some(facts),
             ..
@@ -1956,7 +1955,7 @@ mod tests {
             let element = ContainerElement {
                 ty: Box::new(ty.into()),
                 cpp: "int".into(),
-                deps: Default::default(),
+                deps: indexmap::IndexSet::default(),
             };
             facts.parts = vec![Ok(element.clone())];
             facts.element = Ok(element);
@@ -1964,7 +1963,7 @@ mod tests {
                 facts.key = None;
             }
             if container.is_sequence() || container.has_mapped() {
-                facts.value = Some(int_key());
+                facts.value = Some(Ok(int_key()));
             }
         }
         api
@@ -2003,7 +2002,7 @@ mod tests {
         ] {
             let mut apis = ApiVec::new();
             apis.push(int_container(container));
-            let decided = mutators(&apis, UnsafePolicy::AllFunctionsUnsafe);
+            let decided = mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe);
             assert_eq!(
                 decided,
                 methods
@@ -2023,7 +2022,7 @@ mod tests {
     fn wrapped_references_withhold_every_mutator_and_the_lookups() {
         let mut apis = ApiVec::new();
         apis.push(int_container(StdContainer::Multiset));
-        for (_, outcome) in mutators(&apis, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) {
+        for (_, outcome) in mutators(&apis, &UnsafePolicy::ReferencesWrappedAllFunctionsSafe) {
             assert_eq!(outcome, Err(Withheld::WrappedMutation));
         }
         let api = apis.iter().next().unwrap();
@@ -2048,7 +2047,7 @@ mod tests {
             facts.allocator = Err(Withheld::UserAllocator("Pool<int>".into()));
         }
         apis.push(set);
-        for (_, outcome) in mutators(&apis, UnsafePolicy::AllFunctionsUnsafe) {
+        for (_, outcome) in mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe) {
             assert_eq!(outcome, Err(Withheld::UserAllocator("Pool<int>".into())));
         }
         let api = apis.iter().next().unwrap();
@@ -2072,7 +2071,7 @@ mod tests {
         apis.push(set);
         let unsupported = Err(Withheld::UnsupportedKey("Colour".into()));
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("try_insert", unsupported.clone()),
                 ("erase", unsupported),
@@ -2094,7 +2093,7 @@ mod tests {
             )),
         });
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("insert", Ok(())),
                 ("erase", Ok(())),
@@ -2116,7 +2115,7 @@ mod tests {
             facts.parts.push(Ok(ContainerElement {
                 ty: Box::new(ty.into()),
                 cpp: "Item".into(),
-                deps: Default::default(),
+                deps: indexmap::IndexSet::default(),
             }));
             facts.value = Some(Err(Withheld::UnsupportedMapped("Item".into())));
         }
@@ -2144,7 +2143,7 @@ mod tests {
             "it comes from another include_cpp! block, so this one does not know its destructor",
         );
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("insert", unsupported()),
                 ("erase", imported.clone()),
@@ -2159,7 +2158,7 @@ mod tests {
         apis.push(multimap_of_item());
         let declared = undestroyable("it is only declared by the headers this block includes");
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("insert", unsupported()),
                 ("erase", declared.clone()),
@@ -2169,7 +2168,7 @@ mod tests {
         let mut apis = ApiVec::new();
         apis.push(multimap_of_item());
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[2],
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe)[2],
             (
                 "clear",
                 undestroyable("nothing the headers this block includes declares it")
@@ -2184,7 +2183,7 @@ mod tests {
         });
         apis.push(multimap_of_item());
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("insert", unsupported()),
                 ("erase", Ok(())),
@@ -2208,7 +2207,7 @@ mod tests {
             .filter(|api| api.name().get_final_item() != "Item")
             .collect();
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[2],
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe)[2],
             (
                 "clear",
                 Err(Withheld::Undestroyable(
@@ -2233,7 +2232,7 @@ mod tests {
         apis.push(list);
         let unsupported = Err(Withheld::UnsupportedValue("Colour".into()));
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("push_back", unsupported.clone()),
                 ("push_front", unsupported),
@@ -2257,7 +2256,7 @@ mod tests {
             facts.value = Some(Ok(LookupKey {
                 ty: Box::new(ty.into()),
                 string: false,
-                deps: Default::default(),
+                deps: indexmap::IndexSet::default(),
                 class: Some(Box::new(ClassValue {
                     name: QualifiedName::new_from_cpp_name("Item"),
                     cpp: "Item".into(),
@@ -2305,8 +2304,8 @@ mod tests {
         apis: ApiVec<FnPhase>,
         config: &autocxx_parser::IncludeCppConfig,
     ) -> Vec<(&'static str, Result<(), Withheld>)> {
-        let apis = super::settle_class_values(apis, config, &Default::default());
-        mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)
+        let apis = super::settle_class_values(apis, config, &indexmap::IndexSet::default());
+        mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe)
             .into_iter()
             .filter(|(method, _)| ["push_back", "push_front", "insert"].contains(method))
             .collect()
@@ -2385,7 +2384,7 @@ mod tests {
             let blocked = std::iter::once(QualifiedName::new_from_cpp_name("Item")).collect();
             let apis = super::settle_class_values(apis, &config, &blocked);
             assert!(matches!(
-                mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[0],
+                mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe)[0],
                 (
                     _,
                     Err(Withheld::UnsupportedValue(_) | Withheld::UnsupportedMapped(_))

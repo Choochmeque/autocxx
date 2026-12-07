@@ -8,7 +8,7 @@
 
 use syn::{Item, ItemMod};
 
-pub(crate) fn pretty_print(itm: &ItemMod) -> String {
+pub fn pretty_print(itm: &ItemMod) -> String {
     prettyplease::unparse(&syn::File {
         shebang: None,
         frontmatter: None,

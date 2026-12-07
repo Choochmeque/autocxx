@@ -31,7 +31,7 @@ use crate::vendored_bindgen::callbacks::RefQualifier;
 /// The *ref-qualifier* of a C++ member function; that is, what restriction the
 /// function places on the value category of the object it is called on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum CppRefQualifier {
+pub enum CppRefQualifier {
     /// No ref-qualifier: callable on lvalues and rvalues alike.
     #[default]
     None,

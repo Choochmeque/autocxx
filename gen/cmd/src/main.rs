@@ -238,7 +238,7 @@ fn main() -> miette::Result<()> {
             r
         }))
     } else {
-        Default::default()
+        AutocxxgenHeaderNamer::default()
     };
     let cxxgen_header_counter = Cell::new(0);
     let cxxgen_header_namer = if desired_number.is_some() {
@@ -248,7 +248,7 @@ fn main() -> miette::Result<()> {
             r
         }))
     } else {
-        Default::default()
+        CxxgenHeaderNamer::default()
     };
     let cpp_codegen_options = autocxx_engine::CppCodegenOptions {
         suppress_system_headers,
@@ -291,10 +291,10 @@ fn main() -> miette::Result<()> {
         }
         // Kept alongside the parsed file so a name two inputs both claim can be
         // reported against the inputs which claimed it.
-        parsed_files.push((input.to_string(), parsed_file));
+        parsed_files.push((input.clone(), parsed_file));
     }
 
-    for (_, parsed_file) in parsed_files.iter_mut() {
+    for (_, parsed_file) in &mut parsed_files {
         // Now actually handle all the include_cpp directives we found,
         // which is the complex bit where we interpret all the C+.
         let dep_recorder: Option<Box<dyn RebuildDependencyRecorder>> = depfile
@@ -644,7 +644,7 @@ struct RecordIntoDepfile(Rc<RefCell<Depfile>>);
 
 impl RebuildDependencyRecorder for RecordIntoDepfile {
     fn record_dependency(&self, filename: &str) {
-        self.0.borrow_mut().add_dependency(&PathBuf::from(filename))
+        self.0.borrow_mut().add_dependency(&PathBuf::from(filename));
     }
 }
 

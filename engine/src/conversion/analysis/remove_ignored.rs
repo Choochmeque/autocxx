@@ -22,7 +22,7 @@ use crate::{conversion::api::Api, known_types, types::make_ident};
 /// We also eliminate any APIs that depend on some type that we just don't
 /// know about at all. In either case, we don't simply remove the type, but instead
 /// replace it with an error marker.
-pub(crate) fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+pub fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
     let (ignored_items, valid_items): (Vec<&Api<_>>, Vec<&Api<_>>) = apis
         .iter()
         .partition(|api| matches!(api, Api::IgnoredItem { .. }));
@@ -40,10 +40,7 @@ pub(crate) fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> Ap
             _ => unreachable!("partitioned on Api::IgnoredItem"),
         })
         .collect();
-    let valid_types: HashSet<_> = valid_items
-        .into_iter()
-        .flat_map(|api| api.valid_types())
-        .collect();
+    let valid_types: HashSet<_> = valid_items.into_iter().flat_map(Api::valid_types).collect();
     let mut iterate_again = true;
     while iterate_again {
         iterate_again = false;
@@ -59,29 +56,7 @@ pub(crate) fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> Ap
                     .filter(|dep| ignored_items.contains_key(*dep))
                     .cloned()
                     .collect();
-                if !ignored_dependents.is_empty() {
-                    iterate_again = true;
-                    let culprit = ignored_dependents
-                        .get_index(0)
-                        .expect("just checked it is not empty")
-                        .clone();
-                    let reason = ignored_items
-                        .get(&culprit)
-                        .expect("culprit came from the ignored items")
-                        .clone();
-                    // The reason this item inherits is the culprit's own, so
-                    // that a chain of items which merely depended on each other
-                    // does not bury the original problem.
-                    ignored_items.insert(api.name().clone(), reason.clone());
-                    create_ignore_item(
-                        api,
-                        ConvertErrorFromCpp::IgnoredDependent {
-                            deps: ignored_dependents,
-                            culprit,
-                            reason: Box::new(reason),
-                        },
-                    )
-                } else {
+                if ignored_dependents.is_empty() {
                     let mut missing_deps = api.deps().filter(|dep| {
                         !valid_types.contains(*dep) && !known_types().is_known_type(dep)
                     });
@@ -112,6 +87,28 @@ pub(crate) fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> Ap
                     } else {
                         api
                     }
+                } else {
+                    iterate_again = true;
+                    let culprit = ignored_dependents
+                        .get_index(0)
+                        .expect("just checked it is not empty")
+                        .clone();
+                    let reason = ignored_items
+                        .get(&culprit)
+                        .expect("culprit came from the ignored items")
+                        .clone();
+                    // The reason this item inherits is the culprit's own, so
+                    // that a chain of items which merely depended on each other
+                    // does not bury the original problem.
+                    ignored_items.insert(api.name().clone(), reason.clone());
+                    create_ignore_item(
+                        api,
+                        ConvertErrorFromCpp::IgnoredDependent {
+                            deps: ignored_dependents,
+                            culprit,
+                            reason: Box::new(reason),
+                        },
+                    )
                 }
             })
             .collect();
@@ -121,7 +118,7 @@ pub(crate) fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> Ap
 
 fn create_ignore_item(api: Api<FnPhase>, err: ConvertErrorFromCpp) -> Api<FnPhase> {
     let id = api.name().get_final_ident();
-    log::info!("Marking as ignored: {} because {}", id, err);
+    log::info!("Marking as ignored: {id} because {err}");
     Api::IgnoredItem {
         name: api.name_info().clone(),
         err,

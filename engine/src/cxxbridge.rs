@@ -12,7 +12,7 @@ use syn::ItemMod;
 
 use crate::{do_cxx_cpp_generation, parse_file::CppBuildable, CppCodegenOptions, GeneratedCpp};
 
-/// A struct to represent a cxx::bridge (i.e. some manual bindings)
+/// A struct to represent a `cxx::bridge` (i.e. some manual bindings)
 /// found in a file. autocxx knows about them so that we can generate C++
 /// for both manual and automatic bindings using the same tooling.
 pub struct CxxBridge {

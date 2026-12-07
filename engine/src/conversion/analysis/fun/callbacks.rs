@@ -79,9 +79,7 @@ impl FnAnalyzer<'_> {
                 | (_, conflict @ CallbackMatch::Conflict(..)) => conflict,
                 (CallbackMatch::None, answer) => answer,
                 (CallbackMatch::One(first, request), CallbackMatch::One(second, other)) => {
-                    if request != other {
-                        CallbackMatch::Conflict(first[0], second[0])
-                    } else {
+                    if request == other {
                         // Every directive which reached it through any
                         // spelling, each to be accounted for.
                         let mut both = first;
@@ -91,6 +89,8 @@ impl FnAnalyzer<'_> {
                             }
                         }
                         CallbackMatch::One(both, request)
+                    } else {
+                        CallbackMatch::Conflict(first[0], second[0])
                     }
                 }
                 (found, CallbackMatch::None) => found,
@@ -231,8 +231,8 @@ fn pair_callback(
         param_type(params[index]).is_some_and(is_void_pointer)
             && !param_details[index].conversion.is_function_pointer()
     };
-    let (callback, context) = match (&request.callback, &request.context) {
-        (Some(callback), Some(context)) => {
+    let (callback, context) =
+        if let (Some(callback), Some(context)) = (&request.callback, &request.context) {
             let callback_index = find_parameter(callback, function, cpp_names, param_details)?;
             if param_details[callback_index]
                 .conversion
@@ -254,8 +254,7 @@ fn pair_callback(
                 });
             }
             (callback_index, context_index)
-        }
-        _ => {
+        } else {
             let short_form = |reason: String| ConvertErrorFromCpp::CallbackShortForm {
                 function: function.to_string(),
                 reason,
@@ -282,8 +281,7 @@ fn pair_callback(
                 )));
             };
             (callback, context)
-        }
-    };
+        };
     let slots = context_slots(&param_details[callback]);
     let slot = match request.context_arg {
         Some(slot) if slots.contains(&slot) => slot,

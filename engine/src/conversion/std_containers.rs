@@ -39,7 +39,7 @@ use crate::types::QualifiedName;
 /// What autocxx made of the element of a container in the table. See
 /// [`super::api::Api::ConcreteType`]'s `std_container`.
 #[derive(Debug, Clone)]
-pub(crate) struct StdContainerFacts {
+pub struct StdContainerFacts {
     pub(crate) container: StdContainer,
     /// The element as the bridge spells it, or why iteration is withheld.
     /// For a pair, its `first` member, or why `first()` is withheld.
@@ -71,7 +71,7 @@ pub(crate) struct StdContainerFacts {
 /// The key the methods of a keyed container take, or the element or mapped
 /// value the methods adding one take, converted.
 #[derive(Debug, Clone)]
-pub(crate) struct LookupKey {
+pub struct LookupKey {
     pub(crate) ty: Box<crate::minisyn::Type>,
     /// Whether it is `std::string`, which a Rust string may stand for.
     pub(crate) string: bool,
@@ -85,7 +85,7 @@ pub(crate) struct LookupKey {
 
 impl LookupKey {
     /// How the methods adding it take it, once they are generated.
-    pub(crate) fn form(&self) -> InsertedValue {
+    pub(crate) const fn form(&self) -> InsertedValue {
         if self.class.is_some() {
             InsertedValue::Moved
         } else if self.string {
@@ -99,7 +99,7 @@ impl LookupKey {
 /// An element or mapped value of a class type, which the methods adding one
 /// move in from a `UniquePtr` where `movable!` names the class.
 #[derive(Debug, Clone)]
-pub(crate) struct ClassValue {
+pub struct ClassValue {
     /// The class, as the conversion named it.
     pub(crate) name: QualifiedName,
     /// Its C++ spelling, for messages and `movable!`.
@@ -114,7 +114,7 @@ pub(crate) struct ClassValue {
 
 /// A container's element, converted.
 #[derive(Debug, Clone)]
-pub(crate) struct ContainerElement {
+pub struct ContainerElement {
     pub(crate) ty: Box<crate::minisyn::Type>,
     /// Its C++ spelling, for messages.
     pub(crate) cpp: String,
@@ -177,7 +177,7 @@ impl StdContainerFacts {
 
 /// Why an operation autocxx adds to a container in the table is not there.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Withheld {
+pub enum Withheld {
     /// The element is an enum, which a Rust reference may not point at
     /// unless the value is one of its variants.
     EnumElement(String),
@@ -224,7 +224,7 @@ pub(crate) enum Withheld {
     VolatileMember,
     /// This, about the pair's member of this name rather than a container's
     /// element.
-    PairMember(&'static str, Box<Withheld>),
+    PairMember(&'static str, Box<Self>),
     /// The key is not a type the methods taking a key take.
     UnsupportedKey(String),
     /// autocxx turned the key down, for this reason.
@@ -245,7 +245,7 @@ pub(crate) enum Withheld {
     },
     /// `iter`, which this walks the container through, is withheld, for this
     /// reason.
-    NeedsIter(Box<Withheld>),
+    NeedsIter(Box<Self>),
     /// The comparator or key equality, by its role, is the transparent
     /// `std::<default><void>`.
     TransparentFunctor {
@@ -302,7 +302,7 @@ pub(crate) enum Withheld {
 impl Withheld {
     /// `why`, about a pair's member `member`: what is wrong with one member
     /// is said of that member, anything else as it is.
-    pub(crate) fn of_pair_member(member: &'static str, why: Withheld) -> Withheld {
+    pub(crate) fn of_pair_member(member: &'static str, why: Self) -> Self {
         match why {
             Self::PairMember(..)
             | Self::IncompleteArgument(_)
@@ -539,7 +539,7 @@ impl std::fmt::Display for Withheld {
 
 /// A template in the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StdContainer {
+pub enum StdContainer {
     Set,
     Multiset,
     UnorderedSet,
@@ -568,13 +568,13 @@ const TABLE: &[(StdContainer, &str)] = &[
 ];
 
 /// `std::string` as a completed specialization's argument spells it.
-pub(crate) const STD_STRING: &str =
+pub const STD_STRING: &str =
     "std::basic_string<char, std::char_traits<char>, std::allocator<char>>";
 
 /// Whether `ty`, a completed specialization's argument spelled `spelling`, is
 /// exactly `std::string`: `std::basic_string` over `char` with the standard
 /// traits and allocator, in whichever inline namespace the library keeps it.
-pub(crate) fn is_std_string(ty: &Type, spelling: &str) -> bool {
+pub fn is_std_string(ty: &Type, spelling: &str) -> bool {
     let Type::Path(typ) = ty else {
         return false;
     };
@@ -616,17 +616,17 @@ impl StdContainer {
 
     /// Whether it is a sequence: `std::list`, `std::deque` and
     /// `std::forward_list`.
-    pub(crate) fn is_sequence(self) -> bool {
+    pub(crate) const fn is_sequence(self) -> bool {
         matches!(self, Self::List | Self::Deque | Self::ForwardList)
     }
 
     /// Whether its element pairs a key with a mapped value: the multimaps.
-    pub(crate) fn has_mapped(self) -> bool {
+    pub(crate) const fn has_mapped(self) -> bool {
         matches!(self, Self::Multimap | Self::UnorderedMultimap)
     }
 
     /// Whether it finds elements by key: the sets and the multimaps.
-    pub(crate) fn is_keyed(self) -> bool {
+    pub(crate) const fn is_keyed(self) -> bool {
         matches!(
             self,
             Self::Set
@@ -639,7 +639,7 @@ impl StdContainer {
     }
 
     /// Whether it may hold several elements with one key.
-    pub(crate) fn is_multi(self) -> bool {
+    pub(crate) const fn is_multi(self) -> bool {
         matches!(
             self,
             Self::Multiset | Self::UnorderedMultiset | Self::Multimap | Self::UnorderedMultimap
@@ -648,7 +648,7 @@ impl StdContainer {
 
     /// Whether it finds a key by its hash and key equality rather than by
     /// ordering.
-    pub(crate) fn is_hashed(self) -> bool {
+    pub(crate) const fn is_hashed(self) -> bool {
         matches!(
             self,
             Self::UnorderedSet | Self::UnorderedMultiset | Self::UnorderedMultimap
@@ -657,7 +657,7 @@ impl StdContainer {
 
     /// The template argument holding the comparator, or the hasher with the
     /// key equality after it: after the key, and a multimap's mapped type.
-    fn first_functor(self) -> usize {
+    const fn first_functor(self) -> usize {
         match self {
             Self::Multimap | Self::UnorderedMultimap => 2,
             _ => 1,
@@ -666,7 +666,7 @@ impl StdContainer {
 
     /// The template argument holding the allocator: after the element, or
     /// the comparator, or the hasher and key equality.
-    fn allocator_index(self) -> usize {
+    const fn allocator_index(self) -> usize {
         match self {
             Self::List | Self::Deque | Self::ForwardList => 1,
             _ if self.is_hashed() => self.first_functor() + 2,
@@ -676,13 +676,10 @@ impl StdContainer {
 
     /// The methods changing the container it gets, in the order its
     /// documentation lists them.
-    pub(crate) fn mutators(self) -> &'static [Mutator] {
+    pub(crate) const fn mutators(self) -> &'static [Mutator] {
         match self {
             Self::Set | Self::UnorderedSet => &[Mutator::TryInsert, Mutator::Erase, Mutator::Clear],
-            Self::Multiset | Self::UnorderedMultiset => {
-                &[Mutator::Insert, Mutator::Erase, Mutator::Clear]
-            }
-            Self::Multimap | Self::UnorderedMultimap => {
+            Self::Multiset | Self::UnorderedMultiset | Self::Multimap | Self::UnorderedMultimap => {
                 &[Mutator::Insert, Mutator::Erase, Mutator::Clear]
             }
             Self::List | Self::Deque => &[
@@ -700,7 +697,7 @@ impl StdContainer {
     /// Why a shared borrow of the container keeps the references iteration
     /// hands out valid, beyond the borrow itself: what could otherwise move
     /// or free an element, and why it cannot run.
-    pub(crate) fn storage_note(self) -> &'static str {
+    pub(crate) const fn storage_note(self) -> &'static str {
         match self {
             Self::Deque => {
                 "No operation invalidating element storage or iterators can run during the borrow."
@@ -720,7 +717,7 @@ impl StdContainer {
 
 /// A method changing a container in the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mutator {
+pub enum Mutator {
     /// A key no element has yet, into a set.
     TryInsert,
     /// A key, into a container which may hold it more than once.
@@ -738,7 +735,7 @@ pub(crate) enum Mutator {
 
 /// How a [`Mutator`] takes the key or the element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Operand {
+pub enum Operand {
     /// By value, a `std::string` as any `autocxx::StringParam`.
     Inserted,
     /// By reference, a `std::string` as any `autocxx::StringParam`.
@@ -747,7 +744,7 @@ pub(crate) enum Operand {
 
 impl Mutator {
     /// The Rust method.
-    pub(crate) fn method(self) -> &'static str {
+    pub(crate) const fn method(self) -> &'static str {
         match self {
             Self::TryInsert => "try_insert",
             Self::Insert => "insert",
@@ -761,7 +758,7 @@ impl Mutator {
     }
 
     /// How it takes the key or the element, if it takes one.
-    pub(crate) fn operand(self) -> Option<Operand> {
+    pub(crate) const fn operand(self) -> Option<Operand> {
         match self {
             Self::TryInsert | Self::Insert | Self::PushBack | Self::PushFront => {
                 Some(Operand::Inserted)
@@ -772,7 +769,7 @@ impl Mutator {
     }
 
     /// Whether it destroys elements.
-    pub(crate) fn destroys(self) -> bool {
+    pub(crate) const fn destroys(self) -> bool {
         matches!(
             self,
             Self::Erase | Self::Clear | Self::PopBack | Self::PopFront
@@ -786,7 +783,7 @@ impl Mutator {
 /// typedef autocxx recognises. The first is a container's element. Arguments
 /// are `__bindgen_marker_CppName`s where the instantiation was completed and
 /// plain types where it was written in full.
-pub(crate) fn argument_of(rs_definition: &Type, index: usize) -> Option<(Type, String)> {
+pub fn argument_of(rs_definition: &Type, index: usize) -> Option<(Type, String)> {
     Some(normalized(raw_argument(rs_definition, index)?))
 }
 
@@ -835,7 +832,7 @@ const KEY_PRIMITIVES: &[&str] = &[
 
 /// The integers `std::os::raw` and `autocxx` name by their C++ type, but
 /// `c_char`.
-pub(crate) const C_INTEGERS: &[&str] = &[
+pub const C_INTEGERS: &[&str] = &[
     "c_schar",
     "c_uchar",
     "c_short",
@@ -906,7 +903,7 @@ fn is_plain_path(ty: &Type) -> bool {
 /// The key and each functor's argument are judged as `convert` converts
 /// them, typedefs followed: the key is then the type iteration hands it out
 /// as, and an instantiation completed reads as one written in full does.
-pub(crate) fn lookup_key(
+pub fn lookup_key(
     rs_definition: &Type,
     container: StdContainer,
     convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
@@ -936,7 +933,7 @@ pub(crate) fn lookup_key(
 
 /// What [`inserted_value`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum InsertedKind {
+pub enum InsertedKind {
     /// `bool`, an integer but plain `char`, `float` or `double`.
     Scalar,
     String,
@@ -950,7 +947,7 @@ pub(crate) enum InsertedKind {
 /// as iteration's element is, and what kind of type it is; or why they are
 /// withheld. It is `bool`, an integer but plain `char`, `float`, `double`,
 /// `std::string` or a path which may name a class.
-pub(crate) fn inserted_value(
+pub fn inserted_value(
     rs_definition: &Type,
     container: StdContainer,
     convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
@@ -1061,7 +1058,7 @@ fn spelled(ty: &Type) -> (&Type, String) {
 
 /// The type arguments of `ty`, if it is `std::<template>` with or without
 /// any.
-pub(crate) fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
+pub fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
     let Type::Path(typ) = ty else {
         return None;
     };
@@ -1079,7 +1076,7 @@ pub(crate) fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a 
 }
 
 /// The type arguments of the last segment of `ty`.
-pub(crate) fn template_arguments(ty: &Type) -> Vec<&Type> {
+pub fn template_arguments(ty: &Type) -> Vec<&Type> {
     let Type::Path(typ) = ty else {
         return Vec::new();
     };
@@ -1101,7 +1098,7 @@ pub(crate) fn template_arguments(ty: &Type) -> Vec<&Type> {
 /// omitted, or spelled so over the element, `std::pair<const K, V>` for a
 /// multimap. Arguments are judged as `convert` converts them, typedefs
 /// followed, as for a key's functors.
-pub(crate) fn check_allocator(
+pub fn check_allocator(
     rs_definition: &Type,
     container: StdContainer,
     convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
@@ -1147,7 +1144,7 @@ pub(crate) fn check_allocator(
 }
 
 /// Whether `ty` is the builtin `void`, not a class named `c_void`.
-pub(crate) fn is_void(ty: &Type) -> bool {
+pub fn is_void(ty: &Type) -> bool {
     matches!(ty, Type::Path(typ) if typ.qself.is_none()
         && typ.path.segments.iter().map(|s| s.ident.to_string()).eq(["std", "os", "raw", "c_void"]))
 }
@@ -1169,7 +1166,7 @@ fn without_top_level_const(spelling: &str) -> String {
 /// messages. `std::string` is spelled so, as a signature spells it. Marked as
 /// completed wherever the multimap's arguments are. The key's `const` is a
 /// marker around it, which C++ is written from as for any other type.
-pub(crate) fn multimap_element(rs_definition: &Type) -> Option<(Type, String)> {
+pub fn multimap_element(rs_definition: &Type) -> Option<(Type, String)> {
     let side = |index| -> Option<(Type, String, bool)> {
         let argument = raw_argument(rs_definition, index)?;
         let (converted, spelling) = argument_of(rs_definition, index)?;
@@ -1194,7 +1191,7 @@ pub(crate) fn multimap_element(rs_definition: &Type) -> Option<(Type, String)> {
 }
 
 /// The template argument `index` of `rs_definition`, as bindgen wrote it.
-pub(crate) fn raw_argument(rs_definition: &Type, index: usize) -> Option<&Type> {
+pub fn raw_argument(rs_definition: &Type, index: usize) -> Option<&Type> {
     let Type::Path(typ) = rs_definition else {
         return None;
     };
@@ -1217,8 +1214,8 @@ mod tests {
     use quote::ToTokens;
     use syn::{parse_quote, Type};
 
-    fn element(ty: Type) -> String {
-        argument_of(&ty, 0).unwrap().0.to_token_stream().to_string()
+    fn element(ty: &Type) -> String {
+        argument_of(ty, 0).unwrap().0.to_token_stream().to_string()
     }
 
     #[test]
@@ -1255,7 +1252,7 @@ mod tests {
     #[test]
     fn element_of_a_completed_instantiation() {
         assert_eq!(
-            element(parse_quote! {
+            element(&parse_quote! {
                 root::std::set<
                     __bindgen_marker_CppName<root::Item, "Item">,
                     __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<root::Item, "Item">>, "std::less<Item>">,
@@ -1265,7 +1262,7 @@ mod tests {
             "root :: Item"
         );
         assert_eq!(
-            element(parse_quote! {
+            element(&parse_quote! {
                 root::std::list<
                     __bindgen_marker_CppName<__bindgen_marker_Const<::std::os::raw::c_int>, "const int">,
                     __bindgen_marker_CppName<root::std::allocator<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::allocator<const int>">
@@ -1288,13 +1285,13 @@ mod tests {
             }
         };
         assert_eq!(
-            element(string(
+            element(&string(
                 "std::basic_string<char, std::char_traits<char>, std::allocator<char>>"
             )),
             "root :: std :: string"
         );
         assert_eq!(
-            element(string(
+            element(&string(
                 "std::basic_string<char, Traits, std::allocator<char>>"
             )),
             "root :: std :: __cxx11 :: basic_string < __bindgen_marker_CppName < :: std :: os :: raw :: c_char , \"char\" > >"
@@ -1304,13 +1301,13 @@ mod tests {
     #[test]
     fn element_of_an_instantiation_written_in_full() {
         assert_eq!(
-            element(parse_quote! {
+            element(&parse_quote! {
                 root::std::deque<root::Item, root::std::allocator<root::Item>>
             }),
             "root :: Item"
         );
         assert_eq!(
-            element(parse_quote! {
+            element(&parse_quote! {
                 root::std::list<root::std::string>
             }),
             "root :: std :: string"
@@ -1416,8 +1413,8 @@ mod tests {
         })
     }
 
-    fn key(ty: Type, container: StdContainer) -> Result<String, Withheld> {
-        lookup_key(&ty, container, &mut convert).map(|(key, _)| key.to_token_stream().to_string())
+    fn key(ty: &Type, container: StdContainer) -> Result<String, Withheld> {
+        lookup_key(ty, container, &mut convert).map(|(key, _)| key.to_token_stream().to_string())
     }
 
     const INT: &str = "autocxx :: c_int";
@@ -1427,14 +1424,14 @@ mod tests {
         for key_type in [quote::quote! { root::Key }, quote::quote! { root::KeyKey }] {
             assert_eq!(
                 key(
-                    parse_quote! { root::std::multiset<#key_type, root::std::less<::std::os::raw::c_int>> },
+                    &parse_quote! { root::std::multiset<#key_type, root::std::less<::std::os::raw::c_int>> },
                     StdContainer::Multiset
                 ),
                 Ok(INT.into())
             );
             assert_eq!(
                 key(
-                    parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<#key_type>> },
+                    &parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<#key_type>> },
                     StdContainer::Set
                 ),
                 Ok(INT.into())
@@ -1442,14 +1439,14 @@ mod tests {
         }
         assert_eq!(
             key(
-                parse_quote! { root::std::set<root::Colour> },
+                &parse_quote! { root::std::set<root::Colour> },
                 StdContainer::Set
             ),
             Err(Withheld::UnsupportedKey("Colour".into()))
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<root::Unconvertible> },
+                &parse_quote! { root::std::set<root::Unconvertible> },
                 StdContainer::Set
             ),
             Err(Withheld::KeyNotGenerated(
@@ -1470,14 +1467,14 @@ mod tests {
         };
         assert_eq!(
             key(
-                parse_quote! { root::std::set<u32, root::std::less<::std::os::raw::c_uint>> },
+                &parse_quote! { root::std::set<u32, root::std::less<::std::os::raw::c_uint>> },
                 StdContainer::Set
             ),
             unreadable("std::less")
         );
         assert_eq!(
             key(
-                parse_quote! {
+                &parse_quote! {
                     root::std::set<
                         __bindgen_marker_CppName<::std::os::raw::c_uint, "unsigned int">,
                         __bindgen_marker_CppName<root::std::less<u32>, "std::less<uint32_t>">
@@ -1489,7 +1486,7 @@ mod tests {
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<u32, root::std::less<u64>> },
+                &parse_quote! { root::std::set<u32, root::std::less<u64>> },
                 StdContainer::Set
             ),
             Err(Withheld::UserFunctor {
@@ -1504,7 +1501,7 @@ mod tests {
     fn keys_of_completed_instantiations() {
         assert_eq!(
             key(
-                parse_quote! {
+                &parse_quote! {
                     root::std::multiset<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::less<int>">,
@@ -1522,7 +1519,7 @@ mod tests {
         };
         assert_eq!(
             key(
-                parse_quote! {
+                &parse_quote! {
                     root::std::unordered_set<
                         #string,
                         __bindgen_marker_CppName<root::std::hash<#string>, "std::hash<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>">,
@@ -1536,7 +1533,7 @@ mod tests {
         // A multimap's comparator follows its mapped type.
         assert_eq!(
             key(
-                parse_quote! {
+                &parse_quote! {
                     root::std::multimap<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::Item, "Item">,
@@ -1553,7 +1550,7 @@ mod tests {
         );
         assert_eq!(
             key(
-                parse_quote! {
+                &parse_quote! {
                     root::std::set<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>, "std::less<void>">
@@ -1572,35 +1569,35 @@ mod tests {
     fn keys_of_instantiations_written_in_full() {
         assert_eq!(
             key(
-                parse_quote! { root::std::set<::std::os::raw::c_int> },
+                &parse_quote! { root::std::set<::std::os::raw::c_int> },
                 StdContainer::Set
             ),
             Ok(INT.into())
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::multimap<::std::os::raw::c_int, root::Unbound> },
+                &parse_quote! { root::std::multimap<::std::os::raw::c_int, root::Unbound> },
                 StdContainer::Multimap
             ),
             Ok(INT.into())
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<u32, root::std::less<u32>> },
+                &parse_quote! { root::std::set<u32, root::std::less<u32>> },
                 StdContainer::Set
             ),
             Ok("u32".into())
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<root::std::string, root::std::less<root::std::string>> },
+                &parse_quote! { root::std::set<root::std::string, root::std::less<root::std::string>> },
                 StdContainer::Set
             ),
             Ok("cxx :: CxxString".into())
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::multiset<::std::os::raw::c_int, root::std::less> },
+                &parse_quote! { root::std::multiset<::std::os::raw::c_int, root::std::less> },
                 StdContainer::Multiset
             ),
             Err(Withheld::UnreadableFunctor {
@@ -1611,7 +1608,7 @@ mod tests {
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<::std::os::raw::c_void>> },
+                &parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<::std::os::raw::c_void>> },
                 StdContainer::Set
             ),
             Err(Withheld::TransparentFunctor {
@@ -1622,7 +1619,7 @@ mod tests {
         // A comparator over another type than the key is not the default.
         assert_eq!(
             key(
-                parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<::std::os::raw::c_long>> },
+                &parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<::std::os::raw::c_long>> },
                 StdContainer::Set
             ),
             Err(Withheld::UserFunctor {
@@ -1637,7 +1634,7 @@ mod tests {
     fn hasher_and_key_equality_are_checked_apart() {
         let hashed = |hasher: Type, equality: Type| {
             key(
-                parse_quote! { root::std::unordered_multiset<::std::os::raw::c_int, #hasher, #equality> },
+                &parse_quote! { root::std::unordered_multiset<::std::os::raw::c_int, #hasher, #equality> },
                 StdContainer::UnorderedMultiset,
             )
         };
@@ -1684,7 +1681,7 @@ mod tests {
         // the hasher alone leaves the key equality the default.
         assert_eq!(
             key(
-                parse_quote! { root::std::unordered_set<::std::os::raw::c_int, root::std::hash<::std::os::raw::c_int>> },
+                &parse_quote! { root::std::unordered_set<::std::os::raw::c_int, root::std::hash<::std::os::raw::c_int>> },
                 StdContainer::UnorderedSet
             ),
             Ok(INT.into())
@@ -1703,34 +1700,34 @@ mod tests {
             let spelling = syn::LitStr::new(spelling, proc_macro2::Span::call_site());
             assert_eq!(
                 key(
-                    parse_quote! { root::std::set<__bindgen_marker_CppName<#ty, #spelling>> },
+                    &parse_quote! { root::std::set<__bindgen_marker_CppName<#ty, #spelling>> },
                     StdContainer::Set
                 ),
                 Err(Withheld::UnsupportedKey(spelling.value()))
             );
         }
         assert_eq!(
-            key(parse_quote! { root::std::set<bool> }, StdContainer::Set),
+            key(&parse_quote! { root::std::set<bool> }, StdContainer::Set),
             Ok("bool".into())
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<root::bool> },
+                &parse_quote! { root::std::set<root::bool> },
                 StdContainer::Set
             ),
             Err(Withheld::UnsupportedKey("bool".into()))
         );
     }
 
-    fn allocator(ty: Type, container: StdContainer) -> Result<(), Withheld> {
-        check_allocator(&ty, container, &mut convert)
+    fn allocator(ty: &Type, container: StdContainer) -> Result<(), Withheld> {
+        check_allocator(ty, container, &mut convert)
     }
 
     #[test]
     fn std_allocator_of_the_element_in_either_spelling() {
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::set<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::less<int>">,
@@ -1743,28 +1740,28 @@ mod tests {
         );
         assert_eq!(
             allocator(
-                parse_quote! { root::std::set<::std::os::raw::c_int> },
+                &parse_quote! { root::std::set<::std::os::raw::c_int> },
                 StdContainer::Set
             ),
             Ok(())
         );
         assert_eq!(
             allocator(
-                parse_quote! { root::std::list<root::Item, root::std::allocator<root::Item>> },
+                &parse_quote! { root::std::list<root::Item, root::std::allocator<root::Item>> },
                 StdContainer::List
             ),
             Ok(())
         );
         assert_eq!(
             allocator(
-                parse_quote! { root::std::deque<root::Key, root::std::allocator<::std::os::raw::c_int>> },
+                &parse_quote! { root::std::deque<root::Key, root::std::allocator<::std::os::raw::c_int>> },
                 StdContainer::Deque
             ),
             Ok(())
         );
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::unordered_multiset<
                         ::std::os::raw::c_int,
                         root::std::hash<::std::os::raw::c_int>,
@@ -1783,7 +1780,7 @@ mod tests {
         };
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::forward_list<
                         #string,
                         __bindgen_marker_CppName<root::std::allocator<#string>, "std::allocator<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>">
@@ -1799,7 +1796,7 @@ mod tests {
     fn a_multimaps_allocator_is_of_its_pair() {
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::multimap<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::Item, "Item">,
@@ -1818,7 +1815,7 @@ mod tests {
         );
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::unordered_multimap<
                         ::std::os::raw::c_int,
                         root::Item,
@@ -1833,7 +1830,7 @@ mod tests {
         );
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::multimap<
                         ::std::os::raw::c_int,
                         root::Item,
@@ -1851,14 +1848,14 @@ mod tests {
     fn other_allocators_are_refused() {
         assert_eq!(
             allocator(
-                parse_quote! { root::std::list<::std::os::raw::c_int, root::Pool<::std::os::raw::c_int>> },
+                &parse_quote! { root::std::list<::std::os::raw::c_int, root::Pool<::std::os::raw::c_int>> },
                 StdContainer::List
             ),
             Err(Withheld::UserAllocator("Pool".into()))
         );
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::set<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::less<int>">,
@@ -1871,7 +1868,7 @@ mod tests {
         );
         assert_eq!(
             allocator(
-                parse_quote! { root::std::deque<::std::os::raw::c_int, root::std::allocator<::std::os::raw::c_long>> },
+                &parse_quote! { root::std::deque<::std::os::raw::c_int, root::std::allocator<::std::os::raw::c_long>> },
                 StdContainer::Deque
             ),
             Err(Withheld::UserAllocator("std::allocator".into()))
@@ -1879,14 +1876,14 @@ mod tests {
         // bindgen may drop an argument it found unused.
         assert_eq!(
             allocator(
-                parse_quote! { root::std::deque<::std::os::raw::c_int, root::std::allocator> },
+                &parse_quote! { root::std::deque<::std::os::raw::c_int, root::std::allocator> },
                 StdContainer::Deque
             ),
             Err(Withheld::UnreadableAllocator("std::allocator".into()))
         );
         assert_eq!(
             allocator(
-                parse_quote! { root::std::list<u32, root::std::allocator<::std::os::raw::c_uint>> },
+                &parse_quote! { root::std::list<u32, root::std::allocator<::std::os::raw::c_uint>> },
                 StdContainer::List
             ),
             Err(Withheld::UnreadableAllocator("std::allocator".into()))
@@ -1894,7 +1891,7 @@ mod tests {
         // The comparator is not taken for the allocator.
         assert_eq!(
             allocator(
-                parse_quote! { root::std::set<::std::os::raw::c_int, root::Descending> },
+                &parse_quote! { root::std::set<::std::os::raw::c_int, root::Descending> },
                 StdContainer::Set
             ),
             Ok(())
@@ -1919,11 +1916,11 @@ mod tests {
             StdContainer::ForwardList.mutators(),
             [Mutator::PushFront, Mutator::PopFront, Mutator::Clear]
         );
-        assert!(StdContainer::Pair.mutators().is_empty());
+        assert_eq!(StdContainer::Pair.mutators(), []);
     }
 
-    fn value(ty: Type) -> Result<(String, bool), Withheld> {
-        inserted_value(&ty, StdContainer::List, &mut convert).map(|(value, kind)| {
+    fn value(ty: &Type) -> Result<(String, bool), Withheld> {
+        inserted_value(ty, StdContainer::List, &mut convert).map(|(value, kind)| {
             (
                 value.to_token_stream().to_string(),
                 kind == InsertedKind::String,
@@ -1934,23 +1931,23 @@ mod tests {
     #[test]
     fn sequences_take_numbers_bools_and_strings() {
         assert_eq!(
-            value(parse_quote! { root::std::list<__bindgen_marker_CppName<f64, "double">> }),
+            value(&parse_quote! { root::std::list<__bindgen_marker_CppName<f64, "double">> }),
             Ok(("f64".into(), false))
         );
         assert_eq!(
-            value(parse_quote! { root::std::deque<f32, root::std::allocator<f32>> }),
+            value(&parse_quote! { root::std::deque<f32, root::std::allocator<f32>> }),
             Ok(("f32".into(), false))
         );
         assert_eq!(
-            value(parse_quote! { root::std::forward_list<root::Key> }),
+            value(&parse_quote! { root::std::forward_list<root::Key> }),
             Ok((INT.into(), false))
         );
         assert_eq!(
-            value(parse_quote! { root::std::list<root::std::string> }),
+            value(&parse_quote! { root::std::list<root::std::string> }),
             Ok(("cxx :: CxxString".into(), true))
         );
         assert_eq!(
-            value(parse_quote! { root::std::list<bool> }),
+            value(&parse_quote! { root::std::list<bool> }),
             Ok(("bool".into(), false))
         );
         for (ty, spelling) in [
@@ -1963,14 +1960,14 @@ mod tests {
         ] {
             let spelling = syn::LitStr::new(spelling, proc_macro2::Span::call_site());
             assert_eq!(
-                value(parse_quote! { root::std::list<__bindgen_marker_CppName<#ty, #spelling>> }),
+                value(&parse_quote! { root::std::list<__bindgen_marker_CppName<#ty, #spelling>> }),
                 Err(Withheld::UnsupportedValue(spelling.value()))
             );
         }
     }
 
-    fn mapped(ty: Type) -> Result<(String, bool), Withheld> {
-        inserted_value(&ty, StdContainer::Multimap, &mut convert).map(|(value, kind)| {
+    fn mapped(ty: &Type) -> Result<(String, bool), Withheld> {
+        inserted_value(ty, StdContainer::Multimap, &mut convert).map(|(value, kind)| {
             (
                 value.to_token_stream().to_string(),
                 kind == InsertedKind::String,
@@ -2015,7 +2012,7 @@ mod tests {
     #[test]
     fn multimaps_insert_numbers_bools_and_strings() {
         assert_eq!(
-            mapped(parse_quote! {
+            mapped(&parse_quote! {
                 root::std::multimap<
                     __bindgen_marker_CppName<root::std::string, "std::string">,
                     __bindgen_marker_CppName<f64, "double">
@@ -2024,11 +2021,11 @@ mod tests {
             Ok(("f64".into(), false))
         );
         assert_eq!(
-            mapped(parse_quote! { root::std::unordered_multimap<root::Key, root::std::string> }),
+            mapped(&parse_quote! { root::std::unordered_multimap<root::Key, root::std::string> }),
             Ok(("cxx :: CxxString".into(), true))
         );
         assert_eq!(
-            mapped(parse_quote! {
+            mapped(&parse_quote! {
                 root::std::multimap<
                     __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                     __bindgen_marker_CppName<::std::os::raw::c_char, "char">

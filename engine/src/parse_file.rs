@@ -26,7 +26,7 @@ use syn::Item;
 use thiserror::Error;
 
 /// Errors which may occur when parsing a Rust source file to discover
-/// and interpret include_cxx macros.
+/// and interpret `include_cxx` macros.
 #[derive(Error, Diagnostic, Debug)]
 pub enum ParseError {
     #[error("unable to open the source file containing your autocxx bindings. (This filename is usually specified within your build.rs file.): {0}")]
@@ -66,7 +66,13 @@ pub enum ParseError {
     Discovery(DiscoveryErr),
 }
 
-/// Parse a Rust file, and spot any include_cpp macros within it.
+/// Parse a Rust file, and spot any `include_cpp` macros within it.
+///
+/// # Errors
+///
+/// Returns a [`ParseError`] when the file cannot be opened or read, is not
+/// valid Rust, or holds `include_cpp!` blocks or subclass declarations which
+/// cannot be parsed or which conflict.
 pub fn parse_file<P1: AsRef<Path>>(
     rs_file: P1,
     auto_allowlist: bool,
@@ -93,7 +99,7 @@ fn parse_file_contents(
         extra_superclasses: Vec<Subclass>,
         discoveries: Discoveries,
     }
-    let file_contents = Rc::new(file_contents.to_string());
+
     impl State {
         fn parse_item(
             &mut self,
@@ -108,8 +114,7 @@ fn parse_file_contents(
                         .path
                         .segments
                         .last()
-                        .map(|s| s.ident == "include_cpp")
-                        .unwrap_or(false) =>
+                        .is_some_and(|s| s.ident == "include_cpp") =>
                 {
                     Segment::Autocxx(
                         crate::IncludeCppEngine::new_from_syn(mac.mac, file_contents)
@@ -125,7 +130,7 @@ fn parse_file_contents(
                 }
                 Item::Mod(itm) => {
                     if let Some((_, items)) = itm.content {
-                        let mut mod_state = State {
+                        let mut mod_state = Self {
                             auto_allowlist: self.auto_allowlist,
                             ..Default::default()
                         };
@@ -138,7 +143,7 @@ fn parse_file_contents(
                                 item,
                                 Some(mod_path.clone()),
                                 file_contents.clone(),
-                            )?
+                            )?;
                         }
                         self.extra_superclasses.extend(mod_state.extra_superclasses);
                         self.discoveries.extend(mod_state.discoveries);
@@ -153,8 +158,7 @@ fn parse_file_contents(
                         attr.path()
                             .segments
                             .last()
-                            .map(|seg| seg.ident == "is_subclass" || seg.ident == SUBCLASS)
-                            .unwrap_or(false)
+                            .is_some_and(|seg| seg.ident == "is_subclass" || seg.ident == SUBCLASS)
                     });
                     if let Some(is_superclass_attr) = is_superclass_attr {
                         if is_superclass_attr.meta.require_path_only().is_err() {
@@ -178,7 +182,7 @@ fn parse_file_contents(
                                 self.extra_superclasses.push(Subclass {
                                     superclass,
                                     subclass,
-                                })
+                                });
                             }
                         }
                     }
@@ -198,12 +202,14 @@ fn parse_file_contents(
             Ok(())
         }
     }
+
+    let file_contents = Rc::new(file_contents.to_string());
     let mut state = State {
         auto_allowlist,
         ..Default::default()
     };
     for item in source.items {
-        state.parse_item(item, None, file_contents.clone())?
+        state.parse_item(item, None, file_contents.clone())?;
     }
     let State {
         auto_allowlist,
@@ -279,10 +285,12 @@ fn parse_file_contents(
     Ok(ParsedFile(results))
 }
 
-/// A Rust file parsed by autocxx. May contain zero or more autocxx 'engines',
-/// i.e. the `IncludeCpp` class, corresponding to zero or more include_cpp
-/// macros within this file. Also contains `syn::Item` structures for all
-/// the rest of the Rust code, such that it can be reconstituted if necessary.
+/// A Rust file parsed by autocxx.
+///
+/// May contain zero or more autocxx 'engines', i.e. the `IncludeCpp` class,
+/// corresponding to zero or more `include_cpp` macros within this file. Also
+/// contains `syn::Item` structures for all the rest of the Rust code, such that
+/// it can be reconstituted if necessary.
 pub struct ParsedFile(Vec<Segment>);
 
 #[allow(clippy::large_enum_variant)]
@@ -291,7 +299,7 @@ enum Segment {
     Cxx(CxxBridge),
     /// An inline `mod`, keeping its name so a diagnostic can say which one an
     /// `include_cpp!` was written in.
-    Mod(Ident, Vec<Segment>),
+    Mod(Ident, Vec<Self>),
     Other,
 }
 
@@ -354,7 +362,7 @@ fn all_blocks_with_scopes<'a>(
                 } else {
                     format!("{scope}::{ident}")
                 };
-                all_blocks_with_scopes(segments, &inner, found)
+                all_blocks_with_scopes(segments, &inner, found);
             }
             _ => {}
         }
@@ -403,7 +411,7 @@ impl ParsedFile {
                             Box::new(std::iter::once(cxxbridge as &dyn CppBuildable))
                         }
                         Segment::Mod(_, segments) => Box::new(do_get_cpp_buildables(segments)),
-                        _ => Box::new(std::iter::empty()),
+                        Segment::Other => Box::new(std::iter::empty()),
                     }
                 })
         }
@@ -440,7 +448,7 @@ impl ParsedFile {
         Ok(())
     }
 
-    /// Determines the include dirs that were set for each include_cpp, so they can be
+    /// Determines the include dirs that were set for each `include_cpp`, so they can be
     /// used as input to a `cc::Build`.
     #[cfg(any(test, feature = "build"))]
     pub(crate) fn include_dirs(&self) -> impl Iterator<Item = &PathBuf> {
@@ -459,6 +467,12 @@ impl ParsedFile {
         do_get_include_dirs(&self.0)
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParseError`] when two blocks would generate the same mod, when
+    /// discovering the C++ the Rust uses fails, or when generating any block's
+    /// bindings fails.
     pub fn resolve_all(
         &mut self,
         autocxx_inc: Vec<PathBuf>,
@@ -488,20 +502,20 @@ impl ParsedFile {
                     dep_recorder,
                     codegen_options,
                 )
-                .map_err(ParseError::AutocxxCodegenError)?
+                .map_err(ParseError::AutocxxCodegenError)?;
         }
         Ok(())
     }
 }
 
-/// Shenanigans required to share the same RebuildDependencyRecorder
-/// with all of the include_cpp instances in this one file.
+/// Shenanigans required to share the same `RebuildDependencyRecorder`
+/// with all of the `include_cpp` instances in this one file.
 #[derive(Debug, Clone)]
 struct CompositeDepRecorder(Rc<dyn RebuildDependencyRecorder>);
 
 impl CompositeDepRecorder {
     fn new(inner: Rc<dyn RebuildDependencyRecorder>) -> Self {
-        CompositeDepRecorder(inner)
+        Self(inner)
     }
 }
 

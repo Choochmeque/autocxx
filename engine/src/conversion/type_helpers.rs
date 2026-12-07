@@ -15,7 +15,7 @@ use syn::{
 use crate::types::QualifiedName;
 
 /// Whether a pointer is a `*mut`, as opposed to a `*const`.
-pub(crate) fn ptr_is_mut(mutability: &PointerMutability) -> bool {
+pub const fn ptr_is_mut(mutability: &PointerMutability) -> bool {
     matches!(mutability, PointerMutability::Mut(_))
 }
 
@@ -24,7 +24,7 @@ pub(crate) fn ptr_is_mut(mutability: &PointerMutability) -> bool {
 /// This code could _almost_ be used from various other places around autocxx
 /// but they each have slightly different requirements. Over time we should
 /// try to migrate other instances to use this, though.
-pub(crate) fn extract_pinned_mutable_reference_type(tp: &TypePath) -> Option<&Type> {
+pub fn extract_pinned_mutable_reference_type(tp: &TypePath) -> Option<&Type> {
     if !is_pin(tp) {
         return None;
     }
@@ -55,7 +55,7 @@ pub(crate) fn extract_pinned_mutable_reference_type(tp: &TypePath) -> Option<&Ty
 /// an array by value holds its elements by value however deeply they nest, so
 /// wherever an analysis asks what a field is made of, the answer for an array
 /// is whatever this returns.
-pub(crate) fn array_element_type(mut ty: &Type) -> &Type {
+pub fn array_element_type(mut ty: &Type) -> &Type {
     while let Type::Array(arr) = ty {
         ty = &arr.elem;
     }
@@ -64,10 +64,11 @@ pub(crate) fn array_element_type(mut ty: &Type) -> &Type {
 
 /// Whether this type path is a `Pin`
 fn is_pin(tp: &TypePath) -> bool {
+    static EXPECTED_SEGMENTS: &[&[&str]] = &[&["std", "core"], &["pin"], &["Pin"]];
+
     if tp.path.segments.len() != 3 {
         return false;
     }
-    static EXPECTED_SEGMENTS: &[&[&str]] = &[&["std", "core"], &["pin"], &["Pin"]];
 
     for (seg, expected_name) in tp.path.segments.iter().zip(EXPECTED_SEGMENTS.iter()) {
         if !expected_name
@@ -80,7 +81,7 @@ fn is_pin(tp: &TypePath) -> bool {
     true
 }
 
-fn marker_for_reference(search_for_rvalue: bool) -> &'static str {
+const fn marker_for_reference(search_for_rvalue: bool) -> &'static str {
     if search_for_rvalue {
         "__bindgen_marker_RValueReference"
     } else {
@@ -88,14 +89,14 @@ fn marker_for_reference(search_for_rvalue: bool) -> &'static str {
     }
 }
 
-pub(crate) fn type_is_reference(ty: &syn::Type, search_for_rvalue: bool) -> bool {
+pub fn type_is_reference(ty: &syn::Type, search_for_rvalue: bool) -> bool {
     matches_bindgen_marker(ty, marker_for_reference(search_for_rvalue))
 }
 
 fn matches_bindgen_marker(ty: &syn::Type, marker_name: &str) -> bool {
     matches!(&ty, Type::Path(TypePath {
                   path: Path { segments, .. },..
-               }) if segments.first().map(|seg| seg.ident == marker_name).unwrap_or_default())
+               }) if segments.first().is_some_and(|seg| seg.ident == marker_name))
 }
 
 /// If `seg` is `Wrapper<Inner>` for the given wrapper name, return `Inner`.
@@ -116,7 +117,7 @@ fn unwrap_bindgen_marker<'a>(ty: &'a TypePath, marker_name: &str) -> Option<&'a 
     unwrap_newtype(ty.path.segments.first()?, marker_name)
 }
 
-pub(crate) fn unwrap_reference(ty: &TypePath, search_for_rvalue: bool) -> Option<&syn::TypePtr> {
+pub fn unwrap_reference(ty: &TypePath, search_for_rvalue: bool) -> Option<&syn::TypePtr> {
     match unwrap_bindgen_marker(ty, marker_for_reference(search_for_rvalue)) {
         // Our behavior here if we see __bindgen_marker_Reference <something that isn't a pointer>
         // is to ignore the type. This should never happen.
@@ -125,7 +126,7 @@ pub(crate) fn unwrap_reference(ty: &TypePath, search_for_rvalue: bool) -> Option
     }
 }
 
-pub(crate) fn unwrap_has_opaque(ty: &TypePath) -> Option<&syn::Type> {
+pub fn unwrap_has_opaque(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_Opaque")
 }
 
@@ -136,7 +137,7 @@ pub(crate) fn unwrap_has_opaque(ty: &TypePath) -> Option<&syn::Type> {
 /// the marker: `const int` and `int` are both `c_int`, and `T* const` and `T*`
 /// are both `*mut T`. Constness of a *pointee* is a different thing and needs
 /// no marker, because `*const T` says it.
-pub(crate) fn unwrap_const(ty: &TypePath) -> Option<&syn::Type> {
+pub fn unwrap_const(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_Const")
 }
 
@@ -147,7 +148,7 @@ pub(crate) fn unwrap_const(ty: &TypePath) -> Option<&syn::Type> {
 /// since a `const` pointee survives as `*const T`; `volatile` has none, there
 /// being no volatile pointer type, so without the marker bindgen drops the fact
 /// everywhere.
-pub(crate) fn unwrap_volatile(ty: &TypePath) -> Option<&syn::Type> {
+pub fn unwrap_volatile(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_Volatile")
 }
 
@@ -157,23 +158,23 @@ pub(crate) fn unwrap_volatile(ty: &TypePath) -> Option<&syn::Type> {
 /// enough to put in a signature.
 /// If `ty` is a C++ pointer to data member, the integer blob of its size
 /// bindgen put in its place.
-pub(crate) fn unwrap_data_member_pointer(ty: &TypePath) -> Option<&syn::Type> {
+pub fn unwrap_data_member_pointer(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_DataMemberPointer")
 }
 
 /// Whether a pointer to data member appears anywhere in `ty`.
-pub(crate) fn mentions_data_member_pointer(ty: &Type) -> bool {
+pub fn mentions_data_member_pointer(ty: &Type) -> bool {
     mentions_marker(ty, "__bindgen_marker_DataMemberPointer")
 }
 
-pub(crate) fn unwrap_long_double(ty: &TypePath) -> Option<&syn::Type> {
+pub fn unwrap_long_double(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_LongDouble")
 }
 
 /// If `ty` is a C++ `__float128`, return the Rust type bindgen substituted for
 /// it - `u128`, which is the right size and the wrong kind of number. See
 /// [`crate::conversion::ConvertErrorFromCpp::Float128`].
-pub(crate) fn unwrap_float128(ty: &TypePath) -> Option<&syn::Type> {
+pub fn unwrap_float128(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_Float128")
 }
 
@@ -184,24 +185,24 @@ pub(crate) fn unwrap_float128(ty: &TypePath) -> Option<&syn::Type> {
 /// and it does not recurse into the arguments of a template it is about to
 /// name in C++ verbatim. Without this the marker reaches the generated header
 /// as a literal `Wrapper<__bindgen_marker_LongDouble<double>>`.
-pub(crate) fn mentions_long_double(ty: &Type) -> bool {
+pub fn mentions_long_double(ty: &Type) -> bool {
     mentions_marker(ty, "__bindgen_marker_LongDouble")
 }
 
 /// [`mentions_long_double`], for the other float autocxx turns down by name.
-pub(crate) fn mentions_float128(ty: &Type) -> bool {
+pub fn mentions_float128(ty: &Type) -> bool {
     mentions_marker(ty, "__bindgen_marker_Float128")
 }
 
 /// If `ty` is a C++ `std::nullptr_t`, return the `*const c_void` bindgen
 /// renders it as, which is also a `const void*`. See
 /// [`crate::conversion::ConvertErrorFromCpp::NullPtr`].
-pub(crate) fn unwrap_nullptr(ty: &TypePath) -> Option<&syn::Type> {
+pub fn unwrap_nullptr(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_NullPtr")
 }
 
 /// [`mentions_long_double`], for `std::nullptr_t`.
-pub(crate) fn mentions_nullptr(ty: &Type) -> bool {
+pub fn mentions_nullptr(ty: &Type) -> bool {
     mentions_marker(ty, "__bindgen_marker_NullPtr")
 }
 
@@ -209,7 +210,7 @@ pub(crate) fn mentions_nullptr(ty: &Type) -> bool {
 /// `*const c_void` its marker wraps. `alias_target` gives the target bindgen
 /// wrote for an alias: the standard library's `std::nullptr_t` is one, and
 /// its analysed target has already lost the marker.
-pub(crate) fn nullptr_target<'a>(
+pub fn nullptr_target<'a>(
     mut ty: &'a Type,
     alias_target: impl Fn(&QualifiedName) -> Option<&'a Type>,
 ) -> Option<&'a Type> {
@@ -232,12 +233,12 @@ pub(crate) fn nullptr_target<'a>(
 /// If `ty` is an instantiation bindgen marked as written with arguments which
 /// are not its specialization's, return what it wraps. See
 /// [`crate::conversion::ConvertErrorFromCpp::WrittenArgumentsDiffer`].
-pub(crate) fn unwrap_written_arguments_differ(ty: &TypePath) -> Option<&syn::Type> {
+pub fn unwrap_written_arguments_differ(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_WrittenArgumentsDiffer")
 }
 
 /// Whether `ty` mentions such an instantiation anywhere inside it.
-pub(crate) fn mentions_written_arguments_differ(ty: &Type) -> bool {
+pub fn mentions_written_arguments_differ(ty: &Type) -> bool {
     mentions_marker(ty, "__bindgen_marker_WrittenArgumentsDiffer")
 }
 
@@ -250,7 +251,7 @@ pub(crate) fn mentions_written_arguments_differ(ty: &Type) -> bool {
 /// instead whether *this* object is volatile, ask
 /// [`is_volatile_qualified`] - a pointer to something volatile is not itself
 /// volatile, and reading it is an ordinary read.
-pub(crate) fn mentions_volatile(ty: &Type) -> bool {
+pub fn mentions_volatile(ty: &Type) -> bool {
     mentions_marker(ty, "__bindgen_marker_Volatile")
 }
 
@@ -259,17 +260,14 @@ pub(crate) fn mentions_volatile(ty: &Type) -> bool {
 ///
 /// Looks through the `const` marker, because `const volatile` carries both and
 /// bindgen nests them in the order C++ writes them.
-pub(crate) fn is_volatile_qualified(ty: &Type) -> bool {
+pub fn is_volatile_qualified(ty: &Type) -> bool {
     matches!(strip_const_markers(ty), Type::Path(typ) if unwrap_volatile(typ).is_some())
 }
 
 /// The first answer `found` gives for a path anywhere within `ty`: the path
 /// itself, its template arguments, pointer and reference targets, array
 /// elements and the parts of a function type.
-pub(crate) fn find_in_paths<T>(
-    ty: &Type,
-    found: &mut impl FnMut(&TypePath) -> Option<T>,
-) -> Option<T> {
+pub fn find_in_paths<T>(ty: &Type, found: &mut impl FnMut(&TypePath) -> Option<T>) -> Option<T> {
     match ty {
         Type::Path(typ) => found(typ).or_else(|| {
             typ.path.segments.iter().find_map(|seg| {
@@ -340,13 +338,13 @@ fn mentions_marker(ty: &Type, marker: &str) -> bool {
 /// the marker is the only thing which says which of the two a type was. What
 /// needs to know is a reference: `const T (&)[N]` and `const std::array<T, N>&`
 /// are different C++ types, and cxx writes the second for either.
-pub(crate) fn unwrap_std_array(ty: &TypePath) -> Option<&syn::Type> {
+pub fn unwrap_std_array(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_StdArray")
 }
 
 /// Peels both cv markers off `ty`. Neither changes what a type is laid out as,
 /// and a `const volatile` type carries one inside the other.
-pub(crate) fn strip_qualifier_markers(mut ty: &Type) -> &Type {
+pub fn strip_qualifier_markers(mut ty: &Type) -> &Type {
     while let Type::Path(typ) = ty {
         match unwrap_const(typ).or_else(|| unwrap_volatile(typ)) {
             Some(inner) => ty = inner,
@@ -365,7 +363,7 @@ pub(crate) fn strip_qualifier_markers(mut ty: &Type) -> &Type {
 /// them apart. Array layers are peeled because a C array *of* `std::array`s
 /// still holds class objects; a pointer or a reference to one holds none, and
 /// is not this.
-pub(crate) fn holds_std_array(ty: &Type) -> bool {
+pub fn holds_std_array(ty: &Type) -> bool {
     let mut ty = strip_qualifier_markers(ty);
     loop {
         if matches!(ty, Type::Path(typ) if unwrap_std_array(typ).is_some()) {
@@ -381,7 +379,7 @@ pub(crate) fn holds_std_array(ty: &Type) -> bool {
 /// Peels bindgen's `const` markers off `ty`, for the walks which care what a
 /// type is laid out as rather than whether C++ let anyone write to it. A
 /// `const T` occupies exactly what a `T` does.
-pub(crate) fn strip_const_markers(mut ty: &Type) -> &Type {
+pub fn strip_const_markers(mut ty: &Type) -> &Type {
     while let Type::Path(typ) = ty {
         match unwrap_const(typ) {
             Some(inner) => ty = inner,
@@ -398,7 +396,7 @@ pub(crate) fn strip_const_markers(mut ty: &Type) -> &Type {
 ///
 /// For the walks which read a struct's fields straight off bindgen's output,
 /// before the type converter has unwrapped anything for them.
-pub(crate) fn strip_layout_markers(mut ty: &Type) -> &Type {
+pub fn strip_layout_markers(mut ty: &Type) -> &Type {
     loop {
         let Type::Path(typ) = ty else { return ty };
         match unwrap_const(typ)
@@ -420,7 +418,7 @@ pub(crate) fn strip_layout_markers(mut ty: &Type) -> &Type {
 /// alternating all the way down, and stopping at the first of either finds
 /// nothing useful. A `std::array` of `std::array`s alternates the same way, its
 /// marker sitting on each layer.
-pub(crate) fn unqualified_array_element_type(ty: &Type) -> &Type {
+pub fn unqualified_array_element_type(ty: &Type) -> &Type {
     let mut ty = strip_layout_markers(ty);
     while let Type::Array(arr) = ty {
         ty = strip_layout_markers(&arr.elem);
@@ -446,11 +444,12 @@ pub(crate) fn unqualified_array_element_type(ty: &Type) -> &Type {
 /// `*mut [T; N]` for a pointer whose pointee only becomes an array after
 /// `ensure_pointee_is_valid` has looked - which is what an alias does, as in
 /// `using A = T[N]; void f(A*)`.
-pub(crate) fn denotes_cpp_array(ty: &Type) -> bool {
+pub fn denotes_cpp_array(ty: &Type) -> bool {
     match ty {
         Type::Array(_) => true,
-        Type::Reference(TypeReference { elem, .. }) => denotes_cpp_array(elem),
-        Type::Ptr(TypePtr { elem, .. }) => denotes_cpp_array(elem),
+        Type::Reference(TypeReference { elem, .. }) | Type::Ptr(TypePtr { elem, .. }) => {
+            denotes_cpp_array(elem)
+        }
         Type::Path(typ) => {
             matches!(extract_pinned_mutable_reference_type(typ), Some(inner) if denotes_cpp_array(inner))
         }
@@ -470,7 +469,7 @@ pub(crate) fn denotes_cpp_array(ty: &Type) -> bool {
 /// A bare function type is not walked, because `type_to_cpp` turns one down
 /// outright, so nothing an array could hide inside a function pointer reaches
 /// a C++ name.
-pub(crate) fn mentions_cpp_array(ty: &Type) -> bool {
+pub fn mentions_cpp_array(ty: &Type) -> bool {
     match ty {
         Type::Array(_) => true,
         Type::Path(typ) => typ.path.segments.iter().any(|seg| {
@@ -500,7 +499,7 @@ pub(crate) fn mentions_cpp_array(ty: &Type) -> bool {
 /// still be read. cxx has the same rule about the element in each case, moving
 /// the array whole when it is passed and naming the same C++ type when it is
 /// not.
-pub(crate) fn cpp_array_element(ty: &Type) -> Option<&Type> {
+pub fn cpp_array_element(ty: &Type) -> Option<&Type> {
     match ty {
         Type::Array(arr) => Some(cpp_array_element(&arr.elem).unwrap_or(&arr.elem)),
         Type::Reference(TypeReference { elem, .. }) => cpp_array_element(elem),
@@ -531,7 +530,7 @@ pub(crate) fn cpp_array_element(ty: &Type) -> Option<&Type> {
 /// `T (*)[N]`, but an alias hides the array behind a path until it is
 /// resolved, as in `using A = T[N]; void f(A*)`. No `std::array` reaches here
 /// that way, pointers to one not being bound at all.
-pub(crate) fn denotes_cpp_array_behind_pointer(ty: &Type) -> bool {
+pub fn denotes_cpp_array_behind_pointer(ty: &Type) -> bool {
     match ty {
         Type::Ptr(TypePtr { elem, .. }) => denotes_cpp_array(elem),
         _ => false,
@@ -545,7 +544,7 @@ pub(crate) fn denotes_cpp_array_behind_pointer(ty: &Type) -> bool {
 /// Unlike the `__bindgen_marker_` types above, this one is a real struct
 /// bindgen emits, so it is namespaced under `root` and we insist on exactly
 /// that shape rather than matching any segment.
-pub(crate) fn unwrap_bitfield(ty: &TypePath) -> Option<&syn::Type> {
+pub fn unwrap_bitfield(ty: &TypePath) -> Option<&syn::Type> {
     let mut segments = ty.path.segments.iter();
     if segments.next()?.ident != "root" {
         return None;
@@ -564,7 +563,7 @@ pub(crate) fn unwrap_bitfield(ty: &TypePath) -> Option<&syn::Type> {
 /// bindgen writes the path out as `::std::option::Option`; the shorter
 /// spellings of the same path are accepted too, but nothing else, because a
 /// C++ class called `Option` reaches us as `root::Option`.
-pub(crate) fn unwrap_function_pointer(ty: &TypePath) -> Option<&syn::TypeFnPtr> {
+pub fn unwrap_function_pointer(ty: &TypePath) -> Option<&syn::TypeFnPtr> {
     if ty.qself.is_some() {
         return None;
     }
@@ -580,14 +579,14 @@ pub(crate) fn unwrap_function_pointer(ty: &TypePath) -> Option<&syn::TypeFnPtr> 
 }
 
 /// Whether this is a pointer once any qualifier markers on it are set aside.
-pub(crate) fn is_pointer(ty: &Type) -> bool {
+pub fn is_pointer(ty: &Type) -> bool {
     matches!(strip_qualifier_markers(ty), Type::Ptr(_))
 }
 
 /// Whether `ty` is a pointer as far as copying it is concerned: one written
 /// out, or a C function pointer in the `Option<unsafe extern "C" fn(..)>`
 /// shape bindgen gives it. Either is trivially copyable whatever it points at.
-pub(crate) fn is_pointer_like(ty: &Type) -> bool {
+pub fn is_pointer_like(ty: &Type) -> bool {
     match ty {
         Type::Ptr(_) => true,
         Type::Path(typ) => unwrap_function_pointer(typ).is_some(),

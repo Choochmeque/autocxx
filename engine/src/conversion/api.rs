@@ -30,7 +30,7 @@ use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
 use quote::ToTokens;
 
-pub(crate) use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
+pub use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 
 use super::{
     analysis::fun::{
@@ -45,7 +45,7 @@ use super::{
 };
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub(crate) enum TypeKind {
+pub enum TypeKind {
     Pod,    // trivial. Can be moved and copied in Rust.
     NonPod, // has destructor or non-trivial move constructors. Can only hold by UniquePtr
     Opaque, // bindgen opaque data. We can't generate any constructors as we don't
@@ -69,7 +69,7 @@ pub(crate) enum TypeKind {
 /// beside it and what those carry. `None` on an `Api::ConcreteType` is every
 /// other concrete type, which gets no accessors at all.
 #[derive(Debug)]
-pub(crate) enum HolderSurface {
+pub enum HolderSurface {
     /// A `std::shared_ptr<const T>`, carrying the `T` as the `cxx::bridge`
     /// spells it. See google/autocxx#799.
     SharedPtr {
@@ -141,7 +141,7 @@ pub(crate) enum HolderSurface {
 /// Whether a bound map gets `new`, which default-constructs one on the C++
 /// heap. Decided apart from [`MapLookup`]: an empty map holds no key or value.
 #[derive(Debug, Clone)]
-pub(crate) enum MapConstruction {
+pub enum MapConstruction {
     /// The comparator, hasher, key equality and allocator are the standard
     /// library's; what is left needs the analysed classes, and
     /// `settle_map_lookups` decides it.
@@ -152,7 +152,7 @@ pub(crate) enum MapConstruction {
 
 /// The classes [`MapConstruction::Unsettled`] waits on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct MapConstructionChecks {
+pub struct MapConstructionChecks {
     /// Classes in the key or mapped type, which dropping the map destroys.
     pub(crate) destroyed: Vec<QualifiedName>,
     /// The map's own key, where `std::hash` hashes it and it is a class or
@@ -172,7 +172,7 @@ pub(crate) struct MapConstructionChecks {
 /// A comparator, hasher, key equality or allocator class of a map held in a
 /// bound map.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DestroyedFunctor {
+pub struct DestroyedFunctor {
     pub(crate) class: QualifiedName,
     /// The holding map, as C++ spells it.
     pub(crate) map: String,
@@ -195,7 +195,7 @@ impl MapConstruction {
 /// Why a bound map has no `new`. Displayed as the reason on the stub
 /// generated in its place.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MapNewRefusal {
+pub enum MapNewRefusal {
     /// A comparator, hasher, key equality or allocator other than the
     /// standard library's: its `role` and C++ spelling.
     Functor {
@@ -228,7 +228,7 @@ pub(crate) enum MapNewRefusal {
 /// A functor or allocator `ty`, standing as `role` in the held map `map`,
 /// and why C++ may not be able to destroy it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FunctorRefusal {
+pub struct FunctorRefusal {
     pub(crate) map: String,
     pub(crate) role: &'static str,
     pub(crate) ty: String,
@@ -289,7 +289,7 @@ impl std::fmt::Display for MapNewRefusal {
 
 /// Which of the map templates a bound map specializes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MapContainer {
+pub enum MapContainer {
     /// `std::map`.
     Ordered,
     /// `std::unordered_map`.
@@ -307,7 +307,7 @@ impl MapContainer {
     }
 
     /// The template's C++ name.
-    pub(crate) fn cpp_name(self) -> &'static str {
+    pub(crate) const fn cpp_name(self) -> &'static str {
         match self {
             Self::Ordered => "std::map",
             Self::Unordered => "std::unordered_map",
@@ -315,7 +315,7 @@ impl MapContainer {
     }
 
     /// The standard header declaring it.
-    pub(crate) fn header(self) -> &'static str {
+    pub(crate) const fn header(self) -> &'static str {
         match self {
             Self::Ordered => "map",
             Self::Unordered => "unordered_map",
@@ -327,13 +327,13 @@ impl MapContainer {
 /// marker: a map, or any other class template named by all of its
 /// canonical arguments, by its C++ name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CanonicalTemplate {
+pub enum CanonicalTemplate {
     Map(MapContainer),
     Other(String),
 }
 
 impl CanonicalTemplate {
-    pub(crate) fn map(&self) -> Option<MapContainer> {
+    pub(crate) const fn map(&self) -> Option<MapContainer> {
         match self {
             Self::Map(container) => Some(*container),
             Self::Other(_) => None,
@@ -364,7 +364,7 @@ impl CanonicalTemplate {
 /// Whether a bound map hands out references to its keys and mapped
 /// values, and with what types.
 #[derive(Debug)]
-pub(crate) enum MapLookup {
+pub enum MapLookup {
     Typed {
         /// The key, as the `cxx::bridge` spells it.
         key: Box<Type>,
@@ -407,14 +407,14 @@ pub(crate) enum MapLookup {
         key: QualifiedName,
         key_cpp: String,
         container: MapContainer,
-        lookup: Box<MapLookup>,
+        lookup: Box<Self>,
     },
 }
 
 /// What a class mapped type allows beyond `get`: whether `try_insert` and
 /// `insert_or_assign` move a value in, and whether `erase` may destroy one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MappedClass {
+pub enum MappedClass {
     /// Not yet settled by `settle_map_lookups`.
     Unsettled,
     /// C++ may destroy it, and no `movable!` names it.
@@ -431,7 +431,7 @@ pub(crate) enum MappedClass {
 /// the value as the integer `repr`, and Rust builds the enum from it as
 /// `construction` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CopiedEnum {
+pub struct CopiedEnum {
     /// Its C++ spelling, for messages.
     pub(crate) cpp: String,
     pub(crate) repr: EnumRepr,
@@ -448,13 +448,13 @@ pub(crate) struct CopiedEnum {
 
 /// Why a newtype enum cannot be copied out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UncopyableNewtype {
+pub enum UncopyableNewtype {
     WChar,
     NoEnumerators,
 }
 
 impl UncopyableNewtype {
-    pub(crate) fn why(self) -> &'static str {
+    pub(crate) const fn why(self) -> &'static str {
         match self {
             Self::WChar => {
                 "its underlying type is wchar_t, whose width and signedness differ by target"
@@ -468,7 +468,7 @@ impl UncopyableNewtype {
 
 /// How Rust builds a [`CopiedEnum`] from the integer C++ answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnumConstruction {
+pub enum EnumConstruction {
     /// A Rust enum: the integer is matched against each variant cast to
     /// `repr`, panicking on any other.
     Variants,
@@ -481,14 +481,14 @@ pub(crate) enum EnumConstruction {
 
 impl EnumConstruction {
     /// Whether a value which is none of the enumerators is refused.
-    pub(crate) fn is_checked(self) -> bool {
+    pub(crate) const fn is_checked(self) -> bool {
         !matches!(self, Self::Unchecked)
     }
 }
 
 /// A C++ enum as bindgen wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EnumDefinition {
+pub struct EnumDefinition {
     pub(crate) shape: EnumShape,
     /// The underlying type clang resolved.
     pub(crate) underlying: EnumUnderlying,
@@ -499,7 +499,7 @@ pub(crate) struct EnumDefinition {
 
 /// The Rust rendering bindgen chose for an enum by its `enum_style!`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum EnumShape {
+pub enum EnumShape {
     /// A Rust `enum`, which may hold only its variants.
     Rust(ItemEnum),
     /// `#[repr(transparent)] struct E(pub <underlying>)`, with an associated
@@ -514,7 +514,7 @@ pub(crate) enum EnumShape {
 
 /// An enum's underlying type, of a width autocxx can copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnumUnderlying {
+pub enum EnumUnderlying {
     Bool,
     Integer(EnumRepr),
     Character(EnumCharacter),
@@ -523,7 +523,7 @@ pub(crate) enum EnumUnderlying {
 /// A character type an enum's underlying type may be, each a C++ type of its
 /// own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnumCharacter {
+pub enum EnumCharacter {
     /// `char`, of the signedness clang gave it.
     Char(EnumRepr),
     WChar,
@@ -533,7 +533,7 @@ pub(crate) enum EnumCharacter {
 }
 
 impl EnumCharacter {
-    pub(crate) fn cpp_name(self) -> &'static str {
+    pub(crate) const fn cpp_name(self) -> &'static str {
         match self {
             Self::Char(_) => "char",
             Self::WChar => "wchar_t",
@@ -569,7 +569,7 @@ impl EnumUnderlying {
     /// type as the unsigned integer of its width. `None` for `wchar_t`, whose
     /// width and signedness differ by target while `autocxx::c_wchar_t`
     /// converts only from the target's own integer.
-    pub(crate) fn repr(self) -> Option<EnumRepr> {
+    pub(crate) const fn repr(self) -> Option<EnumRepr> {
         match self {
             Self::Bool => Some(EnumRepr::U8),
             Self::Integer(repr) | Self::Character(EnumCharacter::Char(repr)) => Some(repr),
@@ -611,21 +611,21 @@ impl EnumDefinition {
         }
     }
 
-    pub(crate) fn is_rust_enum(&self) -> bool {
+    pub(crate) const fn is_rust_enum(&self) -> bool {
         matches!(self.shape, EnumShape::Rust(_))
     }
 
     /// Whether the Rust type may hold only some bit patterns of its size: a
     /// Rust enum, or a newtype over `bool`. Such an enum keeps every
     /// restriction protecting that.
-    pub(crate) fn has_validity_domain(&self) -> bool {
+    pub(crate) const fn has_validity_domain(&self) -> bool {
         self.is_rust_enum() || matches!(self.underlying, EnumUnderlying::Bool)
     }
 
     /// Whether Rust may refer to a value C++ stores: every bit pattern of the
     /// Rust type is one of its values. An enum over `wchar_t` is held to the
     /// enum restrictions with its copying.
-    pub(crate) fn holds_every_value(&self) -> bool {
+    pub(crate) const fn holds_every_value(&self) -> bool {
         !self.has_validity_domain()
             && !matches!(
                 self.underlying,
@@ -637,7 +637,7 @@ impl EnumDefinition {
 /// The `repr` bindgen gives a Rust enum: the size and signedness of the C++
 /// enum's underlying type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnumRepr {
+pub enum EnumRepr {
     U8,
     I8,
     U16,
@@ -665,7 +665,7 @@ impl EnumRepr {
     }
 
     /// The Rust primitive.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::U8 => "u8",
             Self::I8 => "i8",
@@ -679,7 +679,7 @@ impl EnumRepr {
     }
 
     /// The representation `size` bytes wide.
-    pub(crate) fn from_size(size: usize, signed: bool) -> Option<Self> {
+    pub(crate) const fn from_size(size: usize, signed: bool) -> Option<Self> {
         Some(match (size, signed) {
             (1, false) => Self::U8,
             (1, true) => Self::I8,
@@ -693,7 +693,7 @@ impl EnumRepr {
         })
     }
 
-    pub(crate) fn size(self) -> usize {
+    pub(crate) const fn size(self) -> usize {
         match self {
             Self::U8 | Self::I8 => 1,
             Self::U16 | Self::I16 => 2,
@@ -702,12 +702,12 @@ impl EnumRepr {
         }
     }
 
-    pub(crate) fn is_signed(self) -> bool {
+    pub(crate) const fn is_signed(self) -> bool {
         matches!(self, Self::I8 | Self::I16 | Self::I32 | Self::I64)
     }
 
     /// The C++ type cxx maps the Rust primitive to.
-    pub(crate) fn cpp_name(self) -> &'static str {
+    pub(crate) const fn cpp_name(self) -> &'static str {
         match self {
             Self::U8 => "::std::uint8_t",
             Self::I8 => "::std::int8_t",
@@ -723,17 +723,17 @@ impl EnumRepr {
 
 /// How `index_mut` hands out a mapped value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MutableValue {
+pub enum MutableValue {
     /// `&mut V`: bool, a built-in integer, f32 or f64.
     Plain,
-    /// `Pin<&mut V>`: std::string or a class.
+    /// `Pin<&mut V>`: `std::string` or a class.
     Pinned,
 }
 
 /// What a `movable!` naming `class` states, as a note withholding the
 /// insertion of one says: nothrow move construction, and with `assignment`
 /// nothrow move assignment, which only a map's `insert_or_assign` needs.
-pub(crate) fn movable_statement(class: &str, assignment: bool) -> String {
+pub fn movable_statement(class: &str, assignment: bool) -> String {
     let assignment = if assignment {
         " and nothrow move-assignable"
     } else {
@@ -746,10 +746,10 @@ pub(crate) fn movable_statement(class: &str, assignment: bool) -> String {
 
 /// How `try_insert` and `insert_or_assign` take the mapped value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InsertedValue {
+pub enum InsertedValue {
     /// By value: bool, a built-in integer, f32, f64 or an enum.
     ByValue,
-    /// std::string, as any `autocxx::StringParam`: a C++ string by reference,
+    /// `std::string`, as any `autocxx::StringParam`: a C++ string by reference,
     /// copied by C++, or a Rust string's bytes, which C++ constructs the value
     /// from.
     ByReference,
@@ -758,7 +758,7 @@ pub(crate) enum InsertedValue {
 }
 
 /// One operation's (key, mapped) bridge types, or why it is withheld.
-pub(crate) type MapOperation<'a> = Result<(&'a Type, &'a Type), MapLookupRefusal>;
+pub type MapOperation<'a> = Result<(&'a Type, &'a Type), MapLookupRefusal>;
 
 impl MapLookup {
     /// The bridge types of every method taking a key, or why they are
@@ -782,7 +782,7 @@ impl MapLookup {
                 ..
             } => get_withheld
                 .clone()
-                .map_or(Ok((key.as_ref(), value.as_ref())), Err),
+                .map_or_else(|| Ok((key.as_ref(), value.as_ref())), Err),
         }
     }
 
@@ -800,9 +800,12 @@ impl MapLookup {
                 ..
             } if !matches!(keyed, Err(MapLookupRefusal::WrappedReferences(_))) => {
                 let get = match value_enum {
-                    Some(copied) if !copied.by_reference => keyed.and(Err(
-                        MapLookupRefusal::EnumValue(copied.cpp.clone(), copied.construction),
-                    )),
+                    Some(copied) if !copied.by_reference => keyed.and_then(|_| {
+                        Err(MapLookupRefusal::EnumValue(
+                            copied.cpp.clone(),
+                            copied.construction,
+                        ))
+                    }),
                     _ => keyed,
                 };
                 let iter = match enum_key.as_deref() {
@@ -875,7 +878,7 @@ impl MapLookup {
 
     /// Whether the key is an enum, whose comparison the key-taking shims
     /// assert is the built-in one.
-    pub(crate) fn enum_key(&self) -> bool {
+    pub(crate) const fn enum_key(&self) -> bool {
         matches!(
             self,
             Self::Typed {
@@ -913,7 +916,7 @@ impl MapLookup {
 
     /// Whether the key is `std::string`, so the methods taking one take an
     /// `autocxx::StringParam` and each has a `_str` shim beside it.
-    pub(crate) fn string_key(&self) -> bool {
+    pub(crate) const fn string_key(&self) -> bool {
         matches!(
             self,
             Self::Typed {
@@ -1049,7 +1052,7 @@ impl MapLookup {
 /// Why a bound map has no `get` or no `iter`. Displayed as the reason on the
 /// stub generated in its place.
 #[derive(Debug, Clone)]
-pub(crate) enum MapLookupRefusal {
+pub enum MapLookupRefusal {
     FloatKey(String, MapContainer),
     PointerKey(String),
     CharacterKey(String),
@@ -1128,7 +1131,7 @@ pub(crate) enum MapLookupRefusal {
 /// The methods `unsafe_references_wrapped` withholds from a bound map, by
 /// why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WrappedMethods {
+pub enum WrappedMethods {
     /// Each takes its key as a plain `&K`.
     TakingAKey,
     /// `iter`, whose items reference the map.
@@ -1137,13 +1140,13 @@ pub(crate) enum WrappedMethods {
 
 /// Why `unsafe_references_wrapped` withholds every method taking a key, of a
 /// map and of a container in the table alike.
-pub(crate) const WRAPPED_KEY: &str = "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and the methods taking a key take it as a plain Rust reference: `&K`, or for a std::string key an autocxx::StringParam, which only references implement";
+pub const WRAPPED_KEY: &str = "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and the methods taking a key take it as a plain Rust reference: `&K`, or for a std::string key an autocxx::StringParam, which only references implement";
 
 /// The keys both containers get `iter` and the methods taking a key for.
 const MAP_KEYS: &str = "iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys";
 
 /// The C++ name of a standard functor.
-fn functor_name(functor: StandardFunctor) -> &'static str {
+const fn functor_name(functor: StandardFunctor) -> &'static str {
     match functor {
         StandardFunctor::Hash => "std::hash",
         StandardFunctor::Less => "std::less",
@@ -1152,7 +1155,7 @@ fn functor_name(functor: StandardFunctor) -> &'static str {
 }
 
 /// What a standard functor does to keys.
-fn functor_use(functor: StandardFunctor) -> &'static str {
+const fn functor_use(functor: StandardFunctor) -> &'static str {
     match functor {
         StandardFunctor::Hash => "hashes",
         StandardFunctor::Less => "orders",
@@ -1165,13 +1168,11 @@ impl std::fmt::Display for MapLookupRefusal {
         match self {
             Self::FloatKey(k, MapContainer::Ordered) => write!(
                 f,
-                "the key type `{k}` is floating-point; {} (NaN does not order under std::less)",
-                MAP_KEYS
+                "the key type `{k}` is floating-point; {MAP_KEYS} (NaN does not order under std::less)"
             ),
             Self::FloatKey(k, MapContainer::Unordered) => write!(
                 f,
-                "the key type `{k}` is floating-point; {} (NaN is not equal to itself)",
-                MAP_KEYS
+                "the key type `{k}` is floating-point; {MAP_KEYS} (NaN is not equal to itself)"
             ),
             Self::PointerKey(k) => write!(
                 f,
@@ -1179,13 +1180,11 @@ impl std::fmt::Display for MapLookupRefusal {
             ),
             Self::CharacterKey(k) => write!(
                 f,
-                "the key type `{k}` is a character type; {}",
-                MAP_KEYS
+                "the key type `{k}` is a character type; {MAP_KEYS}"
             ),
             Self::ContainerKey(k) => write!(
                 f,
-                "the key type `{k}` is a container; {}",
-                MAP_KEYS
+                "the key type `{k}` is a container; {MAP_KEYS}"
             ),
             Self::ClassOrEnumKey(k) => write!(
                 f,
@@ -1193,8 +1192,7 @@ impl std::fmt::Display for MapLookupRefusal {
             ),
             Self::OtherKey(k) => write!(
                 f,
-                "the key type `{k}` is not supported; {}",
-                MAP_KEYS
+                "the key type `{k}` is not supported; {MAP_KEYS}"
             ),
             Self::UserEnumOrdering(k) => write!(
                 f,
@@ -1337,7 +1335,7 @@ impl std::fmt::Display for MapLookupRefusal {
 
 /// One of the C++ helper functions autocxx generates beside a bound map.
 #[derive(Copy, Clone)]
-pub(crate) enum MapShim {
+pub enum MapShim {
     /// `new` of an empty map, answering a `std::unique_ptr`.
     New,
     /// `size`.
@@ -1397,7 +1395,7 @@ pub(crate) enum MapShim {
 impl MapShim {
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::New => "new",
             Self::Len => "len",
@@ -1472,14 +1470,14 @@ fn holder_companion_name(holder: &QualifiedName, role: &str) -> String {
 
 /// The C++ struct `iter` and `next` walk a bound map with, named as
 /// [`MapShim::cpp_name`] names the functions.
-pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
+pub fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
     generated_names::per_bridge(config, &holder_companion_name(holder, "cursor"))
 }
 
 /// The concrete types each bridge names through a [`bridge_alias_name`] of
 /// its own, with the helpers beside a holder: every one but a type a
 /// `concrete!` directive names, whose C++ name is the one its directive chose.
-pub(crate) fn named_per_bridge<P: AnalysisPhase>(
+pub fn named_per_bridge<P: AnalysisPhase>(
     apis: &super::apivec::ApiVec<P>,
     config: &IncludeCppConfig,
 ) -> HashSet<QualifiedName> {
@@ -1496,7 +1494,7 @@ pub(crate) fn named_per_bridge<P: AnalysisPhase>(
 /// Whether the concrete type `name` has the name a `concrete!` directive
 /// chose. Nothing else may have such a name: see
 /// `ConcreteProbes::confirm_names_free`.
-pub(crate) fn is_named_by_directive(name: &QualifiedName, config: &IncludeCppConfig) -> bool {
+pub fn is_named_by_directive(name: &QualifiedName, config: &IncludeCppConfig) -> bool {
     name.get_namespace().is_empty()
         && config
             .concretes
@@ -1507,7 +1505,7 @@ pub(crate) fn is_named_by_directive(name: &QualifiedName, config: &IncludeCppCon
 
 /// What a holder's helpers are named after: the holder, or its per-bridge
 /// alias for one of [`named_per_bridge`].
-pub(crate) fn holder_companion_base(
+pub fn holder_companion_base(
     holder: &QualifiedName,
     per_bridge: &HashSet<QualifiedName>,
     config: &IncludeCppConfig,
@@ -1522,13 +1520,13 @@ pub(crate) fn holder_companion_base(
 /// The C++ typedef of a concrete type which its `cxx::bridge` names it by: cxx
 /// names the `std::unique_ptr` support it defines for the type after the C++
 /// name, so each bridge needs one of its own.
-pub(crate) fn bridge_alias_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
+pub fn bridge_alias_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
     generated_names::per_bridge(config, &holder_companion_name(holder, "bridged"))
 }
 
 /// The Rust type a bound map's `iter` returns, beside the map in the
 /// output mod.
-pub(crate) fn map_iterator_name(holder: &QualifiedName) -> String {
+pub fn map_iterator_name(holder: &QualifiedName) -> String {
     holder_companion_name(holder, "iterator")
 }
 
@@ -1542,7 +1540,7 @@ pub(crate) fn map_iterator_name(holder: &QualifiedName) -> String {
 /// one end of the same declaration and have to agree on it. See
 /// google/autocxx#799.
 #[derive(Copy, Clone)]
-pub(crate) enum SharedPtrShim {
+pub enum SharedPtrShim {
     /// `std::shared_ptr::get`. The payload is `const` in C++, so this reaches
     /// Rust as a `*const T` - or a `CppRef<T>` under
     /// `ReferencesWrappedAllFunctionsSafe` - and never as a `&mut`.
@@ -1561,7 +1559,7 @@ impl SharedPtrShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Get => "get",
             Self::Clone => "clone",
@@ -1584,7 +1582,7 @@ impl SharedPtrShim {
 /// to build a holder, neither of which this surface has. See
 /// google/autocxx#799.
 #[derive(Copy, Clone)]
-pub(crate) enum UniquePtrShim {
+pub enum UniquePtrShim {
     /// `std::unique_ptr::get`. As with `std::shared_ptr`, the payload is
     /// `const` in C++, so this reaches Rust as a `*const T` - or a `CppRef<T>`
     /// under `ReferencesWrappedAllFunctionsSafe` - and never as a `&mut`.
@@ -1608,7 +1606,7 @@ impl UniquePtrShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Get => "get",
             Self::PayloadIsNull => "payload_is_null",
@@ -1632,7 +1630,7 @@ impl UniquePtrShim {
 /// pointer `get` answers with is null is the emptiness question a caller can
 /// already ask. See google/autocxx#670.
 #[derive(Copy, Clone)]
-pub(crate) enum CustomPtrShim {
+pub enum CustomPtrShim {
     /// The template's `get`, as a raw pointer. Raw rather than a reference for
     /// the reason every other holder's `get` is: the smart pointer may hold
     /// nothing, and nothing here knows how long what it points at lives.
@@ -1644,7 +1642,7 @@ impl CustomPtrShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Get => "get",
         }
@@ -1653,7 +1651,7 @@ impl CustomPtrShim {
     /// The C++ member function this calls. The same word as the Rust method's
     /// name, and not by coincidence: `get` is what the directive claims the
     /// template calls it.
-    pub(crate) fn cpp_member_name(self) -> &'static str {
+    pub(crate) const fn cpp_member_name(self) -> &'static str {
         match self {
             Self::Get => "get",
         }
@@ -1673,7 +1671,7 @@ impl CustomPtrShim {
 /// there is no null to ask about and nothing to own. Reading the referent is
 /// the whole surface. See google/autocxx#94.
 #[derive(Copy, Clone)]
-pub(crate) enum ConstRefShim {
+pub enum ConstRefShim {
     /// `std::reference_wrapper::get`, as a pointer. A pointer rather than a
     /// reference because that is how every other holder hands its payload
     /// over, and because Rust's own reference would need a lifetime nothing
@@ -1687,7 +1685,7 @@ impl ConstRefShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Get => "get",
         }
@@ -1707,7 +1705,7 @@ impl ConstRefShim {
 /// whole surface, and `expired` is written in Rust as the `use_count() == 0`
 /// C++ defines it to be. See google/autocxx#799.
 #[derive(Copy, Clone)]
-pub(crate) enum WeakPtrShim {
+pub enum WeakPtrShim {
     /// `std::weak_ptr::lock`, whose result is the sibling
     /// `std::shared_ptr<const T>` holder. C++ answers with an empty
     /// `shared_ptr` where the payload is gone, and so does this: the holder is
@@ -1723,7 +1721,7 @@ impl WeakPtrShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Lock => "lock",
             Self::UseCount => "use_count",
@@ -1746,7 +1744,7 @@ impl WeakPtrShim {
 /// them, because a bounds check costs nothing there and an extra shim would.
 /// See google/autocxx#330.
 #[derive(Copy, Clone)]
-pub(crate) enum VectorShim {
+pub enum VectorShim {
     /// `std::vector::size`, as a `size_t`.
     Len,
     /// `std::vector::operator[]`, which is undefined out of range, so the
@@ -1761,7 +1759,7 @@ impl VectorShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Len => "len",
             Self::GetUnchecked => "get_unchecked",
@@ -1776,7 +1774,7 @@ impl VectorShim {
 
 /// Details about a C++ struct.
 #[derive(Debug)]
-pub(crate) struct StructDetails {
+pub struct StructDetails {
     pub(crate) item: ItemStruct,
     pub(crate) has_rvalue_reference_fields: bool,
     /// The size and alignment bindgen laid this struct out to, where bindgen
@@ -1785,7 +1783,7 @@ pub(crate) struct StructDetails {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum CastMutability {
+pub enum CastMutability {
     ConstToConst,
     MutToConst,
     MutToMut,
@@ -1794,7 +1792,7 @@ pub(crate) enum CastMutability {
 /// Indicates that this function (which is synthetic) should
 /// be a trait implementation rather than a method or free function.
 #[derive(Clone, Debug)]
-pub(crate) enum TraitSynthesis {
+pub enum TraitSynthesis {
     Cast {
         to_type: QualifiedName,
         mutable: CastMutability,
@@ -1827,7 +1825,7 @@ pub(crate) enum TraitSynthesis {
 ///
 /// Decision: this stays as it is until that cleanup happens.
 #[derive(Clone, Debug)]
-pub(crate) struct SubclassConstructorDetails {
+pub struct SubclassConstructorDetails {
     pub(crate) subclass: SubclassName,
     pub(crate) is_trivial: bool,
     /// Implementation of the constructor _itself_ as distinct
@@ -1838,7 +1836,7 @@ pub(crate) struct SubclassConstructorDetails {
 /// Contributions to traits representing C++ superclasses that
 /// we may implement as Rust subclasses.
 #[derive(Clone, Debug)]
-pub(crate) struct SuperclassMethod {
+pub struct SuperclassMethod {
     pub(crate) name: Ident,
     pub(crate) receiver: QualifiedName,
     pub(crate) params: Punctuated<FnArg, Comma>,
@@ -1874,7 +1872,7 @@ pub(crate) struct SuperclassMethod {
 /// reason. Kept so that the failure a user reads about is the one that
 /// actually happened, rather than the fact that a stand-in type was used.
 #[derive(Clone, Debug)]
-pub(crate) struct OpaqueTypedefReason {
+pub struct OpaqueTypedefReason {
     pub(crate) culprit: QualifiedName,
     pub(crate) reason: Box<ConvertErrorFromCpp>,
 }
@@ -1886,14 +1884,14 @@ pub(crate) struct OpaqueTypedefReason {
 /// `impl ValueParam<T>` or an `impl ToCppString` - but the return value
 /// need not.
 #[derive(Clone, Debug)]
-pub(crate) struct SuperclassBinding {
+pub struct SuperclassBinding {
     /// The superclass's binding hands back an `impl New`, where the trait
     /// deals in `UniquePtr`, so forwarding to it has to emplace the result.
     pub(crate) returns_new: bool,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct TraitImplSignature {
+pub struct TraitImplSignature {
     pub(crate) ty: Type,
     pub(crate) trait_signature: Type,
     /// The trait is 'unsafe' itself
@@ -1920,7 +1918,7 @@ fn totokens_equal<T: ToTokens>(a: &T, b: &T) -> bool {
 
 fn hash_totokens<T: ToTokens, H: std::hash::Hasher>(a: &T, state: &mut H) {
     use std::hash::Hash;
-    totokens_to_string(a).hash(state)
+    totokens_to_string(a).hash(state);
 }
 
 impl std::hash::Hash for TraitImplSignature {
@@ -1932,7 +1930,7 @@ impl std::hash::Hash for TraitImplSignature {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Provenance {
+pub enum Provenance {
     Bindgen,
     SynthesizedOther,
     SynthesizedSubclassConstructor(Box<SubclassConstructorDetails>),
@@ -1949,7 +1947,7 @@ pub(crate) enum Provenance {
 /// of these structures, and typically fill in some of the
 /// `synthesized_*` members which are not filled in from bindgen.
 #[derive(Clone, Debug)]
-pub(crate) struct FuncToConvert {
+pub struct FuncToConvert {
     pub(crate) provenance: Provenance,
     pub(crate) ident: Ident,
     pub(crate) doc_attrs: Vec<Attribute>,
@@ -2027,7 +2025,7 @@ pub(crate) struct FuncToConvert {
 
 /// The type a conversion function converts to, as C++ spells it.
 #[derive(Clone, Debug)]
-pub(crate) struct ConversionTarget {
+pub struct ConversionTarget {
     /// As the declaration wrote it, which is what names and messages use.
     pub(crate) written: String,
     /// The canonical type, fully qualified, which identifies the function: a
@@ -2038,7 +2036,7 @@ pub(crate) struct ConversionTarget {
 
 /// Layers of analysis which may be applied to decorate each API.
 /// See description of the purpose of this trait within `Api`.
-pub(crate) trait AnalysisPhase: std::fmt::Debug {
+pub trait AnalysisPhase: std::fmt::Debug {
     type TypedefAnalysis: std::fmt::Debug;
     type StructAnalysis: std::fmt::Debug;
     type FunAnalysis: std::fmt::Debug;
@@ -2047,7 +2045,7 @@ pub(crate) trait AnalysisPhase: std::fmt::Debug {
 
 /// No analysis has been applied to this API.
 #[derive(std::fmt::Debug)]
-pub(crate) struct NullPhase;
+pub struct NullPhase;
 
 impl AnalysisPhase for NullPhase {
     type TypedefAnalysis = ();
@@ -2057,7 +2055,7 @@ impl AnalysisPhase for NullPhase {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum TypedefKind {
+pub enum TypedefKind {
     Use(Box<Type>),
     Type(Box<ItemType>),
 }
@@ -2065,7 +2063,7 @@ pub(crate) enum TypedefKind {
 /// Name information for an API. This includes the name by
 /// which we know it in Rust, and its C++ name, which may differ.
 #[derive(Clone, Hash, PartialEq, Eq)]
-pub(crate) struct ApiName {
+pub struct ApiName {
     pub(crate) name: QualifiedName,
     cpp_name: Option<CppOriginalName>,
 }
@@ -2085,14 +2083,14 @@ impl ApiName {
 
     /// For callers which have already built the [`QualifiedName`] - typically
     /// because they needed it to look the C++ name up in the first place.
-    pub(crate) fn new_from_qualified_name_and_cpp_name(
+    pub(crate) const fn new_from_qualified_name_and_cpp_name(
         name: QualifiedName,
         cpp_name: Option<CppOriginalName>,
     ) -> Self {
         Self { name, cpp_name }
     }
 
-    pub(crate) fn new_from_qualified_name(name: QualifiedName) -> Self {
+    pub(crate) const fn new_from_qualified_name(name: QualifiedName) -> Self {
         Self::new_from_qualified_name_and_cpp_name(name, None)
     }
 
@@ -2103,10 +2101,10 @@ impl ApiName {
     /// Return the C++ name to use here, which will use the Rust
     /// name unless it's been overridden by a C++ name.
     pub(crate) fn cpp_name(&self) -> CppEffectiveName {
-        CppEffectiveName::from_api_details(&self.cpp_name, &self.name)
+        CppEffectiveName::from_api_details(self.cpp_name.as_ref(), &self.name)
     }
 
-    pub(crate) fn cpp_name_if_present(&self) -> Option<&CppOriginalName> {
+    pub(crate) const fn cpp_name_if_present(&self) -> Option<&CppOriginalName> {
         self.cpp_name.as_ref()
     }
 
@@ -2146,7 +2144,7 @@ impl ApiName {
 /// Only nested types appear here: everything else answers to
 /// [`QualifiedName::to_cpp_name`] alone, which is what
 /// [`Self::is_on_allowlist`] falls back on.
-pub(crate) struct NestedCppNames<'a> {
+pub struct NestedCppNames<'a> {
     config: &'a IncludeCppConfig,
     spellings: HashMap<QualifiedName, String>,
 }
@@ -2199,7 +2197,7 @@ impl std::fmt::Debug for ApiName {
 /// we can consistently generate the names of the various subsidiary
 /// types which are required both in C++ and Rust codegen.
 #[derive(Clone, Hash, PartialEq, Eq, Debug)]
-pub(crate) struct SubclassName(pub(crate) ApiName);
+pub struct SubclassName(pub(crate) ApiName);
 
 impl SubclassName {
     pub(crate) fn new(id: Ident) -> Self {
@@ -2293,7 +2291,7 @@ impl SubclassName {
 
 /// Where the template arguments an [`Api::ConcreteType`] is named by came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConcreteProvenance {
+pub enum ConcreteProvenance {
     /// As bindgen wrote the instantiation: the arguments for the parameters
     /// its definition uses, under the names the header spelled them with.
     Written,
@@ -2320,17 +2318,17 @@ pub(crate) enum ConcreteProvenance {
 /// Any `syn` types represented in this `Api` type, or any of the types from
 /// which it is composed, should be wrapped in `crate::minisyn` equivalents
 /// to avoid excessively verbose `Debug` logging.
-pub(crate) enum Api<T: AnalysisPhase> {
-    /// A forward declaration, which we mustn't store in a UniquePtr.
+pub enum Api<T: AnalysisPhase> {
+    /// A forward declaration, which we mustn't store in a `UniquePtr`.
     ForwardDeclaration {
         name: ApiName,
         /// If we found a problem parsing this forward declaration, we'll
         /// ephemerally store the error here, as opposed to immediately
         /// converting it to an `IgnoredItem`. That's because the
-        /// 'replace_hopeless_typedef_targets' analysis phase needs to spot
+        /// `replace_hopeless_typedef_targets` analysis phase needs to spot
         /// cases where there was an error which was _also_ a forward declaration.
-        /// That phase will then discard such Api::ForwardDeclarations
-        /// and replace them with normal Api::IgnoredItems.
+        /// That phase will then discard such `Api::ForwardDeclarations`
+        /// and replace them with normal `Api::IgnoredItems`.
         err: Option<ConvertErrorWithContext>,
     },
     /// We found a typedef to something that we didn't fully understand.
@@ -2338,8 +2336,8 @@ pub(crate) enum Api<T: AnalysisPhase> {
     OpaqueTypedef {
         name: ApiName,
         /// Further store whether this was a typedef to a forward declaration.
-        /// If so we can't allow it to live in a UniquePtr, just like a regular
-        /// Api::ForwardDeclaration.
+        /// If so we can't allow it to live in a `UniquePtr`, just like a regular
+        /// `Api::ForwardDeclaration`.
         forward_declaration: bool,
         /// What was wrong with the thing this typedef named, where we know.
         /// Anything which goes on to use the typedef has to be refused, and
@@ -2504,7 +2502,7 @@ pub(crate) enum Api<T: AnalysisPhase> {
 /// What the headers of a block taking a type with `extern_cpp_type!` define
 /// it as.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ImportedDefinition {
+pub enum ImportedDefinition {
     Class,
     /// An enum, as bindgen wrote it from this block's headers.
     Enum(Box<EnumDefinition>),
@@ -2518,7 +2516,7 @@ pub(crate) enum ImportedDefinition {
 }
 
 #[derive(Debug)]
-pub(crate) struct RustSubclassFnDetails {
+pub struct RustSubclassFnDetails {
     pub(crate) params: Punctuated<FnArg, Comma>,
     pub(crate) ret: ReturnType,
     pub(crate) cpp_impl: CppFunction,
@@ -2539,33 +2537,33 @@ pub(crate) struct RustSubclassFnDetails {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum UnsafetyNeeded {
+pub enum UnsafetyNeeded {
     None,
     JustBridge,
     Always,
 }
 
 impl<T: AnalysisPhase> Api<T> {
-    pub(crate) fn name_info(&self) -> &ApiName {
+    pub(crate) const fn name_info(&self) -> &ApiName {
         match self {
-            Api::ForwardDeclaration { name, .. } => name,
-            Api::OpaqueTypedef { name, .. } => name,
-            Api::ConcreteType { name, .. } => name,
-            Api::StringConstructor { name } => name,
-            Api::Function { name, .. } => name,
-            Api::Const { name, .. } => name,
-            Api::Static { name, .. } => name,
-            Api::Typedef { name, .. } => name,
-            Api::Enum { name, .. } => name,
-            Api::Struct { name, .. } => name,
-            Api::CType { name, .. } => name,
-            Api::IgnoredItem { name, .. } => name,
-            Api::RustType { name, .. } => name,
-            Api::RustFn { name, .. } => name,
-            Api::RustSubclassFn { name, .. } => name,
-            Api::Subclass { name, .. } => &name.0,
-            Api::SubclassTraitItem { name, .. } => name,
-            Api::ExternCppType { name, .. } => name,
+            Self::ForwardDeclaration { name, .. } => name,
+            Self::OpaqueTypedef { name, .. } => name,
+            Self::ConcreteType { name, .. } => name,
+            Self::StringConstructor { name } => name,
+            Self::Function { name, .. } => name,
+            Self::Const { name, .. } => name,
+            Self::Static { name, .. } => name,
+            Self::Typedef { name, .. } => name,
+            Self::Enum { name, .. } => name,
+            Self::Struct { name, .. } => name,
+            Self::CType { name, .. } => name,
+            Self::IgnoredItem { name, .. } => name,
+            Self::RustType { name, .. } => name,
+            Self::RustFn { name, .. } => name,
+            Self::RustSubclassFn { name, .. } => name,
+            Self::Subclass { name, .. } => &name.0,
+            Self::SubclassTraitItem { name, .. } => name,
+            Self::ExternCppType { name, .. } => name,
         }
     }
 
@@ -2573,16 +2571,16 @@ impl<T: AnalysisPhase> Api<T> {
     /// For types, it's important that this never changes, since
     /// functions or other types may refer to this.
     /// Yet for functions, this may not actually be the name
-    /// used in the [cxx::bridge] mod -  see
-    /// [Api<FnAnalysis>::cxxbridge_name]
-    pub(crate) fn name(&self) -> &QualifiedName {
+    /// used in the [`cxx::bridge`] mod -  see
+    /// [`Api<FnAnalysis>::cxxbridge_name`]
+    pub(crate) const fn name(&self) -> &QualifiedName {
         &self.name_info().name
     }
 
     /// The name recorded for use in C++, if and only if
     /// it differs from Rust.
-    pub(crate) fn cpp_name(&self) -> &Option<CppOriginalName> {
-        &self.name_info().cpp_name
+    pub(crate) const fn cpp_name(&self) -> Option<&CppOriginalName> {
+        self.name_info().cpp_name.as_ref()
     }
 
     /// The name for use in C++, whether or not it differs
@@ -2591,7 +2589,7 @@ impl<T: AnalysisPhase> Api<T> {
         self.name_info().cpp_name()
     }
 
-    /// If this API turns out to have the same QualifiedName as another,
+    /// If this API turns out to have the same `QualifiedName` as another,
     /// whether it's OK to just discard it?
     ///
     /// A variable can clash with a type of the same name - C++ allows
@@ -2613,13 +2611,13 @@ impl<T: AnalysisPhase> Api<T> {
     /// the variable at all, so it's a separate limitation of our C++ codegen.
     ///
     /// [`ApiVec::push`]: crate::conversion::apivec::ApiVec::push
-    pub(crate) fn discard_duplicates(&self) -> bool {
-        matches!(self, Api::IgnoredItem { .. } | Api::Static { .. })
+    pub(crate) const fn discard_duplicates(&self) -> bool {
+        matches!(self, Self::IgnoredItem { .. } | Self::Static { .. })
     }
 
     pub(crate) fn valid_types(&self) -> Box<dyn Iterator<Item = QualifiedName>> {
         match self {
-            Api::Subclass { name, .. } => Box::new(
+            Self::Subclass { name, .. } => Box::new(
                 vec![
                     self.name().clone(),
                     QualifiedName::new(&Namespace::new(), name.holder()),
@@ -2632,7 +2630,7 @@ impl<T: AnalysisPhase> Api<T> {
     }
 }
 
-pub(crate) type UnanalyzedApi = Api<NullPhase>;
+pub type UnanalyzedApi = Api<NullPhase>;
 
 impl<T: AnalysisPhase> Api<T> {
     pub(crate) fn typedef_unchanged(
@@ -2640,11 +2638,11 @@ impl<T: AnalysisPhase> Api<T> {
         item: TypedefKind,
         old_tyname: Option<QualifiedName>,
         analysis: T::TypedefAnalysis,
-    ) -> Result<Box<dyn Iterator<Item = Api<T>>>, ConvertErrorWithContext>
+    ) -> Result<Box<dyn Iterator<Item = Self>>, ConvertErrorWithContext>
     where
         T: 'static,
     {
-        Ok(Box::new(std::iter::once(Api::Typedef {
+        Ok(Box::new(std::iter::once(Self::Typedef {
             name,
             item,
             old_tyname,
@@ -2656,11 +2654,11 @@ impl<T: AnalysisPhase> Api<T> {
         name: ApiName,
         details: Box<StructDetails>,
         analysis: T::StructAnalysis,
-    ) -> Result<Box<dyn Iterator<Item = Api<T>>>, ConvertErrorWithContext>
+    ) -> Result<Box<dyn Iterator<Item = Self>>, ConvertErrorWithContext>
     where
         T: 'static,
     {
-        Ok(Box::new(std::iter::once(Api::Struct {
+        Ok(Box::new(std::iter::once(Self::Struct {
             name,
             details,
             analysis,
@@ -2671,11 +2669,11 @@ impl<T: AnalysisPhase> Api<T> {
         name: ApiName,
         fun: Box<FuncToConvert>,
         analysis: T::FunAnalysis,
-    ) -> Result<Box<dyn Iterator<Item = Api<T>>>, ConvertErrorWithContext>
+    ) -> Result<Box<dyn Iterator<Item = Self>>, ConvertErrorWithContext>
     where
         T: 'static,
     {
-        Ok(Box::new(std::iter::once(Api::Function {
+        Ok(Box::new(std::iter::once(Self::Function {
             name,
             fun,
             analysis,
@@ -2685,22 +2683,22 @@ impl<T: AnalysisPhase> Api<T> {
     pub(crate) fn enum_unchanged(
         name: ApiName,
         item: EnumDefinition,
-    ) -> Result<Box<dyn Iterator<Item = Api<T>>>, ConvertErrorWithContext>
+    ) -> Result<Box<dyn Iterator<Item = Self>>, ConvertErrorWithContext>
     where
         T: 'static,
     {
-        Ok(Box::new(std::iter::once(Api::Enum { name, item })))
+        Ok(Box::new(std::iter::once(Self::Enum { name, item })))
     }
 
     pub(crate) fn subclass_unchanged(
         name: SubclassName,
         superclass: QualifiedName,
         analysis: T::SubclassAnalysis,
-    ) -> Result<Box<dyn Iterator<Item = Api<T>>>, ConvertErrorWithContext>
+    ) -> Result<Box<dyn Iterator<Item = Self>>, ConvertErrorWithContext>
     where
         T: 'static,
     {
-        Ok(Box::new(std::iter::once(Api::Subclass {
+        Ok(Box::new(std::iter::once(Self::Subclass {
             name,
             superclass,
             analysis,

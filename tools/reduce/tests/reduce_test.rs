@@ -84,7 +84,7 @@ fn test_reduce_direct_repro_case() -> Result<(), Box<dyn std::error::Error>> {
 /// why this one is `#[ignore]`d on top of needing [`RUN_REDUCTIONS`]:
 ///   `AUTOCXX_RUN_REDUCTION_TESTS=1 cargo test -p autocxx-reduce -- --ignored`
 #[test]
-#[ignore]
+#[ignore = "takes far longer than the reductions CI runs"]
 fn test_reduce_preprocessed_repro_case() -> Result<(), Box<dyn std::error::Error>> {
     do_reduce(
         "reduce_preprocessed_repro_case",
@@ -112,7 +112,7 @@ fn test_reduce_preprocessed_repro_case() -> Result<(), Box<dyn std::error::Error
 /// why this one is `#[ignore]`d on top of needing [`RUN_REDUCTIONS`]:
 ///   `AUTOCXX_RUN_REDUCTION_TESTS=1 cargo test -p autocxx-reduce -- --ignored`
 #[test]
-#[ignore]
+#[ignore = "takes far longer than the reductions CI runs"]
 fn test_reduce_preprocessed() -> Result<(), Box<dyn std::error::Error>> {
     do_reduce(
         "reduce_preprocessed",
@@ -140,7 +140,7 @@ fn test_reduce_preprocessed() -> Result<(), Box<dyn std::error::Error>> {
 /// why this one is `#[ignore]`d on top of needing [`RUN_REDUCTIONS`]:
 ///   `AUTOCXX_RUN_REDUCTION_TESTS=1 cargo test -p autocxx-reduce -- --ignored`
 #[test]
-#[ignore]
+#[ignore = "takes far longer than the reductions CI runs"]
 fn test_reduce_preprocessed_include_cxx_h() -> Result<(), Box<dyn std::error::Error>> {
     do_reduce(
         "reduce_preprocessed_include_cxx_h",
@@ -260,9 +260,10 @@ where
     // it goes, so watch it happen rather than collecting the lot to print
     // afterwards.
     let status = run_streaming_output(label, cmd)?;
-    if !status.success() {
-        panic!("autocxx-reduce returned non-zero result code");
-    }
+    assert!(
+        status.success(),
+        "autocxx-reduce returned non-zero result code"
+    );
     let minimized = std::fs::read_to_string(output_path)?;
     assert!(minimized.contains("First"));
     assert!(!minimized.contains("DoMath"));

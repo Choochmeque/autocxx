@@ -29,7 +29,7 @@ use std::path::Path;
 use tempfile::NamedTempFile;
 
 /// Writes `content` to `destination`, replacing what is there in one step.
-pub(crate) fn write_atomically(destination: &Path, content: &[u8]) -> std::io::Result<()> {
+pub fn write_atomically(destination: &Path, content: &[u8]) -> std::io::Result<()> {
     // Through a symlink rather than onto it: a truncating write went through
     // one, and a rename onto the link would replace the link with a file of
     // its own instead. It is also the path the registry keeps its record

@@ -13,7 +13,6 @@ use crate::{
     conversion::{
         api::{Api, ApiName, StructDetails, TypeKind},
         apivec::ApiVec,
-        convert_error::ConvertErrorWithContext,
         error_reporter::convert_apis,
     },
     types::QualifiedName,
@@ -29,7 +28,7 @@ use super::fun::{
 /// which will later be used as edges in the garbage collection, because
 /// typically any use of a type will require us to call its copy or move
 /// constructor. The same applies to its alloc/free functions.
-pub(crate) fn decorate_types_with_constructor_deps(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPhase> {
+pub fn decorate_types_with_constructor_deps(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPhase> {
     let mut constructors_and_allocators_by_type = find_important_constructors(&apis);
     let mut results = ApiVec::new();
     convert_apis(
@@ -37,7 +36,12 @@ pub(crate) fn decorate_types_with_constructor_deps(apis: ApiVec<FnPrePhase3>) ->
         &mut results,
         Api::fun_unchanged,
         |name, details, pod| {
-            decorate_struct(name, details, pod, &mut constructors_and_allocators_by_type)
+            Ok(decorate_struct(
+                name,
+                details,
+                pod,
+                &mut constructors_and_allocators_by_type,
+            ))
         },
         Api::enum_unchanged,
         Api::typedef_unchanged,
@@ -86,7 +90,7 @@ fn decorate_struct(
     details: Box<StructDetails>,
     fn_struct: PodAndConstructorAnalysis,
     constructors_and_allocators_by_type: &mut HashMap<QualifiedName, Vec<QualifiedName>>,
-) -> Result<Box<dyn Iterator<Item = Api<FnPhase>>>, ConvertErrorWithContext> {
+) -> Box<dyn Iterator<Item = Api<FnPhase>>> {
     let pod = fn_struct.pod;
     let is_abstract = matches!(pod.kind, TypeKind::Abstract);
     let constructor_and_allocator_deps = if is_abstract || pod.num_generics > 0 {
@@ -96,7 +100,7 @@ fn decorate_struct(
             .swap_remove(&name.name)
             .unwrap_or_default()
     };
-    Ok(Box::new(std::iter::once(Api::Struct {
+    Box::new(std::iter::once(Api::Struct {
         name,
         details,
         analysis: PodAndDepAnalysis {
@@ -104,7 +108,7 @@ fn decorate_struct(
             constructor_and_allocator_deps,
             constructors: fn_struct.constructors,
         },
-    })))
+    }))
 }
 
 fn find_important_constructors(
@@ -129,7 +133,7 @@ fn find_important_constructors(
             analysis:
                 FnAnalysis {
                     kind,
-                    ignore_reason: Ok(_),
+                    ignore_reason: Ok(()),
                     ..
                 },
             ..
@@ -161,7 +165,7 @@ fn find_important_constructors(
                 results
                     .entry(impl_for.clone())
                     .or_default()
-                    .push(name.name.clone())
+                    .push(name.name.clone());
             }
         }
     }

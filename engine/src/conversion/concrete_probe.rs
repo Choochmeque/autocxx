@@ -14,6 +14,7 @@
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use quote::ToTokens;
+use std::fmt::Write as _;
 use syn::{ForeignItem, Item, ItemMod, PathArguments, Type, TypePath};
 
 use super::{
@@ -53,7 +54,7 @@ impl Probe {
         }
     }
 
-    fn is_import(&self) -> bool {
+    const fn is_import(&self) -> bool {
         self.imported_from.is_some()
     }
 }
@@ -63,11 +64,11 @@ impl Probe {
 /// instantiation, in the order of their names, each made per-bridge so that
 /// a header is unlikely to declare one too. An import naming anything else,
 /// a typedef included, is the import it always was.
-pub(crate) struct ConcreteProbes(Vec<Probe>);
+pub struct ConcreteProbes(Vec<Probe>);
 
 /// What the probe found a directive's text to name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ProbeOutcome {
+pub enum ProbeOutcome {
     /// An instantiation bindgen marked, every argument read: the directive
     /// names that type, however a signature spells it.
     Resolved,
@@ -80,7 +81,7 @@ pub(crate) enum ProbeOutcome {
 
 /// Which directive clang refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConcreteProbeFailure {
+pub enum ConcreteProbeFailure {
     /// The headers already declare one of the probe's names.
     NameTaken,
     /// The `index`th directive's text names no type.
@@ -174,13 +175,11 @@ impl ConcreteProbes {
     /// What to append to the header bindgen parses: one line per directive,
     /// so that a line clang reports an error on names the directive.
     pub(crate) fn probe_text(&self) -> String {
-        self.0
-            .iter()
-            .map(|probe| {
-                let text = probe.text.replace(['\n', '\r'], " ");
-                format!("using {} = {text};\n", probe.alias)
-            })
-            .collect()
+        self.0.iter().fold(String::new(), |mut out, probe| {
+            let text = probe.text.replace(['\n', '\r'], " ");
+            let _ = writeln!(out, "using {} = {text};", probe.alias);
+            out
+        })
     }
 
     /// The names a [`ConcreteProbeFailure::NameTaken`] is about.
@@ -514,10 +513,14 @@ impl ConcreteProbes {
                 }) else {
                     continue;
                 };
-                let by = match self.0.iter().find(|other| other.name == companion) {
-                    Some(other) => other.directive().describe(),
-                    None => format!("the {} the headers declare", api_noun(holder)),
-                };
+                let by = self
+                    .0
+                    .iter()
+                    .find(|other| other.name == companion)
+                    .map_or_else(
+                        || format!("the {} the headers declare", api_noun(holder)),
+                        |other| other.directive().describe(),
+                    );
                 return Err(ConvertErrorFromCpp::ConcreteCompanionTaken {
                     directive: probe.directive().describe(),
                     name: probe.name.clone(),
@@ -531,7 +534,7 @@ impl ConcreteProbes {
 }
 
 /// What kind of thing `api` is, for a message.
-fn api_noun(api: &Api<FnPhase>) -> &'static str {
+const fn api_noun(api: &Api<FnPhase>) -> &'static str {
     match api {
         Api::Struct { .. } | Api::ForwardDeclaration { .. } => "class",
         Api::Enum { .. } => "enum",
@@ -545,7 +548,7 @@ fn api_noun(api: &Api<FnPhase>) -> &'static str {
 
 /// The directives which resolved, by the identity of the type each names.
 #[derive(Debug, Default)]
-pub(crate) struct ProbedNames {
+pub struct ProbedNames {
     names: HashMap<InstantiationIdentity, DirectiveName>,
     imports: HashMap<InstantiationIdentity, DirectiveName>,
     /// The chosen names the headers give the very type in a typedef.
@@ -577,7 +580,7 @@ impl ProbedNames {
 /// directive imports instead: the identity of each instantiation the analysis
 /// receives written back, and the directive naming each identity.
 #[derive(Debug, Default)]
-pub(crate) struct ConcreteNames {
+pub struct ConcreteNames {
     written: WrittenIdentities,
     names: HashMap<InstantiationIdentity, DirectiveName>,
     imports: HashMap<InstantiationIdentity, QualifiedName>,
@@ -631,7 +634,7 @@ impl ConcreteNames {
         self.imports.values().any(|imported| imported == name)
     }
 
-    pub(crate) fn written(&self) -> &WrittenIdentities {
+    pub(crate) const fn written(&self) -> &WrittenIdentities {
         &self.written
     }
 
@@ -648,7 +651,7 @@ impl ConcreteNames {
 /// Where an `extern_cpp_type!` or `extern_cpp_opaque_type!` directive takes
 /// its type from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Import {
+pub struct Import {
     /// The Rust path, as a user writes it.
     pub(crate) path: String,
     pub(crate) opaque: bool,
@@ -666,7 +669,7 @@ impl Import {
         }
     }
 
-    fn directive(&self) -> &'static str {
+    const fn directive(&self) -> &'static str {
         if self.opaque {
             "extern_cpp_opaque_type"
         } else {
@@ -678,7 +681,7 @@ impl Import {
 /// A `concrete!`, `extern_cpp_type!` or `extern_cpp_opaque_type!` directive,
 /// for messages and for the name it gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DirectiveName {
+pub struct DirectiveName {
     pub(crate) text: String,
     pub(crate) name: String,
     pub(crate) imported_from: Option<Import>,
@@ -697,7 +700,7 @@ impl DirectiveName {
         }
     }
 
-    pub(crate) fn is_import(&self) -> bool {
+    pub(crate) const fn is_import(&self) -> bool {
         self.imported_from.is_some()
     }
 }
@@ -743,7 +746,7 @@ enum HeaderItem {
 impl HeaderItem {
     /// An enum bindgen wrote as a newtype struct reads as a class: this goes by
     /// the item's syntax alone.
-    fn of(item: &Item) -> Self {
+    const fn of(item: &Item) -> Self {
         match item {
             Item::Type(_) => Self::Typedef,
             Item::Struct(_) | Item::Union(_) => Self::Class,
@@ -756,7 +759,7 @@ impl HeaderItem {
         }
     }
 
-    fn with_article(self) -> &'static str {
+    const fn with_article(self) -> &'static str {
         match self {
             Self::Typedef => "a typedef",
             Self::Class => "a class",

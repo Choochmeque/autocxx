@@ -104,10 +104,10 @@ fn clang_target_arg_for(rust_target: &str) -> Option<String> {
     // clang predefines exactly the same macros for `i686-win7-windows-gnu` as
     // for `i686-pc-windows-gnu`, and for `x86_64-uwp-windows-msvc` as for
     // `x86_64-pc-windows-msvc`.
-    let clang_target = match rust_target.strip_suffix(RUST_GNULLVM_TAIL) {
-        Some(arch_and_vendor) => format!("{arch_and_vendor}{CLANG_GNULLVM_TAIL}"),
-        None => rust_target.to_owned(),
-    };
+    let clang_target = rust_target.strip_suffix(RUST_GNULLVM_TAIL).map_or_else(
+        || rust_target.to_owned(),
+        |arch_and_vendor| format!("{arch_and_vendor}{CLANG_GNULLVM_TAIL}"),
+    );
     Some(format!("--target={clang_target}"))
 }
 
@@ -170,12 +170,9 @@ fn bindgen_extra_clang_args(env_target: Option<&str>) -> Vec<String> {
                 .ok()
         })
         .or_else(|| std::env::var(BINDGEN_EXTRA_CLANG_ARGS).ok());
-    match value {
-        None => Vec::new(),
-        // As bindgen does: if it will not parse as a shell word list, it is
-        // one big argument.
-        Some(value) => shlex::split(&value).unwrap_or_else(|| vec![value]),
-    }
+    value.map_or_else(Vec::new, |value| {
+        shlex::split(&value).unwrap_or_else(|| vec![value])
+    })
 }
 
 /// The `--target=` argument to add to a clang invocation, given the extra
@@ -183,7 +180,7 @@ fn bindgen_extra_clang_args(env_target: Option<&str>) -> Vec<String> {
 ///
 /// `None` means leave the target alone: either somebody has already said what
 /// it is, or clang's default is right.
-pub(crate) fn extra_clang_target_arg(extra_args: &[&str]) -> Option<String> {
+pub fn extra_clang_target_arg(extra_args: &[&str]) -> Option<String> {
     let env_target = std::env::var("TARGET").ok();
     choose_clang_target_arg(
         env_target.as_deref(),
@@ -299,7 +296,7 @@ fn target_to_describe<'a>(
 
 /// How many bytes the generated C++ is to assert that `wchar_t` is, given the
 /// extra clang arguments the caller supplied. See [`wchar_t_size_for_target`].
-pub(crate) fn expected_wchar_t_size(extra_clang_args: &[&str]) -> u32 {
+pub fn expected_wchar_t_size(extra_clang_args: &[&str]) -> u32 {
     if let Some(size) = wchar_t_size_from_cargo_cfg() {
         return size;
     }
@@ -337,7 +334,7 @@ fn target_is_msvc(target: &str) -> bool {
 /// `msvc_flags` for why that trade is the right way round, and why cc's own
 /// compiler-family answer is not used instead.
 #[cfg(any(test, feature = "build"))]
-pub(crate) fn build_target_is_msvc() -> bool {
+pub fn build_target_is_msvc() -> bool {
     target_is_msvc(
         std::env::var("TARGET")
             .as_deref()
@@ -362,8 +359,10 @@ mod tests {
         caller_args: &[&str],
         bindgen_env_args: &[&str],
     ) -> Option<String> {
-        let bindgen_env_args: Vec<String> =
-            bindgen_env_args.iter().map(|s| s.to_string()).collect();
+        let bindgen_env_args: Vec<String> = bindgen_env_args
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         choose_clang_target_arg(env_target, compiled_target, caller_args, &bindgen_env_args)
     }
 

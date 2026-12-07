@@ -55,7 +55,7 @@ const STD_FUNCTION: &str = "std::function";
 
 /// Where a marker was found, within the namespace [`FoundSignature::ns`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SignaturePosition {
+pub enum SignaturePosition {
     /// Parameter `index` of the function bindgen calls `function`, counting
     /// a method's receiver.
     Parameter {
@@ -79,7 +79,7 @@ pub(crate) enum SignaturePosition {
 
 /// How a parameter or return holds the instantiation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Passing {
+pub enum Passing {
     Value,
     ConstReference,
     MutableReference,
@@ -90,7 +90,7 @@ pub(crate) enum Passing {
 
 /// A marker and where it was.
 #[derive(Debug, Clone)]
-pub(crate) struct FoundSignature {
+pub struct FoundSignature {
     pub(crate) ns: Namespace,
     pub(crate) position: SignaturePosition,
     pub(crate) signature: FunctionSignature,
@@ -98,7 +98,7 @@ pub(crate) struct FoundSignature {
 
 /// What one marker says.
 #[derive(Debug, Clone)]
-pub(crate) struct FunctionSignature {
+pub struct FunctionSignature {
     /// The qualified name of the class template, empty where bindgen could
     /// not establish one, and for a function pointer.
     pub(crate) template: String,
@@ -115,7 +115,7 @@ pub(crate) struct FunctionSignature {
 
 /// A pointer or reference to a function, or a pointer to member function.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum FunctionPointerKind {
+pub enum FunctionPointerKind {
     Pointer,
     Reference,
     RValueReference,
@@ -124,7 +124,7 @@ pub(crate) enum FunctionPointerKind {
 
 /// What the function pointer marker says of the pointer.
 #[derive(Debug, Clone)]
-pub(crate) struct FunctionPointerFacts {
+pub struct FunctionPointerFacts {
     pub(crate) kind: FunctionPointerKind,
     /// Whether the function type is `noexcept`, which from C++17 is part of
     /// the pointer's type.
@@ -215,7 +215,7 @@ impl FunctionSignature {
 /// The function type, split into what a closure would take and return, or
 /// why it cannot be.
 #[derive(Debug, Clone)]
-pub(crate) enum SignatureShape {
+pub enum SignatureShape {
     Supported {
         params: Vec<SignatureType>,
         /// `None` for `void`.
@@ -227,7 +227,7 @@ pub(crate) enum SignatureShape {
 /// One parameter or the return type of a supported signature, as bindgen
 /// rendered it.
 #[derive(Debug, Clone)]
-pub(crate) struct SignatureType {
+pub struct SignatureType {
     pub(crate) kind: SignatureTypeKind,
     pub(crate) ty: Type,
 }
@@ -239,7 +239,7 @@ impl Display for SignatureType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SignatureTypeKind {
+pub enum SignatureTypeKind {
     /// `bool`, an integer or a floating-point type.
     Scalar,
     /// A raw pointer.
@@ -256,7 +256,7 @@ pub(crate) enum SignatureTypeKind {
 
 /// Why a signature is out of reach of a closure.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum UnsupportedSignature {
+pub enum UnsupportedSignature {
     CVariadic,
     Noexcept,
     /// A `noexcept(expr)` whose value bindgen could not say.
@@ -375,7 +375,7 @@ impl Display for FoundSignature {
                 passing,
             } => write!(f, "parameter {index} of {ns}{function} ({passing:?})")?,
             SignaturePosition::Return { function, passing } => {
-                write!(f, "the return of {ns}{function} ({passing:?})")?
+                write!(f, "the return of {ns}{function} ({passing:?})")?;
             }
             SignaturePosition::Typedef { name } => write!(f, "typedef {ns}{name}")?,
             SignaturePosition::Field { class, field } => write!(f, "field {ns}{class}::{field}")?,
@@ -405,7 +405,7 @@ impl Display for FoundSignature {
 /// A parameter whose type is an instantiation over a function type, and how
 /// it is passed.
 #[derive(Debug, Clone)]
-pub(crate) struct ParamSignature {
+pub struct ParamSignature {
     pub(crate) signature: FunctionSignature,
     pub(crate) passing: Passing,
     /// Whether the parameter is passed a function value C++ made rather than
@@ -419,7 +419,7 @@ pub(crate) struct ParamSignature {
 }
 
 /// Every marker found in one bindgen mod.
-pub(crate) struct FunctionSignatures(
+pub struct FunctionSignatures(
     Vec<FoundSignature>,
     /// Each field which is a pointer to data member, by namespace, class and
     /// field.
@@ -747,7 +747,7 @@ impl FunctionSignatures {
 /// Every marker in `module`, each replaced by what bindgen emits without it.
 /// `noexcept_in_type` says whether the headers were parsed as C++17 or later,
 /// where an exception specification is part of a function's type.
-pub(crate) fn read_and_strip_function_signatures(
+pub fn read_and_strip_function_signatures(
     module: &mut ItemMod,
     noexcept_in_type: bool,
 ) -> FunctionSignatures {
@@ -1023,7 +1023,7 @@ fn generic_argument<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
 }
 
 /// What the `const` lvalue reference `ty` refers to.
-pub(crate) fn closure_referent(ty: &Type) -> Option<&Type> {
+pub fn closure_referent(ty: &Type) -> Option<&Type> {
     match generic_argument(ty, "__bindgen_marker_Reference")? {
         Type::Ptr(ptr) => {
             Some(generic_argument(&ptr.elem, "__bindgen_marker_Const").unwrap_or(&ptr.elem))
@@ -1096,7 +1096,7 @@ fn is_plain_char(ty: &Type) -> bool {
 /// by its full path from the root. A class or enum is a path from `root`
 /// whatever it is called, so a C++ type named `c_int` or `u32` is none of
 /// these.
-pub(crate) fn is_scalar(ty: &Type) -> bool {
+pub fn is_scalar(ty: &Type) -> bool {
     let Type::Path(typ) = ty else { return false };
     if typ.qself.is_some() || typ.path.segments.iter().any(|s| !s.arguments.is_empty()) {
         return false;
@@ -1193,7 +1193,12 @@ fn classify(ty: &Type) -> Classified {
 /// of its type, and in refusing plain `char` by value, which a
 /// `std::function` reaches through C++ compiled with the same signedness.
 fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape {
-    use UnsupportedSignature::*;
+    use UnsupportedSignature::{
+        CVariadic, CallingConvention, CharByValueParameter, CharByValueReturn, ComputedNoexcept,
+        MutableReferenceParameter, NestedFunction, Noexcept, OtherParameter, OtherReturn,
+        QualifiedFunctionType, RValueReferenceParameter, ReferenceReturn,
+        ReferenceToOtherParameter,
+    };
     let unsupported = |reason| SignatureShape::Unsupported(reason);
     let words: Vec<&str> = qualifiers.split_whitespace().collect();
     if words.contains(&"variadic") {
@@ -1228,8 +1233,7 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
     let abi = abi
         .as_ref()
         .and_then(|abi| abi.name.as_ref())
-        .map(|name| name.value())
-        .unwrap_or_else(|| "Rust".to_string());
+        .map_or_else(|| "Rust".to_string(), syn::LitStr::value);
     if abi != "C" {
         return unsupported(CallingConvention(abi));
     }
@@ -1322,7 +1326,7 @@ impl Strip {
 
     /// Puts back, in `ty`, which is storage, what bindgen wrote for each
     /// pointer to data member, saying whether there was one.
-    fn visit_storage(&mut self, ty: &mut Type) -> bool {
+    fn visit_storage(ty: &mut Type) -> bool {
         let mut storage = DataMembersInStorage(false);
         storage.visit_type_mut(ty);
         storage.0
@@ -1425,7 +1429,7 @@ impl VisitMut for UnaliasDataMemberFields<'_> {
         if self.typedefs.is_empty() {
             return;
         }
-        for field in s.fields.iter_mut() {
+        for field in &mut s.fields {
             if self.unalias(&mut field.ty) {
                 self.note(&s.ident, field);
             }
@@ -1436,7 +1440,7 @@ impl VisitMut for UnaliasDataMemberFields<'_> {
         if self.typedefs.is_empty() {
             return;
         }
-        for field in u.fields.named.iter_mut() {
+        for field in &mut u.fields.named {
             if self.unalias(&mut field.ty) {
                 self.note(&u.ident, field);
             }
@@ -1517,7 +1521,7 @@ impl VisitMut for Strip {
         if let ReturnType::Type(_, ty) = &mut f.sig.output {
             let passing = passing_of(ty);
             self.with_position(SignaturePosition::Return { function, passing }, |s| {
-                s.visit_type_mut(ty)
+                s.visit_type_mut(ty);
             });
         }
     }
@@ -1535,7 +1539,7 @@ impl VisitMut for Strip {
     }
 
     fn visit_item_type_mut(&mut self, t: &mut syn::ItemType) {
-        if self.visit_storage(&mut t.ty) {
+        if Self::visit_storage(&mut t.ty) {
             let path = self
                 .mods
                 .iter()
@@ -1601,8 +1605,8 @@ impl VisitMut for Strip {
 
     fn visit_item_struct_mut(&mut self, s: &mut syn::ItemStruct) {
         let class = s.ident.to_string();
-        for field in s.fields.iter_mut() {
-            if self.visit_storage(&mut field.ty) {
+        for field in &mut s.fields {
+            if Self::visit_storage(&mut field.ty) {
                 self.note_data_member_field(&class, field);
             }
             let position = match &field.ident {
@@ -1620,12 +1624,12 @@ impl VisitMut for Strip {
 
     fn visit_item_union_mut(&mut self, u: &mut syn::ItemUnion) {
         let class = u.ident.to_string();
-        for field in u.fields.named.iter_mut() {
-            if self.visit_storage(&mut field.ty) {
+        for field in &mut u.fields.named {
+            if Self::visit_storage(&mut field.ty) {
                 self.note_data_member_field(&class, field);
             }
             self.with_position(SignaturePosition::Other, |st| {
-                st.visit_type_mut(&mut field.ty)
+                st.visit_type_mut(&mut field.ty);
             });
         }
     }
@@ -1639,7 +1643,7 @@ impl VisitMut for Strip {
             | syn::Item::Struct(_)
             | syn::Item::Union(_) => visit_mut::visit_item_mut(self, item),
             _ => self.with_position(SignaturePosition::Other, |s| {
-                visit_mut::visit_item_mut(s, item)
+                visit_mut::visit_item_mut(s, item);
             }),
         }
     }
@@ -1746,28 +1750,28 @@ mod tests {
         );
     }
 
-    fn shape(qualifiers: &str, function: Type) -> SignatureShape {
-        shape_of(qualifiers, &function, false)
+    fn shape(qualifiers: &str, function: &Type) -> SignatureShape {
+        shape_of(qualifiers, function, false)
     }
 
     /// The kinds of a supported signature's parameters and return type.
     fn kinds(
         qualifiers: &str,
-        function: Type,
+        function: &Type,
     ) -> (Vec<SignatureTypeKind>, Option<SignatureTypeKind>) {
         match shape(qualifiers, function) {
             SignatureShape::Supported { params, ret } => (
                 params.iter().map(|param| param.kind).collect(),
                 ret.map(|ret| ret.kind),
             ),
-            other => panic!("{other:?}"),
+            other @ SignatureShape::Unsupported(_) => panic!("{other:?}"),
         }
     }
 
-    fn reason(qualifiers: &str, function: Type) -> UnsupportedSignature {
+    fn reason(qualifiers: &str, function: &Type) -> UnsupportedSignature {
         match shape(qualifiers, function) {
             SignatureShape::Unsupported(reason) => reason,
-            other => panic!("{other:?}"),
+            other @ SignatureShape::Supported { .. } => panic!("{other:?}"),
         }
     }
 
@@ -1775,21 +1779,21 @@ mod tests {
     fn classifies_unsupported_shapes() {
         use UnsupportedSignature::*;
         assert_eq!(
-            reason("variadic", parse_quote!(unsafe extern "C" fn(a: i32, ...))),
+            reason("variadic", &parse_quote!(unsafe extern "C" fn(a: i32, ...))),
             CVariadic
         );
         assert_eq!(
-            reason("noexcept", parse_quote!(unsafe extern "C" fn())),
+            reason("noexcept", &parse_quote!(unsafe extern "C" fn())),
             Noexcept
         );
         assert_eq!(
-            reason("const &", parse_quote!(unsafe extern "C" fn())),
+            reason("const &", &parse_quote!(unsafe extern "C" fn())),
             QualifiedFunctionType("const &".into())
         );
         assert_eq!(
             reason(
                 "",
-                parse_quote!(
+                &parse_quote!(
                     unsafe extern "C" fn(
                         a: __bindgen_marker_FunctionSignature<
                             __bindgen_marker_Opaque<[u64; 4]>,
@@ -1804,17 +1808,20 @@ mod tests {
             NestedFunction
         );
         assert_eq!(
-            kinds("", parse_quote!(unsafe extern "C" fn(a: root::demo::c_int))),
+            kinds(
+                "",
+                &parse_quote!(unsafe extern "C" fn(a: root::demo::c_int))
+            ),
             (vec![SignatureTypeKind::Named], None)
         );
         assert_eq!(
-            kinds("", parse_quote!(unsafe extern "C" fn() -> root::u32)),
+            kinds("", &parse_quote!(unsafe extern "C" fn() -> root::u32)),
             (vec![], Some(SignatureTypeKind::Named))
         );
         assert!(matches!(
             shape(
                 "",
-                parse_quote!(
+                &parse_quote!(
                     unsafe extern "C" fn(
                         a: __bindgen_marker_Reference<*const __bindgen_marker_Const<bool>>,
                     )
@@ -1825,7 +1832,7 @@ mod tests {
         assert_eq!(
             reason(
                 "",
-                parse_quote!(
+                &parse_quote!(
                     unsafe extern "C" fn(a: __bindgen_marker_Reference<*const bindgen_cchar32_t>)
                 )
             ),
@@ -1834,14 +1841,14 @@ mod tests {
         assert!(matches!(
             shape(
                 "",
-                parse_quote!(unsafe extern "C" fn(a: ::std::os::raw::c_int, b: bool) -> f64)
+                &parse_quote!(unsafe extern "C" fn(a: ::std::os::raw::c_int, b: bool) -> f64)
             ),
             SignatureShape::Supported { .. }
         ));
         assert_eq!(
             kinds(
                 "",
-                parse_quote!(unsafe extern "C" fn(a: i32, b: root::Thing))
+                &parse_quote!(unsafe extern "C" fn(a: i32, b: root::Thing))
             ),
             (
                 vec![SignatureTypeKind::Scalar, SignatureTypeKind::Named],
@@ -1849,27 +1856,27 @@ mod tests {
             )
         );
         assert_eq!(
-            kinds("", parse_quote!(unsafe extern "C" fn() -> root::Thing)),
+            kinds("", &parse_quote!(unsafe extern "C" fn() -> root::Thing)),
             (vec![], Some(SignatureTypeKind::Named))
         );
         assert_eq!(
             reason(
                 "",
-                parse_quote!(unsafe extern "C" fn() -> __bindgen_marker_Reference<*const i32>)
+                &parse_quote!(unsafe extern "C" fn() -> __bindgen_marker_Reference<*const i32>)
             ),
             ReferenceReturn
         );
         assert_eq!(
             reason(
                 "",
-                parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_Reference<*mut i32>))
+                &parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_Reference<*mut i32>))
             ),
             MutableReferenceParameter(0)
         );
         assert_eq!(
             reason(
                 "",
-                parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_RValueReference<*mut i32>))
+                &parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_RValueReference<*mut i32>))
             ),
             RValueReferenceParameter(0)
         );
@@ -1956,7 +1963,7 @@ mod tests {
         let pointer_reason =
             |qualifiers: &str, function: Type| match shape_of(qualifiers, &function, true) {
                 SignatureShape::Unsupported(reason) => reason,
-                other => panic!("{other:?}"),
+                other @ SignatureShape::Supported { .. } => panic!("{other:?}"),
             };
         assert!(matches!(
             shape_of(
@@ -2033,7 +2040,7 @@ mod tests {
         );
         // The same calling convention rule holds for a `std::function`.
         assert_eq!(
-            reason("", parse_quote!(unsafe extern "stdcall" fn(a: i32))),
+            reason("", &parse_quote!(unsafe extern "stdcall" fn(a: i32))),
             CallingConvention("stdcall".into())
         );
     }
@@ -2101,7 +2108,7 @@ mod tests {
     #[test]
     fn computed_noexcept_is_refused() {
         assert_eq!(
-            reason("noexcept(computed)", parse_quote!(unsafe extern "C" fn())),
+            reason("noexcept(computed)", &parse_quote!(unsafe extern "C" fn())),
             UnsupportedSignature::ComputedNoexcept
         );
     }

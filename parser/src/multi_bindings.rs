@@ -12,14 +12,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::ConfigHash;
 
-/// Struct which stores multiple sets of bindings and can be serialized
-/// to disk. This is used when our build system uses `autocxx_gen`; that
-/// can handle multiple `include_cpp!` macros and therefore generate multiple
-/// sets of Rust bindings. We can't simply `include!` those because there's
-/// no (easy) way to pass their details from the codegen phase across to
-/// the Rust macro phase. Instead, we use this data structure to store
-/// several sets of .rs bindings in a single file, and then the macro
-/// extracts the correct set of bindings at expansion time.
+/// Struct which stores multiple sets of bindings and can be serialized to disk.
+///
+/// This is used when our build system uses `autocxx_gen`; that can handle
+/// multiple `include_cpp!` macros and therefore generate multiple sets of Rust
+/// bindings. We can't simply `include!` those because there's no (easy) way to
+/// pass their details from the codegen phase across to the Rust macro phase.
+/// Instead, we use this data structure to store several sets of .rs bindings in
+/// a single file, and then the macro extracts the correct set of bindings at
+/// expansion time.
 #[derive(Serialize, Deserialize, Default)]
 pub struct MultiBindings(IndexMap<u64, String>);
 
@@ -47,6 +48,11 @@ impl MultiBindings {
     /// because the second would replace the first and the first block's macro
     /// would then expand to the other block's bindings. Two blocks share a key
     /// when they hash alike, which is what the macro has to go on too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConflictingBindingsErr`] when different bindings are already
+    /// stored under `config_hash`.
     pub fn insert(
         &mut self,
         config_hash: ConfigHash,
@@ -66,6 +72,12 @@ impl MultiBindings {
     }
 
     /// Retrieves the bindings for a given `include_cpp!` block.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MultiBindingsErr::MissingBindings`] when nothing is stored
+    /// under `config_hash`, and [`MultiBindingsErr::BindingsNotParseable`] when
+    /// what is stored does not parse as Rust tokens.
     pub fn get(&self, config_hash: ConfigHash) -> Result<TokenStream, MultiBindingsErr> {
         match self.0.get(&config_hash.0) {
             None => Err(MultiBindingsErr::MissingBindings),

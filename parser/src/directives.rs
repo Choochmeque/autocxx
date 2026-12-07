@@ -33,7 +33,7 @@ use crate::enum_style::{EnumStyle, EnumStyleError};
 use crate::{AllowlistEntry, IncludeCppConfig};
 use crate::{ParseResult, RustFun, RustPath};
 
-pub(crate) struct DirectivesMap {
+pub struct DirectivesMap {
     pub(crate) need_hexathorpe: HashMap<String, Box<dyn Directive>>,
     pub(crate) need_exclamation: HashMap<String, Box<dyn Directive>>,
 }
@@ -41,12 +41,13 @@ pub(crate) struct DirectivesMap {
 /// The name of the `block_functions!` directive. Written down in two places -
 /// the parse table below and the confirmation table in [`crate::config`] - so
 /// it is a constant rather than two literals which could drift apart.
-pub(crate) const BLOCK_FUNCTIONS: &str = "block_functions";
+pub const BLOCK_FUNCTIONS: &str = "block_functions";
 
 /// The name of the `returns_borrow_from!` directive, written down in the same
-/// two places as `BLOCK_FUNCTIONS` above and a constant for the same reason. Also
-/// read by the engine, which reports a `returns_borrow_from!` nothing answered
-/// to in its own words rather than the shared ones.
+/// two places as `BLOCK_FUNCTIONS` above and a constant for the same reason.
+///
+/// Also read by the engine, which reports a `returns_borrow_from!` nothing
+/// answered to in its own words rather than the shared ones.
 pub const RETURNS_BORROW_FROM: &str = "returns_borrow_from";
 
 /// The name of the `movable!` directive, written down in the same two places
@@ -68,7 +69,7 @@ pub const CALLBACK: &str = "callback";
 
 static DIRECTIVES: OnceCell<DirectivesMap> = OnceCell::new();
 
-pub(crate) fn get_directives() -> &'static DirectivesMap {
+pub fn get_directives() -> &'static DirectivesMap {
     DIRECTIVES.get_or_init(|| {
         let mut need_hexathorpe: HashMap<String, Box<dyn Directive>> = HashMap::new();
         need_hexathorpe.insert("include".into(), Box::new(Inclusion));
@@ -195,7 +196,7 @@ pub(crate) fn get_directives() -> &'static DirectivesMap {
 }
 
 /// Trait for handling an `include_cpp!` configuration directive.
-pub(crate) trait Directive: Send + Sync {
+pub trait Directive: Send + Sync {
     fn parse(
         &self,
         args: ParseStream,
@@ -247,7 +248,7 @@ impl Directive for Generate {
         config
             .allowlist
             .push(AllowlistEntry::Item(generate.value()))
-            .map_err(|e| allowlist_err_to_syn_err(e, span))?;
+            .map_err(|e| allowlist_err_to_syn_err(&e, span))?;
         if self.0 {
             config.pod_requests.push(generate.value());
         }
@@ -263,9 +264,9 @@ impl Directive for Generate {
             Allowlist::Specific(items) if !self.0 => Box::new(
                 items
                     .iter()
-                    .flat_map(|i| match i {
+                    .filter_map(|i| match i {
                         AllowlistEntry::Item(s) => Some(s),
-                        _ => None,
+                        AllowlistEntry::Namespace(_) => None,
                     })
                     .map(|s| quote! { #s }),
             ),
@@ -288,7 +289,7 @@ impl Directive for GenerateNs {
         config
             .allowlist
             .push(AllowlistEntry::Namespace(generate.value()))
-            .map_err(|e| allowlist_err_to_syn_err(e, span))?;
+            .map_err(|e| allowlist_err_to_syn_err(&e, span))?;
         Ok(())
     }
 
@@ -301,14 +302,14 @@ impl Directive for GenerateNs {
             Allowlist::Specific(items) => Box::new(
                 items
                     .iter()
-                    .flat_map(|i| match i {
+                    .filter_map(|i| match i {
                         AllowlistEntry::Namespace(s) => Some(s),
-                        _ => None,
+                        AllowlistEntry::Item(_) => None,
                     })
                     .map(|s| quote! { #s }),
             ),
             Allowlist::Unspecified(_) => panic!("Allowlist mode not yet determined"),
-            _ => Box::new(std::iter::empty()),
+            Allowlist::All => Box::new(std::iter::empty()),
         }
     }
 }
@@ -325,7 +326,7 @@ impl Directive for GenerateAll {
         config
             .allowlist
             .set_all()
-            .map_err(|e| allowlist_err_to_syn_err(e, span))?;
+            .map_err(|e| allowlist_err_to_syn_err(&e, span))?;
         Ok(())
     }
 
@@ -337,7 +338,7 @@ impl Directive for GenerateAll {
         match &config.allowlist {
             Allowlist::All => Box::new(std::iter::once(TokenStream::new())),
             Allowlist::Unspecified(_) => panic!("Allowlist mode not yet determined"),
-            _ => Box::new(std::iter::empty()),
+            Allowlist::Specific(_) => Box::new(std::iter::empty()),
         }
     }
 }
@@ -368,7 +369,7 @@ impl Directive for Safety {
     }
 }
 
-fn allowlist_err_to_syn_err(err: AllowlistErr, span: &Span) -> syn::Error {
+fn allowlist_err_to_syn_err(err: &AllowlistErr, span: &Span) -> syn::Error {
     syn::Error::new(*span, format!("{err}"))
 }
 
@@ -680,7 +681,7 @@ impl Directive for RustType {
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
         if self.output {
-            Box::new(config.rust_types.iter().map(|rp| rp.to_token_stream()))
+            Box::new(config.rust_types.iter().map(ToTokens::to_token_stream))
         } else {
             Box::new(std::iter::empty())
         }

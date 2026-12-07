@@ -14,7 +14,7 @@ mod move_or_copy_prelude;
 mod new_and_delete_prelude;
 mod standard_check;
 mod string_view_prelude;
-pub(crate) mod type_to_cpp;
+pub mod type_to_cpp;
 
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
@@ -32,10 +32,13 @@ use indexmap::set::IndexSet as HashSet;
 use indoc::indoc;
 use itertools::Itertools;
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use type_to_cpp::CppNameMap;
 
 use crate::conversion::analysis::fun::conversion_names::globally_qualified;
-use crate::conversion::analysis::fun::function_wrapper::{DeclaredCppType, MemberSignature};
+use crate::conversion::analysis::fun::function_wrapper::{
+    DeclaredCppType, MemberSignature, TypeConversionPolicy,
+};
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::layout_assertions::layout_assertions;
@@ -124,7 +127,7 @@ fn synthesized_members(apis: &ApiVec<FnPhase>) -> HashMap<QualifiedName, Synthes
     members
 }
 
-fn silence_deprecation(code: String) -> String {
+fn silence_deprecation(code: &str) -> String {
     format!(
         "{}\n{code}\n{}",
         indoc! {"
@@ -221,7 +224,7 @@ fn signature_traits_definition(name: &str) -> String {
 /// Whether `signature` returns a function pointer, whose type a typed
 /// pointer's declarator can only take as a trailing return type: written in
 /// front it would be a declarator of its own.
-fn returns_function_pointer(signature: &MemberSignature) -> bool {
+const fn returns_function_pointer(signature: &MemberSignature) -> bool {
     matches!(signature.ret, Some(DeclaredCppType::Spelled(_)))
 }
 
@@ -251,7 +254,7 @@ impl Header {
         cpp_codegen_options: &CppCodegenOptions,
         cxxgen_header_name: &str,
     ) -> String {
-        let blank = "".to_string();
+        let blank = String::new();
         match self {
             Self::System(name) => format!("#include <{name}>"),
             Self::CxxH => {
@@ -265,19 +268,19 @@ impl Header {
                     .unwrap_or(&blank);
                 format!("#include \"{prefix}{cxxgen_header_name}\"")
             }
-            Header::NewDeletePrelude => new_and_delete_prelude::NEW_AND_DELETE_PRELUDE.to_string(),
-            Header::MoveOrCopyPrelude => move_or_copy_prelude::MOVE_OR_COPY_PRELUDE.to_string(),
-            Header::ConstructIfPrelude => construct_if_prelude::construct_if_prelude(),
-            Header::DestroyPrelude => destroy_prelude::destroy_prelude(),
-            Header::StringViewPrelude => string_view_prelude::STRING_VIEW_PRELUDE.to_string(),
-            Header::FunctionPointerPrelude => {
+            Self::NewDeletePrelude => new_and_delete_prelude::NEW_AND_DELETE_PRELUDE.to_string(),
+            Self::MoveOrCopyPrelude => move_or_copy_prelude::MOVE_OR_COPY_PRELUDE.to_string(),
+            Self::ConstructIfPrelude => construct_if_prelude::construct_if_prelude(),
+            Self::DestroyPrelude => destroy_prelude::destroy_prelude(),
+            Self::StringViewPrelude => string_view_prelude::STRING_VIEW_PRELUDE.to_string(),
+            Self::FunctionPointerPrelude => {
                 function_pointer_prelude::FUNCTION_POINTER_PRELUDE.to_string()
             }
         }
     }
 
-    fn is_system(&self) -> bool {
-        matches!(self, Header::System(_) | Header::CxxH)
+    const fn is_system(&self) -> bool {
+        matches!(self, Self::System(_) | Self::CxxH)
     }
 }
 
@@ -304,7 +307,7 @@ struct ExtraCpp {
 /// generates, and perhaps we'll explore that in future. But for now,
 /// autocxx generates its own _additional_ C++ files which therefore
 /// need to be built and included in linking procedures.
-pub(crate) struct CppCodeGenerator<'a> {
+pub struct CppCodeGenerator<'a> {
     additional_functions: Vec<ExtraCpp>,
     inclusions: String,
     original_name_map: CppNameMap,
@@ -455,10 +458,11 @@ impl<'a> CppCodeGenerator<'a> {
                 // segment first, or a::b would come out as
                 // `namespace b { namespace a { ... } }`.
                 let ns = self.original_name_map.namespace(name.get_namespace());
-                let segments: Vec<_> = ns.split("::").filter(|s| !s.is_empty()).collect();
-                segments.into_iter().rev().fold(typedef, |inner, segment| {
-                    format!("namespace {segment} {{ {inner} }}")
-                })
+                ns.rsplit("::")
+                    .filter(|s| !s.is_empty())
+                    .fold(typedef, |inner, segment| {
+                        format!("namespace {segment} {{ {inner} }}")
+                    })
             })
             .join("\n");
         if typedefs.is_empty() {
@@ -554,7 +558,7 @@ impl<'a> CppCodeGenerator<'a> {
                     assertions.push(format!(
                         "static_assert(sizeof({ty}) == sizeof({repr}), \"exception!(\\\"{spelling}\\\") registers {spelling}, which Rust reads as a {repr}.\");"
                     ));
-                    members.push_str(&format!(" {ty} value{index};"));
+                    let _ = write!(members, " {ty} value{index};");
                     captures.push(Self::exception_value_capture(&ty, index, &copies));
                 }
                 ExceptionEntry::Scalar { cpp, .. } => {
@@ -565,7 +569,7 @@ impl<'a> CppCodeGenerator<'a> {
                     } else {
                         cpp.to_string()
                     };
-                    members.push_str(&format!(" {ty} value{index};"));
+                    let _ = write!(members, " {ty} value{index};");
                     captures.push(Self::exception_value_capture(&ty, index, &copies));
                 }
                 ExceptionEntry::Text(kinds) => {
@@ -1022,7 +1026,7 @@ impl<'a> CppCodeGenerator<'a> {
                     analysis:
                         FnAnalysis {
                             cpp_wrapper: Some(cpp_wrapper),
-                            ignore_reason: Ok(_),
+                            ignore_reason: Ok(()),
                             externally_callable: true,
                             kind,
                             ..
@@ -1069,23 +1073,23 @@ impl<'a> CppCodeGenerator<'a> {
                     }
                     match holder_surface {
                         Some(HolderSurface::SharedPtr { .. }) => {
-                            self.generate_shared_ptr_shims(api.name())
+                            self.generate_shared_ptr_shims(api.name());
                         }
                         Some(HolderSurface::UniquePtr { .. }) => {
-                            self.generate_unique_ptr_shims(api.name())
+                            self.generate_unique_ptr_shims(api.name());
                         }
                         Some(HolderSurface::WeakPtr { shared_holder, .. }) => {
-                            self.generate_weak_ptr_shims(api.name(), shared_holder)
+                            self.generate_weak_ptr_shims(api.name(), shared_holder);
                         }
                         Some(HolderSurface::VectorOfPointers { .. }) => {
-                            self.generate_vector_shims(api.name())
+                            self.generate_vector_shims(api.name());
                         }
                         Some(HolderSurface::CustomPtr { payload_cpp, .. }) => {
                             let payload_cpp = self.original_name_map.type_to_cpp(payload_cpp)?;
-                            self.generate_custom_ptr_shims(api.name(), &payload_cpp)
+                            self.generate_custom_ptr_shims(api.name(), &payload_cpp);
                         }
                         Some(HolderSurface::ConstRef { .. }) => {
-                            self.generate_const_ref_shims(api.name())
+                            self.generate_const_ref_shims(api.name());
                         }
                         Some(HolderSurface::Map {
                             lookup,
@@ -1122,7 +1126,7 @@ impl<'a> CppCodeGenerator<'a> {
                                 copied_key: copied_key.map(|copied| copied.repr),
                                 copied_value: copied_value.map(|copied| copied.repr),
                             };
-                            self.generate_map_shims(api.name(), &shims)
+                            self.generate_map_shims(api.name(), &shims);
                         }
                         None => {}
                     }
@@ -1156,15 +1160,15 @@ impl<'a> CppCodeGenerator<'a> {
                 } => {
                     let cpp_name = self.original_name_map.map(&name.name);
                     if constructors.destructor_omitted_as_trivial {
-                        self.generate_trivial_destructor_assertion(cpp_name.clone());
+                        self.generate_trivial_destructor_assertion(&cpp_name);
                     }
-                    self.generate_pod_assertion(cpp_name);
+                    self.generate_pod_assertion(&cpp_name);
                 }
                 _ => panic!("Should have filtered on needs_cpp_codegen"),
             }
         }
 
-        for api in deferred_apis.into_iter() {
+        for api in deferred_apis {
             match api {
                 Api::Subclass {
                     name,
@@ -1177,7 +1181,7 @@ impl<'a> CppCodeGenerator<'a> {
                         },
                 } => self.generate_subclass(
                     superclass,
-                    superclass_destructor_visibility,
+                    *superclass_destructor_visibility,
                     *superclass_destructor_virtual,
                     name,
                     constructors_by_subclass
@@ -1205,20 +1209,19 @@ impl<'a> CppCodeGenerator<'a> {
                 .parse_cplusplus
                 .map(standard_check::standard_check)
                 .unwrap_or_default();
-            let declarations = format!(
-                "{}\n#ifndef __AUTOCXXGEN_H__\n#define __AUTOCXXGEN_H__\n\n{}\n{}\n{}{}\n{}#endif // __AUTOCXXGEN_H__\n",
-                GENERATED_FILE_HEADER,
-                headers,
-                self.inclusions,
-                standard_check,
-                type_definitions,
-                declarations
-            );
-            log::info!("Additional C++ decls:\n{}", declarations);
             let header_name = self
                 .cpp_codegen_options
                 .autocxxgen_header_namer
                 .name_header(self.config.get_mod_name().to_string());
+            // Keyed by the configuration like the helpers' names, so that a
+            // translation unit can include the headers of several blocks but
+            // defines one block's helpers once whatever its headers are named.
+            let guard = self.config.uniquify_name_per_mod("AUTOCXX_GENERATED");
+            let declarations = format!(
+                "{GENERATED_FILE_HEADER}\n#ifndef {guard}\n#define {guard}\n\n{headers}\n{}\n{standard_check}{type_definitions}\n{declarations}#endif // {guard}\n",
+                self.inclusions,
+            );
+            log::info!("Additional C++ decls:\n{declarations}");
             let implementation = if self
                 .additional_functions
                 .iter()
@@ -1227,7 +1230,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let definitions = self.concat_additional_items(|x| x.definition.as_ref());
                 let definitions =
                     format!("{GENERATED_FILE_HEADER}\n#include \"{header_name}\"\n{cpp_headers}\n{definitions}");
-                log::info!("Additional C++ defs:\n{}", definitions);
+                log::info!("Additional C++ defs:\n{definitions}");
                 Some(definitions.into_bytes())
             } else {
                 None
@@ -1341,7 +1344,7 @@ impl<'a> CppCodeGenerator<'a> {
                 )),
                 definition: Some(format!(
                     "{ret} {callable}::operator()({declared_params}) const {{\n\
-                     reference owner(node_);\n\
+                     const reference owner(node_);\n\
                      return ::{trampoline}({args});\n\
                      }}"
                 )),
@@ -1366,7 +1369,7 @@ impl<'a> CppCodeGenerator<'a> {
             self.additional_functions.push(ExtraCpp {
                 declaration: Some(format!("inline void {witness}({cpp_name}) {{}}")),
                 ..Default::default()
-            })
+            });
         }
     }
 
@@ -1459,14 +1462,14 @@ impl<'a> CppCodeGenerator<'a> {
                      the underlying type clang reported when it read this header. This \
                      compiler gives it another. {LAYOUT_REMEDY}"
                 );
-                declaration.push_str(&format!("\nstatic_assert({condition}, \"{message}\");"));
+                let _ = write!(declaration, "\nstatic_assert({condition}, \"{message}\");");
                 headers.push(Header::System("type_traits"));
             }
             self.additional_functions.push(ExtraCpp {
                 declaration: Some(declaration),
                 headers,
                 ..Default::default()
-            })
+            });
         }
     }
 
@@ -1485,7 +1488,7 @@ impl<'a> CppCodeGenerator<'a> {
                 analysis:
                     FnAnalysis {
                         signature_check: Some(check),
-                        ignore_reason: Ok(_),
+                        ignore_reason: Ok(()),
                         externally_callable: true,
                         ..
                     },
@@ -1591,7 +1594,7 @@ impl<'a> CppCodeGenerator<'a> {
             .map(|pointee| format!("{pointee}&&"))
     }
 
-    fn generate_pod_assertion(&mut self, name: String) {
+    fn generate_pod_assertion(&mut self, name: &str) {
         // These assertions are generated by cxx for trivial ExternTypes but
         // *only if* such types are used as trivial types in the cxx::bridge.
         // It's possible for types which we generate to be used even without
@@ -1604,7 +1607,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration,
             headers: vec![Header::CxxH],
             ..Default::default()
-        })
+        });
     }
 
     /// Say in C++ what the trivial-destructor analysis assumed about this
@@ -1621,7 +1624,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// run over a fiction, and a type which owns something with a destructor
     /// can come out looking trivially destructible. Rust would then never run
     /// that destructor, and nothing would say so. Now C++ does.
-    fn generate_trivial_destructor_assertion(&mut self, name: String) {
+    fn generate_trivial_destructor_assertion(&mut self, name: &str) {
         let declaration = Some(format!(
             "static_assert(::std::is_trivially_destructible<{name}>::value, \"autocxx generated no destructor call for {name}, because it worked out that C++ destroys one trivially, and this assertion says C++ disagrees. Something {name} owns - most likely through a member whose type bindgen replaced with a blob of bytes - has a destructor which does work, and Rust would never have run it. Use generate! rather than generate_pod! for this type.\");"
         ));
@@ -1629,7 +1632,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration,
             headers: vec![Header::System("type_traits")],
             ..Default::default()
-        })
+        });
     }
 
     /// Ask C++ whether the class a copy or move constructor wrapper builds can
@@ -1714,7 +1717,7 @@ impl<'a> CppCodeGenerator<'a> {
                 Header::CxxH,
             ],
             ..Default::default()
-        })
+        });
     }
 
     fn generate_cpp_function(&mut self, details: &CppFunction) -> Result<(), ConvertErrorFromCpp> {
@@ -1722,7 +1725,7 @@ impl<'a> CppCodeGenerator<'a> {
             .push(self.generate_cpp_function_inner(
                 details,
                 false,
-                ConversionDirection::RustCallsCpp,
+                &ConversionDirection::RustCallsCpp,
                 false,
                 None,
             )?);
@@ -1733,7 +1736,7 @@ impl<'a> CppCodeGenerator<'a> {
         &self,
         details: &CppFunction,
         avoid_this: bool,
-        conversion_direction: ConversionDirection,
+        conversion_direction: &ConversionDirection,
         requires_rust_declarations: bool,
         force_name: Option<&CppEffectiveName>,
     ) -> Result<ExtraCpp, ConvertErrorFromCpp> {
@@ -1751,10 +1754,10 @@ impl<'a> CppCodeGenerator<'a> {
                     | CppFunctionKind::ConstMethod
                     | CppFunctionKind::Constructor
             );
-        let name = match force_name {
-            Some(n) => n.to_string_for_cpp_generation().to_string(),
-            None => details.wrapper_function_name.to_string(),
-        };
+        let name = force_name.map_or_else(
+            || details.wrapper_function_name.to_string(),
+            |n| n.to_string_for_cpp_generation().to_string(),
+        );
         let get_arg_name = |counter: usize| -> String {
             if is_a_method && counter == 0 {
                 // The receiver, under the name the `cxx::bridge` declaration
@@ -1864,24 +1867,24 @@ impl<'a> CppCodeGenerator<'a> {
                 self.original_name_map.respell_namespace(qualification)
             )
         } else {
-            "".to_string()
+            String::new()
         };
         let qualified_declaration = format!(
             "{ret_type} {qualification}{name}({args}){constness}{ref_qualifier}{exception_specification}"
         );
         // Whether there's a placement param in which to put the return value
-        let placement_param = details
-            .argument_conversion
-            .iter()
-            .enumerate()
-            .filter_map(|(counter, conv)| {
-                if conv.is_placement_parameter() {
-                    Some(get_arg_name(counter))
-                } else {
-                    None
-                }
-            })
-            .next();
+        let placement_param =
+            details
+                .argument_conversion
+                .iter()
+                .enumerate()
+                .find_map(|(counter, conv)| {
+                    if conv.is_placement_parameter() {
+                        Some(get_arg_name(counter))
+                    } else {
+                        None
+                    }
+                });
         // Arguments to underlying function call
         let arg_list: Result<Vec<_>, _> = details
             .argument_conversion
@@ -1936,13 +1939,13 @@ impl<'a> CppCodeGenerator<'a> {
         let mut callee_declaration = String::new();
         let payload = &details.payload;
         let (mut underlying_function_call, field_assignments, need_allocators) = match payload {
-            CppFunctionBody::Cast => (arg_list, "".to_string(), false),
+            CppFunctionBody::Cast => (arg_list, String::new(), false),
             CppFunctionBody::FunctionValueCall => (
                 format!(
                     "({})({arg_list})",
                     receiver.expect("a call of a std::function with no receiver")
                 ),
-                "".to_string(),
+                String::new(),
                 false,
             ),
             CppFunctionBody::FunctionValueIsEmpty => (
@@ -1950,15 +1953,13 @@ impl<'a> CppCodeGenerator<'a> {
                     "!({})",
                     receiver.expect("a std::function test with no receiver")
                 ),
-                "".to_string(),
+                String::new(),
                 false,
             ),
-            CppFunctionBody::FunctionValueFromPointer => (arg_list.clone(), "".to_string(), false),
+            CppFunctionBody::FunctionValueFromPointer => (arg_list, String::new(), false),
             CppFunctionBody::FunctionValueCopy => (
-                receiver
-                    .expect("a copy of a std::function with no receiver")
-                    .to_string(),
-                "".to_string(),
+                receiver.expect("a copy of a std::function with no receiver"),
+                String::new(),
                 false,
             ),
             CppFunctionBody::PlacementNew(ns, id) => {
@@ -1973,7 +1974,7 @@ impl<'a> CppCodeGenerator<'a> {
                 need_placement_new = true;
                 (
                     format!("::new ({}) {}({})", receiver.unwrap(), ty_id, arg_list),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -1990,7 +1991,7 @@ impl<'a> CppCodeGenerator<'a> {
                         "static_assert({constructible}, \"{message}\"); ::autocxx_construct_if<{constructible}>::construct<{ty_id}>({}, {arg_list})",
                         receiver.unwrap()
                     ),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -1998,20 +1999,21 @@ impl<'a> CppCodeGenerator<'a> {
                 need_destroy = true;
                 (
                     format!("::autocxx_destroyer::destroy({arg_list})"),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
-            CppFunctionBody::FunctionCall(ns, id) => match receiver {
-                Some(receiver) => (
-                    format!(
-                        "{receiver}.{}({arg_list})",
-                        id.to_string_for_cpp_generation()
-                    ),
-                    "".to_string(),
-                    false,
-                ),
-                None => {
+            CppFunctionBody::FunctionCall(ns, id) => {
+                if let Some(receiver) = receiver {
+                    (
+                        format!(
+                            "{receiver}.{}({arg_list})",
+                            id.to_string_for_cpp_generation()
+                        ),
+                        String::new(),
+                        false,
+                    )
+                } else {
                     let underlying_function_call = self
                         .original_name_map
                         .in_namespace(ns, id.to_string_for_cpp_generation());
@@ -2019,11 +2021,11 @@ impl<'a> CppCodeGenerator<'a> {
                     // candidate whose signature does not compile.
                     (
                         format!("::{underlying_function_call}({arg_list})"),
-                        "".to_string(),
+                        String::new(),
                         false,
                     )
                 }
-            },
+            }
             CppFunctionBody::FunctionPointerCall(ns, id) => {
                 let (ret, params) = callee_type()?;
                 let target = format!(
@@ -2031,8 +2033,9 @@ impl<'a> CppCodeGenerator<'a> {
                     self.original_name_map
                         .in_namespace(ns, id.to_string_for_cpp_generation())
                 );
-                callee_declaration = format!("{ret} (*{TYPED_CALLEE})({params}) = {target}; ");
-                (format!("{TYPED_CALLEE}({arg_list})"), "".to_string(), false)
+                callee_declaration =
+                    format!("{ret} (*const {TYPED_CALLEE})({params}) = {target}; ");
+                (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
             }
             CppFunctionBody::MemberPointerCall {
                 class,
@@ -2047,12 +2050,12 @@ impl<'a> CppCodeGenerator<'a> {
                     ReceiverMutability::Mutable => "",
                 };
                 callee_declaration = format!(
-                    "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness} = &::{class}::{}; ",
+                    "{ret} (::{class}::*const {TYPED_CALLEE})({params}){constness} = &::{class}::{}; ",
                     method.to_string_for_cpp_generation()
                 );
                 (
                     format!("(({receiver}).*{TYPED_CALLEE})({arg_list})"),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -2087,7 +2090,7 @@ impl<'a> CppCodeGenerator<'a> {
                         "static_cast<{constness}{base}&>({receiver}).{}({arg_list})",
                         id.to_string_for_cpp_generation()
                     ),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -2129,7 +2132,7 @@ impl<'a> CppCodeGenerator<'a> {
                     format!(
                         "(static_cast<{cast_constness}::{base}&>({receiver}).*{TYPED_CALLEE})({arg_list})"
                     ),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -2152,7 +2155,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let receiver = receiver.expect("an exact member call with no receiver");
                 (
                     format!("(({receiver}).*{TYPED_CALLEE})({arg_list})"),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -2177,7 +2180,7 @@ impl<'a> CppCodeGenerator<'a> {
                     signature,
                     ConvertErrorFromCpp::OverloadInexact,
                 )?;
-                (format!("{TYPED_CALLEE}({arg_list})"), "".to_string(), false)
+                (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
             }
             // Not through a pointer to member function: MSVC refuses
             // `&C::operator T` for a class `T` in a function which also
@@ -2187,7 +2190,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let receiver = receiver.expect("a conversion function call with no receiver");
                 (
                     format!("({receiver}).operator {target}()"),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -2196,18 +2199,18 @@ impl<'a> CppCodeGenerator<'a> {
             // is `(*autocxx_gen_this)`.
             CppFunctionBody::FieldRead(field) => (
                 format!("{}.{field}", receiver.expect("an accessor is a method")),
-                "".to_string(),
+                String::new(),
                 false,
             ),
             // The variable itself. The return conversion wraps this in
             // whatever gets it to Rust - for a non-POD type, construction of
             // the holder which refers to it.
             CppFunctionBody::VariableRead { name, .. } => {
-                (self.namespaced_name(name), "".to_string(), false)
+                (self.namespaced_name(name), String::new(), false)
             }
             CppFunctionBody::VariableWrite(name) => (
                 format!("{} = {arg_list}", self.namespaced_name(name)),
-                "".to_string(),
+                String::new(),
                 false,
             ),
             CppFunctionBody::StaticMethodCall(ns, ty_id, fn_id) => {
@@ -2224,19 +2227,19 @@ impl<'a> CppCodeGenerator<'a> {
                 );
                 (
                     format!("{underlying_function_call}({arg_list})"),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
-            CppFunctionBody::ConstructSuperclass(_) => ("".to_string(), arg_list, false),
+            CppFunctionBody::ConstructSuperclass(_) => (String::new(), arg_list, false),
             // Named from the global namespace, or the type's own namespaces
             // could offer a template of that name, which explicit template
             // arguments leave to compete.
             CppFunctionBody::AllocUninitialized(ty) => {
                 let namespaced_ty = self.namespaced_name(ty);
                 (
-                    format!("::new_appropriately<{namespaced_ty}>();",),
-                    "".to_string(),
+                    format!("::new_appropriately<{namespaced_ty}>();"),
+                    String::new(),
                     true,
                 )
             }
@@ -2245,7 +2248,7 @@ impl<'a> CppCodeGenerator<'a> {
                     "::delete_appropriately<{}>(arg0);",
                     self.namespaced_name(ty)
                 ),
-                "".to_string(),
+                String::new(),
                 true,
             ),
         };
@@ -2304,7 +2307,7 @@ impl<'a> CppCodeGenerator<'a> {
                 }
                 None => format!("return {call_itself}"),
             };
-        };
+        }
         if !underlying_function_call.is_empty() {
             underlying_function_call = format!("{underlying_function_call};");
         }
@@ -2333,7 +2336,7 @@ impl<'a> CppCodeGenerator<'a> {
         let field_assignments =
             if let CppFunctionBody::ConstructSuperclass(superclass_name) = &details.payload {
                 let superclass_assignments = if field_assignments.is_empty() {
-                    "".to_string()
+                    String::new()
                 } else {
                     format!(
                         "{}({field_assignments}), ",
@@ -2342,9 +2345,9 @@ impl<'a> CppCodeGenerator<'a> {
                 };
                 format!(": {superclass_assignments}obs(std::move(arg0))")
             } else {
-                "".into()
+                String::new()
             };
-        let definition_after_sig = format!("{field_assignments} {{ {underlying_function_call} }}",);
+        let definition_after_sig = format!("{field_assignments} {{ {underlying_function_call} }}");
         let (declaration, definition) = if requires_rust_declarations {
             (
                 Some(format!("{declaration};")),
@@ -2358,8 +2361,8 @@ impl<'a> CppCodeGenerator<'a> {
         };
         let (declaration, definition) = if details.calls_deprecated {
             (
-                declaration.map(silence_deprecation),
-                definition.map(silence_deprecation),
+                declaration.as_deref().map(silence_deprecation),
+                definition.as_deref().map(silence_deprecation),
             )
         } else {
             (declaration, definition)
@@ -2416,7 +2419,7 @@ impl<'a> CppCodeGenerator<'a> {
         if details
             .argument_conversion
             .iter()
-            .any(|conv| conv.builds_a_string_view())
+            .any(TypeConversionPolicy::builds_a_string_view)
         {
             headers.push(Header::System("cstdint"));
             headers.push(Header::StringViewPrelude);
@@ -2425,7 +2428,7 @@ impl<'a> CppCodeGenerator<'a> {
             .argument_conversion
             .iter()
             .chain(details.return_conversion.iter())
-            .any(|conv| conv.uses_function_pointer_prelude())
+            .any(TypeConversionPolicy::uses_function_pointer_prelude)
         {
             headers.push(Header::FunctionPointerPrelude);
         }
@@ -2458,11 +2461,11 @@ impl<'a> CppCodeGenerator<'a> {
         let method = method.to_string_for_cpp_generation();
         Ok(if returns_function_pointer(signature) {
             format!(
-                "auto (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} -> {ret} = &::{class}::{method}; "
+                "auto (::{class}::*const {TYPED_CALLEE})({params}){constness}{ref_qualifier} -> {ret} = &::{class}::{method}; "
             )
         } else {
             format!(
-                "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{method}; "
+                "{ret} (::{class}::*const {TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{method}; "
             )
         })
     }
@@ -2476,9 +2479,9 @@ impl<'a> CppCodeGenerator<'a> {
     ) -> Result<String, ConvertErrorFromCpp> {
         let (ret, params) = self.exact_signature_types(signature, inexact)?;
         Ok(if returns_function_pointer(signature) {
-            format!("auto (*{TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
+            format!("auto (*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
         } else {
-            format!("{ret} (*{TYPED_CALLEE})({params}) = &::{target}; ")
+            format!("{ret} (*const {TYPED_CALLEE})({params}) = &::{target}; ")
         })
     }
 
@@ -2540,7 +2543,7 @@ impl<'a> CppCodeGenerator<'a> {
                  check for -fshort-wchar\");"
             )),
             ..Default::default()
-        })
+        });
     }
 
     /// The three C++ helpers which are the whole of what Rust can do with the
@@ -2581,7 +2584,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers: vec![Header::System("memory"), Header::System("cstdint")],
             ..Default::default()
-        })
+        });
     }
 
     /// The two C++ helpers which are the whole of what Rust can do with the
@@ -2619,7 +2622,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers: vec![Header::System("memory")],
             ..Default::default()
-        })
+        });
     }
 
     /// The two C++ helpers which are the whole of what Rust can do with the
@@ -2656,7 +2659,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers: vec![Header::System("memory"), Header::System("cstdint")],
             ..Default::default()
-        })
+        });
     }
 
     /// The two C++ helpers behind everything Rust can do with the opaque
@@ -2695,7 +2698,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers: vec![Header::System("vector"), Header::System("cstddef")],
             ..Default::default()
-        })
+        });
     }
 
     /// The typedef the `cxx::bridge` names a concrete type other than a map's
@@ -3041,7 +3044,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers,
             ..Default::default()
-        })
+        });
     }
 
     /// The one C++ helper which is the whole of what Rust can do with the
@@ -3074,7 +3077,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers: vec![Header::System("functional"), Header::System("memory")],
             ..Default::default()
-        })
+        });
     }
 
     /// The one C++ helper which is the whole of what Rust can do with the
@@ -3118,7 +3121,7 @@ impl<'a> CppCodeGenerator<'a> {
         self.additional_functions.push(ExtraCpp {
             declaration: Some(declaration),
             ..Default::default()
-        })
+        });
     }
 
     fn generate_typedef(&mut self, tn: &QualifiedName, definition: &str) {
@@ -3134,13 +3137,13 @@ impl<'a> CppCodeGenerator<'a> {
             type_definition: Some(format!("typedef {definition} {our_name};")),
             headers,
             ..Default::default()
-        })
+        });
     }
 
     fn generate_subclass(
         &mut self,
         superclass: &QualifiedName,
-        superclass_destructor_visibility: &Option<CppVisibility>,
+        superclass_destructor_visibility: Option<CppVisibility>,
         superclass_destructor_virtual: bool,
         subclass: &SubclassName,
         constructors: Vec<&CppFunction>,
@@ -3157,7 +3160,7 @@ impl<'a> CppCodeGenerator<'a> {
             let mut fn_impl = self.generate_cpp_function_inner(
                 method.fun,
                 true,
-                ConversionDirection::CppCallsRust,
+                &ConversionDirection::CppCallsRust,
                 true,
                 Some(&method.fun.original_cpp_name),
             )?;
@@ -3189,7 +3192,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let mut super_fn_impl = self.generate_cpp_function_inner(
                     &super_method,
                     true,
-                    ConversionDirection::CppCallsCpp,
+                    &ConversionDirection::CppCallsCpp,
                     false,
                     None,
                 )?;
@@ -3234,7 +3237,7 @@ impl<'a> CppCodeGenerator<'a> {
             let mut fn_impl = self.generate_cpp_function_inner(
                 constructor,
                 false,
-                ConversionDirection::CppCallsCpp,
+                &ConversionDirection::CppCallsCpp,
                 false,
                 None,
             )?;
@@ -3291,7 +3294,7 @@ impl<'a> CppCodeGenerator<'a> {
             // is merely as good stops the build instead. Same reasoning as
             // `CppFunctionBody::FunctionCall`'s `::autocxx_move_or_copy`.
             definition: Some(format!(
-                "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` must be valid whenever Rust code can run. Releasing `owning` - the\n// first of these to be destroyed - can destroy this object, so no statement\n// follows it.\n::rust::Box<::{holder}> replacement = ::{remove}(static_cast<const ::{holder}&>(*obs));\n::rust::Box<::{holder}> owning = ::std::move(obs);\nobs = ::std::move(replacement);\n}}\n",
+                "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` must be valid whenever Rust code can run. Releasing `owning` - the\n// first of these to be destroyed - can destroy this object, so no statement\n// follows it.\n::rust::Box<::{holder}> replacement = ::{remove}(static_cast<const ::{holder}&>(*obs));\nconst ::rust::Box<::{holder}> owning = ::std::move(obs);\nobs = ::std::move(replacement);\n}}\n",
                 peer = subclass.cpp(),
                 cpp_remove = subclass.cpp_remove_ownership(),
                 remove = subclass.remove_ownership(),

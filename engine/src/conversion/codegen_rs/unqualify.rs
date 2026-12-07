@@ -32,7 +32,7 @@ fn unqualify_type_path(typ: TypePath, bridge_type_names: &BridgeTypeNames) -> Ty
             ab.args = unqualify_punctuated(ab.args, bridge_type_names);
             PathArguments::AngleBracketed(ab)
         }
-        _ => last_seg.arguments.clone(),
+        _ => last_seg.arguments,
     };
     let last_seg: PathSegment = parse_quote!( #ident #args );
     parse_quote!(
@@ -67,7 +67,7 @@ where
     P: Default,
 {
     let mut new_pun = Punctuated::new();
-    for arg in pun.into_iter() {
+    for arg in pun {
         new_pun.push(match arg {
             GenericArgument::Type(t) => GenericArgument::Type(unqualify_type(t, bridge_type_names)),
             _ => arg,
@@ -105,19 +105,16 @@ fn unqualify_boxed_type(typ: Box<Type>, bridge_type_names: &BridgeTypeNames) -> 
     Box::new(unqualify_type(*typ, bridge_type_names))
 }
 
-pub(crate) fn unqualify_ret_type(
-    ret_type: ReturnType,
-    bridge_type_names: &BridgeTypeNames,
-) -> ReturnType {
+pub fn unqualify_ret_type(ret_type: ReturnType, bridge_type_names: &BridgeTypeNames) -> ReturnType {
     match ret_type {
         ReturnType::Type(tok, boxed_type) => {
             ReturnType::Type(tok, unqualify_boxed_type(boxed_type, bridge_type_names))
         }
-        _ => ret_type,
+        ReturnType::Default => ret_type,
     }
 }
 
-pub(crate) fn unqualify_params_minisyn(
+pub fn unqualify_params_minisyn(
     params: Punctuated<FnArg, Token![,]>,
     bridge_type_names: &BridgeTypeNames,
 ) -> Punctuated<FnArg, Token![,]> {
@@ -128,13 +125,13 @@ pub(crate) fn unqualify_params_minisyn(
                 pt.ty = unqualify_boxed_type(pt.ty, bridge_type_names);
                 syn::FnArg::Typed(pt)
             }
-            _ => p.0,
+            syn::FnArg::Receiver(_) => p.0,
         })
         .map(FnArg)
         .collect()
 }
 
-pub(crate) fn unqualify_params(
+pub fn unqualify_params(
     params: Punctuated<syn::FnArg, Token![,]>,
     bridge_type_names: &BridgeTypeNames,
 ) -> Punctuated<syn::FnArg, Token![,]> {
@@ -145,7 +142,7 @@ pub(crate) fn unqualify_params(
                 pt.ty = unqualify_boxed_type(pt.ty, bridge_type_names);
                 syn::FnArg::Typed(pt)
             }
-            _ => p,
+            syn::FnArg::Receiver(_) => p,
         })
         .collect()
 }

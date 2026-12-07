@@ -74,6 +74,7 @@ impl Exception {
     /// The message the exception carried: what a `std::exception`'s `what()`
     /// returned, or `C++ threw an exception which is not a std::exception`
     /// for anything else.
+    #[must_use]
     pub fn what(&self) -> &str {
         self.inner.what()
     }
@@ -87,6 +88,7 @@ impl Exception {
     /// a registered type autocxx maps to `T` was thrown, matched exactly as a
     /// C++ `catch` matches it. It touches no C++ object: for an enum it reads
     /// the value kept.
+    #[must_use]
     pub fn is<T: ExceptionType>(&self) -> bool {
         self.find::<T>().is_some()
     }
@@ -186,7 +188,7 @@ impl From<Exception> for cxx::Exception {
 
 // `?` into `Box<dyn Error + Send + Sync>` and `anyhow::Error` relies on these.
 const _: fn() = || {
-    fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+    const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
     assert_send_sync_static::<Exception>();
 };
 
@@ -243,6 +245,7 @@ pub unsafe trait ExceptionType: Sized {
     ///
     /// `copy` is the content of an entry for `Self`, not yet taken.
     #[doc(hidden)]
+    #[must_use]
     unsafe fn __autocxx_exception_holds(copy: NonNull<c_void>) -> bool {
         let _ = copy;
         true
@@ -301,17 +304,17 @@ unsafe impl<T: ExceptionClass> ExceptionType for T {
 // owns a `std::string` allocated with `new`, as `UniquePtr`'s deleter
 // expects. A `std::string` may move between threads.
 unsafe impl ExceptionType for CxxString {
-    type Taken = UniquePtr<CxxString>;
+    type Taken = UniquePtr<Self>;
 
     fn __autocxx_exception_entry(classes: &'static ExceptionClasses, index: usize) -> bool {
         classes.is_value::<Self>(index)
     }
 
-    unsafe fn __autocxx_exception_take(copy: NonNull<c_void>) -> Option<UniquePtr<CxxString>> {
+    unsafe fn __autocxx_exception_take(copy: NonNull<c_void>) -> Option<UniquePtr<Self>> {
         // SAFETY: the copy is a `std::string` allocated with `new`, which the
         // caller has removed from the holder, so this `UniquePtr` is its only
         // owner.
-        Some(unsafe { UniquePtr::from_raw(copy.as_ptr().cast::<CxxString>()) })
+        Some(unsafe { UniquePtr::from_raw(copy.as_ptr().cast::<Self>()) })
     }
 }
 
@@ -433,6 +436,7 @@ pub struct ExceptionValue {
 
 impl ExceptionValue {
     #[doc(hidden)]
+    #[must_use]
     pub const fn new<T: ExceptionType + 'static>(index: usize) -> Self {
         Self {
             index,
@@ -481,7 +485,8 @@ pub struct ExceptionSlot {
 
 impl ExceptionSlot {
     #[doc(hidden)]
-    pub fn new(classes: &'static ExceptionClasses) -> Self {
+    #[must_use]
+    pub const fn new(classes: &'static ExceptionClasses) -> Self {
         Self {
             entries: ptr::null_mut(),
             classes,
@@ -491,12 +496,13 @@ impl ExceptionSlot {
     /// Where the wrapper writes the holder, typed as the bridge declares the
     /// parameter. Valid while `self` stays where it is.
     #[doc(hidden)]
-    pub fn as_mut_ptr<H>(&mut self) -> *mut *mut H {
+    pub const fn as_mut_ptr<H>(&mut self) -> *mut *mut H {
         ptr::addr_of_mut!(self.entries).cast()
     }
 
     /// The error for `inner`, with the copies the wrapper handed back.
     #[doc(hidden)]
+    #[must_use]
     pub fn into_exception(mut self, inner: cxx::Exception) -> Exception {
         let entries = std::mem::replace(&mut self.entries, ptr::null_mut());
         Exception {

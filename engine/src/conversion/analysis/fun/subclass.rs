@@ -67,7 +67,7 @@ pub(super) fn subclasses_by_superclass(
 /// without resolving cannot be answered either way - writing `noexcept` would
 /// promise more than the superclass does, and omitting it would be ill-formed
 /// if the superclass promised anything - so it refuses instead of guessing.
-pub(super) fn override_exception_specification(
+pub(super) const fn override_exception_specification(
     superclass_method: ExceptionSpecification,
 ) -> Result<CppExceptionSpecification, ConvertErrorFromCpp> {
     match superclass_method {
@@ -156,7 +156,7 @@ pub(super) fn create_subclass_trait_item(
     name: ApiName,
     analysis: &FnAnalysis,
     superclass_analysis: &FnAnalysis,
-    receiver_mutability: &ReceiverMutability,
+    receiver_mutability: ReceiverMutability,
     receiver: QualifiedName,
     has_super_helper: bool,
     unsafe_policy: &UnsafePolicy,
@@ -193,7 +193,7 @@ pub(super) fn create_subclass_trait_item(
                 .collect(),
             ret_type: analysis.ret_type.clone(),
             ret_conversion: analysis.ret_conversion.clone(),
-            receiver_mutability: *receiver_mutability,
+            receiver_mutability,
             requires_unsafe,
             has_super_helper,
             receiver,
@@ -221,7 +221,7 @@ pub(super) fn create_subclass_function(
     sub: &SubclassName,
     analysis: &super::FnAnalysis,
     name: &ApiName,
-    receiver_mutability: &ReceiverMutability,
+    receiver_mutability: ReceiverMutability,
     superclass: &QualifiedName,
     dependencies: Vec<QualifiedName>,
     unsafe_policy: &UnsafePolicy,
@@ -295,7 +295,7 @@ pub(super) fn create_subclass_function(
                 returned_instantiation: None,
             },
             superclass: superclass.clone(),
-            receiver_mutability: *receiver_mutability,
+            receiver_mutability,
             dependencies,
             requires_unsafe,
             cpp_super_fn_name,
@@ -311,6 +311,8 @@ pub(super) fn create_subclass_function(
 /// shim it writes, so this one has to differ from all of them: numbered
 /// until it does, because no name is one a C++ parameter cannot have.
 fn holder_arg_name<'a>(method_params: impl Iterator<Item = &'a crate::minisyn::FnArg>) -> Ident {
+    const NAME: &str = "autocxx_gen_holder";
+
     let taken: Vec<String> = method_params
         .filter_map(|param| match &param.0 {
             FnArg::Typed(PatType { pat, .. }) => match &**pat {
@@ -320,7 +322,6 @@ fn holder_arg_name<'a>(method_params: impl Iterator<Item = &'a crate::minisyn::F
             FnArg::Receiver(_) => None,
         })
         .collect();
-    const NAME: &str = "autocxx_gen_holder";
     let name = std::iter::once(NAME.to_string())
         .chain((2..).map(|n| format!("{NAME}{n}")))
         .find(|name| !taken.contains(name))
@@ -329,7 +330,7 @@ fn holder_arg_name<'a>(method_params: impl Iterator<Item = &'a crate::minisyn::F
 }
 
 pub(super) fn create_subclass_constructor(
-    sub: SubclassName,
+    sub: &SubclassName,
     analysis: &FnAnalysis,
     sup: &QualifiedName,
     fun: &FuncToConvert,
@@ -501,7 +502,7 @@ mod tests {
             match (&got, &expected) {
                 (Ok(got), Ok(expected)) => assert_eq!(got, expected, "{specification:?}"),
                 (Err(got), Err(expected)) => {
-                    assert_eq!(got.to_string(), expected.to_string(), "{specification:?}")
+                    assert_eq!(got.to_string(), expected.to_string(), "{specification:?}");
                 }
                 _ => panic!("{specification:?} answered {got:?}"),
             }

@@ -20,10 +20,10 @@ use crate::{
     types::{Namespace, QualifiedName},
 };
 
-/// Run some code which may generate a ConvertError.
+/// Run some code which may generate a `ConvertError`.
 /// If it does, try to note the problem in our output APIs
 /// such that users will see documentation of the error.
-pub(crate) fn report_any_error<F, T>(
+pub fn report_any_error<F, T>(
     ns: &Namespace,
     apis: &mut ApiVec<impl AnalysisPhase>,
     fun: F,
@@ -60,7 +60,7 @@ where
 /// Run some code which generates an API. Add that API, or if
 /// anything goes wrong, instead add a note of the problem in our
 /// output API such that users will see documentation for the problem.
-pub(crate) fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
+pub fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
     in_apis: ApiVec<A>,
     out_apis: &mut ApiVec<B>,
     mut func_conversion: FF,
@@ -231,7 +231,7 @@ pub(crate) fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
             } => subclass_conversion(name, superclass, analysis),
         };
         api_or_error(fullname, result)
-    }))
+    }));
 }
 
 fn api_or_error<T: AnalysisPhase + 'static>(
@@ -250,7 +250,7 @@ fn api_or_error<T: AnalysisPhase + 'static>(
 /// a method). Add that API, or if
 /// anything goes wrong, instead add a note of the problem in our
 /// output API such that users will see documentation for the problem.
-pub(crate) fn convert_item_apis<F, A, B>(in_apis: ApiVec<A>, out_apis: &mut ApiVec<B>, mut fun: F)
+pub fn convert_item_apis<F, A, B>(in_apis: ApiVec<A>, out_apis: &mut ApiVec<B>, mut fun: F)
 where
     F: FnMut(Api<A>) -> Result<Box<dyn Iterator<Item = Api<B>>>, ConvertErrorFromCpp>,
     A: AnalysisPhase,
@@ -263,5 +263,5 @@ where
             ConvertErrorWithContext(e, Some(ErrorContext::new_for_item(tn.get_final_ident())))
         });
         api_or_error(fullname, result)
-    }))
+    }));
 }

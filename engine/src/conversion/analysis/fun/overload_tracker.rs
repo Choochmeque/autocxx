@@ -31,8 +31,8 @@ struct ScopeNames {
 /// bindgen to disambiguate overloads it discovers. Its suffix is
 /// global across all functions, whereas ours is local within a given
 /// type.
-/// If bindgen adds a suffix it will be included in 'found_name'
-/// but not 'original_name', which the patch series adds to the
+/// If bindgen adds a suffix it will be included in `found_name`
+/// but not `original_name`, which the patch series adds to the
 /// vendored bindgen.
 ///
 /// A generated suffix must not collide with the name of a real
@@ -44,7 +44,7 @@ struct ScopeNames {
 /// methods, per namespace for free functions) so a real name on one
 /// type cannot perturb overload numbering on an unrelated type.
 #[derive(Default)]
-pub(crate) struct OverloadTracker {
+pub struct OverloadTracker {
     fn_names: ScopeNames,
     method_names_by_type: HashMap<String, ScopeNames>,
     reserved_fn_names: HashSet<String>,
@@ -58,7 +58,7 @@ pub(crate) struct OverloadTracker {
 
 /// A member of a type, as far as which of several members requesting one
 /// Rust name gets it is concerned.
-pub(crate) struct NotedMember {
+pub struct NotedMember {
     /// Whether autocxx once gave this member a name of bindgen's own instead
     /// of the one it requests: the first declaration of a member whose C++
     /// name ends in `_`, which bindgen calls `<class>_<name>`.
@@ -78,7 +78,7 @@ impl OverloadTracker {
     /// cannot perturb overload numbering on an unrelated type.
     ///
     /// Limitation: functions synthesized later in analysis (e.g.
-    /// subclass 'foo_super' wrappers) are not reserved here, and a
+    /// subclass `foo_super` wrappers) are not reserved here, and a
     /// first occurrence always keeps its requested name, so such
     /// synthetic names can still collide with real ones. That is
     /// pre-existing behavior unrelated to overload suffixes.
@@ -139,7 +139,7 @@ impl OverloadTracker {
                 .deferred_taken
                 .insert((type_name.to_string(), found_name.clone()))
             {
-                return self.get_deferred_name(type_name, found_name, original_name, group_size);
+                return self.get_deferred_name(type_name, &found_name, original_name, group_size);
             }
         }
         self.get_name(Some(type_name), found_name, original_name)
@@ -151,7 +151,7 @@ impl OverloadTracker {
     fn get_deferred_name(
         &mut self,
         type_name: &str,
-        found_name: String,
+        found_name: &str,
         original_name: Option<&str>,
         group_size: usize,
     ) -> (String, Option<usize>) {
@@ -173,13 +173,13 @@ impl OverloadTracker {
         let reserved_numbered = reserved
             .iter()
             .filter(|name| {
-                name.strip_prefix(found_name.as_str())
+                name.strip_prefix(found_name)
                     .is_some_and(|n| n.parse::<usize>().is_ok())
             })
             .count();
         let mut n = group_size - 1 + reserved_numbered;
         loop {
-            let candidate = generated_names::numbered(&found_name, n);
+            let candidate = generated_names::numbered(found_name, n);
             if !reserved.contains(&candidate) && !scope.assigned.contains(&candidate) {
                 scope.assigned.insert(candidate.clone());
                 return (candidate, declaration_ordinal);
@@ -207,6 +207,9 @@ impl OverloadTracker {
         cpp_method_name: String,
         original_name: Option<&str>,
     ) -> (String, Option<usize>) {
+        static EMPTY: once_cell::sync::Lazy<HashSet<String>> =
+            once_cell::sync::Lazy::new(HashSet::new);
+
         let Self {
             fn_names,
             method_names_by_type,
@@ -214,8 +217,6 @@ impl OverloadTracker {
             reserved_method_names_by_type,
             ..
         } = self;
-        static EMPTY: once_cell::sync::Lazy<HashSet<String>> =
-            once_cell::sync::Lazy::new(HashSet::new);
         let (scope, reserved_names) = match type_name {
             Some(type_name) => (
                 method_names_by_type

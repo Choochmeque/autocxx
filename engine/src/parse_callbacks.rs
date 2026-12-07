@@ -29,7 +29,7 @@ use quote::quote;
 /// Newtype wrapper for a C++ "original name"; that is, an annotation
 /// derived from bindgen that this is the original name of the C++ item.
 ///
-/// Keeping this apart from the Rust and cxx::bridge names is only worth
+/// Keeping this apart from the Rust and `cxx::bridge` names is only worth
 /// anything if a Rust identifier cannot become a C++ name without something
 /// saying why it may, so each constructor here is named for where its string
 /// comes from.
@@ -52,7 +52,7 @@ use quote::quote;
 pub struct CppOriginalName(String);
 
 /// The C++ name of every call operator.
-pub(crate) const CALL_OPERATOR: &str = "operator()";
+pub const CALL_OPERATOR: &str = "operator()";
 
 impl Display for CppOriginalName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -111,7 +111,7 @@ impl CppOriginalName {
     /// wrapper, whose `PlacementNew` body names the type from its
     /// `QualifiedName`, and needing that wrapper is also what suppresses the
     /// `#[cxx_name]` this would otherwise produce.
-    pub(crate) fn from_type_name_for_constructor(name: String) -> Self {
+    pub(crate) const fn from_type_name_for_constructor(name: String) -> Self {
         Self(name)
     }
 
@@ -174,7 +174,7 @@ impl CppOriginalName {
 
     /// Used for diagnostics early in function analysis before we establish
     /// the correct naming.
-    pub(crate) fn diagnostic_display_name(&self) -> &String {
+    pub(crate) const fn diagnostic_display_name(&self) -> &String {
         &self.0
     }
 
@@ -202,7 +202,7 @@ impl CppOriginalName {
         Self(name.to_string())
     }
 
-    /// Determines whether we need to generate a cxxbridge::name attribute
+    /// Determines whether we need to generate a `cxxbridge::name` attribute
     pub(crate) fn does_not_match_cxxbridge_name(
         &self,
         cxxbridge_name: &crate::minisyn::Ident,
@@ -224,7 +224,7 @@ impl CppOriginalName {
 /// emits the alias as a plain typedef, which has lost the parameters that
 /// naming the alias in C++ still requires.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct AliasTemplateParams {
+pub struct AliasTemplateParams {
     pub(crate) declared: usize,
     pub(crate) type_params: usize,
 }
@@ -236,7 +236,7 @@ pub(crate) struct AliasTemplateParams {
 /// member of it survives only as accessors over that unit. So this is the only
 /// channel which says anything at all about a bitfield's own type.
 #[derive(Debug, Clone)]
-pub(crate) struct DataMember {
+pub struct DataMember {
     /// The name of the Rust field bindgen generates for the member, or of the
     /// accessors where it is a bitfield. `None` for an unnamed bitfield.
     pub(crate) name: Option<String>,
@@ -268,7 +268,7 @@ pub(crate) struct DataMember {
 /// generate - so this is the only thing which says a class template has any
 /// member functions at all, and the only place their signatures are to be had.
 #[derive(Debug, Clone)]
-pub(crate) struct TemplateMemberFunction {
+pub struct TemplateMemberFunction {
     /// The name bindgen would have generated the function under: the C++ name
     /// with a destructor's `~` traded for a `_destructor` suffix, and with the
     /// rename `generated_name_override` asks for taken off again.
@@ -306,7 +306,7 @@ pub(crate) struct TemplateMemberFunction {
 /// rendered it. The receiver is not among the arguments - see
 /// [`TemplateMemberFunction::is_const`].
 #[derive(Debug, Clone)]
-pub(crate) struct TemplateMemberSignature {
+pub struct TemplateMemberSignature {
     /// Each parameter as bindgen writes one in the `extern "C"` block it
     /// generates for a member it can generate: `arg1: *const root::Foo`.
     pub(crate) arguments: Vec<String>,
@@ -328,7 +328,7 @@ pub(crate) struct TemplateMemberSignature {
 /// own template parameters, which nothing outside it can write, and rendering
 /// only the ones which do not would be a feature of its own.
 #[derive(Debug, Clone)]
-pub(crate) struct MemberFunctionTemplate {
+pub struct MemberFunctionTemplate {
     /// The member's name, as C++ spells it. No rename has to come off this one:
     /// bindgen makes no item for such a member, so `generated_name_override`
     /// was never asked about it.
@@ -351,7 +351,7 @@ pub(crate) struct MemberFunctionTemplate {
 /// rest, this is the only thing which says such a member exists, and what a
 /// note about it stands on.
 #[derive(Debug, Clone)]
-pub(crate) struct ConversionFunction {
+pub struct ConversionFunction {
     /// What the function converts to, as libclang spells the type the
     /// declaration wrote: a C++ spelling, used for names and messages and
     /// never written into generated C++.
@@ -368,7 +368,7 @@ pub(crate) struct ConversionFunction {
 /// the rest, this is the only thing which says a class is callable, and what a
 /// note about it stands on.
 #[derive(Debug, Clone)]
-pub(crate) struct CallOperator {
+pub struct CallOperator {
     /// How many parameters C++ declared, which is what tells one overload of
     /// `operator()` from another. Not how many a call must pass: a parameter
     /// may have a default argument.
@@ -387,7 +387,7 @@ struct NameAndParent {
 
 /// The base classes bindgen reported for one type.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct BaseClasses {
+pub struct BaseClasses {
     /// The bases whose identifier resolved to a name autocxx knows.
     pub(crate) named: Vec<BaseClass>,
     /// Whether any base did not. bindgen reports a base by the identifier of
@@ -402,7 +402,7 @@ pub(crate) struct BaseClasses {
 
 /// A base class of some type, as bindgen reported it.
 #[derive(Debug, Clone)]
-pub(crate) struct BaseClass {
+pub struct BaseClass {
     pub(crate) name: QualifiedName,
     /// Whether C++ inherits it virtually. Such a base sits at no fixed offset
     /// within the derived class, so the derived class's layout is not the
@@ -418,7 +418,7 @@ pub(crate) struct BaseClass {
 /// libclang reports a proper subset of the declarations such a using-
 /// declaration introduces and bindgen therefore reports none of them.
 #[derive(Debug, Clone)]
-pub(crate) struct UsingDeclaration {
+pub struct UsingDeclaration {
     /// The name the declaration introduces into the class. For an inherited
     /// constructor - `using Base::Base;` - clang names the declaration after
     /// the derived class, so this is the derived class's own name.
@@ -435,7 +435,7 @@ pub(crate) struct UsingDeclaration {
 /// reported it: every function, function template and using-declaration
 /// declared there or in a namespace inline in it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct NamespaceScopeName {
+pub struct NamespaceScopeName {
     /// How many declarations there are, a function declared more than once
     /// counting once.
     pub(crate) declarations: usize,
@@ -453,7 +453,7 @@ pub(crate) struct NamespaceScopeName {
 /// What bindgen reported about the member functions of one name in a class
 /// which may stop their addresses being taken.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct MemberAddressFacts {
+pub struct MemberAddressFacts {
     /// The names of the attributes on them and their parameters.
     pub(crate) attributes: Vec<String>,
     /// Whether any is `consteval`.
@@ -470,7 +470,7 @@ impl MemberAddressFacts {
 /// A specialization of `std::hash`, `std::less` or `std::equal_to` which may
 /// apply to an enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FunctorSpecialization {
+pub struct FunctorSpecialization {
     pub(crate) functor: StandardFunctor,
     /// Whether it was reported for the enum, rather than being a partial
     /// specialization, or one over an unknown type, which cannot be ruled out
@@ -493,7 +493,7 @@ struct ReportedBase {
 /// The various accessor methods here return `None` if a
 /// given `QualifiedName` can't be found, because bindgen only tells us
 /// information when it actually has it.
-pub(crate) struct UnindexedParseCallbackResults {
+pub struct UnindexedParseCallbackResults {
     original_names: HashMap<DiscoveredItemId, CppOriginalName>,
     virtuals: HashMap<DiscoveredItemId, Virtualness>,
     root_mod: Option<DiscoveredItemId>,
@@ -753,7 +753,7 @@ impl UnindexedParseCallbackResults {
 /// throw anything", and a consumer reproducing that on an override would write
 /// one looser than the method it overrides - which is ill-formed, so the build
 /// breaks rather than the binding being wrong.
-fn resolve_exception_specification(
+const fn resolve_exception_specification(
     specifications: ExceptionSpecifications,
     part_of_the_type: bool,
 ) -> ExceptionSpecification {
@@ -765,7 +765,7 @@ fn resolve_exception_specification(
 
 /// A version of [`UnindexedParseCallbackResults`] with an index constructed
 /// for efficient access.
-pub(crate) struct ParseCallbackResults {
+pub struct ParseCallbackResults {
     results: UnindexedParseCallbackResults,
     /// Whether the standard the headers were parsed at makes a function's
     /// exception specification part of its type, which is what decides whether
@@ -785,7 +785,7 @@ pub(crate) struct ParseCallbackResults {
 
 impl ParseCallbackResults {
     fn get_item_by_parentage(&self, search_key: &NameAndParent) -> Option<DiscoveredItemId> {
-        self.index.get(search_key).cloned()
+        self.index.get(search_key).copied()
     }
 
     pub(crate) fn get_fn_original_name(&self, name: &QualifiedName) -> Option<CppOriginalName> {
@@ -800,7 +800,7 @@ impl ParseCallbackResults {
 
     pub(crate) fn get_virtualness(&self, name: &QualifiedName) -> Option<Virtualness> {
         self.id_by_name(name)
-            .and_then(|id| self.results.virtuals.get(&id).cloned())
+            .and_then(|id| self.results.virtuals.get(&id).copied())
     }
 
     fn id_by_name(&self, name: &QualifiedName) -> Option<DiscoveredItemId> {
@@ -814,7 +814,7 @@ impl ParseCallbackResults {
             })
     }
 
-    fn get_root_mod(&self) -> DiscoveredItemId {
+    const fn get_root_mod(&self) -> DiscoveredItemId {
         self.results
             .root_mod
             .expect("Root mod not yet reported by bindgen")
@@ -838,8 +838,7 @@ impl ParseCallbackResults {
                     self.results
                         .original_names
                         .get(&current)
-                        .map(|cpp| cpp.for_validation().to_string())
-                        .unwrap_or_else(|| name.clone()),
+                        .map_or_else(|| name.clone(), |cpp| cpp.for_validation().to_string()),
                 );
                 match self.results.mods_for_items.get(&current) {
                     Some(parent) => current = *parent,
@@ -885,13 +884,13 @@ impl ParseCallbackResults {
 
     pub(crate) fn get_cpp_visibility(&self, name: &QualifiedName) -> Visibility {
         self.id_by_name(name)
-            .and_then(|id| self.results.visibility.get(&id).cloned())
+            .and_then(|id| self.results.visibility.get(&id).copied())
             .unwrap_or(Visibility::Public)
     }
 
     pub(crate) fn special_member_kind(&self, name: &QualifiedName) -> Option<SpecialMemberKind> {
         self.id_by_name(name)
-            .and_then(|id| self.results.special_member_kinds.get(&id).cloned())
+            .and_then(|id| self.results.special_member_kinds.get(&id).copied())
     }
 
     /// What C++ says a method is. `None` means bindgen reported no kind for
@@ -899,7 +898,7 @@ impl ParseCallbackResults {
     /// or one autocxx synthesized and bindgen never saw.
     pub(crate) fn get_method_kind(&self, name: &QualifiedName) -> Option<MethodKind> {
         self.id_by_name(name)
-            .and_then(|id| self.results.method_kinds.get(&id).cloned())
+            .and_then(|id| self.results.method_kinds.get(&id).copied())
     }
 
     /// Whether C++ declared a member function with a C++23 explicit object
@@ -988,13 +987,12 @@ impl ParseCallbackResults {
     ) -> ExceptionSpecification {
         self.id_by_name(name)
             .and_then(|id| self.results.exception_specifications.get(&id).copied())
-            .map(|specifications| {
+            .map_or(ExceptionSpecification::None, |specifications| {
                 resolve_exception_specification(
                     specifications,
                     self.exception_specifications_are_part_of_the_type,
                 )
             })
-            .unwrap_or(ExceptionSpecification::None)
     }
 
     /// What C++ marked a function `[[deprecated]]` with, or `None` where it
@@ -1018,7 +1016,7 @@ impl ParseCallbackResults {
 
     pub(crate) fn get_deleted_or_defaulted(&self, name: &QualifiedName) -> Option<Explicitness> {
         self.id_by_name(name)
-            .and_then(|id| self.results.explicitness.get(&id).cloned())
+            .and_then(|id| self.results.explicitness.get(&id).copied())
     }
 
     /// `None` if bindgen did not report this item as an alias template, which
@@ -1028,7 +1026,7 @@ impl ParseCallbackResults {
         name: &QualifiedName,
     ) -> Option<AliasTemplateParams> {
         self.id_by_name(name)
-            .and_then(|id| self.results.alias_templates.get(&id).cloned())
+            .and_then(|id| self.results.alias_templates.get(&id).copied())
     }
 
     /// The C++ data members of a struct or union, in declaration order.
@@ -1054,8 +1052,7 @@ impl ParseCallbackResults {
 
     pub(crate) fn discards_template_param(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
-            .map(|id| self.results.discards_template_param.contains(&id))
-            .unwrap_or_default()
+            .is_some_and(|id| self.results.discards_template_param.contains(&id))
     }
 
     /// Whether C++ declared this enumeration `enum class` or `enum struct`.
@@ -1067,8 +1064,7 @@ impl ParseCallbackResults {
     /// unscoped enum's are.
     pub(crate) fn is_scoped_enum(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
-            .map(|id| self.results.scoped_enums.contains(&id))
-            .unwrap_or_default()
+            .is_some_and(|id| self.results.scoped_enums.contains(&id))
     }
 
     /// The underlying type of this enum, where bindgen wrote it out as one.
@@ -1242,7 +1238,7 @@ impl ParseCallbackResults {
 }
 
 #[derive(Debug)]
-pub(crate) struct AutocxxParseCallbacks {
+pub struct AutocxxParseCallbacks {
     pub(crate) rebuild_dependency_recorder: Option<Box<dyn RebuildDependencyRecorder>>,
     pub(crate) results: Rc<RefCell<UnindexedParseCallbackResults>>,
 }
@@ -1268,7 +1264,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         }
     }
 
-    fn generated_name_override(&self, _item_info: ItemInfo<'_>) -> Option<String> {
+    fn generated_name_override(&self, item_info: ItemInfo<'_>) -> Option<String> {
         // We rename all functions in the original bindgen mod because
         // we will generate alternative implementations instead. We still need
         // to retain the functions so that we can detect them as we
@@ -1278,8 +1274,8 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         // namespace. But for methods, we have no way to avoid conflicts
         // if we generate an alternative implementation of a method
         // with a given name.
-        match _item_info.kind {
-            ItemKind::Function => Some(format!("{}_bindgen_original", _item_info.name)),
+        match item_info.kind {
+            ItemKind::Function => Some(format!("{}_bindgen_original", item_info.name)),
             _ => None,
         }
     }
@@ -1310,7 +1306,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             let original_name = strip_bindgen_original_suffix(original_name);
             results
                 .original_names
-                .insert(id, CppOriginalName(original_name.to_string()));
+                .insert(id, CppOriginalName(original_name));
         }
         if let Some(namespace_mod) = namespace_mod {
             results.mods_for_items.insert(id, namespace_mod);
@@ -1591,7 +1587,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .push(TemplateMemberFunction {
                 // bindgen reports the name under which it would have emitted
                 // the function, which `generated_name_override` above renamed.
-                name: strip_bindgen_original_suffix(member.name).to_string(),
+                name: strip_bindgen_original_suffix(member.name),
                 kind: member.kind,
                 is_const: member.is_const,
                 visibility: member.visibility,

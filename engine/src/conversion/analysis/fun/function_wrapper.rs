@@ -32,7 +32,7 @@ use syn::{parse_quote, Type, TypePtr, TypeReference};
 /// every one of them a potential panic. Derived once, here, they are ordinary
 /// fields and every reader of them is a total function.
 #[derive(Clone, Debug)]
-pub(crate) struct BridgePointer {
+pub struct BridgePointer {
     pointee: crate::minisyn::Type,
     mutable: bool,
 }
@@ -62,7 +62,7 @@ impl BridgePointer {
     }
 
     /// Whether it is a `*mut`, as opposed to a `*const`.
-    pub(crate) fn is_mut(&self) -> bool {
+    pub(crate) const fn is_mut(&self) -> bool {
         self.mutable
     }
 
@@ -88,7 +88,7 @@ impl BridgePointer {
 /// rather than a `syn::Type` match with nothing to say when it does not
 /// match.
 #[derive(Clone, Debug)]
-pub(crate) enum PointerCppConversion {
+pub enum PointerCppConversion {
     /// C++ takes the pointer exactly as the bridge declares it. Only the Rust
     /// side has anything to do.
     None,
@@ -138,7 +138,7 @@ impl PointerCppConversion {
     ///
     /// `None` where there is no such thing - see
     /// [`TypeConversionPolicy::inverse`].
-    fn inverse(&self) -> Option<Self> {
+    const fn inverse(&self) -> Option<Self> {
         Some(match self {
             // Changes no type, so has no opposite to perform on the way back.
             Self::None => Self::None,
@@ -171,7 +171,7 @@ impl PointerCppConversion {
 /// `CppRef` and `CppMutRef`. See [`PointerCppConversion`] for where they get
 /// it.
 #[derive(Clone, Debug)]
-pub(crate) enum PointerRustConversion {
+pub enum PointerRustConversion {
     /// The pointer crosses as it is.
     None,
     FromPinMaybeUninitToPtr,
@@ -199,7 +199,7 @@ pub(crate) enum PointerRustConversion {
 /// this parameter alone" - see the copy constructor's source parameter, which
 /// has to stay a `&T` even under `ReferencesWrappedAllFunctionsSafe`.
 #[derive(Clone, Debug)]
-pub(crate) enum ForcedRustConversion {
+pub enum ForcedRustConversion {
     Pointer(PointerRustConversion),
     Identity,
 }
@@ -207,7 +207,7 @@ pub(crate) enum ForcedRustConversion {
 impl ForcedRustConversion {
     /// This conversion, for a parameter the `cxx::bridge` carries as a
     /// pointer.
-    pub(crate) fn on_pointer(self) -> PointerRustConversion {
+    pub(crate) const fn on_pointer(self) -> PointerRustConversion {
         match self {
             Self::Pointer(conversion) => conversion,
             Self::Identity => PointerRustConversion::None,
@@ -231,7 +231,7 @@ impl ForcedRustConversion {
 
 /// What C++ does with a bridge type which nothing takes apart.
 #[derive(Clone, Debug)]
-pub(crate) enum WholeCppConversion {
+pub enum WholeCppConversion {
     None,
     Move,
     /// Hand a by-value parameter on to the real function with
@@ -254,7 +254,7 @@ pub(crate) enum WholeCppConversion {
     /// `direct_new` spells the wrapper's body `std::unique_ptr<T>(new
     /// T(call))` rather than `std::make_unique<T>(call)`, so that the call's
     /// result initializes the new object without a move (guaranteed from
-    /// C++17). Set for a std::map specialization only, whose move constructor
+    /// C++17). Set for a `std::map` specialization only, whose move constructor
     /// allocates on MSVC.
     FromValueToUniquePtr {
         direct_new: bool,
@@ -301,7 +301,7 @@ pub(crate) enum WholeCppConversion {
 /// boxed closure, an `extern "Rust"` trampoline calling it and a copyable C++
 /// callable which owns the holder and calls the trampoline.
 #[derive(Clone, Debug)]
-pub(crate) struct ClosureGlue {
+pub struct ClosureGlue {
     /// The holder's name; the trampoline and the callable are named after it.
     /// Unique to the bridge, so two bridges with one signature still link.
     pub(crate) holder: String,
@@ -328,7 +328,7 @@ impl ClosureGlue {
     /// Whether the closure returns a raw pointer, which C++ goes on to use:
     /// that makes passing the closure `unsafe`, as passing C++ a raw
     /// pointer is.
-    pub(crate) fn returns_pointer(&self) -> bool {
+    pub(crate) const fn returns_pointer(&self) -> bool {
         matches!(&self.ret, Some(crate::minisyn::Type(Type::Ptr(_))))
     }
 
@@ -361,7 +361,7 @@ impl ClosureGlue {
 /// signature with their context in different places need different
 /// trampolines.
 #[derive(Clone, Debug)]
-pub(crate) struct ContextGlue {
+pub struct ContextGlue {
     /// The callback's whole signature, the context included.
     pub(crate) glue: ClosureGlue,
     /// Which of the callback's parameters the context arrives in.
@@ -409,7 +409,7 @@ impl ContextGlue {
         self.role(&format!("_destroy{}", self.destroy_suffix()))
     }
 
-    fn destroy_suffix(&self) -> &'static str {
+    const fn destroy_suffix(&self) -> &'static str {
         match &self.destroy {
             Some(crate::minisyn::Type(Type::Ptr(ptr)))
                 if !matches!(ptr.mutability, syn::PointerMutability::Mut(_)) =>
@@ -421,14 +421,14 @@ impl ContextGlue {
     }
 
     /// Whether the closure returns a raw pointer, which C++ goes on to use.
-    pub(crate) fn returns_pointer(&self) -> bool {
+    pub(crate) const fn returns_pointer(&self) -> bool {
         self.glue.returns_pointer()
     }
 }
 
 impl WholeCppConversion {
     /// As [`PointerCppConversion::inverse`].
-    fn inverse(&self) -> Option<Self> {
+    const fn inverse(&self) -> Option<Self> {
         Some(match self {
             // `None` changes no type and has nothing to undo.
             //
@@ -483,7 +483,7 @@ impl WholeCppConversion {
 
 /// What Rust does with a bridge type which nothing takes apart.
 #[derive(Clone, Debug)]
-pub(crate) enum WholeRustConversion {
+pub enum WholeRustConversion {
     None,
     FromStr,
     /// Lend the bytes of whatever the caller passed - a `&str`, a `&[u8]`, a
@@ -557,10 +557,10 @@ fn reference_return_as_pointer(ty: &Type) -> Result<BridgePointer, ConvertErrorF
 
 /// A policy for converting types. Conversion may occur on both the Rust and
 /// C++ side. The most complex example is a C++ function which takes
-/// std::string by value, which might do this:
+/// `std::string` by value, which might do this:
 /// * Client Rust code: `&str`
 /// * Rust wrapper function: converts `&str` to `UniquePtr<CxxString>`
-/// * cxx::bridge mod: refers to `UniquePtr<CxxString>`
+/// * `cxx::bridge` mod: refers to `UniquePtr<CxxString>`
 /// * C++ wrapper function converts `std::unique_ptr<std::string>` to just
 ///   `std::string`
 /// * Finally, the actual C++ API receives a `std::string` by value.
@@ -579,7 +579,7 @@ fn reference_return_as_pointer(ty: &Type) -> Result<BridgePointer, ConvertErrorF
 /// built without one; the rest live in [`Self::Whole`], which holds the type
 /// and hands it on entire.
 #[derive(Clone, Debug)]
-pub(crate) enum TypeConversionPolicy {
+pub enum TypeConversionPolicy {
     /// A raw pointer, kept as the pointee and the mutability so that the
     /// conversions which read those can. Not every pairing here does read
     /// them, since an ordinary `T*` parameter which neither side converts is a
@@ -615,7 +615,7 @@ impl TypeConversionPolicy {
     }
 
     /// A conversion of a pointer which one side or the other reads.
-    pub(crate) fn pointer(
+    pub(crate) const fn pointer(
         pointer: BridgePointer,
         cpp: PointerCppConversion,
         rust: PointerRustConversion,
@@ -643,9 +643,9 @@ impl TypeConversionPolicy {
     /// The value of a C++ function which returns a reference, under
     /// `ReferencesWrappedAllFunctionsSafe`, which wants Rust to receive a
     /// `CppRef`/`CppMutRef` rather than the raw pointer the bridge carries.
-    pub(crate) fn return_reference_into_wrapper(ty: Type) -> Result<Self, ConvertErrorFromCpp> {
+    pub(crate) fn return_reference_into_wrapper(ty: &Type) -> Result<Self, ConvertErrorFromCpp> {
         Ok(Self::pointer(
-            reference_return_as_pointer(&ty)?,
+            reference_return_as_pointer(ty)?,
             PointerCppConversion::FromReferenceToPointer,
             PointerRustConversion::FromPointerToReferenceWrapper,
         ))
@@ -666,11 +666,11 @@ impl TypeConversionPolicy {
     /// referent, which is what the extra `&` means, is between the override
     /// and the header it is implementing, exactly as it is in C++.
     pub(crate) fn return_rvalue_reference(
-        ty: Type,
+        ty: &Type,
         wrap: bool,
     ) -> Result<Self, ConvertErrorFromCpp> {
         Ok(Self::pointer(
-            reference_return_as_pointer(&ty)?,
+            reference_return_as_pointer(ty)?,
             PointerCppConversion::FromRValueReferenceToPointer,
             if wrap {
                 PointerRustConversion::FromPointerToReferenceWrapper
@@ -806,7 +806,7 @@ impl TypeConversionPolicy {
 
     /// Whether this parameter is a function pointer, by either entry point,
     /// or this return one.
-    pub(crate) fn is_function_pointer(&self) -> bool {
+    pub(crate) const fn is_function_pointer(&self) -> bool {
         matches!(
             self,
             Self::Whole {
@@ -836,7 +836,7 @@ impl TypeConversionPolicy {
         )
     }
 
-    /// A std::map specialization returned by value: see
+    /// A `std::map` specialization returned by value: see
     /// [`WholeCppConversion::FromValueToUniquePtr`].
     pub(crate) fn new_map_to_unique_ptr(ty: Type) -> Self {
         Self::whole(
@@ -867,7 +867,7 @@ impl TypeConversionPolicy {
     /// conversion is Rust-side only: without one, cxx takes the address of the
     /// C++ function against a bridge signature which cannot spell the
     /// qualifier.
-    pub(crate) fn pointee_was_volatile(&self) -> bool {
+    pub(crate) const fn pointee_was_volatile(&self) -> bool {
         matches!(
             self,
             Self::Pointer {
@@ -877,7 +877,7 @@ impl TypeConversionPolicy {
         )
     }
 
-    pub(crate) fn cpp_work_needed(&self) -> bool {
+    pub(crate) const fn cpp_work_needed(&self) -> bool {
         match self {
             Self::Pointer { cpp, .. } => !matches!(cpp, PointerCppConversion::None),
             Self::Whole { cpp, .. } => !matches!(
@@ -921,7 +921,7 @@ impl TypeConversionPolicy {
         }
     }
 
-    pub(crate) fn rust_work_needed(&self) -> bool {
+    pub(crate) const fn rust_work_needed(&self) -> bool {
         match self {
             Self::Pointer { rust, .. } => !matches!(rust, PointerRustConversion::None),
             Self::Whole { rust, .. } => !matches!(rust, WholeRustConversion::None),
@@ -955,7 +955,7 @@ impl TypeConversionPolicy {
         })
     }
 
-    pub(crate) fn bridge_unsafe_needed(&self) -> bool {
+    pub(crate) const fn bridge_unsafe_needed(&self) -> bool {
         match self {
             Self::Pointer { rust, .. } => matches!(
                 rust,
@@ -971,7 +971,7 @@ impl TypeConversionPolicy {
         }
     }
 
-    pub(crate) fn is_placement_parameter(&self) -> bool {
+    pub(crate) const fn is_placement_parameter(&self) -> bool {
         matches!(
             self,
             Self::Pointer {
@@ -998,7 +998,7 @@ impl TypeConversionPolicy {
         }
     }
 
-    pub(crate) fn populate_return_value(&self) -> bool {
+    pub(crate) const fn populate_return_value(&self) -> bool {
         !matches!(
             self,
             Self::Whole {
@@ -1023,7 +1023,7 @@ impl TypeConversionPolicy {
     /// Whether this parameter reaches Rust as an `impl ValueParam<T>`, which
     /// borrows the caller's value for the duration of the call and so counts
     /// as a reference when working out lifetimes.
-    pub(crate) fn is_value_param(&self) -> bool {
+    pub(crate) const fn is_value_param(&self) -> bool {
         matches!(
             self,
             Self::Whole {
@@ -1035,7 +1035,7 @@ impl TypeConversionPolicy {
 
     /// Whether this parameter reaches Rust as one of the reference wrappers of
     /// `ReferencesWrappedAllFunctionsSafe`.
-    pub(crate) fn takes_reference_wrapper(&self) -> bool {
+    pub(crate) const fn takes_reference_wrapper(&self) -> bool {
         matches!(
             self,
             Self::Pointer {
@@ -1046,7 +1046,7 @@ impl TypeConversionPolicy {
     }
 
     /// Whether this return value reaches Rust as one of those wrappers.
-    pub(crate) fn returns_reference_wrapper(&self) -> bool {
+    pub(crate) const fn returns_reference_wrapper(&self) -> bool {
         matches!(
             self,
             Self::Pointer {
@@ -1068,7 +1068,7 @@ fn unique_ptr_of(innerty: &crate::minisyn::Type) -> Type {
 /// converted to so that codegen spells it with the name map it emits names
 /// with.
 #[derive(Clone, Debug)]
-pub(crate) enum DeclaredCppType {
+pub enum DeclaredCppType {
     Plain(crate::minisyn::Type),
     /// Spelled by analysis already, every name qualified from the global
     /// namespace: a function pointer, whose C++ type comes from bindgen.
@@ -1086,7 +1086,7 @@ pub(crate) enum DeclaredCppType {
 /// exact spelling; see `FnAnalysis::member_signature`. A free or static
 /// function's has neither qualifier.
 #[derive(Clone, Debug)]
-pub(crate) struct MemberSignature {
+pub struct MemberSignature {
     pub(crate) ret: Option<DeclaredCppType>,
     pub(crate) params: Vec<DeclaredCppType>,
     pub(crate) is_const: bool,
@@ -1097,7 +1097,7 @@ pub(crate) struct MemberSignature {
 
 /// Why a member function's type has no exact spelling.
 #[derive(Clone, Debug)]
-pub(crate) enum InexactSignature {
+pub enum InexactSignature {
     NoReceiver,
     VolatileMember,
     RValueQualified,
@@ -1130,7 +1130,7 @@ impl std::fmt::Display for InexactSignature {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum CppFunctionBody {
+pub enum CppFunctionBody {
     FunctionCall(Namespace, CppEffectiveName),
     /// A call through a pointer to function whose type is the callee's own
     /// signature, the way cxx calls a function it binds directly. The pointer's
@@ -1255,7 +1255,7 @@ pub(crate) enum CppFunctionBody {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum CppFunctionKind {
+pub enum CppFunctionKind {
     Function,
     Method,
     Constructor,
@@ -1282,7 +1282,7 @@ pub(crate) enum CppFunctionKind {
 /// called `autocxx_gen_this` produces a shim declaring that name twice, which
 /// C++ rejects with "redefinition of parameter". Nothing detects or renames
 /// around that collision today.
-pub(crate) const RECEIVER_ARG_NAME: &str = "autocxx_gen_this";
+pub const RECEIVER_ARG_NAME: &str = "autocxx_gen_this";
 
 /// The exception specification a generated C++ declaration carries.
 ///
@@ -1292,7 +1292,7 @@ pub(crate) const RECEIVER_ARG_NAME: &str = "autocxx_gen_this";
 /// function which can throw turns a propagating exception into a call to
 /// `std::terminate`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CppExceptionSpecification {
+pub enum CppExceptionSpecification {
     /// Write no specification.
     None,
     /// Write `noexcept`.
@@ -1300,7 +1300,7 @@ pub(crate) enum CppExceptionSpecification {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct CppFunction {
+pub struct CppFunction {
     pub(crate) payload: CppFunctionBody,
     pub(crate) wrapper_function_name: crate::minisyn::Ident,
     /// Read only from the `CppFunction` a subclass method carries:
@@ -1559,7 +1559,7 @@ mod tests {
             );
         }
         for policy in whole_policies() {
-            assert!(!spelt(&policy.cxxbridge_type()).is_empty());
+            assert_ne!(spelt(&policy.cxxbridge_type()), "");
         }
     }
 

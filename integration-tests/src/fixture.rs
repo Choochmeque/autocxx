@@ -8,6 +8,7 @@
 
 //! Builds a fixture as a cargo package of its own and runs it.
 
+use std::fmt::Write as _;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -27,10 +28,10 @@ const FIXTURE_NAME: &str = "autocxx-fixture";
 
 /// Opens the report of a fixture that built and then failed when run. Tests
 /// match on it to tell a runtime failure from a build failure.
-pub(crate) const RUN_FAILED: &str = "Test case failed at runtime";
+pub const RUN_FAILED: &str = "Test case failed at runtime";
 
 /// One fixture build: what to build, and where.
-pub(crate) struct FixtureBuild<'a> {
+pub struct FixtureBuild<'a> {
     pub(crate) rs_path: &'a Path,
     pub(crate) rustflags: &'a [OsString],
     /// Directory holding the staged library, for the fixture's link search.
@@ -167,7 +168,7 @@ struct BuildMessages {
 
 impl BuildMessages {
     fn parse(stdout: &str) -> Self {
-        let mut messages = BuildMessages::default();
+        let mut messages = Self::default();
         for line in stdout.lines() {
             let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
                 messages.other.push(line.to_owned());
@@ -223,9 +224,9 @@ fn run_failure_report(
         let content = String::from_utf8_lossy(content);
         let content = content.trim_end();
         if content.is_empty() {
-            report.push_str(&format!("\n{name}: (empty)\n"));
+            let _ = writeln!(report, "\n{name}: (empty)");
         } else {
-            report.push_str(&format!("\n{name}:\n{content}\n"));
+            let _ = writeln!(report, "\n{name}:\n{content}");
         }
     }
     report
@@ -313,7 +314,7 @@ fn compose_base_manifest(
     manifest.insert("package".into(), Value::Table(fixture_package));
     manifest.insert("dependencies".into(), Value::Table(dependencies));
     if let Some(Value::Table(mut targets)) = deps.remove("target") {
-        for (_, target) in targets.iter_mut() {
+        for (_, target) in &mut targets {
             if let Value::Table(target) = target {
                 let merged = merged_dependencies(target, deps_dir)?;
                 target.clear();
@@ -332,7 +333,7 @@ fn compose_base_manifest(
     }
     manifest.insert("workspace".into(), Value::Table(fixture_workspace));
     if let Some(Value::Table(mut patch)) = workspace.remove("patch") {
-        for (_, registry) in patch.iter_mut() {
+        for (_, registry) in &mut patch {
             if let Value::Table(registry) = registry {
                 absolute_paths(registry, workspace_root)?;
             }

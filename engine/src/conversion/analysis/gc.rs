@@ -36,20 +36,20 @@ use super::{
 /// 1) We simplify some struct to be non-POD. In this case, we'll
 ///    discard all the fields within it. Those fields can be, and
 ///    in fact often _are_, stuff which we have trouble converting
-///    e.g. std::string or std::string::value_type or
-///    my_derived_thing<std::basic_string::value_type> or some
+///    e.g. `std::string` or `std::string::value_type` or
+///    `my_derived_thing<std::basic_string::value_type>` or some
 ///    other permutation. In such cases, we want to discard those
 ///    field types with prejudice.
 /// 2) block! may be used to ban certain APIs. This often eliminates
 ///    some methods from a given struct/class. In which case, we
 ///    don't care about the other parameter types passed into those
 ///    APIs either.
-pub(crate) fn filter_apis_by_following_edges_from_allowlist(
+pub fn filter_apis_by_following_edges_from_allowlist(
     apis: ApiVec<FnPhase>,
     config: &IncludeCppConfig,
     iterable_roots: &[QualifiedName],
 ) -> ApiVec<FnPhase> {
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     // A concrete template instantiation the user declared `instantiable!` is
     // named by a directive as surely as an allowlisted class is: the name
     // autocxx gave the instantiation is its own invention rather than anything
@@ -205,7 +205,7 @@ fn needed_for(
 /// smart-pointer support of its own, or a type another block binds. Any
 /// other concrete type is named per bridge too, but brings `UniquePtr`
 /// support which instantiates its destructor.
-fn binds_alike_in_every_block(api: &Api<FnPhase>) -> bool {
+const fn binds_alike_in_every_block(api: &Api<FnPhase>) -> bool {
     matches!(
         api,
         Api::ConcreteType {

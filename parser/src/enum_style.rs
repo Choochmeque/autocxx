@@ -46,22 +46,24 @@ pub enum EnumStyle {
 impl EnumStyle {
     /// The spelling accepted inside `enum_style!` and emitted back out by
     /// [`ToTokens`].
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            EnumStyle::BitfieldEnum => "BitfieldEnum",
-            EnumStyle::NewtypeEnum => "NewtypeEnum",
-            EnumStyle::RustifiedEnum => "RustifiedEnum",
-            EnumStyle::RustifiedNonExhaustiveEnum => "RustifiedNonExhaustiveEnum",
+            Self::BitfieldEnum => "BitfieldEnum",
+            Self::NewtypeEnum => "NewtypeEnum",
+            Self::RustifiedEnum => "RustifiedEnum",
+            Self::RustifiedNonExhaustiveEnum => "RustifiedNonExhaustiveEnum",
         }
     }
 
     /// Every style a user may write, for diagnostics.
-    pub fn all() -> [EnumStyle; 4] {
+    #[must_use]
+    pub const fn all() -> [Self; 4] {
         [
-            EnumStyle::BitfieldEnum,
-            EnumStyle::NewtypeEnum,
-            EnumStyle::RustifiedEnum,
-            EnumStyle::RustifiedNonExhaustiveEnum,
+            Self::BitfieldEnum,
+            Self::NewtypeEnum,
+            Self::RustifiedEnum,
+            Self::RustifiedNonExhaustiveEnum,
         ]
     }
 
@@ -72,10 +74,11 @@ impl EnumStyle {
     /// re-exported with its associated constants intact if it is POD, so these
     /// styles require `generate_pod!` rather than `generate!`. See the
     /// `enum_style!` documentation.
-    pub fn is_newtype(&self) -> bool {
+    #[must_use]
+    pub const fn is_newtype(&self) -> bool {
         match self {
-            EnumStyle::BitfieldEnum | EnumStyle::NewtypeEnum => true,
-            EnumStyle::RustifiedEnum | EnumStyle::RustifiedNonExhaustiveEnum => false,
+            Self::BitfieldEnum | Self::NewtypeEnum => true,
+            Self::RustifiedEnum | Self::RustifiedNonExhaustiveEnum => false,
         }
     }
 
@@ -83,19 +86,17 @@ impl EnumStyle {
     /// `std::str::FromStr`: the caller wants the span-carrying `syn::Error`
     /// built in [`Parse`], not a stringly-typed one.
     fn from_name(name: &str) -> Option<Self> {
-        EnumStyle::all()
-            .into_iter()
-            .find(|style| style.as_str() == name)
+        Self::all().into_iter().find(|style| style.as_str() == name)
     }
 }
 
 impl Parse for EnumStyle {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
         let style_ident: Ident = input.parse()?;
-        EnumStyle::from_name(&style_ident.to_string()).ok_or_else(|| {
-            let known = EnumStyle::all()
+        Self::from_name(&style_ident.to_string()).ok_or_else(|| {
+            let known = Self::all()
                 .iter()
-                .map(|style| style.as_str())
+                .map(Self::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
             syn::Error::new(
@@ -120,7 +121,7 @@ impl ToTokens for EnumStyle {
 /// different styles is a parse error rather than a silent race between two
 /// `bindgen` builder calls.
 #[derive(Debug, Default)]
-pub(crate) struct EnumStyleMap(HashMap<String, EnumStyle>);
+pub struct EnumStyleMap(HashMap<String, EnumStyle>);
 
 impl std::hash::Hash for EnumStyleMap {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -132,7 +133,7 @@ impl std::hash::Hash for EnumStyleMap {
 }
 
 /// Why an `enum_style!` name was rejected.
-pub(crate) enum EnumStyleError {
+pub enum EnumStyleError {
     /// The same enum was already asked for in a different style.
     Conflict(EnumStyle),
     /// The name isn't a plain `::`-separated identifier path.

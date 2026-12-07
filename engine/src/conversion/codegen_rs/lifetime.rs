@@ -28,12 +28,12 @@ use syn::{
 /// 1) where the parameter is a Pin<&mut T>
 ///    and the return type is some kind of reference - because lifetime elision
 ///    is not smart enough to see inside a Pin.
-/// 2) as a workaround for https://github.com/dtolnay/cxx/issues/1024, where the
+/// 2) as a workaround for <https://github.com/dtolnay/cxx/issues/1024>, where the
 ///    input parameter is a non-POD type but the output reference is a POD or
 ///    built-in type
 /// 3) Any parameter is any form of reference, and we're returning an `impl New`
-///    3a) an 'impl ValueParam' counts as a reference.
-/// 4) If we're using CppRef<'a, T> as a param or return type
+///    3a) an `impl ValueParam` counts as a reference.
+/// 4) If we're using `CppRef<'a, T>` as a param or return type
 /// 5) a `returns_borrow_from!` directive named the parameter the return
 ///    borrows from, which has to be written down: elision would otherwise pick
 ///    the receiver, and pick it silently.
@@ -46,12 +46,12 @@ use syn::{
 /// function which has several would tie the result's life to all of them: the
 /// chainable setter it exists for would keep every key and value it was ever
 /// handed borrowed for as long as the returned reference lived.
-pub(crate) fn add_explicit_lifetime_if_necessary<'r>(
+pub fn add_explicit_lifetime_if_necessary<'r>(
     param_details: &[ArgumentAnalysis],
     mut params: Punctuated<FnArg, Comma>,
     ret_type: Cow<'r, ReturnType>,
     non_pod_types: &HashSet<QualifiedName>,
-    ret_conversion: &Option<TypeConversionPolicy>,
+    ret_conversion: Option<&TypeConversionPolicy>,
 ) -> (
     Option<TokenStream>,
     Punctuated<FnArg, Comma>,
@@ -70,9 +70,8 @@ pub(crate) fn add_explicit_lifetime_if_necessary<'r>(
         .iter()
         .any(|pd| pd.conversion.takes_reference_wrapper());
     let return_type_is_impl = return_type_is_impl(&ret_type);
-    let return_type_is_cppref = ret_conversion
-        .as_ref()
-        .is_some_and(TypeConversionPolicy::returns_reference_wrapper);
+    let return_type_is_cppref =
+        ret_conversion.is_some_and(TypeConversionPolicy::returns_reference_wrapper);
     let non_pod_ref_param = reference_parameter_is_non_pod_reference(&params, non_pod_types);
     let ret_type_pod = return_type_is_pod_or_known_type_reference(&ret_type, non_pod_types);
     let returning_impl_with_a_reference_param = return_type_is_impl && any_param_is_reference;
@@ -110,7 +109,7 @@ pub(crate) fn add_explicit_lifetime_if_necessary<'r>(
                 let mut new_path = typ.clone();
                 add_lifetime_to_pinned_reference(&mut new_path.path.segments)
                     .ok()
-                    .map(|_| ReturnType::Type(*rarrow, Box::new(Type::Path(new_path))))
+                    .map(|()| ReturnType::Type(*rarrow, Box::new(Type::Path(new_path))))
             }
             Type::ImplTrait(tyit) => {
                 let old_tyit = tyit.to_token_stream();
@@ -120,7 +119,7 @@ pub(crate) fn add_explicit_lifetime_if_necessary<'r>(
             }
             _ => None,
         },
-        _ => None,
+        ReturnType::Default => None,
     };
 
     match new_return_type {
@@ -242,7 +241,7 @@ fn reference_parameter_is_non_pod_reference(
             },
             _ => false,
         },
-        _ => false,
+        syn::FnArg::Receiver(_) => false,
     })
 }
 
@@ -261,7 +260,7 @@ fn return_type_is_pod_or_known_type_reference(
             },
             _ => false,
         },
-        _ => false,
+        ReturnType::Default => false,
     }
 }
 
@@ -306,10 +305,10 @@ fn add_lifetime_to_pinned_reference(
 }
 
 fn add_lifetime_to_reference(tyr: &mut syn::TypeReference) {
-    tyr.lifetime = Some(parse_quote! { 'a })
+    tyr.lifetime = Some(parse_quote! { 'a });
 }
 
 fn add_lifetime_to_impl_trait(tyit: &mut syn::TypeImplTrait) {
     tyit.bounds
-        .push(syn::TypeParamBound::Lifetime(parse_quote! { 'a }))
+        .push(syn::TypeParamBound::Lifetime(parse_quote! { 'a }));
 }

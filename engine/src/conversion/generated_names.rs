@@ -20,7 +20,7 @@ use itertools::Itertools;
 /// are made. After a base ending in `_` it is `<base>autocxx_underscored_<role>`:
 /// cxx refuses `__`, and `<base>autocxx_<role>` would be the companion of the
 /// base without the `_`.
-pub(crate) fn companion(base: &str, role: &str) -> String {
+pub fn companion(base: &str, role: &str) -> String {
     if base.ends_with('_') {
         format!("{base}{UNDERSCORED}_{role}")
     } else {
@@ -35,9 +35,7 @@ const UNDERSCORED: &str = "autocxx_underscored";
 /// `segments` joined by `_` without making a `__` where one segment ends in
 /// `_` or the next starts with one. Empty segments are left out. Two lists may join to the same name; the
 /// callers number whatever they have already handed out.
-pub(crate) fn join_without_double_underscores<'a>(
-    segments: impl IntoIterator<Item = &'a str>,
-) -> String {
+pub fn join_without_double_underscores<'a>(segments: impl IntoIterator<Item = &'a str>) -> String {
     let mut out = String::new();
     for segment in segments.into_iter().filter(|segment| !segment.is_empty()) {
         let segment = if out.is_empty() {
@@ -62,7 +60,7 @@ pub(crate) fn join_without_double_underscores<'a>(
 /// Cannot meet a name from C++, which [`is_reserved_for_holder_companions`]
 /// refuses, nor another holder's companion: no holder name ends in
 /// `_autocxx_<role>`, and no role contains `_autocxx_`.
-pub(crate) fn holder_companion(holder: &str, role: &str) -> String {
+pub fn holder_companion(holder: &str, role: &str) -> String {
     debug_assert!(!role.contains("_autocxx_"));
     companion(holder, role)
 }
@@ -70,7 +68,7 @@ pub(crate) fn holder_companion(holder: &str, role: &str) -> String {
 /// Whether `name`, from C++, lies where [`holder_companion`] names things:
 /// `AutocxxConcrete`, which every holder's name contains, and after it
 /// `_autocxx_`.
-pub(crate) fn is_reserved_for_holder_companions(name: &str) -> bool {
+pub fn is_reserved_for_holder_companions(name: &str) -> bool {
     name.find("AutocxxConcrete")
         .is_some_and(|at| name[at..].contains("_autocxx_"))
 }
@@ -78,13 +76,13 @@ pub(crate) fn is_reserved_for_holder_companions(name: &str) -> bool {
 /// `AutocxxClosure<n>_0x<hash>`: the holder of a bridge's `n`th closure
 /// signature, whose trampoline and C++ callable are its [`companion`]s.
 /// Cannot meet a name from C++, which [`is_reserved_for_closures`] refuses.
-pub(crate) fn closure_holder(config: &IncludeCppConfig, n: usize) -> String {
+pub fn closure_holder(config: &IncludeCppConfig, n: usize) -> String {
     per_bridge(config, &format!("AutocxxClosure{n}"))
 }
 
 /// Whether `name`, from C++, lies where [`closure_holder`] names things:
 /// `AutocxxClosure`, digits, then `_0x`.
-pub(crate) fn is_reserved_for_closures(name: &str) -> bool {
+pub fn is_reserved_for_closures(name: &str) -> bool {
     name.strip_prefix("AutocxxClosure").is_some_and(|rest| {
         let after_digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
         after_digits.len() < rest.len() && after_digits.starts_with("_0x")
@@ -95,25 +93,25 @@ pub(crate) fn is_reserved_for_closures(name: &str) -> bool {
 /// `<name>_0x<hash>`, for C++ symbols two bridges in one binary would
 /// otherwise share. Two bridges with an identical configuration still
 /// collide.
-pub(crate) fn per_bridge(config: &IncludeCppConfig, name: &str) -> String {
+pub fn per_bridge(config: &IncludeCppConfig, name: &str) -> String {
     config.uniquify_name_per_mod(name)
 }
 
 /// The C++ function making a `std::string` from Rust,
 /// `autocxx_make_string_0x<hash>`. The parser crate owns the spelling.
-pub(crate) fn make_string_function(config: &IncludeCppConfig) -> String {
+pub fn make_string_function(config: &IncludeCppConfig) -> String {
     config.get_makestring_name()
 }
 
 /// The C++ class template which reads a function's parameter and return types
 /// off its type, `autocxx_signature_0x<hash>`.
-pub(crate) fn signature_traits(config: &IncludeCppConfig) -> String {
+pub fn signature_traits(config: &IncludeCppConfig) -> String {
     per_bridge(config, "autocxx_signature")
 }
 
 /// The `n`th C++ check of a member function's signature,
 /// `autocxx_signature_check<n>_0x<hash>`.
-pub(crate) fn member_signature_check(config: &IncludeCppConfig, n: usize) -> String {
+pub fn member_signature_check(config: &IncludeCppConfig, n: usize) -> String {
     per_bridge(config, &format!("autocxx_signature_check{n}"))
 }
 
@@ -121,7 +119,7 @@ pub(crate) fn member_signature_check(config: &IncludeCppConfig, n: usize) -> Str
 /// 2048-character identifier limit, less the 65 characters cxx's
 /// `cxxbridge1$unique_ptr$<name>_autocxx_bridged_0x<hash>$release` adds,
 /// the most any identifier derived from the name does, less a margin of 63.
-pub(crate) const CONCRETE_TYPE_NAME_CAP: usize = 1920;
+pub const CONCRETE_TYPE_NAME_CAP: usize = 1920;
 
 /// A concrete type manufactured for `cpp_definition`, a C++ type cxx cannot
 /// spell: the definition flattened to one underscore between words, then
@@ -129,7 +127,7 @@ pub(crate) const CONCRETE_TYPE_NAME_CAP: usize = 1920;
 /// than [`CONCRETE_TYPE_NAME_CAP`]. Two definitions may flatten alike; the
 /// caller falls back to [`concrete_type_numbered`] or
 /// [`concrete_type_hashed`].
-pub(crate) fn concrete_type(cpp_definition: &str) -> String {
+pub fn concrete_type(cpp_definition: &str) -> String {
     let readable = readable_concrete_type(cpp_definition);
     if readable.len() > CONCRETE_TYPE_NAME_CAP {
         concrete_type_hashed(cpp_definition)
@@ -140,7 +138,7 @@ pub(crate) fn concrete_type(cpp_definition: &str) -> String {
 
 /// Whether [`concrete_type`] names `cpp_definition` by its hash, its
 /// flattened definition being too long.
-pub(crate) fn concrete_type_is_hashed_for_length(cpp_definition: &str) -> bool {
+pub fn concrete_type_is_hashed_for_length(cpp_definition: &str) -> bool {
     readable_concrete_type(cpp_definition).len() > CONCRETE_TYPE_NAME_CAP
 }
 
@@ -190,24 +188,24 @@ fn spell_references(cpp_definition: &str) -> String {
 
 /// `AutocxxConcrete<count>`: a written concrete type whose
 /// [`concrete_type`] is taken. Depends on declaration order.
-pub(crate) fn concrete_type_numbered(count: usize) -> String {
+pub fn concrete_type_numbered(count: usize) -> String {
     format!("AutocxxConcrete{count}")
 }
 
 /// `AutocxxConcrete_<hash>`: a canonical specialization whose
 /// [`concrete_type`] is taken, from its definition alone.
-pub(crate) fn concrete_type_hashed(cpp_definition: &str) -> String {
+pub fn concrete_type_hashed(cpp_definition: &str) -> String {
     format!("AutocxxConcrete_{:x}", stable_hash(&cpp_definition))
 }
 
 /// `<stem><n>`: the `n`th retry of a name which was taken.
-pub(crate) fn numbered(stem: &str, n: usize) -> String {
+pub fn numbered(stem: &str, n: usize) -> String {
     format!("{stem}{n}")
 }
 
 /// `<stem>_autocxx<n>`, or `<stem>autocxx_underscored<n>` after a stem ending
 /// in `_`: the `n`th retry of a bridge name which was taken.
-pub(crate) fn numbered_bridge_name(stem: &str, n: usize) -> String {
+pub fn numbered_bridge_name(stem: &str, n: usize) -> String {
     if stem.ends_with('_') {
         format!("{stem}{UNDERSCORED}{n}")
     } else {
@@ -218,26 +216,26 @@ pub(crate) fn numbered_bridge_name(stem: &str, n: usize) -> String {
 /// `<owner>_<member>`: a member filed as an item of its own, such as a
 /// method's stub or a subclass's copy of a superclass method. May equal a
 /// user's free item of that spelling.
-pub(crate) fn member_item(owner: &str, member: &str) -> String {
+pub fn member_item(owner: &str, member: &str) -> String {
     format!("{owner}_{member}")
 }
 
 /// The C++ class holding the copies a `throws!` function's wrapper made of
 /// a thrown object, one entry per `exception!` class,
 /// `autocxx_exception_copies_0x<hash>`.
-pub(crate) fn exception_copies(config: &IncludeCppConfig) -> String {
+pub fn exception_copies(config: &IncludeCppConfig) -> String {
     per_bridge(config, "autocxx_exception_copies")
 }
 
 /// The C++ function a `throws!` function's wrapper calls from its handlers
 /// to copy the thrown object, `autocxx_exception_capture_0x<hash>`.
-pub(crate) fn exception_capture(config: &IncludeCppConfig) -> String {
+pub fn exception_capture(config: &IncludeCppConfig) -> String {
     per_bridge(config, "autocxx_exception_capture")
 }
 
 /// The C++ function destroying an [`exception_copies`] and every copy left in
 /// it, `autocxx_exception_destroy_0x<hash>`.
-pub(crate) fn exception_destroy(config: &IncludeCppConfig) -> String {
+pub fn exception_destroy(config: &IncludeCppConfig) -> String {
     per_bridge(config, "autocxx_exception_destroy")
 }
 
@@ -245,13 +243,13 @@ pub(crate) fn exception_destroy(config: &IncludeCppConfig) -> String {
 /// the wrapper hands back an [`exception_copies`]. Never forwarded to the
 /// function the wrapper calls. The wrapper's other parameters are `arg<n>`
 /// and the receiver, so it meets none of them.
-pub(crate) const EXCEPTION_SLOT: &str = "autocxx_exception_slot";
+pub const EXCEPTION_SLOT: &str = "autocxx_exception_slot";
 
 /// The bridge's name for the parameter [`EXCEPTION_SLOT`] names in C++, and
 /// the Rust wrapper's for the local holding it: `autocxx_exception_slot`,
 /// with `_` appended while `taken` says a parameter of the function already
 /// has that name.
-pub(crate) fn exception_slot_param(taken: impl Fn(&str) -> bool) -> String {
+pub fn exception_slot_param(taken: impl Fn(&str) -> bool) -> String {
     let mut name = EXCEPTION_SLOT.to_string();
     while taken(&name) {
         name.push('_');
@@ -263,17 +261,17 @@ pub(crate) fn exception_slot_param(taken: impl Fn(&str) -> bool) -> String {
 /// `autocxx::Exception` compares to tell the blocks' copies apart. Lives in
 /// the block's `ffi` module beside the items C++ names. C++ reserves every
 /// name containing `__`, so none of those is spelled this way.
-pub(crate) const EXCEPTION_CLASSES_STATIC: &str = "__AUTOCXX_EXCEPTION_CLASSES";
+pub const EXCEPTION_CLASSES_STATIC: &str = "__AUTOCXX_EXCEPTION_CLASSES";
 
 /// The C++ namespace of the helpers which find a range's `begin` and `end`
 /// for `iterable!`, `autocxx_iterable_0x<hash>`.
-pub(crate) fn iterable_helpers(config: &IncludeCppConfig) -> String {
+pub fn iterable_helpers(config: &IncludeCppConfig) -> String {
     per_bridge(config, "autocxx_iterable")
 }
 
 /// The C++ namespace of the helper converting a standard container's
 /// `size_type` to `std::size_t`, `autocxx_size_0x<hash>`.
-pub(crate) fn size_helpers(config: &IncludeCppConfig) -> String {
+pub fn size_helpers(config: &IncludeCppConfig) -> String {
     per_bridge(config, "autocxx_size")
 }
 
@@ -281,7 +279,7 @@ pub(crate) fn size_helpers(config: &IncludeCppConfig) -> String {
 /// or `<name>autocxx_underscored_wrapper_0x<hash>` after a name ending in `_`:
 /// cxx refuses `__`, and `<name>autocxx_wrapper` would be the wrapper of the
 /// name without the `_`.
-pub(crate) fn function_wrapper(config: &IncludeCppConfig, cxxbridge_name: &str) -> String {
+pub fn function_wrapper(config: &IncludeCppConfig, cxxbridge_name: &str) -> String {
     let name = if cxxbridge_name.ends_with('_') {
         format!("{cxxbridge_name}{UNDERSCORED}_wrapper")
     } else {
@@ -294,7 +292,7 @@ pub(crate) fn function_wrapper(config: &IncludeCppConfig, cxxbridge_name: &str) 
 /// `<ty>_synthetic_<label>_0x<hash>`, or
 /// `<ty>autocxx_underscored_synthetic_<label>_0x<hash>` after a `ty` ending in
 /// `_`.
-pub(crate) fn synthetic_special_member(config: &IncludeCppConfig, ty: &str, label: &str) -> String {
+pub fn synthetic_special_member(config: &IncludeCppConfig, ty: &str, label: &str) -> String {
     let name = if ty.ends_with('_') {
         format!("{ty}{UNDERSCORED}_synthetic_{label}")
     } else {
@@ -304,19 +302,19 @@ pub(crate) fn synthetic_special_member(config: &IncludeCppConfig, ty: &str, labe
 }
 
 /// `cast_<from>_to_<to><suffix>`: an upcast.
-pub(crate) fn cast(from: &str, to: &str, suffix: &str) -> String {
+pub fn cast(from: &str, to: &str, suffix: &str) -> String {
     format!("cast_{from}_to_{to}{suffix}")
 }
 
 /// `<subclass><suffix>`: the subclass's C++ peer (`Cpp`), its holder
 /// (`Holder`) and their ownership helpers. Reserved by the parser against the
 /// user's names.
-pub(crate) fn subclass_item(subclass: &str, suffix: &str) -> String {
+pub fn subclass_item(subclass: &str, suffix: &str) -> String {
     format!("{subclass}{suffix}")
 }
 
 /// `<superclass>_<method>_trait_item`.
-pub(crate) fn subclass_trait_item(superclass: &str, method: &str) -> String {
+pub fn subclass_trait_item(superclass: &str, method: &str) -> String {
     format!("{superclass}_{method}_trait_item")
 }
 
@@ -324,7 +322,7 @@ pub(crate) fn subclass_trait_item(superclass: &str, method: &str) -> String {
 /// `method`, where `marks` is empty or repeated `_autocxx` until free. After a
 /// method ending in `_` it is `<method>autocxx_underscored<marks>_super`: cxx
 /// refuses `__`, and dropping the `_` would meet the method without it.
-pub(crate) fn super_fn(method: &str, marks: &str) -> String {
+pub fn super_fn(method: &str, marks: &str) -> String {
     if method.ends_with('_') {
         format!("{method}{UNDERSCORED}{marks}_super")
     } else {
@@ -334,13 +332,13 @@ pub(crate) fn super_fn(method: &str, marks: &str) -> String {
 
 /// The peer's upcast to `superclass`, `As_<superclass>[_mut]`, joined
 /// without a `__`. A peer has one superclass, so the joins cannot meet.
-pub(crate) fn subclass_as(superclass: &str, suffix: &str) -> String {
+pub fn subclass_as(superclass: &str, suffix: &str) -> String {
     join_without_double_underscores(["As", superclass, suffix])
 }
 
 /// The peer's `UniquePtr` upcast, `<peer>_As_<superclass>_UniquePtr`, and its
 /// Rust method `as_<superclass>_unique_ptr`, joined without a `__`.
-pub(crate) fn subclass_as_unique_ptr(peer: &str, superclass: &str) -> (String, String) {
+pub fn subclass_as_unique_ptr(peer: &str, superclass: &str) -> (String, String) {
     (
         join_without_double_underscores([peer, "As", superclass, "UniquePtr"]),
         join_without_double_underscores(["as", superclass, "unique_ptr"]),

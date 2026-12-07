@@ -213,7 +213,7 @@ impl TypeConversionPolicy {
 
     pub(super) fn rust_conversion(
         &self,
-        var: Expr,
+        var: &Expr,
         locals: &mut WrapperLocals,
     ) -> RustParamConversion {
         match self {
@@ -581,7 +581,7 @@ impl TypeConversionPolicy {
     /// C++ side the pointer it hands back.
     fn param_handler(
         &self,
-        var: Expr,
+        var: &Expr,
         counter: &mut usize,
         handler_type: &str,
         param_trait: &str,
