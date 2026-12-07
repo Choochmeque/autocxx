@@ -516,7 +516,7 @@ enum ReductionOutcome {
 /// announcement, because that goes to creduce's stdout, which it inherits from
 /// us so that a reduction can be watched while it runs - capturing it to read
 /// one sentence would take that away.
-fn classify_reduction(exited_cleanly: bool, reduced_size: Option<u64>) -> ReductionOutcome {
+const fn classify_reduction(exited_cleanly: bool, reduced_size: Option<u64>) -> ReductionOutcome {
     match (exited_cleanly, reduced_size) {
         // Empty means reduced away, whatever creduce made of it.
         (_, Some(0)) => ReductionOutcome::ReducedToNothing,
