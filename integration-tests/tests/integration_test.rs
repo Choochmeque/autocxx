@@ -90288,6 +90288,36 @@ fn test_callback_scope_call() {
     );
 }
 
+/// Under `safety!(unsafe_references_wrapped)` a callback and its context
+/// bind as under any other policy.
+#[test]
+fn test_callback_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    do_run_test(
+        "",
+        CALLBACK_HDR,
+        quote! {
+            let total = ::std::cell::Cell::new(0);
+            ffi::cb::repeat(4, |i| total.set(total.get() + i));
+            assert_eq!(total.get(), 6);
+        },
+        quote! {
+            generate!("cb::repeat")
+            callback!("cb::repeat", scope = call)
+        },
+        None,
+        None,
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
+}
+
 /// A closure returning a raw pointer makes the call `unsafe`, as passing C++
 /// a raw pointer does; one returning a plain value leaves it safe.
 #[test]
@@ -90591,6 +90621,12 @@ const CALLBACK_KEPT_HDR: &str = indoc! {"
         subscribe(cb, user, destroy);
         throw std::runtime_error(\"after saving\");
     }
+    inline void throw_first(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
+        (void)cb;
+        (void)user;
+        (void)destroy;
+        throw std::runtime_error(\"before keeping\");
+    }
     inline void destroy_then_throw(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
         (void)cb;
         destroy(user);
@@ -90624,6 +90660,9 @@ fn callback_kept_directives() -> TokenStream {
         generate!("nt::keep")
         throws!("nt::save_then_throw")
         throws!("nt::destroy_then_throw")
+        generate!("nt::throw_first")
+        throws!("nt::throw_first")
+        callback!("nt::throw_first", scope = notified, destroy = "destroy")
         callback!("nt::subscribe", scope = notified, destroy = "destroy")
         callback!("nt::reject", scope = notified, destroy = "destroy")
         callback!("nt::save_then_throw", scope = notified, destroy = "#2")
@@ -90703,6 +90742,15 @@ fn test_callback_scope_notified() {
         assert_eq!(drops.load(Ordering::SeqCst), 0);
         ffi::nt::clear();
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        // C++ threw before keeping it: Rust does not take it back, so it
+        // is leaked rather than freed.
+        let (drops, dropped) = tracked();
+        assert!(ffi::nt::throw_first(move |_| {
+            let _ = &dropped;
+        })
+        .is_err());
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
 
         // C++ destroyed it, then threw: freed once, by C++.
         let (drops, dropped) = tracked();
