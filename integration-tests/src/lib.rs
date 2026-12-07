@@ -1313,7 +1313,7 @@ pub fn do_run_test_manual(
         #[link(name="autocxx-demo")]
         extern "C" {}
     });
-    info!("Unexpanded Rust: {}", rust_code);
+    info!("Unexpanded Rust: {rust_code}");
 
     let write_rust_to_file = |ts: &TokenStream| -> PathBuf {
         // Step 3: Write the Rust code to a temp file
