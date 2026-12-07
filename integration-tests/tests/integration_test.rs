@@ -90163,6 +90163,13 @@ const CALLBACK_HDR: &str = indoc! {"
         fn(3, type);
         return 3;
     }
+    inline int32_t keywords_by_rust_name(void (*fn)(int32_t, void*), void* type) {
+        fn(4, type);
+        return 4;
+    }
+    // Unnamed where first declared, so named only as bindgen names them.
+    void anonymous(void (*)(int32_t, void*), void*);
+    inline void anonymous(void (*f)(int32_t, void*), void* user) { f(6, user); }
     inline void named_like_a_local(int32_t autocxx_callback_parts, void (*cb)(int32_t, void*), void* ctx) {
         cb(autocxx_callback_parts, ctx);
     }
@@ -90233,6 +90240,10 @@ fn test_callback_scope_call() {
         let keyword_seen = ::std::cell::Cell::new(0);
         assert_eq!(ffi::cb::keywords(|v| keyword_seen.set(v)), 3);
         assert_eq!(keyword_seen.get(), 3);
+        assert_eq!(ffi::cb::keywords_by_rust_name(|v| keyword_seen.set(v)), 4);
+        assert_eq!(keyword_seen.get(), 4);
+        ffi::cb::anonymous(|v| keyword_seen.set(v));
+        assert_eq!(keyword_seen.get(), 6);
         let local_seen = ::std::cell::Cell::new(0);
         ffi::cb::named_like_a_local(9, |v| local_seen.set(v));
         assert_eq!(local_seen.get(), 9);
@@ -90264,6 +90275,10 @@ fn test_callback_scope_call() {
             generate_pod!("cb::Item")
             generate!("cb::items")
             generate!("cb::keywords")
+            generate!("cb::keywords_by_rust_name")
+            generate!("cb::anonymous")
+            callback!("cb::keywords_by_rust_name", scope = call, callback = "fn_", context = "type_")
+            callback!("cb::anonymous", scope = call, callback = "arg1", context = "arg2")
             generate!("cb::named_like_a_local")
             callback!("cb::repeat", scope = call)
             // Agreeing directives, one of them written short.
@@ -90515,9 +90530,9 @@ fn test_callback_refusals() {
         (
             quote! {
                 generate!("cr::unnamed")
-                callback!("cr::unnamed", scope = call, callback = "arg1", context = "arg2")
+                callback!("cr::unnamed", scope = call, callback = "arg1", context = "arg3")
             },
-            "names 'arg1', which is none of its parameters",
+            "names 'arg3', which is none of its parameters",
         ),
         (
             quote! {
@@ -90974,4 +90989,151 @@ fn test_callback_scope_manual_refused_in_place() {
             &[expected],
         );
     }
+}
+
+/// `returns_borrow_from!` names a parameter by its C++ name or by the name it
+/// reaches Rust under, as it always could, or by position; a redeclaration
+/// giving other names is not asked.
+#[test]
+fn test_returns_borrow_from_parameter_names() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline const int32_t& by_rust_name(const int32_t& type, const int32_t& other) {
+            (void)other;
+            return type;
+        }
+        inline const int32_t& unnamed_by_rust_name(const int32_t&, const int32_t& other);
+        inline const int32_t& unnamed_by_rust_name(const int32_t& first, const int32_t& other) {
+            (void)other;
+            return first;
+        }
+        inline const int32_t& unnamed_by_position(const int32_t&, const int32_t& other);
+        inline const int32_t& unnamed_by_position(const int32_t& first, const int32_t& other) {
+            (void)other;
+            return first;
+        }
+        const int32_t& first_declaration(const int32_t& declared, const int32_t& other);
+        inline const int32_t& first_declaration(const int32_t& defined, const int32_t& other) {
+            (void)other;
+            return defined;
+        }
+        struct Getter {
+            const int32_t& get(const int32_t& fn, const int32_t& other) const {
+                (void)other;
+                return fn;
+            }
+        };
+    "};
+    let rs = quote! {
+        let a = 1;
+        let b = 2;
+        assert_eq!(*ffi::by_rust_name(&a, &b), 1);
+        assert_eq!(*ffi::unnamed_by_rust_name(&a, &b), 1);
+        assert_eq!(*ffi::unnamed_by_position(&a, &b), 1);
+        assert_eq!(*ffi::first_declaration(&a, &b), 1);
+        let getter = ffi::Getter::new().within_unique_ptr();
+        assert_eq!(*getter.get(&a, &b), 1);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("by_rust_name")
+            generate!("unnamed_by_rust_name")
+            generate!("unnamed_by_position")
+            generate!("first_declaration")
+            generate!("Getter")
+            returns_borrow_from!("by_rust_name", "type_")
+            returns_borrow_from!("unnamed_by_rust_name", "arg1")
+            returns_borrow_from!("unnamed_by_position", "#0")
+            returns_borrow_from!("first_declaration", "declared")
+            returns_borrow_from!("Getter::get", "fn_")
+        },
+        None,
+        None,
+        None,
+    );
+    // The definition's name is not the one the first declaration gives.
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("first_declaration")
+            returns_borrow_from!("first_declaration", "defined")
+        },
+        None,
+        &["names the parameter 'defined'"],
+    );
+}
+
+/// The `_fn` entry point takes every function pointer raw whether or not a
+/// `callback!` directive adapts the closure entry point: the callback and the
+/// destroy function alike, null included.
+#[test]
+fn test_callback_raw_entry_point_unchanged() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rw {
+        inline int32_t install(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
+            if (cb) {
+                cb(1, user);
+            }
+            if (destroy) {
+                destroy(user);
+            }
+            return 1;
+        }
+        inline int32_t plain(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
+            return install(cb, user, destroy);
+        }
+        inline void keep(void (*cb)(int32_t, void*), void* user) {
+            if (cb) {
+                cb(2, user);
+            }
+        }
+        }
+    "};
+    let rs = quote! {
+        unsafe extern "C" fn add(v: i32, user: *mut ::std::os::raw::c_void) {
+            unsafe { *user.cast::<i32>() += v };
+        }
+        unsafe extern "C" fn destroy(user: *mut ::std::os::raw::c_void) {
+            unsafe { *user.cast::<i32>() += 10 };
+        }
+        // One signature with the directive and without it.
+        let entry_points = [ffi::rw::install_fn as unsafe fn(_, _, _) -> _, ffi::rw::plain_fn];
+        for entry_point in entry_points {
+            let mut n = 0i32;
+            assert_eq!(
+                unsafe { entry_point(Some(add), (&mut n as *mut i32).cast(), Some(destroy)) },
+                1
+            );
+            assert_eq!(n, 11);
+            assert_eq!(
+                unsafe { entry_point(None, ::core::ptr::null_mut(), None) },
+                1
+            );
+        }
+        let mut n = 0i32;
+        unsafe { ffi::rw::keep_fn(Some(add), (&mut n as *mut i32).cast()) };
+        assert_eq!(n, 2);
+        unsafe { ffi::rw::keep_fn(None, ::core::ptr::null_mut()) };
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("rw::install")
+            generate!("rw::plain")
+            generate!("rw::keep")
+            callback!("rw::install", scope = notified, destroy = "destroy")
+            callback!("rw::keep", scope = forever)
+        },
+        None,
+        None,
+        None,
+    );
 }

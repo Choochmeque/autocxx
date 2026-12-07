@@ -18,8 +18,9 @@ use crate::types::QualifiedName;
 
 use super::function_wrapper::{ContextGlue, TypeConversionPolicy};
 use super::{
-    declared_parameter_name, directive_name_for, is_c_void, parameter_type_description,
-    ArgumentAnalysis, FnAnalyzer, FnKind, FuncToConvert, UnsafetyNeeded,
+    declared_parameter_name, directive_name_for, find_named_parameter, is_c_void,
+    parameter_type_description, rust_parameter_name, ArgumentAnalysis, FnAnalyzer, FnKind,
+    FuncToConvert, UnsafetyNeeded,
 };
 
 /// Which parameters a `callback!` directive pairs, by index into the
@@ -168,7 +169,7 @@ impl FnAnalyzer<'_> {
 }
 
 /// The parameters C++ declared, by index: not the receiver.
-fn declared(param_details: &[ArgumentAnalysis]) -> impl Iterator<Item = usize> + '_ {
+fn declared(param_details: &[ArgumentAnalysis]) -> impl Iterator<Item = usize> + Clone + '_ {
     param_details
         .iter()
         .enumerate()
@@ -198,10 +199,9 @@ fn find_parameter(
     param_details: &[ArgumentAnalysis],
 ) -> Result<usize, ConvertErrorFromCpp> {
     let found = match parameter {
-        BorrowSource::Named(name) => declared(param_details).find(|index| {
-            declared_parameter_name(cpp_names, &param_details[*index], *index).as_deref()
-                == Some(name)
-        }),
+        BorrowSource::Named(name) => {
+            find_named_parameter(name, cpp_names, param_details, declared(param_details))
+        }
         BorrowSource::Position(position) => declared(param_details).nth(*position),
         BorrowSource::Receiver => None,
     };
@@ -320,12 +320,13 @@ fn pair_callback(
     {
         return Err(ConvertErrorFromCpp::CallbackSharedContext {
             function: function.to_string(),
-            other: declared_parameter_name(cpp_names, &param_details[other], other).unwrap_or_else(
-                || {
+            other: declared_parameter_name(cpp_names, other)
+                .map(str::to_string)
+                .or_else(|| rust_parameter_name(&param_details[other]))
+                .unwrap_or_else(|| {
                     let position = declared(param_details).position(|i| i == other);
                     format!("#{}", position.unwrap_or(other))
-                },
-            ),
+                }),
         });
     }
     if destroy == Some(callback) {
