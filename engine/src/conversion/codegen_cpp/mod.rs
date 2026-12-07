@@ -1209,20 +1209,19 @@ impl<'a> CppCodeGenerator<'a> {
                 .parse_cplusplus
                 .map(standard_check::standard_check)
                 .unwrap_or_default();
-            let declarations = format!(
-                "{}\n#ifndef __AUTOCXXGEN_H__\n#define __AUTOCXXGEN_H__\n\n{}\n{}\n{}{}\n{}#endif // __AUTOCXXGEN_H__\n",
-                GENERATED_FILE_HEADER,
-                headers,
-                self.inclusions,
-                standard_check,
-                type_definitions,
-                declarations
-            );
-            log::info!("Additional C++ decls:\n{declarations}");
             let header_name = self
                 .cpp_codegen_options
                 .autocxxgen_header_namer
                 .name_header(self.config.get_mod_name().to_string());
+            // One guard per header, so that a translation unit can include the
+            // headers of several blocks; and not a name reserved to the
+            // implementation, as one with a leading underscore and capital is.
+            let guard = header_guard(&header_name);
+            let declarations = format!(
+                "{GENERATED_FILE_HEADER}\n#ifndef {guard}\n#define {guard}\n\n{headers}\n{}\n{standard_check}{type_definitions}\n{declarations}#endif // {guard}\n",
+                self.inclusions,
+            );
+            log::info!("Additional C++ decls:\n{declarations}");
             let implementation = if self
                 .additional_functions
                 .iter()
@@ -3381,6 +3380,22 @@ fn multimap_insert_shims(
         ))
     })
     .collect()
+}
+
+/// The include guard of the generated header `header_name`, which is named
+/// after its block and so distinct for each block of a crate.
+fn header_guard(header_name: &str) -> String {
+    let name: String = header_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("AUTOCXX_GENERATED_{name}")
 }
 
 #[cfg(test)]
