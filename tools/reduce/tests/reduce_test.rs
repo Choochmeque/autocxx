@@ -260,9 +260,10 @@ where
     // it goes, so watch it happen rather than collecting the lot to print
     // afterwards.
     let status = run_streaming_output(label, cmd)?;
-    if !status.success() {
-        panic!("autocxx-reduce returned non-zero result code");
-    }
+    assert!(
+        status.success(),
+        "autocxx-reduce returned non-zero result code"
+    );
     let minimized = std::fs::read_to_string(output_path)?;
     assert!(minimized.contains("First"));
     assert!(!minimized.contains("DoMath"));

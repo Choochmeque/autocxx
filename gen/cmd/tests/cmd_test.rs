@@ -971,9 +971,7 @@ fn write_to_file(dir: &Path, filename: &str, content: &[u8]) {
 
 fn assert_contentful(outdir: &TempDir, fname: &str) {
     let p = outdir.path().join(fname);
-    if !p.exists() {
-        panic!("File {} didn't exist", p.to_string_lossy());
-    }
+    assert!(p.exists(), "File {} didn't exist", p.to_string_lossy());
     assert!(
         p.metadata().unwrap().len() > BLANK.len().try_into().unwrap(),
         "File {fname} is empty"
@@ -982,9 +980,7 @@ fn assert_contentful(outdir: &TempDir, fname: &str) {
 
 fn assert_not_contentful(outdir: &TempDir, fname: &str) {
     let p = outdir.path().join(fname);
-    if !p.exists() {
-        panic!("File {} didn't exist", p.to_string_lossy());
-    }
+    assert!(p.exists(), "File {} didn't exist", p.to_string_lossy());
     assert!(
         p.metadata().unwrap().len() <= BLANK.len().try_into().unwrap(),
         "File {} is not empty; it contains {}",

@@ -160,13 +160,12 @@ fn preprocess(args: &ArgMatches) -> Result<(), Error> {
         if !stdout_str.is_empty() {
             eprintln!("Stdout from tests:\n{stdout_str}");
         }
-        if !fails.is_empty() {
-            panic!(
-                "One or more tests failed: {}. To rerun an individual test use {}.",
-                fails.into_iter().sorted().map(|s| s.to_string()).join(", "),
-                RUST_MDBOOK_SINGLE_TEST
-            );
-        }
+        assert!(
+            fails.is_empty(),
+            "One or more tests failed: {}. To rerun an individual test use {}.",
+            fails.into_iter().sorted().map(|s| s.to_string()).join(", "),
+            RUST_MDBOOK_SINGLE_TEST
+        );
     }
 
     serde_json::to_writer(io::stdout(), &book)?;

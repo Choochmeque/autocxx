@@ -314,11 +314,10 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
     let extra_clang_args: Vec<&str> = extra_clang_args.iter().map(|s| s.as_ref()).collect_vec();
 
     let gen_cmd = matches.get_one::<String>("gen-cmd").unwrap().as_str();
-    if !Path::new(gen_cmd).exists() {
-        panic!(
-            "autocxx-gen not found in {gen_cmd}. hint: autocxx-reduce --gen-cmd /path/to/autocxx-gen"
-        );
-    }
+    assert!(
+        Path::new(gen_cmd).exists(),
+        "autocxx-gen not found in {gen_cmd}. hint: autocxx-reduce --gen-cmd /path/to/autocxx-gen"
+    );
 
     run_sample_gen_cmd(gen_cmd, &rs_path, tmp_dir.path(), &extra_clang_args)?;
     // Create and run an interestingness test which does not filter its output through grep.
