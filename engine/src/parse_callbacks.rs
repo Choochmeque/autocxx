@@ -1052,8 +1052,7 @@ impl ParseCallbackResults {
 
     pub(crate) fn discards_template_param(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
-            .map(|id| self.results.discards_template_param.contains(&id))
-            .unwrap_or_default()
+            .is_some_and(|id| self.results.discards_template_param.contains(&id))
     }
 
     /// Whether C++ declared this enumeration `enum class` or `enum struct`.
@@ -1065,8 +1064,7 @@ impl ParseCallbackResults {
     /// unscoped enum's are.
     pub(crate) fn is_scoped_enum(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
-            .map(|id| self.results.scoped_enums.contains(&id))
-            .unwrap_or_default()
+            .is_some_and(|id| self.results.scoped_enums.contains(&id))
     }
 
     /// The underlying type of this enum, where bindgen wrote it out as one.

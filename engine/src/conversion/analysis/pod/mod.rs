@@ -433,8 +433,7 @@ fn get_struct_field_types(
                         bindgen_opaque_data: f
                             .ident
                             .as_ref()
-                            .map(|id| id == "_bindgen_opaque_blob")
-                            .unwrap_or_default(),
+                            .is_some_and(|id| id == "_bindgen_opaque_blob"),
                     });
                 }
             }

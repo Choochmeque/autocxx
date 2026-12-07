@@ -501,8 +501,7 @@ impl PerModDiscoveries<'_> {
             attr.path()
                 .segments
                 .last()
-                .map(|seg| seg.ident == attr_name)
-                .unwrap_or_default()
+                .is_some_and(|seg| seg.ident == attr_name)
         })
     }
 }

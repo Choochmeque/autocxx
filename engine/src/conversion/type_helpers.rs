@@ -95,7 +95,7 @@ pub fn type_is_reference(ty: &syn::Type, search_for_rvalue: bool) -> bool {
 fn matches_bindgen_marker(ty: &syn::Type, marker_name: &str) -> bool {
     matches!(&ty, Type::Path(TypePath {
                   path: Path { segments, .. },..
-               }) if segments.first().map(|seg| seg.ident == marker_name).unwrap_or_default())
+               }) if segments.first().is_some_and(|seg| seg.ident == marker_name))
 }
 
 /// If `seg` is `Wrapper<Inner>` for the given wrapper name, return `Inner`.

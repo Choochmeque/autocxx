@@ -4779,13 +4779,11 @@ impl<'a> FnAnalyzer<'a> {
             .is_some_and(|x| x.cpp_work_needed());
         let return_needs_rust_conversion = ret_type_conversion
             .as_ref()
-            .map(|ra| ra.rust_work_needed())
-            .unwrap_or_default();
+            .is_some_and(|ra| ra.rust_work_needed());
 
         // See https://github.com/dtolnay/cxx/issues/878 for the reason for this next line.
-        let cpp_name_incompatible_with_cxx = cpp_original_name
-            .map(|n| validate_ident_ok_for_rust(n).is_err())
-            .unwrap_or_default();
+        let cpp_name_incompatible_with_cxx =
+            cpp_original_name.is_some_and(|n| validate_ident_ok_for_rust(n).is_err());
 
         // Check if this function is marked as potentially throwing C++ exceptions.
         // A method is asked about only with the class name prepended (e.g.,

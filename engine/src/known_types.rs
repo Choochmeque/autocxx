@@ -338,7 +338,7 @@ impl TypeDetails {
 
     fn to_type_path(&self) -> TypePath {
         let mut segs = self.rs_name.split("::").peekable();
-        if segs.peek().map(|seg| seg.is_empty()).unwrap_or_default() {
+        if segs.peek().is_some_and(|seg| seg.is_empty()) {
             segs.next();
             let segs = segs.map(make_ident);
             parse_quote! {

@@ -451,12 +451,7 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
                     ..
                 },
             ..
-        } if api
-            .cpp_name()
-            .as_ref()
-            .map(|n| n.is_nested())
-            .unwrap_or_default() =>
-        {
+        } if api.cpp_name().as_ref().is_some_and(|n| n.is_nested()) => {
             Err(ConvertErrorFromCpp::AbstractNestedType)
         }
         _ => Ok(Box::new(std::iter::once(api))),
