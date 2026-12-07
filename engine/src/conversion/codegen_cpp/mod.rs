@@ -251,7 +251,7 @@ impl Header {
         cpp_codegen_options: &CppCodegenOptions,
         cxxgen_header_name: &str,
     ) -> String {
-        let blank = "".to_string();
+        let blank = String::new();
         match self {
             Self::System(name) => format!("#include <{name}>"),
             Self::CxxH => {
@@ -1864,7 +1864,7 @@ impl<'a> CppCodeGenerator<'a> {
                 self.original_name_map.respell_namespace(qualification)
             )
         } else {
-            "".to_string()
+            String::new()
         };
         let qualified_declaration = format!(
             "{ret_type} {qualification}{name}({args}){constness}{ref_qualifier}{exception_specification}"
@@ -1936,13 +1936,13 @@ impl<'a> CppCodeGenerator<'a> {
         let mut callee_declaration = String::new();
         let payload = &details.payload;
         let (mut underlying_function_call, field_assignments, need_allocators) = match payload {
-            CppFunctionBody::Cast => (arg_list, "".to_string(), false),
+            CppFunctionBody::Cast => (arg_list, String::new(), false),
             CppFunctionBody::FunctionValueCall => (
                 format!(
                     "({})({arg_list})",
                     receiver.expect("a call of a std::function with no receiver")
                 ),
-                "".to_string(),
+                String::new(),
                 false,
             ),
             CppFunctionBody::FunctionValueIsEmpty => (
@@ -1950,15 +1950,15 @@ impl<'a> CppCodeGenerator<'a> {
                     "!({})",
                     receiver.expect("a std::function test with no receiver")
                 ),
-                "".to_string(),
+                String::new(),
                 false,
             ),
-            CppFunctionBody::FunctionValueFromPointer => (arg_list.clone(), "".to_string(), false),
+            CppFunctionBody::FunctionValueFromPointer => (arg_list.clone(), String::new(), false),
             CppFunctionBody::FunctionValueCopy => (
                 receiver
                     .expect("a copy of a std::function with no receiver")
                     .to_string(),
-                "".to_string(),
+                String::new(),
                 false,
             ),
             CppFunctionBody::PlacementNew(ns, id) => {
@@ -1973,7 +1973,7 @@ impl<'a> CppCodeGenerator<'a> {
                 need_placement_new = true;
                 (
                     format!("::new ({}) {}({})", receiver.unwrap(), ty_id, arg_list),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -1990,7 +1990,7 @@ impl<'a> CppCodeGenerator<'a> {
                         "static_assert({constructible}, \"{message}\"); ::autocxx_construct_if<{constructible}>::construct<{ty_id}>({}, {arg_list})",
                         receiver.unwrap()
                     ),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -1998,7 +1998,7 @@ impl<'a> CppCodeGenerator<'a> {
                 need_destroy = true;
                 (
                     format!("::autocxx_destroyer::destroy({arg_list})"),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -2008,7 +2008,7 @@ impl<'a> CppCodeGenerator<'a> {
                         "{receiver}.{}({arg_list})",
                         id.to_string_for_cpp_generation()
                     ),
-                    "".to_string(),
+                    String::new(),
                     false,
                 ),
                 None => {
@@ -2019,7 +2019,7 @@ impl<'a> CppCodeGenerator<'a> {
                     // candidate whose signature does not compile.
                     (
                         format!("::{underlying_function_call}({arg_list})"),
-                        "".to_string(),
+                        String::new(),
                         false,
                     )
                 }
@@ -2032,7 +2032,7 @@ impl<'a> CppCodeGenerator<'a> {
                         .in_namespace(ns, id.to_string_for_cpp_generation())
                 );
                 callee_declaration = format!("{ret} (*{TYPED_CALLEE})({params}) = {target}; ");
-                (format!("{TYPED_CALLEE}({arg_list})"), "".to_string(), false)
+                (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
             }
             CppFunctionBody::MemberPointerCall {
                 class,
@@ -2052,7 +2052,7 @@ impl<'a> CppCodeGenerator<'a> {
                 );
                 (
                     format!("(({receiver}).*{TYPED_CALLEE})({arg_list})"),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -2087,7 +2087,7 @@ impl<'a> CppCodeGenerator<'a> {
                         "static_cast<{constness}{base}&>({receiver}).{}({arg_list})",
                         id.to_string_for_cpp_generation()
                     ),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -2129,7 +2129,7 @@ impl<'a> CppCodeGenerator<'a> {
                     format!(
                         "(static_cast<{cast_constness}::{base}&>({receiver}).*{TYPED_CALLEE})({arg_list})"
                     ),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -2152,7 +2152,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let receiver = receiver.expect("an exact member call with no receiver");
                 (
                     format!("(({receiver}).*{TYPED_CALLEE})({arg_list})"),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -2177,7 +2177,7 @@ impl<'a> CppCodeGenerator<'a> {
                     signature,
                     ConvertErrorFromCpp::OverloadInexact,
                 )?;
-                (format!("{TYPED_CALLEE}({arg_list})"), "".to_string(), false)
+                (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
             }
             // Not through a pointer to member function: MSVC refuses
             // `&C::operator T` for a class `T` in a function which also
@@ -2187,7 +2187,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let receiver = receiver.expect("a conversion function call with no receiver");
                 (
                     format!("({receiver}).operator {target}()"),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
@@ -2196,18 +2196,18 @@ impl<'a> CppCodeGenerator<'a> {
             // is `(*autocxx_gen_this)`.
             CppFunctionBody::FieldRead(field) => (
                 format!("{}.{field}", receiver.expect("an accessor is a method")),
-                "".to_string(),
+                String::new(),
                 false,
             ),
             // The variable itself. The return conversion wraps this in
             // whatever gets it to Rust - for a non-POD type, construction of
             // the holder which refers to it.
             CppFunctionBody::VariableRead { name, .. } => {
-                (self.namespaced_name(name), "".to_string(), false)
+                (self.namespaced_name(name), String::new(), false)
             }
             CppFunctionBody::VariableWrite(name) => (
                 format!("{} = {arg_list}", self.namespaced_name(name)),
-                "".to_string(),
+                String::new(),
                 false,
             ),
             CppFunctionBody::StaticMethodCall(ns, ty_id, fn_id) => {
@@ -2224,11 +2224,11 @@ impl<'a> CppCodeGenerator<'a> {
                 );
                 (
                     format!("{underlying_function_call}({arg_list})"),
-                    "".to_string(),
+                    String::new(),
                     false,
                 )
             }
-            CppFunctionBody::ConstructSuperclass(_) => ("".to_string(), arg_list, false),
+            CppFunctionBody::ConstructSuperclass(_) => (String::new(), arg_list, false),
             // Named from the global namespace, or the type's own namespaces
             // could offer a template of that name, which explicit template
             // arguments leave to compete.
@@ -2236,7 +2236,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let namespaced_ty = self.namespaced_name(ty);
                 (
                     format!("::new_appropriately<{namespaced_ty}>();",),
-                    "".to_string(),
+                    String::new(),
                     true,
                 )
             }
@@ -2245,7 +2245,7 @@ impl<'a> CppCodeGenerator<'a> {
                     "::delete_appropriately<{}>(arg0);",
                     self.namespaced_name(ty)
                 ),
-                "".to_string(),
+                String::new(),
                 true,
             ),
         };
@@ -2333,7 +2333,7 @@ impl<'a> CppCodeGenerator<'a> {
         let field_assignments =
             if let CppFunctionBody::ConstructSuperclass(superclass_name) = &details.payload {
                 let superclass_assignments = if field_assignments.is_empty() {
-                    "".to_string()
+                    String::new()
                 } else {
                     format!(
                         "{}({field_assignments}), ",
@@ -2342,7 +2342,7 @@ impl<'a> CppCodeGenerator<'a> {
                 };
                 format!(": {superclass_assignments}obs(std::move(arg0))")
             } else {
-                "".into()
+                String::new()
             };
         let definition_after_sig = format!("{field_assignments} {{ {underlying_function_call} }}",);
         let (declaration, definition) = if requires_rust_declarations {

@@ -961,7 +961,7 @@ impl IncludeCppEngine {
             .source_code
             .as_ref()
             .cloned()
-            .unwrap_or_else(|| Rc::new("".to_string()));
+            .unwrap_or_else(|| Rc::new(String::new()));
 
         let converter = BridgeConverter::new(
             &self.config.inclusions,

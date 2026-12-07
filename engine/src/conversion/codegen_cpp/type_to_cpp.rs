@@ -298,7 +298,7 @@ impl CppNameMap {
                             .iter()
                             .map(|x| match x {
                                 syn::GenericArgument::Type(gat) => self.type_to_cpp(gat),
-                                _ => Ok("".to_string()),
+                                _ => Ok(String::new()),
                             })
                             .collect();
                         Some(results?.join(", "))

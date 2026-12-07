@@ -32,7 +32,7 @@ fn do_test(input: ItemMod) {
     // Any `wchar_t` width: these tests read the Rust side of the conversion and
     // never the generated C++.
     let bc = BridgeConverter::new(&[], &tc, 4, Some(201703));
-    let inclusions = "".into();
+    let inclusions = String::new();
     // Any answer about exception specifications: these results are hand-written
     // and report no function which has one.
     let parse_callback_results = UnindexedParseCallbackResults::with_only_a_root_mod().index(true);
