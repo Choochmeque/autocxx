@@ -85,7 +85,7 @@ pub struct LookupKey {
 
 impl LookupKey {
     /// How the methods adding it take it, once they are generated.
-    pub(crate) fn form(&self) -> InsertedValue {
+    pub(crate) const fn form(&self) -> InsertedValue {
         if self.class.is_some() {
             InsertedValue::Moved
         } else if self.string {
@@ -616,17 +616,17 @@ impl StdContainer {
 
     /// Whether it is a sequence: `std::list`, `std::deque` and
     /// `std::forward_list`.
-    pub(crate) fn is_sequence(self) -> bool {
+    pub(crate) const fn is_sequence(self) -> bool {
         matches!(self, Self::List | Self::Deque | Self::ForwardList)
     }
 
     /// Whether its element pairs a key with a mapped value: the multimaps.
-    pub(crate) fn has_mapped(self) -> bool {
+    pub(crate) const fn has_mapped(self) -> bool {
         matches!(self, Self::Multimap | Self::UnorderedMultimap)
     }
 
     /// Whether it finds elements by key: the sets and the multimaps.
-    pub(crate) fn is_keyed(self) -> bool {
+    pub(crate) const fn is_keyed(self) -> bool {
         matches!(
             self,
             Self::Set
@@ -639,7 +639,7 @@ impl StdContainer {
     }
 
     /// Whether it may hold several elements with one key.
-    pub(crate) fn is_multi(self) -> bool {
+    pub(crate) const fn is_multi(self) -> bool {
         matches!(
             self,
             Self::Multiset | Self::UnorderedMultiset | Self::Multimap | Self::UnorderedMultimap
@@ -648,7 +648,7 @@ impl StdContainer {
 
     /// Whether it finds a key by its hash and key equality rather than by
     /// ordering.
-    pub(crate) fn is_hashed(self) -> bool {
+    pub(crate) const fn is_hashed(self) -> bool {
         matches!(
             self,
             Self::UnorderedSet | Self::UnorderedMultiset | Self::UnorderedMultimap
@@ -657,7 +657,7 @@ impl StdContainer {
 
     /// The template argument holding the comparator, or the hasher with the
     /// key equality after it: after the key, and a multimap's mapped type.
-    fn first_functor(self) -> usize {
+    const fn first_functor(self) -> usize {
         match self {
             Self::Multimap | Self::UnorderedMultimap => 2,
             _ => 1,
@@ -666,7 +666,7 @@ impl StdContainer {
 
     /// The template argument holding the allocator: after the element, or
     /// the comparator, or the hasher and key equality.
-    fn allocator_index(self) -> usize {
+    const fn allocator_index(self) -> usize {
         match self {
             Self::List | Self::Deque | Self::ForwardList => 1,
             _ if self.is_hashed() => self.first_functor() + 2,
@@ -676,7 +676,7 @@ impl StdContainer {
 
     /// The methods changing the container it gets, in the order its
     /// documentation lists them.
-    pub(crate) fn mutators(self) -> &'static [Mutator] {
+    pub(crate) const fn mutators(self) -> &'static [Mutator] {
         match self {
             Self::Set | Self::UnorderedSet => &[Mutator::TryInsert, Mutator::Erase, Mutator::Clear],
             Self::Multiset | Self::UnorderedMultiset => {
@@ -700,7 +700,7 @@ impl StdContainer {
     /// Why a shared borrow of the container keeps the references iteration
     /// hands out valid, beyond the borrow itself: what could otherwise move
     /// or free an element, and why it cannot run.
-    pub(crate) fn storage_note(self) -> &'static str {
+    pub(crate) const fn storage_note(self) -> &'static str {
         match self {
             Self::Deque => {
                 "No operation invalidating element storage or iterators can run during the borrow."
@@ -747,7 +747,7 @@ pub enum Operand {
 
 impl Mutator {
     /// The Rust method.
-    pub(crate) fn method(self) -> &'static str {
+    pub(crate) const fn method(self) -> &'static str {
         match self {
             Self::TryInsert => "try_insert",
             Self::Insert => "insert",
@@ -761,7 +761,7 @@ impl Mutator {
     }
 
     /// How it takes the key or the element, if it takes one.
-    pub(crate) fn operand(self) -> Option<Operand> {
+    pub(crate) const fn operand(self) -> Option<Operand> {
         match self {
             Self::TryInsert | Self::Insert | Self::PushBack | Self::PushFront => {
                 Some(Operand::Inserted)
@@ -772,7 +772,7 @@ impl Mutator {
     }
 
     /// Whether it destroys elements.
-    pub(crate) fn destroys(self) -> bool {
+    pub(crate) const fn destroys(self) -> bool {
         matches!(
             self,
             Self::Erase | Self::Clear | Self::PopBack | Self::PopFront

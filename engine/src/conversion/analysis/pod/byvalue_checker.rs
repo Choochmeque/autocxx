@@ -52,7 +52,7 @@ struct FieldDependency {
 }
 
 impl StructDetails {
-    fn new(state: PodState) -> Self {
+    const fn new(state: PodState) -> Self {
         Self {
             state,
             dependent_structs: Vec::new(),

@@ -695,7 +695,7 @@ struct Ancestry {
 }
 
 impl Ancestry {
-    fn bases(&self, inheritance: Inheritance) -> &HashSet<QualifiedName> {
+    const fn bases(&self, inheritance: Inheritance) -> &HashSet<QualifiedName> {
         match inheritance {
             Inheritance::Any => &self.bases,
             Inheritance::Public => &self.public_bases,
@@ -7603,7 +7603,7 @@ impl<'a> FnAnalyzer<'a> {
     }
 }
 
-fn special_member_to_string(special_member: SpecialMemberKind) -> &'static str {
+const fn special_member_to_string(special_member: SpecialMemberKind) -> &'static str {
     match special_member {
         SpecialMemberKind::DefaultConstructor => "default constructor",
         SpecialMemberKind::CopyConstructor => "copy constructor",
@@ -7826,7 +7826,7 @@ pub fn closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ClosureGlue> {
 /// What passing a closure of `glue`'s signature needs: none of its own,
 /// unless the closure returns a raw pointer, which C++ goes on to use as it
 /// would a raw pointer argument Rust passed it.
-fn closure_unsafety(glue: &ClosureGlue) -> UnsafetyNeeded {
+const fn closure_unsafety(glue: &ClosureGlue) -> UnsafetyNeeded {
     if glue.returns_pointer() {
         UnsafetyNeeded::Always
     } else {
@@ -8082,7 +8082,7 @@ enum FunctionValueMember {
 impl FunctionValueMember {
     const ALL: [Self; 3] = [Self::Call, Self::IsEmpty, Self::Copy];
 
-    fn name(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             Self::Call => "call",
             Self::IsEmpty => "is_empty",
@@ -8090,7 +8090,7 @@ impl FunctionValueMember {
         }
     }
 
-    fn doc(self) -> &'static str {
+    const fn doc(self) -> &'static str {
         match self {
             Self::Call => " Calls the `std::function` with these arguments. An empty one throws `std::bad_function_call`, which arrives as an `Err`, as does anything else its target throws.",
             Self::IsEmpty => " Whether the `std::function` holds no target, so that calling it fails.",
@@ -8301,7 +8301,7 @@ impl HidingKey {
                 ))
     }
 
-    fn receiver_mutability(&self) -> Option<ReceiverMutability> {
+    const fn receiver_mutability(&self) -> Option<ReceiverMutability> {
         match self.receiver {
             HidingReceiver::None => None,
             HidingReceiver::Const => Some(ReceiverMutability::Const),
@@ -8985,7 +8985,7 @@ impl Api<FnPhase> {
     /// module) but, as it happens, even our Rust codegen phase needs to know if
     /// more C++ is needed (so it can add #includes in the cxx mod).
     /// And we can't answer the question _prior_ to this function analysis phase.
-    pub(crate) fn needs_cpp_codegen(&self) -> bool {
+    pub(crate) const fn needs_cpp_codegen(&self) -> bool {
         matches!(
             &self,
             Self::Function {

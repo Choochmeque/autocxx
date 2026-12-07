@@ -127,7 +127,7 @@ pub fn replace_hopeless_typedef_targets(
 /// behind a pointer reads nothing either. Whether those should reach a
 /// signature under an alias when they cannot under their own name is a
 /// separate question from this one.
-fn opaque_stands_in_for(reason: &ConvertErrorFromCpp) -> bool {
+const fn opaque_stands_in_for(reason: &ConvertErrorFromCpp) -> bool {
     !matches!(reason, ConvertErrorFromCpp::UnsupportedVaList)
 }
 

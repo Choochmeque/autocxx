@@ -88,7 +88,7 @@ impl Behavior {
     /// trivial. Note this is a stricter question than
     /// [`TypeDatabase::get_pod_safe_types`] asks: a `UniquePtr` is perfectly
     /// safe for Rust to hold by value, and it certainly has a destructor.
-    fn destructor_is_trivial(&self) -> bool {
+    const fn destructor_is_trivial(&self) -> bool {
         match self {
             // Primitives, and `Pin<&T>`, which is a reference.
             Self::CByValue
@@ -149,7 +149,7 @@ impl Behavior {
     /// `std::string::traits_type` is likewise `std::char_traits<char>` exactly,
     /// with no Rust type standing for it that meets those bounds. Both are
     /// recorded as fork queue items against bindgen.
-    fn inner_types(&self) -> &'static [(&'static str, &'static str)] {
+    const fn inner_types(&self) -> &'static [(&'static str, &'static str)] {
         match self {
             // `std::string` fixes its own allocator and `std::string_view`
             // has none, so all three are the same types for both.
@@ -185,7 +185,7 @@ impl Behavior {
     /// and `std::string`, and cxx's own Rust vocabulary types as C++ sees them.
     /// Everything else in the database is a type bindgen emits for itself and
     /// autocxx merely recognises the name of.
-    fn has_prelude_entry(&self) -> bool {
+    const fn has_prelude_entry(&self) -> bool {
         match self {
             Self::RustString
             | Self::RustStr
@@ -266,14 +266,14 @@ impl TypeDetails {
 
     /// Records that another entry owns this one's C++ spelling. See
     /// [`Self::owns_cpp_name`].
-    fn sharing_cpp_name(mut self) -> Self {
+    const fn sharing_cpp_name(mut self) -> Self {
         self.owns_cpp_name = false;
         self
     }
 
     /// Records that no cxx container of this type can be built. See
     /// [`Self::has_container_glue`].
-    fn without_container_glue(mut self) -> Self {
+    const fn without_container_glue(mut self) -> Self {
         self.has_container_glue = false;
         self
     }
@@ -356,7 +356,7 @@ impl TypeDetails {
         QualifiedName::new_from_cpp_name(&self.rs_name)
     }
 
-    fn get_generic_behavior(&self) -> CxxGenericType {
+    const fn get_generic_behavior(&self) -> CxxGenericType {
         match self.behavior {
             Behavior::CxxContainerUniquePtr => CxxGenericType::CppUniquePtr,
             Behavior::CxxContainerSharedPtr => CxxGenericType::CppSharedPtr,

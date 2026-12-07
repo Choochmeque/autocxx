@@ -67,7 +67,7 @@ pub(super) fn subclasses_by_superclass(
 /// without resolving cannot be answered either way - writing `noexcept` would
 /// promise more than the superclass does, and omitting it would be ill-formed
 /// if the superclass promised anything - so it refuses instead of guessing.
-pub(super) fn override_exception_specification(
+pub(super) const fn override_exception_specification(
     superclass_method: ExceptionSpecification,
 ) -> Result<CppExceptionSpecification, ConvertErrorFromCpp> {
     match superclass_method {

@@ -53,7 +53,7 @@ impl Probe {
         }
     }
 
-    fn is_import(&self) -> bool {
+    const fn is_import(&self) -> bool {
         self.imported_from.is_some()
     }
 }
@@ -531,7 +531,7 @@ impl ConcreteProbes {
 }
 
 /// What kind of thing `api` is, for a message.
-fn api_noun(api: &Api<FnPhase>) -> &'static str {
+const fn api_noun(api: &Api<FnPhase>) -> &'static str {
     match api {
         Api::Struct { .. } | Api::ForwardDeclaration { .. } => "class",
         Api::Enum { .. } => "enum",
@@ -631,7 +631,7 @@ impl ConcreteNames {
         self.imports.values().any(|imported| imported == name)
     }
 
-    pub(crate) fn written(&self) -> &WrittenIdentities {
+    pub(crate) const fn written(&self) -> &WrittenIdentities {
         &self.written
     }
 
@@ -666,7 +666,7 @@ impl Import {
         }
     }
 
-    fn directive(&self) -> &'static str {
+    const fn directive(&self) -> &'static str {
         if self.opaque {
             "extern_cpp_opaque_type"
         } else {
@@ -697,7 +697,7 @@ impl DirectiveName {
         }
     }
 
-    pub(crate) fn is_import(&self) -> bool {
+    pub(crate) const fn is_import(&self) -> bool {
         self.imported_from.is_some()
     }
 }
@@ -743,7 +743,7 @@ enum HeaderItem {
 impl HeaderItem {
     /// An enum bindgen wrote as a newtype struct reads as a class: this goes by
     /// the item's syntax alone.
-    fn of(item: &Item) -> Self {
+    const fn of(item: &Item) -> Self {
         match item {
             Item::Type(_) => Self::Typedef,
             Item::Struct(_) | Item::Union(_) => Self::Class,
@@ -756,7 +756,7 @@ impl HeaderItem {
         }
     }
 
-    fn with_article(self) -> &'static str {
+    const fn with_article(self) -> &'static str {
         match self {
             Self::Typedef => "a typedef",
             Self::Class => "a class",

@@ -15,7 +15,7 @@ use syn::{
 use crate::types::QualifiedName;
 
 /// Whether a pointer is a `*mut`, as opposed to a `*const`.
-pub fn ptr_is_mut(mutability: &PointerMutability) -> bool {
+pub const fn ptr_is_mut(mutability: &PointerMutability) -> bool {
     matches!(mutability, PointerMutability::Mut(_))
 }
 
@@ -80,7 +80,7 @@ fn is_pin(tp: &TypePath) -> bool {
     true
 }
 
-fn marker_for_reference(search_for_rvalue: bool) -> &'static str {
+const fn marker_for_reference(search_for_rvalue: bool) -> &'static str {
     if search_for_rvalue {
         "__bindgen_marker_RValueReference"
     } else {

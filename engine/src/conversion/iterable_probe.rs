@@ -65,7 +65,7 @@ impl ProbeNames {
         }
     }
 
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.aliases.is_empty()
     }
 
@@ -469,7 +469,7 @@ fn find<'a>(apis: &'a ApiVec<PodPhase>, name: &QualifiedName) -> Option<&'a Api<
     apis.iter().find(|api| api.name() == name)
 }
 
-fn is_non_public(err: &ConvertErrorFromCpp) -> bool {
+const fn is_non_public(err: &ConvertErrorFromCpp) -> bool {
     matches!(err, ConvertErrorFromCpp::NonPublicNestedType)
 }
 
@@ -527,7 +527,7 @@ fn probe_target<'a>(
     }
 }
 
-fn which(range: bool) -> &'static str {
+const fn which(range: bool) -> &'static str {
     if range {
         "range"
     } else {

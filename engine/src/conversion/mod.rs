@@ -119,7 +119,7 @@ pub struct CodegenResults {
 }
 
 impl<'a> BridgeConverter<'a> {
-    pub fn new(
+    pub const fn new(
         include_list: &'a [String],
         config: &'a IncludeCppConfig,
         wchar_t_size: u32,

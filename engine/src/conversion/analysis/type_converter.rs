@@ -163,7 +163,7 @@ impl<T> Annotated<T> {
         Self::new(ty, HashSet::new(), ApiVec::new(), kind)
     }
 
-    fn new(
+    const fn new(
         ty: T,
         types_encountered: HashSet<QualifiedName>,
         extra_apis: ApiVec<NullPhase>,
@@ -183,14 +183,14 @@ impl<T> Annotated<T> {
 
     /// Records that C++ qualified this type's pointee `volatile`. See
     /// [`Self::has_volatile_pointee`].
-    fn marked_volatile_pointee_if(mut self, has_volatile_pointee: bool) -> Self {
+    const fn marked_volatile_pointee_if(mut self, has_volatile_pointee: bool) -> Self {
         self.has_volatile_pointee = has_volatile_pointee;
         self
     }
 
     /// Every `volatile` this type points at which its converted form does not
     /// show, for a typedef to remember on behalf of its uses.
-    pub(crate) fn volatile_lost_to_an_alias(&self) -> UnwrittenVolatile {
+    pub(crate) const fn volatile_lost_to_an_alias(&self) -> UnwrittenVolatile {
         if self.has_volatile_pointee {
             UnwrittenVolatile::Pointee
         } else {
@@ -206,7 +206,7 @@ impl<T> Annotated<T> {
     /// never in place of it. That conversion sees through aliases the
     /// typedef's own analysis could not, so the two may each know of a
     /// `volatile` the other does not.
-    fn with_volatile_lost_to_an_alias(mut self, lost: UnwrittenVolatile) -> Self {
+    const fn with_volatile_lost_to_an_alias(mut self, lost: UnwrittenVolatile) -> Self {
         match lost {
             UnwrittenVolatile::Nowhere => {}
             UnwrittenVolatile::Pointee => self.has_volatile_pointee = true,
@@ -216,13 +216,13 @@ impl<T> Annotated<T> {
     }
 
     /// Records that C++ qualified this `const`. See [`Self::is_const`].
-    fn marked_const(mut self) -> Self {
+    const fn marked_const(mut self) -> Self {
         self.is_const = true;
         self
     }
 
     /// [`Self::marked_const`], for a constness which is only sometimes there.
-    fn marked_const_if(self, is_const: bool) -> Self {
+    const fn marked_const_if(self, is_const: bool) -> Self {
         if is_const {
             self.marked_const()
         } else {
@@ -232,13 +232,13 @@ impl<T> Annotated<T> {
 
     /// Records that this array is what a `std::array` was lowered to. See
     /// [`Self::is_std_array`].
-    fn marked_std_array(mut self) -> Self {
+    const fn marked_std_array(mut self) -> Self {
         self.is_std_array = true;
         self
     }
 
     /// [`Self::marked_std_array`], for a fact which is only sometimes there.
-    fn marked_std_array_if(self, is_std_array: bool) -> Self {
+    const fn marked_std_array_if(self, is_std_array: bool) -> Self {
         if is_std_array {
             self.marked_std_array()
         } else {
@@ -247,7 +247,7 @@ impl<T> Annotated<T> {
     }
 
     /// Applies what a typedef's target carried for it. See [`TargetFacts`].
-    fn marked_from(self, facts: TargetFacts) -> Self {
+    const fn marked_from(self, facts: TargetFacts) -> Self {
         self.marked_const_if(facts.is_const)
             .marked_std_array_if(facts.is_std_array)
     }
@@ -348,7 +348,7 @@ pub enum TypeConversionContext {
 }
 
 impl TypeConversionContext {
-    fn allow_instantiation_of_forward_declaration(&self) -> bool {
+    const fn allow_instantiation_of_forward_declaration(&self) -> bool {
         matches!(self, Self::WithinReference { .. } | Self::WithinTypedef)
     }
 
@@ -356,7 +356,7 @@ impl TypeConversionContext {
     /// the bridge yet: a struct field or something inside one, which Rust only
     /// ever sees as a raw pointer, or a typedef target, which has no place of
     /// use so far.
-    fn pointee_is_only_data(&self) -> bool {
+    const fn pointee_is_only_data(&self) -> bool {
         self.within_struct_field() || matches!(self, Self::WithinTypedef)
     }
 
@@ -367,7 +367,7 @@ impl TypeConversionContext {
     /// transparent to this, even when the container itself is a field: cxx
     /// spells the payload type out in the bridge, so nothing which can only be
     /// stored as bytes can go there whether or not a field holds the container.
-    fn within_struct_field(&self) -> bool {
+    const fn within_struct_field(&self) -> bool {
         match self {
             Self::WithinStructField { .. } => true,
             Self::WithinReference {
@@ -385,7 +385,7 @@ impl TypeConversionContext {
 
     /// The context for the type behind a reference or pointer, or for the
     /// element type of an array.
-    fn behind_reference(&self) -> Self {
+    const fn behind_reference(&self) -> Self {
         Self::WithinReference {
             within_struct_field: self.within_struct_field(),
         }
@@ -2466,7 +2466,7 @@ impl<'a> TypeConverter<'a> {
         Ok(UnwrittenVolatile::Deeper)
     }
 
-    fn ensure_buried_volatile_converts(
+    const fn ensure_buried_volatile_converts(
         mutable: bool,
         ctx: &TypeConversionContext,
     ) -> Result<(), ConvertErrorFromCpp> {

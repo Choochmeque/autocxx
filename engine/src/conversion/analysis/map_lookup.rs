@@ -1583,7 +1583,7 @@ pub fn withhold_lookup_over_ignored(
     api
 }
 
-fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
+const fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
     match api {
         Api::ConcreteType {
             holder_surface: Some(HolderSurface::Map { lookup, .. }),

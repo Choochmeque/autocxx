@@ -58,7 +58,7 @@ impl Discoveries {
         !self.cpp_list.is_empty()
     }
 
-    pub(crate) fn found_rust(&self) -> bool {
+    pub(crate) const fn found_rust(&self) -> bool {
         !self.extern_rust_funs.is_empty() || !self.extern_rust_types.is_empty()
     }
 
@@ -512,7 +512,7 @@ struct SelfSubstituter<'a> {
 }
 
 impl<'a> SelfSubstituter<'a> {
-    pub fn new(self_ty: &'a Ident) -> Self {
+    pub const fn new(self_ty: &'a Ident) -> Self {
         Self { self_ty }
     }
 }

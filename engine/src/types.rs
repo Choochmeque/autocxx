@@ -230,7 +230,7 @@ impl QualifiedName {
         make_ident(self.get_final_item())
     }
 
-    pub(crate) fn get_namespace(&self) -> &Namespace {
+    pub(crate) const fn get_namespace(&self) -> &Namespace {
         &self.0
     }
 

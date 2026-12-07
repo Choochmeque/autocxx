@@ -111,7 +111,7 @@ impl CppOriginalName {
     /// wrapper, whose `PlacementNew` body names the type from its
     /// `QualifiedName`, and needing that wrapper is also what suppresses the
     /// `#[cxx_name]` this would otherwise produce.
-    pub(crate) fn from_type_name_for_constructor(name: String) -> Self {
+    pub(crate) const fn from_type_name_for_constructor(name: String) -> Self {
         Self(name)
     }
 
@@ -174,7 +174,7 @@ impl CppOriginalName {
 
     /// Used for diagnostics early in function analysis before we establish
     /// the correct naming.
-    pub(crate) fn diagnostic_display_name(&self) -> &String {
+    pub(crate) const fn diagnostic_display_name(&self) -> &String {
         &self.0
     }
 
@@ -753,7 +753,7 @@ impl UnindexedParseCallbackResults {
 /// throw anything", and a consumer reproducing that on an override would write
 /// one looser than the method it overrides - which is ill-formed, so the build
 /// breaks rather than the binding being wrong.
-fn resolve_exception_specification(
+const fn resolve_exception_specification(
     specifications: ExceptionSpecifications,
     part_of_the_type: bool,
 ) -> ExceptionSpecification {
@@ -814,7 +814,7 @@ impl ParseCallbackResults {
             })
     }
 
-    fn get_root_mod(&self) -> DiscoveredItemId {
+    const fn get_root_mod(&self) -> DiscoveredItemId {
         self.results
             .root_mod
             .expect("Root mod not yet reported by bindgen")

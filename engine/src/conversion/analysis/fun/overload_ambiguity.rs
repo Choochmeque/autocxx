@@ -419,7 +419,7 @@ fn wrapper_argument(
 
 /// What a subclass's `_super` helper passes for `param`: its own parameter,
 /// named, so an lvalue.
-fn super_argument(param: &ArgumentAnalysis) -> Option<Argument> {
+const fn super_argument(param: &ArgumentAnalysis) -> Option<Argument> {
     match &param.passing {
         ParamPassing::Value(_) | ParamPassing::Reference(_, ReferenceKind::Mutable) => {
             Some(Argument::LValue)

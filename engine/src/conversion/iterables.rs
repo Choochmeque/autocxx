@@ -198,7 +198,7 @@ pub struct PairAccessor {
 }
 
 impl Iterables {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
@@ -795,7 +795,7 @@ pub fn pair_accessors(
 }
 
 /// Whether `why`, said of one member of a pair, withholds both accessors.
-fn pair_wide(why: &Withheld) -> bool {
+const fn pair_wide(why: &Withheld) -> bool {
     matches!(
         why,
         Withheld::ReferenceMember

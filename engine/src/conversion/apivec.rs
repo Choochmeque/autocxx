@@ -34,7 +34,7 @@ const DISPLACED_ROLE: &str = "hidden";
 ///
 /// A typedef is deliberately not one: a hidden typedef name cannot be spelled
 /// at all, so keeping it would only produce C++ which doesn't compile.
-fn is_unshadowable_type<P: AnalysisPhase>(api: &Api<P>) -> bool {
+const fn is_unshadowable_type<P: AnalysisPhase>(api: &Api<P>) -> bool {
     matches!(
         api,
         Api::Struct { .. } | Api::Enum { .. } | Api::ForwardDeclaration { .. }
@@ -42,7 +42,7 @@ fn is_unshadowable_type<P: AnalysisPhase>(api: &Api<P>) -> bool {
 }
 
 /// Whether this is one of the stubs we file for a function a type displaced.
-fn is_displaced_function<P: AnalysisPhase>(api: &Api<P>) -> bool {
+const fn is_displaced_function<P: AnalysisPhase>(api: &Api<P>) -> bool {
     matches!(
         api,
         Api::IgnoredItem {
@@ -281,7 +281,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
         self.apis.into_iter()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.apis.is_empty()
     }
 

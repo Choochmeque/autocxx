@@ -100,7 +100,7 @@ pub type BuilderBuild = cc::Build;
 /// does, and why it runs too late to be told about.
 ///
 /// Split from the call site so the decision can be tested on its own.
-fn msvc_flags(msvc_like: bool) -> &'static [&'static str] {
+const fn msvc_flags(msvc_like: bool) -> &'static [&'static str] {
     if msvc_like {
         &["/Zc:__cplusplus", "/EHsc"]
     } else {
@@ -120,7 +120,7 @@ fn apply_msvc_flags(builder: &mut BuilderBuild, msvc_like: bool) {
 ///
 /// Split from [`add_sanitizer_flags`] so the decision can be tested without a
 /// test reaching into the process environment.
-fn sanitizer_flags(asan: bool) -> &'static [&'static str] {
+const fn sanitizer_flags(asan: bool) -> &'static [&'static str] {
     if asan {
         // gcc, clang and clang-cl's spelling; cl.exe takes `-` for `/` and has
         // had `/fsanitize=address` since VS 16.9.

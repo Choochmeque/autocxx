@@ -307,7 +307,7 @@ impl MapContainer {
     }
 
     /// The template's C++ name.
-    pub(crate) fn cpp_name(self) -> &'static str {
+    pub(crate) const fn cpp_name(self) -> &'static str {
         match self {
             Self::Ordered => "std::map",
             Self::Unordered => "std::unordered_map",
@@ -315,7 +315,7 @@ impl MapContainer {
     }
 
     /// The standard header declaring it.
-    pub(crate) fn header(self) -> &'static str {
+    pub(crate) const fn header(self) -> &'static str {
         match self {
             Self::Ordered => "map",
             Self::Unordered => "unordered_map",
@@ -333,7 +333,7 @@ pub enum CanonicalTemplate {
 }
 
 impl CanonicalTemplate {
-    pub(crate) fn map(&self) -> Option<MapContainer> {
+    pub(crate) const fn map(&self) -> Option<MapContainer> {
         match self {
             Self::Map(container) => Some(*container),
             Self::Other(_) => None,
@@ -454,7 +454,7 @@ pub enum UncopyableNewtype {
 }
 
 impl UncopyableNewtype {
-    pub(crate) fn why(self) -> &'static str {
+    pub(crate) const fn why(self) -> &'static str {
         match self {
             Self::WChar => {
                 "its underlying type is wchar_t, whose width and signedness differ by target"
@@ -481,7 +481,7 @@ pub enum EnumConstruction {
 
 impl EnumConstruction {
     /// Whether a value which is none of the enumerators is refused.
-    pub(crate) fn is_checked(self) -> bool {
+    pub(crate) const fn is_checked(self) -> bool {
         !matches!(self, Self::Unchecked)
     }
 }
@@ -533,7 +533,7 @@ pub enum EnumCharacter {
 }
 
 impl EnumCharacter {
-    pub(crate) fn cpp_name(self) -> &'static str {
+    pub(crate) const fn cpp_name(self) -> &'static str {
         match self {
             Self::Char(_) => "char",
             Self::WChar => "wchar_t",
@@ -569,7 +569,7 @@ impl EnumUnderlying {
     /// type as the unsigned integer of its width. `None` for `wchar_t`, whose
     /// width and signedness differ by target while `autocxx::c_wchar_t`
     /// converts only from the target's own integer.
-    pub(crate) fn repr(self) -> Option<EnumRepr> {
+    pub(crate) const fn repr(self) -> Option<EnumRepr> {
         match self {
             Self::Bool => Some(EnumRepr::U8),
             Self::Integer(repr) | Self::Character(EnumCharacter::Char(repr)) => Some(repr),
@@ -611,21 +611,21 @@ impl EnumDefinition {
         }
     }
 
-    pub(crate) fn is_rust_enum(&self) -> bool {
+    pub(crate) const fn is_rust_enum(&self) -> bool {
         matches!(self.shape, EnumShape::Rust(_))
     }
 
     /// Whether the Rust type may hold only some bit patterns of its size: a
     /// Rust enum, or a newtype over `bool`. Such an enum keeps every
     /// restriction protecting that.
-    pub(crate) fn has_validity_domain(&self) -> bool {
+    pub(crate) const fn has_validity_domain(&self) -> bool {
         self.is_rust_enum() || matches!(self.underlying, EnumUnderlying::Bool)
     }
 
     /// Whether Rust may refer to a value C++ stores: every bit pattern of the
     /// Rust type is one of its values. An enum over `wchar_t` is held to the
     /// enum restrictions with its copying.
-    pub(crate) fn holds_every_value(&self) -> bool {
+    pub(crate) const fn holds_every_value(&self) -> bool {
         !self.has_validity_domain()
             && !matches!(
                 self.underlying,
@@ -665,7 +665,7 @@ impl EnumRepr {
     }
 
     /// The Rust primitive.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::U8 => "u8",
             Self::I8 => "i8",
@@ -679,7 +679,7 @@ impl EnumRepr {
     }
 
     /// The representation `size` bytes wide.
-    pub(crate) fn from_size(size: usize, signed: bool) -> Option<Self> {
+    pub(crate) const fn from_size(size: usize, signed: bool) -> Option<Self> {
         Some(match (size, signed) {
             (1, false) => Self::U8,
             (1, true) => Self::I8,
@@ -693,7 +693,7 @@ impl EnumRepr {
         })
     }
 
-    pub(crate) fn size(self) -> usize {
+    pub(crate) const fn size(self) -> usize {
         match self {
             Self::U8 | Self::I8 => 1,
             Self::U16 | Self::I16 => 2,
@@ -702,12 +702,12 @@ impl EnumRepr {
         }
     }
 
-    pub(crate) fn is_signed(self) -> bool {
+    pub(crate) const fn is_signed(self) -> bool {
         matches!(self, Self::I8 | Self::I16 | Self::I32 | Self::I64)
     }
 
     /// The C++ type cxx maps the Rust primitive to.
-    pub(crate) fn cpp_name(self) -> &'static str {
+    pub(crate) const fn cpp_name(self) -> &'static str {
         match self {
             Self::U8 => "::std::uint8_t",
             Self::I8 => "::std::int8_t",
@@ -875,7 +875,7 @@ impl MapLookup {
 
     /// Whether the key is an enum, whose comparison the key-taking shims
     /// assert is the built-in one.
-    pub(crate) fn enum_key(&self) -> bool {
+    pub(crate) const fn enum_key(&self) -> bool {
         matches!(
             self,
             Self::Typed {
@@ -913,7 +913,7 @@ impl MapLookup {
 
     /// Whether the key is `std::string`, so the methods taking one take an
     /// `autocxx::StringParam` and each has a `_str` shim beside it.
-    pub(crate) fn string_key(&self) -> bool {
+    pub(crate) const fn string_key(&self) -> bool {
         matches!(
             self,
             Self::Typed {
@@ -1143,7 +1143,7 @@ pub const WRAPPED_KEY: &str = "the unsafe_references_wrapped safety policy passe
 const MAP_KEYS: &str = "iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys";
 
 /// The C++ name of a standard functor.
-fn functor_name(functor: StandardFunctor) -> &'static str {
+const fn functor_name(functor: StandardFunctor) -> &'static str {
     match functor {
         StandardFunctor::Hash => "std::hash",
         StandardFunctor::Less => "std::less",
@@ -1152,7 +1152,7 @@ fn functor_name(functor: StandardFunctor) -> &'static str {
 }
 
 /// What a standard functor does to keys.
-fn functor_use(functor: StandardFunctor) -> &'static str {
+const fn functor_use(functor: StandardFunctor) -> &'static str {
     match functor {
         StandardFunctor::Hash => "hashes",
         StandardFunctor::Less => "orders",
@@ -1397,7 +1397,7 @@ pub enum MapShim {
 impl MapShim {
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::New => "new",
             Self::Len => "len",
@@ -1561,7 +1561,7 @@ impl SharedPtrShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Get => "get",
             Self::Clone => "clone",
@@ -1608,7 +1608,7 @@ impl UniquePtrShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Get => "get",
             Self::PayloadIsNull => "payload_is_null",
@@ -1644,7 +1644,7 @@ impl CustomPtrShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Get => "get",
         }
@@ -1653,7 +1653,7 @@ impl CustomPtrShim {
     /// The C++ member function this calls. The same word as the Rust method's
     /// name, and not by coincidence: `get` is what the directive claims the
     /// template calls it.
-    pub(crate) fn cpp_member_name(self) -> &'static str {
+    pub(crate) const fn cpp_member_name(self) -> &'static str {
         match self {
             Self::Get => "get",
         }
@@ -1687,7 +1687,7 @@ impl ConstRefShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Get => "get",
         }
@@ -1723,7 +1723,7 @@ impl WeakPtrShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Lock => "lock",
             Self::UseCount => "use_count",
@@ -1761,7 +1761,7 @@ impl VectorShim {
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
-    pub(crate) fn rust_name(self) -> &'static str {
+    pub(crate) const fn rust_name(self) -> &'static str {
         match self {
             Self::Len => "len",
             Self::GetUnchecked => "get_unchecked",
@@ -2085,14 +2085,14 @@ impl ApiName {
 
     /// For callers which have already built the [`QualifiedName`] - typically
     /// because they needed it to look the C++ name up in the first place.
-    pub(crate) fn new_from_qualified_name_and_cpp_name(
+    pub(crate) const fn new_from_qualified_name_and_cpp_name(
         name: QualifiedName,
         cpp_name: Option<CppOriginalName>,
     ) -> Self {
         Self { name, cpp_name }
     }
 
-    pub(crate) fn new_from_qualified_name(name: QualifiedName) -> Self {
+    pub(crate) const fn new_from_qualified_name(name: QualifiedName) -> Self {
         Self::new_from_qualified_name_and_cpp_name(name, None)
     }
 
@@ -2106,7 +2106,7 @@ impl ApiName {
         CppEffectiveName::from_api_details(&self.cpp_name, &self.name)
     }
 
-    pub(crate) fn cpp_name_if_present(&self) -> Option<&CppOriginalName> {
+    pub(crate) const fn cpp_name_if_present(&self) -> Option<&CppOriginalName> {
         self.cpp_name.as_ref()
     }
 
@@ -2546,7 +2546,7 @@ pub enum UnsafetyNeeded {
 }
 
 impl<T: AnalysisPhase> Api<T> {
-    pub(crate) fn name_info(&self) -> &ApiName {
+    pub(crate) const fn name_info(&self) -> &ApiName {
         match self {
             Self::ForwardDeclaration { name, .. } => name,
             Self::OpaqueTypedef { name, .. } => name,
@@ -2575,13 +2575,13 @@ impl<T: AnalysisPhase> Api<T> {
     /// Yet for functions, this may not actually be the name
     /// used in the [cxx::bridge] mod -  see
     /// [Api<FnAnalysis>::cxxbridge_name]
-    pub(crate) fn name(&self) -> &QualifiedName {
+    pub(crate) const fn name(&self) -> &QualifiedName {
         &self.name_info().name
     }
 
     /// The name recorded for use in C++, if and only if
     /// it differs from Rust.
-    pub(crate) fn cpp_name(&self) -> &Option<CppOriginalName> {
+    pub(crate) const fn cpp_name(&self) -> &Option<CppOriginalName> {
         &self.name_info().cpp_name
     }
 
@@ -2613,7 +2613,7 @@ impl<T: AnalysisPhase> Api<T> {
     /// the variable at all, so it's a separate limitation of our C++ codegen.
     ///
     /// [`ApiVec::push`]: crate::conversion::apivec::ApiVec::push
-    pub(crate) fn discard_duplicates(&self) -> bool {
+    pub(crate) const fn discard_duplicates(&self) -> bool {
         matches!(self, Self::IgnoredItem { .. } | Self::Static { .. })
     }
 

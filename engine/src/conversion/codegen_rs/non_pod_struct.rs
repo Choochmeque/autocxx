@@ -191,7 +191,7 @@ fn rewrite_for_the_output_mod(generics: &Generics, ns: &Namespace) -> Generics {
     generics
 }
 
-fn is_relaxation(bound: &TypeParamBound) -> bool {
+const fn is_relaxation(bound: &TypeParamBound) -> bool {
     matches!(
         bound,
         TypeParamBound::Trait(TraitBound { maybe: Some(_), .. })

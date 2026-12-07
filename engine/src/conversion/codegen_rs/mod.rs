@@ -5726,15 +5726,15 @@ enum MaybeUnsafeStmt {
 }
 
 impl MaybeUnsafeStmt {
-    fn new(stmt: TokenStream) -> Self {
+    const fn new(stmt: TokenStream) -> Self {
         Self::Normal(stmt)
     }
 
-    fn needs_unsafe(stmt: TokenStream) -> Self {
+    const fn needs_unsafe(stmt: TokenStream) -> Self {
         Self::NeedsUnsafe(stmt)
     }
 
-    fn maybe_unsafe(stmt: TokenStream, needs_unsafe: bool) -> Self {
+    const fn maybe_unsafe(stmt: TokenStream, needs_unsafe: bool) -> Self {
         if needs_unsafe {
             Self::NeedsUnsafe(stmt)
         } else {
@@ -5742,7 +5742,7 @@ impl MaybeUnsafeStmt {
         }
     }
 
-    fn binary(in_safe_context: TokenStream, in_unsafe_context: TokenStream) -> Self {
+    const fn binary(in_safe_context: TokenStream, in_unsafe_context: TokenStream) -> Self {
         Self::Binary {
             in_safe_context,
             in_unsafe_context,

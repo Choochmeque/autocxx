@@ -1296,7 +1296,7 @@ fn collapse_in_mod(
 
 /// The identifier an item binds in the type namespace, for the kinds of
 /// item bindgen generates from C++ types.
-fn type_namespace_item_ident(item: &Item) -> Option<&Ident> {
+const fn type_namespace_item_ident(item: &Item) -> Option<&Ident> {
     match item {
         Item::Struct(s) => Some(&s.ident),
         Item::Enum(e) => Some(&e.ident),

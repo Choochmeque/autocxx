@@ -62,7 +62,7 @@ impl BridgePointer {
     }
 
     /// Whether it is a `*mut`, as opposed to a `*const`.
-    pub(crate) fn is_mut(&self) -> bool {
+    pub(crate) const fn is_mut(&self) -> bool {
         self.mutable
     }
 
@@ -138,7 +138,7 @@ impl PointerCppConversion {
     ///
     /// `None` where there is no such thing - see
     /// [`TypeConversionPolicy::inverse`].
-    fn inverse(&self) -> Option<Self> {
+    const fn inverse(&self) -> Option<Self> {
         Some(match self {
             // Changes no type, so has no opposite to perform on the way back.
             Self::None => Self::None,
@@ -207,7 +207,7 @@ pub enum ForcedRustConversion {
 impl ForcedRustConversion {
     /// This conversion, for a parameter the `cxx::bridge` carries as a
     /// pointer.
-    pub(crate) fn on_pointer(self) -> PointerRustConversion {
+    pub(crate) const fn on_pointer(self) -> PointerRustConversion {
         match self {
             Self::Pointer(conversion) => conversion,
             Self::Identity => PointerRustConversion::None,
@@ -328,7 +328,7 @@ impl ClosureGlue {
     /// Whether the closure returns a raw pointer, which C++ goes on to use:
     /// that makes passing the closure `unsafe`, as passing C++ a raw
     /// pointer is.
-    pub(crate) fn returns_pointer(&self) -> bool {
+    pub(crate) const fn returns_pointer(&self) -> bool {
         matches!(&self.ret, Some(crate::minisyn::Type(Type::Ptr(_))))
     }
 
@@ -409,7 +409,7 @@ impl ContextGlue {
         self.role(&format!("_destroy{}", self.destroy_suffix()))
     }
 
-    fn destroy_suffix(&self) -> &'static str {
+    const fn destroy_suffix(&self) -> &'static str {
         match &self.destroy {
             Some(crate::minisyn::Type(Type::Ptr(ptr)))
                 if !matches!(ptr.mutability, syn::PointerMutability::Mut(_)) =>
@@ -421,14 +421,14 @@ impl ContextGlue {
     }
 
     /// Whether the closure returns a raw pointer, which C++ goes on to use.
-    pub(crate) fn returns_pointer(&self) -> bool {
+    pub(crate) const fn returns_pointer(&self) -> bool {
         self.glue.returns_pointer()
     }
 }
 
 impl WholeCppConversion {
     /// As [`PointerCppConversion::inverse`].
-    fn inverse(&self) -> Option<Self> {
+    const fn inverse(&self) -> Option<Self> {
         Some(match self {
             // `None` changes no type and has nothing to undo.
             //
@@ -615,7 +615,7 @@ impl TypeConversionPolicy {
     }
 
     /// A conversion of a pointer which one side or the other reads.
-    pub(crate) fn pointer(
+    pub(crate) const fn pointer(
         pointer: BridgePointer,
         cpp: PointerCppConversion,
         rust: PointerRustConversion,
@@ -806,7 +806,7 @@ impl TypeConversionPolicy {
 
     /// Whether this parameter is a function pointer, by either entry point,
     /// or this return one.
-    pub(crate) fn is_function_pointer(&self) -> bool {
+    pub(crate) const fn is_function_pointer(&self) -> bool {
         matches!(
             self,
             Self::Whole {
@@ -867,7 +867,7 @@ impl TypeConversionPolicy {
     /// conversion is Rust-side only: without one, cxx takes the address of the
     /// C++ function against a bridge signature which cannot spell the
     /// qualifier.
-    pub(crate) fn pointee_was_volatile(&self) -> bool {
+    pub(crate) const fn pointee_was_volatile(&self) -> bool {
         matches!(
             self,
             Self::Pointer {
@@ -877,7 +877,7 @@ impl TypeConversionPolicy {
         )
     }
 
-    pub(crate) fn cpp_work_needed(&self) -> bool {
+    pub(crate) const fn cpp_work_needed(&self) -> bool {
         match self {
             Self::Pointer { cpp, .. } => !matches!(cpp, PointerCppConversion::None),
             Self::Whole { cpp, .. } => !matches!(
@@ -921,7 +921,7 @@ impl TypeConversionPolicy {
         }
     }
 
-    pub(crate) fn rust_work_needed(&self) -> bool {
+    pub(crate) const fn rust_work_needed(&self) -> bool {
         match self {
             Self::Pointer { rust, .. } => !matches!(rust, PointerRustConversion::None),
             Self::Whole { rust, .. } => !matches!(rust, WholeRustConversion::None),
@@ -955,7 +955,7 @@ impl TypeConversionPolicy {
         })
     }
 
-    pub(crate) fn bridge_unsafe_needed(&self) -> bool {
+    pub(crate) const fn bridge_unsafe_needed(&self) -> bool {
         match self {
             Self::Pointer { rust, .. } => matches!(
                 rust,
@@ -971,7 +971,7 @@ impl TypeConversionPolicy {
         }
     }
 
-    pub(crate) fn is_placement_parameter(&self) -> bool {
+    pub(crate) const fn is_placement_parameter(&self) -> bool {
         matches!(
             self,
             Self::Pointer {
@@ -998,7 +998,7 @@ impl TypeConversionPolicy {
         }
     }
 
-    pub(crate) fn populate_return_value(&self) -> bool {
+    pub(crate) const fn populate_return_value(&self) -> bool {
         !matches!(
             self,
             Self::Whole {
@@ -1023,7 +1023,7 @@ impl TypeConversionPolicy {
     /// Whether this parameter reaches Rust as an `impl ValueParam<T>`, which
     /// borrows the caller's value for the duration of the call and so counts
     /// as a reference when working out lifetimes.
-    pub(crate) fn is_value_param(&self) -> bool {
+    pub(crate) const fn is_value_param(&self) -> bool {
         matches!(
             self,
             Self::Whole {
@@ -1035,7 +1035,7 @@ impl TypeConversionPolicy {
 
     /// Whether this parameter reaches Rust as one of the reference wrappers of
     /// `ReferencesWrappedAllFunctionsSafe`.
-    pub(crate) fn takes_reference_wrapper(&self) -> bool {
+    pub(crate) const fn takes_reference_wrapper(&self) -> bool {
         matches!(
             self,
             Self::Pointer {
@@ -1046,7 +1046,7 @@ impl TypeConversionPolicy {
     }
 
     /// Whether this return value reaches Rust as one of those wrappers.
-    pub(crate) fn returns_reference_wrapper(&self) -> bool {
+    pub(crate) const fn returns_reference_wrapper(&self) -> bool {
         matches!(
             self,
             Self::Pointer {

@@ -221,7 +221,7 @@ fn signature_traits_definition(name: &str) -> String {
 /// Whether `signature` returns a function pointer, whose type a typed
 /// pointer's declarator can only take as a trailing return type: written in
 /// front it would be a declarator of its own.
-fn returns_function_pointer(signature: &MemberSignature) -> bool {
+const fn returns_function_pointer(signature: &MemberSignature) -> bool {
     matches!(signature.ret, Some(DeclaredCppType::Spelled(_)))
 }
 
@@ -276,7 +276,7 @@ impl Header {
         }
     }
 
-    fn is_system(&self) -> bool {
+    const fn is_system(&self) -> bool {
         matches!(self, Self::System(_) | Self::CxxH)
     }
 }

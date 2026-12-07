@@ -135,7 +135,7 @@ impl BridgeTypeNames {
 /// friends, `extern "Rust"` types, subclass machinery - are named by something
 /// outside our control, so they get to keep their names and everything else
 /// works around them.
-pub(super) fn declares_bridge_type(api: &Api<FnPhase>) -> bool {
+pub(super) const fn declares_bridge_type(api: &Api<FnPhase>) -> bool {
     matches!(
         api,
         Api::Struct { .. }
