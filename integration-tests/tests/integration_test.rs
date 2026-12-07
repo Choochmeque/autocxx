@@ -90927,3 +90927,94 @@ fn test_callback_scope_manual_refused_in_place() {
         );
     }
 }
+
+/// The C++ side of the `scope = once` tests: completion callbacks.
+const CALLBACK_ONCE_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    #include <thread>
+    namespace on {
+    struct Pending {
+        void (*done)(int32_t, void*);
+        void* user;
+    };
+    inline Pending& pending() {
+        static Pending p = {nullptr, nullptr};
+        return p;
+    }
+    inline void start(void (*done)(int32_t, void*), void* user) { pending() = Pending{done, user}; }
+    inline void finish(int32_t result) {
+        Pending p = pending();
+        pending() = Pending{nullptr, nullptr};
+        if (p.done) {
+            p.done(result, p.user);
+        }
+    }
+    inline void finish_elsewhere(int32_t result) {
+        std::thread t([result] { finish(result); });
+        t.join();
+    }
+    inline void immediately(void (*done)(int32_t, void*), void* user) { done(5, user); }
+    inline void never(void (*done)(int32_t, void*), void* user) {
+        (void)done;
+        (void)user;
+    }
+    inline void start_then_throw(void (*done)(int32_t, void*), void* user) {
+        start(done, user);
+        throw std::runtime_error(\"after starting\");
+    }
+    }
+"};
+
+/// A closure C++ calls at most once: during the registering call, later
+/// from another thread or never, consuming what it captured.
+#[test]
+fn test_callback_scope_once() {
+    let rs = quote! {
+        use ::std::sync::mpsc::channel;
+        let (tx, rx) = channel();
+        let label = ::std::string::String::from("late");
+        ffi::on::start(move |result| {
+            let label: ::std::string::String = label;
+            tx.send((label, result)).unwrap();
+        });
+        ffi::on::finish_elsewhere(7);
+        assert_eq!(rx.recv().unwrap(), ("late".to_string(), 7));
+
+        let (tx, rx) = channel();
+        ffi::on::immediately(move |result| tx.send(result).unwrap());
+        assert_eq!(rx.recv().unwrap(), 5);
+
+        // Never called: the closure is leaked, and nothing else happens.
+        let (tx, rx) = channel::<i32>();
+        ffi::on::never(move |result| tx.send(result).unwrap());
+        assert!(rx.try_recv().is_err());
+
+        // C++ kept it, then threw: it is still C++'s to call.
+        let (tx, rx) = channel();
+        assert!(ffi::on::start_then_throw(move |result| tx.send(result).unwrap()).is_err());
+        ffi::on::finish(9);
+        assert_eq!(rx.recv().unwrap(), 9);
+    };
+    run_test_ex(
+        "",
+        CALLBACK_ONCE_HDR,
+        rs,
+        quote! {
+            generate!("on::start")
+            generate!("on::finish")
+            generate!("on::finish_elsewhere")
+            generate!("on::immediately")
+            generate!("on::never")
+            generate!("on::start_then_throw")
+            throws!("on::start_then_throw")
+            callback!("on::start", scope = once)
+            callback!("on::immediately", scope = once)
+            callback!("on::never", scope = once)
+            callback!("on::start_then_throw", scope = once)
+        },
+        None,
+        None,
+        None,
+    );
+}
