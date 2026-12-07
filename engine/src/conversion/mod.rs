@@ -736,7 +736,7 @@ fn confirm_all_generate_directives_still_obeyed(
     config: &IncludeCppConfig,
     apis: &ApiVec<FnPhase>,
 ) -> Result<(), ConvertErrorFromCpp> {
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let mut generated: HashSet<String> = HashSet::new();
     let mut discarded: HashMap<String, &ConvertErrorFromCpp> = HashMap::new();
     for api in apis.iter() {

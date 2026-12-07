@@ -134,7 +134,7 @@ impl ByValueChecker {
         byvalue_checker.has_bases = parse_callback_results.types_with_bases().cloned().collect();
         let with_volatile_member = |bitfield: bool| -> HashSet<QualifiedName> {
             apis.iter()
-                .map(|api| api.name())
+                .map(Api::name)
                 .filter(|name| {
                     parse_callback_results
                         .data_members(name)
@@ -662,7 +662,7 @@ impl ByValueChecker {
                         continue;
                     }
                     results.push(FieldDependency {
-                        field: f.ident.as_ref().map(|id| id.to_string()),
+                        field: f.ident.as_ref().map(std::string::ToString::to_string),
                         ty: QualifiedName::from_type_path(p),
                     });
                 }

@@ -35,7 +35,9 @@ use std::borrow::Cow;
 use type_to_cpp::CppNameMap;
 
 use crate::conversion::analysis::fun::conversion_names::globally_qualified;
-use crate::conversion::analysis::fun::function_wrapper::{DeclaredCppType, MemberSignature};
+use crate::conversion::analysis::fun::function_wrapper::{
+    DeclaredCppType, MemberSignature, TypeConversionPolicy,
+};
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::layout_assertions::layout_assertions;
@@ -2414,7 +2416,7 @@ impl<'a> CppCodeGenerator<'a> {
         if details
             .argument_conversion
             .iter()
-            .any(|conv| conv.builds_a_string_view())
+            .any(TypeConversionPolicy::builds_a_string_view)
         {
             headers.push(Header::System("cstdint"));
             headers.push(Header::StringViewPrelude);
@@ -2423,7 +2425,7 @@ impl<'a> CppCodeGenerator<'a> {
             .argument_conversion
             .iter()
             .chain(details.return_conversion.iter())
-            .any(|conv| conv.uses_function_pointer_prelude())
+            .any(TypeConversionPolicy::uses_function_pointer_prelude)
         {
             headers.push(Header::FunctionPointerPrelude);
         }

@@ -1233,7 +1233,7 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
     let abi = abi
         .as_ref()
         .and_then(|abi| abi.name.as_ref())
-        .map_or_else(|| "Rust".to_string(), |name| name.value());
+        .map_or_else(|| "Rust".to_string(), syn::LitStr::value);
     if abi != "C" {
         return unsupported(CallingConvention(abi));
     }

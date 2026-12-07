@@ -866,7 +866,10 @@ mod tests {
 
     #[test]
     fn test_names_an_overload() {
-        let stems: HashSet<String> = ["daft", "N::kk"].iter().map(|s| s.to_string()).collect();
+        let stems: HashSet<String> = ["daft", "N::kk"]
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         assert!(names_an_overload("daft3", &stems));
         assert!(names_an_overload("daft42", &stems));
         assert!(names_an_overload("N::kk2", &stems));
@@ -884,7 +887,10 @@ mod tests {
         // The overloads of a C++ foo1 are called foo11, foo12... There is
         // no function called foo, so the stem can't be found by trimming
         // digits off the directive.
-        let stems: HashSet<String> = ["foo1"].iter().map(|s| s.to_string()).collect();
+        let stems: HashSet<String> = ["foo1"]
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         assert!(names_an_overload("foo11", &stems));
         assert!(names_an_overload("foo12", &stems));
         assert!(!names_an_overload("foo1", &stems));

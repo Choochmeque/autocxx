@@ -278,7 +278,8 @@ fn analyze_static(
     if matches!(strip_const_markers(ty), Type::Path(typ) if unwrap_function_pointer(typ).is_some())
     {
         if let Some(anonymous) = find_in_paths(ty, &mut |path| {
-            Some(QualifiedName::from_type_path(path)).filter(|qn| qn.is_in_anonymous_namespace())
+            Some(QualifiedName::from_type_path(path))
+                .filter(QualifiedName::is_in_anonymous_namespace)
         }) {
             return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous));
         }

@@ -105,7 +105,7 @@ pub fn add_field_accessors(
     parse_callback_results: &ParseCallbackResults,
     function_signatures: &FunctionSignatures,
 ) -> ApiVec<PodPhase> {
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let types = TypeFacts {
         pod_safe: pod_safe_types(&apis),
         enums: apis
@@ -288,7 +288,7 @@ fn nameable_types<T: crate::conversion::api::AnalysisPhase>(
     nested_cpp_names: &NestedCppNames,
 ) -> HashSet<QualifiedName> {
     apis.iter()
-        .map(|api| api.name())
+        .map(Api::name)
         .filter(|name| nested_cpp_names.is_on_allowlist(name))
         .chain(apis.iter().filter_map(|api| match api {
             Api::ConcreteType { .. } => Some(api.name()),

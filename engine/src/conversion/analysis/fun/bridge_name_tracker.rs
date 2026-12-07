@@ -90,10 +90,10 @@ impl BridgeNameTracker {
             *count += 1;
             return found_name.to_string();
         }
-        let type_name = type_name.map(|s| s.to_string());
+        let type_name = type_name.map(std::string::ToString::to_string);
         let prefix = generated_names::join_without_double_underscores(
             ns.iter()
-                .chain(type_name.iter().map(|s| s.as_str()))
+                .chain(type_name.iter().map(std::string::String::as_str))
                 .chain(std::iter::once(found_name)),
         );
         let count = self

@@ -808,7 +808,7 @@ impl<'a> FnAnalyzer<'a> {
                 .collect(),
             subclasses_by_superclass: subclass::subclasses_by_superclass(&apis),
             nested_type_name_map: Self::build_nested_type_map(&apis),
-            nested_cpp_names: NestedCppNames::new(config, apis.iter().map(|api| api.name_info())),
+            nested_cpp_names: NestedCppNames::new(config, apis.iter().map(Api::name_info)),
             generic_types: Self::build_generic_type_set(&apis),
             instantiable_concrete_types: instantiable_concrete_types(&apis, config),
             concrete_type_aliases: concrete_type_aliases(&apis),
@@ -2802,10 +2802,11 @@ impl<'a> FnAnalyzer<'a> {
                                 .get(&(name.name.get_namespace(), scope.to_string()))
                         });
                     if let Some(class) = enclosing {
-                        declared_names
-                            .entry((*class).clone())
-                            .or_default()
-                            .extend(item.enumerators().iter().map(|id| id.to_string()));
+                        declared_names.entry((*class).clone()).or_default().extend(
+                            item.enumerators()
+                                .iter()
+                                .map(std::string::ToString::to_string),
+                        );
                     }
                 }
                 _ => {}
@@ -2823,7 +2824,7 @@ impl<'a> FnAnalyzer<'a> {
             .filter(|api| {
                 api.name_info()
                     .cpp_name_if_present()
-                    .is_none_or(|cpp_name| cpp_name.is_nested())
+                    .is_none_or(CppOriginalName::is_nested)
             })
             .map(|api| api.name().to_string())
             .collect();
@@ -4771,10 +4772,10 @@ impl<'a> FnAnalyzer<'a> {
         let any_param_has_buried_volatile = param_details.iter().any(|b| b.has_buried_volatile);
         let ret_type_conversion_needed = ret_type_conversion
             .as_ref()
-            .is_some_and(|x| x.cpp_work_needed());
+            .is_some_and(TypeConversionPolicy::cpp_work_needed);
         let return_needs_rust_conversion = ret_type_conversion
             .as_ref()
-            .is_some_and(|ra| ra.rust_work_needed());
+            .is_some_and(TypeConversionPolicy::rust_work_needed);
 
         // See https://github.com/dtolnay/cxx/issues/878 for the reason for this next line.
         let cpp_name_incompatible_with_cxx =

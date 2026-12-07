@@ -433,7 +433,7 @@ impl TypeDatabase {
         itertools::join(
             self.by_rs_name
                 .values()
-                .filter_map(|t| t.get_prelude_entry()),
+                .filter_map(TypeDetails::get_prelude_entry),
             "",
         )
     }
@@ -538,7 +538,7 @@ impl TypeDatabase {
     /// any `PathArguments` within this `TypePath` - callers should
     /// put them back again if needs be.
     pub(crate) fn consider_substitution(&self, tn: &QualifiedName) -> Option<TypePath> {
-        self.get(tn).map(|td| td.to_type_path())
+        self.get(tn).map(TypeDetails::to_type_path)
     }
 
     pub(crate) fn special_cpp_name(&self, rs: &QualifiedName) -> Option<String> {
@@ -646,7 +646,7 @@ impl TypeDatabase {
     }
 
     pub(crate) fn known_type_type_path(&self, ty: &QualifiedName) -> Option<TypePath> {
-        self.get(ty).map(|td| td.to_type_path())
+        self.get(ty).map(TypeDetails::to_type_path)
     }
 
     /// The canonical name of this type if it is one of the ctypes - the
@@ -665,7 +665,7 @@ impl TypeDatabase {
                     Behavior::CIntegerWrapper | Behavior::CVoid | Behavior::CCharacter
                 )
             })
-            .map(|td| td.to_typename())
+            .map(TypeDetails::to_typename)
     }
 
     /// Whether this is a generic type acceptable to cxx. Otherwise,
@@ -673,7 +673,7 @@ impl TypeDatabase {
     /// type.
     pub(crate) fn cxx_generic_behavior(&self, ty: &QualifiedName) -> CxxGenericType {
         self.get(ty)
-            .map_or(CxxGenericType::Not, |x| x.get_generic_behavior())
+            .map_or(CxxGenericType::Not, TypeDetails::get_generic_behavior)
     }
 
     pub(crate) fn is_cxx_acceptable_receiver(&self, ty: &QualifiedName) -> bool {

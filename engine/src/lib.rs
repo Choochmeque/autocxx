@@ -1185,10 +1185,10 @@ pub fn make_clang_args<'a>(
     // argument) can be overridden by extra_args.
     AUTOCXX_CLANG_ARGS
         .iter()
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
         .chain(target_arg)
         .chain(incs.iter().map(|i| format!("-I{}", i.to_str().unwrap())))
-        .chain(extra_args.iter().map(|s| s.to_string()))
+        .chain(extra_args.iter().map(std::string::ToString::to_string))
 }
 
 /// Preprocess a file using the same options

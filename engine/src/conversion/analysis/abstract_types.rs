@@ -30,6 +30,7 @@ use crate::{
         ConvertErrorFromCpp, CppEffectiveName,
     },
     minisyn::FnArg,
+    parse_callbacks::CppOriginalName,
 };
 use crate::{
     conversion::{api::Api, apivec::ApiVec},
@@ -451,7 +452,11 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
                     ..
                 },
             ..
-        } if api.cpp_name().as_ref().is_some_and(|n| n.is_nested()) => {
+        } if api
+            .cpp_name()
+            .as_ref()
+            .is_some_and(CppOriginalName::is_nested) =>
+        {
             Err(ConvertErrorFromCpp::AbstractNestedType)
         }
         _ => Ok(Box::new(std::iter::once(api))),

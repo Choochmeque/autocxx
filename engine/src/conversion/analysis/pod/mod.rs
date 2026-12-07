@@ -155,7 +155,7 @@ pub fn analyze_pod_apis(
     let byvalue_checker = ByValueChecker::new_from_apis(&apis, config, parse_callback_results)?;
     // A base class may be a nested type which the user allowlisted by the name
     // C++ gives it; see google/autocxx#1422.
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let mut extra_apis = ApiVec::new();
     let mut type_converter =
         TypeConverter::new(config, &apis, parse_callback_results, concrete_names);
@@ -412,7 +412,7 @@ fn get_struct_field_types(
                             .insert(QualifiedName::from_type_path(typ));
                     }
                     facts.info.push(FieldInfo {
-                        name: f.ident.as_ref().map(|id| id.to_string()),
+                        name: f.ident.as_ref().map(std::string::ToString::to_string),
                         ty: r.ty,
                         type_kind: r.kind,
                         is_const: r.is_const,
@@ -440,7 +440,7 @@ fn get_struct_field_types(
             Err(e) => {
                 if is_member(f) {
                     facts.unconverted.push(FieldInfo {
-                        name: f.ident.as_ref().map(|id| id.to_string()),
+                        name: f.ident.as_ref().map(std::string::ToString::to_string),
                         ty: f.ty.clone(),
                         type_kind: type_converter::TypeKind::Regular,
                         is_const: false,

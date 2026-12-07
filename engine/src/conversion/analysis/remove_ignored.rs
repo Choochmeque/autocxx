@@ -40,10 +40,7 @@ pub fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> ApiVec<Fn
             _ => unreachable!("partitioned on Api::IgnoredItem"),
         })
         .collect();
-    let valid_types: HashSet<_> = valid_items
-        .into_iter()
-        .flat_map(|api| api.valid_types())
-        .collect();
+    let valid_types: HashSet<_> = valid_items.into_iter().flat_map(Api::valid_types).collect();
     let mut iterate_again = true;
     while iterate_again {
         iterate_again = false;

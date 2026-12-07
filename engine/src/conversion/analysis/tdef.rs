@@ -466,7 +466,7 @@ pub fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAna
     if concrete.is_empty() {
         return HashSet::new();
     }
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let spellings = |name: &QualifiedName, extra: Option<&str>| -> Vec<String> {
         nested_cpp_names
             .spellings(name)

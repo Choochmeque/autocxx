@@ -49,7 +49,7 @@ pub fn filter_apis_by_following_edges_from_allowlist(
     config: &IncludeCppConfig,
     iterable_roots: &[QualifiedName],
 ) -> ApiVec<FnPhase> {
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     // A concrete template instantiation the user declared `instantiable!` is
     // named by a directive as surely as an allowlisted class is: the name
     // autocxx gave the instantiation is its own invention rather than anything

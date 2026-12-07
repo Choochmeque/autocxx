@@ -99,7 +99,7 @@ impl BridgeTypeNames {
     pub(crate) fn new(apis: &ApiVec<FnPhase>) -> (Self, HashMap<QualifiedName, InvalidIdentError>) {
         let mut taken: HashSet<String> = CXX_RESERVED_NAMES
             .iter()
-            .map(|name| name.to_string())
+            .map(std::string::ToString::to_string)
             .chain(apis.iter().flat_map(fixed_bridge_names))
             .collect();
         let mut names = HashMap::new();
@@ -247,8 +247,10 @@ mod tests {
     use indexmap::set::IndexSet as HashSet;
 
     fn allocate_all(names: &[&str], already_taken: &[&str]) -> Vec<String> {
-        let mut taken: HashSet<String> =
-            already_taken.iter().map(|name| name.to_string()).collect();
+        let mut taken: HashSet<String> = already_taken
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         names
             .iter()
             .map(|name| {

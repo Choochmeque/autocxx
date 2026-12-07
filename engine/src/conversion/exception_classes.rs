@@ -63,7 +63,7 @@ impl ExceptionClasses {
         config: &IncludeCppConfig,
         apis: &ApiVec<FnPhase>,
     ) -> Result<Self, ConvertErrorFromCpp> {
-        let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
+        let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
         let mut entries: HashMap<EntryKey, ExceptionEntry> = HashMap::new();
         for request in config.exception_requests() {
             match request {

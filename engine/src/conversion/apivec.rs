@@ -288,8 +288,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
     {
         self.apis.retain(f);
         self.names.clear();
-        self.names
-            .extend(self.apis.iter().map(|api| api.name()).cloned());
+        self.names.extend(self.apis.iter().map(Api::name).cloned());
     }
 }
 

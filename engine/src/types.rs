@@ -44,12 +44,17 @@ impl Namespace {
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(|s| s.as_str())
+        self.0.iter().map(std::string::String::as_str)
     }
 
     #[cfg(test)]
     pub(crate) fn from_user_input(input: &str) -> Self {
-        Self(Arc::new(input.split("::").map(|x| x.to_string()).collect()))
+        Self(Arc::new(
+            input
+                .split("::")
+                .map(std::string::ToString::to_string)
+                .collect(),
+        ))
     }
 
     pub(crate) fn depth(&self) -> usize {

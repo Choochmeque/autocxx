@@ -2359,7 +2359,7 @@ impl<'a> RsCodeGenerator<'a> {
             .cpp_impl
             .return_conversion
             .as_ref()
-            .and_then(|conversion| conversion.inverse_rust_return_conversion())
+            .and_then(TypeConversionPolicy::inverse_rust_return_conversion)
             .map(|(_, unwrap)| unwrap);
         let superclass_id = details.superclass.get_final_ident();
         let methods_trait = SubclassName::get_methods_trait_name(&details.superclass);
@@ -4177,7 +4177,7 @@ impl<'a> RsCodeGenerator<'a> {
         method
             .ret_conversion
             .as_ref()
-            .and_then(|conversion| conversion.inverse_rust_return_conversion())
+            .and_then(TypeConversionPolicy::inverse_rust_return_conversion)
     }
 
     /// Adapts a call to one of autocxx's own Rust-calls-C++ bindings for a
@@ -4519,7 +4519,11 @@ impl<'a> RsCodeGenerator<'a> {
         } else if let Some(cpp_name) = self.original_name_map.get(name) {
             let cpp_name = cpp_name.to_qualified_name();
             cxx_name = Some(cpp_name.get_final_item().to_string());
-            ns_components.extend(cpp_name.ns_segment_iter().map(|s| s.to_string()));
+            ns_components.extend(
+                cpp_name
+                    .ns_segment_iter()
+                    .map(std::string::ToString::to_string),
+            );
         } else if id != rust_id {
             // We had to rename the type to keep the bridge mod's flat
             // namespace unambiguous, so tell cxx what it's really called.

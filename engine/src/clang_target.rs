@@ -362,8 +362,10 @@ mod tests {
         caller_args: &[&str],
         bindgen_env_args: &[&str],
     ) -> Option<String> {
-        let bindgen_env_args: Vec<String> =
-            bindgen_env_args.iter().map(|s| s.to_string()).collect();
+        let bindgen_env_args: Vec<String> = bindgen_env_args
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         choose_clang_target_arg(env_target, compiled_target, caller_args, &bindgen_env_args)
     }
 

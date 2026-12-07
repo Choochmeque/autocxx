@@ -7,7 +7,7 @@
 // except according to those terms.
 
 use crate::{
-    conversion::api::{Api, TypeKind},
+    conversion::api::{Api, HolderSurface, TypeKind},
     types::QualifiedName,
 };
 
@@ -51,7 +51,7 @@ impl HasDependencies for Api<FnPrePhase1> {
             } => Box::new(
                 holder_surface
                     .iter()
-                    .flat_map(|surface| surface.deps())
+                    .flat_map(HolderSurface::deps)
                     .chain(constructor_and_allocator_deps.iter()),
             ),
             _ => Box::new(std::iter::empty()),
@@ -112,7 +112,7 @@ impl HasDependencies for Api<FnPhase> {
             } => Box::new(
                 holder_surface
                     .iter()
-                    .flat_map(|surface| surface.deps())
+                    .flat_map(HolderSurface::deps)
                     .chain(constructor_and_allocator_deps.iter()),
             ),
             _ => Box::new(std::iter::empty()),

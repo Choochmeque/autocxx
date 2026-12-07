@@ -260,8 +260,11 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// piece's flags. What a repeated option then means is clang's to decide; it
     /// takes the last `-std=`.
     pub fn extra_clang_args(mut self, extra_clang_args: &[&str]) -> Self {
-        self.extra_clang_args
-            .extend(extra_clang_args.iter().map(|s| s.to_string()));
+        self.extra_clang_args.extend(
+            extra_clang_args
+                .iter()
+                .map(std::string::ToString::to_string),
+        );
         self
     }
 
