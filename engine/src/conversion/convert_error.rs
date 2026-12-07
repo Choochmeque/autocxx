@@ -97,8 +97,8 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("It is declared by {0}, a base of the superclass, and autocxx generates a Rust subclass's overrides only for the virtual methods the superclass declares itself.")]
     InheritedPureVirtual(String),
-    #[error("This method takes or returns a std::function, and a Rust subclass cannot override a method which does: a closure or a function value crosses only into and out of calls Rust makes to C++. Calling the method from Rust is unaffected, and a Rust subclass leaves it to the superclass's own implementation, where there is one.")]
-    OverrideWithFunctionType,
+    #[error("This method takes or returns a {0}, and a Rust subclass cannot override a method which does: a closure, a function value or a function pointer crosses only into and out of calls Rust makes to C++. Calling the method from Rust is unaffected, and a Rust subclass leaves it to the superclass's own implementation, where there is one.")]
+    OverrideWithFunctionType(&'static str),
     #[error("Function {0} returns a reference, and a Rust subclass cannot override a method which does. The override is given the Rust object borrowed only for the duration of the call, so a reference into that object could not outlive the override which returned it.")]
     OverrideReturnsReference(String),
     #[error("Encountered type not yet supported by autocxx: {0}")]
@@ -406,8 +406,6 @@ pub enum ConvertErrorFromCpp {
     RValueReferenceField,
     #[error("A function pointer appears in this signature where autocxx does not bind one: it binds a pointer to a function taken by value as a parameter, and holds one as struct field data, but not a pointer or reference to a function pointer, an array of them or one returned. {advice}", advice = FUNCTION_POINTER_ADVICE)]
     FunctionPointerInSignature,
-    #[error("A Rust subclass cannot override this virtual method, because it takes a {0}: the override would be handed a C++ callable which autocxx turns into nothing Rust can hold. The superclass's own implementation is inherited, and Rust can still call the method.")]
-    OverrideTakesCallback(&'static str),
     #[error("This function pointer parameter has a signature autocxx cannot carry: {0}. {advice}", advice = FUNCTION_POINTER_ADVICE)]
     UnsupportedFunctionPointerSignature(String),
     #[error("This parameter is a reference to a function ({0}). autocxx passes a function pointer as an Option, whose None a reference cannot take; declare the parameter as a pointer, or wrap the function in C++ which takes one. {advice}", advice = FUNCTION_POINTER_ADVICE)]
