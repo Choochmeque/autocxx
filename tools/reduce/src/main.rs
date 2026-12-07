@@ -251,7 +251,7 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
                 .unwrap_or_default()
                 .map(String::as_str)
                 .collect();
-            assert!(!headers.is_empty());
+            assert_ne!(headers, [] as [&str; 0]);
             let listing_path = tmp_dir.path().join("listing.h");
             create_concatenated_header(&headers, &listing_path)?;
             announce_progress(&format!(
