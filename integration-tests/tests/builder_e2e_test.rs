@@ -67,10 +67,10 @@ autocxx-build = {{ path = "{ws}/gen/build" }}
     .unwrap();
     write(
         root.join("src").join("input.h"),
-        r#"#pragma once
+        r"#pragma once
 #include <cstdint>
 inline uint32_t give_int() { return 4; }
-"#,
+",
     )
     .unwrap();
     write(
