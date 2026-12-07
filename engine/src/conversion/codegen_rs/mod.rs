@@ -3938,6 +3938,10 @@ impl<'a> RsCodeGenerator<'a> {
     where
         F: FnOnce() -> Option<Item>,
     {
+        // cxx's container support is C++ which names the type.
+        let in_anonymous_namespace = name.is_in_anonymous_namespace();
+        let movable = movable && !in_anonymous_namespace;
+        let destroyable = destroyable && !in_anonymous_namespace;
         let mut output_mod_items = Vec::new();
         Self::add_superclass_stuff_to_type(
             name,
