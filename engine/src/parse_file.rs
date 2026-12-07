@@ -108,8 +108,7 @@ fn parse_file_contents(
                         .path
                         .segments
                         .last()
-                        .map(|s| s.ident == "include_cpp")
-                        .unwrap_or(false) =>
+                        .is_some_and(|s| s.ident == "include_cpp") =>
                 {
                     Segment::Autocxx(
                         crate::IncludeCppEngine::new_from_syn(mac.mac, file_contents)
@@ -153,8 +152,7 @@ fn parse_file_contents(
                         attr.path()
                             .segments
                             .last()
-                            .map(|seg| seg.ident == "is_subclass" || seg.ident == SUBCLASS)
-                            .unwrap_or(false)
+                            .is_some_and(|seg| seg.ident == "is_subclass" || seg.ident == SUBCLASS)
                     });
                     if let Some(is_superclass_attr) = is_superclass_attr {
                         if is_superclass_attr.meta.require_path_only().is_err() {

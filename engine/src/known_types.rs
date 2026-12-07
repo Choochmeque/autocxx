@@ -493,8 +493,7 @@ impl TypeDatabase {
     /// (C++ name) which is &str in Rust.
     pub(crate) fn should_dereference_in_cpp(&self, tn: &QualifiedName) -> bool {
         self.get(tn)
-            .map(|td| matches!(td.behavior, Behavior::RustStr))
-            .unwrap_or(false)
+            .is_some_and(|td| matches!(td.behavior, Behavior::RustStr))
     }
 
     /// Whether a value of this type can be copied out of a `volatile` object.
@@ -508,33 +507,29 @@ impl TypeDatabase {
     /// reading a `volatile` glvalue is exactly the volatile access which makes
     /// such a getter honest.
     pub(crate) fn copyable_from_volatile(&self, tn: &QualifiedName) -> bool {
-        self.get(tn)
-            .map(|td| {
-                matches!(
-                    td.behavior,
-                    Behavior::CByValue
-                        | Behavior::CByValueVecSafe
-                        | Behavior::CChar
-                        | Behavior::CCharacter
-                        | Behavior::CIntegerWrapper
-                )
-            })
-            .unwrap_or(false)
+        self.get(tn).is_some_and(|td| {
+            matches!(
+                td.behavior,
+                Behavior::CByValue
+                    | Behavior::CByValueVecSafe
+                    | Behavior::CChar
+                    | Behavior::CCharacter
+                    | Behavior::CIntegerWrapper
+            )
+        })
     }
 
     /// Whether this can only be passed around using `std::move`
     pub(crate) fn lacks_copy_constructor(&self, tn: &QualifiedName) -> bool {
-        self.get(tn)
-            .map(|td| {
-                matches!(
-                    td.behavior,
-                    Behavior::CxxContainerUniquePtr
-                        | Behavior::CxxContainerSharedPtr
-                        | Behavior::CxxContainerVector
-                        | Behavior::RustContainerByValueSafe
-                )
-            })
-            .unwrap_or(false)
+        self.get(tn).is_some_and(|td| {
+            matches!(
+                td.behavior,
+                Behavior::CxxContainerUniquePtr
+                    | Behavior::CxxContainerSharedPtr
+                    | Behavior::CxxContainerVector
+                    | Behavior::RustContainerByValueSafe
+            )
+        })
     }
 
     /// Here we substitute any names which we know are Special from
@@ -678,8 +673,7 @@ impl TypeDatabase {
     /// type.
     pub(crate) fn cxx_generic_behavior(&self, ty: &QualifiedName) -> CxxGenericType {
         self.get(ty)
-            .map(|x| x.get_generic_behavior())
-            .unwrap_or(CxxGenericType::Not)
+            .map_or(CxxGenericType::Not, |x| x.get_generic_behavior())
     }
 
     pub(crate) fn is_cxx_acceptable_receiver(&self, ty: &QualifiedName) -> bool {
@@ -700,18 +694,16 @@ impl TypeDatabase {
     /// Mirrors `check_type_cxx_vector`, cxx-gen 0.7.200
     /// `src/syntax/check.rs:211`, which takes neither `bool` nor `c_char`.
     pub(crate) fn permissible_within_vector(&self, ty: &QualifiedName) -> bool {
-        self.get(ty)
-            .map(|x| {
-                x.has_container_glue
-                    && matches!(
-                        x.behavior,
-                        Behavior::CxxString
-                            | Behavior::CByValueVecSafe
-                            | Behavior::CIntegerWrapper
-                            | Behavior::CCharacter
-                    )
-            })
-            .unwrap_or(true)
+        self.get(ty).is_none_or(|x| {
+            x.has_container_glue
+                && matches!(
+                    x.behavior,
+                    Behavior::CxxString
+                        | Behavior::CByValueVecSafe
+                        | Behavior::CIntegerWrapper
+                        | Behavior::CCharacter
+                )
+        })
     }
 
     /// Whether cxx holds `ty` in an array with nothing else asked of it: one
@@ -736,14 +728,12 @@ impl TypeDatabase {
     /// alias case, and whether it may be an element is decided by whether
     /// autocxx proved it POD, which the caller is the one to know.
     pub(crate) fn permissible_within_array(&self, ty: &QualifiedName) -> bool {
-        self.get(ty)
-            .map(|x| {
-                matches!(
-                    x.behavior,
-                    Behavior::CByValue | Behavior::CByValueVecSafe | Behavior::CChar
-                )
-            })
-            .unwrap_or(false)
+        self.get(ty).is_some_and(|x| {
+            matches!(
+                x.behavior,
+                Behavior::CByValue | Behavior::CByValueVecSafe | Behavior::CChar
+            )
+        })
     }
 
     /// Whether `ty` is one of the newtypes autocxx declares to the bridge
@@ -757,8 +747,7 @@ impl TypeDatabase {
     /// `std::array<uint32_t, 4>` asks for.
     pub(crate) fn relocatable_newtype(&self, ty: &QualifiedName) -> bool {
         self.get(ty)
-            .map(|x| matches!(x.behavior, Behavior::CIntegerWrapper | Behavior::CCharacter))
-            .unwrap_or(false)
+            .is_some_and(|x| matches!(x.behavior, Behavior::CIntegerWrapper | Behavior::CCharacter))
     }
 
     /// Whether cxx can accommodate `ty` inside a `std::unique_ptr`.
@@ -776,18 +765,16 @@ impl TypeDatabase {
     /// Mirrors `check_type_unique_ptr`, cxx-gen 0.7.200
     /// `src/syntax/check.rs:147`.
     pub(crate) fn permissible_within_unique_ptr(&self, ty: &QualifiedName) -> bool {
-        self.get(ty)
-            .map(|x| {
-                x.has_container_glue
-                    && matches!(
-                        x.behavior,
-                        Behavior::CxxString
-                            | Behavior::CxxContainerVector
-                            | Behavior::CIntegerWrapper
-                            | Behavior::CCharacter
-                    )
-            })
-            .unwrap_or(true)
+        self.get(ty).is_none_or(|x| {
+            x.has_container_glue
+                && matches!(
+                    x.behavior,
+                    Behavior::CxxString
+                        | Behavior::CxxContainerVector
+                        | Behavior::CIntegerWrapper
+                        | Behavior::CCharacter
+                )
+        })
     }
 
     /// Whether cxx can accommodate `ty` inside a `std::shared_ptr` or a
@@ -805,19 +792,17 @@ impl TypeDatabase {
     /// other and with the trait impls in cxx's own `src/shared_ptr.rs:460`
     /// and `src/weak_ptr.rs:166`.
     pub(crate) fn permissible_within_shared_or_weak_ptr(&self, ty: &QualifiedName) -> bool {
-        self.get(ty)
-            .map(|x| {
-                x.has_container_glue
-                    && matches!(
-                        x.behavior,
-                        Behavior::CxxString
-                            | Behavior::CByValue
-                            | Behavior::CByValueVecSafe
-                            | Behavior::CIntegerWrapper
-                            | Behavior::CCharacter
-                    )
-            })
-            .unwrap_or(true)
+        self.get(ty).is_none_or(|x| {
+            x.has_container_glue
+                && matches!(
+                    x.behavior,
+                    Behavior::CxxString
+                        | Behavior::CByValue
+                        | Behavior::CByValueVecSafe
+                        | Behavior::CIntegerWrapper
+                        | Behavior::CCharacter
+                )
+        })
     }
 
     /// The `autocxx::c_*` wrapper to name a `std::unique_ptr` payload of `ty`
@@ -844,16 +829,14 @@ impl TypeDatabase {
 
     pub(crate) fn convertible_from_strs(&self, ty: &QualifiedName) -> bool {
         self.get(ty)
-            .map(|x| matches!(x.behavior, Behavior::CxxString))
-            .unwrap_or(false)
+            .is_some_and(|x| matches!(x.behavior, Behavior::CxxString))
     }
 
     /// Whether this is `std::string_view`, which a C++ wrapper builds out of
     /// bytes Rust lends it. See [`Behavior::CxxStringView`].
     pub(crate) fn is_string_view(&self, ty: &QualifiedName) -> bool {
         self.get(ty)
-            .map(|x| matches!(x.behavior, Behavior::CxxStringView))
-            .unwrap_or(false)
+            .is_some_and(|x| matches!(x.behavior, Behavior::CxxStringView))
     }
 
     /// Records one more name by which a type already in the database may be

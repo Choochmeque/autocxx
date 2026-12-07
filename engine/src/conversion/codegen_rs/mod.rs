@@ -4427,16 +4427,13 @@ impl<'a> RsCodeGenerator<'a> {
     /// have an original C++ name with extra path segments relative to their
     /// enclosing namespace.
     fn is_nested_in_class(&self, name: &QualifiedName) -> bool {
-        self.original_name_map
-            .get(name)
-            .map(|cpp_name| {
-                cpp_name
-                    .to_qualified_name()
-                    .ns_segment_iter()
-                    .next()
-                    .is_some()
-            })
-            .unwrap_or(false)
+        self.original_name_map.get(name).is_some_and(|cpp_name| {
+            cpp_name
+                .to_qualified_name()
+                .ns_segment_iter()
+                .next()
+                .is_some()
+        })
     }
 
     /// Hold the generated Rust type to the size and alignment autocxx

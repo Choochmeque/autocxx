@@ -395,12 +395,14 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
                             .find(|(class, unoverridable)| {
                                 class == &pure.declared_by && unoverridable.method == method
                             })
-                            .map(|(_, unoverridable)| unoverridable.err.clone())
-                            .unwrap_or_else(|| {
-                                ConvertErrorFromCpp::InheritedPureVirtual(
-                                    pure.declared_by.to_cpp_name(),
-                                )
-                            });
+                            .map_or_else(
+                                || {
+                                    ConvertErrorFromCpp::InheritedPureVirtual(
+                                        pure.declared_by.to_cpp_name(),
+                                    )
+                                },
+                                |(_, unoverridable)| unoverridable.err.clone(),
+                            );
                         analysis.unoverridable_pure_virtual =
                             Some(UnoverridablePureVirtual { method, err });
                     }

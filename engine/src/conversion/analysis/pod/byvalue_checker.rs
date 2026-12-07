@@ -688,7 +688,7 @@ impl ByValueChecker {
 
     fn has_vtable(def: &ItemStruct) -> bool {
         for f in &def.fields {
-            if f.ident.as_ref().map(|id| id == "vtable_").unwrap_or(false) {
+            if f.ident.as_ref().is_some_and(|id| id == "vtable_") {
                 return true;
             }
         }
@@ -700,12 +700,9 @@ impl ByValueChecker {
     /// bases room for their own types - see `third_party/patches/
     /// 18-base-class-extent.patch`.
     fn bases_are_opaque_bytes(def: &ItemStruct) -> bool {
-        def.fields.iter().any(|f| {
-            f.ident
-                .as_ref()
-                .map(|id| id == "__bindgen_bases")
-                .unwrap_or(false)
-        })
+        def.fields
+            .iter()
+            .any(|f| f.ident.as_ref().is_some_and(|id| id == "__bindgen_bases"))
     }
 }
 

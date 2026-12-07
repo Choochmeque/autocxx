@@ -191,7 +191,7 @@ pub enum ConvertErrorFromCpp {
     StaticDataHolderAlreadyTaken(QualifiedName),
     #[error("Encountered typedef to itself - this is a known bindgen bug: {0}")]
     InfinitelyRecursiveTypedef(QualifiedName),
-    #[error("Unexpected 'use' statement encountered: {}", .0.as_ref().map(|s| s.as_str()).unwrap_or("<unknown>"))]
+    #[error("Unexpected 'use' statement encountered: {}", .0.as_ref().map_or("<unknown>", |s| s.as_str()))]
     UnexpectedUseStatement(Option<String>),
     #[error("Type {} was parameterized over something complex which we don't yet support", .0.to_cpp_name_for_diagnostics())]
     TemplatedTypeContainingNonPathArg(QualifiedName),

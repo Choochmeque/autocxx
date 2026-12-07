@@ -482,28 +482,30 @@ pub fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String {
     let bindgen_original_re = regex_static::static_regex!(r"(.*)_bindgen_original(\d*)");
     bindgen_original_re
         .captures(effective_fun_name)
-        .map(|m| {
-            let stem = m.get(1).unwrap().as_str();
-            let overload_digits = m.get(2).unwrap().as_str();
-            if overload_digits.is_empty() {
-                stem.to_string()
-            } else {
-                // bindgen appended digits to disambiguate an overload.
-                // Do NOT reconstruct this as `{stem}{digits}`: that can
-                // collide with a *real* function of that name (e.g.
-                // overloads of `byteSwap` colliding with an actual
-                // `byteSwap2`), whereupon ApiVec's duplicate handling
-                // silently drops both. See google/autocxx#1316. This
-                // name is engine-internal (user-visible names come from
-                // the C++ original-name annotation plus the overload
-                // tracker), so make it collision-proof by construction.
-                crate::conversion::generated_names::companion(
-                    stem,
-                    &format!("dedup_{overload_digits}"),
-                )
-            }
-        })
-        .unwrap_or_else(|| effective_fun_name.to_string())
+        .map_or_else(
+            || effective_fun_name.to_string(),
+            |m| {
+                let stem = m.get(1).unwrap().as_str();
+                let overload_digits = m.get(2).unwrap().as_str();
+                if overload_digits.is_empty() {
+                    stem.to_string()
+                } else {
+                    // bindgen appended digits to disambiguate an overload.
+                    // Do NOT reconstruct this as `{stem}{digits}`: that can
+                    // collide with a *real* function of that name (e.g.
+                    // overloads of `byteSwap` colliding with an actual
+                    // `byteSwap2`), whereupon ApiVec's duplicate handling
+                    // silently drops both. See google/autocxx#1316. This
+                    // name is engine-internal (user-visible names come from
+                    // the C++ original-name annotation plus the overload
+                    // tracker), so make it collision-proof by construction.
+                    crate::conversion::generated_names::companion(
+                        stem,
+                        &format!("dedup_{overload_digits}"),
+                    )
+                }
+            },
+        )
 }
 
 /// If this is an internal dedup name (`{stem}_autocxx_dedup_{N}`, or

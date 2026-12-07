@@ -3860,8 +3860,7 @@ impl<'a> FnAnalyzer<'a> {
         let initial_rust_name = fun.ident.to_string();
         let diagnostic_name = cpp_original_name
             .as_ref()
-            .map(|n| n.diagnostic_display_name())
-            .unwrap_or(&initial_rust_name);
+            .map_or(&initial_rust_name, |n| n.diagnostic_display_name());
         let diagnostic_name = QualifiedName::new(ns, make_ident(diagnostic_name));
         // The names a directive naming this member on its class designates it
         // by: its C++ name, which for a conversion or call operator is not the
@@ -3926,9 +3925,10 @@ impl<'a> FnAnalyzer<'a> {
                 // bindgen names every conversion function alike.
                 Some(target) => format!("operator {}", target.written),
                 None if fun.is_call_operator => CALL_OPERATOR.to_string(),
-                None => cpp_original_name
-                    .map(|n| n.for_validation().to_string())
-                    .unwrap_or_else(|| ideal_rust_name.clone()),
+                None => cpp_original_name.map_or_else(
+                    || ideal_rust_name.clone(),
+                    |n| n.for_validation().to_string(),
+                ),
             });
 
         // Let's spend some time figuring out the kind of this function (i.e. method,
@@ -3978,8 +3978,7 @@ impl<'a> FnAnalyzer<'a> {
             let nested_type_ident = self
                 .nested_type_name_map
                 .get(&self_ty)
-                .map(|s| s.as_str())
-                .unwrap_or_else(|| self_ty.get_final_item());
+                .map_or_else(|| self_ty.get_final_item(), |s| s.as_str());
             if matches!(
                 fun.special_member,
                 Some(SpecialMemberKind::CopyConstructor | SpecialMemberKind::MoveConstructor)
@@ -5339,12 +5338,10 @@ impl<'a> FnAnalyzer<'a> {
             // Nothing reads this for a wrapper - see `CppFunction` - so it
             // holds the name bindgen gave the function, or, for a synthesized
             // function which has none, the wrapper's own bridge name.
-            let original_cpp_name = cpp_original_name
-                .cloned()
-                .map(|n| n.to_effective_name())
-                .unwrap_or_else(|| {
-                    CppEffectiveName::from_cxxbridge_name(&cxxbridge_name.to_string())
-                });
+            let original_cpp_name = cpp_original_name.cloned().map_or_else(
+                || CppEffectiveName::from_cxxbridge_name(&cxxbridge_name.to_string()),
+                |n| n.to_effective_name(),
+            );
 
             Some(CppFunction {
                 payload,

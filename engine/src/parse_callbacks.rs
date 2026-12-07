@@ -838,8 +838,7 @@ impl ParseCallbackResults {
                     self.results
                         .original_names
                         .get(&current)
-                        .map(|cpp| cpp.for_validation().to_string())
-                        .unwrap_or_else(|| name.clone()),
+                        .map_or_else(|| name.clone(), |cpp| cpp.for_validation().to_string()),
                 );
                 match self.results.mods_for_items.get(&current) {
                     Some(parent) => current = *parent,
@@ -988,13 +987,12 @@ impl ParseCallbackResults {
     ) -> ExceptionSpecification {
         self.id_by_name(name)
             .and_then(|id| self.results.exception_specifications.get(&id).copied())
-            .map(|specifications| {
+            .map_or(ExceptionSpecification::None, |specifications| {
                 resolve_exception_specification(
                     specifications,
                     self.exception_specifications_are_part_of_the_type,
                 )
             })
-            .unwrap_or(ExceptionSpecification::None)
     }
 
     /// What C++ marked a function `[[deprecated]]` with, or `None` where it

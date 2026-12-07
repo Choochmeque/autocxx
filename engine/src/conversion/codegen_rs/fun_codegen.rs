@@ -403,9 +403,8 @@ impl<'a> FnGenerator<'a> {
         let mut local_variables = Vec::new();
         let mut arg_list = Vec::new();
         let mut ptr_arg_name = None;
-        let mut ret_type: Cow<'a, _> = ret_type
-            .map(Cow::Owned)
-            .unwrap_or_else(|| Cow::Borrowed(self.ret_type));
+        let mut ret_type: Cow<'a, _> =
+            ret_type.map_or_else(|| Cow::Borrowed(self.ret_type), Cow::Owned);
         let mut any_conversion_requires_unsafe = false;
         let parameter_names: Vec<String> = self
             .param_details
