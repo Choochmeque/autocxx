@@ -35,7 +35,9 @@
 //! any other instantiation keeps the identity it always had.
 //!
 //! `std::basic_string<char>` with the default traits and allocator is
-//! written as `std::string` wherever it is used.
+//! written as `std::string` wherever it is used, and
+//! `std::basic_string_view<char>` with the default traits as
+//! `std::string_view`.
 //!
 //! A map's specialization may itself be an argument of another map, in the
 //! mapped type and the allocator, and of a `std::pair` or `std::vector`
@@ -279,8 +281,8 @@ fn resolve(ty: &mut Type, cx: Cx) {
                 return;
             }
             if let Some((written, arguments)) = marker_parts(typ) {
-                if is_std_string(written, arguments) {
-                    *ty = syn::parse_quote! { root::std::string };
+                if let Some(string) = standard_string(written, arguments) {
+                    *ty = string;
                     return;
                 }
                 if completable(written, arguments, names) {
@@ -465,18 +467,29 @@ fn is_template_of_a_known_type(template: &QualifiedName) -> bool {
         && TEMPLATES_OF_KNOWN_TYPES.contains(&template.get_final_item())
 }
 
-/// Whether the marker `written`, `arguments` is `std::basic_string<char>`
-/// with the default traits and allocator, which is the type `std::string`
-/// names however a header spells it.
-fn is_std_string(written: &Type, arguments: &Type) -> bool {
+/// `std::string` or `std::string_view`, where the marker `written`,
+/// `arguments` is `std::basic_string<char>` with the default traits and
+/// allocator or `std::basic_string_view<char>` with the default traits: the
+/// type each names however a header spells it.
+fn standard_string(written: &Type, arguments: &Type) -> Option<Type> {
     let Type::Path(written) = written else {
-        return false;
+        return None;
     };
-    template_in_bindgen_mod(written).is_some_and(|template| {
-        template.ns_segment_iter().eq(["std"]) && template.get_final_item() == "basic_string"
-    }) && argument_spellings(arguments).is_some_and(|spellings| {
-        spellings == ["char", "std::char_traits<char>", "std::allocator<char>"]
-    })
+    let template = template_in_bindgen_mod(written)?;
+    if !template.ns_segment_iter().eq(["std"]) {
+        return None;
+    }
+    let spellings = argument_spellings(arguments)?;
+    let spellings: Vec<&str> = spellings.iter().map(String::as_str).collect();
+    match (template.get_final_item(), spellings.as_slice()) {
+        ("basic_string", ["char", "std::char_traits<char>", "std::allocator<char>"]) => {
+            Some(syn::parse_quote! { root::std::string })
+        }
+        ("basic_string_view", ["char", "std::char_traits<char>"]) => {
+            Some(syn::parse_quote! { root::std::string_view })
+        }
+        _ => None,
+    }
 }
 
 /// The template a marker's `Written` instantiates, if it is in the bindgen
