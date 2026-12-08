@@ -1255,6 +1255,16 @@ its own. That is how C++ reaches a member of a *private* base and how it widens
 the access of a protected one, so its call is made on the object itself - there
 being no cast to a private base to make.
 
+A class whose base is an instantiation of a class template, such as
+`class B : public S<A>`, binds its own members and any constructor it writes
+out in the C++ source. What it inherits from `S<A>` is not bound yet. Nor is a
+constructor which C++ declares for it implicitly or which is written
+`= default`: `autocxx` cannot tell whether C++ provides one without
+understanding the base. The generated type's documentation says so and names
+the base where it can. Write the constructor out (`B() {}`) or make one through
+a C++ factory function. Reach an inherited member through a C++ function which
+takes the class.
+
 ## Abstract types
 
 `autocxx` does not allow instantiation of abstract types[^abstract] (aka types with pure virtual methods).

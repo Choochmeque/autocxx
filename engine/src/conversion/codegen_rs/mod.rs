@@ -64,7 +64,7 @@ use super::{
             function_wrapper::{ClosureGlue, ContextGlue, TypeConversionPolicy},
             FnKind, FnPhase, PodAndDepAnalysis, ReceiverMutability, SubclassAnalysis,
         },
-        pod::PodAnalysis,
+        pod::{describe_instantiation_bases, PodAnalysis},
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
@@ -1703,7 +1703,11 @@ impl<'a> RsCodeGenerator<'a> {
                     PodAndDepAnalysis {
                         pod:
                             PodAnalysis {
-                                num_generics, kind, ..
+                                num_generics,
+                                kind,
+                                has_unnamed_base,
+                                instantiation_bases,
+                                ..
                             },
                         constructors,
                         ..
@@ -1711,6 +1715,17 @@ impl<'a> RsCodeGenerator<'a> {
                 ..
             } => {
                 let mut doc_attrs = get_doc_attrs(&details.item.attrs);
+                if has_unnamed_base {
+                    // Name lookup declines every inherited name once a base is
+                    // unnamed, so without this the absence is silent.
+                    doc_attrs.extend(make_doc_attrs(&format!(
+                        "These bindings leave out the members this class inherits from {}: \
+                         autocxx does not yet bind what a class inherits from a class template \
+                         instantiation. The class's own members are bound. A C++ function taking \
+                         this class can reach an inherited one for Rust.",
+                        describe_instantiation_bases(&instantiation_bases)
+                    )));
+                }
                 if constructors.abstract_without_virtual_destructor {
                     // Each container asks cxx for C++ which destroys the
                     // payload through a `T*`, and each in its own way.

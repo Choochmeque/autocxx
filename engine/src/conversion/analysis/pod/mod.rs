@@ -13,7 +13,7 @@ use indexmap::set::IndexSet as HashSet;
 
 use autocxx_parser::IncludeCppConfig;
 use byvalue_checker::ByValueChecker;
-use syn::{ItemStruct, Type, Visibility};
+use syn::{GenericArgument, ItemStruct, PathArguments, Type, TypePath, Visibility};
 
 use crate::{
     conversion::{
@@ -88,6 +88,11 @@ pub struct PodAnalysis {
     /// unnameable base still goes unnoticed, exactly as every base did before
     /// bindgen reported any.
     pub(crate) has_unnamed_base: bool,
+    /// How C++ spells each base which is a class template instantiation, where
+    /// bindgen wrote a field for it with arguments autocxx can spell. Only
+    /// explains things to the user; a base with no field (an empty one, or a
+    /// virtual one) is not here.
+    pub(crate) instantiation_bases: Vec<String>,
     /// The subset of `bases` this type inherits virtually. Such a base is one
     /// subobject shared with everything else which inherits it virtually, so
     /// it sits at no fixed offset here, and a function overriding one of its
@@ -125,6 +130,24 @@ pub struct PodAnalysis {
     /// does not bind, each with why: they keep their place and size as an
     /// `autocxx::UnboundFunctionPointer`. Filled in by function analysis.
     pub(crate) unbound_function_pointer_fields: Vec<(String, String)>,
+}
+
+/// Names the bases [`PodAnalysis::has_unnamed_base`] stands for, for a note:
+/// by `spelled`, [`PodAnalysis::instantiation_bases`], where there are any.
+pub fn describe_instantiation_bases(spelled: &[String]) -> String {
+    match spelled {
+        [] => {
+            "a base class autocxx cannot name (a class template instantiation, usually)".to_owned()
+        }
+        [one] => format!("its base class `{one}`, a class template instantiation"),
+        many => format!(
+            "its base classes {}, which are class template instantiations",
+            many.iter()
+                .map(|base| format!("`{base}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
 }
 
 #[derive(std::fmt::Debug)]
@@ -262,10 +285,19 @@ fn analyze_struct(
 ) -> Result<Box<dyn Iterator<Item = Api<PodPhase>>>, ConvertErrorWithContext> {
     let id = name.name.get_final_ident();
     check_for_fatal_attrs(parse_callback_results, &name.name)?;
-    let (bases, has_unnamed_base) = get_bases(&name.name, &details.item, parse_callback_results);
     let data_members = parse_callback_results
         .data_members(&name.name)
         .unwrap_or_default();
+    let Bases {
+        bases,
+        has_unnamed_base,
+        instantiation_bases,
+    } = get_bases(
+        &name.name,
+        &details.item,
+        data_members,
+        parse_callback_results,
+    );
     let using_declarations = parse_callback_results
         .using_declarations(&name.name)
         .to_vec();
@@ -335,6 +367,7 @@ fn analyze_struct(
             public_bases,
             using_declarations,
             has_unnamed_base,
+            instantiation_bases,
             virtual_bases,
             castable_bases,
             field_deps,
@@ -505,36 +538,53 @@ fn add_reported_field_facts(field_info: &mut [FieldInfo], data_members: &[DataMe
 /// output it wrote by hand, with no callbacks behind it. A base which arrives
 /// both ways is described by the report, which knows the C++ access specifier
 /// rather than guessing it from the field's Rust visibility.
+///
+/// A base field is one bindgen names as it names them (see
+/// [`is_base_field_name`]) and did not report as a data member, which a
+/// member C++ named the same way is.
+///
+/// A base field whose type has generic arguments is a class template
+/// instantiation (or bindgen's opaque blob standing in for one), which the
+/// report cannot name either. Its path without the arguments names the
+/// template, which is not the base, so it counts as an unnamed base.
 fn get_bases(
     name: &QualifiedName,
     item: &ItemStruct,
+    data_members: &[DataMember],
     parse_callback_results: &ParseCallbackResults,
-) -> (HashMap<QualifiedName, BaseClass>, bool) {
-    let mut bases: HashMap<QualifiedName, BaseClass> = item
-        .fields
-        .iter()
-        .filter_map(|f| {
-            let is_public = matches!(f.vis, Visibility::Public(_));
-            match &f.ty {
-                Type::Path(typ) => f
-                    .ident
-                    .as_ref()
-                    .filter(|id| id.to_string().starts_with("_base"))
-                    .map(|_| {
-                        let name = QualifiedName::from_type_path(typ);
-                        (
-                            name.clone(),
-                            BaseClass {
-                                name,
-                                is_virtual: false,
-                                is_public,
-                            },
-                        )
-                    }),
-                _ => None,
-            }
-        })
-        .collect();
+) -> Bases {
+    let mut bases: HashMap<QualifiedName, BaseClass> = HashMap::new();
+    let mut has_unnamed_base = false;
+    let mut instantiation_bases = Vec::new();
+    for field in &item.fields {
+        let Type::Path(typ) = &field.ty else {
+            continue;
+        };
+        let Some(field_name) = field.ident.as_ref().map(ToString::to_string) else {
+            continue;
+        };
+        if !is_base_field_name(&field_name)
+            || data_members
+                .iter()
+                .any(|member| member.name.as_deref() == Some(field_name.as_str()))
+        {
+            continue;
+        }
+        if has_generic_arguments(typ) {
+            has_unnamed_base = true;
+            instantiation_bases.extend(instantiation_spelling(typ));
+            continue;
+        }
+        let base = QualifiedName::from_type_path(typ);
+        bases.insert(
+            base.clone(),
+            BaseClass {
+                name: base,
+                is_virtual: false,
+                is_public: matches!(field.vis, Visibility::Public(_)),
+            },
+        );
+    }
     let reported = parse_callback_results.get_bases(name);
     for base in reported.iter().flat_map(|bases| bases.named.iter()) {
         // A base which is somehow this class itself would make the class its
@@ -548,5 +598,266 @@ fn get_bases(
         }
         bases.insert(base.name.clone(), base.clone());
     }
-    (bases, reported.is_some_and(|bases| bases.any_unnamed))
+    Bases {
+        bases,
+        has_unnamed_base: has_unnamed_base || reported.is_some_and(|bases| bases.any_unnamed),
+        instantiation_bases,
+    }
+}
+
+/// Whether bindgen would name a base's field `name`: `_base` for the first
+/// base, `_base_` and the base's position for the others (`ir/comp.rs`).
+fn is_base_field_name(name: &str) -> bool {
+    name == "_base"
+        || name
+            .strip_prefix("_base_")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// What [`get_bases`] found.
+struct Bases {
+    bases: HashMap<QualifiedName, BaseClass>,
+    has_unnamed_base: bool,
+    instantiation_bases: Vec<String>,
+}
+
+fn has_generic_arguments(typ: &TypePath) -> bool {
+    typ.path
+        .segments
+        .iter()
+        .any(|segment| !segment.arguments.is_none())
+}
+
+/// How C++ spells the instantiation `typ` which bindgen wrote for a base, if
+/// it and each of its arguments is a builtin or a class path; `None` for
+/// anything else, bindgen's markers included.
+fn instantiation_spelling(typ: &TypePath) -> Option<String> {
+    if typ.qself.is_some() {
+        return None;
+    }
+    let last = typ.path.segments.last()?;
+    if last.ident.to_string().starts_with("__bindgen") {
+        return None;
+    }
+    if let Some(builtin) = builtin_spelling(typ) {
+        return Some(builtin.to_owned());
+    }
+    if typ
+        .path
+        .segments
+        .iter()
+        .rev()
+        .skip(1)
+        .any(|segment| !segment.arguments.is_none())
+    {
+        return None;
+    }
+    let name = QualifiedName::from_type_path(typ).to_cpp_name();
+    match &last.arguments {
+        PathArguments::None => Some(name),
+        PathArguments::AngleBracketed(arguments) => {
+            let arguments = arguments
+                .args
+                .iter()
+                .map(|argument| match argument {
+                    GenericArgument::Type(Type::Path(argument)) => instantiation_spelling(argument),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!("{name}<{}>", arguments.join(", ")))
+        }
+        PathArguments::Parenthesized(_) => None,
+    }
+}
+
+/// The C++ spelling of `typ` if it is a primitive bindgen writes as a Rust
+/// one.
+fn builtin_spelling(typ: &TypePath) -> Option<&'static str> {
+    const BUILTINS: [(&str, &str); 23] = [
+        ("bool", "bool"),
+        ("c_char", "char"),
+        ("c_schar", "signed char"),
+        ("c_uchar", "unsigned char"),
+        ("c_short", "short"),
+        ("c_ushort", "unsigned short"),
+        ("c_int", "int"),
+        ("c_uint", "unsigned int"),
+        ("c_long", "long"),
+        ("c_ulong", "unsigned long"),
+        ("c_longlong", "long long"),
+        ("c_ulonglong", "unsigned long long"),
+        ("f32", "float"),
+        ("f64", "double"),
+        ("i8", "int8_t"),
+        ("u8", "uint8_t"),
+        ("i16", "int16_t"),
+        ("u16", "uint16_t"),
+        ("i32", "int32_t"),
+        ("u32", "uint32_t"),
+        ("i64", "int64_t"),
+        ("u64", "uint64_t"),
+        ("usize", "size_t"),
+    ];
+    let segments: Vec<String> = typ
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    let (last, path) = segments.split_last()?;
+    let is_builtin_path = match path {
+        [] => true,
+        [first, rest @ ..] => {
+            matches!(first.as_str(), "std" | "core")
+                && matches!(
+                    rest.iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .as_slice(),
+                    ["os", "raw"] | ["ffi"]
+                )
+        }
+    };
+    if !is_builtin_path || !typ.path.segments.iter().all(|s| s.arguments.is_none()) {
+        return None;
+    }
+    BUILTINS
+        .iter()
+        .find(|(rust, _)| rust == last)
+        .map(|(_, cpp)| *cpp)
+}
+
+#[cfg(test)]
+mod tests {
+    use syn::{parse_quote, ItemStruct};
+
+    use super::{
+        describe_instantiation_bases, get_bases, instantiation_spelling, is_base_field_name,
+    };
+    use crate::{
+        parse_callbacks::{DataMember, UnindexedParseCallbackResults},
+        types::{Namespace, QualifiedName},
+    };
+
+    /// A `_base` field of an instantiation is not the template, and still
+    /// counts as a base, with no callbacks to say so.
+    #[test]
+    fn an_instantiation_field_is_an_unnamed_base() {
+        let item: ItemStruct = parse_quote! {
+            pub struct D {
+                pub _base: root::S<root::A>,
+                pub _base_1: root::N,
+                pub x: u32,
+            }
+        };
+        let results = UnindexedParseCallbackResults::default().index(false);
+        let name = QualifiedName::new(&Namespace::new(), parse_quote!(D));
+        let bases = get_bases(&name, &item, &[], &results);
+        let names: Vec<_> = bases.bases.keys().map(QualifiedName::to_cpp_name).collect();
+        assert_eq!(names, ["N"]);
+        assert!(bases.has_unnamed_base);
+        assert_eq!(bases.instantiation_bases, ["S<A>"]);
+    }
+
+    /// Only bindgen's own names make a base field, and not one bindgen
+    /// reported as a data member.
+    #[test]
+    fn a_member_named_like_a_base_field_is_not_a_base() {
+        let item: ItemStruct = parse_quote! {
+            pub struct D {
+                pub _base_data: root::S<root::A>,
+                pub _base_x: root::N,
+                pub _base: root::M<root::A>,
+                pub _base_2: root::P,
+            }
+        };
+        let member = DataMember {
+            name: Some("_base".to_owned()),
+            cpp_name: Some("_base".to_owned()),
+            is_public: true,
+            is_const: false,
+            is_volatile: false,
+            is_bitfield: false,
+            has_default_member_initializer: false,
+        };
+        let results = UnindexedParseCallbackResults::default().index(false);
+        let name = QualifiedName::new(&Namespace::new(), parse_quote!(D));
+        let bases = get_bases(&name, &item, &[member], &results);
+        let names: Vec<_> = bases.bases.keys().map(QualifiedName::to_cpp_name).collect();
+        assert_eq!(names, ["P"]);
+        assert!(!bases.has_unnamed_base);
+        assert!(bases.instantiation_bases.is_empty());
+        assert!(is_base_field_name("_base_12"));
+        assert!(!is_base_field_name("_base_"));
+        assert!(!is_base_field_name("_based"));
+    }
+
+    #[test]
+    fn a_class_with_named_bases_only_has_no_unnamed_one() {
+        let item: ItemStruct = parse_quote! {
+            pub struct D { pub _base: root::ns::N }
+        };
+        let results = UnindexedParseCallbackResults::default().index(false);
+        let name = QualifiedName::new(&Namespace::new(), parse_quote!(D));
+        let bases = get_bases(&name, &item, &[], &results);
+        assert!(!bases.has_unnamed_base);
+        assert!(bases.instantiation_bases.is_empty());
+        assert_eq!(bases.bases.len(), 1);
+    }
+
+    #[test]
+    fn instantiations_are_spelled_as_cpp_writes_them() {
+        assert_eq!(
+            instantiation_spelling(&parse_quote!(root::sp_St<::std::os::raw::c_int>)).as_deref(),
+            Some("sp_St<int>")
+        );
+        assert_eq!(
+            instantiation_spelling(&parse_quote!(root::std::vector<u32>)).as_deref(),
+            Some("std::vector<uint32_t>")
+        );
+        assert_eq!(
+            instantiation_spelling(&parse_quote!(root::ns::Pair<root::A, root::ns::B<f64>>))
+                .as_deref(),
+            Some("ns::Pair<A, ns::B<double>>")
+        );
+    }
+
+    /// Anything else is left unspelled rather than spelled wrong.
+    #[test]
+    fn markers_and_other_arguments_are_not_spelled() {
+        assert_eq!(
+            instantiation_spelling(&parse_quote!(
+                __bindgen_marker_Opaque<root::__BindgenOpaqueArray8<[u8; 8usize]>>
+            )),
+            None
+        );
+        assert_eq!(
+            instantiation_spelling(&parse_quote!(root::S<[u8; 4usize]>)),
+            None
+        );
+        assert_eq!(
+            instantiation_spelling(&parse_quote!(root::S<*mut root::A>)),
+            None
+        );
+        assert_eq!(
+            instantiation_spelling(&parse_quote!(root::Outer<root::A>::Inner)),
+            None
+        );
+    }
+
+    #[test]
+    fn instantiation_bases_are_described_by_what_is_known() {
+        assert_eq!(
+            describe_instantiation_bases(&[]),
+            "a base class autocxx cannot name (a class template instantiation, usually)"
+        );
+        assert_eq!(
+            describe_instantiation_bases(&["S<int>".to_owned()]),
+            "its base class `S<int>`, a class template instantiation"
+        );
+        assert_eq!(
+            describe_instantiation_bases(&["S<int>".to_owned(), "T<A>".to_owned()]),
+            "its base classes `S<int>`, `T<A>`, which are class template instantiations"
+        );
+    }
 }

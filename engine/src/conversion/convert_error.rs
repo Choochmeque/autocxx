@@ -452,6 +452,8 @@ pub enum ConvertErrorFromCpp {
     Deleted,
     #[error("This special member function was declared =default, but the C++ rules define it as deleted - a member or base has no accessible version of it, or the class has a const or reference member with no initializer. See https://github.com/google/autocxx/issues/815.")]
     DefaultedButDeleted,
+    #[error("This special member function was declared =default, but autocxx cannot tell whether C++ defines it or deletes it, because it does not understand {0}. Write it out in the C++ source instead, or make one through a C++ factory function.")]
+    DefaultedBesideInstantiationBase(String),
     #[error("This structure has an rvalue reference field (&&) which is not yet supported.")]
     RValueReferenceField,
     #[error("A function pointer appears in this signature where autocxx does not bind one: it binds a pointer to a function taken or returned by value, and holds one as struct field data, but not a pointer or reference to a function pointer or an array of them. {advice}", advice = FUNCTION_POINTER_ADVICE)]

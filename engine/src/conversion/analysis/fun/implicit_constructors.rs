@@ -23,7 +23,7 @@ use crate::{
     conversion::{
         analysis::{
             depth_first::fields_and_bases_first,
-            pod::{FieldInfo, PodAnalysis},
+            pod::{describe_instantiation_bases, FieldInfo, PodAnalysis},
             tdef::{resolve_typedefs, typedef_targets},
         },
         api::{Api, ApiName, FuncToConvert},
@@ -113,6 +113,10 @@ pub enum WhyNoSpecialMember {
     /// asked for, and because the advice attached to that one - name the
     /// offending type in a `generate!` directive - is no help here.
     DeclaredOpaque,
+    /// The class has a base which is a class template instantiation, so
+    /// autocxx has neither its name nor its members to run C++'s rules over.
+    /// Holds the C++ spelling of each such base it can spell.
+    InstantiationBase(Vec<String>),
     /// A base class or a field has no version of the member which this class
     /// could have called.
     DependencyLacksIt {
@@ -188,6 +192,12 @@ impl WhyNoSpecialMember {
                  members are not visible here and C++'s rules for which special member functions \
                  it declares cannot be run. Any constructor which the C++ source declares \
                  explicitly is still available."
+            ),
+            Self::InstantiationBase(spelled) => format!(
+                "autocxx has not given this type a {member}: it cannot tell whether C++ provides \
+                 one, because it does not understand {}. Write the constructor out in the C++ \
+                 source, not as `= default`, or make one through a C++ factory function.",
+                describe_instantiation_bases(spelled)
             ),
             Self::DependencyLacksIt {
                 dependency,
@@ -566,6 +576,7 @@ pub(super) fn find_constructors_present(
                         | crate::conversion::api::TypeKind::Opaque),
                     bases,
                     has_unnamed_base,
+                    instantiation_bases,
                     field_info,
                     unconverted_fields,
                     bitfields,
@@ -1003,6 +1014,10 @@ pub(super) fn find_constructors_present(
                             // `generate!` the type we didn't understand - is
                             // advice to undo what the user asked for.
                             WhyNoSpecialMember::DeclaredOpaque
+                        } else if *has_unnamed_base {
+                            // `generate!` cannot help here either: the base
+                            // has no name to give it.
+                            WhyNoSpecialMember::InstantiationBase(instantiation_bases.clone())
                         } else {
                             WhyNoSpecialMember::DependenciesNotUnderstood(unknown_dependencies(
                                 bases,
@@ -1477,7 +1492,12 @@ pub(super) fn discard_deleted_defaulted_members(
                         method_kind: MethodKind::Constructor { is_default: true },
                         ..
                     } => (
-                        all_items_found.get(impl_for).map(|i| i.default_constructor),
+                        all_items_found.get(impl_for).map(|i| {
+                            (
+                                i.default_constructor,
+                                i.why_no_constructors.default_constructor.as_ref(),
+                            )
+                        }),
                         // The user writes `ffi::A::new()`, so leave them a
                         // stub saying where it went.
                         Some(ErrorContext::new_for_method(
@@ -1494,9 +1514,12 @@ pub(super) fn discard_deleted_defaulted_members(
                         ..
                     } if matches!(fun.special_member, Some(SpecialMemberKind::CopyConstructor)) => {
                         (
-                            all_items_found
-                                .get(impl_for)
-                                .map(|i| i.non_const_copy_constructor),
+                            all_items_found.get(impl_for).map(|i| {
+                                (
+                                    i.non_const_copy_constructor,
+                                    i.why_no_constructors.copy_constructor.as_ref(),
+                                )
+                            }),
                             Some(ErrorContext::new_for_method(
                                 impl_for.get_final_ident(),
                                 make_ident(&analysis.rust_name),
@@ -1505,9 +1528,15 @@ pub(super) fn discard_deleted_defaulted_members(
                     }
                     FnKind::TraitMethod { impl_for, kind, .. } => (
                         all_items_found.get(impl_for).and_then(|i| match kind {
-                            TraitMethodKind::Destructor => Some(i.destructor),
-                            TraitMethodKind::CopyConstructor => Some(i.const_copy_constructor),
-                            TraitMethodKind::MoveConstructor => Some(i.move_constructor),
+                            TraitMethodKind::Destructor => Some((i.destructor, None)),
+                            TraitMethodKind::CopyConstructor => Some((
+                                i.const_copy_constructor,
+                                i.why_no_constructors.copy_constructor.as_ref(),
+                            )),
+                            TraitMethodKind::MoveConstructor => Some((
+                                i.move_constructor,
+                                i.why_no_constructors.move_constructor.as_ref(),
+                            )),
                             _ => None,
                         }),
                         // Whereas these are trait impls with no name anyone
@@ -1516,11 +1545,18 @@ pub(super) fn discard_deleted_defaulted_members(
                     ),
                     _ => (None, None),
                 };
-                if matches!(found, Some(SpecialMemberFound::NotPresent)) {
-                    analysis.ignore_reason = Err(ConvertErrorWithContext(
-                        ConvertErrorFromCpp::DefaultedButDeleted,
-                        ctx,
-                    ));
+                if let Some((SpecialMemberFound::NotPresent, why)) = found {
+                    // Beside an instantiation base the rules were never run,
+                    // so nothing says C++ deleted it.
+                    let err = match why {
+                        Some(WhyNoSpecialMember::InstantiationBase(spelled)) => {
+                            ConvertErrorFromCpp::DefaultedBesideInstantiationBase(
+                                describe_instantiation_bases(spelled),
+                            )
+                        }
+                        _ => ConvertErrorFromCpp::DefaultedButDeleted,
+                    };
+                    analysis.ignore_reason = Err(ConvertErrorWithContext(err, ctx));
                 }
             }
             api
