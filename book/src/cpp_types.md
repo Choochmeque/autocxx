@@ -45,6 +45,24 @@ except where calling through it from Rust would be wrong at the machine level,
 where it is an `autocxx::UnboundFunctionPointer` of the same size; see
 [function pointers](rust_calls.md#function-pointers).
 
+A POD type is neither `Clone` nor `Copy` unless you ask for it.
+[`derive!("Point", "Clone")`](#extra-derives) gives it a `Clone` that clones
+each field: the same copy C++ makes of a type whose copy constructor is
+trivial. That `Clone` does not call the type's own C++ copy constructor and
+`derive!` does not check whether C++ allows copying at all. To copy through
+the C++ copy constructor instead, use `CopyNew`, which `autocxx` implements
+for a type with an accessible copy constructor taking a `const` reference. A
+`Clone` can be built on it (with `moveit!` in scope from `autocxx::prelude`):
+
+```rust,ignore
+impl Clone for ffi::Ticket {
+    fn clone(&self) -> Self {
+        moveit! { let copy = autocxx::moveit::new::copy(self); }
+        autocxx::moveit::MoveRef::into_inner(std::pin::Pin::into_inner(copy))
+    }
+}
+```
+
 ### Setting fields of a non-POD type
 
 A public data member of scalar, enumeration or pointer type also gets a setter,
