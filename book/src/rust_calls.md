@@ -95,11 +95,16 @@ fn main() {
 A virtual method which returns a reference can't be overridden from Rust. Your Rust object is borrowed for each call and no longer, so a reference into it couldn't outlive the override which returned it; and where the method takes other references too, nothing says which of them the result borrows from. Where the superclass implements the method, your subclass inherits that implementation, and Rust can still call it through `as_ref()` if the method has a binding of its own, which one taking several references does not. Where it's pure virtual there is no subclass to be had, and the `subclass!` directive is refused with an error naming the method. A [`returns_borrow_from!`](references_etc.md#saying-which-parameter-a-returned-reference-borrows-from) directive doesn't make such a method overridable yet: the method your subclass would implement has nowhere to carry what the directive says. Naming one in that directive also takes away the binding Rust would have called it through, and for a pure virtual method is a build error of its own. Under `safety!(unsafe_references_wrapped)` an override returns a `CppRef`, which borrows from nothing, so a pure virtual method of either kind can be overridden, and so can any method whose only reference is `this`.
 
 Your subclass overrides the virtual methods its superclass declares itself.
-A pure virtual method the superclass inherits from a base of its own and
-leaves unimplemented can't be overridden, so the `subclass!` directive is
-refused naming it, and giving the reason the base's method has where it has
-one, such as taking a `std::function`. One an intermediate base implements is
-no obstacle.
+It must also override each pure virtual method the superclass inherits and no
+class on the way implements, from a direct base or one further up: the
+`_methods` trait has an item for each, required, with no `_super` helper since
+there is no implementation to call. A virtual method the superclass inherits
+with an implementation stays C++'s and is no item of the trait. A pure virtual
+which can't be overridden refuses the `subclass!` directive, naming it and the
+reason: one taking a `std::function`, for instance, or one which C++ finds in
+two bases of the superclass, or in a base the superclass doesn't reach through
+exactly one public path, or one whose Rust name is already that of another
+virtual method in the trait.
 
 ## Subclass ownership
 
