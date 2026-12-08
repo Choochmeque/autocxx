@@ -424,10 +424,12 @@ jobs:
 
   # Detect cases where documentation links don't resolve and such.
   # Compares the public API of the published library crates with the pull
-  # request's base branch and fails on a change which would break a caller: a
-  # changed signature, a removed item, a variant added to an enum which is not
-  # non_exhaustive. The versions are equal on both sides, so nothing breaking
-  # is allowed through. The baseline is a checkout of its own because the
+  # request's base branch and fails on the breaking changes the tool knows: a
+  # removed or renamed item, a variant added to an enum which is not
+  # non_exhaustive, a type which lost an auto trait. It does NOT see a
+  # function whose parameter or return type changed, so those still have to
+  # be read for. The versions are equal on both sides, so nothing it knows as
+  # breaking is allowed through. The baseline is a checkout of its own because the
   # engine's build script needs the bindgen submodule, which a bare revision
   # does not carry.
   public-api:
