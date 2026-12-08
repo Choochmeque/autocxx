@@ -99,7 +99,7 @@ pub enum ConvertErrorFromCpp {
     InheritedPureVirtual(String),
     #[error("It is declared by {0}, a base of the superclass. C++ name lookup in the superclass does not find that one declaration: another base declares the name too, or a base is a template instantiation autocxx cannot see into. A Rust subclass overrides an inherited pure virtual method only where the lookup finds it.")]
     InheritedVirtualAmbiguous(String),
-    #[error("It is declared by {class}, a base of the superclass. Its Rust name {rust_name} is already the name of another virtual method in the trait a Rust subclass of {superclass} implements.")]
+    #[error("It is declared by {class}, a base of the superclass. Its Rust name {rust_name} is already the name of another virtual method in the trait a Rust subclass of {superclass} implements, or of another member C++ name lookup finds in {superclass}.")]
     InheritedVirtualNameClash {
         class: String,
         rust_name: String,

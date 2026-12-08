@@ -2416,8 +2416,9 @@ impl<'a> FnAnalyzer<'a> {
     /// there finds it in the base declaring it: no class nearer the superclass
     /// declares the name. Its override is made where the superclass reaches
     /// that base through exactly one path, a public one, and its Rust name is
-    /// not already in the superclass's trait; otherwise the subclass is
-    /// refused, saying why.
+    /// neither already in the superclass's trait nor the name of another
+    /// member lookup finds in the superclass, which would take that name
+    /// there; otherwise the subclass is refused, saying why.
     ///
     /// Runs once every function has been analyzed, so that the superclass's
     /// own virtual methods have taken their trait names and `_super` names.
@@ -2478,7 +2479,27 @@ impl<'a> FnAnalyzer<'a> {
                         ))
                     }
                     MemberLookup::Found(_) => {
-                        self.inherited_override_refusal(base, superclass, &analysis.rust_name)
+                        // The superclass numbers its overloads afresh, so a
+                        // member there of the Rust name the base gave this one
+                        // may take that name, and the trait item would forward
+                        // to it.
+                        let rust_name_is_a_member = analysis.rust_name != cpp_name
+                            && !matches!(
+                                look_up_member(
+                                    &self.ancestry,
+                                    &declared_names,
+                                    &flat_scope,
+                                    superclass,
+                                    &analysis.rust_name,
+                                ),
+                                MemberLookup::Nothing
+                            );
+                        self.inherited_override_refusal(
+                            base,
+                            superclass,
+                            &analysis.rust_name,
+                            rust_name_is_a_member,
+                        )
                     }
                 };
                 match refusal {
@@ -2519,12 +2540,15 @@ impl<'a> FnAnalyzer<'a> {
 
     /// Why a virtual method `superclass` inherits from `base`, which name
     /// lookup in `superclass` finds there, cannot be overridden by its Rust
-    /// subclasses, if it cannot.
+    /// subclasses, if it cannot. `rust_name_is_a_member` says whether name
+    /// lookup in `superclass` finds a member named `rust_name`, the Rust name
+    /// `base` gave the method, other than the method itself.
     fn inherited_override_refusal(
         &self,
         base: &QualifiedName,
         superclass: &QualifiedName,
         rust_name: &str,
+        rust_name_is_a_member: bool,
     ) -> Option<ConvertErrorFromCpp> {
         let reached_once = reached_exactly_once(&self.ancestry, superclass, base, Inheritance::Any)
             && reached_exactly_once(&self.ancestry, superclass, base, Inheritance::Public);
@@ -2533,13 +2557,15 @@ impl<'a> FnAnalyzer<'a> {
                 base.to_cpp_name(),
             ));
         }
-        self.existing_superclass_trait_api_names
-            .contains(&SubclassName::get_trait_api_name(superclass, rust_name))
-            .then(|| ConvertErrorFromCpp::InheritedVirtualNameClash {
-                class: base.to_cpp_name(),
-                rust_name: rust_name.to_string(),
-                superclass: superclass.to_cpp_name(),
-            })
+        (rust_name_is_a_member
+            || self
+                .existing_superclass_trait_api_names
+                .contains(&SubclassName::get_trait_api_name(superclass, rust_name)))
+        .then(|| ConvertErrorFromCpp::InheritedVirtualNameClash {
+            class: base.to_cpp_name(),
+            rust_name: rust_name.to_string(),
+            superclass: superclass.to_cpp_name(),
+        })
     }
 
     /// Bind, against each class which wrote a `using Base::foo;`, every member
