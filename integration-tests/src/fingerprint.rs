@@ -49,10 +49,17 @@
 //!   fixtures' build directories, and the one in cargo's home;
 //! * `rustc -vV`, `cargo -V` and the target triple;
 //! * the environment variables which reach a compiler, linker, sanitizer or
-//!   cargo, `PATH` among them - see [`relevant_env_name`].
+//!   cargo, `PATH` among them - see [`relevant_env_name`]. In `PATH` and the
+//!   library search paths cargo extends, an entry in the target directory is
+//!   named relative to it - see [`env_value_parts`].
 //!
 //! The engine and bindgen are not in it: what they do to a fixture is in the
 //! files they generate.
+//!
+//! Where the checkout and the target directory are is not in it either, so a
+//! store recorded in one checkout serves another of the same sources. The
+//! exceptions are a cargo configuration file inside either, which is hashed
+//! by its absolute path, and a path in a variable cargo did not set.
 //!
 //! What a fingerprint does not see, so what can make a skipped fixture one
 //! which would now fail:
@@ -70,7 +77,8 @@
 //! * two suite processes sharing one target directory at once, which shares
 //!   the fixtures' build directories, was never supported and can now record
 //!   one fixture's pass under another's fingerprint;
-//! * a fixture whose result depends on its own absolute path.
+//! * a fixture whose result depends on its own absolute path, or on where the
+//!   checkout or the target directory is.
 //!
 //! The store is trusted: any file in `passed/` named by a digest counts as a
 //! pass, so point [`STORE_VAR`] only at a directory used for nothing else.
@@ -125,10 +133,21 @@ pub const STORE_VAR: &str = "AUTOCXX_TEST_FINGERPRINTS";
 const DEFAULT_STORE: &str = "default";
 
 /// Changing what a fingerprint covers changes this, so no earlier one matches.
-const FORMAT: &str = "autocxx test fingerprint 1";
+const FORMAT: &str = "autocxx test fingerprint 2";
 
 /// Stands in for the fixture's directory, which is a new one every run.
 const TEST_DIR_PLACEHOLDER: &[u8] = b"<fixture dir>";
+
+/// The variables holding a list of directories to which cargo adds
+/// directories in the target directory: the library search path of each
+/// platform, and `PATH`, which is Windows'.
+const LIBRARY_PATH_VARS: [&str; 5] = [
+    "PATH",
+    "LD_LIBRARY_PATH",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "LIBPATH",
+];
 
 type Digest32 = [u8; 32];
 
@@ -595,6 +614,10 @@ fn relative_name(root: &Path, path: &Path) -> Vec<u8> {
 /// identical runs (`CARGO_MAKEFLAGS` names jobserver handles) or name where
 /// output goes. `CI` refuses the mode outright. `PATH` is in: it picks the
 /// linker, the archiver and, on Windows, the libraries a fixture loads.
+///
+/// `CARGO_MANIFEST_DIR` and `CARGO_MANIFEST_PATH` are out: cargo sets them to
+/// where this harness is, and the harness's content is hashed under its name
+/// in the workspace.
 fn relevant_env_name(name: &str) -> bool {
     const PREFIXES: [&str; 26] = [
         "RUST",
@@ -637,10 +660,12 @@ fn relevant_env_name(name: &str) -> bool {
         "VCTOOLSINSTALLDIR",
         "VSINSTALLDIR",
     ];
-    const IGNORED: [&str; 9] = [
+    const IGNORED: [&str; 11] = [
         STORE_VAR,
         "AUTOCXX_FIXTURE_LANES",
         "CARGO_MAKEFLAGS",
+        "CARGO_MANIFEST_DIR",
+        "CARGO_MANIFEST_PATH",
         "CARGO_TARGET_DIR",
         "RUST_LOG",
         "RUST_LOG_STYLE",
@@ -662,6 +687,37 @@ fn relevant_env(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsStri
         .collect();
     relevant.sort();
     relevant
+}
+
+/// The labelled parts of variable `name`'s `value` which go into the
+/// fingerprint.
+///
+/// One of [`LIBRARY_PATH_VARS`] is split into its entries, and an entry in
+/// `target_dir` is named relative to it under its own label: cargo adds
+/// `deps` and the like there, wherever the target directory is. Every other
+/// entry, and every other variable, is hashed as it is.
+fn env_value_parts(name: &OsStr, value: &OsStr, target_dir: &Path) -> Vec<(&'static str, Vec<u8>)> {
+    if !LIBRARY_PATH_VARS
+        .iter()
+        .any(|list| name.eq_ignore_ascii_case(list))
+    {
+        return vec![("env value", value.as_encoded_bytes().to_vec())];
+    }
+    std::env::split_paths(value)
+        .map(|entry| {
+            match entry
+                .strip_prefix(target_dir)
+                .ok()
+                .filter(|_| target_dir.is_absolute())
+            {
+                Some(inside) => (
+                    "env entry in target dir",
+                    relative_name(Path::new(""), inside),
+                ),
+                None => ("env entry", entry.as_os_str().as_encoded_bytes().to_vec()),
+            }
+        })
+        .collect()
 }
 
 /// What `program args` prints and how it exits.
@@ -846,7 +902,9 @@ fn global_component() -> Result<Digest32, String> {
     framed.field("target", target_triple().as_bytes());
     for (name, value) in relevant_env(std::env::vars_os()) {
         framed.field("env", name.as_encoded_bytes());
-        framed.field("env value", value.as_encoded_bytes());
+        for (label, part) in env_value_parts(&name, &value, &workspace_dirs().target_dir) {
+            framed.field(label, &part);
+        }
     }
     Ok(framed.finish())
 }
@@ -854,12 +912,12 @@ fn global_component() -> Result<Digest32, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        cargo_configs, external_sources, finish, read_tree, relative_name, relevant_env,
-        relevant_env_name, replace_bytes, store_dir, Digest32, Snapshot, Store, STORE_VAR,
-        TEST_DIR_PLACEHOLDER,
+        cargo_configs, env_value_parts, external_sources, finish, read_tree, relative_name,
+        relevant_env, relevant_env_name, replace_bytes, store_dir, Digest32, Snapshot, Store,
+        STORE_VAR, TEST_DIR_PLACEHOLDER,
     };
     use std::{
-        ffi::OsString,
+        ffi::{OsStr, OsString},
         path::{Path, PathBuf},
     };
 
@@ -1069,6 +1127,129 @@ mod tests {
             .map(|(k, _)| k)
             .collect();
         assert_eq!(kept, ["CC", "RUSTFLAGS"]);
+    }
+
+    #[test]
+    fn where_the_harness_is_is_left_out() {
+        for name in [
+            "CARGO_MANIFEST_DIR",
+            "CARGO_MANIFEST_PATH",
+            "CARGO_TARGET_DIR",
+        ] {
+            assert!(!relevant_env_name(name), "{name}");
+        }
+        for name in [
+            "CARGO",
+            "CARGO_HOME",
+            "CARGO_PKG_NAME",
+            "CARGO_MANIFEST_LINKS",
+        ] {
+            assert!(relevant_env_name(name), "{name}");
+        }
+    }
+
+    /// `value`'s parts with `target` as the target directory, the entries
+    /// joined into one search path.
+    fn parts(name: &str, entries: &[PathBuf], target: &Path) -> Vec<(&'static str, Vec<u8>)> {
+        let value = std::env::join_paths(entries).expect("entries cannot be joined");
+        env_value_parts(OsStr::new(name), &value, target)
+    }
+
+    /// Two checkouts, each with its own target directory, and a search path
+    /// as cargo leaves it in each.
+    fn two_roots() -> [(PathBuf, Vec<PathBuf>); 2] {
+        let system = std::env::temp_dir().join("system").join("lib");
+        ["one", "two"].map(|checkout| {
+            let target = std::env::temp_dir().join(checkout).join("target-dir");
+            let entries = vec![
+                target.join("debug"),
+                target.join("debug").join("deps"),
+                system.clone(),
+            ];
+            (target, entries)
+        })
+    }
+
+    #[test]
+    fn target_dir_entries_of_a_search_path_do_not_depend_on_where_it_is() {
+        let [(one, in_one), (two, in_two)] = two_roots();
+        for name in [
+            "PATH",
+            "Path",
+            "LD_LIBRARY_PATH",
+            "DYLD_FALLBACK_LIBRARY_PATH",
+            "DYLD_LIBRARY_PATH",
+            "LIBPATH",
+        ] {
+            let from_one = parts(name, &in_one, &one);
+            assert_eq!(from_one, parts(name, &in_two, &two), "{name}");
+            assert_eq!(
+                from_one,
+                [
+                    ("env entry in target dir", b"debug".to_vec()),
+                    ("env entry in target dir", b"debug/deps".to_vec()),
+                    (
+                        "env entry",
+                        in_one[2].as_os_str().as_encoded_bytes().to_vec()
+                    ),
+                ],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_entries_of_a_search_path_are_kept() {
+        let [(one, in_one), (two, mut in_two)] = two_roots();
+        let reference = parts("PATH", &in_one, &one);
+        in_two.push(std::env::temp_dir().join("foreign"));
+        assert_ne!(reference, parts("PATH", &in_two, &two));
+        // Not in the target directory, only beside it with the same prefix.
+        let mut beside = in_one.clone();
+        beside[0] = one.with_file_name("target-dir2").join("debug");
+        assert_ne!(reference, parts("PATH", &beside, &one));
+        // Order is kept.
+        let mut swapped = in_one.clone();
+        swapped.swap(0, 2);
+        assert_ne!(reference, parts("PATH", &swapped, &one));
+        // The checkout's own entry, outside the target directory, stays whole.
+        let mut checkout = in_one;
+        checkout.push(one.with_file_name("tools"));
+        let mut other_checkout = in_two;
+        other_checkout.pop();
+        other_checkout.push(two.with_file_name("tools"));
+        assert_ne!(
+            parts("PATH", &checkout, &one),
+            parts("PATH", &other_checkout, &two)
+        );
+    }
+
+    /// A relative target directory, which cargo never reports, matches nothing.
+    #[test]
+    fn only_an_absolute_target_dir_is_replaced() {
+        let entries = [PathBuf::from("t").join("debug")];
+        assert_eq!(
+            parts("PATH", &entries, Path::new("t")),
+            [(
+                "env entry",
+                entries[0].as_os_str().as_encoded_bytes().to_vec()
+            )]
+        );
+    }
+
+    /// Variables other than search paths are hashed whole, a target directory
+    /// in them included.
+    #[test]
+    fn other_variables_are_hashed_as_they_are() {
+        let [(one, _), (two, _)] = two_roots();
+        let flags = |target: &Path| {
+            let mut value = OsString::from("-L");
+            value.push(target.join("debug"));
+            env_value_parts(OsStr::new("RUSTFLAGS"), &value, target)
+        };
+        assert_ne!(flags(&one), flags(&two));
+        assert_eq!(flags(&one).len(), 1);
+        assert_eq!(flags(&one)[0].0, "env value");
     }
 
     #[test]
