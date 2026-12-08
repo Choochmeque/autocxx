@@ -146,6 +146,21 @@ pub struct InstantiationBaseUses {
     pub(crate) covers_every_unnamed_base: bool,
 }
 
+impl InstantiationBaseUses {
+    /// Whether C++'s rules for the class's implicit special members can run
+    /// over its bases, taking each instantiation among them as having what
+    /// `instantiable!` claims for it.
+    pub fn claims_special_members(&self) -> bool {
+        self.covers_every_unnamed_base
+            && self.uses.iter().all(|base| {
+                matches!(
+                    base.members,
+                    InstantiationBaseMembers::Bound | InstantiationBaseMembers::NotPublic
+                )
+            })
+    }
+}
+
 /// One class template instantiation among a class's bases, which an
 /// `instantiable!` directive names.
 #[derive(Debug, Clone)]
