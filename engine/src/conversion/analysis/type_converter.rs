@@ -1664,6 +1664,8 @@ impl<'a> TypeConverter<'a> {
             if is_template && self.config.is_on_blocklist(&qn.to_cpp_name()) {
                 return Err(ConvertErrorFromCpp::Blocked(qn));
             }
+            // A private or protected typedef is not refused here: bindgen
+            // reports no typedef's access.
             match self.ignored_types.get(&qn) {
                 Some(ConvertErrorFromCpp::UnusedTemplateParam) if completed => {}
                 Some(reason)

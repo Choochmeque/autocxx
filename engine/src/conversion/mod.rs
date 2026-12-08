@@ -263,6 +263,10 @@ impl<'a> BridgeConverter<'a> {
                 // analysis and garbage collection drop that context, but the
                 // Rust codegen needs it to repair the bindgen mod.
                 let names_duplicated_by_bindgen = find_names_duplicated_by_bindgen(&apis);
+                let parsed_cpp_names = apis
+                    .iter()
+                    .filter_map(|api| Some((api.name().clone(), api.cpp_name()?.clone())))
+                    .collect();
                 let shadowed_classes = shadowed_types
                     .iter()
                     .filter(|name| {
@@ -276,6 +280,7 @@ impl<'a> BridgeConverter<'a> {
                     names_duplicated_by_bindgen,
                     namespace_spellings: parse_callback_results.namespace_spellings(),
                     newtype_enums,
+                    parsed_cpp_names,
                 };
                 let apis = refuse_items_in_ambiguous_namespaces(
                     apis,
@@ -509,6 +514,7 @@ impl<'a> BridgeConverter<'a> {
                         exception_classes: &exception_classes,
                         iterables: &iterables,
                         namespace_spellings: &parse_observations.namespace_spellings,
+                        parsed_cpp_names: &parse_observations.parsed_cpp_names,
                     },
                 )
                 .map_err(ConvertError::Cpp)?;
@@ -557,6 +563,10 @@ pub struct ParseObservations {
     /// with its underlying type: the bindgen mod holds them all, whether or
     /// not an `Api` survives for one.
     pub(crate) newtype_enums: HashMap<QualifiedName, api::EnumUnderlying>,
+    /// The C++ name of every item parsed whose name C++ spells otherwise -
+    /// `Outer::Inner` for bindgen's `Outer_Inner`. A template argument still
+    /// names a member type the analysis discarded.
+    pub(crate) parsed_cpp_names: HashMap<QualifiedName, CppOriginalName>,
 }
 
 /// What the C++ code generator needs to know beyond the `Api`s themselves.
@@ -575,6 +585,8 @@ pub struct CppCodegenInputs<'a> {
     pub(crate) iterables: &'a iterables::Iterables,
     /// See [`NamespaceSpellings`].
     pub(crate) namespace_spellings: &'a NamespaceSpellings,
+    /// See [`ParseObservations::parsed_cpp_names`].
+    pub(crate) parsed_cpp_names: &'a HashMap<QualifiedName, CppOriginalName>,
 }
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.
