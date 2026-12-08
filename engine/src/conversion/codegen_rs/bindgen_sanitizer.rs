@@ -28,8 +28,9 @@
 //! before emitting the mod.
 //!
 //! Removal is safe for anything that referenced a pruned alias by
-//! that bare name: it could not have compiled either, and alias
-//! chains are handled by pruning to a fixpoint. Known limitation:
+//! that bare name or by its path from `root`: it could not have
+//! compiled either, and alias chains are handled by pruning to a
+//! fixpoint. Known limitation:
 //! a struct *field* typed via a multi-segment path to a pruned
 //! alias (e.g. `root::std::__tree___end_node_t`) is left dangling —
 //! the struct was equally uncompilable before, but fixing it needs
@@ -237,20 +238,39 @@ use crate::types::{make_ident, Namespace, QualifiedName};
 ///
 /// Pruning iterates to a fixpoint: removing an alias takes its name
 /// out of scope, which can in turn invalidate aliases that referenced
-/// it (`type Good = BadAlias;`).
+/// it (`type Good = BadAlias;`, `type Good = root::ns::BadAlias;`).
 pub(super) fn remove_unbound_type_aliases(bindgen_mod: &mut ItemMod) {
-    let mut defined = HashSet::new();
-    collect_defined_type_names(bindgen_mod, &mut defined);
+    let mut names = BoundNames::default();
+    collect_defined_type_names(bindgen_mod, &mut names.defined);
     loop {
         let mut pruned = Vec::new();
-        prune_mod(bindgen_mod, &defined, &mut pruned);
+        prune_mod(bindgen_mod, &names, &mut Vec::new(), &mut pruned);
         if pruned.is_empty() {
             break;
         }
-        for name in pruned {
-            defined.swap_remove(&name);
+        for path in pruned {
+            if let Some(name) = path.last() {
+                if let Some(count) = names.defined.get_mut(name) {
+                    *count -= 1;
+                    if *count == 0 {
+                        names.defined.swap_remove(name);
+                    }
+                }
+            }
+            names.pruned.insert(path);
         }
     }
+}
+
+/// What [`remove_unbound_type_aliases`] knows to be in scope, and what it
+/// has taken out of it.
+#[derive(Default)]
+struct BoundNames {
+    /// The bare names bound in the type namespace anywhere in the mod, with
+    /// how many items bind each.
+    defined: HashMap<String, usize>,
+    /// Each alias pruned, by its path from the mod's top: `root::ns::Alias`.
+    pruned: HashSet<Vec<String>>,
 }
 
 /// Withdraw the `impl Default` blocks bindgen wrote by hand, which zero the
@@ -1326,11 +1346,11 @@ fn impl_self_type_name(item: &Item) -> Option<String> {
     }
 }
 
-fn collect_defined_type_names(item_mod: &ItemMod, defined: &mut HashSet<String>) {
+fn collect_defined_type_names(item_mod: &ItemMod, defined: &mut HashMap<String, usize>) {
     if let Some((_, items)) = &item_mod.content {
         for item in items {
             if let Some(name) = type_namespace_item_name(item) {
-                defined.insert(name);
+                *defined.entry(name).or_default() += 1;
                 continue;
             }
             match item {
@@ -1347,14 +1367,14 @@ fn collect_defined_type_names(item_mod: &ItemMod, defined: &mut HashSet<String>)
     }
 }
 
-fn collect_use_names(tree: &UseTree, defined: &mut HashSet<String>) {
+fn collect_use_names(tree: &UseTree, defined: &mut HashMap<String, usize>) {
     match tree {
         UseTree::Path(p) => collect_use_names(&p.tree, defined),
         UseTree::Name(n) => {
-            defined.insert(n.ident.to_string());
+            *defined.entry(n.ident.to_string()).or_default() += 1;
         }
         UseTree::Rename(r) => {
-            defined.insert(r.rename.to_string());
+            *defined.entry(r.rename.to_string()).or_default() += 1;
         }
         UseTree::Group(g) => {
             for t in &g.items {
@@ -1365,7 +1385,12 @@ fn collect_use_names(tree: &UseTree, defined: &mut HashSet<String>) {
     }
 }
 
-fn prune_mod(item_mod: &mut ItemMod, defined: &HashSet<String>, pruned: &mut Vec<String>) {
+fn prune_mod(
+    item_mod: &mut ItemMod,
+    names: &BoundNames,
+    module_path: &mut Vec<String>,
+    pruned: &mut Vec<Vec<String>>,
+) {
     if let Some((_, items)) = &mut item_mod.content {
         items.retain(|item| match item {
             Item::Type(t) => {
@@ -1378,8 +1403,10 @@ fn prune_mod(item_mod: &mut ItemMod, defined: &HashSet<String>, pruned: &mut Vec
                         _ => None,
                     })
                     .collect();
-                if has_unbound_ident(&t.ty, &params, defined) {
-                    pruned.push(t.ident.to_string());
+                if has_unbound_ident(&t.ty, &params, names) {
+                    let mut path = module_path.clone();
+                    path.push(t.ident.to_string());
+                    pruned.push(path);
                     false
                 } else {
                     true
@@ -1389,7 +1416,9 @@ fn prune_mod(item_mod: &mut ItemMod, defined: &HashSet<String>, pruned: &mut Vec
         });
         for item in items {
             if let Item::Mod(m) = item {
-                prune_mod(m, defined, pruned);
+                module_path.push(m.ident.to_string());
+                prune_mod(m, names, module_path, pruned);
+                module_path.pop();
             }
         }
     }
@@ -1418,11 +1447,11 @@ fn is_primitive(ident: &str) -> bool {
     )
 }
 
-fn has_unbound_ident(ty: &Type, params: &HashSet<String>, defined: &HashSet<String>) -> bool {
+fn has_unbound_ident(ty: &Type, params: &HashSet<String>, names: &BoundNames) -> bool {
     match ty {
         Type::Path(tp) => {
             if let Some(qself) = &tp.qself {
-                if has_unbound_ident(&qself.ty, params, defined) {
+                if has_unbound_ident(&qself.ty, params, names) {
                     return true;
                 }
             }
@@ -1432,55 +1461,69 @@ fn has_unbound_ident(ty: &Type, params: &HashSet<String>, defined: &HashSet<Stri
                 && tp.path.segments[0].arguments.is_none()
             {
                 let ident = tp.path.segments[0].ident.to_string();
-                if !params.contains(&ident) && !defined.contains(&ident) && !is_primitive(&ident) {
+                if !params.contains(&ident)
+                    && !names.defined.contains_key(&ident)
+                    && !is_primitive(&ident)
+                {
+                    return true;
+                }
+            }
+            if tp.qself.is_none() && tp.path.leading_colon.is_none() {
+                let path: Vec<String> = tp
+                    .path
+                    .segments
+                    .iter()
+                    .map(|seg| seg.ident.to_string())
+                    .collect();
+                if names.pruned.contains(&path) {
                     return true;
                 }
             }
             tp.path.segments.iter().any(|seg| match &seg.arguments {
                 PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
-                    GenericArgument::Type(ty) => has_unbound_ident(ty, params, defined),
-                    GenericArgument::AssocType(at) => has_unbound_ident(&at.ty, params, defined),
+                    GenericArgument::Type(ty) => has_unbound_ident(ty, params, names),
+                    GenericArgument::AssocType(at) => has_unbound_ident(&at.ty, params, names),
                     _ => false,
                 }),
                 PathArguments::Parenthesized(p) => {
                     p.inputs
                         .iter()
-                        .any(|arg| has_unbound_ident(&arg.ty, params, defined))
+                        .any(|arg| has_unbound_ident(&arg.ty, params, names))
                         || match &p.output {
-                            ReturnType::Type(_, ty) => has_unbound_ident(ty, params, defined),
+                            ReturnType::Type(_, ty) => has_unbound_ident(ty, params, names),
                             ReturnType::Default => false,
                         }
                 }
                 PathArguments::None => false,
             })
         }
-        Type::Reference(r) => has_unbound_ident(&r.elem, params, defined),
-        Type::Ptr(p) => has_unbound_ident(&p.elem, params, defined),
-        Type::Slice(s) => has_unbound_ident(&s.elem, params, defined),
-        Type::Array(a) => has_unbound_ident(&a.elem, params, defined),
-        Type::Group(g) => has_unbound_ident(&g.elem, params, defined),
-        Type::Paren(p) => has_unbound_ident(&p.elem, params, defined),
+        Type::Reference(r) => has_unbound_ident(&r.elem, params, names),
+        Type::Ptr(p) => has_unbound_ident(&p.elem, params, names),
+        Type::Slice(s) => has_unbound_ident(&s.elem, params, names),
+        Type::Array(a) => has_unbound_ident(&a.elem, params, names),
+        Type::Group(g) => has_unbound_ident(&g.elem, params, names),
+        Type::Paren(p) => has_unbound_ident(&p.elem, params, names),
         Type::Tuple(t) => t
             .elems
             .iter()
-            .any(|ty| has_unbound_ident(ty, params, defined)),
+            .any(|ty| has_unbound_ident(ty, params, names)),
         // For trait objects and impl-trait, only inspect the generic
         // arguments of the bounds; the trait names themselves are not
         // collected in `defined`, so checking them would false-positive.
         Type::TraitObject(t) => t
             .bounds
             .iter()
-            .any(|b| bound_has_unbound_ident(b, params, defined)),
+            .any(|b| bound_has_unbound_ident(b, params, names)),
         Type::ImplTrait(t) => t
             .bounds
             .iter()
-            .any(|b| bound_has_unbound_ident(b, params, defined)),
+            .any(|b| bound_has_unbound_ident(b, params, names)),
         Type::FnPtr(f) => {
             f.inputs
                 .iter()
-                .any(|arg| has_unbound_ident(&arg.ty, params, defined))
+                .any(|arg| has_unbound_ident(&arg.ty, params, names))
                 || match &f.output {
-                    ReturnType::Type(_, ty) => has_unbound_ident(ty, params, defined),
+                    ReturnType::Type(_, ty) => has_unbound_ident(ty, params, names),
                     ReturnType::Default => false,
                 }
         }
@@ -1494,21 +1537,21 @@ fn has_unbound_ident(ty: &Type, params: &HashSet<String>, defined: &HashSet<Stri
 fn bound_has_unbound_ident(
     bound: &TypeParamBound,
     params: &HashSet<String>,
-    defined: &HashSet<String>,
+    names: &BoundNames,
 ) -> bool {
     match bound {
         TypeParamBound::Trait(tb) => tb.path.segments.iter().any(|seg| match &seg.arguments {
             PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
-                GenericArgument::Type(ty) => has_unbound_ident(ty, params, defined),
-                GenericArgument::AssocType(at) => has_unbound_ident(&at.ty, params, defined),
+                GenericArgument::Type(ty) => has_unbound_ident(ty, params, names),
+                GenericArgument::AssocType(at) => has_unbound_ident(&at.ty, params, names),
                 _ => false,
             }),
             PathArguments::Parenthesized(p) => {
                 p.inputs
                     .iter()
-                    .any(|arg| has_unbound_ident(&arg.ty, params, defined))
+                    .any(|arg| has_unbound_ident(&arg.ty, params, names))
                     || match &p.output {
-                        ReturnType::Type(_, ty) => has_unbound_ident(ty, params, defined),
+                        ReturnType::Type(_, ty) => has_unbound_ident(ty, params, names),
                         ReturnType::Default => false,
                     }
             }
@@ -1678,6 +1721,47 @@ mod tests {
                 pub type BadAlias = Real<_CharT>;
                 pub type GoodLooking = BadAlias;
                 pub type Unaffected = Real;
+            }
+        };
+        remove_unbound_type_aliases(&mut m);
+        assert_eq!(count_aliases(&m), 1);
+    }
+
+    #[test]
+    fn prunes_alias_naming_a_pruned_alias_by_path() {
+        let mut m: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    pub mod ns {
+                        pub struct Real {
+                            _p: u8,
+                        }
+                        pub type Seq_iterator = root::std::vector<T>;
+                        pub type Seq_reverse_iterator =
+                            root::std::reverse_iterator<root::ns::Seq_iterator>;
+                        pub type Unaffected = root::ns::Real;
+                    }
+                }
+            }
+        };
+        remove_unbound_type_aliases(&mut m);
+        assert_eq!(count_aliases(&m), 1);
+    }
+
+    #[test]
+    fn pruning_one_of_two_same_named_items_keeps_the_name_bound() {
+        let mut m: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    pub mod a {
+                        pub type Bad = T;
+                        pub type Shared = root::a::Bad;
+                    }
+                    pub mod b {
+                        pub struct Shared;
+                        pub type Keep = Shared;
+                    }
+                }
             }
         };
         remove_unbound_type_aliases(&mut m);

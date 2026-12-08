@@ -164,6 +164,20 @@ impl CppNameMap {
         self
     }
 
+    /// Also spell the names in `parsed` of items no longer among the APIs,
+    /// which an instantiation's arguments may still name.
+    pub(crate) fn with_discarded_names(
+        mut self,
+        parsed: &HashMap<QualifiedName, CppOriginalName>,
+    ) -> Self {
+        for (name, cpp_name) in parsed {
+            self.original_names
+                .entry(name.clone())
+                .or_insert_with(|| cpp_name.clone());
+        }
+        self
+    }
+
     /// `ns` as C++ writes it.
     pub(crate) fn namespace(&self, ns: &Namespace) -> String {
         self.namespace_spellings.cpp_path(ns)

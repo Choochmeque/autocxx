@@ -125,6 +125,13 @@ impl CppOriginalName {
         Self(name.to_string())
     }
 
+    /// The name of the setter autocxx synthesizes for a data member, which C++
+    /// calls nothing: the shim assigns the member itself. It is what the Rust
+    /// method is named after, `set_` and the member's C++ name.
+    pub(crate) fn of_data_member_setter(member: &str) -> Self {
+        Self(crate::conversion::generated_names::field_setter(member))
+    }
+
     /// The C++ name of a member function of a class template, which bindgen
     /// reports through `denote_template_member_function` and generates no
     /// function for. It is the member's own spelling once the rename

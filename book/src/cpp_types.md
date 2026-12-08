@@ -32,7 +32,7 @@ Non-POD types are awkward:
   data member a method of the same name: a `b` field is read with `obj.b()`. A field Rust could
   hold by value comes back by value, anything else comes back as a reference borrowed from the
   object, and an array or reference member gets a documented refusal instead of an accessor.
-  There are no setters yet.
+  See [setting fields](#setting-fields-of-a-non-pod-type) for writing one.
 * You can't even have a `&mut` reference to one, because then you might be able to use [`std::mem::swap`](https://doc.rust-lang.org/stable/std/mem/fn.swap.html) or similar. You can have a `Pin<&mut>` reference, which is more fiddly.
 * You can't send one to another thread, or share one between threads: they're neither `Send` nor `Sync`, because `autocxx` can't know whether your C++ type tolerates that. See [thread safety](safety.md#thread-safety) if you know that yours does.
 
@@ -44,6 +44,76 @@ A function pointer field of a POD type is an `Option<unsafe extern "C" fn(..)>`,
 except where calling through it from Rust would be wrong at the machine level,
 where it is an `autocxx::UnboundFunctionPointer` of the same size; see
 [function pointers](rust_calls.md#function-pointers).
+
+A POD type is neither `Clone` nor `Copy` unless you ask for it.
+[`derive!("Point", "Clone")`](#extra-derives) gives it a `Clone` that clones
+each field: the same copy C++ makes of a type whose copy constructor is
+trivial. That `Clone` does not call the type's own C++ copy constructor and
+`derive!` does not check whether C++ allows copying at all. To copy through
+the C++ copy constructor instead, use `CopyNew`, which `autocxx` implements
+for a type with an accessible copy constructor taking a `const` reference. A
+`Clone` can be built on it (with `moveit!` in scope from `autocxx::prelude`):
+
+```rust,ignore
+impl Clone for ffi::Ticket {
+    fn clone(&self) -> Self {
+        moveit! { let copy = autocxx::moveit::new::copy(self); }
+        autocxx::moveit::MoveRef::into_inner(std::pin::Pin::into_inner(copy))
+    }
+}
+```
+
+### Setting fields of a non-POD type
+
+A public data member of scalar, enumeration or pointer type also gets a setter,
+`set_` and the member's name, which takes the object as `Pin<&mut Self>` and
+assigns the member in C++:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+#include <string>
+struct Bob {
+    Bob() : name(\"bob\"), count(1) {}
+    std::string name;
+    uint32_t count;
+};
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Bob")
+}
+
+fn main() {
+    let mut bob = ffi::Bob::new().within_unique_ptr();
+    bob.pin_mut().set_count(5);
+    assert_eq!(bob.count(), 5);
+}
+}
+)
+```
+
+A pointer member's setter is `unsafe`, as every function taking a raw pointer
+is. A `volatile` member is written by a volatile store in C++.
+
+There is no setter for a `const` member, a reference, an array, a bitfield, a
+`std::nullptr_t`, a function pointer, a static member or a member of class type,
+`std::string` included: assigning a class calls its assignment operator, which
+C++ may have deleted. A class deriving from another gets no setters for the
+base's members; reach them through the base, as you reach their getters.
+
+Where the class already has something called `set_<name>` - a member function
+of its own or of a base, whatever its access, or another member whose getter
+has that name - that keeps the name and the member gets no setter. So does a
+member whose setter would take a name the numbering of
+[overloads](cpp_functions.md#overloads---and-identifiers-ending-in-digits) may
+give: a member `x1` gets no setter beside a member function `set_x`, whose
+second overload is `set_x1`. The getter's documentation says why.
 
 ## Construction
 

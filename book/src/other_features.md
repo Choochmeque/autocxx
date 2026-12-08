@@ -187,7 +187,8 @@ opposite of what `volatile` asked for.
 of built-in, enumeration or pointer type keeps its getter. The C++ `autocxx`
 generates for it is `obj.member`, and reading a `volatile` glvalue *is* a
 volatile access - so the read happens in C++, once per call, and what crosses to
-Rust is the copy it produced.
+Rust is the copy it produced. Its setter is honest the same way: the store
+happens in C++, once per call.
 
 A member of class type is refused instead, whichever shape its getter would
 take. C++ copies a class by calling a constructor, and an implicitly declared

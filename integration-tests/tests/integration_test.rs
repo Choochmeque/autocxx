@@ -1939,6 +1939,280 @@ fn test_field_accessor_refuses_arrays_and_references() {
     );
 }
 
+/// A scalar, enumeration or pointer member of an opaque type gets a setter
+/// beside its getter, which assigns the member in C++. A `volatile` one is
+/// written by a volatile store there, and a pointer's setter is `unsafe`, as
+/// every function taking a raw pointer is.
+#[test]
+fn test_field_setter_for_scalars_enums_and_pointers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        enum Colour { RED, GREEN };
+        typedef volatile uint32_t Reg;
+        struct Bob {
+            Bob() : name(\"x\"), count(1), ratio(0.5), flag(false), colour(RED),
+                    self_ptr(this), type(2), noisy(3), status(4) {}
+            uint32_t read_count() const { return count; }
+            std::string name;
+            uint32_t count;
+            double ratio;
+            bool flag;
+            Colour colour;
+            Bob* self_ptr;
+            uint32_t type;
+            volatile uint32_t noisy;
+            Reg status;
+        };
+    "};
+    let rs = quote! {
+        let mut b = ffi::Bob::new().within_unique_ptr();
+        b.pin_mut().set_count(5);
+        assert_eq!(b.count(), 5);
+        assert_eq!(b.read_count(), 5);
+        b.pin_mut().set_ratio(2.5);
+        assert_eq!(b.ratio(), 2.5);
+        b.pin_mut().set_flag(true);
+        assert!(b.flag());
+        b.pin_mut().set_colour(ffi::Colour::GREEN);
+        assert!(b.colour() == ffi::Colour::GREEN);
+        unsafe { b.pin_mut().set_self_ptr(std::ptr::null_mut()) };
+        assert!(b.self_ptr().is_null());
+        b.pin_mut().set_type(9);
+        assert_eq!(b.type_(), 9);
+        b.pin_mut().set_noisy(11);
+        assert_eq!(b.noisy(), 11);
+        b.pin_mut().set_status(12);
+        assert_eq!(b.status(), 12);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Bob", "Colour"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "unsafe fn set_self_ptr".to_string()
+        ])),
+        None,
+    );
+}
+
+/// A setter on a class nested in another, in a namespace, whose shim names the
+/// class as C++ spells it, for a member whose type is spelled through an alias
+/// and a member of a scoped enumeration.
+#[test]
+fn test_field_setter_on_nested_type_through_aliases() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace outer {
+            using Count = uint32_t;
+            enum class Mode { Off, On };
+            struct Holder {
+                struct Inner {
+                    Inner() : name(\"n\"), total(1), mode(Mode::Off) {}
+                    std::string name;
+                    Count total;
+                    Mode mode;
+                };
+            };
+        }
+    "};
+    let rs = quote! {
+        let mut inner = ffi::outer::Holder_Inner::new().within_unique_ptr();
+        inner.pin_mut().set_total(8);
+        assert_eq!(inner.total(), 8);
+        inner.pin_mut().set_mode(ffi::outer::Mode::On);
+        assert!(inner.mode() == ffi::outer::Mode::On);
+    };
+    run_test("", hdr, rs, &["outer::Holder::Inner", "outer::Mode"], &[]);
+}
+
+/// A setter never takes a name the class already gives something: a member
+/// function of its own or of a base, or another member's getter. The setter is
+/// withheld, the getter's doc comment says why and the existing item keeps the
+/// name.
+#[test]
+fn test_field_setter_withheld_where_the_name_is_taken() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Base {
+            void set_z(uint32_t v) { last = v + 100; }
+            uint32_t get_last() const { return last; }
+            uint32_t last = 0;
+        };
+        struct Bob : public Base {
+            Bob() : name(\"x\"), x(1), y(2), set_y(3), z(4) {}
+            void set_x(uint32_t v) { x = v * 2; }
+            std::string name;
+            uint32_t x;
+            uint32_t y;
+            uint32_t set_y;
+            uint32_t z;
+        };
+    "};
+    let rs = quote! {
+        let mut b = ffi::Bob::new().within_unique_ptr();
+        b.pin_mut().set_x(3);
+        assert_eq!(b.x(), 6);
+        assert_eq!(b.set_y(), 3);
+        b.pin_mut().set_z(1);
+        assert_eq!(b.z(), 4);
+        assert_eq!(b.get_last(), 101);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Bob"], &[], None),
+        None,
+        Some(make_string_finder(
+            [
+                "no setter: `Bob` already has a member called `set_x`",
+                "no setter: `Bob` already has a member called `set_y`",
+                "no setter: `Bob` already has a member called `set_z`",
+            ]
+            .map(std::string::ToString::to_string)
+            .to_vec(),
+        )),
+        None,
+    );
+}
+
+/// A setter is a method, so its name is no free function's: overloads of a
+/// free function called `set_x` keep the names they had without the setter of
+/// a member `x1`.
+#[test]
+fn test_field_setter_leaves_free_overload_names_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Bob {
+            std::string name;
+            uint32_t x1 = 0;
+        };
+        inline uint32_t set_x(uint32_t value) { return value; }
+        inline uint32_t set_x(double value) { return static_cast<uint32_t>(value) + 1; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::set_x(3), 3);
+        assert_eq!(ffi::set_x1(3.0), 4);
+    };
+    run_test("", hdr, rs, &["Bob", "set_x"], &[]);
+}
+
+/// A setter never takes the name an overload of a member function gets by
+/// numbering, whether the class declares the overloads or imports them from a
+/// base: `set_x` and `set_x1` keep calling the C++ overloads, and the member
+/// `x1` gets no setter.
+#[test]
+fn test_field_setter_withheld_where_an_overload_is_numbered_into_its_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Base {
+            void set_x(uint32_t v) { last = v; }
+            void set_x(double v) { last = static_cast<uint32_t>(v) + 100; }
+            uint32_t get_last() const { return last; }
+            uint32_t last = 0;
+        };
+        struct Derived : public Base {
+            std::string name;
+            uint32_t x1 = 0;
+        };
+        struct Bob {
+            void set_x(uint32_t v) { x1 = v; }
+            void set_x(double v) { x1 = static_cast<uint32_t>(v) + 10; }
+            std::string name;
+            uint32_t x1 = 0;
+        };
+    "};
+    let rs = quote! {
+        let mut b = ffi::Bob::new().within_unique_ptr();
+        b.pin_mut().set_x(3);
+        assert_eq!(b.x1(), 3);
+        b.pin_mut().set_x1(3.0);
+        assert_eq!(b.x1(), 13);
+        let mut d = ffi::Derived::new().within_unique_ptr();
+        d.pin_mut().set_x(4);
+        assert_eq!(d.get_last(), 4);
+        d.pin_mut().set_x1(4.0);
+        assert_eq!(d.get_last(), 104);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Bob", "Derived"], &[], None),
+        None,
+        Some(make_string_finder(
+            [
+                "no setter: `set_x1` could be the name of a numbered overload of `Bob::set_x`",
+                "no setter: `set_x1` could be the name of a numbered overload of `Derived::set_x`",
+            ]
+            .map(std::string::ToString::to_string)
+            .to_vec(),
+        )),
+        None,
+    );
+}
+
+/// Members C++ cannot assign, or which a setter would have to take by
+/// reference, get none: a `const` member (through an alias too), a reference,
+/// an array, a class-typed member, a `std::nullptr_t`, a function pointer, a
+/// bitfield and a static member.
+#[test]
+fn test_field_setter_not_generated_for_other_members() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <string>
+        struct Inner { uint32_t a; };
+        using Fixed = const uint32_t;
+        struct Bob {
+            Bob(uint32_t& r)
+                : fixed_value(1), aliased_fixed(2), bound(r), numbers{1, 2}, label(\"x\"),
+                  inner_pod{3}, nothing(nullptr), callback(nullptr), bits(1) {}
+            const uint32_t fixed_value;
+            Fixed aliased_fixed;
+            uint32_t& bound;
+            uint32_t numbers[2];
+            std::string label;
+            Inner inner_pod;
+            std::nullptr_t nothing;
+            void (*callback)(uint32_t);
+            uint32_t bits : 3;
+            static uint32_t shared_total;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["Bob"], &[], None),
+        None,
+        Some(make_string_absence_finder(
+            [
+                "set_fixed_value",
+                "set_aliased_fixed",
+                "set_bound",
+                "set_numbers",
+                "set_label",
+                "set_inner_pod",
+                "set_nothing",
+                "set_callback",
+                "set_shared_total",
+                "no setter",
+            ]
+            .map(std::string::ToString::to_string)
+            .to_vec(),
+        )),
+        None,
+    );
+}
+
 #[test]
 fn test_enum_with_funcs() {
     let cxx = indoc! {"
@@ -27251,6 +27525,67 @@ fn test_use_pod_typedef_chain_with_allowpod() {
         assert_eq!(h.b, 4);
     };
     run_test("", hdr, rs, &[], &["Herbert"]);
+}
+
+/// The C idiom `typedef struct _Bob { ... } Bob;` with both names bound as
+/// plain data. `Bob` is generated as an alias of `_Bob`, so a value built
+/// through either name passes by value where the other is expected.
+#[test]
+fn test_use_pod_typedef_struct_tag() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef struct _Bob {
+            uint32_t a;
+            uint32_t b;
+        } Bob;
+        inline uint32_t take_bob(Bob bob) { return bob.a * 10 + bob.b; }
+        inline uint32_t take_tagged_bob(_Bob bob) { return bob.a * 100 + bob.b; }
+    "};
+    let rs = quote! {
+        let bob = ffi::Bob { a: 1, b: 2 };
+        let tagged: ffi::_Bob = ffi::_Bob { a: 3, b: 4 };
+        let same: ffi::_Bob = bob;
+        assert_eq!(same.a, 1);
+        assert_eq!(ffi::take_bob(tagged), 34);
+        assert_eq!(ffi::take_tagged_bob(same), 102);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["take_bob", "take_tagged_bob"],
+        &["_Bob", "Bob"],
+    );
+}
+
+/// As above, with the struct and the typedef declared separately.
+#[test]
+fn test_use_pod_typedef_struct_tag_split() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct _Bob {
+            uint32_t a;
+            uint32_t b;
+        };
+        typedef struct _Bob Bob;
+        inline uint32_t take_bob(Bob bob) { return bob.a * 10 + bob.b; }
+        inline uint32_t take_tagged_bob(_Bob bob) { return bob.a * 100 + bob.b; }
+    "};
+    let rs = quote! {
+        let bob = ffi::Bob { a: 1, b: 2 };
+        let tagged: ffi::_Bob = ffi::_Bob { a: 3, b: 4 };
+        let same: ffi::_Bob = bob;
+        assert_eq!(same.a, 1);
+        assert_eq!(ffi::take_bob(tagged), 34);
+        assert_eq!(ffi::take_tagged_bob(same), 102);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["take_bob", "take_tagged_bob"],
+        &["_Bob", "Bob"],
+    );
 }
 
 #[test]
@@ -68322,6 +68657,106 @@ fn test_derive_clone_through_a_field() {
     );
 }
 
+/// A derived `Clone` copies bitfields, arrays and enum fields as C++'s trivial
+/// copy constructor would. C++ reads the clone back by value.
+/// See google/autocxx#1132.
+#[test]
+fn test_derive_clone_on_pod_with_bitfields_arrays_and_enums() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class fx_Shade5 : uint8_t { Light, Dark };
+        struct fx_Cell5 { uint32_t v; };
+        struct fx_Grid5 {
+            uint32_t low : 3;
+            uint32_t high : 5;
+            fx_Shade5 shade;
+            fx_Cell5 cells[2];
+        };
+        inline uint32_t fx_digest5(fx_Grid5 g) {
+            return static_cast<uint32_t>(g.low) + static_cast<uint32_t>(g.high) * 10u
+                + static_cast<uint32_t>(g.shade) * 1000u + g.cells[0].v * 10000u
+                + g.cells[1].v * 100000u;
+        }
+    "};
+    let rs = quote! {
+        let mut grid = ffi::fx_Grid5 {
+            shade: ffi::fx_Shade5::Dark,
+            cells: [ffi::fx_Cell5 { v: 7 }, ffi::fx_Cell5 { v: 9 }],
+            ..Default::default()
+        };
+        grid.set_low(5);
+        grid.set_high(17);
+        let copy = grid.clone();
+        assert_eq!(copy.low(), 5);
+        assert_eq!(copy.high(), 17);
+        assert!(copy.shade == ffi::fx_Shade5::Dark);
+        assert_eq!(copy.cells[1].v, 9);
+        assert_eq!(ffi::fx_digest5(copy), 971_175);
+        assert_eq!(ffi::fx_digest5(grid), 971_175);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("fx_digest5")
+            generate!("fx_Shade5")
+            generate_pod!("fx_Grid5")
+            generate_pod!("fx_Cell5")
+            derive!("fx_Grid5", "Clone")
+            derive!("fx_Cell5", "Clone")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A POD whose copy constructor does more than copy its bytes: a derived
+/// `Clone` would not call it, so this `Clone` is written over `CopyNew`, which
+/// does. autocxx generates no `Clone` of its own to collide with it.
+/// See google/autocxx#1132.
+#[test]
+fn test_pod_clone_through_cpp_copy_constructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Ticket6 {
+            uint32_t id;
+            uint32_t generation;
+            fx_Ticket6(const fx_Ticket6& other)
+                : id(other.id), generation(other.generation + 1) {}
+            fx_Ticket6(fx_Ticket6&&) = default;
+            ~fx_Ticket6() = default;
+        };
+        inline uint32_t fx_generation6(const fx_Ticket6& t) { return t.generation; }
+    "};
+    let rs = quote! {
+        let ticket = ffi::fx_Ticket6 { id: 4, generation: 0 };
+        let copy = ticket.clone();
+        assert_eq!(copy.id, 4);
+        assert_eq!(copy.generation, 1);
+        assert_eq!(ffi::fx_generation6(&copy.clone()), 2);
+        assert_eq!(ticket.generation, 0);
+    };
+    let clone_impl = quote! {
+        impl Clone for ffi::fx_Ticket6 {
+            fn clone(&self) -> Self {
+                autocxx::moveit::moveit! { let copy = autocxx::moveit::new::copy(self); }
+                autocxx::moveit::MoveRef::into_inner(std::pin::Pin::into_inner(copy))
+            }
+        }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["fx_generation6"], &["fx_Ticket6"], None),
+        None,
+        None,
+        Some(clone_impl),
+    );
+}
+
 /// The same for an enum, where bindgen has already written a derive list of
 /// its own. Asking for one of the traits it put there must not produce a
 /// second, conflicting implementation.
@@ -92769,4 +93204,170 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
         ])),
         None,
     );
+}
+
+/// A typedef a class declares, named in a template argument: C++ spells it
+/// `ns::Mol::iterator`, which bindgen flattens to `ns::Mol_iterator`. The
+/// typedef itself, an opaque blob, is not generated, so nothing else in the
+/// bindings spells it. See google/autocxx#1334.
+#[test]
+fn test_class_typedef_as_template_argument() {
+    let hdr = indoc! {"
+    #include <iterator>
+    #include <vector>
+    namespace ns {
+    class Mol {
+    public:
+        Mol() : v{1, 2, 3} {}
+        typedef std::vector<int>::iterator iterator;
+        std::reverse_iterator<iterator> rbegin() { return std::reverse_iterator<iterator>(v.end()); }
+        int count() const { return static_cast<int>(v.size()); }
+    private:
+        std::vector<int> v;
+    };
+    }
+    "};
+    let rs = quote! {
+        let mut m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+        assert!(!m.pin_mut().rbegin().is_null());
+    };
+    run_test("", hdr, rs, &["ns::Mol"], &[]);
+}
+
+/// Other names declared in a class, as template arguments of what its
+/// members take and return.
+#[test]
+fn test_class_scoped_names_as_template_arguments() {
+    let hdr = indoc! {"
+    #include <iterator>
+    #include <memory>
+    #include <vector>
+    template <typename T> struct Holder { T t; };
+    namespace ns {
+    class Mol {
+    public:
+        Mol() : v{1, 2, 3} {}
+        struct Atom { int x; };
+        typedef Atom AtomT;
+        using iterator = std::vector<int>::iterator;
+        typedef std::vector<int>::const_iterator const_iterator;
+        enum Kind { A, B };
+        Holder<Atom> atom() const { return Holder<Atom>{Atom{1}}; }
+        Holder<AtomT> atom_t() const { return Holder<AtomT>{Atom{2}}; }
+        Holder<Kind> kind() const { return Holder<Kind>{B}; }
+        Holder<iterator> first() { return Holder<iterator>{v.begin()}; }
+        std::reverse_iterator<iterator> rbegin() { return std::reverse_iterator<iterator>(v.end()); }
+        std::unique_ptr<std::reverse_iterator<const_iterator>> crbegin() const {
+            return std::unique_ptr<std::reverse_iterator<const_iterator>>(
+                new std::reverse_iterator<const_iterator>(v.cend()));
+        }
+        int distance(const std::reverse_iterator<iterator>& it) {
+            return static_cast<int>(it - std::reverse_iterator<iterator>(v.end()));
+        }
+        int count() const { return static_cast<int>(v.size()); }
+    private:
+        std::vector<int> v;
+    };
+    }
+    "};
+    let rs = quote! {
+        let mut m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+        assert!(!m.atom().is_null());
+        assert!(!m.atom_t().is_null());
+        assert!(!m.kind().is_null());
+        assert!(!m.pin_mut().first().is_null());
+        assert!(!m.crbegin().is_null());
+        let it = m.pin_mut().rbegin();
+        assert_eq!(m.pin_mut().distance(&it), autocxx::c_int(0));
+    };
+    run_test("", hdr, rs, &["ns::Mol"], &[]);
+}
+
+/// Class-scoped names outside template arguments: one of a map, and a typedef
+/// of a type bindgen could not name returned as itself, which is withdrawn
+/// with the function returning it.
+#[test]
+fn test_class_scoped_names_outside_template_arguments() {
+    let hdr = indoc! {"
+    #include <map>
+    #include <vector>
+    namespace ns {
+    class Mol {
+    public:
+        Mol() : v{1, 2, 3} {}
+        typedef std::vector<int>::iterator iterator;
+        typedef std::map<int, int> Index;
+        iterator begin() { return v.begin(); }
+        const Index& index() const { return idx; }
+        int count() const { return static_cast<int>(v.size()); }
+    private:
+        std::vector<int> v;
+        Index idx;
+    };
+    }
+    "};
+    let rs = quote! {
+        let m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+        assert!(m.index().is_empty());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! { generate!("ns::Mol") },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn begin(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec!["bindgen could not name this C++ type".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A class template's typedef naming another of its typedefs, the first of
+/// which bindgen writes with the template's parameter unbound. Both are
+/// withdrawn from the bindings: the second names the first by its path.
+///
+/// Some libclang versions make bindgen write the dependent member type
+/// `typename Box<T>::iterator` as `Box<T>`, so `rbegin` would return
+/// `Rev<Box<int>>` where C++ returns `Rev<Ptr<int>>`. Why `rbegin` is refused
+/// differs between them, so the test asserts what holds for all: the bindings
+/// build, which a wrong return type or a dangling alias would prevent.
+#[test]
+fn test_class_template_typedef_naming_a_withdrawn_typedef() {
+    let hdr = indoc! {"
+    namespace ns {
+    template <typename T> struct Ptr { T* p; };
+    template <typename I> struct Rev { I base; };
+    template <typename T> class Box {
+    public:
+        typedef Ptr<T> iterator;
+        Ptr<T> first;
+    };
+    template <typename T> class Seq {
+    public:
+        typedef typename Box<T>::iterator iterator;
+        typedef Rev<iterator> reverse_iterator;
+        Box<T> b;
+    };
+    class Mol {
+    public:
+        Mol() {}
+        Seq<int>::reverse_iterator rbegin() { return Seq<int>::reverse_iterator{s.b.first}; }
+        int count() const { return 3; }
+    private:
+        Seq<int> s;
+    };
+    }
+    "};
+    let rs = quote! {
+        let m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+    };
+    run_test("", hdr, rs, &["ns::Mol"], &[]);
 }
