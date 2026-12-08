@@ -27253,6 +27253,67 @@ fn test_use_pod_typedef_chain_with_allowpod() {
     run_test("", hdr, rs, &[], &["Herbert"]);
 }
 
+/// The C idiom `typedef struct _Bob { ... } Bob;` with both names bound as
+/// plain data. `Bob` is generated as an alias of `_Bob`, so a value built
+/// through either name passes by value where the other is expected.
+#[test]
+fn test_use_pod_typedef_struct_tag() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef struct _Bob {
+            uint32_t a;
+            uint32_t b;
+        } Bob;
+        inline uint32_t take_bob(Bob bob) { return bob.a * 10 + bob.b; }
+        inline uint32_t take_tagged_bob(_Bob bob) { return bob.a * 100 + bob.b; }
+    "};
+    let rs = quote! {
+        let bob = ffi::Bob { a: 1, b: 2 };
+        let tagged: ffi::_Bob = ffi::_Bob { a: 3, b: 4 };
+        let same: ffi::_Bob = bob;
+        assert_eq!(same.a, 1);
+        assert_eq!(ffi::take_bob(tagged), 34);
+        assert_eq!(ffi::take_tagged_bob(same), 102);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["take_bob", "take_tagged_bob"],
+        &["_Bob", "Bob"],
+    );
+}
+
+/// As above, with the struct and the typedef declared separately.
+#[test]
+fn test_use_pod_typedef_struct_tag_split() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct _Bob {
+            uint32_t a;
+            uint32_t b;
+        };
+        typedef struct _Bob Bob;
+        inline uint32_t take_bob(Bob bob) { return bob.a * 10 + bob.b; }
+        inline uint32_t take_tagged_bob(_Bob bob) { return bob.a * 100 + bob.b; }
+    "};
+    let rs = quote! {
+        let bob = ffi::Bob { a: 1, b: 2 };
+        let tagged: ffi::_Bob = ffi::_Bob { a: 3, b: 4 };
+        let same: ffi::_Bob = bob;
+        assert_eq!(same.a, 1);
+        assert_eq!(ffi::take_bob(tagged), 34);
+        assert_eq!(ffi::take_tagged_bob(same), 102);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["take_bob", "take_tagged_bob"],
+        &["_Bob", "Bob"],
+    );
+}
+
 #[test]
 fn test_typedef_chain_field_in_pod_struct() {
     let hdr = indoc! {"
@@ -67706,6 +67767,106 @@ fn test_derive_clone_through_a_field() {
     );
 }
 
+/// A derived `Clone` copies bitfields, arrays and enum fields as C++'s trivial
+/// copy constructor would. C++ reads the clone back by value.
+/// See google/autocxx#1132.
+#[test]
+fn test_derive_clone_on_pod_with_bitfields_arrays_and_enums() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class fx_Shade5 : uint8_t { Light, Dark };
+        struct fx_Cell5 { uint32_t v; };
+        struct fx_Grid5 {
+            uint32_t low : 3;
+            uint32_t high : 5;
+            fx_Shade5 shade;
+            fx_Cell5 cells[2];
+        };
+        inline uint32_t fx_digest5(fx_Grid5 g) {
+            return static_cast<uint32_t>(g.low) + static_cast<uint32_t>(g.high) * 10u
+                + static_cast<uint32_t>(g.shade) * 1000u + g.cells[0].v * 10000u
+                + g.cells[1].v * 100000u;
+        }
+    "};
+    let rs = quote! {
+        let mut grid = ffi::fx_Grid5 {
+            shade: ffi::fx_Shade5::Dark,
+            cells: [ffi::fx_Cell5 { v: 7 }, ffi::fx_Cell5 { v: 9 }],
+            ..Default::default()
+        };
+        grid.set_low(5);
+        grid.set_high(17);
+        let copy = grid.clone();
+        assert_eq!(copy.low(), 5);
+        assert_eq!(copy.high(), 17);
+        assert!(copy.shade == ffi::fx_Shade5::Dark);
+        assert_eq!(copy.cells[1].v, 9);
+        assert_eq!(ffi::fx_digest5(copy), 971_175);
+        assert_eq!(ffi::fx_digest5(grid), 971_175);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("fx_digest5")
+            generate!("fx_Shade5")
+            generate_pod!("fx_Grid5")
+            generate_pod!("fx_Cell5")
+            derive!("fx_Grid5", "Clone")
+            derive!("fx_Cell5", "Clone")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A POD whose copy constructor does more than copy its bytes: a derived
+/// `Clone` would not call it, so this `Clone` is written over `CopyNew`, which
+/// does. autocxx generates no `Clone` of its own to collide with it.
+/// See google/autocxx#1132.
+#[test]
+fn test_pod_clone_through_cpp_copy_constructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Ticket6 {
+            uint32_t id;
+            uint32_t generation;
+            fx_Ticket6(const fx_Ticket6& other)
+                : id(other.id), generation(other.generation + 1) {}
+            fx_Ticket6(fx_Ticket6&&) = default;
+            ~fx_Ticket6() = default;
+        };
+        inline uint32_t fx_generation6(const fx_Ticket6& t) { return t.generation; }
+    "};
+    let rs = quote! {
+        let ticket = ffi::fx_Ticket6 { id: 4, generation: 0 };
+        let copy = ticket.clone();
+        assert_eq!(copy.id, 4);
+        assert_eq!(copy.generation, 1);
+        assert_eq!(ffi::fx_generation6(&copy.clone()), 2);
+        assert_eq!(ticket.generation, 0);
+    };
+    let clone_impl = quote! {
+        impl Clone for ffi::fx_Ticket6 {
+            fn clone(&self) -> Self {
+                autocxx::moveit::moveit! { let copy = autocxx::moveit::new::copy(self); }
+                autocxx::moveit::MoveRef::into_inner(std::pin::Pin::into_inner(copy))
+            }
+        }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["fx_generation6"], &["fx_Ticket6"], None),
+        None,
+        None,
+        Some(clone_impl),
+    );
+}
+
 /// The same for an enum, where bindgen has already written a derive list of
 /// its own. Asking for one of the traits it put there must not produce a
 /// second, conflicting implementation.
@@ -92153,4 +92314,170 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
         ])),
         None,
     );
+}
+
+/// A typedef a class declares, named in a template argument: C++ spells it
+/// `ns::Mol::iterator`, which bindgen flattens to `ns::Mol_iterator`. The
+/// typedef itself, an opaque blob, is not generated, so nothing else in the
+/// bindings spells it. See google/autocxx#1334.
+#[test]
+fn test_class_typedef_as_template_argument() {
+    let hdr = indoc! {"
+    #include <iterator>
+    #include <vector>
+    namespace ns {
+    class Mol {
+    public:
+        Mol() : v{1, 2, 3} {}
+        typedef std::vector<int>::iterator iterator;
+        std::reverse_iterator<iterator> rbegin() { return std::reverse_iterator<iterator>(v.end()); }
+        int count() const { return static_cast<int>(v.size()); }
+    private:
+        std::vector<int> v;
+    };
+    }
+    "};
+    let rs = quote! {
+        let mut m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+        assert!(!m.pin_mut().rbegin().is_null());
+    };
+    run_test("", hdr, rs, &["ns::Mol"], &[]);
+}
+
+/// Other names declared in a class, as template arguments of what its
+/// members take and return.
+#[test]
+fn test_class_scoped_names_as_template_arguments() {
+    let hdr = indoc! {"
+    #include <iterator>
+    #include <memory>
+    #include <vector>
+    template <typename T> struct Holder { T t; };
+    namespace ns {
+    class Mol {
+    public:
+        Mol() : v{1, 2, 3} {}
+        struct Atom { int x; };
+        typedef Atom AtomT;
+        using iterator = std::vector<int>::iterator;
+        typedef std::vector<int>::const_iterator const_iterator;
+        enum Kind { A, B };
+        Holder<Atom> atom() const { return Holder<Atom>{Atom{1}}; }
+        Holder<AtomT> atom_t() const { return Holder<AtomT>{Atom{2}}; }
+        Holder<Kind> kind() const { return Holder<Kind>{B}; }
+        Holder<iterator> first() { return Holder<iterator>{v.begin()}; }
+        std::reverse_iterator<iterator> rbegin() { return std::reverse_iterator<iterator>(v.end()); }
+        std::unique_ptr<std::reverse_iterator<const_iterator>> crbegin() const {
+            return std::unique_ptr<std::reverse_iterator<const_iterator>>(
+                new std::reverse_iterator<const_iterator>(v.cend()));
+        }
+        int distance(const std::reverse_iterator<iterator>& it) {
+            return static_cast<int>(it - std::reverse_iterator<iterator>(v.end()));
+        }
+        int count() const { return static_cast<int>(v.size()); }
+    private:
+        std::vector<int> v;
+    };
+    }
+    "};
+    let rs = quote! {
+        let mut m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+        assert!(!m.atom().is_null());
+        assert!(!m.atom_t().is_null());
+        assert!(!m.kind().is_null());
+        assert!(!m.pin_mut().first().is_null());
+        assert!(!m.crbegin().is_null());
+        let it = m.pin_mut().rbegin();
+        assert_eq!(m.pin_mut().distance(&it), autocxx::c_int(0));
+    };
+    run_test("", hdr, rs, &["ns::Mol"], &[]);
+}
+
+/// Class-scoped names outside template arguments: one of a map, and a typedef
+/// of a type bindgen could not name returned as itself, which is withdrawn
+/// with the function returning it.
+#[test]
+fn test_class_scoped_names_outside_template_arguments() {
+    let hdr = indoc! {"
+    #include <map>
+    #include <vector>
+    namespace ns {
+    class Mol {
+    public:
+        Mol() : v{1, 2, 3} {}
+        typedef std::vector<int>::iterator iterator;
+        typedef std::map<int, int> Index;
+        iterator begin() { return v.begin(); }
+        const Index& index() const { return idx; }
+        int count() const { return static_cast<int>(v.size()); }
+    private:
+        std::vector<int> v;
+        Index idx;
+    };
+    }
+    "};
+    let rs = quote! {
+        let m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+        assert!(m.index().is_empty());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! { generate!("ns::Mol") },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn begin(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec!["bindgen could not name this C++ type".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A class template's typedef naming another of its typedefs, the first of
+/// which bindgen writes with the template's parameter unbound. Both are
+/// withdrawn from the bindings: the second names the first by its path.
+///
+/// Some libclang versions make bindgen write the dependent member type
+/// `typename Box<T>::iterator` as `Box<T>`, so `rbegin` would return
+/// `Rev<Box<int>>` where C++ returns `Rev<Ptr<int>>`. Why `rbegin` is refused
+/// differs between them, so the test asserts what holds for all: the bindings
+/// build, which a wrong return type or a dangling alias would prevent.
+#[test]
+fn test_class_template_typedef_naming_a_withdrawn_typedef() {
+    let hdr = indoc! {"
+    namespace ns {
+    template <typename T> struct Ptr { T* p; };
+    template <typename I> struct Rev { I base; };
+    template <typename T> class Box {
+    public:
+        typedef Ptr<T> iterator;
+        Ptr<T> first;
+    };
+    template <typename T> class Seq {
+    public:
+        typedef typename Box<T>::iterator iterator;
+        typedef Rev<iterator> reverse_iterator;
+        Box<T> b;
+    };
+    class Mol {
+    public:
+        Mol() {}
+        Seq<int>::reverse_iterator rbegin() { return Seq<int>::reverse_iterator{s.b.first}; }
+        int count() const { return 3; }
+    private:
+        Seq<int> s;
+    };
+    }
+    "};
+    let rs = quote! {
+        let m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+    };
+    run_test("", hdr, rs, &["ns::Mol"], &[]);
 }

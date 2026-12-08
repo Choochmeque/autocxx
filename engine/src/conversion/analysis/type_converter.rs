@@ -458,6 +458,9 @@ pub struct TypeConverter<'a> {
     /// all of its arguments, see `conversion::parse::specializations` - none
     /// of which may be passed by value, with the template.
     canonical_specializations: HashMap<QualifiedName, CanonicalTemplate>,
+    /// Every class template bindgen emitted, generic or with its parameters
+    /// dropped.
+    class_templates: HashSet<QualifiedName>,
     config: &'a IncludeCppConfig,
     original_name_map: CppNameMap,
     /// The names `concrete!` directives give the instantiations they name.
@@ -565,6 +568,7 @@ impl<'a> TypeConverter<'a> {
                     _ => None,
                 })
                 .collect(),
+            class_templates: find_class_templates(apis, parse_callback_results),
             config,
             original_name_map: CppNameMap::new_for_analysis(apis)
                 .with_namespace_spellings(parse_callback_results.namespace_spellings()),
@@ -1664,6 +1668,11 @@ impl<'a> TypeConverter<'a> {
             if is_template && self.config.is_on_blocklist(&qn.to_cpp_name()) {
                 return Err(ConvertErrorFromCpp::Blocked(qn));
             }
+            if !is_template && self.has_no_cpp_spelling(&qn) {
+                return Err(ConvertErrorFromCpp::UnnameableTemplateArgument(qn));
+            }
+            // A private or protected typedef is not refused here: bindgen
+            // reports no typedef's access.
             match self.ignored_types.get(&qn) {
                 Some(ConvertErrorFromCpp::UnusedTemplateParam) if completed => {}
                 Some(reason)
@@ -1684,6 +1693,26 @@ impl<'a> TypeConverter<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether C++ has no spelling for `name`, written as a template argument:
+    /// bindgen defined the name twice or wrote it with a template parameter
+    /// it does not declare, or a class template encloses it.
+    fn has_no_cpp_spelling(&self, name: &QualifiedName) -> bool {
+        if matches!(
+            self.ignored_types.get(name),
+            Some(
+                ConvertErrorFromCpp::DuplicateItemsFoundInParsing
+                    | ConvertErrorFromCpp::UnusedTemplateParam
+                    | ConvertErrorFromCpp::AliasTemplate { .. }
+            )
+        ) {
+            return true;
+        }
+        self.original_name_map.get(name).is_some_and(|cpp_name| {
+            enclosing_scopes(name.get_namespace(), cpp_name.for_original_name_map())
+                .any(|scope| self.class_templates.contains(&scope))
+        })
     }
 
     /// How C++ spells a parameter declared as the type converted to
@@ -3718,6 +3747,42 @@ impl<'a> TypeConverter<'a> {
     }
 }
 
+/// The classes enclosing a member C++ calls `cpp_name` in `ns`, by the names
+/// bindgen gives them: `ns::A` and `ns::A_B` for `A::B::c`.
+pub fn enclosing_scopes<'a>(
+    ns: &'a Namespace,
+    cpp_name: &'a str,
+) -> impl Iterator<Item = QualifiedName> + 'a {
+    let mut segments: Vec<&str> = cpp_name.split("::").collect();
+    segments.pop();
+    let mut flattened = String::new();
+    segments.into_iter().map(move |segment| {
+        if !flattened.is_empty() {
+            flattened.push('_');
+        }
+        flattened.push_str(segment);
+        QualifiedName::new(ns, make_ident(&flattened))
+    })
+}
+
+/// Every class template among `apis`: a struct bindgen wrote generic, or one
+/// whose parameters it dropped.
+pub fn find_class_templates<A: AnalysisPhase>(
+    apis: &ApiVec<A>,
+    parse_callback_results: &ParseCallbackResults,
+) -> HashSet<QualifiedName> {
+    apis.iter()
+        .filter(|api| match api {
+            Api::Struct { details, .. } => {
+                !details.item.generics.params.is_empty()
+                    || parse_callback_results.discards_template_param(api.name())
+            }
+            _ => parse_callback_results.discards_template_param(api.name()),
+        })
+        .map(|api| api.name().clone())
+        .collect()
+}
+
 /// `typ`'s one template argument, where it is a raw pointer, as
 /// `std::vector<T*>`'s is.
 ///
@@ -4125,4 +4190,34 @@ pub enum MemberQualification {
 fn is_pair(definition: &Type) -> bool {
     matches!(definition, Type::Path(typ) if typ.qself.is_none()
         && QualifiedName::from_type_path(typ).to_cpp_name() == "std::pair")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::enclosing_scopes;
+    use crate::types::{Namespace, QualifiedName};
+
+    fn scopes(ns: &str, cpp_name: &str) -> Vec<String> {
+        let ns = if ns.is_empty() {
+            Namespace::new()
+        } else {
+            QualifiedName::new_from_cpp_name(&format!("{ns}::x"))
+                .get_namespace()
+                .clone()
+        };
+        enclosing_scopes(&ns, cpp_name)
+            .map(|name| name.to_cpp_name())
+            .collect()
+    }
+
+    #[test]
+    fn a_member_is_enclosed_by_each_class_named_before_it() {
+        assert_eq!(scopes("ns", "A::B::c"), ["ns::A", "ns::A_B"]);
+        assert_eq!(scopes("", "Mol::iterator"), ["Mol"]);
+    }
+
+    #[test]
+    fn a_name_outside_any_class_has_no_enclosing_scope() {
+        assert!(scopes("ns", "pointer").is_empty());
+    }
 }

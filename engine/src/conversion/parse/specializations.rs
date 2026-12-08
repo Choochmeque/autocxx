@@ -63,6 +63,7 @@ use crate::conversion::api::MapContainer;
 use crate::conversion::type_helpers::unwrap_written_arguments_differ;
 use crate::known_types::{known_types, CxxGenericType, TypeDatabase};
 use crate::types::QualifiedName;
+use syn::parse_quote;
 use syn::{
     punctuated::Punctuated,
     visit_mut::{self, VisitMut},
@@ -288,9 +289,13 @@ fn resolve(ty: &mut Type, cx: Cx) {
                     *ty = resolved;
                 } else {
                     let identity = identity_of_marker(written, arguments);
+                    let misnamed = written_argument_misnamed(written, arguments);
                     *ty = written.clone();
                     resolve(ty, cx);
                     cx.record.borrow_mut().record(ty, identity);
+                    if misnamed {
+                        *ty = parse_quote! { __bindgen_marker_WrittenArgumentsDiffer<#ty> };
+                    }
                 }
                 return;
             }
@@ -536,6 +541,51 @@ fn written_form_drops_a_parameter(written: &Type, facts: &TemplateFacts) -> bool
     };
     find.visit_type_mut(&mut written.clone());
     find.found
+}
+
+/// Whether an argument of the instantiation `written` is a specialization of
+/// another template than its canonical argument in `arguments` is: bindgen
+/// writes a member type of a class template reached through a dependent name,
+/// `typename Box<T>::iterator`, as `Box<T>` itself.
+fn written_argument_misnamed(written: &Type, arguments: &Type) -> bool {
+    let (Type::Path(written), Type::Tuple(canonical)) = (written, arguments) else {
+        return false;
+    };
+    let Some(PathArguments::AngleBracketed(args)) = written
+        .path
+        .segments
+        .last()
+        .map(|segment| &segment.arguments)
+    else {
+        return false;
+    };
+    let written_args = args.args.iter().filter_map(|arg| match arg {
+        GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    });
+    written_args
+        .zip(canonical.elems.iter())
+        .any(|(written_arg, canonical_arg)| {
+            let canonical_arg = cpp_name_parts(canonical_arg).map(|(ty, _)| ty);
+            match (
+                specialized_template(written_arg),
+                canonical_arg.and_then(specialized_template),
+            ) {
+                (Some(written), Some(canonical)) => written != canonical,
+                _ => false,
+            }
+        })
+}
+
+/// The template `ty` specializes, if it is a marker.
+fn specialized_template(ty: &Type) -> Option<QualifiedName> {
+    let Type::Path(typ) = ty else {
+        return None;
+    };
+    match marker_parts(typ)? {
+        (Type::Path(written), _) => Some(QualifiedName::from_type_path(written)),
+        _ => None,
+    }
 }
 
 /// Whether a path segment in `ty` is called `marker`.

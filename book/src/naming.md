@@ -142,6 +142,11 @@ fn main() {
 )
 ```
 
+A type, typedef, `using` alias or enum declared in a class may be a template
+argument of what a function takes or returns, such as
+`std::reverse_iterator<Mol::iterator>`, whether or not it is generated itself.
+A typedef or alias declared `private` or `protected` cannot be.
+
 ## Overloads
 
 See [the chapter on C++ functions](cpp_functions.md).
