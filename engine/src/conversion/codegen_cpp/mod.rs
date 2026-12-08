@@ -1894,6 +1894,14 @@ impl<'a> CppCodeGenerator<'a> {
                 ConversionDirection::RustCallsCpp => {
                     conv.cpp_conversion(&get_arg_name(counter), &self.original_name_map, false)
                 }
+                // A `_super` helper's reference to the caller's pointer, which
+                // the rvalue reference the superclass method takes binds only
+                // once it is moved from.
+                ConversionDirection::CppCallsCpp
+                    if conv.passes_rvalue_reference_through_reference() =>
+                {
+                    Ok(Some(format!("std::move({})", get_arg_name(counter))))
+                }
                 ConversionDirection::CppCallsCpp => Ok(Some(get_arg_name(counter))),
                 ConversionDirection::CppCallsRust => conv
                     .inverse()

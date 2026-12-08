@@ -45,7 +45,8 @@ use crate::{
                     CppFunctionBody, PointerCppConversion, TypeConversionPolicy, WholeCppConversion,
                 },
                 implicit_constructors::ItemsFound,
-                ArgumentAnalysis, FnAnalysis, FnKind, FnPrePhase1, MethodKind, ReceiverMutability,
+                smart_pointer_bridged_by_value, ArgumentAnalysis, FnAnalysis, FnKind, FnPrePhase1,
+                MethodKind, ReceiverMutability,
             },
             type_converter::{Annotated, TypeKind, UnwrittenVolatile},
         },
@@ -418,13 +419,25 @@ fn wrapper_argument(
 }
 
 /// What a subclass's `_super` helper passes for `param`: its own parameter,
-/// named, so an lvalue.
-const fn super_argument(param: &ArgumentAnalysis) -> Option<Argument> {
-    match &param.passing {
-        ParamPassing::Value(_) | ParamPassing::Reference(_, ReferenceKind::Mutable) => {
+/// named, so an lvalue; moved from where it stands for a smart pointer the
+/// method takes by rvalue reference.
+fn super_argument(param: &ArgumentAnalysis) -> Option<Argument> {
+    match (&param.passing, &param.conversion) {
+        (
+            ParamPassing::Reference(_, kind @ (ReferenceKind::RValue | ReferenceKind::ConstRValue)),
+            TypeConversionPolicy::Whole {
+                cpp: WholeCppConversion::FromPtrToRValueReference { .. },
+                ty,
+                ..
+            },
+        ) if smart_pointer_bridged_by_value(ty) => Some(match kind {
+            ReferenceKind::ConstRValue => Argument::ConstTemporary,
+            _ => Argument::Temporary,
+        }),
+        (ParamPassing::Value(_) | ParamPassing::Reference(_, ReferenceKind::Mutable), _) => {
             Some(Argument::LValue)
         }
-        ParamPassing::Reference(_, ReferenceKind::Const) => Some(Argument::ConstLValue),
+        (ParamPassing::Reference(_, ReferenceKind::Const), _) => Some(Argument::ConstLValue),
         _ => None,
     }
 }

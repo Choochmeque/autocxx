@@ -1512,7 +1512,11 @@ impl<'a> RsCodeGenerator<'a> {
         for (superclass, contents) in &mut results {
             let emitted = emitted.get(superclass);
             contents.superclass_implements_traits = contents.methods.iter().all(|method| {
-                emitted.is_some_and(|emitted| emitted.contains(method.name.to_string().as_str()))
+                !method
+                    .superclass_binding
+                    .takes_rvalue_reference_through_reference
+                    && emitted
+                        .is_some_and(|emitted| emitted.contains(method.name.to_string().as_str()))
             });
         }
         results
