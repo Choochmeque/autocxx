@@ -2203,6 +2203,14 @@ impl<'a> CppCodeGenerator<'a> {
                 String::new(),
                 false,
             ),
+            CppFunctionBody::FieldWrite(field) => (
+                format!(
+                    "{}.{field} = {arg_list}",
+                    receiver.ok_or(ConvertErrorFromCpp::UnsupportedReceiver)?
+                ),
+                String::new(),
+                false,
+            ),
             // The variable itself. The return conversion wraps this in
             // whatever gets it to Rust - for a non-POD type, construction of
             // the holder which refers to it.
