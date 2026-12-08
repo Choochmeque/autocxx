@@ -57,9 +57,11 @@
 //! files they generate.
 //!
 //! Where the checkout and the target directory are is not in it either, so a
-//! store recorded in one checkout serves another of the same sources. The
-//! exceptions are a cargo configuration file inside either, which is hashed
-//! by its absolute path, and a path in a variable cargo did not set.
+//! store recorded in one checkout serves another of the same sources. Every
+//! entry under the target directory in `PATH` and the library search paths is
+//! named relative to it, whoever put it there. Any other absolute path stays
+//! as it is: a cargo configuration file inside the checkout is hashed by its
+//! path, and so is the value of any other variable.
 //!
 //! What a fingerprint does not see, so what can make a skipped fixture one
 //! which would now fail:
@@ -78,7 +80,12 @@
 //!   the fixtures' build directories, was never supported and can now record
 //!   one fixture's pass under another's fingerprint;
 //! * a fixture whose result depends on its own absolute path, or on where the
-//!   checkout or the target directory is.
+//!   checkout or the target directory is;
+//! * the contents of the directories on `PATH` and the library search paths,
+//!   the target directory's own `debug` and `debug/deps` included;
+//! * a target directory spelled differently in a search path than cargo
+//!   reports it, through a symbolic link or in another case: the comparison
+//!   is lexical, so such an entry is hashed whole and only costs the reuse.
 //!
 //! The store is trusted: any file in `passed/` named by a digest counts as a
 //! pass, so point [`STORE_VAR`] only at a directory used for nothing else.
