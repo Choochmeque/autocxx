@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-0c90e2d9.js";
+            window.path_to_searchindex_js = "searchindex-4c1c38ca.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -219,7 +219,7 @@ a memcpy. Such self-referential pointers are common - even some implementations 
 data member a method of the same name: a <code>b</code> field is read with <code>obj.b()</code>. A field Rust could
 hold by value comes back by value, anything else comes back as a reference borrowed from the
 object, and an array or reference member gets a documented refusal instead of an accessor.
-There are no setters yet.</li>
+See <a href="#setting-fields-of-a-non-pod-type">setting fields</a> for writing one.</li>
 <li>You can’t even have a <code>&amp;mut</code> reference to one, because then you might be able to use <a href="https://doc.rust-lang.org/stable/std/mem/fn.swap.html"><code>std::mem::swap</code></a> or similar. You can have a <code>Pin&lt;&amp;mut&gt;</code> reference, which is more fiddly.</li>
 <li>You can’t send one to another thread, or share one between threads: they’re neither <code>Send</code> nor <code>Sync</code>, because <code>autocxx</code> can’t know whether your C++ type tolerates that. See <a href="safety.html#thread-safety">thread safety</a> if you know that yours does.</li>
 </ul>
@@ -243,6 +243,50 @@ for a type with an accessible copy constructor taking a <code>const</code> refer
         autocxx::moveit::MoveRef::into_inner(std::pin::Pin::into_inner(copy))
     }
 }</code></pre>
+<h3 id="setting-fields-of-a-non-pod-type"><a class="header" href="#setting-fields-of-a-non-pod-type">Setting fields of a non-POD type</a></h3>
+<p>A public data member of scalar, enumeration or pointer type also gets a setter,
+<code>set_</code> and the member’s name, which takes the object as <code>Pin&lt;&amp;mut Self&gt;</code> and
+assigns the member in C++:</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;string&gt;
+struct Bob {
+    Bob() : name("bob"), count(1) {}
+    std::string name;
+    uint32_t count;
+};
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Bob")
+}
+
+fn main() {
+    let mut bob = ffi::Bob::new().within_unique_ptr();
+    bob.pin_mut().set_count(5);
+    assert_eq!(bob.count(), 5);
+}
+</code></pre>
+<p>A pointer member’s setter is <code>unsafe</code>, as every function taking a raw pointer
+is. A <code>volatile</code> member is written by a volatile store in C++.</p>
+<p>There is no setter for a <code>const</code> member, a reference, an array, a bitfield, a
+<code>std::nullptr_t</code>, a function pointer, a static member or a member of class type,
+<code>std::string</code> included: assigning a class calls its assignment operator, which
+C++ may have deleted. A class deriving from another gets no setters for the
+base’s members; reach them through the base, as you reach their getters.</p>
+<p>Where the class already has something called <code>set_&lt;name&gt;</code> - a member function
+of its own or of a base, whatever its access, or another member whose getter
+has that name - that keeps the name and the member gets no setter. So does a
+member whose setter would take a name the numbering of
+<a href="cpp_functions.html#overloads---and-identifiers-ending-in-digits">overloads</a> may
+give: a member <code>x1</code> gets no setter beside a member function <code>set_x</code>, whose
+second overload is <code>set_x1</code>. The getter’s documentation says why.</p>
 <h2 id="construction"><a class="header" href="#construction">Construction</a></h2>
 <p>Constructing a POD object is simple: call its <code>new</code> associated function. <a href="https://en.wikipedia.org/wiki/Bob%27s_your_uncle">Bob’s your uncle!</a></p>
 <p>Multiple constructors (aka constructor overloading) follows the same <a href="cpp_functions.html#overloads---and-identifiers-ending-in-digits">rules as other functions</a>.</p>

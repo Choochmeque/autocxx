@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-0c90e2d9.js";
+            window.path_to_searchindex_js = "searchindex-4c1c38ca.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -340,7 +340,8 @@ opposite of what <code>volatile</code> asked for.</p>
 of built-in, enumeration or pointer type keeps its getter. The C++ <code>autocxx</code>
 generates for it is <code>obj.member</code>, and reading a <code>volatile</code> glvalue <em>is</em> a
 volatile access - so the read happens in C++, once per call, and what crosses to
-Rust is the copy it produced.</p>
+Rust is the copy it produced. Its setter is honest the same way: the store
+happens in C++, once per call.</p>
 <p>A member of class type is refused instead, whichever shape its getter would
 take. C++ copies a class by calling a constructor, and an implicitly declared
 copy constructor takes <code>const T&amp;</code> or <code>T&amp;</code> - neither of which a <code>volatile T</code>
