@@ -62,7 +62,7 @@ const SETTER_ROLE: &str = "field_setter";
 ///
 /// A member C++ assigns by storing a value gets a setter `set_<member>` too,
 /// unless the class already has something of that name; see [`setter_type`]
-/// and [`name_is_taken`].
+/// and [`setter_name_clash`].
 ///
 /// A non-POD type reaches Rust as an opaque struct with private contents
 /// (`codegen_rs::non_pod_struct`), deliberately: Rust must not be told offsets
@@ -251,8 +251,8 @@ fn accessor_for(
             let setter = setter_type(field, field_info, member, &shape, &facts.types)
                 .map(|ty| setter_for(self_ty, name, cpp_name, &ty, facts, names_taken));
             let mut doc_attrs = accessor_doc(cpp_name);
-            if let Some(Err(setter_name)) = &setter {
-                doc_attrs.push(withheld_setter_doc(self_ty, setter_name));
+            if let Some(Err(clash)) = &setter {
+                doc_attrs.push(withheld_setter_doc(self_ty, clash));
             }
             let getter = Api::Function {
                 name: ApiName::new_from_qualified_name_and_cpp_name(
@@ -346,8 +346,7 @@ fn setter_type(
     assignable.then(|| strip_qualifier_markers(&field.ty).clone())
 }
 
-/// The setter for a member whose setter takes `ty`, or the name it would have
-/// had where something already has it.
+/// The setter for a member whose setter takes `ty`, or why it gets none.
 fn setter_for(
     self_ty: &QualifiedName,
     name: &str,
@@ -355,21 +354,54 @@ fn setter_for(
     ty: &Type,
     facts: &AccessorFacts,
     names_taken: &mut HashSet<QualifiedName>,
-) -> Result<Api<PodPhase>, String> {
+) -> Result<Api<PodPhase>, SetterClash> {
     let setter_name = generated_names::field_setter(cpp_name);
-    if name_is_taken(self_ty, &setter_name, facts.parse_callback_results) {
-        return Err(setter_name);
+    if let Some(clash) = setter_name_clash(self_ty, &setter_name, facts.parse_callback_results) {
+        return Err(clash);
     }
     let api_name = first_free_name(self_ty, name, SETTER_ROLE, names_taken);
     names_taken.insert(api_name.clone());
     Ok(setter(self_ty, &api_name, ty, cpp_name))
 }
 
-/// Whether `class` already has a member `name` a setter of that name would
-/// collide with in Rust: a member function, member function template or
-/// using-declaration of its own or of a base, any of which becomes or hides a
-/// method of that name, or a data member of its own, whose getter is one.
-fn name_is_taken(
+/// What already has, or may be given, the name a setter would take.
+enum SetterClash {
+    /// A member of the class called `setter`.
+    Member { setter: String },
+    /// Members called `stem`, whose overloads are numbered into `setter`.
+    NumberedOverload { setter: String, stem: String },
+}
+
+/// What `name` would collide with as the name of a setter of `class`: a member
+/// of that name, or members whose numbered overloads may take it. `set_x1`
+/// is the second overload of a `set_x`, so it is withheld beside one.
+fn setter_name_clash(
+    class: &QualifiedName,
+    name: &str,
+    parse_callback_results: &ParseCallbackResults,
+) -> Option<SetterClash> {
+    if has_member(class, name, parse_callback_results) {
+        return Some(SetterClash::Member {
+            setter: name.to_string(),
+        });
+    }
+    let mut stem = name;
+    while let Some(shorter) = stem.strip_suffix(|c: char| c.is_ascii_digit()) {
+        stem = shorter;
+        if has_member(class, stem, parse_callback_results) {
+            return Some(SetterClash::NumberedOverload {
+                setter: name.to_string(),
+                stem: stem.to_string(),
+            });
+        }
+    }
+    None
+}
+
+/// Whether `class` has a member `name` which becomes or hides a Rust method of
+/// that name: a member function, member function template or using-declaration
+/// of its own or of a base, or a data member of its own, whose getter is one.
+fn has_member(
     class: &QualifiedName,
     name: &str,
     parse_callback_results: &ParseCallbackResults,
@@ -440,11 +472,16 @@ fn setter(
     }
 }
 
-fn withheld_setter_doc(self_ty: &QualifiedName, setter_name: &str) -> Attribute {
-    let doc = format!(
-        "autocxx generated no setter: `{}` already has a member called `{setter_name}`.",
-        self_ty.to_cpp_name_for_diagnostics()
-    );
+fn withheld_setter_doc(self_ty: &QualifiedName, clash: &SetterClash) -> Attribute {
+    let class = self_ty.to_cpp_name_for_diagnostics();
+    let doc = match clash {
+        SetterClash::Member { setter } => {
+            format!("autocxx generated no setter: `{class}` already has a member called `{setter}`.")
+        }
+        SetterClash::NumberedOverload { setter, stem } => format!(
+            "autocxx generated no setter: `{setter}` could be the name of a numbered overload of `{class}::{stem}`."
+        ),
+    };
     let attr: syn::Attribute = parse_quote! { #[doc = #doc] };
     attr.into()
 }
