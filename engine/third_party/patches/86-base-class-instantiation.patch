@@ -1,0 +1,199 @@
+Subject: Report which class template specialization a base class is
+
+`denote_base_class` identifies a base by the item its type resolves to.
+For `struct Derived : Base<int>` that is the instantiation, which
+`new_item_found` never announces, so a consumer learns that the class has
+a base and nothing about which one. It cannot name it, look up what it
+inherits from it or tell whether that base's members are the primary
+template's at all.
+
+`BaseClassInfo::instantiation` is set for a base which is a class template
+specialization. It carries the base's type as bindgen writes it wherever
+it is used (with `--use-specialization-newtype-wrapper` its arguments are
+the canonical ones), the primary template's id and where the
+specialization's definition comes from. That is the primary template, a
+partial specialization or the place the program spells it out (an
+explicit specialization or instantiation). Only the first is known to
+have the members the primary template declares.
+
+`BaseClassInfo` is `#[non_exhaustive]`, so the new field is additive.
+No generated code changes.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index c17d955..c4ef7af 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1498,6 +1498,51 @@ pub struct BaseClassInfo<'a> {
+     /// generated. `None` says the base exists in C++ but occupies no field:
+     /// it is virtual, or bindgen found it zero-sized.
+     pub field_name: Option<&'a str>,
++
++    /// Which specialization of which class template the base is, where it is
++    /// one: `struct Derived : Base<int>`. `None` for any other base.
++    pub instantiation: Option<BaseInstantiation<'a>>,
++}
++
++/// A base class which is a specialization of a class template, reported
++/// through [`BaseClassInfo::instantiation`].
++///
++/// [`BaseClassInfo::base`] identifies such a base by an item which
++/// [`ParseCallbacks::new_item_found`] never announces, so without this a
++/// consumer cannot tell which class it derives from at all.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct BaseInstantiation<'a> {
++    /// The base's type as bindgen writes it wherever it is used, its
++    /// arguments as the canonical type has them where bindgen marks
++    /// specializations: the same tokens whether or not the base occupies a
++    /// field.
++    pub rendered: &'a str,
++
++    /// The class template the base specializes: the primary template, also
++    /// where a partial specialization supplied the definition. `None` where
++    /// bindgen made no item for it.
++    pub template: Option<DiscoveredItemId>,
++
++    /// Where the specialization's definition comes from.
++    pub kind: InstantiationKind,
++}
++
++/// Where a class template specialization's definition comes from, which says
++/// whether its members are the ones the primary template declares.
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++pub enum InstantiationKind {
++    /// Instantiated implicitly from the primary template:
++    /// `template <class T> struct S {};` used as `S<int>`.
++    Implicit,
++    /// Instantiated from a partial specialization:
++    /// `template <class T> struct S<T*> {};` used as `S<int*>`.
++    Partial,
++    /// Declared where the program spells it out. That is an explicit
++    /// specialization, `template <> struct S<int> {};`, with members of its
++    /// own. It may also be an explicit instantiation,
++    /// `template struct S<int>;`, which libclang does not tell apart from one.
++    Explicit,
+ }
+ 
+ /// Whether a C++ method has been explicitly defaulted or deleted.
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 5fb407e..a7c3e66 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -21,8 +21,8 @@ use self::struct_layout::StructLayoutTracker;
+ use super::BindgenOptions;
+ 
+ use crate::callbacks::{
+-    AttributeInfo, BaseClassInfo, BaseKind, DeriveInfo, DiscoveredItem,
+-    DiscoveredItemId, Explicitness, FieldAttributeInfo, FieldInfo, ItemInfo,
++    AttributeInfo, BaseClassInfo, BaseInstantiation, BaseKind, DeriveInfo,
++    DiscoveredItem, DiscoveredItemId, Explicitness, FieldAttributeInfo, FieldInfo, ItemInfo,
+     TypeKind as DeriveTypeKind,
+ };
+ use crate::codegen::error::Error;
+@@ -3649,6 +3649,34 @@ impl CodeGenerator for CompInfo {
+                         .id()
+                         .as_usize(),
+                 );
++                let instantiation = base.instantiation.map(|kind| {
++                    let base_item = ctx.resolve_item(base.ty);
++                    let rendered = base_item
++                        .to_rust_ty_or_opaque(ctx, &())
++                        .with_implicit_template_params(ctx, base_item)
++                        .to_token_stream()
++                        .to_string();
++                    let template = base
++                        .ty
++                        .into_resolver()
++                        .through_type_refs()
++                        .resolve(ctx)
++                        .as_type()
++                        .and_then(|ty| match ty.kind() {
++                            TypeKind::TemplateInstantiation(inst) => {
++                                Some(DiscoveredItemId::new(
++                                    inst.named_template()
++                                        .into_resolver()
++                                        .through_type_refs()
++                                        .resolve(ctx)
++                                        .id()
++                                        .as_usize(),
++                                ))
++                            }
++                            _ => None,
++                        });
++                    (rendered, template, kind)
++                });
+                 ctx.options().for_each_callback(|cb| {
+                     cb.denote_base_class(
+                         id,
+@@ -3662,6 +3690,15 @@ impl CodeGenerator for CompInfo {
+                             visibility: base.visibility,
+                             field_name: requires_storage
+                                 .then_some(base.field_name.as_str()),
++                            instantiation: instantiation.as_ref().map(
++                                |(rendered, template, kind)| {
++                                    BaseInstantiation {
++                                        rendered,
++                                        template: *template,
++                                        kind: *kind,
++                                    }
++                                },
++                            ),
+                         },
+                     );
+                 });
+diff --git a/ir/comp.rs b/ir/comp.rs
+index ee81111..138fe4f 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -10,7 +10,7 @@ use super::layout::Layout;
+ use super::template::TemplateParameters;
+ use super::traversal::{EdgeKind, Trace, Tracer};
+ use super::ty::RUST_DERIVE_IN_ARRAY_LIMIT;
+-use crate::callbacks::FieldInfo;
++use crate::callbacks::{FieldInfo, InstantiationKind};
+ use crate::clang;
+ use crate::codegen::struct_layout::align_to;
+ use crate::ir::derive::CanDeriveCopy;
+@@ -1371,6 +1371,34 @@ pub(crate) struct Base {
+     pub(crate) field_name: String,
+     /// The access specifier this base is inherited with.
+     pub(crate) visibility: Visibility,
++    /// Where the base's definition comes from, if it is a class template
++    /// specialization.
++    pub(crate) instantiation: Option<InstantiationKind>,
++}
++
++/// Where the definition of the class `ty` comes from, if it is a class
++/// template specialization.
++fn instantiation_kind(ty: &clang::Type) -> Option<InstantiationKind> {
++    use clang_sys::*;
++
++    let declaration = ty.canonical_type().declaration();
++    let template = declaration.specialized()?;
++    match template.kind() {
++        CXCursor_ClassTemplatePartialSpecialization => {
++            Some(InstantiationKind::Partial)
++        }
++        // clang places an explicit specialization where it is written but
++        // one it instantiates at its template. The whole location, macro
++        // expansion included, as for `can_be_complete` in `ir/template.rs`.
++        CXCursor_ClassTemplate => Some(
++            if declaration.location().same_as(&template.location()) {
++                InstantiationKind::Implicit
++            } else {
++                InstantiationKind::Explicit
++            },
++        ),
++        _ => None,
++    }
+ }
+ 
+ impl Base {
+@@ -2057,6 +2085,7 @@ impl CompInfo {
+                         kind,
+                         field_name,
+                         visibility: cur.access_specifier().into(),
++                        instantiation: instantiation_kind(&cur.cur_type()),
+                     });
+                 }
+                 CXCursor_Constructor | CXCursor_Destructor |
