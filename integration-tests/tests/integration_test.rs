@@ -90853,12 +90853,22 @@ const UP_HDR: &str = indoc! {"
         virtual uint32_t inspect(std::unique_ptr<up_Item>&& p) { return p ? p->v : 0u; }
         virtual uint32_t peek(const std::unique_ptr<up_Item>& p) const { return p ? p->v : 0u; }
         virtual uint32_t cshare(const std::shared_ptr<up_Item>&& p) const { return p ? p->v : 0u; }
+        virtual uint32_t mshare(std::shared_ptr<up_Item>&& p) {
+            uint32_t v = p->v;
+            shared_ = std::move(p);
+            return v;
+        }
+        virtual uint32_t cuniq(const std::unique_ptr<up_Item>&& p) const { return p ? p->v : 0u; }
         uint32_t call_add(uint32_t v) { return add(up_make(v)); }
         uint32_t call_peek(uint32_t v) const { return peek(up_make(v)); }
         uint32_t call_cshare(uint32_t v) const { return cshare(up_make_shared(v)); }
+        uint32_t call_mshare(uint32_t v) { return mshare(up_make_shared(v)); }
+        uint32_t call_cuniq(uint32_t v) const { return cuniq(up_make(v)); }
         bool holds() const { return held_ != nullptr; }
+        bool shares() const { return shared_ != nullptr; }
     private:
         std::unique_ptr<up_Item> held_;
+        std::shared_ptr<up_Item> shared_;
     };
     // Whether the caller still owns its pointer after `inspect`.
     inline bool up_retained(up_Sink& s) {
@@ -90914,13 +90924,20 @@ fn up_subclass(inspect: Option<TokenStream>) -> TokenStream {
             fn cshare(&self, p: &cxx::SharedPtr<ffi::up_Item>) -> u32 {
                 300 + self.cshare_super(p)
             }
+            fn mshare(&mut self, p: &mut cxx::SharedPtr<ffi::up_Item>) -> u32 {
+                400 + self.mshare_super(p)
+            }
+            fn cuniq(&self, p: &cxx::UniquePtr<ffi::up_Item>) -> u32 {
+                500 + self.cuniq_super(p)
+            }
             #inspect
         }
     }
 }
 
-/// A Rust subclass overrides virtual methods taking smart pointers by rvalue
-/// reference, `const` or not, and by `const` reference: each override is given
+/// A Rust subclass overrides virtual methods taking a `std::unique_ptr` or a
+/// `std::shared_ptr` by rvalue reference, `const` or not, and by `const`
+/// reference: each override is given
 /// a reference to the caller's pointer, and its `_super` helper hands that on
 /// to the superclass's implementation, which moves from it.
 #[test]
@@ -90936,6 +90953,9 @@ fn test_subclass_overrides_virtuals_taking_smart_pointers_by_rvalue_reference() 
             assert!(sink.holds());
             assert_eq!(sink.call_peek(8), 208);
             assert_eq!(sink.call_cshare(9), 309);
+            assert_eq!(sink.pin_mut().call_mshare(10), 410);
+            assert!(sink.shares());
+            assert_eq!(sink.call_cuniq(11), 511);
         },
         quote! {
             generate!("up_make")
@@ -90984,6 +91004,80 @@ fn test_subclass_rvalue_unique_ptr_is_the_callers_until_moved_from() {
             Some(up_subclass(inspect)),
         );
     }
+}
+
+/// Under `safety!(unsafe_references_wrapped)` no Rust subclass overrides a
+/// virtual method taking a smart pointer by rvalue reference, which would hand
+/// it a plain Rust reference: the method is left to the superclass, and a pure
+/// one refuses the subclass naming the reason. autocxx accepts the policy
+/// only on nightly Rust.
+#[test]
+fn test_subclass_leaves_rvalue_smart_pointer_virtuals_alone_when_references_wrapped() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let feature = Some(quote! {
+        #![feature(arbitrary_self_types_pointers)]
+    });
+    let directives = quote! {
+        generate!("up_make")
+        subclass!("up_Sink", MySink)
+    };
+    let subclass = quote! {
+        use autocxx::subclass::prelude::*;
+        #[subclass]
+        pub struct MySink;
+        impl ffi::up_Sink_methods for MySink {}
+    };
+    let built = do_run_test(
+        "",
+        UP_HDR,
+        quote! {
+            let _sink = MySink::new_cpp_owned(MySink {
+                cpp_peer: Default::default(),
+            });
+        },
+        directives,
+        None,
+        None,
+        Some(subclass),
+        "unsafe_references_wrapped",
+        feature.clone(),
+    );
+    assert!(built.is_ok(), "{built:?}");
+    let pure_hdr = indoc! {"
+        #include <memory>
+        struct upw_Item {};
+        struct upw_Sink {
+            upw_Sink() {}
+            virtual ~upw_Sink() {}
+            virtual void take(std::unique_ptr<upw_Item>&& p) = 0;
+        };
+    "};
+    let refused = do_run_test(
+        "",
+        pure_hdr,
+        quote! {},
+        quote! { subclass!("upw_Sink", MySink) },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct MySink;
+            impl ffi::upw_Sink_methods for MySink {}
+        }),
+        "unsafe_references_wrapped",
+        feature,
+    );
+    let message = match refused {
+        Err(TestError::AutoCxx(err)) => err.to_string(),
+        other => format!("{other:?}"),
+    };
+    assert!(
+        message.contains("Under safety!(unsafe_references_wrapped) a Rust subclass cannot override such a method"),
+        "{message}"
+    );
 }
 
 /// Under `safety!(unsafe_ffi)`, a Rust subclass of a class whose virtual
