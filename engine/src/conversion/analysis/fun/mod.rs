@@ -4925,6 +4925,7 @@ impl<'a> FnAnalyzer<'a> {
             fun.synthetic_cpp,
             Some((
                 CppFunctionBody::FieldRead(_)
+                    | CppFunctionBody::FieldWrite(_)
                     | CppFunctionBody::VariableRead { .. }
                     | CppFunctionBody::VariableWrite(_),
                 _

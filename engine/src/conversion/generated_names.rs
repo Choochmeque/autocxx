@@ -220,6 +220,13 @@ pub fn member_item(owner: &str, member: &str) -> String {
     format!("{owner}_{member}")
 }
 
+/// `set_<member>`: the setter of a data member, called from Rust. May equal a
+/// member function or another member's getter, which the accessor pass checks
+/// before making one.
+pub fn field_setter(member: &str) -> String {
+    format!("set_{member}")
+}
+
 /// The C++ class holding the copies a `throws!` function's wrapper made of
 /// a thrown object, one entry per `exception!` class,
 /// `autocxx_exception_copies_0x<hash>`.
