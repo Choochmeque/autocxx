@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-89f262f3.js";
+            window.path_to_searchindex_js = "searchindex-dfebdfff.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -629,6 +629,20 @@ There are no setters yet.</li>
 except where calling through it from Rust would be wrong at the machine level,
 where it is an <code>autocxx::UnboundFunctionPointer</code> of the same size; see
 <a href="#function-pointers">function pointers</a>.</p>
+<p>A POD type is neither <code>Clone</code> nor <code>Copy</code> unless you ask for it.
+<a href="#extra-derives"><code>derive!("Point", "Clone")</code></a> gives it a <code>Clone</code> that clones
+each field: the same copy C++ makes of a type whose copy constructor is
+trivial. That <code>Clone</code> does not call the type’s own C++ copy constructor and
+<code>derive!</code> does not check whether C++ allows copying at all. To copy through
+the C++ copy constructor instead, use <code>CopyNew</code>, which <code>autocxx</code> implements
+for a type with an accessible copy constructor taking a <code>const</code> reference. A
+<code>Clone</code> can be built on it (with <code>moveit!</code> in scope from <code>autocxx::prelude</code>):</p>
+<pre><code class="language-rust ignore">impl Clone for ffi::Ticket {
+    fn clone(&amp;self) -&gt; Self {
+        moveit! { let copy = autocxx::moveit::new::copy(self); }
+        autocxx::moveit::MoveRef::into_inner(std::pin::Pin::into_inner(copy))
+    }
+}</code></pre>
 <h2 id="construction"><a class="header" href="#construction">Construction</a></h2>
 <p>Constructing a POD object is simple: call its <code>new</code> associated function. <a href="https://en.wikipedia.org/wiki/Bob%27s_your_uncle">Bob’s your uncle!</a></p>
 <p>Multiple constructors (aka constructor overloading) follows the same <a href="#overloads---and-identifiers-ending-in-digits">rules as other functions</a>.</p>
