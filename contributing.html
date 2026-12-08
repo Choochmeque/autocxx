@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-376ee56c.js";
+            window.path_to_searchindex_js = "searchindex-89f262f3.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -255,6 +255,24 @@ the code paths related to generating both C++ and Rust side shims, you can set
 <code>AUTOCXX_FORCE_WRAPPER_GENERATION=1</code>. The test suite doesn’t do this by default because
 we also want to test the normal code paths. (In the future we might want to
 parameterize the test suite to do both.)</p>
+<p>Locally, <code>AUTOCXX_TEST_FINGERPRINTS=default</code> makes the integration suite skip
+building a test fixture whose inputs and generated code are byte-identical to
+those of a run in which it passed; generation and the checks of generated code
+still run. Run the suite with it once on <code>main</code> to record, in each wrapper mode
+you care about, then again on your branch: only fixtures whose fingerprint
+changed are built. A change to the <code>autocxx</code> runtime, macro or parser crate, the
+test harness, <code>Cargo.lock</code>, cargo configuration, the toolchain or the compiler
+settings in the environment, <code>PATH</code> included, rebuilds everything. Each test
+process names the fixtures it built on stderr and writes a report under
+<code>test-fingerprints/runs/</code> in the target directory. The variable is refused when
+<code>CI</code> is set. A skipped fixture is not proof that it would pass: run the full
+suite before relying on a result. <code>integration-tests/src/fingerprint.rs</code> says
+exactly what a fingerprint covers and what it does not see.</p>
+<pre><code class="language-ignore">git switch main
+AUTOCXX_TEST_FINGERPRINTS=default cargo test --workspace --test integration_tests
+git switch my-branch
+AUTOCXX_TEST_FINGERPRINTS=default cargo test --workspace --test integration_tests
+</code></pre>
 <p>In CI the macOS, Windows and Address Sanitizer test jobs are each split into
 numbered shards, named like “Test Windows (msvc) (2/3)” or “Address Sanitizer
 (4/4)”. Each shard runs its share of the integration suite, every third or
