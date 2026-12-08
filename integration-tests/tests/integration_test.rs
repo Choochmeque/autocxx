@@ -90815,6 +90815,229 @@ fn test_subclass_of_a_class_inheriting_a_pure_virtual_is_refused() {
     );
 }
 
+/// The C++ side of the tests of smart pointers taken by rvalue reference.
+const UP_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <memory>
+    #include <utility>
+    struct up_Item {
+        up_Item() : v(0) {}
+        uint32_t v;
+    };
+    inline std::unique_ptr<up_Item> up_make(uint32_t v) {
+        std::unique_ptr<up_Item> p(new up_Item());
+        p->v = v;
+        return p;
+    }
+    inline std::shared_ptr<up_Item> up_make_shared(uint32_t v) {
+        return std::shared_ptr<up_Item>(up_make(v));
+    }
+    inline uint32_t up_take(std::unique_ptr<up_Item>&& p) {
+        std::unique_ptr<up_Item> owned = std::move(p);
+        return owned->v;
+    }
+    inline uint32_t up_share(std::shared_ptr<up_Item>&& p) {
+        std::shared_ptr<up_Item> owned = std::move(p);
+        return owned->v;
+    }
+    inline uint32_t up_look(const std::unique_ptr<up_Item>& p) { return p ? p->v : 0u; }
+    class up_Sink {
+    public:
+        up_Sink() {}
+        virtual ~up_Sink() {}
+        virtual uint32_t add(std::unique_ptr<up_Item>&& p) {
+            uint32_t v = p->v;
+            held_ = std::move(p);
+            return v;
+        }
+        virtual uint32_t inspect(std::unique_ptr<up_Item>&& p) { return p ? p->v : 0u; }
+        virtual uint32_t peek(const std::unique_ptr<up_Item>& p) const { return p ? p->v : 0u; }
+        virtual uint32_t cshare(const std::shared_ptr<up_Item>&& p) const { return p ? p->v : 0u; }
+        uint32_t call_add(uint32_t v) { return add(up_make(v)); }
+        uint32_t call_peek(uint32_t v) const { return peek(up_make(v)); }
+        uint32_t call_cshare(uint32_t v) const { return cshare(up_make_shared(v)); }
+        bool holds() const { return held_ != nullptr; }
+    private:
+        std::unique_ptr<up_Item> held_;
+    };
+    // Whether the caller still owns its pointer after `inspect`.
+    inline bool up_retained(up_Sink& s) {
+        std::unique_ptr<up_Item> p = up_make(1);
+        s.inspect(std::move(p));
+        return p != nullptr;
+    }
+"};
+
+/// A function and a method taking a `std::unique_ptr` or `std::shared_ptr` by
+/// rvalue reference take an `impl RValueParam` of it, such as a pinned box;
+/// one taking a `std::unique_ptr` by `const` reference takes a reference.
+#[test]
+fn test_smart_pointer_by_rvalue_reference_param_takes_an_rvalue_param() {
+    run_test(
+        "",
+        UP_HDR,
+        quote! {
+            assert_eq!(ffi::up_take(Box::pin(ffi::up_make(3))), 3);
+            assert_eq!(ffi::up_share(Box::pin(ffi::up_make_shared(9))), 9);
+            assert_eq!(ffi::up_look(&ffi::up_make(4)), 4);
+            let mut sink = ffi::up_Sink::new().within_unique_ptr();
+            assert_eq!(sink.pin_mut().add(Box::pin(ffi::up_make(5))), 5);
+            assert!(sink.holds());
+            assert_eq!(sink.peek(&ffi::up_make(6)), 6);
+        },
+        &[
+            "up_make",
+            "up_make_shared",
+            "up_take",
+            "up_share",
+            "up_look",
+            "up_Sink",
+        ],
+        &[],
+    );
+}
+
+/// The Rust subclass's side of [`UP_HDR`]'s `up_Sink`.
+fn up_subclass(inspect: Option<TokenStream>) -> TokenStream {
+    quote! {
+        use autocxx::subclass::prelude::*;
+        use ffi::up_Sink_supers;
+        #[subclass]
+        pub struct MySink;
+        impl ffi::up_Sink_methods for MySink {
+            fn add(&mut self, p: &mut cxx::UniquePtr<ffi::up_Item>) -> u32 {
+                100 + self.add_super(p)
+            }
+            fn peek(&self, p: &cxx::UniquePtr<ffi::up_Item>) -> u32 {
+                200 + self.peek_super(p)
+            }
+            fn cshare(&self, p: &cxx::SharedPtr<ffi::up_Item>) -> u32 {
+                300 + self.cshare_super(p)
+            }
+            #inspect
+        }
+    }
+}
+
+/// A Rust subclass overrides virtual methods taking smart pointers by rvalue
+/// reference, `const` or not, and by `const` reference: each override is given
+/// a reference to the caller's pointer, and its `_super` helper hands that on
+/// to the superclass's implementation, which moves from it.
+#[test]
+fn test_subclass_overrides_virtuals_taking_smart_pointers_by_rvalue_reference() {
+    run_test_ex(
+        "",
+        UP_HDR,
+        quote! {
+            let mut sink = MySink::as_up_Sink_unique_ptr(MySink::new_cpp_owned(MySink {
+                cpp_peer: Default::default(),
+            }));
+            assert_eq!(sink.pin_mut().call_add(7), 107);
+            assert!(sink.holds());
+            assert_eq!(sink.call_peek(8), 208);
+            assert_eq!(sink.call_cshare(9), 309);
+        },
+        quote! {
+            generate!("up_make")
+            subclass!("up_Sink", MySink)
+        },
+        None,
+        None,
+        Some(up_subclass(None)),
+    );
+}
+
+/// The caller of a virtual method taking a `std::unique_ptr` by rvalue
+/// reference keeps its pointer when a Rust subclass leaves the method to the
+/// superclass, which does not move from it, and loses it to a Rust override
+/// which takes it.
+#[test]
+fn test_subclass_rvalue_unique_ptr_is_the_callers_until_moved_from() {
+    for (inspect, retained) in [
+        (None, true),
+        (
+            Some(quote! {
+                fn inspect(&mut self, p: &mut cxx::UniquePtr<ffi::up_Item>) -> u32 {
+                    let taken = std::mem::replace(p, cxx::UniquePtr::null());
+                    u32::from(!taken.is_null())
+                }
+            }),
+            false,
+        ),
+    ] {
+        run_test_ex(
+            "",
+            UP_HDR,
+            quote! {
+                let mut sink = MySink::as_up_Sink_unique_ptr(MySink::new_cpp_owned(MySink {
+                    cpp_peer: Default::default(),
+                }));
+                assert_eq!(ffi::up_retained(sink.pin_mut()), #retained);
+            },
+            quote! {
+                generate!("up_make")
+                generate!("up_retained")
+                subclass!("up_Sink", MySink)
+            },
+            None,
+            None,
+            Some(up_subclass(inspect)),
+        );
+    }
+}
+
+/// Under `safety!(unsafe_ffi)`, a Rust subclass of a class whose virtual
+/// methods take and return raw pointers of several shapes builds: each
+/// override taking a pointer is an `unsafe` trait method.
+#[test]
+fn test_subclass_of_class_with_pointer_virtuals_under_unsafe_ffi() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <cstddef>
+        struct ptrv_Band { int x; };
+        class ptrv_Ds {
+        public:
+            ptrv_Ds() {}
+            virtual ~ptrv_Ds() {}
+            virtual char** GetMetadata(const char* domain) { (void)domain; return nullptr; }
+            virtual int SetMetadata(char** md, const char* domain) { (void)md; (void)domain; return 0; }
+            virtual int Open(const char* const* options) { (void)options; return 0; }
+            virtual int IO(void* data, size_t n, int* bands, ptrv_Band** out) {
+                (void)data; (void)n; (void)bands; (void)out; return 0;
+            }
+            virtual const char* const* List() const { return nullptr; }
+            virtual ptrv_Band* GetBand(int i) { (void)i; return nullptr; }
+            int call_open() { return Open(nullptr); }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut ds = MyDs::as_ptrv_Ds_unique_ptr(MyDs::new_cpp_owned(MyDs {
+                cpp_peer: Default::default(),
+            }));
+            assert_eq!(ds.pin_mut().call_open(), autocxx::c_int(5));
+        },
+        quote! {
+            generate!("ptrv_Ds")
+            subclass!("ptrv_Ds", MyDs)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct MyDs;
+            impl ffi::ptrv_Ds_methods for MyDs {
+                unsafe fn Open(&mut self, _options: *const *const std::ffi::c_char) -> autocxx::c_int {
+                    autocxx::c_int(5)
+                }
+            }
+        }),
+    );
+}
+
 /// An instantiation without a reference among its arguments keeps the name
 /// its spelling gives it, whether a pair of references whose name flattens
 /// alike is met before it or after it.
