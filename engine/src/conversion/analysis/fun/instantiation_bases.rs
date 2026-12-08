@@ -40,7 +40,7 @@ use crate::{
         ConvertErrorFromCpp, CppOriginalName,
     },
     known_types::known_types,
-    parse_callbacks::InstantiationBase,
+    parse_callbacks::{InstantiationBase, TemplateMemberFunction},
     types::{make_ident, QualifiedName},
     vendored_bindgen::callbacks::{
         Explicitness, InstantiationKind, MethodKind as CppMethodKind, Visibility as CppVisibility,
@@ -62,6 +62,82 @@ enum Member {
     Withhold(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp),
 }
 
+/// A base C++ shares between every path reaching it: a virtual one.
+#[derive(PartialEq, Eq, Hash)]
+enum SharedBase {
+    Class(QualifiedName),
+    Instantiation(QualifiedName),
+}
+
+/// The instantiation subobjects one class holds, over every path whatever its
+/// access, as C++ counts them to convert the class to one.
+#[derive(Default)]
+struct Subobjects {
+    /// Of each `instantiable!` concrete type.
+    counts: HashMap<QualifiedName, usize>,
+    /// The template each of those instantiates, as bindgen reported it.
+    templates: HashMap<QualifiedName, Option<QualifiedName>>,
+    /// The template of each other instantiation, `None` where bindgen named
+    /// none. It may be one of the concrete types where autocxx did not see
+    /// which instantiation it is.
+    unnamed_templates: Vec<Option<QualifiedName>>,
+    /// Each instantiation whose own bases autocxx does not see, by its concrete
+    /// type where it is one.
+    opaque: Vec<Option<QualifiedName>>,
+    /// Whether some other base autocxx does not see into is among them.
+    unseen: bool,
+    /// The member names each instantiation declares, keyed by the concrete
+    /// type or, for another instantiation, by its position.
+    names: HashMap<String, HashSet<String>>,
+}
+
+impl Subobjects {
+    /// Whether the class certainly holds one `concrete` subobject.
+    fn is_unique(&self, concrete: &QualifiedName) -> bool {
+        let template = self.templates.get(concrete).and_then(Option::as_ref);
+        self.counts.get(concrete) == Some(&1)
+            && !self.unseen
+            && self
+                .opaque
+                .iter()
+                .all(|holder| holder.as_ref() == Some(concrete))
+            && !self
+                .unnamed_templates
+                .iter()
+                .any(|other| match (other, template) {
+                    (Some(other), Some(template)) => other == template,
+                    _ => true,
+                })
+    }
+
+    /// The member names more than one instantiation declares, which C++'s
+    /// lookup finds ambiguous on the class.
+    fn ambiguous_names(&self) -> HashSet<String> {
+        let mut seen = HashSet::new();
+        let mut ambiguous = HashSet::new();
+        for name in self.names.values().flatten() {
+            if !seen.insert(name) {
+                ambiguous.insert(name.clone());
+            }
+        }
+        ambiguous
+    }
+}
+
+/// What decides each member `derived` inherits from one instantiation base.
+struct Inheritance<'a> {
+    derived: &'a QualifiedName,
+    base: &'a InstantiationBaseUse,
+    /// Every name a class between them declares, which hides an inherited
+    /// one.
+    declared: HashSet<String>,
+    /// Whether the class holds this one subobject of the instantiation.
+    unique: bool,
+    ambiguous_names: &'a HashSet<String>,
+    /// The members each concrete type has bound, by identifier.
+    bound: &'a HashSet<(QualifiedName, String)>,
+}
+
 impl FnAnalyzer<'_> {
     /// Bind on each class the member functions it inherits from a class
     /// template instantiation which an `instantiable!` directive names. Record
@@ -79,10 +155,12 @@ impl FnAnalyzer<'_> {
         if self.instantiable_concrete_types.is_empty() {
             return apis;
         }
-        let uses = self.instantiation_base_uses(&apis);
+        let instantiables = self.instantiables(&apis);
+        let uses = self.instantiation_base_uses(&apis, &instantiables);
         if uses.is_empty() {
             return apis;
         }
+        let bound = bound_instantiation_members(&apis);
         let mut members = Vec::new();
         let classes: Vec<QualifiedName> = apis
             .iter()
@@ -94,14 +172,28 @@ impl FnAnalyzer<'_> {
             })
             .collect();
         for derived in &classes {
-            for (base, path) in self.reached_instantiation_bases(derived, &uses) {
+            let reached = self.reached_instantiation_bases(derived, &uses);
+            if reached.is_empty() {
+                continue;
+            }
+            let subobjects = self.subobjects(derived, &instantiables);
+            let ambiguous_names = subobjects.ambiguous_names();
+            for (base, path) in reached {
                 // A member any class on the way declares hides the inherited
                 // one.
                 let mut declared = declared_names(&apis, derived);
                 for between in &path {
                     declared.extend(declared_names(&apis, between));
                 }
-                self.inherited_members(derived, base, &declared, &apis, &mut members);
+                let inheritance = Inheritance {
+                    derived,
+                    base,
+                    declared,
+                    unique: subobjects.is_unique(&base.concrete),
+                    ambiguous_names: &ambiguous_names,
+                    bound: &bound,
+                };
+                self.inherited_members(&inheritance, &apis, &mut members);
             }
         }
         // Reserved now, after the check and before any is numbered: an
@@ -159,13 +251,9 @@ impl FnAnalyzer<'_> {
             .collect()
     }
 
-    /// What `instantiable!` does for each class with a base it names.
-    fn instantiation_base_uses(
-        &self,
-        apis: &ApiVec<FnPrePhase1>,
-    ) -> HashMap<QualifiedName, InstantiationBaseUses> {
-        let instantiables: Vec<Instantiable<'_>> = apis
-            .iter()
+    /// Each `instantiable!` concrete type.
+    fn instantiables<'a>(&self, apis: &'a ApiVec<FnPrePhase1>) -> Vec<Instantiable<'a>> {
+        apis.iter()
             .filter_map(|api| match api {
                 Api::ConcreteType {
                     name,
@@ -181,7 +269,15 @@ impl FnAnalyzer<'_> {
                 }),
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// What `instantiable!` does for each class with a base it names.
+    fn instantiation_base_uses(
+        &self,
+        apis: &ApiVec<FnPrePhase1>,
+        instantiables: &[Instantiable<'_>],
+    ) -> HashMap<QualifiedName, InstantiationBaseUses> {
         let mut uses_by_class = HashMap::new();
         for api in apis.iter() {
             let Api::Struct {
@@ -204,7 +300,12 @@ impl FnAnalyzer<'_> {
                 covers_every_unnamed_base: !reported.any_unnamed_other,
             };
             for base in &reported.instantiations {
-                match self.instantiable_named_by(base, &instantiables) {
+                // A virtual base is shared with whatever else inherits it, so
+                // is not this class's alone to construct or convert to.
+                let named = (!base.is_virtual)
+                    .then(|| self.instantiable_named_by(base, instantiables))
+                    .flatten();
+                match named {
                     Some(instantiable) => uses.uses.push(InstantiationBaseUse {
                         base: instantiable.cpp_definition.to_owned(),
                         concrete: instantiable.name.clone(),
@@ -220,11 +321,10 @@ impl FnAnalyzer<'_> {
         uses_by_class
     }
 
-    /// Each instantiation whose members `derived` inherits, with the classes
-    /// between them: a base of its own, or one reached through public,
-    /// non-virtual named bases. One reached along two paths is two
-    /// subobjects, whose members C++ will not call on `derived`. It is left
-    /// out.
+    /// Each instantiation whose members `derived` may inherit, with the
+    /// classes between them: a base of its own, or one reached through
+    /// public, non-virtual named bases. Each once, whether or not C++ finds
+    /// it along another path too; see [`Self::subobjects`] for that.
     fn reached_instantiation_bases<'u>(
         &self,
         derived: &QualifiedName,
@@ -258,12 +358,99 @@ impl FnAnalyzer<'_> {
                 stack.push((base.name.clone(), next));
             }
         }
-        let mut reached: HashMap<&QualifiedName, usize> = HashMap::new();
-        for (base, _) in &found {
-            *reached.entry(&base.concrete).or_default() += 1;
-        }
-        found.retain(|(base, _)| reached.get(&base.concrete) == Some(&1));
+        let mut seen = HashSet::new();
+        found.retain(|(base, _)| seen.insert(&base.concrete));
         found
+    }
+
+    /// Every instantiation subobject `class` holds. A conversion to one of
+    /// them is ambiguous in C++ where there are two, whatever the access of
+    /// the path to either, so every path counts.
+    fn subobjects(&self, class: &QualifiedName, instantiables: &[Instantiable<'_>]) -> Subobjects {
+        let mut subobjects = Subobjects::default();
+        self.count_subobjects(
+            class,
+            instantiables,
+            &mut subobjects,
+            &mut HashSet::new(),
+            &mut vec![class.clone()],
+        );
+        subobjects
+    }
+
+    fn count_subobjects(
+        &self,
+        class: &QualifiedName,
+        instantiables: &[Instantiable<'_>],
+        subobjects: &mut Subobjects,
+        shared: &mut HashSet<SharedBase>,
+        path: &mut Vec<QualifiedName>,
+    ) {
+        let Some(reported) = self.parse_callback_results.get_bases(class) else {
+            return;
+        };
+        subobjects.unseen |= reported.any_unnamed_other;
+        for base in &reported.named {
+            if path.contains(&base.name)
+                || (base.is_virtual && !shared.insert(SharedBase::Class(base.name.clone())))
+            {
+                continue;
+            }
+            path.push(base.name.clone());
+            self.count_subobjects(&base.name, instantiables, subobjects, shared, path);
+            path.pop();
+        }
+        for base in &reported.instantiations {
+            let named = self.instantiable_named_by(base, instantiables);
+            if let Some(instantiable) = named {
+                if base.is_virtual
+                    && !shared.insert(SharedBase::Instantiation(instantiable.name.clone()))
+                {
+                    continue;
+                }
+                *subobjects
+                    .counts
+                    .entry(instantiable.name.clone())
+                    .or_default() += 1;
+                subobjects
+                    .templates
+                    .entry(instantiable.name.clone())
+                    .or_insert_with(|| base.template.clone());
+            } else {
+                subobjects.unnamed_templates.push(base.template.clone());
+            }
+            if !self.holds_no_bases(base) {
+                subobjects
+                    .opaque
+                    .push(named.map(|instantiable| instantiable.name.clone()));
+            }
+            let key = named.map_or_else(
+                || format!("#{}", subobjects.names.len()),
+                |instantiable| instantiable.name.to_string(),
+            );
+            let declared = base
+                .template
+                .as_ref()
+                .map_or_else(HashSet::new, |template| {
+                    self.parse_callback_results
+                        .template_member_functions(template)
+                        .iter()
+                        .filter(|member| !is_special_member(member))
+                        .map(|member| member.name.clone())
+                        .collect()
+                });
+            subobjects.names.entry(key).or_default().extend(declared);
+        }
+    }
+
+    /// Whether an instantiation is known to have no bases of its own: one
+    /// instantiated from a class template which bindgen reported none for.
+    fn holds_no_bases(&self, base: &InstantiationBase) -> bool {
+        matches!(base.kind, InstantiationKind::Implicit)
+            && base
+                .template
+                .as_ref()
+                .is_some_and(|template| self.parse_callback_results.get_bases(template).is_none())
     }
 
     /// The `instantiable!` concrete type `base` is, if it is one.
@@ -272,9 +459,9 @@ impl FnAnalyzer<'_> {
         base: &InstantiationBase,
         instantiables: &'i [Instantiable<'i>],
     ) -> Option<&'i Instantiable<'i>> {
-        // Tokens bindgen wrote. Unparseable ones name nothing, which leaves
-        // the class as it was without the directive.
-        let ty = syn::parse_str::<Type>(&base.rendered).ok()?;
+        // Tokens bindgen wrote. Unparseable ones, or none, name nothing,
+        // which leaves the class as it was without the directive.
+        let ty = syn::parse_str::<Type>(base.rendered.as_deref()?).ok()?;
         let found = self.type_converter.concrete_type_for(
             &ty,
             instantiables
@@ -295,16 +482,19 @@ impl FnAnalyzer<'_> {
             && known_types().is_cxx_acceptable_receiver(class)
     }
 
-    /// Each member function `derived` inherits from `base`, to be bound or
-    /// withheld.
+    /// Each member function a class inherits from one instantiation base, to
+    /// be bound or withheld.
+    ///
+    /// One is bound only where the concrete type has it bound itself, so a
+    /// deriving class never needs more of the class template than the
+    /// instantiation already does.
     fn inherited_members(
         &self,
-        derived: &QualifiedName,
-        base: &InstantiationBaseUse,
-        declared: &HashSet<String>,
+        inheritance: &Inheritance<'_>,
         apis: &ApiVec<FnPrePhase1>,
         members: &mut Vec<Member>,
     ) {
+        let Inheritance { derived, base, .. } = *inheritance;
         let Some(template) = apis.iter().find_map(|api| match api {
             Api::ConcreteType {
                 name,
@@ -321,17 +511,13 @@ impl FnAnalyzer<'_> {
         let Some(template_members) = self.template_member_functions.get(&template) else {
             return;
         };
+        let concrete_idents = instantiation_member_idents(&base.concrete, template_members);
         let mut idents: HashSet<String> = HashSet::new();
-        for member in template_members {
-            if !matches!(member.visibility, CppVisibility::Public)
-                || matches!(member.explicitness, Some(Explicitness::Deleted))
-                || matches!(
-                    member.kind,
-                    CppMethodKind::Constructor
-                        | CppMethodKind::Destructor
-                        | CppMethodKind::VirtualDestructor { .. }
-                )
-            {
+        for (member, concrete_ident) in template_members.iter().zip(concrete_idents) {
+            let Some(concrete_ident) = concrete_ident else {
+                continue;
+            };
+            if matches!(member.explicitness, Some(Explicitness::Deleted)) {
                 continue;
             }
             // Only has to be unique and an identifier: the Rust name comes
@@ -350,8 +536,12 @@ impl FnAnalyzer<'_> {
             }
             let cpp_name = CppOriginalName::from_template_member_function_name(&member.name);
             let rust_name = ideal_rust_name(ident.clone(), Some(&cpp_name));
-            let withheld = if declared.contains(&member.name) {
+            let withheld = if inheritance.declared.contains(&member.name) {
                 Some(InstantiationMemberWithheld::Hidden)
+            } else if !inheritance.unique {
+                Some(InstantiationMemberWithheld::AmbiguousSubobject)
+            } else if inheritance.ambiguous_names.contains(&member.name) {
+                Some(InstantiationMemberWithheld::AmbiguousName)
             } else if self.is_method_name_taken(derived, &rust_name) {
                 Some(InstantiationMemberWithheld::NameTaken)
             } else if matches!(member.kind, CppMethodKind::Static) {
@@ -370,6 +560,15 @@ impl FnAnalyzer<'_> {
                 continue;
             }
             match template_member_function(derived, member, make_ident(&ident), &cpp_name) {
+                Ok(_)
+                    if !inheritance
+                        .bound
+                        .contains(&(base.concrete.clone(), concrete_ident)) =>
+                {
+                    members.push(withhold(base_err(
+                        InstantiationMemberWithheld::NotBoundOnInstantiation,
+                    )));
+                }
                 Ok(mut fun) => {
                     fun.synthesized_this_type = Some(derived.clone());
                     // A member of the base: it overrides nothing on this class.
@@ -413,6 +612,60 @@ impl FnAnalyzer<'_> {
             .get(class.get_namespace())
             .is_some_and(|tracker| tracker.is_method_name_taken(class.get_final_item(), name))
     }
+}
+
+/// Whether `member` is a constructor or destructor, which
+/// `instantiable!` claims or not for the instantiation as a whole.
+const fn is_special_member(member: &TemplateMemberFunction) -> bool {
+    matches!(
+        member.kind,
+        CppMethodKind::Constructor
+            | CppMethodKind::Destructor
+            | CppMethodKind::VirtualDestructor { .. }
+    )
+}
+
+/// The identifier `add_template_instantiation_members` files each member of
+/// `concrete`'s class template under, by position in `members`. `None` for
+/// one it does not bind on the instantiation.
+pub(super) fn instantiation_member_idents(
+    concrete: &QualifiedName,
+    members: &[TemplateMemberFunction],
+) -> Vec<Option<String>> {
+    let mut idents: HashSet<String> = HashSet::new();
+    members
+        .iter()
+        .map(|member| {
+            if !matches!(member.visibility, CppVisibility::Public) || is_special_member(member) {
+                return None;
+            }
+            let stem = format!("{}_{}", concrete.get_final_item(), member.name);
+            let mut ident = stem.clone();
+            let mut suffix = 1;
+            while !idents.insert(ident.clone()) {
+                ident = format!("{stem}{suffix}");
+                suffix += 1;
+            }
+            Some(ident)
+        })
+        .collect()
+}
+
+/// Each member of an instantiation which was bound on it, by its concrete
+/// type and identifier.
+fn bound_instantiation_members(apis: &ApiVec<FnPrePhase1>) -> HashSet<(QualifiedName, String)> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Function { fun, analysis, .. }
+                if analysis.ignore_reason.is_ok() && analysis.externally_callable =>
+            {
+                fun.self_ty
+                    .as_ref()
+                    .map(|self_ty| (self_ty.clone(), fun.ident.to_string()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Every member name `class` declares in C++, which hides an inherited one.
@@ -501,10 +754,11 @@ mod tests {
 
     fn base(template: &str, kind: InstantiationKind, is_public: bool) -> InstantiationBase {
         InstantiationBase {
-            rendered: String::new(),
+            rendered: None,
             template: Some(QualifiedName::new_from_cpp_name(template)),
             kind,
             is_public,
+            is_virtual: false,
         }
     }
 

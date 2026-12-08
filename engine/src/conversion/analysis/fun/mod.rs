@@ -3416,25 +3416,11 @@ impl<'a> FnAnalyzer<'a> {
             // name; this name only has to be an identifier and to be unique,
             // since the Rust name comes from the C++ name and the overload
             // tracker numbers that.
-            let mut idents: HashSet<String> = HashSet::new();
-            for member in members {
-                if !matches!(member.visibility, CppVisibility::Public) {
+            let idents = instantiation_bases::instantiation_member_idents(&name.name, members);
+            for (member, ident) in members.iter().zip(idents) {
+                let Some(ident) = ident else {
                     continue;
-                }
-                if matches!(
-                    member.kind,
-                    CppMethodKind::Constructor
-                        | CppMethodKind::Destructor
-                        | CppMethodKind::VirtualDestructor { .. }
-                ) {
-                    continue;
-                }
-                let mut ident = format!("{}_{}", name.name.get_final_item(), member.name);
-                let mut suffix = 1;
-                while !idents.insert(ident.clone()) {
-                    ident = format!("{}_{}{suffix}", name.name.get_final_item(), member.name);
-                    suffix += 1;
-                }
+                };
                 let ident = make_ident(ident);
                 let cpp_name = CppOriginalName::from_template_member_function_name(&member.name);
                 let api_name = ApiName::new_with_cpp_name(
@@ -4879,9 +4865,15 @@ impl<'a> FnAnalyzer<'a> {
         // answer to the same set of names; asking about fewer would make a
         // designation mean one thing written `Outer::Base::foo` and another
         // written `Outer_Base::foo`.
+        // An instantiation answers under its typedefs too, as its own members
+        // do above.
         let designated_on_base = |base: &QualifiedName, method: &CppEffectiveName| {
             let mut designated = None;
-            for spelling in self.nested_cpp_names.spellings(base) {
+            let aliases = self.concrete_type_aliases.get(base).into_iter().flatten();
+            for spelling in std::iter::once(base)
+                .chain(aliases)
+                .flat_map(|name| self.nested_cpp_names.spellings(name))
+            {
                 designated = ThrowsDesignation::strongest(
                     designated,
                     self.config.throws_designation(&format!(

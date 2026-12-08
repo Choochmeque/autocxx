@@ -408,12 +408,14 @@ pub struct BaseClasses {
 /// it (86-base-class-instantiation.patch).
 #[derive(Debug, Clone)]
 pub struct InstantiationBase {
-    /// The base's type as bindgen writes it, specialization marker included.
-    pub(crate) rendered: String,
+    /// The base's type as bindgen writes it, specialization marker included,
+    /// where bindgen writes a field of that type for the base.
+    pub(crate) rendered: Option<String>,
     /// The primary template, where bindgen named it.
     pub(crate) template: Option<QualifiedName>,
     pub(crate) kind: InstantiationKind,
     pub(crate) is_public: bool,
+    pub(crate) is_virtual: bool,
 }
 
 /// A base class of some type, as bindgen reported it.
@@ -507,7 +509,7 @@ struct ReportedBase {
 /// back into a name.
 #[derive(Debug, Clone)]
 struct ReportedInstantiation {
-    rendered: String,
+    rendered: Option<String>,
     template: Option<DiscoveredItemId>,
     kind: InstantiationKind,
 }
@@ -685,6 +687,7 @@ impl UnindexedParseCallbackResults {
                                             .and_then(|template| self.qualified_name(template)),
                                         kind: instantiation.kind,
                                         is_public: base.is_public,
+                                        is_virtual: base.is_virtual,
                                     });
                                 }
                                 None => bases.any_unnamed_other = true,
@@ -1617,7 +1620,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 instantiation: base
                     .instantiation
                     .map(|instantiation| ReportedInstantiation {
-                        rendered: instantiation.rendered.to_owned(),
+                        rendered: instantiation.rendered.map(str::to_owned),
                         template: instantiation.template,
                         kind: instantiation.kind,
                     }),

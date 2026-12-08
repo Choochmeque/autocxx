@@ -690,6 +690,12 @@ pub enum InstantiationMemberWithheld {
     Hidden,
     #[error("another method of this class already has its name. Bind a C++ function of your own which takes this class and calls the member.")]
     NameTaken,
+    #[error("it is not bound on the instantiation itself. A class deriving from the instantiation gets only the members the instantiation has.")]
+    NotBoundOnInstantiation,
+    #[error("this class may hold more than one subobject of that instantiation, so C++ cannot tell which one to call it on.")]
+    AmbiguousSubobject,
+    #[error("another base of this class which is a class template instantiation declares a member of the same name, so a call of it on this class is ambiguous in C++.")]
+    AmbiguousName,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
