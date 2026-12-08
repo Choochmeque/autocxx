@@ -375,9 +375,10 @@ pub struct SubclassAnalysis {
     /// A virtual method of the superclass whose `_super` helper C++ cannot
     /// resolve, if there is one; the directive is refused.
     pub(crate) ambiguous_super_call: Option<AmbiguousSuperCall>,
-    /// Each pure virtual method of any class which no override can be
-    /// generated for, with the class declaring it: why a pure virtual the
-    /// superclass inherits unimplemented cannot be overridden either. See
+    /// Each pure virtual method no override can be generated for, with the
+    /// class declaring it: those of any class, and those this superclass
+    /// inherits from a base where no override can stand for them. Why a pure
+    /// virtual the superclass inherits unimplemented cannot be overridden. See
     /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
     pub(crate) inherited_unoverridable_pure_virtuals:
         Vec<(QualifiedName, UnoverridablePureVirtual)>,
@@ -390,6 +391,9 @@ pub struct PureVirtualOverride {
     pub(crate) api: QualifiedName,
     /// What C++ calls the method.
     pub(crate) method: String,
+    /// The class declaring the method: the superclass, or a base it inherits
+    /// the method from.
+    pub(crate) declared_by: QualifiedName,
 }
 
 /// A pure virtual method no Rust subclass can override, and why not.
@@ -606,6 +610,13 @@ pub struct FnAnalyzer<'a> {
     specialization_by_rvalue_reference: Option<CanonicalTemplate>,
     /// The `_super` helpers made for each virtual method.
     super_helpers: HashMap<QualifiedName, Vec<QualifiedName>>,
+    /// For each superclass, the pure virtual methods it inherits from a base
+    /// which no override can be generated for, with the class declaring each.
+    inherited_override_refusals:
+        HashMap<QualifiedName, Vec<(QualifiedName, UnoverridablePureVirtual)>>,
+    /// For each superclass, the Rust names of the pure virtual methods it
+    /// inherits which its Rust subclasses were given overrides of.
+    inherited_virtual_overrides: HashMap<QualifiedName, HashSet<String>>,
     /// The holder of each closure signature met so far, by the signature's
     /// converted types. See [`ClosureGlue`].
     closure_holders: HashMap<String, String>,
@@ -820,6 +831,8 @@ impl<'a> FnAnalyzer<'a> {
             specialization_by_value: None,
             specialization_by_rvalue_reference: None,
             super_helpers: HashMap::new(),
+            inherited_override_refusals: HashMap::new(),
+            inherited_virtual_overrides: HashMap::new(),
             closure_holders: HashMap::new(),
             function_value_types: HashMap::new(),
             function_pointer_adapters: HashMap::new(),
@@ -890,6 +903,7 @@ impl<'a> FnAnalyzer<'a> {
         // its `get` afterwards would have been given the template's own `get`
         // as well - two methods of one name, in generated Rust which does not
         // compile.
+        let results = me.add_inherited_virtual_overrides(results);
         let results = attach_deferred_holder_surfaces(&mut me.type_converter, results);
         let (results, beside_own_members) = me.add_using_declaration_imports(results);
         let results = me.add_inherited_member_imports(results);
@@ -1811,6 +1825,25 @@ impl<'a> FnAnalyzer<'a> {
 
     /// Why no Rust subclass may override a virtual method of this shape, if
     /// none may. See [`Self::analyze_foreign_fn_and_subclasses`].
+    /// [`Self::override_refusal`] for one analyzed virtual method.
+    fn virtual_override_refusal(
+        &self,
+        analysis: &FnAnalysis,
+        fun: &FuncToConvert,
+    ) -> Option<ConvertErrorFromCpp> {
+        self.override_refusal(
+            &analysis.rust_name,
+            analysis.returns_reference,
+            analysis.unsettled_reference_return.as_ref(),
+            analysis
+                .passes_specialization_by_value
+                .as_ref()
+                .or(analysis.passes_specialization_by_rvalue_reference.as_ref()),
+            fun.is_volatile,
+            operator_override_refusal(fun),
+        )
+    }
+
     fn override_refusal(
         &self,
         rust_name: &str,
@@ -1866,6 +1899,15 @@ impl<'a> FnAnalyzer<'a> {
             TypeConversionSophistication::SimpleForSubclasses
         ) {
             // A `_super` helper, or the override's own reading of the method.
+            return true;
+        }
+        // The superclass's binding of a virtual it inherits, which its trait
+        // implementations forward to.
+        if self
+            .inherited_virtual_overrides
+            .get(impl_for)
+            .is_some_and(|names| names.contains(rust_name))
+        {
             return true;
         }
         // The conditions `analyze_foreign_fn_and_subclasses` makes an
@@ -2039,7 +2081,15 @@ impl<'a> FnAnalyzer<'a> {
                         pure_virtual_overrides,
                         inherited_unoverridable_pure_virtuals: self
                             .all_unoverridable_pure_virtuals
-                            .clone(),
+                            .iter()
+                            .chain(
+                                self.inherited_override_refusals
+                                    .get(&superclass)
+                                    .into_iter()
+                                    .flatten(),
+                            )
+                            .cloned()
+                            .collect(),
                     },
                     superclass,
                 })))
@@ -2092,18 +2142,7 @@ impl<'a> FnAnalyzer<'a> {
         // Nor for a `volatile` method, which an override declared without the
         // qualifier would not override, or a conversion or call operator, which
         // the peer class would have to declare under its C++ name.
-        let override_refusal = self.override_refusal(
-            &analysis.rust_name,
-            analysis.returns_reference,
-            analysis.unsettled_reference_return.as_ref(),
-            analysis
-                .passes_specialization_by_value
-                .clone()
-                .or_else(|| analysis.passes_specialization_by_rvalue_reference.clone())
-                .as_ref(),
-            fun.is_volatile,
-            operator_override_refusal(&fun),
-        );
+        let override_refusal = self.virtual_override_refusal(&analysis, &fun);
         if let (
             FnKind::Method {
                 impl_for: sup,
@@ -2126,190 +2165,13 @@ impl<'a> FnAnalyzer<'a> {
         let subclass_source = match &analysis.kind {
             FnKind::Method {
                 impl_for: sup,
-                method_kind:
-                    MethodKind::Virtual(receiver_mutability)
-                    | MethodKind::PureVirtual(receiver_mutability),
+                method_kind: MethodKind::Virtual(_) | MethodKind::PureVirtual(_),
                 ..
-            } if !matches!(
-                analysis.ignore_reason,
-                Err(ConvertErrorWithContext(
-                    ConvertErrorFromCpp::FunctionBlocked
-                        | ConvertErrorFromCpp::BorrowSourceOnSubclassVirtual { .. }
-                        | ConvertErrorFromCpp::BorrowSourceOnSubclassPureVirtual { .. },
-                    _
-                ))
-            ) && override_refusal.is_none() =>
-            {
-                Some((sup, receiver_mutability))
-            }
+            } if !withheld_from_subclasses(&analysis) && override_refusal.is_none() => Some(sup),
             _ => None,
         };
-        if let Some((sup, receiver_mutability)) = subclass_source {
-            let (simpler_analysis, _) = self.analyze_foreign_fn(
-                &name,
-                &fun,
-                TypeConversionSophistication::SimpleForSubclasses,
-                Some(analysis.rust_name.clone()),
-            );
-            let is_pure_virtual = matches!(
-                &simpler_analysis.kind,
-                FnKind::Method {
-                    method_kind: MethodKind::PureVirtual(..),
-                    ..
-                }
-            );
-            // What the override has to say about exceptions, or the reason
-            // there is no answer: see `override_exception_specification`. A
-            // method with no answer still reserves the `_super` name it would
-            // have used below, and leaves it unused: names are minted once for
-            // all the subclasses of a superclass and the escape in
-            // `get_cpp_super_fn_name` walks further each time, so letting a
-            // refusal skip one would move the name a later method gets.
-            let exception_specification =
-                override_exception_specification(fun.exception_specification);
-            // Whether the peer class can offer a `foo_super` helper which
-            // calls the superclass's own implementation. A pure virtual
-            // method has no such implementation; a `private` one has one
-            // the peer isn't allowed to call, even though C++ does let it
-            // override the method. `protected` is fine - access from a
-            // derived class is precisely what it permits.
-            let has_super_helper = !is_pure_virtual
-                && !matches!(fun.cpp_vis, CppVisibility::Private)
-                // Nobody subclasses this in Rust, so there is no peer class to
-                // put a helper on - and naming one anyway would move every
-                // later helper's name along for nothing.
-                && self.subclasses_by_superclass(sup).next().is_some();
-
-            // The peer class's method keeps its plain `foo_super` name in
-            // Rust - that's what subclass authors write - but in C++ it
-            // needs a name which can't collide with the superclass's own
-            // virtual methods, which the peer must declare under their
-            // real names in order to override them. So the two differ, and
-            // cxx bridges them with a #[cxx_name].
-            //
-            // Named once for all the subclasses of this superclass, not once
-            // per subclass: each peer class is a class of its own, so they can
-            // share the name, and minting it repeatedly would walk the escape
-            // in `get_cpp_super_fn_name` further along every time.
-            let super_fn_cpp_name = has_super_helper.then(|| {
-                let name = SubclassName::get_cpp_super_fn_name(
-                    &Namespace::new(),
-                    &analysis.rust_name,
-                    |candidate| self.cpp_names_taken_on_peer_classes.contains(candidate),
-                );
-                self.cpp_names_taken_on_peer_classes
-                    .insert(name.get_final_item().to_string());
-                name
-            });
-
-            for sub in self.subclasses_by_superclass(sup) {
-                let exception_specification = match &exception_specification {
-                    Ok(exception_specification) => *exception_specification,
-                    Err(err) => {
-                        results.push(Api::IgnoredItem {
-                            name: ApiName::new_in_root_namespace(make_ident(
-                                generated_names::member_item(
-                                    sub.0.name.get_final_item(),
-                                    name.name.get_final_item(),
-                                ),
-                            )),
-                            err: err.clone(),
-                            ctx: None,
-                        });
-                        continue;
-                    }
-                };
-                // For each subclass, we need to create a plain-C++ method to call its superclass
-                // and a Rust/C++ bridge API to call _that_.
-                // What we're generating here is entirely about the subclass, so the
-                // superclass's namespace is irrelevant. We generate
-                // all subclasses in the root namespace.
-                let super_fn_rust_name =
-                    SubclassName::get_super_fn_name(&Namespace::new(), &analysis.rust_name);
-                let super_fn_api_name = SubclassName::get_super_fn_name(
-                    &Namespace::new(),
-                    &analysis.cxxbridge_name.to_string(),
-                );
-                let trait_api_name = SubclassName::get_trait_api_name(sup, &analysis.rust_name);
-
-                // The override's own signature names these types too, so it
-                // has to go wherever they do.
-                let mut subclass_fn_deps: Vec<_> = std::iter::once(trait_api_name.clone())
-                    .chain(simpler_analysis.deps.iter().cloned())
-                    .collect();
-                if let Some(super_fn_cpp_name) = &super_fn_cpp_name {
-                    // Create a C++ API representing the superclass implementation (allowing
-                    // calls from Rust->C++)
-                    let maybe_wrap = create_subclass_fn_wrapper(&sub, super_fn_cpp_name, &fun);
-                    let super_fn_name = ApiName::new_from_qualified_name_and_cpp_name(
-                        super_fn_api_name,
-                        Some(CppOriginalName::from_final_item_of_generated_cpp_name(
-                            super_fn_cpp_name,
-                        )),
-                    );
-                    let super_fn_call_api_name = self.analyze_and_add(
-                        &super_fn_name,
-                        maybe_wrap,
-                        &mut results,
-                        TypeConversionSophistication::SimpleForSubclasses,
-                        Some(super_fn_rust_name.get_final_item().to_string()),
-                    );
-                    self.super_helpers
-                        .entry(name.name.clone())
-                        .or_default()
-                        .push(super_fn_call_api_name.clone());
-                    subclass_fn_deps.push(super_fn_call_api_name);
-                }
-
-                // Create the Rust API representing the subclass implementation (allowing calls
-                // from C++ -> Rust)
-                let subclass_fn = create_subclass_function(
-                    // RustSubclassFn
-                    &sub,
-                    &simpler_analysis,
-                    &name,
-                    *receiver_mutability,
-                    sup,
-                    subclass_fn_deps,
-                    self.unsafe_policy,
-                    fun.ref_qualifier,
-                    exception_specification,
-                    super_fn_cpp_name
-                        .as_ref()
-                        .map(QualifiedName::get_final_ident),
-                    fun.deprecation.is_some(),
-                );
-                if is_pure_virtual {
-                    self.pure_virtual_overrides
-                        .entry(sub.0.name.clone())
-                        .or_default()
-                        .push(PureVirtualOverride {
-                            api: subclass_fn.name().clone(),
-                            method: name.cpp_name().to_string_for_cpp_generation().to_string(),
-                        });
-                }
-                results.push(subclass_fn);
-
-                // Create the trait item for the <superclass>_methods and <superclass>_supers
-                // traits. This is required per-superclass, not per-subclass, so don't
-                // create it if it already exists.
-                if !self
-                    .existing_superclass_trait_api_names
-                    .contains(&trait_api_name)
-                {
-                    self.existing_superclass_trait_api_names
-                        .insert(trait_api_name.clone());
-                    results.push(create_subclass_trait_item(
-                        ApiName::new_from_qualified_name(trait_api_name),
-                        &simpler_analysis,
-                        &analysis,
-                        *receiver_mutability,
-                        sup.clone(),
-                        has_super_helper,
-                        self.unsafe_policy,
-                    ));
-                }
-            }
+        if let Some(sup) = subclass_source {
+            self.add_virtual_method_overrides(&name, &fun, &analysis, sup, &mut results);
         }
 
         results.push(Api::Function {
@@ -2319,6 +2181,338 @@ impl<'a> FnAnalyzer<'a> {
         });
 
         Box::new(results.into_iter())
+    }
+
+    /// Make the items which let each Rust subclass of `superclass` override
+    /// the virtual method `fun`: the override, the `_methods` trait item and,
+    /// where C++ lets the peer call the method, the `_super` helper.
+    ///
+    /// `superclass` declares the method or inherits it, which changes nothing
+    /// here: the peer derives from `superclass`, and the `_super` helper calls
+    /// `superclass::method`, which C++ resolves to the class declaring it.
+    fn add_virtual_method_overrides(
+        &mut self,
+        name: &ApiName,
+        fun: &FuncToConvert,
+        analysis: &FnAnalysis,
+        superclass: &QualifiedName,
+        results: &mut ApiVec<FnPrePhase1>,
+    ) {
+        let FnKind::Method {
+            impl_for: declared_by,
+            method_kind:
+                MethodKind::Virtual(receiver_mutability) | MethodKind::PureVirtual(receiver_mutability),
+            ..
+        } = &analysis.kind
+        else {
+            return;
+        };
+        let receiver_mutability = *receiver_mutability;
+        let (simpler_analysis, _) = self.analyze_foreign_fn(
+            name,
+            fun,
+            TypeConversionSophistication::SimpleForSubclasses,
+            Some(analysis.rust_name.clone()),
+        );
+        let is_pure_virtual = matches!(
+            &simpler_analysis.kind,
+            FnKind::Method {
+                method_kind: MethodKind::PureVirtual(..),
+                ..
+            }
+        );
+        // What the override has to say about exceptions, or the reason
+        // there is no answer: see `override_exception_specification`. A
+        // method with no answer still reserves the `_super` name it would
+        // have used below, and leaves it unused: names are minted once for
+        // all the subclasses of a superclass and the escape in
+        // `get_cpp_super_fn_name` walks further each time, so letting a
+        // refusal skip one would move the name a later method gets.
+        let exception_specification = override_exception_specification(fun.exception_specification);
+        // Whether the peer class can offer a `foo_super` helper which
+        // calls the superclass's own implementation. A pure virtual
+        // method has no such implementation; a `private` one has one
+        // the peer isn't allowed to call, even though C++ does let it
+        // override the method. `protected` is fine - access from a
+        // derived class is precisely what it permits.
+        let has_super_helper = !is_pure_virtual
+            && !matches!(fun.cpp_vis, CppVisibility::Private)
+            // Nobody subclasses this in Rust, so there is no peer class to
+            // put a helper on - and naming one anyway would move every
+            // later helper's name along for nothing.
+            && self.subclasses_by_superclass(superclass).next().is_some();
+
+        // The peer class's method keeps its plain `foo_super` name in
+        // Rust - that's what subclass authors write - but in C++ it
+        // needs a name which can't collide with the superclass's own
+        // virtual methods, which the peer must declare under their
+        // real names in order to override them. So the two differ, and
+        // cxx bridges them with a #[cxx_name].
+        //
+        // Named once for all the subclasses of this superclass, not once
+        // per subclass: each peer class is a class of its own, so they can
+        // share the name, and minting it repeatedly would walk the escape
+        // in `get_cpp_super_fn_name` further along every time.
+        let super_fn_cpp_name = has_super_helper.then(|| {
+            let name = SubclassName::get_cpp_super_fn_name(
+                &Namespace::new(),
+                &analysis.rust_name,
+                |candidate| self.cpp_names_taken_on_peer_classes.contains(candidate),
+            );
+            self.cpp_names_taken_on_peer_classes
+                .insert(name.get_final_item().to_string());
+            name
+        });
+
+        for sub in self.subclasses_by_superclass(superclass) {
+            let exception_specification = match &exception_specification {
+                Ok(exception_specification) => *exception_specification,
+                Err(err) => {
+                    results.push(Api::IgnoredItem {
+                        name: ApiName::new_in_root_namespace(make_ident(
+                            generated_names::member_item(
+                                sub.0.name.get_final_item(),
+                                name.name.get_final_item(),
+                            ),
+                        )),
+                        err: err.clone(),
+                        ctx: None,
+                    });
+                    continue;
+                }
+            };
+            // For each subclass, we need to create a plain-C++ method to call its superclass
+            // and a Rust/C++ bridge API to call _that_.
+            // What we're generating here is entirely about the subclass, so the
+            // superclass's namespace is irrelevant. We generate
+            // all subclasses in the root namespace.
+            let super_fn_rust_name =
+                SubclassName::get_super_fn_name(&Namespace::new(), &analysis.rust_name);
+            let super_fn_api_name = SubclassName::get_super_fn_name(
+                &Namespace::new(),
+                &analysis.cxxbridge_name.to_string(),
+            );
+            let trait_api_name = SubclassName::get_trait_api_name(superclass, &analysis.rust_name);
+
+            // The override's own signature names these types too, so it
+            // has to go wherever they do.
+            let mut subclass_fn_deps: Vec<_> = std::iter::once(trait_api_name.clone())
+                .chain(simpler_analysis.deps.iter().cloned())
+                .collect();
+            if let Some(super_fn_cpp_name) = &super_fn_cpp_name {
+                // Create a C++ API representing the superclass implementation (allowing
+                // calls from Rust->C++)
+                let maybe_wrap = create_subclass_fn_wrapper(&sub, super_fn_cpp_name, fun);
+                let super_fn_name = ApiName::new_from_qualified_name_and_cpp_name(
+                    super_fn_api_name,
+                    Some(CppOriginalName::from_final_item_of_generated_cpp_name(
+                        super_fn_cpp_name,
+                    )),
+                );
+                let super_fn_call_api_name = self.analyze_and_add(
+                    &super_fn_name,
+                    maybe_wrap,
+                    results,
+                    TypeConversionSophistication::SimpleForSubclasses,
+                    Some(super_fn_rust_name.get_final_item().to_string()),
+                );
+                self.super_helpers
+                    .entry(name.name.clone())
+                    .or_default()
+                    .push(super_fn_call_api_name.clone());
+                subclass_fn_deps.push(super_fn_call_api_name);
+            }
+
+            // Create the Rust API representing the subclass implementation (allowing calls
+            // from C++ -> Rust)
+            let subclass_fn = create_subclass_function(
+                // RustSubclassFn
+                &sub,
+                &simpler_analysis,
+                name,
+                receiver_mutability,
+                superclass,
+                subclass_fn_deps,
+                self.unsafe_policy,
+                fun.ref_qualifier,
+                exception_specification,
+                super_fn_cpp_name
+                    .as_ref()
+                    .map(QualifiedName::get_final_ident),
+                fun.deprecation.is_some(),
+            );
+            if is_pure_virtual {
+                self.pure_virtual_overrides
+                    .entry(sub.0.name.clone())
+                    .or_default()
+                    .push(PureVirtualOverride {
+                        api: subclass_fn.name().clone(),
+                        method: name.cpp_name().to_string_for_cpp_generation().to_string(),
+                        declared_by: declared_by.clone(),
+                    });
+            }
+            results.push(subclass_fn);
+
+            // Create the trait item for the <superclass>_methods and <superclass>_supers
+            // traits. This is required per-superclass, not per-subclass, so don't
+            // create it if it already exists.
+            if !self
+                .existing_superclass_trait_api_names
+                .contains(&trait_api_name)
+            {
+                self.existing_superclass_trait_api_names
+                    .insert(trait_api_name.clone());
+                results.push(create_subclass_trait_item(
+                    ApiName::new_from_qualified_name(trait_api_name),
+                    &simpler_analysis,
+                    analysis,
+                    receiver_mutability,
+                    superclass.clone(),
+                    has_super_helper,
+                    self.unsafe_policy,
+                ));
+            }
+        }
+    }
+
+    /// Let each Rust subclass override the pure virtual methods its superclass
+    /// inherits unimplemented, as [`Self::add_virtual_method_overrides`] does
+    /// for those the superclass declares.
+    ///
+    /// Only those: C++ refuses to create an object of a class leaving one
+    /// unimplemented, so a subclass of such a superclass is refused unless it
+    /// overrides them all, and no subclass which exists without this changes.
+    /// An inherited virtual which C++ already implements stays the
+    /// superclass's, as it always was.
+    ///
+    /// A pure virtual is unimplemented in the superclass where C++ name lookup
+    /// there finds it in the base declaring it: no class nearer the superclass
+    /// declares the name. Its override is made where the superclass reaches
+    /// that base through exactly one path, a public one, and its Rust name is
+    /// not already in the superclass's trait; otherwise the subclass is
+    /// refused, saying why.
+    ///
+    /// Runs once every function has been analyzed, so that the superclass's
+    /// own virtual methods have taken their trait names and `_super` names.
+    fn add_inherited_virtual_overrides(
+        &mut self,
+        mut apis: ApiVec<FnPrePhase1>,
+    ) -> ApiVec<FnPrePhase1> {
+        let superclasses: Vec<QualifiedName> =
+            self.subclasses_by_superclass.keys().cloned().collect();
+        if superclasses.is_empty() {
+            return apis;
+        }
+        let (declared_names, flat_scope) = self.declared_member_names(&apis);
+        let mut results = ApiVec::new();
+        for api in apis.iter() {
+            let Api::Function {
+                name,
+                fun,
+                analysis,
+            } = api
+            else {
+                continue;
+            };
+            let FnKind::Method {
+                impl_for: base,
+                method_kind: MethodKind::PureVirtual(_),
+                ..
+            } = &analysis.kind
+            else {
+                continue;
+            };
+            // A pure virtual refused here is already among
+            // `all_unoverridable_pure_virtuals`, with its reason.
+            if withheld_from_subclasses(analysis)
+                || self.virtual_override_refusal(analysis, fun).is_some()
+            {
+                continue;
+            }
+            let cpp_name = signature_check::member_key(name, fun);
+            for superclass in superclasses.iter().filter(|superclass| *superclass != base) {
+                let refusal = match look_up_member(
+                    &self.ancestry,
+                    &declared_names,
+                    &flat_scope,
+                    superclass,
+                    &cpp_name,
+                ) {
+                    // Not a base of this superclass, or the name is declared
+                    // again nearer it.
+                    MemberLookup::Nothing => continue,
+                    MemberLookup::Found(found) if found != *base => continue,
+                    MemberLookup::Ambiguous => {
+                        if !reached_at_all(&self.ancestry, superclass, base) {
+                            continue;
+                        }
+                        Some(ConvertErrorFromCpp::InheritedVirtualAmbiguous(
+                            base.to_cpp_name(),
+                        ))
+                    }
+                    MemberLookup::Found(_) => {
+                        self.inherited_override_refusal(base, superclass, &analysis.rust_name)
+                    }
+                };
+                match refusal {
+                    None => {
+                        self.inherited_virtual_overrides
+                            .entry(superclass.clone())
+                            .or_default()
+                            .insert(analysis.rust_name.clone());
+                        self.add_virtual_method_overrides(
+                            name,
+                            fun,
+                            analysis,
+                            superclass,
+                            &mut results,
+                        );
+                    }
+                    Some(err) => {
+                        self.inherited_override_refusals
+                            .entry(superclass.clone())
+                            .or_default()
+                            .push((
+                                base.clone(),
+                                UnoverridablePureVirtual {
+                                    method: name
+                                        .cpp_name()
+                                        .to_string_for_cpp_generation()
+                                        .to_string(),
+                                    err,
+                                },
+                            ));
+                    }
+                }
+            }
+        }
+        apis.extend(results.into_iter());
+        apis
+    }
+
+    /// Why a virtual method `superclass` inherits from `base`, which name
+    /// lookup in `superclass` finds there, cannot be overridden by its Rust
+    /// subclasses, if it cannot.
+    fn inherited_override_refusal(
+        &self,
+        base: &QualifiedName,
+        superclass: &QualifiedName,
+        rust_name: &str,
+    ) -> Option<ConvertErrorFromCpp> {
+        let reached_once = reached_exactly_once(&self.ancestry, superclass, base, Inheritance::Any)
+            && reached_exactly_once(&self.ancestry, superclass, base, Inheritance::Public);
+        if !reached_once {
+            return Some(ConvertErrorFromCpp::InheritedPureVirtual(
+                base.to_cpp_name(),
+            ));
+        }
+        self.existing_superclass_trait_api_names
+            .contains(&SubclassName::get_trait_api_name(superclass, rust_name))
+            .then(|| ConvertErrorFromCpp::InheritedVirtualNameClash {
+                class: base.to_cpp_name(),
+                rust_name: rust_name.to_string(),
+                superclass: superclass.to_cpp_name(),
+            })
     }
 
     /// Bind, against each class which wrote a `using Base::foo;`, every member
@@ -2659,10 +2853,9 @@ impl<'a> FnAnalyzer<'a> {
     /// two from binding one member twice: a name that pass imported is a name
     /// the importing class now declares, so lookup stops there.
     ///
-    /// A Rust subclass of the deriving class still cannot override a virtual
-    /// member imported this way. Subclass items are made during the analysis
-    /// pass, from the class the member was declared on, and that class is the
-    /// base rather than the superclass the subclass named.
+    /// A pure virtual member imported this way is the binding a subclassed
+    /// deriving class's traits forward to where its subclasses override it:
+    /// see [`Self::add_inherited_virtual_overrides`].
     fn add_inherited_member_imports(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase1> {
         // The classes which might import something, in API order.
         let importers: Vec<QualifiedName> = apis
@@ -2692,33 +2885,14 @@ impl<'a> FnAnalyzer<'a> {
             return apis;
         }
 
-        // Every member name each class declares, which is what hides an
-        // inherited one; how many member *functions* it declares of each name,
-        // which is what says an overload set cannot be imported; and the names
-        // it merges with a using-declaration, which is what says the members
-        // of that name cannot be enumerated at all.
-        let mut declared_names: HashMap<QualifiedName, HashSet<String>> = HashMap::new();
+        // How many member *functions* each class declares of each name, which
+        // is what says an overload set cannot be imported; and the names it
+        // merges with a using-declaration, which is what says the members of
+        // that name cannot be enumerated at all.
         let mut member_functions: HashMap<(QualifiedName, String), usize> = HashMap::new();
         let mut merged_names: HashSet<(QualifiedName, String)> = HashSet::new();
         // The Rust name each method of each class asks for.
         let mut base_method_names: HashMap<QualifiedName, Vec<String>> = HashMap::new();
-        // Each class by the C++ scope its nested items are reported under.
-        // Keyed by namespace too: a C++ name reported for an item carries the
-        // enclosing types but not the enclosing namespaces, so `n::D` and
-        // `m::D` are both reported as `D`.
-        let classes_by_cpp_scope: HashMap<(&Namespace, String), &QualifiedName> = apis
-            .iter()
-            .filter_map(|api| match api {
-                Api::Struct { name, .. } => Some((
-                    (
-                        name.name.get_namespace(),
-                        name.cpp_name().to_string_for_cpp_generation().to_string(),
-                    ),
-                    &name.name,
-                )),
-                _ => None,
-            })
-            .collect();
         for api in apis.iter() {
             match api {
                 Api::Function {
@@ -2730,102 +2904,34 @@ impl<'a> FnAnalyzer<'a> {
                             ..
                         },
                 } => {
-                    let cpp_name = signature_check::member_key(name, fun);
-                    declared_names
-                        .entry(impl_for.clone())
-                        .or_default()
-                        .insert(cpp_name.clone());
                     base_method_names
                         .entry(impl_for.clone())
                         .or_default()
                         .push(self.ideal_rust_name_of(name, fun));
                     *member_functions
-                        .entry((impl_for.clone(), cpp_name))
+                        .entry((impl_for.clone(), signature_check::member_key(name, fun)))
                         .or_default() += 1;
                 }
+                // A using-declaration's members of its name are not all the
+                // class's own, so the class is one no member of that name may
+                // be imported from: which of a merged set a call selects is no
+                // more answerable than which of an overload set.
                 Api::Struct {
                     name,
                     analysis:
                         PodAnalysis {
-                            field_info,
-                            bitfields,
-                            using_declarations,
-                            ..
+                            using_declarations, ..
                         },
                     ..
                 } => {
-                    let names = declared_names.entry(name.name.clone()).or_default();
-                    for member in field_info
-                        .iter()
-                        .filter_map(|field| field.name.as_deref())
-                        .chain(bitfields.iter().filter_map(|member| member.name.as_deref()))
-                    {
-                        // Under bindgen's spelling, plus the same without a
-                        // trailing underscore, which is how bindgen spells a
-                        // member C++ named after a Rust keyword. Guessing
-                        // wrong here only ever declines an import.
-                        names.insert(member.to_string());
-                        if let Some(unmangled) = member.strip_suffix('_') {
-                            names.insert(unmangled.to_string());
-                        }
-                    }
-                    // A using-declaration declares the name in the class which
-                    // wrote it, whatever the preceding pass was able to make of
-                    // it, and its members of that name are then not all its
-                    // own. So the name is a declaration for lookup, and the
-                    // class is one no member of that name may be imported
-                    // from: which of a merged set a call selects is no more
-                    // answerable than which of an overload set.
                     for using in using_declarations {
-                        names.insert(using.name.clone());
                         merged_names.insert((name.name.clone(), using.name.clone()));
-                    }
-                }
-                Api::Enum { name, item, .. } if !self.scoped_enums.contains(&name.name) => {
-                    // An unscoped enumerator is a member of the class the enum
-                    // is nested in, and hides an inherited function of its
-                    // name. bindgen reports the enum's own name qualified by
-                    // that class, which is how the class is found.
-                    //
-                    // A *scoped* enum's enumerators are not members of the
-                    // enclosing class and hide nothing, so this arm passes one
-                    // by. Which kind of enum C++ declared is not in bindgen's
-                    // output - the two generate the same Rust - and reaches us
-                    // through `ParseCallbacks::denote_scoped_enum`.
-                    let enclosing = name
-                        .cpp_name_if_present()
-                        .and_then(|cpp_name| cpp_name.enclosing_cpp_scope())
-                        .and_then(|scope| {
-                            classes_by_cpp_scope
-                                .get(&(name.name.get_namespace(), scope.to_string()))
-                        });
-                    if let Some(class) = enclosing {
-                        declared_names.entry((*class).clone()).or_default().extend(
-                            item.enumerators()
-                                .iter()
-                                .map(std::string::ToString::to_string),
-                        );
                     }
                 }
                 _ => {}
             }
         }
-        // Everything else a class declares, found by the name bindgen gave it:
-        // a member of class `X` lands in the enclosing mod as `X_member`, so
-        // that is where a nested type, a nested enum or a static data member
-        // which hides an inherited function is to be found. Items which carry
-        // a C++ name of their own are asked instead, since an unrelated
-        // `X_member` written that way in C++ says so and is nobody's member;
-        // it is the ones bindgen named for itself which follow the convention.
-        let flat_scope: HashSet<String> = apis
-            .iter()
-            .filter(|api| {
-                api.name_info()
-                    .cpp_name_if_present()
-                    .is_none_or(CppOriginalName::is_nested)
-            })
-            .map(|api| api.name().to_string())
-            .collect();
+        let (declared_names, flat_scope) = self.declared_member_names(&apis);
 
         let nameable_classes = cpp_spellings_of_classes(&apis);
         let families = self.overload_families(&apis, &member_functions, &nameable_classes);
@@ -3081,6 +3187,128 @@ impl<'a> FnAnalyzer<'a> {
             .entry(class.get_namespace().clone())
             .or_default()
             .reserve(Some(class.get_final_item()), name);
+    }
+
+    /// Every member name each class declares, which is what hides an inherited
+    /// one, with the names of the items bindgen put beside the classes: see
+    /// [`look_up_member`].
+    fn declared_member_names(
+        &self,
+        apis: &ApiVec<FnPrePhase1>,
+    ) -> (HashMap<QualifiedName, HashSet<String>>, HashSet<String>) {
+        let mut declared_names: HashMap<QualifiedName, HashSet<String>> = HashMap::new();
+        // Each class by the C++ scope its nested items are reported under.
+        // Keyed by namespace too: a C++ name reported for an item carries the
+        // enclosing types but not the enclosing namespaces, so `n::D` and
+        // `m::D` are both reported as `D`.
+        let classes_by_cpp_scope: HashMap<(&Namespace, String), &QualifiedName> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::Struct { name, .. } => Some((
+                    (
+                        name.name.get_namespace(),
+                        name.cpp_name().to_string_for_cpp_generation().to_string(),
+                    ),
+                    &name.name,
+                )),
+                _ => None,
+            })
+            .collect();
+        for api in apis.iter() {
+            match api {
+                Api::Function {
+                    name,
+                    fun,
+                    analysis:
+                        FnAnalysis {
+                            kind: FnKind::Method { impl_for, .. },
+                            ..
+                        },
+                } => {
+                    declared_names
+                        .entry(impl_for.clone())
+                        .or_default()
+                        .insert(signature_check::member_key(name, fun));
+                }
+                Api::Struct {
+                    name,
+                    analysis:
+                        PodAnalysis {
+                            field_info,
+                            bitfields,
+                            using_declarations,
+                            ..
+                        },
+                    ..
+                } => {
+                    let names = declared_names.entry(name.name.clone()).or_default();
+                    for member in field_info
+                        .iter()
+                        .filter_map(|field| field.name.as_deref())
+                        .chain(bitfields.iter().filter_map(|member| member.name.as_deref()))
+                    {
+                        // Under bindgen's spelling, plus the same without a
+                        // trailing underscore, which is how bindgen spells a
+                        // member C++ named after a Rust keyword. Guessing
+                        // wrong here only ever declines an import.
+                        names.insert(member.to_string());
+                        if let Some(unmangled) = member.strip_suffix('_') {
+                            names.insert(unmangled.to_string());
+                        }
+                    }
+                    // A using-declaration declares the name in the class which
+                    // wrote it, whatever the preceding pass was able to make of
+                    // it.
+                    for using in using_declarations {
+                        names.insert(using.name.clone());
+                    }
+                }
+                Api::Enum { name, item, .. } if !self.scoped_enums.contains(&name.name) => {
+                    // An unscoped enumerator is a member of the class the enum
+                    // is nested in, and hides an inherited function of its
+                    // name. bindgen reports the enum's own name qualified by
+                    // that class, which is how the class is found.
+                    //
+                    // A *scoped* enum's enumerators are not members of the
+                    // enclosing class and hide nothing, so this arm passes one
+                    // by. Which kind of enum C++ declared is not in bindgen's
+                    // output - the two generate the same Rust - and reaches us
+                    // through `ParseCallbacks::denote_scoped_enum`.
+                    let enclosing = name
+                        .cpp_name_if_present()
+                        .and_then(|cpp_name| cpp_name.enclosing_cpp_scope())
+                        .and_then(|scope| {
+                            classes_by_cpp_scope
+                                .get(&(name.name.get_namespace(), scope.to_string()))
+                        });
+                    if let Some(class) = enclosing {
+                        declared_names.entry((*class).clone()).or_default().extend(
+                            item.enumerators()
+                                .iter()
+                                .map(std::string::ToString::to_string),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Everything else a class declares, found by the name bindgen gave it:
+        // a member of class `X` lands in the enclosing mod as `X_member`, so
+        // that is where a nested type, a nested enum or a static data member
+        // which hides an inherited function is to be found. Items which carry
+        // a C++ name of their own are asked instead, since an unrelated
+        // `X_member` written that way in C++ says so and is nobody's member;
+        // it is the ones bindgen named for itself which follow the convention.
+        let flat_scope: HashSet<String> = apis
+            .iter()
+            .filter(|api| {
+                api.name_info()
+                    .cpp_name_if_present()
+                    .is_none_or(CppOriginalName::is_nested)
+            })
+            .map(|api| api.name().to_string())
+            .collect();
+        (declared_names, flat_scope)
     }
 
     /// What [`Self::add_inherited_member_imports`] does with each name a base
@@ -7596,6 +7824,45 @@ const fn special_member_to_string(special_member: SpecialMemberKind) -> &'static
         SpecialMemberKind::Destructor => "destructor",
         SpecialMemberKind::AssignmentOperator => "assignment operator",
     }
+}
+
+/// Whether the analysis of a virtual method withholds it from Rust subclasses:
+/// a `block_functions!` directive names it, or a `returns_borrow_from!`
+/// directive covers it which no override could carry.
+const fn withheld_from_subclasses(analysis: &FnAnalysis) -> bool {
+    matches!(
+        analysis.ignore_reason,
+        Err(ConvertErrorWithContext(
+            ConvertErrorFromCpp::FunctionBlocked
+                | ConvertErrorFromCpp::BorrowSourceOnSubclassVirtual { .. }
+                | ConvertErrorFromCpp::BorrowSourceOnSubclassPureVirtual { .. },
+            _
+        ))
+    )
+}
+
+/// Whether any path runs from `derived` up to `ancestor`, through bases of
+/// any access.
+fn reached_at_all(
+    ancestry: &HashMap<QualifiedName, Ancestry>,
+    derived: &QualifiedName,
+    ancestor: &QualifiedName,
+) -> bool {
+    // Bounded as in `reached_exactly_once`.
+    fn walk(
+        ancestry: &HashMap<QualifiedName, Ancestry>,
+        derived: &QualifiedName,
+        ancestor: &QualifiedName,
+        depth: usize,
+    ) -> bool {
+        depth > 0
+            && ancestry.get(derived).is_some_and(|here| {
+                here.bases
+                    .iter()
+                    .any(|base| base == ancestor || walk(ancestry, base, ancestor, depth - 1))
+            })
+    }
+    walk(ancestry, derived, ancestor, ancestry.len())
 }
 
 /// Whether exactly one path runs from `derived` up to `ancestor` through the

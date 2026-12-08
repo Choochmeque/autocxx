@@ -95,8 +95,16 @@ pub enum ConvertErrorFromCpp {
         function: String,
         class: String,
     },
-    #[error("It is declared by {0}, a base of the superclass, and autocxx generates a Rust subclass's overrides only for the virtual methods the superclass declares itself.")]
+    #[error("It is declared by {0}, a base of the superclass. A Rust subclass overrides an inherited pure virtual method only where C++ name lookup in the superclass finds it, in a base the superclass reaches through exactly one path, a public one.")]
     InheritedPureVirtual(String),
+    #[error("It is declared by {0}, a base of the superclass. C++ name lookup in the superclass does not find that one declaration: another base declares the name too, or a base is a template instantiation autocxx cannot see into. A Rust subclass overrides an inherited pure virtual method only where the lookup finds it.")]
+    InheritedVirtualAmbiguous(String),
+    #[error("It is declared by {class}, a base of the superclass. Its Rust name {rust_name} is already the name of another virtual method in the trait a Rust subclass of {superclass} implements.")]
+    InheritedVirtualNameClash {
+        class: String,
+        rust_name: String,
+        superclass: String,
+    },
     #[error("This method takes or returns a {0}, and a Rust subclass cannot override a method which does: a closure, a function value or a function pointer crosses only into and out of calls Rust makes to C++. Calling the method from Rust is unaffected, and a Rust subclass leaves it to the superclass's own implementation, where there is one.")]
     OverrideWithFunctionType(&'static str),
     #[error("The 'callback' directive for {function} names neither the callback nor its context, which it may leave out only where the declaration has exactly one function pointer parameter taking exactly one void* and exactly one void* parameter of its own; {reason}. Name both, as callback = \"...\" and context = \"...\".")]

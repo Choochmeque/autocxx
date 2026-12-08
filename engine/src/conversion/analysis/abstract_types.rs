@@ -374,15 +374,28 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
                     let superclass = resolve_typedefs(&typedef_targets, superclass);
                     analysis.superclass_destructor_virtual =
                         virtual_destructors.contains(&superclass);
-                    // The peer overrides only the virtuals the superclass
-                    // declares, so one it inherits unimplemented leaves the
-                    // peer abstract.
+                    // A pure virtual the superclass inherits unimplemented
+                    // leaves the peer abstract unless the peer was given an
+                    // override of it.
+                    let overridden = |pure: &&PureVirtual| {
+                        let method = pure.signature.name.to_string_for_cpp_generation();
+                        analysis
+                            .pure_virtual_overrides
+                            .iter()
+                            .any(|o| o.declared_by == pure.declared_by && o.method == method)
+                            && !analysis.inherited_unoverridable_pure_virtuals.iter().any(
+                                |(class, unoverridable)| {
+                                    class == &pure.declared_by && unoverridable.method == method
+                                },
+                            )
+                    };
                     let inherited = class_states.get(&superclass).and_then(|state| {
                         state
                             .undefined
                             .iter()
                             .chain(&state.undefined_through_virtual_base)
-                            .find(|pure| pure.declared_by != superclass)
+                            .filter(|pure| pure.declared_by != superclass)
+                            .find(|pure| !overridden(pure))
                     });
                     if let (None, Some(pure)) = (&analysis.unoverridable_pure_virtual, inherited) {
                         let method = pure
