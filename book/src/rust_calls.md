@@ -103,7 +103,11 @@ it, or hand the reference to the `_super` helper, which passes it to the
 superclass's implementation by rvalue reference, so that implementation
 decides as it would for any C++ caller. A superclass with such a method does
 not implement its own `_methods` trait, since its binding of the method
-takes the pointer itself.
+takes the pointer itself. As with any reference a C++ caller hands an
+override, the pointers a caller passes for two such parameters must be
+distinct objects. Under `safety!(unsafe_references_wrapped)`, which never makes
+a C++ reference into a Rust one, such a method is not overridden: it is left
+to the superclass, and a pure virtual one refuses the subclass.
 
 Your subclass overrides the virtual methods its superclass declares itself.
 A pure virtual method the superclass inherits from a base of its own and
