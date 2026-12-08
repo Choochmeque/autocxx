@@ -92068,22 +92068,31 @@ fn test_class_scoped_names_outside_template_arguments() {
 /// A class template's typedef naming another of its typedefs, the first of
 /// which bindgen writes with the template's parameter unbound. Both are
 /// withdrawn from the bindings: the second names the first by its path.
+///
+/// bindgen writes the dependent member type `typename Box<T>::iterator` as
+/// `Box<T>`, so `rbegin` would return `Rev<Box<int>>` where C++ returns
+/// `Rev<Ptr<int>>`: it is refused.
 #[test]
 fn test_class_template_typedef_naming_a_withdrawn_typedef() {
     let hdr = indoc! {"
-    #include <iterator>
-    #include <vector>
     namespace ns {
+    template <typename T> struct Ptr { T* p; };
+    template <typename I> struct Rev { I base; };
+    template <typename T> class Box {
+    public:
+        typedef Ptr<T> iterator;
+        Ptr<T> first;
+    };
     template <typename T> class Seq {
     public:
-        typedef typename std::vector<T>::iterator iterator;
-        typedef std::reverse_iterator<iterator> reverse_iterator;
-        std::vector<T> v;
+        typedef typename Box<T>::iterator iterator;
+        typedef Rev<iterator> reverse_iterator;
+        Box<T> b;
     };
     class Mol {
     public:
         Mol() {}
-        Seq<int>::reverse_iterator rbegin() { return Seq<int>::reverse_iterator(s.v.end()); }
+        Seq<int>::reverse_iterator rbegin() { return Seq<int>::reverse_iterator{s.b.first}; }
         int count() const { return 3; }
     private:
         Seq<int> s;
@@ -92094,5 +92103,20 @@ fn test_class_template_typedef_naming_a_withdrawn_typedef() {
         let m = ffi::ns::Mol::new().within_unique_ptr();
         assert_eq!(m.count(), autocxx::c_int(3));
     };
-    run_test("", hdr, rs, &["ns::Mol"], &[]);
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! { generate!("ns::Mol") },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn rbegin(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec![
+                "whose arguments bindgen wrote as another specialization's".to_string(),
+            ]),
+        ])),
+        None,
+    );
 }
