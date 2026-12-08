@@ -67554,6 +67554,106 @@ fn test_derive_clone_through_a_field() {
     );
 }
 
+/// A derived `Clone` copies bitfields, arrays and enum fields as C++'s trivial
+/// copy constructor would. C++ reads the clone back by value.
+/// See google/autocxx#1132.
+#[test]
+fn test_derive_clone_on_pod_with_bitfields_arrays_and_enums() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class fx_Shade5 : uint8_t { Light, Dark };
+        struct fx_Cell5 { uint32_t v; };
+        struct fx_Grid5 {
+            uint32_t low : 3;
+            uint32_t high : 5;
+            fx_Shade5 shade;
+            fx_Cell5 cells[2];
+        };
+        inline uint32_t fx_digest5(fx_Grid5 g) {
+            return static_cast<uint32_t>(g.low) + static_cast<uint32_t>(g.high) * 10u
+                + static_cast<uint32_t>(g.shade) * 1000u + g.cells[0].v * 10000u
+                + g.cells[1].v * 100000u;
+        }
+    "};
+    let rs = quote! {
+        let mut grid = ffi::fx_Grid5 {
+            shade: ffi::fx_Shade5::Dark,
+            cells: [ffi::fx_Cell5 { v: 7 }, ffi::fx_Cell5 { v: 9 }],
+            ..Default::default()
+        };
+        grid.set_low(5);
+        grid.set_high(17);
+        let copy = grid.clone();
+        assert_eq!(copy.low(), 5);
+        assert_eq!(copy.high(), 17);
+        assert!(copy.shade == ffi::fx_Shade5::Dark);
+        assert_eq!(copy.cells[1].v, 9);
+        assert_eq!(ffi::fx_digest5(copy), 971_175);
+        assert_eq!(ffi::fx_digest5(grid), 971_175);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("fx_digest5")
+            generate!("fx_Shade5")
+            generate_pod!("fx_Grid5")
+            generate_pod!("fx_Cell5")
+            derive!("fx_Grid5", "Clone")
+            derive!("fx_Cell5", "Clone")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A POD whose copy constructor does more than copy its bytes: a derived
+/// `Clone` would not call it, so this `Clone` is written over `CopyNew`, which
+/// does. autocxx generates no `Clone` of its own to collide with it.
+/// See google/autocxx#1132.
+#[test]
+fn test_pod_clone_through_cpp_copy_constructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Ticket6 {
+            uint32_t id;
+            uint32_t generation;
+            fx_Ticket6(const fx_Ticket6& other)
+                : id(other.id), generation(other.generation + 1) {}
+            fx_Ticket6(fx_Ticket6&&) = default;
+            ~fx_Ticket6() = default;
+        };
+        inline uint32_t fx_generation6(const fx_Ticket6& t) { return t.generation; }
+    "};
+    let rs = quote! {
+        let ticket = ffi::fx_Ticket6 { id: 4, generation: 0 };
+        let copy = ticket.clone();
+        assert_eq!(copy.id, 4);
+        assert_eq!(copy.generation, 1);
+        assert_eq!(ffi::fx_generation6(&copy.clone()), 2);
+        assert_eq!(ticket.generation, 0);
+    };
+    let clone_impl = quote! {
+        impl Clone for ffi::fx_Ticket6 {
+            fn clone(&self) -> Self {
+                autocxx::moveit::moveit! { let copy = autocxx::moveit::new::copy(self); }
+                autocxx::moveit::MoveRef::into_inner(std::pin::Pin::into_inner(copy))
+            }
+        }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["fx_generation6"], &["fx_Ticket6"], None),
+        None,
+        None,
+        Some(clone_impl),
+    );
+}
+
 /// The same for an enum, where bindgen has already written a derive list of
 /// its own. Asking for one of the traits it put there must not produce a
 /// second, conflicting implementation.
