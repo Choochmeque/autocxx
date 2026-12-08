@@ -1836,6 +1836,32 @@ impl<'a> FnAnalyzer<'a> {
             .or(operator_refusal)
     }
 
+    /// Why, under `ReferencesWrappedAllFunctionsSafe`, no Rust subclass may
+    /// override a method taking a smart pointer by rvalue reference: the
+    /// override would be handed a plain Rust reference to the caller's
+    /// pointer, which that mode never creates.
+    fn wrapped_smart_pointer_rvalue_refusal(
+        &self,
+        analysis: &FnAnalysis,
+    ) -> Option<ConvertErrorFromCpp> {
+        let wrapped = matches!(
+            self.unsafe_policy,
+            UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+        );
+        (wrapped
+            && analysis.param_details.iter().any(|param| {
+                matches!(
+                    &param.conversion,
+                    TypeConversionPolicy::Whole {
+                        cpp: WholeCppConversion::FromPtrToRValueReference { .. },
+                        ty,
+                        ..
+                    } if smart_pointer_bridged_by_value(ty)
+                )
+            }))
+        .then_some(ConvertErrorFromCpp::OverrideOfRValueSmartPointerWhenReferencesWrapped)
+    }
+
     /// Whether a Rust subclass reaches this function through the items
     /// [`Self::analyze_foreign_fn_and_subclasses`] makes for an override: the
     /// overridden virtual method itself, or the `_super` helper on a peer
@@ -2092,18 +2118,20 @@ impl<'a> FnAnalyzer<'a> {
         // Nor for a `volatile` method, which an override declared without the
         // qualifier would not override, or a conversion or call operator, which
         // the peer class would have to declare under its C++ name.
-        let override_refusal = self.override_refusal(
-            &analysis.rust_name,
-            analysis.returns_reference,
-            analysis.unsettled_reference_return.as_ref(),
-            analysis
-                .passes_specialization_by_value
-                .clone()
-                .or_else(|| analysis.passes_specialization_by_rvalue_reference.clone())
-                .as_ref(),
-            fun.is_volatile,
-            operator_override_refusal(&fun),
-        );
+        let override_refusal = self
+            .override_refusal(
+                &analysis.rust_name,
+                analysis.returns_reference,
+                analysis.unsettled_reference_return.as_ref(),
+                analysis
+                    .passes_specialization_by_value
+                    .clone()
+                    .or_else(|| analysis.passes_specialization_by_rvalue_reference.clone())
+                    .as_ref(),
+                fun.is_volatile,
+                operator_override_refusal(&fun),
+            )
+            .or_else(|| self.wrapped_smart_pointer_rvalue_refusal(&analysis));
         if let (
             FnKind::Method {
                 impl_for: sup,
@@ -6995,6 +7023,10 @@ impl<'a> FnAnalyzer<'a> {
                     && matches!(
                         sophistication,
                         TypeConversionSophistication::SimpleForSubclasses
+                    )
+                    && !matches!(
+                        self.config.unsafe_policy,
+                        UnsafePolicy::ReferencesWrappedAllFunctionsSafe
                     )
                     && smart_pointer_bridged_by_value(&tp.elem)
                 {
