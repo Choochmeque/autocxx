@@ -535,13 +535,6 @@ const fn which(range: bool) -> &'static str {
     }
 }
 
-fn path_name(ty: &Type) -> Option<QualifiedName> {
-    match ty {
-        Type::Path(typ) if typ.qself.is_none() => Some(QualifiedName::from_type_path(typ)),
-        _ => None,
-    }
-}
-
 fn is_cxx_vector(name: &QualifiedName) -> bool {
     name.segment_iter().eq(["cxx", "CxxVector"])
 }
@@ -559,7 +552,7 @@ fn resolve_range(
     for _ in 0..=apis.iter().count() {
         let name = match ty {
             Type::Array(_) => return Ok(FoundRange::Native),
-            Type::Path(_) => path_name(ty).expect("a path without a qualified self type"),
+            Type::Path(typ) if typ.qself.is_none() => QualifiedName::from_type_path(typ),
             _ => {
                 return Err(unsupported(
                     "is not a class, a typedef of one or a standard library container".into(),

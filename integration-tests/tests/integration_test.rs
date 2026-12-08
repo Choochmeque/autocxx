@@ -35909,6 +35909,45 @@ fn test_anonymous_namespace_alias_in_template_argument_binds() {
     );
 }
 
+/// Alias templates declared in an anonymous namespace, nested and as the
+/// argument of a template, in parameters and returns, bind as what they name.
+/// One which names its own parameter reaches autocxx as the alias, which C++
+/// cannot spell outside the header, and is refused with the reason.
+#[test]
+fn test_anonymous_namespace_alias_templates_bind() {
+    let hdr = indoc! {"
+        template <class T> struct Wrap { T value; };
+        namespace {
+            template <class T> using W = Wrap<T>;
+            template <class T> using Id = T;
+            template <class T> using IdW = W<Id<T>>;
+        }
+        inline W<int> make() { return W<int>{5}; }
+        inline int inspect(const W<int>& w) { return w.value; }
+        inline Wrap<IdW<int>> make_nested() { return Wrap<IdW<int>>{W<int>{7}}; }
+        inline int nested(const Wrap<IdW<int>>& w) { return w.value.value; }
+        inline Id<int> twice(Id<int> x) { return 2 * x; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::inspect(&ffi::make()), c_int(5));
+            assert_eq!(ffi::nested(&ffi::make_nested()), c_int(7));
+        },
+        &["make", "inspect", "make_nested", "nested"],
+        &[],
+    );
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["twice"],
+        &[],
+        &anonymous_namespace_refusal("(anonymous namespace)::Id"),
+    );
+}
+
 /// A named namespace whose name looks like the one bindgen invents for an
 /// anonymous namespace is an ordinary namespace.
 #[test]
@@ -81742,6 +81781,55 @@ fn test_iterable_typedefs_of_std_containers() {
             iterable_probe_absent(),
             Box::new(CppLineCount(&["struct ", "_autocxx_cursor_0x"], 2)),
         ])),
+        None,
+    );
+}
+
+/// A range named through a member typedef of a class template, spelled with
+/// a dependent qualified name, directly and through a typedef of it.
+#[test]
+fn test_iterable_range_through_dependent_member_typedef() {
+    let hdr = format!(
+        "{ITERABLE_ITEM}{}",
+        indoc! {"
+            class Grid {
+            public:
+                Grid() : cells_{Item(1), Item(2)} {}
+                const Item* begin() const { return cells_; }
+                const Item* end() const { return cells_ + 2; }
+            private:
+                Item cells_[2];
+            };
+            struct Source { typedef Grid range_type; };
+            template <typename T> struct Holder {
+                typedef typename T::range_type Range;
+            };
+            typedef Holder<Source>::Range HeldRange;
+            class Board {
+            public:
+                Board() {}
+                const Grid& grid() const { return grid_; }
+            private:
+                Grid grid_;
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let board = ffi::Board::new().within_unique_ptr();
+            let cells: Vec<i32> = board.grid().iter().map(|item| item.value().0).collect();
+            assert_eq!(cells, [1, 2]);
+        },
+        quote! {
+            generate!("Item")
+            generate!("Board")
+            iterable!("Holder<Source>::Range")
+            iterable!("HeldRange")
+        },
+        None,
+        Some(iterable_probe_absent()),
         None,
     );
 }
