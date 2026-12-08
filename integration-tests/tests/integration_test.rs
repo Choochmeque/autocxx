@@ -64647,6 +64647,189 @@ fn test_template_instantiation_base_is_fine_without_pod() {
     run_test("", hdr, rs, &["fx_Point2b"], &[]);
 }
 
+/// A class whose base is an instantiation of a class template which is in a
+/// `generate!` directive itself. The template used to be recorded as the base,
+/// from the field bindgen writes for the base subobject, and the upcast to it
+/// failed the whole block.
+#[test]
+fn test_instantiation_base_beside_its_generated_template() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        template <typename T> struct di_St { T t; uint32_t di_base_val() const { return 6; } };
+        class di_B2 : public di_St<int> { public: uint32_t di_bar() const { return 2; } };
+        inline std::unique_ptr<di_B2> di_make_b2() { return std::unique_ptr<di_B2>(new di_B2()); }
+    "};
+    let rs = quote! {
+        let b = ffi::di_make_b2();
+        assert_eq!(b.di_bar(), 2);
+    };
+    run_test("", hdr, rs, &["di_St", "di_B2", "di_make_b2"], &[]);
+}
+
+/// The notes on such a class name the instantiation, not the template.
+#[test]
+fn test_instantiation_base_notes_name_the_instantiation() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct di_St2 { T t; };
+        class di_B2n : public di_St2<int> { public: uint32_t di_bar() const { return 2; } };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["di_B2n"], &[], None),
+        None,
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "autocxx has not given this type a default constructor: it cannot tell whether \
+                 C++ provides one, because it does not understand its base class `di_St2<int>`, \
+                 a class template instantiation."
+                    .to_string(),
+                "These bindings leave out the members this class inherits from its base class \
+                 `di_St2<int>`, a class template instantiation: autocxx does not yet bind"
+                    .to_string(),
+            ]),
+            make_string_absence_finder(vec!["`di_St2`".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A `= default` constructor beside an instantiation base is withheld because
+/// autocxx cannot run C++'s rules for the class, not because C++ deletes it.
+#[test]
+fn test_defaulted_constructor_beside_instantiation_base_is_not_called_deleted() {
+    let hdr = indoc! {"
+        template <typename T> struct di_S3 { void di_foo1() {} };
+        struct di_A3 {};
+        class di_B3 : public di_S3<di_A3> { public: di_B3() = default; void di_bar() {} };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["di_B3"], &[], None),
+        None,
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "This special member function was declared =default, but autocxx cannot tell \
+                 whether C++ defines it or deletes it, because it does not understand a base \
+                 class autocxx cannot name (a class template instantiation, usually)."
+                    .to_string(),
+                "These bindings leave out the members this class inherits from a base class \
+                 autocxx cannot name"
+                    .to_string(),
+            ]),
+            make_string_absence_finder(vec!["define it as deleted".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A base instantiation with virtual functions, which bindgen writes as an
+/// opaque blob: the class binds and runs, and no note names bindgen's marker.
+#[test]
+fn test_instantiation_base_with_virtuals_blames_no_marker() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        template <typename T> class di_S4 {
+        public:
+            virtual int di_foo1() const { return 1; }
+            virtual ~di_S4() {}
+        };
+        class di_A4 {
+        public:
+            virtual void di_foo() const {}
+            virtual ~di_A4() {}
+        };
+        class di_B4 : public di_S4<di_A4> { public: uint32_t di_bar() const { return 4; } };
+        inline std::unique_ptr<di_B4> di_make_b4() { return std::unique_ptr<di_B4>(new di_B4()); }
+    "};
+    let rs = quote! {
+        let b = ffi::di_make_b4();
+        assert_eq!(b.di_bar(), 4);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["di_B4", "di_make_b4"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "These bindings leave out the members this class inherits from a base class \
+                 autocxx cannot name"
+                    .to_string(),
+            ]),
+            make_string_absence_finder(vec!["`__bindgen_marker".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A constructor the class declares with a body is bound beside an
+/// instantiation base, and reaches the base's members from C++.
+#[test]
+fn test_declared_constructor_beside_instantiation_base_runs() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct di_S6 { uint32_t di_base_val() const { return 5; } };
+        struct di_A6 {};
+        class di_B6 : public di_S6<di_A6> {
+        public:
+            di_B6() {}
+            uint32_t di_bar() const { return di_base_val() + 1; }
+        };
+    "};
+    let rs = quote! {
+        let b = ffi::di_B6::new().within_unique_ptr();
+        assert_eq!(b.di_bar(), 6);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["di_B6"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "These bindings leave out the members this class inherits from a base class \
+                 autocxx cannot name"
+                .to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// The control: a named base leaves the class its implicit constructor and
+/// its inherited members, with no note about instantiations.
+#[test]
+fn test_named_base_keeps_constructor_and_inherited_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct di_N5 { uint32_t di_base_val() const { return 5; } };
+        class di_C5 : public di_N5 { public: uint32_t di_bar() const { return 1; } };
+    "};
+    let rs = quote! {
+        let c = ffi::di_C5::new().within_unique_ptr();
+        assert_eq!(c.di_base_val(), 5);
+        assert_eq!(c.di_bar(), 1);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["di_N5", "di_C5"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "class template instantiation".to_string(),
+        ])])),
+        None,
+    );
+}
+
 /// A C++ reference member reaches the same arm under a different marker, so
 /// the same fix has to cover it: name the member, never
 /// `__bindgen_marker_Reference`.
