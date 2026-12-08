@@ -556,7 +556,9 @@ and binds the member functions its class template declares, so that an
 `ffi::Boba` can be made and asked to do things. `bindgen` tells `autocxx`
 nothing at all about a specialization, so that directive is you vouching for
 what it generates and your C++ compiler is the arbiter; see its documentation
-for what is claimed and for the members it cannot reach. Otherwise,
+for what is claimed and for the members it cannot reach. A class deriving from
+the instantiation gets those members and the constructor too; see
+[inherited member functions](#inherited-member-functions). Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
 extract data or otherwise deal with them.
 
@@ -1187,8 +1189,39 @@ being no cast to a private base to make.
 
 A class whose base is an instantiation of a class template, such as
 `class B : public S<A>`, binds its own members and any constructor it writes
-out in the C++ source. What it inherits from `S<A>` is not bound yet. Nor is a
-constructor which C++ declares for it implicitly or which is written
+out in the C++ source. What it inherits from `S<A>` is bound only once an
+[`instantiable!`](https://docs.rs/autocxx/latest/autocxx/macro.instantiable.html)
+directive names that instantiation, through a `concrete!` name or a typedef:
+
+```rust,ignore
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("B")
+    concrete!("S<A>", SA)
+    instantiable!("SA")
+}
+```
+
+`B` then gets the member functions the class template `S` declares, called
+through a pointer to member typed with that declaration, so a member the
+instantiation declares differently fails the C++ build rather than calling
+something else. So does a member whose body does not compile for `A`: the
+directive is your word that it does. A class deriving from `B` gets them too.
+`B` also gets the `new()` C++ gives it implicitly or as `= default`, since the
+directive vouches for a default constructor and a destructor of `S<A>`. It
+vouches for no copy or move constructor, so `B` gets none.
+
+Left out, each with a note in its place: a static member, a member whose
+signature mentions the template's parameter, one `B` hides by declaring the
+same name and one whose Rust name `B` already uses. Nothing is bound from an
+instantiation of a partial specialization or from an explicit specialization
+or instantiation, whose members need not be the ones the template declares.
+Nor is anything bound from a standard library template. The members of a named base beside the instantiation
+are still not bound on `B`.
+
+Without the directive, nothing inherited from `S<A>` is bound. Nor is a
+constructor which C++ declares for `B` implicitly or which is written
 `= default`: `autocxx` cannot tell whether C++ provides one without
 understanding the base. The generated type's documentation says so and names
 the base where it can. Write the constructor out (`B() {}`) or make one through
