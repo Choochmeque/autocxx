@@ -91,8 +91,11 @@ base's members; reach them through the base, as you reach their getters.
 
 Where the class already has something called `set_<name>` - a member function
 of its own or of a base, whatever its access, or another member whose getter
-has that name - that keeps the name and the member gets no setter. The getter's
-documentation says so.
+has that name - that keeps the name and the member gets no setter. So does a
+member whose setter would take a name the numbering of
+[overloads](cpp_functions.md#overloads---and-identifiers-ending-in-digits) may
+give: a member `x1` gets no setter beside a member function `set_x`, whose
+second overload is `set_x1`. The getter's documentation says why.
 
 ## Construction
 
