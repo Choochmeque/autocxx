@@ -1888,6 +1888,11 @@ pub struct SuperclassBinding {
     /// The superclass's binding hands back an `impl New`, where the trait
     /// deals in `UniquePtr`, so forwarding to it has to emplace the result.
     pub(crate) returns_new: bool,
+    /// The trait takes a smart pointer the method declares by rvalue
+    /// reference as a reference to it, which the superclass's binding, taking
+    /// an `impl RValueParam`, has no way to accept. The superclass then does
+    /// not implement its own traits.
+    pub(crate) takes_rvalue_reference_through_reference: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -56,7 +56,7 @@ use crate::{
         },
         CppEffectiveName, CppOriginalName,
     },
-    known_types::known_types,
+    known_types::{known_types, CxxGenericType},
     minisyn::{minisynize_punctuated, FnArg},
     parse_callbacks::{
         CallOperator, ConversionFunction, MemberFunctionTemplate, TemplateMemberFunction,
@@ -6001,7 +6001,20 @@ impl<'a> FnAnalyzer<'a> {
                 let exposes_raw_pointer = annotated_type.exposes_raw_pointer_to_cpp();
                 let has_buried_volatile =
                     annotated_type.unwritten_volatile == type_converter::UnwrittenVolatile::Deeper;
-                let new_ty = annotated_type.ty;
+                // A subclass's reference to a smart pointer the method takes by
+                // rvalue reference is not the pointer the type converter made
+                // of the `&&`.
+                let new_ty = if matches!(
+                    conversion,
+                    TypeConversionPolicy::Whole {
+                        cpp: WholeCppConversion::RValueReferenceThroughReference { .. },
+                        ..
+                    }
+                ) {
+                    Box::new(conversion.cxxbridge_type())
+                } else {
+                    annotated_type.ty
+                };
                 pt.pat = Box::new(new_pat.clone());
                 pt.ty = new_ty;
                 let requires_unsafe = if exposes_raw_pointer && !is_placement_return_destination {
@@ -6978,6 +6991,30 @@ impl<'a> FnAnalyzer<'a> {
                         PointerCppConversion::FromPtrToMove,
                         rust_conversion,
                     )
+                } else if is_rvalue_ref
+                    && matches!(
+                        sophistication,
+                        TypeConversionSophistication::SimpleForSubclasses
+                    )
+                    && smart_pointer_bridged_by_value(&tp.elem)
+                {
+                    // A subclass overriding a method which takes a smart
+                    // pointer by rvalue reference is handed a reference to
+                    // the caller's pointer, which cxx can carry, rather than
+                    // the pointer itself: the callee of a `T&&` takes the
+                    // pointer only if it moves from it.
+                    let is_const = !ptr_is_mut(&tp.mutability);
+                    let elem = &tp.elem;
+                    let ty: Type = if is_const {
+                        parse_quote! { &#elem }
+                    } else {
+                        parse_quote! { &mut #elem }
+                    };
+                    TypeConversionPolicy::whole(
+                        ty,
+                        WholeCppConversion::RValueReferenceThroughReference { is_const },
+                        WholeRustConversion::None,
+                    )
                 } else if is_rvalue_ref {
                     TypeConversionPolicy::whole(
                         (*tp.elem).clone(),
@@ -7596,6 +7633,18 @@ const fn special_member_to_string(special_member: SpecialMemberKind) -> &'static
         SpecialMemberKind::Destructor => "destructor",
         SpecialMemberKind::AssignmentOperator => "assignment operator",
     }
+}
+
+/// Whether cxx carries `ty` by value, as it does a `UniquePtr` or a
+/// `SharedPtr`, rather than only behind a reference or another pointer.
+pub fn smart_pointer_bridged_by_value(ty: &Type) -> bool {
+    let Type::Path(path) = ty else {
+        return false;
+    };
+    matches!(
+        known_types().cxx_generic_behavior(&QualifiedName::from_type_path(path)),
+        CxxGenericType::CppUniquePtr | CxxGenericType::CppSharedPtr
+    )
 }
 
 /// Whether exactly one path runs from `derived` up to `ancestor` through the
