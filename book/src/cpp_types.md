@@ -562,6 +562,14 @@ the instantiation gets those members and the constructor too; see
 to make these types more useful, you might have to add extra C++ functions to
 extract data or otherwise deal with them.
 
+If you already use `instantiable!`, note what it now does beyond the
+instantiation itself: a class deriving from an instantiation it names gets the
+member functions bound on the instantiation and, where the rules for inherited
+members allow, `new()`. The class gets no member the instantiation does not
+have bound, so your C++ build compiles the same member bodies as before. A
+method of that name which your own Rust `impl` block gives the class now
+clashes with the generated one.
+
 An instantiation with `begin` and `end` can also be walked from Rust: see
 [Iterating C++ ranges](iteration.md).
 
@@ -1212,13 +1220,22 @@ directive is your word that it does. A class deriving from `B` gets them too.
 directive vouches for a default constructor and a destructor of `S<A>`. It
 vouches for no copy or move constructor, so `B` gets none.
 
-Left out, each with a note in its place: a static member, a member whose
+Left out, each with a note in its place: a member not bound on `SA` itself
+(one `block_functions!` names there, say), a static member, a member whose
 signature mentions the template's parameter, one `B` hides by declaring the
-same name and one whose Rust name `B` already uses. Nothing is bound from an
+same name and one whose Rust name `B` already uses. So is a name two
+instantiation bases of `B` both declare, which C++ finds ambiguous on `B`.
+`B` gets nothing from an instantiation it holds more than once, whatever the
+access or virtuality of the paths to each copy, nor from one it reaches only
+through a virtual base. Nothing is bound from an
 instantiation of a partial specialization or from an explicit specialization
 or instantiation, whose members need not be the ones the template declares.
 Nor is anything bound from a standard library template. The members of a named base beside the instantiation
 are still not bound on `B`.
+
+`throws!` designates an inherited member under the instantiation's names,
+its typedefs included, and under `B`'s: `throws!("SA::f")` and
+`throws!("B::f")` each make `B`'s `f` fallible.
 
 Without the directive, nothing inherited from `S<A>` is bound. Nor is a
 constructor which C++ declares for `B` implicitly or which is written
