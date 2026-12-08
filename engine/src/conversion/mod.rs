@@ -73,6 +73,7 @@ use self::{
         replace_hopeless_typedef_targets,
         statics::{expose_statics, function_pointer_variables},
         tdef::convert_typedef_targets,
+        type_converter::{enclosing_scopes, find_class_templates},
     },
     api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
@@ -263,10 +264,7 @@ impl<'a> BridgeConverter<'a> {
                 // analysis and garbage collection drop that context, but the
                 // Rust codegen needs it to repair the bindgen mod.
                 let names_duplicated_by_bindgen = find_names_duplicated_by_bindgen(&apis);
-                let parsed_cpp_names = apis
-                    .iter()
-                    .filter_map(|api| Some((api.name().clone(), api.cpp_name()?.clone())))
-                    .collect();
+                let parsed_cpp_names = parsed_cpp_names(&apis, parse_callback_results);
                 let shadowed_classes = shadowed_types
                     .iter()
                     .filter(|name| {
@@ -602,6 +600,24 @@ pub struct RsCodegenInputs<'a> {
     pub(crate) exception_classes: &'a ExceptionClasses,
     /// See [`iterables::Iterables`].
     pub(crate) iterables: &'a iterables::Iterables,
+}
+
+/// The C++ name of each item in `apis` which C++ resolves from the global
+/// scope by that name: not one a class template encloses, whose members C++
+/// only names through one of its specializations.
+fn parsed_cpp_names(
+    apis: &ApiVec<NullPhase>,
+    parse_callback_results: &ParseCallbackResults,
+) -> HashMap<QualifiedName, CppOriginalName> {
+    let class_templates = find_class_templates(apis, parse_callback_results);
+    apis.iter()
+        .filter_map(|api| Some((api.name(), api.cpp_name()?)))
+        .filter(|(name, cpp_name)| {
+            !enclosing_scopes(name.get_namespace(), cpp_name.for_original_name_map())
+                .any(|scope| class_templates.contains(&scope))
+        })
+        .map(|(name, cpp_name)| (name.clone(), cpp_name.clone()))
+        .collect()
 }
 
 /// The names which bindgen defined more than once, and which `ApiVec` therefore
