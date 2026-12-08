@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4c1c38ca.js";
+            window.path_to_searchindex_js = "searchindex-f9a6cd07.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1294,6 +1294,15 @@ nothing and the member is bound as usual.</p>
 its own. That is how C++ reaches a member of a <em>private</em> base and how it widens
 the access of a protected one, so its call is made on the object itself - there
 being no cast to a private base to make.</p>
+<p>A class whose base is an instantiation of a class template, such as
+<code>class B : public S&lt;A&gt;</code>, binds its own members and any constructor it writes
+out in the C++ source. What it inherits from <code>S&lt;A&gt;</code> is not bound yet. Nor is a
+constructor which C++ declares for it implicitly or which is written
+<code>= default</code>: <code>autocxx</code> cannot tell whether C++ provides one without
+understanding the base. The generated type’s documentation says so and names
+the base where it can. Write the constructor out (<code>B() {}</code>) or make one through
+a C++ factory function. Reach an inherited member through a C++ function which
+takes the class.</p>
 <h2 id="abstract-types"><a class="header" href="#abstract-types">Abstract types</a></h2>
 <p><code>autocxx</code> does not allow instantiation of abstract types<sup class="footnote-reference" id="fr-abstract-1"><a href="#footnote-abstract">5</a></sup> (aka types with pure virtual methods).</p>
 <p>An abstract type also needs a virtual destructor before <code>autocxx</code> offers Rust a
