@@ -91074,6 +91074,60 @@ fn test_subclass_refuses_inherited_pure_virtuals_it_cannot_override() {
     }
 }
 
+/// An inherited overload whose Rust name in its base is the name of another
+/// member of the superclass, declared there or inherited from another base,
+/// refuses the directive: the superclass numbers its own bindings of the
+/// overloads, so its binding of that name is the other member, which the
+/// trait item would call.
+#[test]
+fn test_subclass_refuses_inherited_overload_named_as_another_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct ion_A {
+            virtual ~ion_A() {}
+            virtual uint32_t f() const = 0;
+            virtual uint32_t f(uint32_t k) const = 0;
+        };
+        struct ion_Own : ion_A {
+            ion_Own() {}
+            uint32_t f1(uint32_t k) const { return k + 99; }
+        };
+        struct ion_Other {
+            virtual ~ion_Other() {}
+            uint32_t f1() const { return 98; }
+        };
+        struct ion_Beside : ion_A, ion_Other {
+            ion_Beside() {}
+        };
+    "};
+    for superclass in ["ion_Own", "ion_Beside"] {
+        let subclass = quote::format_ident!("Rust{}", superclass);
+        let methods = quote::format_ident!("{}_methods", superclass);
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            quote! {
+                generate!("ion_A")
+                generate!(#superclass)
+                subclass!(#superclass, #subclass)
+            },
+            Some(quote! {
+                use autocxx::subclass::CppSubclass;
+                use ffi::#methods;
+                #[autocxx::subclass::subclass]
+                pub struct #subclass {}
+                impl #methods for #subclass {}
+            }),
+            &[
+                &format!("The 'subclass' directive for 'Rust{superclass}' cannot be obeyed"),
+                "the pure virtual method f,",
+                &format!("or of another member C++ name lookup finds in {superclass}"),
+            ],
+        );
+    }
+}
+
 /// The scaffold for the tests of subclasses of a class inheriting virtuals
 /// which are not pure: those stay the superclass's, as before.
 fn inherited_kept_test(hdr: &str, rs: TokenStream, directives: TokenStream, extra: TokenStream) {
