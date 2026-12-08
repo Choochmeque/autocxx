@@ -11,6 +11,7 @@ use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::parse::CppRefQualifier;
 use crate::conversion::{ConvertErrorFromCpp, CppEffectiveName};
 use crate::minisyn::Ident;
+use crate::vendored_bindgen::callbacks::ComparisonOperator;
 use crate::{
     conversion::{
         api::SubclassName,
@@ -1209,6 +1210,11 @@ pub enum CppFunctionBody {
     ConversionFunctionCall {
         target: String,
     },
+    /// A comparison of the receiver with the argument, written as the infix
+    /// expression `receiver == arg`: what reaches a comparison operator C++
+    /// declares outside the class, a hidden friend included, which only
+    /// argument-dependent lookup finds, and a defaulted one.
+    ComparisonOperatorCall(ComparisonOperator),
     /// A call to one member of an overload set a base declares, inherited by
     /// the receiver's class: through a pointer to member whose type is that
     /// member's own as C++ declares it, applied to the receiver cast to the

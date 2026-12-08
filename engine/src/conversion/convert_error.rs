@@ -552,6 +552,20 @@ pub enum ConvertErrorFromCpp {
     CallOperatorNotBound(#[source] Box<Self>),
     #[error("autocxx does not let a Rust subclass override a call operator: the C++ peer class would have to declare it as `operator()`, which autocxx does not write. The subclass gets no override for it, and the superclass's own implementation stands where it has one.")]
     OverrideOfCallOperator,
+    #[error("C++ declares {0} here, and bindgen generated no function for it, so autocxx has nothing to bind: it is deleted, or bindgen declined it. Add a named C++ method which does what the operator does, and bind that instead.")]
+    ComparisonOperator(String),
+    #[error("C++ declares {operator} here, which autocxx cannot bind: {reason} Add a named C++ method which does what the operator does, and bind that instead.")]
+    ComparisonOperatorNotBound {
+        operator: String,
+        #[source]
+        reason: Box<Self>,
+    },
+    #[error("C++ declares {operator} here, which autocxx binds as {name}, but the class has a member of that name already, which keeps it. Rename one of them in C++, or add a named C++ method which does what the operator does, and bind that instead.")]
+    ComparisonOperatorNameTaken { operator: String, name: String },
+    #[error("C++ declares a three-way comparison operator, operator<=>, here, which autocxx does not bind: it returns a class of the standard library. The comparison operators C++ declares beside it are bound, as operator_eq, operator_lt and the like; C++20 rewrites the others from operator<=>, and autocxx does not.")]
+    ThreeWayComparisonOperator,
+    #[error("autocxx does not let a Rust subclass override a comparison operator: the C++ peer class would have to declare it under its C++ name, `operator==` or the like, which autocxx does not write. The subclass gets no override for it, and the superclass's own implementation stands where it has one.")]
+    OverrideOfComparisonOperator,
     #[error("This member function of a class template has a signature which mentions a template parameter, and bindgen reports nothing about a specialization, so autocxx has no way to know what that parameter became in this instantiation. Only the members whose signatures mention no template parameter can be generated for an instantiation. See https://github.com/google/autocxx/issues/723.")]
     TemplateMemberWithDependentSignature,
     #[error("bindgen generated multiple different APIs (functions/types) with this name. autocxx doesn't know how to disambiguate them, so we won't generate bindings for any of them.")]

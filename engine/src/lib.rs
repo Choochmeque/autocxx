@@ -770,6 +770,11 @@ impl IncludeCppEngine {
             // what a note stands on for one bindgen did not generate.
             .generate_call_operators(true)
             .report_call_operators(true)
+            // The comparison operators: members, and non-members whose first
+            // parameter is a class, which autocxx binds as methods of that
+            // class named for the comparison. The report says which functions
+            // those are, and which operators got none, `operator<=>` always.
+            .generate_comparison_operators(true)
             // A comparison operator declared over an enum replaces the
             // built-in one std::less and std::equal_to would call, so a map
             // keyed by that enum gets no get.

@@ -2203,6 +2203,22 @@ impl<'a> CppCodeGenerator<'a> {
                     false,
                 )
             }
+            // Infix, so that argument-dependent lookup finds a hidden friend.
+            // The analysis makes every such body a method's, so the operands
+            // are the receiver and the one argument.
+            CppFunctionBody::ComparisonOperatorCall(operator) => {
+                let infix = crate::parse_callbacks::comparison_operator_cpp_name(*operator)
+                    .trim_start_matches("operator");
+                (
+                    receiver
+                        .iter()
+                        .chain(std::iter::once(&arg_list))
+                        .map(|operand| format!("({operand})"))
+                        .join(&format!(" {infix} ")),
+                    String::new(),
+                    false,
+                )
+            }
             // The receiver has already been converted to whatever C++ needs to
             // read a member off it, which for the `const T&` an accessor takes
             // is `(*autocxx_gen_this)`.
