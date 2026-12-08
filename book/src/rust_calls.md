@@ -119,7 +119,7 @@ which can't be overridden refuses the `subclass!` directive, naming it and the
 reason: one taking a `std::function`, for instance, or one which C++ finds in
 two bases of the superclass, or in a base the superclass doesn't reach through
 exactly one public path, or one whose Rust name is already that of another
-virtual method in the trait.
+virtual method in the trait or of another member of the superclass.
 
 ## Subclass ownership
 
