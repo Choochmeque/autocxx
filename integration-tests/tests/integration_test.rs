@@ -2081,6 +2081,84 @@ fn test_field_setter_withheld_where_the_name_is_taken() {
     );
 }
 
+/// A setter is a method, so its name is no free function's: overloads of a
+/// free function called `set_x` keep the names they had without the setter of
+/// a member `x1`.
+#[test]
+fn test_field_setter_leaves_free_overload_names_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Bob {
+            std::string name;
+            uint32_t x1 = 0;
+        };
+        inline uint32_t set_x(uint32_t value) { return value; }
+        inline uint32_t set_x(double value) { return static_cast<uint32_t>(value) + 1; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::set_x(3), 3);
+        assert_eq!(ffi::set_x1(3.0), 4);
+    };
+    run_test("", hdr, rs, &["Bob", "set_x"], &[]);
+}
+
+/// A setter never takes the name an overload of a member function gets by
+/// numbering, whether the class declares the overloads or imports them from a
+/// base: `set_x` and `set_x1` keep calling the C++ overloads, and the member
+/// `x1` gets no setter.
+#[test]
+fn test_field_setter_withheld_where_an_overload_is_numbered_into_its_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Base {
+            void set_x(uint32_t v) { last = v; }
+            void set_x(double v) { last = static_cast<uint32_t>(v) + 100; }
+            uint32_t get_last() const { return last; }
+            uint32_t last = 0;
+        };
+        struct Derived : public Base {
+            std::string name;
+            uint32_t x1 = 0;
+        };
+        struct Bob {
+            void set_x(uint32_t v) { x1 = v; }
+            void set_x(double v) { x1 = static_cast<uint32_t>(v) + 10; }
+            std::string name;
+            uint32_t x1 = 0;
+        };
+    "};
+    let rs = quote! {
+        let mut b = ffi::Bob::new().within_unique_ptr();
+        b.pin_mut().set_x(3);
+        assert_eq!(b.x1(), 3);
+        b.pin_mut().set_x1(3.0);
+        assert_eq!(b.x1(), 13);
+        let mut d = ffi::Derived::new().within_unique_ptr();
+        d.pin_mut().set_x(4);
+        assert_eq!(d.get_last(), 4);
+        d.pin_mut().set_x1(4.0);
+        assert_eq!(d.get_last(), 104);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Bob", "Derived"], &[], None),
+        None,
+        Some(make_string_finder(
+            [
+                "no setter: `set_x1` could be the name of a numbered overload of `Bob::set_x`",
+                "no setter: `set_x1` could be the name of a numbered overload of `Derived::set_x`",
+            ]
+            .map(std::string::ToString::to_string)
+            .to_vec(),
+        )),
+        None,
+    );
+}
+
 /// Members C++ cannot assign, or which a setter would have to take by
 /// reference, get none: a `const` member (through an alias too), a reference,
 /// an array, a class-typed member, a `std::nullptr_t`, a function pointer, a
