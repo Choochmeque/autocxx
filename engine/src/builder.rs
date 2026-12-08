@@ -363,8 +363,12 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// Returns a [`BuilderError`] when the Rust file cannot be parsed or holds
     /// no `include_cpp!` block, when generating the bindings fails, when the
     /// output directories or generated files cannot be written, when two
-    /// blocks would write the same files or when the linked cxx and cxx-gen
-    /// name their symbols differently.
+    /// blocks would write the same files, when the linked cxx and cxx-gen
+    /// name their symbols differently or when [`custom_gendir`] is not valid
+    /// UTF-8 or is relative to a current directory which cannot be read. The
+    /// last two are [`BuilderError::UnableToCreateDirectory`].
+    ///
+    /// [`custom_gendir`]: Self::custom_gendir
     pub fn build(self) -> Result<BuilderBuild, BuilderError> {
         self.build_listing_files().map(|r| r.0)
     }
@@ -384,9 +388,12 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
             .collect::<Vec<_>>();
         rust_version_check();
         cxx_version_check()?;
-        let gen_location_strategy = self
-            .custom_gendir
-            .map_or_else(FileLocationStrategy::new, FileLocationStrategy::Custom);
+        let gen_location_strategy = match self.custom_gendir {
+            None => FileLocationStrategy::new(),
+            Some(gendir) => {
+                FileLocationStrategy::Custom(gendir_for_macro(gendir, std::env::current_dir)?)
+            }
+        };
         let incdir = gen_location_strategy.get_include_dir();
         ensure_created(&incdir)?;
         let cxxdir = gen_location_strategy.get_cxx_dir();
@@ -524,6 +531,37 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
             Ok(BuilderSuccess(builder, generated_rs, generated_cpp))
         }
     }
+}
+
+/// `gendir` in the form `set_cargo_env_vars_for_build` passes on to the
+/// `include_cpp!` macro: absolute because `include!` resolves a relative path
+/// against the source file; valid UTF-8 because cargo passes it as text.
+fn gendir_for_macro(
+    gendir: PathBuf,
+    current_dir: impl FnOnce() -> std::io::Result<PathBuf>,
+) -> Result<PathBuf, BuilderError> {
+    let gendir = if gendir.is_relative() {
+        match current_dir() {
+            Ok(current_dir) => current_dir.join(gendir),
+            Err(err) => {
+                let err = std::io::Error::new(
+                    err.kind(),
+                    format!("custom_gendir is relative but the current directory it is relative to could not be read ({err}). Give an absolute custom_gendir."),
+                );
+                return Err(BuilderError::UnableToCreateDirectory(err, gendir));
+            }
+        }
+    } else {
+        gendir
+    };
+    if gendir.to_str().is_none() {
+        let err = std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "custom_gendir is not valid UTF-8. Cargo can only pass a UTF-8 path on to the include_cpp! macro, so give a custom_gendir whose path is valid UTF-8.",
+        );
+        return Err(BuilderError::UnableToCreateDirectory(err, gendir));
+    }
+    Ok(gendir)
 }
 
 fn ensure_created(dir: &Path) -> Result<(), BuilderError> {
@@ -714,5 +752,74 @@ mod clang_arg_tests {
             builder.extra_clang_args,
             ["-DFIRST", "-std=c++14", "-DSECOND", "-std=c++17"]
         );
+    }
+}
+
+#[cfg(test)]
+mod gendir_tests {
+    use super::{gendir_for_macro, BuilderError};
+    use std::path::PathBuf;
+
+    fn absolute() -> PathBuf {
+        PathBuf::from(if cfg!(windows) {
+            "C:\\autocxx\\gen"
+        } else {
+            "/autocxx/gen"
+        })
+    }
+
+    fn no_current_dir() -> std::io::Result<PathBuf> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the current directory was removed",
+        ))
+    }
+
+    #[test]
+    fn relative_gendir_is_made_absolute() {
+        let gendir = gendir_for_macro(PathBuf::from("gen"), || Ok(absolute()))
+            .map_err(|err| err.to_string());
+        assert_eq!(gendir, Ok(absolute().join("gen")));
+    }
+
+    #[test]
+    fn absolute_gendir_does_not_need_the_current_directory() {
+        let gendir = gendir_for_macro(absolute(), no_current_dir).map_err(|err| err.to_string());
+        assert_eq!(gendir, Ok(absolute()));
+    }
+
+    #[test]
+    fn unreadable_current_directory_is_reported() {
+        let err = gendir_for_macro(PathBuf::from("gen"), no_current_dir)
+            .expect_err("a relative gendir needs the current directory");
+        assert!(
+            matches!(&err, BuilderError::UnableToCreateDirectory(_, dir) if dir.as_path() == std::path::Path::new("gen")),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("could not create a directory gen: custom_gendir is relative"),
+            "{message}"
+        );
+        assert!(
+            message.contains("the current directory was removed"),
+            "{message}"
+        );
+    }
+
+    /// Only Unix can build a path which is not valid UTF-8 from bytes.
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_gendir_is_reported() {
+        use std::os::unix::ffi::OsStrExt;
+        let gendir = PathBuf::from(std::ffi::OsStr::from_bytes(b"/autocxx-gen-\xff"));
+        let err = gendir_for_macro(gendir, no_current_dir).expect_err("cargo cannot pass the path");
+        assert!(
+            matches!(err, BuilderError::UnableToCreateDirectory(..)),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains("/autocxx-gen-\u{fffd}"), "{message}");
+        assert!(message.contains("not valid UTF-8"), "{message}");
     }
 }

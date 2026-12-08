@@ -41,3 +41,6 @@ features = ["full", "extra-traits"]
 
 [features]
 reproduction_case = []
+
+[dev-dependencies]
+tempfile = "3.10"
