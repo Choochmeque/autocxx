@@ -27253,6 +27253,67 @@ fn test_use_pod_typedef_chain_with_allowpod() {
     run_test("", hdr, rs, &[], &["Herbert"]);
 }
 
+/// The C idiom `typedef struct _Bob { ... } Bob;` with both names bound as
+/// plain data. `Bob` is generated as an alias of `_Bob`, so a value built
+/// through either name passes by value where the other is expected.
+#[test]
+fn test_use_pod_typedef_struct_tag() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef struct _Bob {
+            uint32_t a;
+            uint32_t b;
+        } Bob;
+        inline uint32_t take_bob(Bob bob) { return bob.a * 10 + bob.b; }
+        inline uint32_t take_tagged_bob(_Bob bob) { return bob.a * 100 + bob.b; }
+    "};
+    let rs = quote! {
+        let bob = ffi::Bob { a: 1, b: 2 };
+        let tagged: ffi::_Bob = ffi::_Bob { a: 3, b: 4 };
+        let same: ffi::_Bob = bob;
+        assert_eq!(same.a, 1);
+        assert_eq!(ffi::take_bob(tagged), 34);
+        assert_eq!(ffi::take_tagged_bob(same), 102);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["take_bob", "take_tagged_bob"],
+        &["_Bob", "Bob"],
+    );
+}
+
+/// As above, with the struct and the typedef declared separately.
+#[test]
+fn test_use_pod_typedef_struct_tag_split() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct _Bob {
+            uint32_t a;
+            uint32_t b;
+        };
+        typedef struct _Bob Bob;
+        inline uint32_t take_bob(Bob bob) { return bob.a * 10 + bob.b; }
+        inline uint32_t take_tagged_bob(_Bob bob) { return bob.a * 100 + bob.b; }
+    "};
+    let rs = quote! {
+        let bob = ffi::Bob { a: 1, b: 2 };
+        let tagged: ffi::_Bob = ffi::_Bob { a: 3, b: 4 };
+        let same: ffi::_Bob = bob;
+        assert_eq!(same.a, 1);
+        assert_eq!(ffi::take_bob(tagged), 34);
+        assert_eq!(ffi::take_tagged_bob(same), 102);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["take_bob", "take_tagged_bob"],
+        &["_Bob", "Bob"],
+    );
+}
+
 #[test]
 fn test_typedef_chain_field_in_pod_struct() {
     let hdr = indoc! {"
