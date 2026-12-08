@@ -175,6 +175,29 @@ pub enum InstantiationBaseMembers {
     Standard,
 }
 
+impl InstantiationBaseMembers {
+    /// Why nothing is bound, for one which binds nothing.
+    #[must_use]
+    pub const fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Bound => None,
+            Self::NotPublic => Some("it is not a public base, so they are out of reach"),
+            Self::PartialSpecialization => Some(
+                "it is instantiated from a partial specialization, whose members are not the ones \
+                 the class template declares",
+            ),
+            Self::ExplicitSpecialization => Some(
+                "it is an explicit specialization or instantiation, which autocxx cannot tell \
+                 apart. An explicit specialization declares members of its own",
+            ),
+            Self::Standard => Some(
+                "it is a standard library template, whose instantiations autocxx binds through \
+                 their own surface if at all",
+            ),
+        }
+    }
+}
+
 /// Names the bases [`PodAnalysis::has_unnamed_base`] stands for, for a note:
 /// by `spelled`, [`PodAnalysis::instantiation_bases`], where there are any.
 pub fn describe_instantiation_bases(spelled: &[String]) -> String {

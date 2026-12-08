@@ -21,20 +21,30 @@
 //! compile rather than calling something else.
 
 use indexmap::map::IndexMap as HashMap;
+use indexmap::set::IndexSet as HashSet;
 use syn::Type;
 
-use super::{instantiated_template, FnAnalyzer, FnPrePhase1};
+use super::{
+    function_wrapper::{CppFunctionBody, CppFunctionKind},
+    ideal_rust_name, instantiated_template, signature_check, template_member_function, FnAnalysis,
+    FnAnalyzer, FnKind, FnPrePhase1, ReceiverMutability, TypeConversionSophistication,
+};
 use crate::{
     conversion::{
         analysis::pod::{
             InstantiationBaseMembers, InstantiationBaseUse, InstantiationBaseUses, PodAnalysis,
         },
-        api::Api,
+        api::{Api, ApiName, FuncToConvert},
         apivec::ApiVec,
+        convert_error::InstantiationMemberWithheld,
+        ConvertErrorFromCpp, CppOriginalName,
     },
+    known_types::known_types,
     parse_callbacks::InstantiationBase,
-    types::QualifiedName,
-    vendored_bindgen::callbacks::InstantiationKind,
+    types::{make_ident, QualifiedName},
+    vendored_bindgen::callbacks::{
+        Explicitness, InstantiationKind, MethodKind as CppMethodKind, Visibility as CppVisibility,
+    },
 };
 
 /// An `instantiable!` concrete type, as a base names it.
@@ -45,11 +55,23 @@ struct Instantiable<'a> {
     template: Option<QualifiedName>,
 }
 
+/// One member a class inherits from an instantiation.
+enum Member {
+    Bind(ApiName, Box<FuncToConvert>),
+    /// The class, the member's identifier, its C++ name and why.
+    Withhold(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp),
+}
+
 impl FnAnalyzer<'_> {
-    /// Record on each class with a base which is a class template
-    /// instantiation an `instantiable!` directive names what that directive
-    /// does for it; see the module documentation. A class no such directive
-    /// reaches is left as it was.
+    /// Bind on each class the member functions it inherits from a class
+    /// template instantiation which an `instantiable!` directive names. Record
+    /// on the class what the directive did; see the module
+    /// documentation. A class no such directive reaches is left as it was.
+    ///
+    /// Runs after the class's own methods and those it imports from named
+    /// bases are named. An inherited member whose Rust name is already taken
+    /// there is withheld with a note rather than numbered, so none of those
+    /// names moves.
     pub(super) fn add_instantiation_base_members(
         &mut self,
         apis: ApiVec<FnPrePhase1>,
@@ -61,7 +83,62 @@ impl FnAnalyzer<'_> {
         if uses.is_empty() {
             return apis;
         }
-        apis.into_iter()
+        let mut members = Vec::new();
+        let classes: Vec<QualifiedName> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::Struct { name, .. } if self.may_import_into(&name.name) => {
+                    Some(name.name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for derived in &classes {
+            for (base, path) in self.reached_instantiation_bases(derived, &uses) {
+                // A member any class on the way declares hides the inherited
+                // one.
+                let mut declared = declared_names(&apis, derived);
+                for between in &path {
+                    declared.extend(declared_names(&apis, between));
+                }
+                self.inherited_members(derived, base, &declared, &apis, &mut members);
+            }
+        }
+        // Reserved now, after the check and before any is numbered: an
+        // overload set of the template is one name, which the check found
+        // free.
+        for member in &members {
+            if let Member::Bind(name, fun) = member {
+                if let Some(derived) = &fun.self_ty {
+                    let ideal = ideal_rust_name(
+                        name.name.get_final_item().to_string(),
+                        name.cpp_name_if_present(),
+                    );
+                    self.reserve_on(derived, &ideal);
+                }
+            }
+        }
+        let mut results = apis;
+        let mut notes = Vec::new();
+        for member in members {
+            match member {
+                Member::Bind(name, fun) => {
+                    self.analyze_and_add(
+                        &name,
+                        fun,
+                        &mut results,
+                        TypeConversionSophistication::Regular,
+                        None,
+                    );
+                }
+                Member::Withhold(derived, ident, cpp_name, err) => {
+                    notes.push((derived, ident, cpp_name, err));
+                }
+            }
+        }
+        self.add_declined_notes(&mut results, notes);
+        results
+            .into_iter()
             .map(|api| match api {
                 Api::Struct {
                     name,
@@ -143,6 +220,52 @@ impl FnAnalyzer<'_> {
         uses_by_class
     }
 
+    /// Each instantiation whose members `derived` inherits, with the classes
+    /// between them: a base of its own, or one reached through public,
+    /// non-virtual named bases. One reached along two paths is two
+    /// subobjects, whose members C++ will not call on `derived`. It is left
+    /// out.
+    fn reached_instantiation_bases<'u>(
+        &self,
+        derived: &QualifiedName,
+        uses: &'u HashMap<QualifiedName, InstantiationBaseUses>,
+    ) -> Vec<(&'u InstantiationBaseUse, Vec<QualifiedName>)> {
+        let mut found: Vec<(&InstantiationBaseUse, Vec<QualifiedName>)> = Vec::new();
+        let mut stack = vec![(derived.clone(), Vec::new())];
+        while let Some((class, path)) = stack.pop() {
+            if let Some(class_uses) = uses.get(&class) {
+                found.extend(
+                    class_uses
+                        .uses
+                        .iter()
+                        .filter(|base| base.members == InstantiationBaseMembers::Bound)
+                        .map(|base| (base, path.clone())),
+                );
+            }
+            let Some(reported) = self.parse_callback_results.get_bases(&class) else {
+                continue;
+            };
+            for base in reported
+                .named
+                .iter()
+                .filter(|base| base.is_public && !base.is_virtual)
+            {
+                if base.name == *derived || path.contains(&base.name) {
+                    continue;
+                }
+                let mut next = path.clone();
+                next.push(base.name.clone());
+                stack.push((base.name.clone(), next));
+            }
+        }
+        let mut reached: HashMap<&QualifiedName, usize> = HashMap::new();
+        for (base, _) in &found {
+            *reached.entry(&base.concrete).or_default() += 1;
+        }
+        found.retain(|(base, _)| reached.get(&base.concrete) == Some(&1));
+        found
+    }
+
     /// The `instantiable!` concrete type `base` is, if it is one.
     fn instantiable_named_by<'i>(
         &self,
@@ -162,6 +285,182 @@ impl FnAnalyzer<'_> {
             .iter()
             .find(|instantiable| *instantiable.name == found)
     }
+
+    /// Whether a method may be added to `class`, as for the members it
+    /// inherits from a named base: see `add_inherited_member_imports`.
+    fn may_import_into(&self, class: &QualifiedName) -> bool {
+        self.is_on_allowlist(class)
+            && !self.is_generic_type(class)
+            && !self.types_in_anonymous_namespace.contains(class)
+            && known_types().is_cxx_acceptable_receiver(class)
+    }
+
+    /// Each member function `derived` inherits from `base`, to be bound or
+    /// withheld.
+    fn inherited_members(
+        &self,
+        derived: &QualifiedName,
+        base: &InstantiationBaseUse,
+        declared: &HashSet<String>,
+        apis: &ApiVec<FnPrePhase1>,
+        members: &mut Vec<Member>,
+    ) {
+        let Some(template) = apis.iter().find_map(|api| match api {
+            Api::ConcreteType {
+                name,
+                rs_definition,
+                cpp_definition,
+                ..
+            } if name.name == base.concrete => {
+                instantiated_template(rs_definition.as_deref(), cpp_definition)
+            }
+            _ => None,
+        }) else {
+            return;
+        };
+        let Some(template_members) = self.template_member_functions.get(&template) else {
+            return;
+        };
+        let mut idents: HashSet<String> = HashSet::new();
+        for member in template_members {
+            if !matches!(member.visibility, CppVisibility::Public)
+                || matches!(member.explicitness, Some(Explicitness::Deleted))
+                || matches!(
+                    member.kind,
+                    CppMethodKind::Constructor
+                        | CppMethodKind::Destructor
+                        | CppMethodKind::VirtualDestructor { .. }
+                )
+            {
+                continue;
+            }
+            // Only has to be unique and an identifier: the Rust name comes
+            // from the C++ name.
+            let stem = format!(
+                "{}_{}_{}",
+                derived.get_final_item(),
+                base.concrete.get_final_item(),
+                member.name
+            );
+            let mut ident = stem.clone();
+            let mut suffix = 1;
+            while !idents.insert(ident.clone()) {
+                ident = format!("{stem}{suffix}");
+                suffix += 1;
+            }
+            let cpp_name = CppOriginalName::from_template_member_function_name(&member.name);
+            let rust_name = ideal_rust_name(ident.clone(), Some(&cpp_name));
+            let withheld = if declared.contains(&member.name) {
+                Some(InstantiationMemberWithheld::Hidden)
+            } else if self.is_method_name_taken(derived, &rust_name) {
+                Some(InstantiationMemberWithheld::NameTaken)
+            } else if matches!(member.kind, CppMethodKind::Static) {
+                Some(InstantiationMemberWithheld::Static)
+            } else {
+                None
+            };
+            let withhold =
+                |err| Member::Withhold(derived.clone(), ident.clone(), cpp_name.clone(), err);
+            let base_err = |reason| ConvertErrorFromCpp::InheritedFromInstantiationWithheld {
+                base: base.base.clone(),
+                reason,
+            };
+            if let Some(reason) = withheld {
+                members.push(withhold(base_err(reason)));
+                continue;
+            }
+            match template_member_function(derived, member, make_ident(&ident), &cpp_name) {
+                Ok(mut fun) => {
+                    fun.synthesized_this_type = Some(derived.clone());
+                    // A member of the base: it overrides nothing on this class.
+                    fun.virtualness = None;
+                    fun.special_member = None;
+                    fun.synthetic_cpp = Some((
+                        CppFunctionBody::InheritedOverloadCall {
+                            base: base.concrete.clone(),
+                            base_cpp_spelling: base.base.clone(),
+                            method: cpp_name.to_effective_name(),
+                            receiver_mutability: if member.is_const {
+                                ReceiverMutability::Const
+                            } else {
+                                ReceiverMutability::Mutable
+                            },
+                            signature: None,
+                        },
+                        CppFunctionKind::Method,
+                    ));
+                    members.push(Member::Bind(
+                        ApiName::new_with_cpp_name(
+                            derived.get_namespace(),
+                            make_ident(&ident),
+                            Some(cpp_name),
+                        ),
+                        fun,
+                    ));
+                }
+                Err(ConvertErrorFromCpp::TemplateMemberWithDependentSignature) => {
+                    members.push(withhold(base_err(
+                        InstantiationMemberWithheld::DependentSignature,
+                    )));
+                }
+                Err(err) => members.push(withhold(err)),
+            }
+        }
+    }
+
+    fn is_method_name_taken(&self, class: &QualifiedName, name: &str) -> bool {
+        self.overload_trackers_by_mod
+            .get(class.get_namespace())
+            .is_some_and(|tracker| tracker.is_method_name_taken(class.get_final_item(), name))
+    }
+}
+
+/// Every member name `class` declares in C++, which hides an inherited one.
+fn declared_names(apis: &ApiVec<FnPrePhase1>, class: &QualifiedName) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for api in apis.iter() {
+        match api {
+            Api::Function {
+                name,
+                fun,
+                analysis:
+                    FnAnalysis {
+                        kind: FnKind::Method { impl_for, .. },
+                        ..
+                    },
+            } if impl_for == class
+                && matches!(fun.provenance, crate::conversion::api::Provenance::Bindgen) =>
+            {
+                names.insert(signature_check::member_key(name, fun));
+            }
+            Api::Struct {
+                name,
+                analysis:
+                    PodAnalysis {
+                        field_info,
+                        bitfields,
+                        ..
+                    },
+                ..
+            } if name.name == *class => {
+                // Under bindgen's spelling and without the trailing
+                // underscore it gives a member named after a Rust keyword.
+                // Guessing wrong only withholds a member.
+                for member in field_info
+                    .iter()
+                    .filter_map(|field| field.name.as_deref())
+                    .chain(bitfields.iter().filter_map(|member| member.name.as_deref()))
+                {
+                    names.insert(member.to_owned());
+                    if let Some(unmangled) = member.strip_suffix('_') {
+                        names.insert(unmangled.to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 /// What becomes of the members a class inherits from `base`, which is
