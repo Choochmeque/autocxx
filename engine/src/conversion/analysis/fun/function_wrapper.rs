@@ -1247,6 +1247,9 @@ pub enum CppFunctionBody {
     /// the whole body of a synthesized field accessor; see
     /// `analysis::field_accessors`.
     FieldRead(String),
+    /// Assign the receiver's data member of this C++ name from the one
+    /// parameter. The whole body of a synthesized field setter.
+    FieldWrite(String),
     /// Read a C++ variable with static storage duration. This is the whole
     /// body of the getter synthesized for one whose type Rust cannot be shown
     /// as bindgen declared it; see `analysis::statics`.

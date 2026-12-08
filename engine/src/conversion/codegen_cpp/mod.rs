@@ -407,7 +407,8 @@ impl<'a> CppCodeGenerator<'a> {
                 inputs.shadowed_types,
                 inputs.shadowed_classes,
             )
-            .with_namespace_spellings(inputs.namespace_spellings.clone()),
+            .with_namespace_spellings(inputs.namespace_spellings.clone())
+            .with_discarded_names(inputs.parsed_cpp_names),
             config,
             cpp_codegen_options,
             cxxgen_header_name,
@@ -2207,6 +2208,14 @@ impl<'a> CppCodeGenerator<'a> {
             // is `(*autocxx_gen_this)`.
             CppFunctionBody::FieldRead(field) => (
                 format!("{}.{field}", receiver.expect("an accessor is a method")),
+                String::new(),
+                false,
+            ),
+            CppFunctionBody::FieldWrite(field) => (
+                format!(
+                    "{}.{field} = {arg_list}",
+                    receiver.ok_or(ConvertErrorFromCpp::UnsupportedReceiver)?
+                ),
                 String::new(),
                 false,
             ),

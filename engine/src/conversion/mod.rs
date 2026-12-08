@@ -73,6 +73,7 @@ use self::{
         replace_hopeless_typedef_targets,
         statics::{expose_statics, function_pointer_variables},
         tdef::convert_typedef_targets,
+        type_converter::{enclosing_scopes, find_class_templates},
     },
     api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
@@ -263,6 +264,7 @@ impl<'a> BridgeConverter<'a> {
                 // analysis and garbage collection drop that context, but the
                 // Rust codegen needs it to repair the bindgen mod.
                 let names_duplicated_by_bindgen = find_names_duplicated_by_bindgen(&apis);
+                let parsed_cpp_names = parsed_cpp_names(&apis, parse_callback_results);
                 let shadowed_classes = shadowed_types
                     .iter()
                     .filter(|name| {
@@ -276,6 +278,7 @@ impl<'a> BridgeConverter<'a> {
                     names_duplicated_by_bindgen,
                     namespace_spellings: parse_callback_results.namespace_spellings(),
                     newtype_enums,
+                    parsed_cpp_names,
                 };
                 let apis = refuse_items_in_ambiguous_namespaces(
                     apis,
@@ -509,6 +512,7 @@ impl<'a> BridgeConverter<'a> {
                         exception_classes: &exception_classes,
                         iterables: &iterables,
                         namespace_spellings: &parse_observations.namespace_spellings,
+                        parsed_cpp_names: &parse_observations.parsed_cpp_names,
                     },
                 )
                 .map_err(ConvertError::Cpp)?;
@@ -557,6 +561,10 @@ pub struct ParseObservations {
     /// with its underlying type: the bindgen mod holds them all, whether or
     /// not an `Api` survives for one.
     pub(crate) newtype_enums: HashMap<QualifiedName, api::EnumUnderlying>,
+    /// The C++ name of every item parsed whose name C++ spells otherwise -
+    /// `Outer::Inner` for bindgen's `Outer_Inner`. A template argument still
+    /// names a member type the analysis discarded.
+    pub(crate) parsed_cpp_names: HashMap<QualifiedName, CppOriginalName>,
 }
 
 /// What the C++ code generator needs to know beyond the `Api`s themselves.
@@ -575,6 +583,8 @@ pub struct CppCodegenInputs<'a> {
     pub(crate) iterables: &'a iterables::Iterables,
     /// See [`NamespaceSpellings`].
     pub(crate) namespace_spellings: &'a NamespaceSpellings,
+    /// See [`ParseObservations::parsed_cpp_names`].
+    pub(crate) parsed_cpp_names: &'a HashMap<QualifiedName, CppOriginalName>,
 }
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.
@@ -590,6 +600,24 @@ pub struct RsCodegenInputs<'a> {
     pub(crate) exception_classes: &'a ExceptionClasses,
     /// See [`iterables::Iterables`].
     pub(crate) iterables: &'a iterables::Iterables,
+}
+
+/// The C++ name of each item in `apis` which C++ resolves from the global
+/// scope by that name: not one a class template encloses, whose members C++
+/// only names through one of its specializations.
+fn parsed_cpp_names(
+    apis: &ApiVec<NullPhase>,
+    parse_callback_results: &ParseCallbackResults,
+) -> HashMap<QualifiedName, CppOriginalName> {
+    let class_templates = find_class_templates(apis, parse_callback_results);
+    apis.iter()
+        .filter_map(|api| Some((api.name(), api.cpp_name()?)))
+        .filter(|(name, cpp_name)| {
+            !enclosing_scopes(name.get_namespace(), cpp_name.for_original_name_map())
+                .any(|scope| class_templates.contains(&scope))
+        })
+        .map(|(name, cpp_name)| (name.clone(), cpp_name.clone()))
+        .collect()
 }
 
 /// The names which bindgen defined more than once, and which `ApiVec` therefore
