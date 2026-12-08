@@ -90779,11 +90779,11 @@ fn test_subclass_of_a_class_inheriting_a_pure_virtual_taking_std_function() {
     );
 }
 
-/// A class which inherits an ordinary pure virtual unimplemented cannot be
-/// subclassed from Rust either, which overrides only the virtuals the
-/// superclass declares: the directive is refused saying so.
+/// A pure virtual method the superclass inherits unimplemented, from its
+/// direct base or from one further up, is overridden like one it declares, so
+/// the subclass exists.
 #[test]
-fn test_subclass_of_a_class_inheriting_a_pure_virtual_is_refused() {
+fn test_subclass_overrides_a_pure_virtual_inherited_from_a_base() {
     let hdr = indoc! {"
         #include <cstdint>
         struct PBase {
@@ -90793,25 +90793,452 @@ fn test_subclass_of_a_class_inheriting_a_pure_virtual_is_refused() {
         struct PDerived : PBase {
             PDerived() {}
             ~PDerived() override {}
+            uint32_t call_plain() { return plain(); }
+        };
+        struct PMid : PBase {};
+        struct PGrand : PMid {
+            PGrand() {}
+            uint32_t call_plain() { return plain(); }
         };
     "};
-    run_test_expect_fail_with_errors_ex(
+    run_test_ex(
         "",
         hdr,
-        quote! {},
-        quote! { subclass!("PDerived", RustP) },
+        quote! {
+            let mut d = RustP::as_PDerived_unique_ptr(RustP::new_cpp_owned(RustP {
+                cpp_peer: Default::default(),
+            }));
+            assert_eq!(d.pin_mut().call_plain(), 5);
+            let mut g = RustG::as_PGrand_unique_ptr(RustG::new_cpp_owned(RustG {
+                cpp_peer: Default::default(),
+            }));
+            assert_eq!(g.pin_mut().call_plain(), 6);
+        },
+        quote! {
+            subclass!("PDerived", RustP)
+            subclass!("PGrand", RustG)
+        },
+        None,
+        None,
         Some(quote! {
-            use autocxx::subclass::CppSubclass;
-            use ffi::PDerived_methods;
-            #[autocxx::subclass::subclass]
-            pub struct RustP {}
-            impl PDerived_methods for RustP {}
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct RustP;
+            impl ffi::PDerived_methods for RustP {
+                fn plain(&mut self) -> u32 {
+                    5
+                }
+            }
+            #[subclass]
+            pub struct RustG;
+            impl ffi::PGrand_methods for RustG {
+                fn plain(&mut self) -> u32 {
+                    6
+                }
+            }
         }),
-        &[
-            "The 'subclass' directive for 'RustP' cannot be obeyed",
-            "the pure virtual method plain,",
-            "It is declared by PBase, a base of the superclass",
-        ],
+    );
+}
+
+/// Inherited pure virtuals of every access, `const` or not and overloaded,
+/// are overridden; one an intermediate class implements, and an inherited
+/// virtual which is not pure, stay C++'s. A superclass subclassed beside its
+/// base shares nothing with it.
+#[test]
+fn test_subclass_overrides_inherited_pure_virtuals_of_every_shape() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class ipv_A {
+        public:
+            ipv_A() {}
+            virtual ~ipv_A() {}
+            virtual uint32_t get() const = 0;
+            virtual uint32_t get(uint32_t k) const = 0;
+            virtual void set(uint32_t v) = 0;
+            virtual uint32_t done() const = 0;
+            virtual uint32_t kept() const { return 4; }
+            uint32_t call_secret() const { return secret(); }
+            uint32_t call_prot() const { return prot(); }
+        protected:
+            virtual uint32_t prot() const = 0;
+        private:
+            virtual uint32_t secret() const = 0;
+        };
+        class ipv_B : public ipv_A {
+        public:
+            uint32_t done() const override { return 3; }
+        };
+        class ipv_C : public ipv_B {
+        public:
+            ipv_C() : stored(0) {}
+            uint32_t call_get() const { return get(); }
+            uint32_t call_get_k(uint32_t k) const { return get(k); }
+            uint32_t call_done() const { return done(); }
+            uint32_t call_kept() const { return kept(); }
+            void call_set(uint32_t v) { set(v); }
+            uint32_t stored;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = MyC::new_rust_owned(MyC { cpp_peer: Default::default() });
+            assert_eq!(c.borrow().as_ref().call_get(), 10);
+            assert_eq!(c.borrow().as_ref().call_get_k(3), 23);
+            assert_eq!(c.borrow().as_ref().call_done(), 3);
+            assert_eq!(c.borrow().as_ref().call_kept(), 4);
+            assert_eq!(c.borrow().as_ref().call_prot(), 50);
+            assert_eq!(c.borrow().as_ref().call_secret(), 70);
+            let mut owned = MyC::as_ipv_C_unique_ptr(MyC::new_cpp_owned(MyC {
+                cpp_peer: Default::default(),
+            }));
+            owned.pin_mut().call_set(7);
+            let a = MyA::new_rust_owned(MyA { cpp_peer: Default::default() });
+            assert_eq!(a.borrow().as_ref().done(), 90);
+        },
+        quote! {
+            generate!("ipv_C")
+            subclass!("ipv_A", MyA)
+            subclass!("ipv_C", MyC)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct MyA;
+            impl ffi::ipv_A_methods for MyA {
+                fn get(&self) -> u32 {
+                    0
+                }
+                fn get1(&self, _k: u32) -> u32 {
+                    0
+                }
+                fn set(&mut self, _v: u32) {}
+                fn done(&self) -> u32 {
+                    90
+                }
+                fn prot(&self) -> u32 {
+                    0
+                }
+                fn secret(&self) -> u32 {
+                    0
+                }
+            }
+            #[subclass]
+            pub struct MyC;
+            impl ffi::ipv_C_methods for MyC {
+                fn get(&self) -> u32 {
+                    10
+                }
+                fn get1(&self, k: u32) -> u32 {
+                    20 + k
+                }
+                fn set(&mut self, v: u32) {
+                    assert_eq!(v, 7);
+                }
+                fn prot(&self) -> u32 {
+                    50
+                }
+                fn secret(&self) -> u32 {
+                    70
+                }
+            }
+        }),
+    );
+}
+
+/// Pure virtuals inherited from each of several bases, one of them virtual,
+/// are all overridden; a virtual one of them implements stays C++'s.
+#[test]
+fn test_subclass_overrides_pure_virtuals_inherited_from_several_bases() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct mi_A1 {
+            virtual ~mi_A1() {}
+            virtual uint32_t one() const = 0;
+        };
+        struct mi_A2 {
+            virtual ~mi_A2() {}
+            virtual uint32_t two() const { return 2; }
+        };
+        struct mi_V {
+            virtual ~mi_V() {}
+            virtual uint32_t vee() const = 0;
+        };
+        struct mi_S : mi_A1, mi_A2, virtual mi_V {
+            mi_S() {}
+            uint32_t sum() const { return one() + two() + vee(); }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let s = MyS::new_rust_owned(MyS { cpp_peer: Default::default() });
+            assert_eq!(s.borrow().as_ref().sum(), 10 + 2 + 30);
+        },
+        quote! { subclass!("mi_S", MyS) },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct MyS;
+            impl ffi::mi_S_methods for MyS {
+                fn one(&self) -> u32 {
+                    10
+                }
+                fn vee(&self) -> u32 {
+                    30
+                }
+            }
+        }),
+    );
+}
+
+/// An inherited pure virtual no override can be generated for refuses the
+/// directive, naming the method and why: C++ finds the name in two bases, or
+/// reaches the base only privately, or the base's Rust name for it is one the
+/// superclass's own virtual methods already use.
+#[test]
+fn test_subclass_refuses_inherited_pure_virtuals_it_cannot_override() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct rv_A1 {
+            virtual ~rv_A1() {}
+            virtual uint32_t dup() const = 0;
+        };
+        struct rv_A2 {
+            virtual ~rv_A2() {}
+            virtual uint32_t dup() const = 0;
+        };
+        struct rv_Two : rv_A1, rv_A2 {
+            rv_Two() {}
+        };
+        struct rv_Hidden {
+            virtual ~rv_Hidden() {}
+            virtual uint32_t hid() const = 0;
+        };
+        struct rv_Private : private rv_Hidden {
+            rv_Private() {}
+        };
+        struct rv_Numbered {
+            virtual ~rv_Numbered() {}
+            virtual uint32_t get() const { return 1; }
+            virtual uint32_t get(uint32_t k) const = 0;
+        };
+        struct rv_Clash : rv_Numbered {
+            rv_Clash() {}
+            virtual uint32_t get1() const { return 2; }
+        };
+    "};
+    for (superclass, method, reason) in [
+        (
+            "rv_Two",
+            "dup",
+            "C++ name lookup in the superclass does not find that one declaration",
+        ),
+        (
+            "rv_Private",
+            "hid",
+            "It is declared by rv_Hidden, a base of the superclass",
+        ),
+        (
+            "rv_Clash",
+            "get",
+            "Its Rust name get1 is already the name of another virtual method",
+        ),
+    ] {
+        let subclass = quote::format_ident!("Rust{}", superclass);
+        let methods = quote::format_ident!("{}_methods", superclass);
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            quote! { subclass!(#superclass, #subclass) },
+            Some(quote! {
+                use autocxx::subclass::CppSubclass;
+                use ffi::#methods;
+                #[autocxx::subclass::subclass]
+                pub struct #subclass {}
+                impl #methods for #subclass {}
+            }),
+            &[
+                &format!("The 'subclass' directive for 'Rust{superclass}' cannot be obeyed"),
+                &format!("the pure virtual method {method},"),
+                reason,
+            ],
+        );
+    }
+}
+
+/// The scaffold for the tests of subclasses of a class inheriting virtuals
+/// which are not pure: those stay the superclass's, as before.
+fn inherited_kept_test(hdr: &str, rs: TokenStream, directives: TokenStream, extra: TokenStream) {
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            #directives
+            subclass!("B", R)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct R;
+            impl ffi::B_methods for R {}
+            fn peer() -> cxx::UniquePtr<ffi::B> {
+                R::as_B_unique_ptr(R::new_cpp_owned(R { cpp_peer: Default::default() }))
+            }
+            #extra
+        }),
+    );
+}
+
+/// An inherited private virtual which is not pure is no item of the trait.
+#[test]
+fn test_subclass_keeps_inherited_private_virtual() {
+    inherited_kept_test(
+        indoc! {"
+            struct A {
+                virtual ~A() {}
+                int call() const { return secret(); }
+            private:
+                virtual int secret() const { return 7; }
+            };
+            struct B : A {
+                virtual int own() const { return 1; }
+            };
+        "},
+        quote! { assert_eq!(peer().call(), autocxx::c_int(7)); },
+        quote! {},
+        quote! {},
+    );
+}
+
+/// An inherited protected virtual which is not pure leaves the superclass
+/// implementing its own trait.
+#[test]
+fn test_subclass_keeps_inherited_protected_virtual() {
+    inherited_kept_test(
+        indoc! {"
+            struct A {
+                virtual ~A() {}
+            protected:
+                virtual int hidden() const { return 7; }
+            };
+            struct B : A {
+                B() {}
+                virtual int own() const { return 1; }
+            };
+        "},
+        quote! {
+            let b = ffi::B::new().within_unique_ptr();
+            accepts(b.as_ref().expect("non-null"));
+            let _ = peer();
+        },
+        quote! { generate!("B") },
+        quote! { fn accepts<T: ffi::B_methods>(_: &T) {} },
+    );
+}
+
+/// An inherited `final` virtual is left alone.
+#[test]
+fn test_subclass_keeps_inherited_final_virtual() {
+    inherited_kept_test(
+        indoc! {"
+            struct A {
+                virtual ~A() {}
+                virtual int f() const final { return 7; }
+            };
+            struct B : A {
+                virtual int own() const { return 1; }
+            };
+        "},
+        quote! { assert_eq!(peer().f(), autocxx::c_int(7)); },
+        quote! {},
+        quote! {},
+    );
+}
+
+/// An exception from an inherited virtual reaches a C++ caller's catch.
+#[test]
+fn test_subclass_keeps_inherited_throwing_virtual() {
+    inherited_kept_test(
+        indoc! {"
+            #include <stdexcept>
+            struct A {
+                virtual ~A() {}
+                virtual int f() const { throw std::runtime_error(\"failure\"); }
+            };
+            struct B : A {
+                virtual int own() const { return 1; }
+            };
+            inline int run(const B& b) { return b.f(); }
+        "},
+        quote! { assert!(ffi::run(peer().as_ref().expect("non-null")).is_err()); },
+        quote! { generate!("run") throws!("run") },
+        quote! {},
+    );
+}
+
+/// An inherited virtual calling another runs wholly in C++.
+#[test]
+fn test_subclass_keeps_inherited_virtual_calling_virtual() {
+    inherited_kept_test(
+        indoc! {"
+            struct A {
+                virtual ~A() {}
+                virtual void f() { g(); }
+                virtual void g() {}
+            };
+            struct B : A {
+                virtual int own() const { return 1; }
+            };
+            inline void run(B& b) { b.f(); }
+        "},
+        quote! {
+            let mut b = peer();
+            ffi::run(b.pin_mut());
+        },
+        quote! { generate!("run") },
+        quote! {},
+    );
+}
+
+/// Implementing an inherited virtual which is not pure is an error: it is no
+/// item of the trait.
+#[test]
+fn test_subclass_trait_lacks_inherited_virtual_which_is_not_pure() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        indoc! {"
+            struct A {
+                virtual ~A() {}
+                virtual int f() const { return 7; }
+            };
+            struct B : A {
+                virtual int own() const { return 1; }
+            };
+        "},
+        quote! {},
+        quote! { subclass!("B", R) },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct R;
+            impl ffi::B_methods for R {
+                fn f(&self) -> autocxx::c_int {
+                    autocxx::c_int(9)
+                }
+            }
+        }),
+        &["method `f` is not a member of trait", "B_methods"],
     );
 }
 
