@@ -4953,6 +4953,7 @@ impl<'a> FnAnalyzer<'a> {
             fun.synthetic_cpp,
             Some((
                 CppFunctionBody::FieldRead(_)
+                    | CppFunctionBody::FieldWrite(_)
                     | CppFunctionBody::VariableRead { .. }
                     | CppFunctionBody::VariableWrite(_),
                 _
@@ -5563,6 +5564,16 @@ impl<'a> FnAnalyzer<'a> {
                     .as_ref()
                     .map(|ty| ty.get_final_item().to_string());
                 let tracker = self.overload_trackers_by_mod.entry(ns).or_default();
+                // A field setter has no `self_ty` and is a method all the
+                // same, so it reserves among its class's methods. Only the
+                // setter: a field getter has reserved a free function's name
+                // since getters existed, and names users call depend on it.
+                if matches!(fun.synthetic_cpp, Some((CppFunctionBody::FieldWrite(_), _))) {
+                    if let Some(class) = signature_check::receiver_class(fun) {
+                        tracker.reserve(Some(class.get_final_item()), &bare);
+                    }
+                    continue;
+                }
                 tracker.reserve(type_scope.as_deref(), &bare);
                 if let (Some(type_scope), Some(cpp_name)) =
                     (type_scope.as_deref(), name.cpp_name_if_present())

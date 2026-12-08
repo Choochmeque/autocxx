@@ -25,7 +25,7 @@ use crate::{
         parse::FunctionSignatures,
         type_helpers::{
             find_in_paths, is_pointer_like, nullptr_target, strip_const_markers,
-            strip_layout_markers,
+            strip_layout_markers, strip_qualifier_markers,
         },
         ConvertErrorFromCpp, CppOriginalName,
     },
@@ -54,8 +54,15 @@ use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 /// too.
 const ACCESSOR_ROLE: &str = "field";
 
+/// As [`ACCESSOR_ROLE`], for the API carrying a member's setter.
+const SETTER_ROLE: &str = "field_setter";
+
 /// Give every public data member of a generated non-POD type a getter, so that
 /// Rust can read a field of a type it is not allowed to see the layout of.
+///
+/// A member C++ assigns by storing a value gets a setter `set_<member>` too,
+/// unless the class already has something of that name; see [`setter_type`]
+/// and [`setter_name_clash`].
 ///
 /// A non-POD type reaches Rust as an opaque struct with private contents
 /// (`codegen_rs::non_pod_struct`), deliberately: Rust must not be told offsets
@@ -106,15 +113,19 @@ pub fn add_field_accessors(
     function_signatures: &FunctionSignatures,
 ) -> ApiVec<PodPhase> {
     let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
-    let types = TypeFacts {
-        pod_safe: pod_safe_types(&apis),
-        enums: apis
-            .iter()
-            .filter(|api| matches!(api, Api::Enum { .. }))
-            .map(|api| api.name().clone())
-            .collect(),
-        nameable: nameable_types(&apis, &nested_cpp_names),
-        alias_targets: TypeConverter::find_alias_targets(&apis),
+    let facts = AccessorFacts {
+        types: TypeFacts {
+            pod_safe: pod_safe_types(&apis),
+            enums: apis
+                .iter()
+                .filter(|api| matches!(api, Api::Enum { .. }))
+                .map(|api| api.name().clone())
+                .collect(),
+            nameable: nameable_types(&apis, &nested_cpp_names),
+            alias_targets: TypeConverter::find_alias_targets(&apis),
+        },
+        function_signatures,
+        parse_callback_results,
     };
     let mut names_taken: HashSet<QualifiedName> =
         apis.iter().map(|api| api.name().clone()).collect();
@@ -143,16 +154,18 @@ pub fn add_field_accessors(
             .data_members(&name.name)
             .unwrap_or_default()
         {
-            if let Some(accessor) = accessor_for(
+            if let Some((getter, setter)) = accessor_for(
                 &name.name,
                 details,
                 analysis,
                 member,
-                &types,
+                &facts,
                 &mut names_taken,
-                function_signatures,
             ) {
-                accessors.push(accessor);
+                accessors.push(getter);
+                if let Some(setter) = setter {
+                    accessors.push(setter);
+                }
             }
         }
     }
@@ -165,18 +178,18 @@ pub fn add_field_accessors(
     results
 }
 
-/// The API carrying the accessor for one data member - the getter itself, or
-/// the documented refusal where the member is of a kind we write no getter for
-/// - and `None` where the member is one of the two we pass over entirely.
+/// The API carrying the getter for one data member - the getter itself, or the
+/// documented refusal where the member is of a kind we write no getter for -
+/// with the setter where the member has one, and `None` where the member is
+/// one of the two we pass over entirely.
 fn accessor_for(
     self_ty: &QualifiedName,
     details: &StructDetails,
     analysis: &PodAnalysis,
     member: &DataMember,
-    types: &TypeFacts,
+    facts: &AccessorFacts,
     names_taken: &mut HashSet<QualifiedName>,
-    function_signatures: &FunctionSignatures,
-) -> Option<Api<PodPhase>> {
+) -> Option<(Api<PodPhase>, Option<Api<PodPhase>>)> {
     if !member.is_public || member.is_bitfield {
         return None;
     }
@@ -204,68 +217,273 @@ fn accessor_for(
             let qn = QualifiedName::from_type_path(path);
             qn.is_in_anonymous_namespace().then_some(qn)
         })?;
-        let api_name = first_free_name(self_ty, name, names_taken);
+        let api_name = first_free_name(self_ty, name, ACCESSOR_ROLE, names_taken);
         names_taken.insert(api_name.clone());
-        return Some(Api::IgnoredItem {
-            name: ApiName::new_from_qualified_name(api_name),
-            err: ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous),
-            ctx: Some(ErrorContext::new_for_method(
-                self_ty.get_final_ident(),
-                make_ident(name),
-            )),
-        });
+        return Some((
+            refusal(
+                self_ty,
+                api_name,
+                name,
+                ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous),
+            ),
+            None,
+        ));
     };
-    let api_name = first_free_name(self_ty, name, names_taken);
+    let api_name = first_free_name(self_ty, name, ACCESSOR_ROLE, names_taken);
     names_taken.insert(api_name.clone());
-    if function_signatures.is_data_member_pointer_field(
+    if facts.function_signatures.is_data_member_pointer_field(
         self_ty.get_namespace(),
         self_ty.get_final_item(),
         name,
     ) {
-        return Some(Api::IgnoredItem {
-            name: ApiName::new_from_qualified_name(api_name),
-            err: ConvertErrorFromCpp::DataMemberPointer,
-            ctx: Some(ErrorContext::new_for_method(
-                self_ty.get_final_ident(),
-                make_ident(name),
-            )),
-        });
-    }
-    Some(match member_shape(field, field_info, types) {
-        Ok(shape) => Api::Function {
-            name: ApiName::new_from_qualified_name_and_cpp_name(
-                api_name.clone(),
-                Some(CppOriginalName::from_data_member_name(cpp_name)),
+        return Some((
+            refusal(
+                self_ty,
+                api_name,
+                name,
+                ConvertErrorFromCpp::DataMemberPointer,
             ),
-            fun: Box::new(FuncToConvert {
-                // A function pointer member is returned as a function pointer
-                // return is.
-                function_type_return: function_signatures.at_field(
-                    self_ty.get_namespace(),
-                    self_ty.get_final_item(),
-                    name,
+            None,
+        ));
+    }
+    Some(match member_shape(field, field_info, &facts.types) {
+        Ok(shape) => {
+            let setter = setter_type(field, field_info, member, &shape, &facts.types)
+                .map(|ty| setter_for(self_ty, name, cpp_name, &ty, facts, names_taken));
+            let mut doc_attrs = accessor_doc(cpp_name);
+            if let Some(Err(clash)) = &setter {
+                doc_attrs.push(withheld_setter_doc(self_ty, clash));
+            }
+            let getter = Api::Function {
+                name: ApiName::new_from_qualified_name_and_cpp_name(
+                    api_name.clone(),
+                    Some(CppOriginalName::from_data_member_name(cpp_name)),
                 ),
-                ..getter(self_ty, &api_name, field, cpp_name, &shape, types)
-            }),
-            analysis: (),
-        },
+                fun: Box::new(FuncToConvert {
+                    // A function pointer member is returned as a function
+                    // pointer return is.
+                    function_type_return: facts.function_signatures.at_field(
+                        self_ty.get_namespace(),
+                        self_ty.get_final_item(),
+                        name,
+                    ),
+                    doc_attrs,
+                    ..getter(self_ty, &api_name, field, cpp_name, &shape, &facts.types)
+                }),
+                analysis: (),
+            };
+            (getter, setter.and_then(Result::ok))
+        }
         // Refused where the accessor is built rather than left to the
         // machinery downstream, which would write C++ that does not compile.
         // The member is public, so a caller looking for it is entitled to be
         // told why it is missing; this becomes a documented stub in the output
         // mod, exactly as a method autocxx cannot generate does.
-        Err(refusal) => Api::IgnoredItem {
-            name: ApiName::new_from_qualified_name(api_name),
-            err: refusal.into_error(format!(
-                "{}::{cpp_name}",
-                self_ty.to_cpp_name_for_diagnostics()
-            )),
-            ctx: Some(ErrorContext::new_for_method(
-                self_ty.get_final_ident(),
-                make_ident(name),
-            )),
-        },
+        Err(reason) => (
+            refusal(
+                self_ty,
+                api_name,
+                name,
+                reason.into_error(format!(
+                    "{}::{cpp_name}",
+                    self_ty.to_cpp_name_for_diagnostics()
+                )),
+            ),
+            None,
+        ),
     })
+}
+
+/// The documented stub standing for the getter of member `name`.
+fn refusal(
+    self_ty: &QualifiedName,
+    api_name: QualifiedName,
+    name: &str,
+    err: ConvertErrorFromCpp,
+) -> Api<PodPhase> {
+    Api::IgnoredItem {
+        name: ApiName::new_from_qualified_name(api_name),
+        err,
+        ctx: Some(ErrorContext::new_for_method(
+            self_ty.get_final_ident(),
+            make_ident(name),
+        )),
+    }
+}
+
+/// The type a setter for this member takes, or `None` where it gets none.
+///
+/// Only a member C++ assigns by storing a value gets one: a scalar, an
+/// enumeration or a data pointer. Assigning a class calls its assignment
+/// operator, which may be deleted or inaccessible and is not known here, and a
+/// setter for one would take the value by reference, which is a shape of its
+/// own. A `const` member cannot be assigned, a `std::nullptr_t` has one value,
+/// and a function pointer's parameter would need the shape a callback has.
+fn setter_type(
+    field: &Field,
+    field_info: &FieldInfo,
+    member: &DataMember,
+    shape: &Shape,
+    types: &TypeFacts,
+) -> Option<Type> {
+    if !matches!(shape, Shape::ByValue)
+        || member.is_const
+        || field_info.is_const
+        || nullptr_target(&field.ty, |tn| types.alias_targets.get(tn)).is_some()
+    {
+        return None;
+    }
+    let assignable = match &field_info.ty {
+        Type::Ptr(_) => true,
+        // The scalars, which are what a `volatile` object can be copied out
+        // of; a `volatile` one is written by a volatile store in the shim.
+        Type::Path(typ) => {
+            let tn = QualifiedName::from_type_path(typ);
+            types.enums.contains(&tn) || known_types().copyable_from_volatile(&tn)
+        }
+        _ => false,
+    };
+    assignable.then(|| strip_qualifier_markers(&field.ty).clone())
+}
+
+/// The setter for a member whose setter takes `ty`, or why it gets none.
+fn setter_for(
+    self_ty: &QualifiedName,
+    name: &str,
+    cpp_name: &str,
+    ty: &Type,
+    facts: &AccessorFacts,
+    names_taken: &mut HashSet<QualifiedName>,
+) -> Result<Api<PodPhase>, SetterClash> {
+    let setter_name = generated_names::field_setter(cpp_name);
+    if let Some(clash) = setter_name_clash(self_ty, &setter_name, facts.parse_callback_results) {
+        return Err(clash);
+    }
+    let api_name = first_free_name(self_ty, name, SETTER_ROLE, names_taken);
+    names_taken.insert(api_name.clone());
+    Ok(setter(self_ty, &api_name, ty, cpp_name))
+}
+
+/// What already has, or may be given, the name a setter would take.
+enum SetterClash {
+    /// A member of the class called `setter`.
+    Member { setter: String },
+    /// Members called `stem`, whose overloads are numbered into `setter`.
+    NumberedOverload { setter: String, stem: String },
+}
+
+/// What `name` would collide with as the name of a setter of `class`: a member
+/// of that name, or members whose numbered overloads may take it. `set_x1`
+/// is the second overload of a `set_x`, so it is withheld beside one.
+fn setter_name_clash(
+    class: &QualifiedName,
+    name: &str,
+    parse_callback_results: &ParseCallbackResults,
+) -> Option<SetterClash> {
+    if has_member(class, name, parse_callback_results) {
+        return Some(SetterClash::Member {
+            setter: name.to_string(),
+        });
+    }
+    let mut stem = name;
+    while let Some(shorter) = stem.strip_suffix(|c: char| c.is_ascii_digit()) {
+        stem = shorter;
+        if has_member(class, stem, parse_callback_results) {
+            return Some(SetterClash::NumberedOverload {
+                setter: name.to_string(),
+                stem: stem.to_string(),
+            });
+        }
+    }
+    None
+}
+
+/// Whether `class` has a member `name` which becomes or hides a Rust method of
+/// that name: a member function, member function template or using-declaration
+/// of its own or of a base, or a data member of its own, whose getter is one.
+fn has_member(
+    class: &QualifiedName,
+    name: &str,
+    parse_callback_results: &ParseCallbackResults,
+) -> bool {
+    let mut seen: HashSet<QualifiedName> = HashSet::new();
+    let mut pending = vec![class.clone()];
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        if parse_callback_results
+            .member_address_facts(&current, name)
+            .is_some()
+            || parse_callback_results
+                .member_function_templates(&current)
+                .iter()
+                .any(|template| template.name == name)
+            || parse_callback_results
+                .using_declarations(&current)
+                .iter()
+                .any(|using| using.name == name)
+        {
+            return true;
+        }
+        if let Some(bases) = parse_callback_results.get_bases(&current) {
+            pending.extend(bases.named.iter().map(|base| base.name.clone()));
+        }
+    }
+    parse_callback_results
+        .data_members(class)
+        .unwrap_or_default()
+        .iter()
+        .any(|member| {
+            member.cpp_name.as_deref() == Some(name) || member.name.as_deref() == Some(name)
+        })
+}
+
+/// The synthesized setter, written as bindgen writes a non-`const` method so
+/// that the ordinary function analysis makes a method of it taking
+/// `Pin<&mut Self>`.
+fn setter(
+    self_ty: &QualifiedName,
+    api_name: &QualifiedName,
+    ty: &Type,
+    cpp_name: &str,
+) -> Api<PodPhase> {
+    let self_ty_path = self_ty.to_type_path();
+    let this: FnArg = parse_quote! { this: *mut #self_ty_path };
+    let value: FnArg = parse_quote! { value: #ty };
+    let doc = format!(
+        "Writes the C++ data member `{cpp_name}`. autocxx generated this accessor because \
+         this type reaches Rust as an opaque one, whose fields Rust may not name."
+    );
+    let doc: syn::Attribute = parse_quote! { #[doc = #doc] };
+    Api::Function {
+        name: ApiName::new_from_qualified_name_and_cpp_name(
+            api_name.clone(),
+            Some(CppOriginalName::of_data_member_setter(cpp_name)),
+        ),
+        fun: Box::new(synthesized_method(
+            api_name.get_final_ident(),
+            vec![doc.into()],
+            vec![this, value],
+            parse_quote! {},
+            CppFunctionBody::FieldWrite(cpp_name.to_string()),
+        )),
+        analysis: (),
+    }
+}
+
+fn withheld_setter_doc(self_ty: &QualifiedName, clash: &SetterClash) -> Attribute {
+    let class = self_ty.to_cpp_name_for_diagnostics();
+    let doc = match clash {
+        SetterClash::Member { setter } => {
+            format!("autocxx generated no setter: `{class}` already has a member called `{setter}`.")
+        }
+        SetterClash::NumberedOverload { setter, stem } => format!(
+            "autocxx generated no setter: `{setter}` could be the name of a numbered overload of `{class}::{stem}`."
+        ),
+    };
+    let attr: syn::Attribute = parse_quote! { #[doc = #doc] };
+    attr.into()
 }
 
 /// Every type an accessor may name: one the user asked for, and one autocxx
@@ -326,11 +544,29 @@ fn getter(
         Shape::ByValue => parse_quote! { -> #ty },
         Shape::ByReference => parse_quote! { -> __bindgen_marker_Reference < *const #ty > },
     };
+    synthesized_method(
+        api_name.get_final_ident(),
+        accessor_doc(cpp_name),
+        vec![this],
+        output,
+        CppFunctionBody::FieldRead(cpp_name.to_string()),
+    )
+}
+
+/// An accessor, as a public, non-virtual, ordinary method with no C++
+/// declaration of its own, whose shim's body is `body`.
+fn synthesized_method(
+    ident: crate::minisyn::Ident,
+    doc_attrs: Vec<Attribute>,
+    inputs: Vec<FnArg>,
+    output: ReturnType,
+    body: CppFunctionBody,
+) -> FuncToConvert {
     FuncToConvert {
         provenance: Provenance::SynthesizedOther,
-        ident: api_name.get_final_ident(),
-        doc_attrs: accessor_doc(cpp_name),
-        inputs: std::iter::once(this).collect(),
+        ident,
+        doc_attrs,
+        inputs: inputs.into_iter().collect(),
         variadic: false,
         output,
         vis: parse_quote! { pub },
@@ -346,10 +582,7 @@ fn getter(
         self_ty: None,
         synthesized_this_type: None,
         add_to_trait: None,
-        synthetic_cpp: Some((
-            CppFunctionBody::FieldRead(cpp_name.to_string()),
-            CppFunctionKind::Method,
-        )),
+        synthetic_cpp: Some((body, CppFunctionKind::Method)),
         is_deleted: None,
         deprecation: None,
         ref_qualifier: CppRefQualifier::None,
@@ -364,6 +597,13 @@ fn getter(
         function_type_params: Vec::new(),
         function_type_return: None,
     }
+}
+
+/// What deciding one member's accessors needs beyond the member and its class.
+struct AccessorFacts<'a> {
+    types: TypeFacts,
+    function_signatures: &'a FunctionSignatures,
+    parse_callback_results: &'a ParseCallbackResults,
 }
 
 /// What deciding one member's accessor needs to know about every other type,
@@ -507,15 +747,17 @@ fn member_shape(
     }
 }
 
-/// A name for the accessor's API which nothing else has taken.
+/// A name for the API carrying one of a member's accessors, in `role`, which
+/// nothing else has taken.
 fn first_free_name(
     self_ty: &QualifiedName,
     field_name: &str,
+    role: &str,
     names_taken: &HashSet<QualifiedName>,
 ) -> QualifiedName {
     let stem = generated_names::companion(
         &generated_names::member_item(self_ty.get_final_item(), field_name),
-        ACCESSOR_ROLE,
+        role,
     );
     let ns = self_ty.get_namespace();
     let mut candidate = QualifiedName::new(ns, make_ident(&stem));
