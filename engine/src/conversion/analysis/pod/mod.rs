@@ -285,14 +285,19 @@ fn analyze_struct(
 ) -> Result<Box<dyn Iterator<Item = Api<PodPhase>>>, ConvertErrorWithContext> {
     let id = name.name.get_final_ident();
     check_for_fatal_attrs(parse_callback_results, &name.name)?;
+    let data_members = parse_callback_results
+        .data_members(&name.name)
+        .unwrap_or_default();
     let Bases {
         bases,
         has_unnamed_base,
         instantiation_bases,
-    } = get_bases(&name.name, &details.item, parse_callback_results);
-    let data_members = parse_callback_results
-        .data_members(&name.name)
-        .unwrap_or_default();
+    } = get_bases(
+        &name.name,
+        &details.item,
+        data_members,
+        parse_callback_results,
+    );
     let using_declarations = parse_callback_results
         .using_declarations(&name.name)
         .to_vec();
@@ -534,13 +539,18 @@ fn add_reported_field_facts(field_info: &mut [FieldInfo], data_members: &[DataMe
 /// both ways is described by the report, which knows the C++ access specifier
 /// rather than guessing it from the field's Rust visibility.
 ///
-/// A `_base` field whose type has generic arguments is a class template
+/// A base field is one bindgen names as it names them (see
+/// [`is_base_field_name`]) and did not report as a data member, which a
+/// member C++ named the same way is.
+///
+/// A base field whose type has generic arguments is a class template
 /// instantiation (or bindgen's opaque blob standing in for one), which the
 /// report cannot name either. Its path without the arguments names the
 /// template, which is not the base, so it counts as an unnamed base.
 fn get_bases(
     name: &QualifiedName,
     item: &ItemStruct,
+    data_members: &[DataMember],
     parse_callback_results: &ParseCallbackResults,
 ) -> Bases {
     let mut bases: HashMap<QualifiedName, BaseClass> = HashMap::new();
@@ -550,10 +560,13 @@ fn get_bases(
         let Type::Path(typ) = &field.ty else {
             continue;
         };
-        if !field
-            .ident
-            .as_ref()
-            .is_some_and(|id| id.to_string().starts_with("_base"))
+        let Some(field_name) = field.ident.as_ref().map(ToString::to_string) else {
+            continue;
+        };
+        if !is_base_field_name(&field_name)
+            || data_members
+                .iter()
+                .any(|member| member.name.as_deref() == Some(field_name.as_str()))
         {
             continue;
         }
@@ -590,6 +603,15 @@ fn get_bases(
         has_unnamed_base: has_unnamed_base || reported.is_some_and(|bases| bases.any_unnamed),
         instantiation_bases,
     }
+}
+
+/// Whether bindgen would name a base's field `name`: `_base` for the first
+/// base, `_base_` and the base's position for the others (`ir/comp.rs`).
+fn is_base_field_name(name: &str) -> bool {
+    name == "_base"
+        || name
+            .strip_prefix("_base_")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// What [`get_bases`] found.
@@ -709,9 +731,11 @@ fn builtin_spelling(typ: &TypePath) -> Option<&'static str> {
 mod tests {
     use syn::{parse_quote, ItemStruct};
 
-    use super::{describe_instantiation_bases, get_bases, instantiation_spelling};
+    use super::{
+        describe_instantiation_bases, get_bases, instantiation_spelling, is_base_field_name,
+    };
     use crate::{
-        parse_callbacks::UnindexedParseCallbackResults,
+        parse_callbacks::{DataMember, UnindexedParseCallbackResults},
         types::{Namespace, QualifiedName},
     };
 
@@ -728,11 +752,44 @@ mod tests {
         };
         let results = UnindexedParseCallbackResults::default().index(false);
         let name = QualifiedName::new(&Namespace::new(), parse_quote!(D));
-        let bases = get_bases(&name, &item, &results);
+        let bases = get_bases(&name, &item, &[], &results);
         let names: Vec<_> = bases.bases.keys().map(QualifiedName::to_cpp_name).collect();
         assert_eq!(names, ["N"]);
         assert!(bases.has_unnamed_base);
         assert_eq!(bases.instantiation_bases, ["S<A>"]);
+    }
+
+    /// Only bindgen's own names make a base field, and not one bindgen
+    /// reported as a data member.
+    #[test]
+    fn a_member_named_like_a_base_field_is_not_a_base() {
+        let item: ItemStruct = parse_quote! {
+            pub struct D {
+                pub _base_data: root::S<root::A>,
+                pub _base_x: root::N,
+                pub _base: root::M<root::A>,
+                pub _base_2: root::P,
+            }
+        };
+        let member = DataMember {
+            name: Some("_base".to_owned()),
+            cpp_name: Some("_base".to_owned()),
+            is_public: true,
+            is_const: false,
+            is_volatile: false,
+            is_bitfield: false,
+            has_default_member_initializer: false,
+        };
+        let results = UnindexedParseCallbackResults::default().index(false);
+        let name = QualifiedName::new(&Namespace::new(), parse_quote!(D));
+        let bases = get_bases(&name, &item, &[member], &results);
+        let names: Vec<_> = bases.bases.keys().map(QualifiedName::to_cpp_name).collect();
+        assert_eq!(names, ["P"]);
+        assert!(!bases.has_unnamed_base);
+        assert!(bases.instantiation_bases.is_empty());
+        assert!(is_base_field_name("_base_12"));
+        assert!(!is_base_field_name("_base_"));
+        assert!(!is_base_field_name("_based"));
     }
 
     #[test]
@@ -742,7 +799,7 @@ mod tests {
         };
         let results = UnindexedParseCallbackResults::default().index(false);
         let name = QualifiedName::new(&Namespace::new(), parse_quote!(D));
-        let bases = get_bases(&name, &item, &results);
+        let bases = get_bases(&name, &item, &[], &results);
         assert!(!bases.has_unnamed_base);
         assert!(bases.instantiation_bases.is_empty());
         assert_eq!(bases.bases.len(), 1);
