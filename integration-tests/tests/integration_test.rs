@@ -1939,6 +1939,280 @@ fn test_field_accessor_refuses_arrays_and_references() {
     );
 }
 
+/// A scalar, enumeration or pointer member of an opaque type gets a setter
+/// beside its getter, which assigns the member in C++. A `volatile` one is
+/// written by a volatile store there, and a pointer's setter is `unsafe`, as
+/// every function taking a raw pointer is.
+#[test]
+fn test_field_setter_for_scalars_enums_and_pointers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        enum Colour { RED, GREEN };
+        typedef volatile uint32_t Reg;
+        struct Bob {
+            Bob() : name(\"x\"), count(1), ratio(0.5), flag(false), colour(RED),
+                    self_ptr(this), type(2), noisy(3), status(4) {}
+            uint32_t read_count() const { return count; }
+            std::string name;
+            uint32_t count;
+            double ratio;
+            bool flag;
+            Colour colour;
+            Bob* self_ptr;
+            uint32_t type;
+            volatile uint32_t noisy;
+            Reg status;
+        };
+    "};
+    let rs = quote! {
+        let mut b = ffi::Bob::new().within_unique_ptr();
+        b.pin_mut().set_count(5);
+        assert_eq!(b.count(), 5);
+        assert_eq!(b.read_count(), 5);
+        b.pin_mut().set_ratio(2.5);
+        assert_eq!(b.ratio(), 2.5);
+        b.pin_mut().set_flag(true);
+        assert!(b.flag());
+        b.pin_mut().set_colour(ffi::Colour::GREEN);
+        assert!(b.colour() == ffi::Colour::GREEN);
+        unsafe { b.pin_mut().set_self_ptr(std::ptr::null_mut()) };
+        assert!(b.self_ptr().is_null());
+        b.pin_mut().set_type(9);
+        assert_eq!(b.type_(), 9);
+        b.pin_mut().set_noisy(11);
+        assert_eq!(b.noisy(), 11);
+        b.pin_mut().set_status(12);
+        assert_eq!(b.status(), 12);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Bob", "Colour"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "unsafe fn set_self_ptr".to_string()
+        ])),
+        None,
+    );
+}
+
+/// A setter on a class nested in another, in a namespace, whose shim names the
+/// class as C++ spells it, for a member whose type is spelled through an alias
+/// and a member of a scoped enumeration.
+#[test]
+fn test_field_setter_on_nested_type_through_aliases() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace outer {
+            using Count = uint32_t;
+            enum class Mode { Off, On };
+            struct Holder {
+                struct Inner {
+                    Inner() : name(\"n\"), total(1), mode(Mode::Off) {}
+                    std::string name;
+                    Count total;
+                    Mode mode;
+                };
+            };
+        }
+    "};
+    let rs = quote! {
+        let mut inner = ffi::outer::Holder_Inner::new().within_unique_ptr();
+        inner.pin_mut().set_total(8);
+        assert_eq!(inner.total(), 8);
+        inner.pin_mut().set_mode(ffi::outer::Mode::On);
+        assert!(inner.mode() == ffi::outer::Mode::On);
+    };
+    run_test("", hdr, rs, &["outer::Holder::Inner", "outer::Mode"], &[]);
+}
+
+/// A setter never takes a name the class already gives something: a member
+/// function of its own or of a base, or another member's getter. The setter is
+/// withheld, the getter's doc comment says why and the existing item keeps the
+/// name.
+#[test]
+fn test_field_setter_withheld_where_the_name_is_taken() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Base {
+            void set_z(uint32_t v) { last = v + 100; }
+            uint32_t get_last() const { return last; }
+            uint32_t last = 0;
+        };
+        struct Bob : public Base {
+            Bob() : name(\"x\"), x(1), y(2), set_y(3), z(4) {}
+            void set_x(uint32_t v) { x = v * 2; }
+            std::string name;
+            uint32_t x;
+            uint32_t y;
+            uint32_t set_y;
+            uint32_t z;
+        };
+    "};
+    let rs = quote! {
+        let mut b = ffi::Bob::new().within_unique_ptr();
+        b.pin_mut().set_x(3);
+        assert_eq!(b.x(), 6);
+        assert_eq!(b.set_y(), 3);
+        b.pin_mut().set_z(1);
+        assert_eq!(b.z(), 4);
+        assert_eq!(b.get_last(), 101);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Bob"], &[], None),
+        None,
+        Some(make_string_finder(
+            [
+                "no setter: `Bob` already has a member called `set_x`",
+                "no setter: `Bob` already has a member called `set_y`",
+                "no setter: `Bob` already has a member called `set_z`",
+            ]
+            .map(std::string::ToString::to_string)
+            .to_vec(),
+        )),
+        None,
+    );
+}
+
+/// A setter is a method, so its name is no free function's: overloads of a
+/// free function called `set_x` keep the names they had without the setter of
+/// a member `x1`.
+#[test]
+fn test_field_setter_leaves_free_overload_names_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Bob {
+            std::string name;
+            uint32_t x1 = 0;
+        };
+        inline uint32_t set_x(uint32_t value) { return value; }
+        inline uint32_t set_x(double value) { return static_cast<uint32_t>(value) + 1; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::set_x(3), 3);
+        assert_eq!(ffi::set_x1(3.0), 4);
+    };
+    run_test("", hdr, rs, &["Bob", "set_x"], &[]);
+}
+
+/// A setter never takes the name an overload of a member function gets by
+/// numbering, whether the class declares the overloads or imports them from a
+/// base: `set_x` and `set_x1` keep calling the C++ overloads, and the member
+/// `x1` gets no setter.
+#[test]
+fn test_field_setter_withheld_where_an_overload_is_numbered_into_its_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Base {
+            void set_x(uint32_t v) { last = v; }
+            void set_x(double v) { last = static_cast<uint32_t>(v) + 100; }
+            uint32_t get_last() const { return last; }
+            uint32_t last = 0;
+        };
+        struct Derived : public Base {
+            std::string name;
+            uint32_t x1 = 0;
+        };
+        struct Bob {
+            void set_x(uint32_t v) { x1 = v; }
+            void set_x(double v) { x1 = static_cast<uint32_t>(v) + 10; }
+            std::string name;
+            uint32_t x1 = 0;
+        };
+    "};
+    let rs = quote! {
+        let mut b = ffi::Bob::new().within_unique_ptr();
+        b.pin_mut().set_x(3);
+        assert_eq!(b.x1(), 3);
+        b.pin_mut().set_x1(3.0);
+        assert_eq!(b.x1(), 13);
+        let mut d = ffi::Derived::new().within_unique_ptr();
+        d.pin_mut().set_x(4);
+        assert_eq!(d.get_last(), 4);
+        d.pin_mut().set_x1(4.0);
+        assert_eq!(d.get_last(), 104);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Bob", "Derived"], &[], None),
+        None,
+        Some(make_string_finder(
+            [
+                "no setter: `set_x1` could be the name of a numbered overload of `Bob::set_x`",
+                "no setter: `set_x1` could be the name of a numbered overload of `Derived::set_x`",
+            ]
+            .map(std::string::ToString::to_string)
+            .to_vec(),
+        )),
+        None,
+    );
+}
+
+/// Members C++ cannot assign, or which a setter would have to take by
+/// reference, get none: a `const` member (through an alias too), a reference,
+/// an array, a class-typed member, a `std::nullptr_t`, a function pointer, a
+/// bitfield and a static member.
+#[test]
+fn test_field_setter_not_generated_for_other_members() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <string>
+        struct Inner { uint32_t a; };
+        using Fixed = const uint32_t;
+        struct Bob {
+            Bob(uint32_t& r)
+                : fixed_value(1), aliased_fixed(2), bound(r), numbers{1, 2}, label(\"x\"),
+                  inner_pod{3}, nothing(nullptr), callback(nullptr), bits(1) {}
+            const uint32_t fixed_value;
+            Fixed aliased_fixed;
+            uint32_t& bound;
+            uint32_t numbers[2];
+            std::string label;
+            Inner inner_pod;
+            std::nullptr_t nothing;
+            void (*callback)(uint32_t);
+            uint32_t bits : 3;
+            static uint32_t shared_total;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["Bob"], &[], None),
+        None,
+        Some(make_string_absence_finder(
+            [
+                "set_fixed_value",
+                "set_aliased_fixed",
+                "set_bound",
+                "set_numbers",
+                "set_label",
+                "set_inner_pod",
+                "set_nothing",
+                "set_callback",
+                "set_shared_total",
+                "no setter",
+            ]
+            .map(std::string::ToString::to_string)
+            .to_vec(),
+        )),
+        None,
+    );
+}
+
 #[test]
 fn test_enum_with_funcs() {
     let cxx = indoc! {"
