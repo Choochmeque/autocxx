@@ -11,6 +11,7 @@ mod callbacks;
 pub mod conversion_names;
 pub mod function_wrapper;
 mod implicit_constructors;
+mod instantiation_bases;
 mod overload_ambiguity;
 pub use overload_ambiguity::AmbiguousSuperCall;
 mod overload_tracker;
@@ -899,6 +900,7 @@ impl<'a> FnAnalyzer<'a> {
         // Last of the methods, so that every name the importer had before is
         // taken before these are numbered.
         let results = me.add_imports_beside_own_members(results, beside_own_members);
+        let results = me.add_instantiation_base_members(results);
         let results = me.add_function_value_entry_points(results);
         let results = me.add_function_value_members(results);
         let results = me.add_constructors_present(results);
