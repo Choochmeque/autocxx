@@ -86,6 +86,27 @@ the code paths related to generating both C++ and Rust side shims, you can set
 we also want to test the normal code paths. (In the future we might want to
 parameterize the test suite to do both.)
 
+Locally, `AUTOCXX_TEST_FINGERPRINTS=default` makes the integration suite skip
+building a test fixture whose inputs and generated code are byte-identical to
+those of a run in which it passed; generation and the checks of generated code
+still run. Run the suite with it once on `main` to record, in each wrapper mode
+you care about, then again on your branch: only fixtures whose fingerprint
+changed are built. A change to the `autocxx` runtime, macro or parser crate, the
+test harness, `Cargo.lock`, cargo configuration, the toolchain or the compiler
+settings in the environment, `PATH` included, rebuilds everything. Each test
+process names the fixtures it built on stderr and writes a report under
+`test-fingerprints/runs/` in the target directory. The variable is refused when
+`CI` is set. A skipped fixture is not proof that it would pass: run the full
+suite before relying on a result. `integration-tests/src/fingerprint.rs` says
+exactly what a fingerprint covers and what it does not see.
+
+```ignore
+git switch main
+AUTOCXX_TEST_FINGERPRINTS=default cargo test --workspace --test integration_tests
+git switch my-branch
+AUTOCXX_TEST_FINGERPRINTS=default cargo test --workspace --test integration_tests
+```
+
 In CI the macOS, Windows and Address Sanitizer test jobs are each split into
 numbered shards, named like "Test Windows (msvc) (2/3)" or "Address Sanitizer
 (4/4)". Each shard runs its share of the integration suite, every third or

@@ -25,6 +25,7 @@ use quote::{format_ident, quote, TokenStreamExt};
 use syn::Token;
 use tempfile::{tempdir, TempDir};
 
+mod fingerprint;
 mod fixture;
 
 const KEEP_TEMPDIRS: bool = false;
@@ -547,6 +548,17 @@ impl Drop for Lane {
     }
 }
 
+/// The directory holding every lane's build directory.
+///
+/// Under `tests`, so that emptying it - which is what anyone short of disk
+/// space does - empties these too.
+fn lanes_root() -> PathBuf {
+    workspace_dirs()
+        .target_dir
+        .join("tests")
+        .join("fixture-lanes")
+}
+
 /// Holds the directory a fixture's library, headers and generated bindings are
 /// staged into.
 ///
@@ -585,12 +597,7 @@ impl LaneDirs {
                 .min(std::thread::available_parallelism().map_or(1, std::num::NonZero::get)),
         };
         assert!(count > 0, "{LANES_VAR} has to leave at least one lane");
-        // Under `tests`, so that emptying it - which is what anyone short of
-        // disk space does - empties these too.
-        let lanes = workspace_dirs()
-            .target_dir
-            .join("tests")
-            .join("fixture-lanes");
+        let lanes = lanes_root();
         (0..count)
             .map(|lane| {
                 let build_dir = lanes.join(lane.to_string());
@@ -645,8 +652,7 @@ impl LaneDirs {
                 generated_rs.file_name().unwrap().to_str().unwrap(),
             );
         }
-        let asan = std::env::var_os("AUTOCXX_ASAN").is_some();
-        let rustflags = fixture_rustflags(asan);
+        let rustflags = fixture_rustflags(asan_requested());
         let rs_find_env = rs_find_env(rs_find_mode, self.temp_dir.path());
         fixture::FixtureBuild {
             rs_path,
@@ -1232,6 +1238,9 @@ pub enum TestError {
     RsFileParse(syn::Error),
     RsCodeExaminationFail(String),
     CppCodeExaminationFail,
+    /// `AUTOCXX_TEST_FINGERPRINTS` is set and cannot be honoured, or its store
+    /// cannot be used. See `fingerprint.rs`.
+    Fingerprint(String),
 }
 
 /// Hand-written rather than derived so that the build errors' diagnostics come
@@ -1257,6 +1266,7 @@ impl std::fmt::Debug for TestError {
             Self::RsFileParse(err) => write!(f, "RsFileParse({err:?})"),
             Self::RsCodeExaminationFail(msg) => write!(f, "RsCodeExaminationFail({msg:?})"),
             Self::CppCodeExaminationFail => write!(f, "CppCodeExaminationFail"),
+            Self::Fingerprint(problem) => write!(f, "Fingerprint: {problem}"),
         }
     }
 }
@@ -1344,10 +1354,15 @@ impl BuilderContext for TestBuilderContext {
 /// As [`do_run_test`], with `rust_code` holding the whole `include_cpp!`
 /// block.
 ///
+/// With `AUTOCXX_TEST_FINGERPRINTS` set, the build is skipped when a fixture
+/// with the same fingerprint passed before - see `fingerprint.rs`.
+///
 /// # Errors
 ///
 /// Returns a [`TestError`] naming the step which failed: generating the
-/// bindings, building the C++ or the Rust, or a check of the generated code.
+/// bindings, building the C++ or the Rust, or a check of the generated code;
+/// or [`TestError::Fingerprint`] when `AUTOCXX_TEST_FINGERPRINTS` is set and
+/// cannot be honoured.
 ///
 /// # Panics
 ///
@@ -1427,7 +1442,35 @@ pub fn do_run_test_manual(
     } else {
         b
     };
-    build_cpp(b.include(tdir.path()), "autocxx-demo").map_err(TestError::CppBuild)?;
+    let b = b.include(tdir.path());
+    let pending = match fingerprint::lookup(&fingerprint::FixtureInputs {
+        test_dir: tdir.path(),
+        cc: b,
+        rustflags: &fixture_rustflags(asan_requested()),
+        wrappers_forced: wrappers_forced(),
+    })
+    .map_err(TestError::Fingerprint)?
+    {
+        fingerprint::Lookup::Passed => return Ok(()),
+        fingerprint::Lookup::Off => None,
+        fingerprint::Lookup::Unknown(pending) => Some(pending),
+    };
+    let result = build_and_run_fixture(b, tdir, &rs_path, generated_rs_files);
+    let recorded = pending.map(|pending| pending.finish(result.is_ok()));
+    result?;
+    recorded.transpose().map_err(TestError::Fingerprint)?;
+    Ok(())
+}
+
+/// Builds the C++ in `b` and the Rust at `rs_path`, and runs the result.
+fn build_and_run_fixture(
+    b: &cc::Build,
+    tdir: TempDir,
+    rs_path: &Path,
+    generated_rs_files: Vec<PathBuf>,
+) -> Result<(), TestError> {
+    let target_dir = tdir.path().join("target");
+    build_cpp(b, "autocxx-demo").map_err(TestError::CppBuild)?;
     if KEEP_TEMPDIRS {
         println!("Generated .rs files: {generated_rs_files:?}");
     }
@@ -1437,7 +1480,7 @@ pub fn do_run_test_manual(
         "autocxx-demo",
         &tdir.path(),
         &["input.h", "cxx.h"],
-        &rs_path,
+        rs_path,
         generated_rs_files,
         RsFindMode::AutocxxRs,
     );
@@ -1448,15 +1491,25 @@ pub fn do_run_test_manual(
     Ok(())
 }
 
+/// Whether `AUTOCXX_ASAN` asks for sanitized fixtures.
+fn asan_requested() -> bool {
+    std::env::var_os("AUTOCXX_ASAN").is_some()
+}
+
+/// Whether `AUTOCXX_FORCE_WRAPPER_GENERATION` is set.
+fn wrappers_forced() -> bool {
+    std::env::var("AUTOCXX_FORCE_WRAPPER_GENERATION").is_ok()
+}
+
 /// If `AUTOCXX_FORCE_WRAPPER_GENERATION` is set, always force both C++
 /// and Rust side shims, for extra testing of obscure code paths.
 fn consider_forcing_wrapper_generation(
     existing_builder_modifier: Option<BuilderModifier>,
 ) -> Option<BuilderModifier> {
-    if std::env::var("AUTOCXX_FORCE_WRAPPER_GENERATION").is_err() {
-        existing_builder_modifier
-    } else {
+    if wrappers_forced() {
         Some(Box::new(ForceWrapperGeneration(existing_builder_modifier)))
+    } else {
+        existing_builder_modifier
     }
 }
 
