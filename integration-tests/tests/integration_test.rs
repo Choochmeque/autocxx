@@ -64803,6 +64803,36 @@ fn test_declared_constructor_beside_instantiation_base_runs() {
     );
 }
 
+/// A data member whose name starts like bindgen's base fields, of an
+/// instantiation's type, is a member: the class keeps its inherited methods.
+#[test]
+fn test_data_member_named_like_a_base_field_is_not_a_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct di_S7 { T value; };
+        struct di_N7 { uint32_t di_answer() const { return 42; } };
+        struct di_D7 : di_N7 {
+            di_S7<uint32_t> _base_data;
+            di_D7() {}
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::di_D7::new().within_unique_ptr();
+        assert_eq!(d.di_answer(), 42);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["di_N7", "di_D7"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "class template instantiation".to_string(),
+        ])])),
+        None,
+    );
+}
+
 /// The control: a named base leaves the class its implicit constructor and
 /// its inherited members, with no note about instantiations.
 #[test]
