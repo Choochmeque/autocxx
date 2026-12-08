@@ -91941,3 +91941,158 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
         None,
     );
 }
+
+/// A typedef a class declares, named in a template argument: C++ spells it
+/// `ns::Mol::iterator`, which bindgen flattens to `ns::Mol_iterator`. The
+/// typedef itself, an opaque blob, is not generated, so nothing else in the
+/// bindings spells it. See google/autocxx#1334.
+#[test]
+fn test_class_typedef_as_template_argument() {
+    let hdr = indoc! {"
+    #include <iterator>
+    #include <vector>
+    namespace ns {
+    class Mol {
+    public:
+        Mol() : v{1, 2, 3} {}
+        typedef std::vector<int>::iterator iterator;
+        std::reverse_iterator<iterator> rbegin() { return std::reverse_iterator<iterator>(v.end()); }
+        int count() const { return static_cast<int>(v.size()); }
+    private:
+        std::vector<int> v;
+    };
+    }
+    "};
+    let rs = quote! {
+        let mut m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+        assert!(!m.pin_mut().rbegin().is_null());
+    };
+    run_test("", hdr, rs, &["ns::Mol"], &[]);
+}
+
+/// Other names declared in a class, as template arguments of what its
+/// members take and return.
+#[test]
+fn test_class_scoped_names_as_template_arguments() {
+    let hdr = indoc! {"
+    #include <iterator>
+    #include <memory>
+    #include <vector>
+    template <typename T> struct Holder { T t; };
+    namespace ns {
+    class Mol {
+    public:
+        Mol() : v{1, 2, 3} {}
+        struct Atom { int x; };
+        typedef Atom AtomT;
+        using iterator = std::vector<int>::iterator;
+        typedef std::vector<int>::const_iterator const_iterator;
+        enum Kind { A, B };
+        Holder<Atom> atom() const { return Holder<Atom>{Atom{1}}; }
+        Holder<AtomT> atom_t() const { return Holder<AtomT>{Atom{2}}; }
+        Holder<Kind> kind() const { return Holder<Kind>{B}; }
+        Holder<iterator> first() { return Holder<iterator>{v.begin()}; }
+        std::reverse_iterator<iterator> rbegin() { return std::reverse_iterator<iterator>(v.end()); }
+        std::unique_ptr<std::reverse_iterator<const_iterator>> crbegin() const {
+            return std::unique_ptr<std::reverse_iterator<const_iterator>>(
+                new std::reverse_iterator<const_iterator>(v.cend()));
+        }
+        int distance(const std::reverse_iterator<iterator>& it) {
+            return static_cast<int>(it - std::reverse_iterator<iterator>(v.end()));
+        }
+        int count() const { return static_cast<int>(v.size()); }
+    private:
+        std::vector<int> v;
+    };
+    }
+    "};
+    let rs = quote! {
+        let mut m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+        assert!(!m.atom().is_null());
+        assert!(!m.atom_t().is_null());
+        assert!(!m.kind().is_null());
+        assert!(!m.pin_mut().first().is_null());
+        assert!(!m.crbegin().is_null());
+        let it = m.pin_mut().rbegin();
+        assert_eq!(m.pin_mut().distance(&it), autocxx::c_int(0));
+    };
+    run_test("", hdr, rs, &["ns::Mol"], &[]);
+}
+
+/// Class-scoped names outside template arguments: one of a map, and a typedef
+/// of a type bindgen could not name returned as itself, which is withdrawn
+/// with the function returning it.
+#[test]
+fn test_class_scoped_names_outside_template_arguments() {
+    let hdr = indoc! {"
+    #include <map>
+    #include <vector>
+    namespace ns {
+    class Mol {
+    public:
+        Mol() : v{1, 2, 3} {}
+        typedef std::vector<int>::iterator iterator;
+        typedef std::map<int, int> Index;
+        iterator begin() { return v.begin(); }
+        const Index& index() const { return idx; }
+        int count() const { return static_cast<int>(v.size()); }
+    private:
+        std::vector<int> v;
+        Index idx;
+    };
+    }
+    "};
+    let rs = quote! {
+        let m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+        assert!(m.index().is_empty());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! { generate!("ns::Mol") },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn begin(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec!["bindgen could not name this C++ type".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A class template's typedef naming another of its typedefs, the first of
+/// which bindgen writes with the template's parameter unbound. Both are
+/// withdrawn from the bindings: the second names the first by its path.
+#[test]
+fn test_class_template_typedef_naming_a_withdrawn_typedef() {
+    let hdr = indoc! {"
+    #include <iterator>
+    #include <vector>
+    namespace ns {
+    template <typename T> class Seq {
+    public:
+        typedef typename std::vector<T>::iterator iterator;
+        typedef std::reverse_iterator<iterator> reverse_iterator;
+        std::vector<T> v;
+    };
+    class Mol {
+    public:
+        Mol() {}
+        Seq<int>::reverse_iterator rbegin() { return Seq<int>::reverse_iterator(s.v.end()); }
+        int count() const { return 3; }
+    private:
+        Seq<int> s;
+    };
+    }
+    "};
+    let rs = quote! {
+        let m = ffi::ns::Mol::new().within_unique_ptr();
+        assert_eq!(m.count(), autocxx::c_int(3));
+    };
+    run_test("", hdr, rs, &["ns::Mol"], &[]);
+}
