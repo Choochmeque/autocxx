@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-06003060.js";
+            window.path_to_searchindex_js = "searchindex-f86ffc76.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -272,6 +272,17 @@ exactly what a fingerprint covers and what it does not see.</p>
 AUTOCXX_TEST_FINGERPRINTS=default cargo test --workspace --test integration_tests
 git switch my-branch
 AUTOCXX_TEST_FINGERPRINTS=default cargo test --workspace --test integration_tests
+</code></pre>
+<p>Line coverage comes from <a href="https://github.com/taiki-e/cargo-llvm-cov">cargo-llvm-cov</a>
+0.6.19, which needs the <code>llvm-tools-preview</code> component; from 0.7 it instruments
+the test fixtures too unless given <code>--no-rustc-wrapper</code>. The command below
+measures one wrapper mode: run it again with <code>AUTOCXX_FORCE_WRAPPER_GENERATION=1</code>
+for the other, or replace <code>--lcov --output-path lcov.info</code> with <code>--html</code> to
+browse the result. Test fixtures are not instrumented, so the <code>autocxx</code> runtime
+and macro crates show little coverage here. Its output counts every crate of the
+workspace: the exclusions listed in <code>codecov.yml</code> apply only to the figures on
+pull requests, which also combine both wrapper modes.</p>
+<pre><code class="language-ignore">cargo llvm-cov --workspace --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
 </code></pre>
 <p>In CI the macOS, Windows and Address Sanitizer test jobs are each split into
 numbered shards, named like “Test Windows (msvc) (2/3)” or “Address Sanitizer
