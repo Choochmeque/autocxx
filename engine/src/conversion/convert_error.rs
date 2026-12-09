@@ -335,6 +335,13 @@ pub enum ConvertErrorFromCpp {
     DeriveDirectiveMatchedNothing(String),
     #[error("The 'smart_pointer' directive for '{0}' matched no template instantiation. Name the class template - 'smart_pointer!(\"MyPtr\")', not 'MyPtr<Widget>' - and check that something autocxx generates uses an instantiation of it; a directive which matches nothing would leave you without the accessor you asked for.")]
     SmartPointerDirectiveMatchedNothing(String),
+    #[error("The 'instantiable' directive for '{request}' names {cpp_definition}, which autocxx reaches only by reference or through a smart pointer, so it can give it neither a constructor nor the class template's members. bindgen did not write this instantiation out: it drops a type parameter nothing in the class template's data members uses, and autocxx knows a few standard templates by their arguments alone. Remove the directive and make one in C++, handing it to Rust in a std::unique_ptr, or give the parameter a use in a data member - a pointer to it is enough.")]
+    InstantiableDirectiveOnCompletedSpecialization {
+        /// The spelling the directive named the instantiation by.
+        request: String,
+        /// The instantiation as C++ spells it.
+        cpp_definition: String,
+    },
     #[error("The 'returns_borrow_from' directive for '{0}' reached no function which returns a reference, so it promised nothing about anything. Perhaps it was mis-spelled, or written without the namespace or the class which declares the function, or names something no 'generate' directive brings in - or names a function which returns something other than a reference, which has no lifetime for a directive to be about.")]
     BorrowSourceDirectiveMatchedNothing(String),
     #[error("The 'movable' directive for '{0}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, the element of a std::list, std::deque or std::forward_list or the mapped type of a std::multimap or std::unordered_multimap, so it permitted nothing. Name the class in full as C++ spells it, with any enclosing class: 'ns::Outer::Value'.")]
@@ -433,7 +440,7 @@ pub enum ConvertErrorFromCpp {
     ClosureUnderWrappedReferences,
     #[error("This std::function has a signature autocxx cannot call from Rust: {0}. {advice}", advice = STD_FUNCTION_ADVICE)]
     UnsupportedFunctionValueSignature(String),
-    #[error("bindgen could not name this C++ type, and replaced it with an opaque blob of bytes ({0}) of the same size and alignment. autocxx will not put that blob into the bindings in place of the type, because the result would compile and be the wrong signature. The usual two causes are a type C++ only reaches through a `using` declaration bindgen could not follow - it follows one written at namespace scope for a type C++ declared, so what is left is one written in a class, one whose target is not a declared type such as an alias for a pointer, or a name several of them answer to - for which the way out is for the header to spell the type through the namespace which declares it, and std::function; any other type bindgen could not name arrives the same way. {advice}", advice = STD_FUNCTION_ADVICE)]
+    #[error("bindgen could not name this C++ type, and replaced it with an opaque blob of bytes ({0}) of the same size and alignment. autocxx will not put that blob into the bindings in place of the type, because the result would compile and be the wrong signature. bindgen names none of these: an instantiation of a class template with a non-type parameter, such as `Buffer<16>`, which no signature reaches even where `concrete!` names it - `concrete!` binds the type itself, and a C++ function can do what the signature would have; a type C++ only reaches through a `using` declaration bindgen could not follow - it follows one written at namespace scope for a type C++ declared, so what is left is one written in a class, one whose target is not a declared type such as an alias for a pointer, or a name several of them answer to - for which the way out is for the header to spell the type through the namespace which declares it; and std::function. {advice}", advice = STD_FUNCTION_ADVICE)]
     BindgenOpaqueBlob(String),
     #[error("This item relies on a type not known to autocxx ({})", .0.to_cpp_name_for_diagnostics())]
     UnknownDependentType(QualifiedName),
