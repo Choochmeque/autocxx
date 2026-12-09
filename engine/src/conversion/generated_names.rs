@@ -220,6 +220,12 @@ pub fn member_item(owner: &str, member: &str) -> String {
     format!("{owner}_{member}")
 }
 
+/// `<stem>_omit<n>`: the form of the function bound as `stem` which leaves out
+/// its last `n` arguments for C++ to supply their defaults.
+pub fn omitted_arguments(stem: &str, n: usize) -> String {
+    join_without_double_underscores([stem, &format!("omit{n}")])
+}
+
 /// `set_<member>`: the setter of a data member, called from Rust. May equal a
 /// member function or another member's getter, which the accessor pass checks
 /// before making one.

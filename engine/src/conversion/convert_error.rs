@@ -492,6 +492,22 @@ pub enum ConvertErrorFromCpp {
     AmbiguousConstructorDefaultArguments { other: String, defaulted: usize },
     #[error("Another overload of this name, bound as {other}, takes the same parameters followed by {defaulted} with default arguments, so a call passing these arguments matches both and C++ overload resolution cannot choose between them. The C++ wrapper autocxx generates for this overload calls it by name, which would not compile. Bind a C++ function of your own which calls the overload you want through a cast to its exact function pointer type.")]
     AmbiguousCallDefaultArguments { other: String, defaulted: usize },
+    #[error("C++ declares another function of this name which accepts {accepted}, so a call by name leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
+    OmittedArgumentsReachAnotherOverload {
+        full: String,
+        /// `1 argument`, `2 arguments`.
+        accepted: String,
+        /// `last argument`, `last 2 arguments`.
+        left_out: String,
+    },
+    #[error("A call to this name may also reach a declaration autocxx knows too little about to rule out - a template, a using-declaration or one bindgen did not report - so a call leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
+    OmittedArgumentsReachHiddenDeclarations { full: String, left_out: String },
+    #[error("The returns_borrow_from! directive for {full} names the parameter {parameter}, which a call leaving out the {left_out} does not pass. autocxx generates no such form; pass every argument to {full}.")]
+    OmittedArgumentIsBorrowSource {
+        full: String,
+        parameter: String,
+        left_out: String,
+    },
     #[error("The base class {base} declares several members of this name. On this class autocxx binds each public instance member function of them which it can call through a pointer to member typed with that function's exact C++ signature, so neither overload resolution nor default arguments decide what is called; each such binding's doc comment gives the signature it binds. These members are not bound here: {left_out}. Call them on a reference to {base} instead - where that base is generated too, its AsRef impl hands you a shared one, which reaches the members callable on a const receiver - or bind a C++ function of your own which takes the deriving class and calls the member there.")]
     InheritedOverloadsLeftOut {
         /// The base's C++ spelling: bindgen's flattened identifier for a

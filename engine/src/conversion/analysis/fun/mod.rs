@@ -10,6 +10,7 @@ mod bridge_name_tracker;
 mod callbacks;
 mod comparison_operators;
 pub mod conversion_names;
+mod default_arguments;
 pub mod function_wrapper;
 mod implicit_constructors;
 mod instantiation_bases;
@@ -906,6 +907,7 @@ impl<'a> FnAnalyzer<'a> {
             ),
         };
         me.reserve_ideal_names(&apis);
+        let declared_arities = default_arguments::DeclaredArities::new(&apis);
         me.read_named_function_types(function_type_directives);
         let apis = me.check_pod_function_pointer_fields(apis, pod_function_pointer_fields);
         let mut results = ApiVec::new();
@@ -938,7 +940,8 @@ impl<'a> FnAnalyzer<'a> {
         let results = me.add_function_value_entry_points(results);
         let results = me.add_function_value_members(results);
         let results = me.add_constructors_present(results);
-        let mut results = me.add_subclass_constructors(results);
+        let results = me.add_subclass_constructors(results);
+        let mut results = me.add_omitted_argument_forms(results, &declared_arities);
         results.extend(
             std::mem::take(&mut me.extra_apis)
                 .into_iter()
@@ -2620,9 +2623,9 @@ impl<'a> FnAnalyzer<'a> {
     /// overload may have default arguments which make it callable with fewer,
     /// and two of the same length may differ only in ways which make the call
     /// ambiguous, such as `foo(int)` beside `foo(const int&)`. bindgen reports
-    /// neither the default arguments nor enough of the types to tell, so the
-    /// one shim which can be relied on is the one whose name resolves to a
-    /// single member.
+    /// how many trailing parameters have defaults but not enough of the types
+    /// to tell, so the one shim which can be relied on is the one whose name
+    /// resolves to a single member.
     ///
     /// Beside a member function of the same name in the importer, `d.foo(args)`
     /// would be overload resolution among the importer's members, so the
@@ -2682,8 +2685,8 @@ impl<'a> FnAnalyzer<'a> {
         // types nor their number settle it - a longer overload may have
         // default arguments which make it callable with fewer, and two of the
         // same length may differ only in ways which make the call ambiguous,
-        // such as `foo(int)` beside `foo(const int&)`. bindgen reports neither
-        // the default arguments nor enough of the types to tell.
+        // such as `foo(int)` beside `foo(const int&)`. bindgen reports how many
+        // trailing parameters have defaults, not enough of the types to tell.
         let mut members_named: HashMap<(QualifiedName, String), usize> = HashMap::new();
         for api in apis.iter() {
             if let Api::Function {
@@ -2902,8 +2905,8 @@ impl<'a> FnAnalyzer<'a> {
     /// template, is called by name on the cast. A name it declares several
     /// member functions of, static ones and templates counted, is an overload
     /// set, and a call by name would leave the choice to C++'s overload
-    /// resolution, which bindgen reports too little for: neither default
-    /// arguments nor enough of the types. So
+    /// resolution, which bindgen reports too little for: not enough of the
+    /// types. So
     /// each member of a set is called through a pointer to member typed with
     /// that member's own signature, see
     /// [`CppFunctionBody::InheritedOverloadCall`], and only a member whose
