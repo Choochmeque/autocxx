@@ -2606,8 +2606,15 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     continue;
                 }
-                let Some(refusal) = self
-                    .inherited_lookup_refusal(&lookup, found, analysis, fun, superclass, &cpp_name)
+                let declaration = override_inherited::Declaration {
+                    base,
+                    cpp_name: &cpp_name,
+                    rust_name: &analysis.rust_name,
+                    is_pure,
+                    is_final: fun.is_final,
+                };
+                let Some(refusal) =
+                    self.inherited_lookup_refusal(&lookup, found, &declaration, superclass)
                 else {
                     continue;
                 };
@@ -2663,29 +2670,24 @@ impl<'a> FnAnalyzer<'a> {
         apis
     }
 
-    /// Whether an inherited virtual method, called `cpp_name`, which C++
-    /// name lookup in `superclass` came to as `found`, may be overridden
-    /// there: `None` where lookup does not find this declaration, `Some(None)`
-    /// where it may be overridden and otherwise `Some` of the reason it may
-    /// not.
+    /// Whether an inherited virtual method `declaration`, which C++ name
+    /// lookup in `superclass` came to as `found`, may be overridden there:
+    /// `None` where lookup does not find this declaration, `Some(None)` where
+    /// it may be overridden and otherwise `Some` of the reason it may not.
     fn inherited_lookup_refusal(
         &self,
         lookup: &override_inherited::InheritedLookup,
         found: override_inherited::Found,
-        analysis: &FnAnalysis,
-        fun: &FuncToConvert,
+        declaration: &override_inherited::Declaration,
         superclass: &QualifiedName,
-        cpp_name: &str,
     ) -> Option<Option<ConvertErrorFromCpp>> {
-        let FnKind::Method {
-            impl_for: base,
-            method_kind,
-            ..
-        } = &analysis.kind
-        else {
-            return None;
-        };
-        let is_pure = matches!(method_kind, MethodKind::PureVirtual(_));
+        let override_inherited::Declaration {
+            base,
+            cpp_name,
+            rust_name,
+            is_pure,
+            is_final,
+        } = *declaration;
         let refusal = match found.lookup {
             // Not a base of this superclass, or the name is declared again
             // nearer it.
@@ -2705,20 +2707,17 @@ impl<'a> FnAnalyzer<'a> {
                 // The superclass numbers its overloads afresh, so a member
                 // there of the Rust name the base gave this one may take that
                 // name, and the trait item would forward to it.
-                let rust_name_is_a_member = analysis.rust_name != cpp_name
-                    && !matches!(
-                        lookup.look_up(superclass, &analysis.rust_name),
-                        MemberLookup::Nothing
-                    );
+                let rust_name_is_a_member = rust_name != cpp_name
+                    && !matches!(lookup.look_up(superclass, rust_name), MemberLookup::Nothing);
                 self.inherited_override_refusal(
                     base,
                     superclass,
-                    &analysis.rust_name,
+                    rust_name,
                     rust_name_is_a_member,
                     is_pure,
                 )
                 .or_else(|| {
-                    fun.is_final
+                    is_final
                         .then(|| ConvertErrorFromCpp::OverrideInheritedFinal(base.to_cpp_name()))
                 })
                 .or_else(|| {

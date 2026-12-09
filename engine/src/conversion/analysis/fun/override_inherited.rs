@@ -34,6 +34,17 @@ pub struct InheritedLookup {
     own_functions: HashSet<(QualifiedName, String)>,
 }
 
+/// An inherited virtual method declaration the override pass asks about.
+#[derive(Clone, Copy)]
+pub struct Declaration<'a> {
+    /// The class declaring it.
+    pub base: &'a QualifiedName,
+    pub cpp_name: &'a str,
+    pub rust_name: &'a str,
+    pub is_pure: bool,
+    pub is_final: bool,
+}
+
 /// What [`InheritedLookup::find`] finds.
 pub struct Found {
     pub lookup: MemberLookup,
