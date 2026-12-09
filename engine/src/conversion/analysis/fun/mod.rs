@@ -684,6 +684,9 @@ pub struct FnAnalyzer<'a> {
     /// namespace and class.
     bindgen_declarations:
         std::collections::HashMap<(signature_check::DeclarationScope, String), usize>,
+    /// The names in each namespace and class under which bindgen declared a
+    /// `consteval` function, whatever spelled the keyword.
+    consteval_declarations: std::collections::HashSet<(signature_check::DeclarationScope, String)>,
     /// The Rust name each conversion function and call operator bindgen
     /// generated asks for, by the function's API name: see
     /// [`Self::build_operator_rust_names`].
@@ -879,6 +882,12 @@ impl<'a> FnAnalyzer<'a> {
             parse_callback_results,
             operator_rust_names: HashMap::new(),
             bindgen_declarations: signature_check::bindgen_declaration_counts(
+                apis.iter().filter_map(|api| match api {
+                    Api::Function { name, fun, .. } => Some((name, fun.as_ref())),
+                    _ => None,
+                }),
+            ),
+            consteval_declarations: signature_check::bindgen_consteval_declarations(
                 apis.iter().filter_map(|api| match api {
                     Api::Function { name, fun, .. } => Some((name, fun.as_ref())),
                     _ => None,
@@ -1845,6 +1854,11 @@ impl<'a> FnAnalyzer<'a> {
             operator_override_refusal(fun),
         )
         .or_else(|| self.wrapped_smart_pointer_rvalue_refusal(analysis))
+        // Only an immediate function may override an immediate virtual.
+        .or_else(|| {
+            fun.is_consteval
+                .then_some(ConvertErrorFromCpp::ConstevalFunction)
+        })
     }
 
     fn override_refusal(
@@ -2169,7 +2183,8 @@ impl<'a> FnAnalyzer<'a> {
         // rvalue reference, which an override would take by value: left to
         // the superclass, or, for a pure virtual one, refusing the subclass.
         // Nor for a `volatile` method, which an override declared without the
-        // qualifier would not override, or a conversion or call operator, which
+        // qualifier would not override, a `consteval` one, which only an
+        // immediate function may override, or a conversion or call operator, which
         // the peer class would have to declare under its C++ name.
         let override_refusal = self.virtual_override_refusal(&analysis, &fun);
         if let (
@@ -4675,6 +4690,21 @@ impl<'a> FnAnalyzer<'a> {
         if fun.variadic {
             set_ignore_reason(ConvertErrorFromCpp::Variadic);
         }
+        // A call by name passing nothing, which needs no object either, is a
+        // constant expression; any other call of an immediate function is not.
+        if fun.is_consteval
+            && !(param_details.is_empty()
+                && matches!(
+                    kind,
+                    FnKind::Function
+                        | FnKind::Method {
+                            method_kind: MethodKind::Static,
+                            ..
+                        }
+                ))
+        {
+            set_ignore_reason(ConvertErrorFromCpp::ConstevalFunction);
+        }
         let (callback_requests, callback_applied) = self.apply_callback_directive(
             fun,
             &kind,
@@ -5338,6 +5368,9 @@ impl<'a> FnAnalyzer<'a> {
             // cxx calls a function by name, and a call operator's is
             // `operator()`.
             _ if fun.is_call_operator => true,
+            // cxx takes the address of every function it declares, which C++
+            // refuses for an immediate function. Our wrapper calls it by name.
+            _ if fun.is_consteval => true,
             _ => false,
         };
         // cxx's shim turns only a `std::exception` into an `Err`, and anything
@@ -5372,6 +5405,8 @@ impl<'a> FnAnalyzer<'a> {
         let exact_overload_call = if !overloaded
             || fun.is_call_operator
             || fun.conversion_target.is_some()
+            // Its address may not be taken.
+            || fun.is_consteval
             // The pointer is declared with the default convention.
             || !fun.default_calling_convention
         {
@@ -7897,6 +7932,7 @@ impl<'a> FnAnalyzer<'a> {
                         ref_qualifier: CppRefQualifier::None,
                         exception_specification: ExceptionSpecification::None,
                         explicit_object: false,
+                        is_consteval: false,
                         is_volatile: false,
                         conversion_target: None,
                         is_call_operator: false,
@@ -8360,6 +8396,7 @@ fn function_value_member(
         deprecation: None,
         exception_specification: ExceptionSpecification::None,
         explicit_object: false,
+        is_consteval: false,
         is_volatile: false,
         conversion_target: None,
         is_call_operator: false,
@@ -8414,6 +8451,7 @@ fn function_value_from_pointer(
         deprecation: None,
         exception_specification: ExceptionSpecification::None,
         explicit_object: false,
+        is_consteval: false,
         is_volatile: false,
         conversion_target: None,
         is_call_operator: false,
@@ -8554,6 +8592,7 @@ fn template_member_function(
         // which generates no subclass override.
         exception_specification: ExceptionSpecification::None,
         explicit_object: member.explicit_object,
+        is_consteval: member.is_consteval,
         is_volatile: member.is_volatile,
         conversion_target: None,
         is_call_operator: false,
