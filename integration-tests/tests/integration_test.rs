@@ -46565,6 +46565,47 @@ fn test_vector_of_pointers_round_trip() {
     );
 }
 
+/// Rust makes an empty `std::vector<T*>` with `new` and hands it to C++ by
+/// reference, which fills it, and by const reference, which reads it back.
+/// The vector owns the pointers alone, so dropping it frees no pointee.
+#[test]
+fn test_vector_of_pointers_new() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <vector>
+        namespace vp {
+        struct Opt { explicit Opt(uint32_t v) : value(v) {} uint32_t value; };
+        inline Opt* the_opts() { static Opt opts[2] = {Opt(4), Opt(6)}; return opts; }
+        class Parser {
+        public:
+            explicit Parser(std::vector<Opt*>& out) { out.push_back(&the_opts()[0]); out.push_back(&the_opts()[1]); }
+        };
+        inline void add_opts(std::vector<Opt*>& out) { out.push_back(nullptr); }
+        inline uint32_t total(const std::vector<Opt*>& opts) {
+            uint32_t sum = 0;
+            for (const Opt* opt : opts) { if (opt) { sum += opt->value; } }
+            return sum;
+        }
+        }
+    "};
+    let rs = quote! {
+        let mut opts = ffi::OptPtrs::new();
+        assert!(opts.is_empty());
+        let _parser = ffi::vp::Parser::new(opts.pin_mut()).within_unique_ptr();
+        ffi::vp::add_opts(opts.pin_mut());
+        assert_eq!(opts.len(), 3);
+        assert_eq!(ffi::vp::total(&opts), 10);
+        assert!(opts.get(2).is_some_and(|opt| opt.is_null()));
+    };
+    let directives = quote! {
+        generate!("vp::Parser")
+        generate!("vp::add_opts")
+        generate!("vp::total")
+        concrete!("std::vector<vp::Opt*>", OptPtrs)
+    };
+    run_test_ex("", hdr, rs, directives, None, None, None);
+}
+
 /// The two element values the API must not paper over: there may be no element
 /// at all, and an element which is there may be null.
 ///
@@ -90406,6 +90447,288 @@ fn test_std_sets_string_keys_change() {
     );
 }
 
+/// Every container in the table is made empty from Rust with `new`, as a map
+/// is, filled through its own methods and handed to C++ by reference, which
+/// reads it back or fills it. An element with no default constructor does not
+/// matter to an empty container.
+#[test]
+fn test_std_containers_new() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <deque>
+            #include <forward_list>
+            #include <list>
+            #include <map>
+            #include <set>
+            #include <string>
+            #include <unordered_map>
+            #include <unordered_set>
+            inline bool has_word(const std::set<std::string>& s, const std::string& word) { return s.count(word) != 0; }
+            inline void add_words(std::set<std::string>& s) { s.insert(\"from C++\"); }
+            inline int multiset_total(const std::multiset<int>& s) { int total = 0; for (int v : s) { total += v; } return total; }
+            inline void add_to_multiset(std::multiset<int>& s) { s.insert(2); }
+            inline int unordered_set_size(const std::unordered_set<int>& s) { return static_cast<int>(s.size()); }
+            inline void add_to_unordered_set(std::unordered_set<int>& s) { s.insert(9); }
+            inline int bag_count(const std::unordered_multiset<std::string>& s, const std::string& word) { return static_cast<int>(s.count(word)); }
+            inline void add_to_bag(std::unordered_multiset<std::string>& s) { s.insert(\"x\"); }
+            inline int list_back(const std::list<Item>& l) { return l.back().value; }
+            inline void add_to_list(std::list<Item>& l) { l.emplace_back(8); }
+            inline int deque_front(const std::deque<std::string>& d) { return static_cast<int>(d.front().size()); }
+            inline void add_to_deque(std::deque<std::string>& d) { d.push_front(\"four\"); }
+            inline int forward_front(const std::forward_list<int>& l) { return l.front(); }
+            inline void add_to_forward(std::forward_list<int>& l) { l.push_front(6); }
+            inline int multimap_count(const std::multimap<int, std::string>& m, int key) { return static_cast<int>(m.count(key)); }
+            inline void add_to_multimap(std::multimap<int, std::string>& m) { m.emplace(1, \"b\"); }
+            inline int umultimap_count(const std::unordered_multimap<std::string, int>& m, const std::string& key) { return static_cast<int>(m.count(key)); }
+            inline void add_to_umultimap(std::unordered_multimap<std::string, int>& m) { m.emplace(\"k\", 2); }
+        "}
+    );
+    let rs = quote! {
+        use autocxx::c_int;
+        cxx::let_cxx_string!(red = "red");
+        cxx::let_cxx_string!(cpp = "from C++");
+        let mut words = ffi::Words::new();
+        assert!(words.is_empty());
+        assert!(words.pin_mut().try_insert("red"));
+        assert!(ffi::has_word(&words, &red));
+        ffi::add_words(words.pin_mut());
+        assert!(words.contains(&cpp));
+        assert_eq!(words.len(), 2);
+
+        let mut multiset = ffi::IntMultiset::new();
+        multiset.pin_mut().insert(c_int(5));
+        multiset.pin_mut().insert(c_int(5));
+        ffi::add_to_multiset(multiset.pin_mut());
+        assert_eq!(ffi::multiset_total(&multiset).0, 12);
+
+        let mut unordered = ffi::IntUnorderedSet::new();
+        assert!(unordered.pin_mut().try_insert(c_int(1)));
+        ffi::add_to_unordered_set(unordered.pin_mut());
+        assert_eq!(ffi::unordered_set_size(&unordered).0, 2);
+        assert!(unordered.contains(&c_int(9)));
+
+        let mut bag = ffi::WordBag::new();
+        bag.pin_mut().insert("x");
+        ffi::add_to_bag(bag.pin_mut());
+        cxx::let_cxx_string!(x = "x");
+        assert_eq!(ffi::bag_count(&bag, &x).0, 2);
+
+        let mut list = ffi::ItemList::new();
+        assert!(list.is_empty());
+        ffi::add_to_list(list.pin_mut());
+        assert_eq!(ffi::list_back(&list).0, 8);
+        assert_eq!(list.len(), 1);
+
+        let mut deque = ffi::WordDeque::new();
+        deque.pin_mut().push_back("seven");
+        ffi::add_to_deque(deque.pin_mut());
+        assert_eq!(ffi::deque_front(&deque).0, 4);
+        assert_eq!(deque.len(), 2);
+
+        let mut forward = ffi::IntForwardList::new();
+        forward.pin_mut().push_front(c_int(3));
+        ffi::add_to_forward(forward.pin_mut());
+        assert_eq!(ffi::forward_front(&forward).0, 6);
+        assert!(forward.pin_mut().pop_front());
+
+        let mut multimap = ffi::IntWords::new();
+        multimap.pin_mut().insert(c_int(1), "a");
+        ffi::add_to_multimap(multimap.pin_mut());
+        assert_eq!(ffi::multimap_count(&multimap, c_int(1)).0, 2);
+
+        let mut umultimap = ffi::WordInts::new();
+        umultimap.pin_mut().insert("k", c_int(1));
+        ffi::add_to_umultimap(umultimap.pin_mut());
+        cxx::let_cxx_string!(k = "k");
+        assert_eq!(ffi::umultimap_count(&umultimap, &k).0, 2);
+        assert_eq!(umultimap.count("k"), 2);
+    };
+    let directives = quote! {
+        generate!("has_word")
+        generate!("add_words")
+        generate!("multiset_total")
+        generate!("add_to_multiset")
+        generate!("unordered_set_size")
+        generate!("add_to_unordered_set")
+        generate!("bag_count")
+        generate!("add_to_bag")
+        generate!("list_back")
+        generate!("add_to_list")
+        generate!("deque_front")
+        generate!("add_to_deque")
+        generate!("forward_front")
+        generate!("add_to_forward")
+        generate!("multimap_count")
+        generate!("add_to_multimap")
+        generate!("umultimap_count")
+        generate!("add_to_umultimap")
+        generate!("value_of")
+        concrete!("std::set<std::string>", Words)
+        concrete!("std::multiset<int>", IntMultiset)
+        concrete!("std::unordered_set<int>", IntUnorderedSet)
+        concrete!("std::unordered_multiset<std::string>", WordBag)
+        concrete!("std::list<Item>", ItemList)
+        concrete!("std::deque<std::string>", WordDeque)
+        concrete!("std::forward_list<int>", IntForwardList)
+        concrete!("std::multimap<int, std::string>", IntWords)
+        concrete!("std::unordered_multimap<std::string, int>", WordInts)
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives,
+        None,
+        Some(make_checks(vec![
+            Box::new(RustTextCount(
+                "pub fn new () -> :: cxx :: UniquePtr < Self >",
+                9,
+            )),
+            Box::new(NoBridgeSymbolTwice),
+        ])),
+        None,
+    );
+}
+
+/// `new` is withheld, and said so, where a map's would be: a comparator or
+/// allocator other than the standard library's. It is withheld too where the
+/// key is one the methods taking a key do not take.
+#[test]
+fn test_std_containers_new_withheld() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <list>
+            #include <set>
+            struct Descending {
+                bool operator()(int a, int b) const { return b < a; }
+            };
+            template <typename T> struct PlainAllocator {
+                using value_type = T;
+                PlainAllocator() {}
+                template <typename U> PlainAllocator(const PlainAllocator<U>&) {}
+                T* allocate(std::size_t n) { return static_cast<T*>(::operator new(n * sizeof(T))); }
+                void deallocate(T* p, std::size_t) { ::operator delete(p); }
+            };
+            template <typename T, typename U>
+            bool operator==(const PlainAllocator<T>&, const PlainAllocator<U>&) { return true; }
+            template <typename T, typename U>
+            bool operator!=(const PlainAllocator<T>&, const PlainAllocator<U>&) { return false; }
+            inline int descending_size(const std::set<int, Descending>& s) { return static_cast<int>(s.size()); }
+            inline int allocated_size(const std::list<int, PlainAllocator<int>>& l) { return static_cast<int>(l.size()); }
+            inline int items_size(const std::set<Item>& s) { return static_cast<int>(s.size()); }
+            inline int ints_size(const std::set<int>& s) { return static_cast<int>(s.size()); }
+        "}
+    );
+    let rs = quote! {
+        let ints = ffi::IntSet::new();
+        assert_eq!(ffi::ints_size(&ints).0, 0);
+    };
+    let directives = quote! {
+        generate!("descending_size")
+        generate!("allocated_size")
+        generate!("items_size")
+        generate!("ints_size")
+        generate!("value_of")
+        concrete!("std::set<int>", IntSet)
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives,
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `new` for this type, because its comparator Descending is not std::less of the key type".to_string(),
+                "autocxx has not generated `new` for this type, because its allocator PlainAllocator".to_string(),
+                "autocxx has not generated `new` for this type, because its key Item is none of".to_string(),
+            ]),
+            Box::new(RustTextCount("pub fn new () -> :: cxx :: UniquePtr < Self >", 1)),
+        ])),
+        None,
+    );
+}
+
+/// `instantiable!` on a standard container asks that Rust may create one,
+/// which the container's own `new` answers: accepted where it is generated.
+#[test]
+fn test_instantiable_std_container_is_answered_by_new() {
+    let hdr = indoc! {"
+        #include <set>
+        #include <string>
+        inline bool has(const std::set<std::string>& s, const std::string& k) { return s.count(k) != 0; }
+    "};
+    let rs = quote! {
+        let mut s = ffi::StringSet::new();
+        assert!(s.pin_mut().try_insert("a"));
+        cxx::let_cxx_string!(k = "a");
+        assert!(ffi::has(&s, &k));
+    };
+    let directives = quote! {
+        generate!("has")
+        concrete!("std::set<std::string>", StringSet)
+        instantiable!("StringSet")
+    };
+    run_test_ex("", hdr, rs, directives, None, None, None);
+}
+
+/// `instantiable!` on a standard container whose `new` is withheld is refused,
+/// saying why `new` is withheld, rather than accepted and ignored.
+#[test]
+fn test_instantiable_std_container_without_new_is_refused() {
+    let hdr = indoc! {"
+        #include <set>
+        struct Descending {
+            bool operator()(int a, int b) const { return b < a; }
+        };
+        inline int count(const std::set<int, Descending>& s) { return static_cast<int>(s.size()); }
+    "};
+    let directives = quote! {
+        generate!("count")
+        concrete!("std::set<int, Descending>", Down)
+        instantiable!("Down")
+    };
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        directives,
+        None,
+        &[
+            "a standard container which Rust creates with the new autocxx gives it, and autocxx has not generated new for it, because its comparator Descending is not std::less of the key type",
+        ],
+    );
+}
+
+/// The same for a map, whose `new` a comparator of the header's withholds.
+#[test]
+fn test_instantiable_std_map_without_new_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        struct Descending {
+            bool operator()(int a, int b) const { return b < a; }
+        };
+        inline int count(const std::map<int, int, Descending>& m) { return static_cast<int>(m.size()); }
+    "};
+    let directives = quote! {
+        generate!("count")
+        concrete!("std::map<int, int, Descending>", Down)
+        instantiable!("Down")
+    };
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        directives,
+        None,
+        &[
+            "a standard container which Rust creates with the new autocxx gives it, and autocxx has not generated new for it, because the comparator `Descending` is not the standard library's default",
+        ],
+    );
+}
+
 /// A multimap removes every entry of a key, saying how many, and empties,
 /// where C++ may destroy its key and mapped type: here a class the block
 /// binds and a `std::string`.
@@ -97163,4 +97486,49 @@ fn test_class_template_typedef_naming_a_withdrawn_typedef() {
         assert_eq!(m.count(), autocxx::c_int(3));
     };
     run_test("", hdr, rs, &["ns::Mol"], &[]);
+}
+
+/// Instantiations differing only in whether an argument is a pointer, or how
+/// many levels of one, are distinct types, each passed back to the function
+/// taking it.
+#[test]
+fn test_pointer_template_arguments_make_distinct_types() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <list>
+        #include <vector>
+        namespace cp {
+        struct Opt { uint32_t value; };
+        inline std::list<Opt> make_list_values() { return {}; }
+        inline std::list<Opt*> make_list_pointers() { return {}; }
+        inline int list_values(const std::list<Opt>& l) { return static_cast<int>(l.size()); }
+        inline int list_pointers(const std::list<Opt*>& l) { return static_cast<int>(l.size()); }
+        inline std::vector<Opt*> make_pointers() { return {nullptr}; }
+        inline std::vector<Opt**> make_pointers2() { return {nullptr, nullptr}; }
+        inline int vector_pointers(const std::vector<Opt*>& v) { return static_cast<int>(v.size()); }
+        inline int vector_pointers2(const std::vector<Opt**>& v) { return static_cast<int>(v.size()); }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::cp::list_values(&ffi::cp::make_list_values()).0, 0);
+        assert_eq!(ffi::cp::list_pointers(&ffi::cp::make_list_pointers()).0, 0);
+        assert_eq!(ffi::cp::vector_pointers(&ffi::cp::make_pointers()).0, 1);
+        assert_eq!(ffi::cp::vector_pointers2(&ffi::cp::make_pointers2()).0, 2);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "cp::list_values",
+            "cp::list_pointers",
+            "cp::make_list_values",
+            "cp::make_list_pointers",
+            "cp::make_pointers",
+            "cp::make_pointers2",
+            "cp::vector_pointers",
+            "cp::vector_pointers2",
+        ],
+        &["cp::Opt"],
+    );
 }
