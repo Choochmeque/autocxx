@@ -219,11 +219,19 @@ default even where the object is a `Square` whose override declares another.
 A form is left out, with a note in its place, where a C++ call leaving out
 those arguments might not reach the function:
 
-- another declaration of the same name accepts that many arguments, as
-  `f(uint32_t)` does beside `f(uint32_t, uint32_t = 2)`, so the call could
-  select it or be ambiguous. A class's copy and move constructors do not count
-  against its other constructors, since an argument of another type reaches
-  them only through a conversion;
+- another declaration of the same name accepts that many arguments of types
+  which may be the same, references and `const` aside, as `f(uint32_t)` does
+  beside `f(uint32_t, uint32_t = 2)`, so the call could select it or be
+  ambiguous. The form passes arguments of exactly the types the function
+  declares, so a declaration taking other types there loses to it, as it
+  would to a call written in C++: `Tok(char, bool = false)` and
+  `Tok(const std::string&, bool = false)` get `new_omit1` and `new1_omit1`,
+  each constructing through its own declaration. Integer types
+  count as one type, since two spellings may name the same type on some
+  platform. A declaration whose parameter types `autocxx` could not convert
+  counts as taking any type, and one which binds by reference an argument
+  whose type may be the same could make the call ambiguous, so both withhold
+  the form too. The note names both C++ declarations;
 - the name also belongs to a function template, a using-declaration or a
   declaration `autocxx` was not told about, whose parameters it cannot see;
 - a `returns_borrow_from!` directive names a parameter the form leaves out;
