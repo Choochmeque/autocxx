@@ -112,6 +112,7 @@ fn create_alloc_and_free(ty_name: &QualifiedName) -> impl Iterator<Item = Api<Po
                     explicit_object: false,
                     is_consteval: false,
                     is_volatile: false,
+                    is_final: false,
                     conversion_target: None,
                     is_call_operator: false,
                     comparison_operator: None,

@@ -34,7 +34,7 @@ use crate::stable_hash::stable_hash;
 use crate::{
     directives::{
         get_directives, BLOCK_FUNCTIONS, CALLBACK, EXCEPTION, ITERABLE, MOVABLE,
-        RETURNS_BORROW_FROM,
+        OVERRIDE_INHERITED, RETURNS_BORROW_FROM,
     },
     RustPath,
 };
@@ -454,6 +454,21 @@ impl Hash for IterableList {
     }
 }
 
+/// The `override_inherited!` requests, as superclass and method name, in the
+/// order written. Hashed only when not empty, with the directive's name, so a
+/// block without the directive keeps the hash it had before it existed.
+#[derive(Debug, Default)]
+pub struct OverrideInheritedList(pub(crate) Vec<(String, String)>);
+
+impl Hash for OverrideInheritedList {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        if !self.0.is_empty() {
+            OVERRIDE_INHERITED.hash(state);
+            self.0.hash(state);
+        }
+    }
+}
+
 /// The `returns_borrow_from!` requests, as function name and borrowed-from
 /// parameter.
 ///
@@ -805,6 +820,9 @@ pub struct IncludeCppConfig {
     /// The functions a `callback!` directive pairs a callback and its
     /// context pointer in.
     pub(crate) callbacks: CallbackList,
+    /// The inherited virtual methods an `override_inherited!` directive lets
+    /// Rust subclasses of a class override.
+    pub(crate) override_inherited: OverrideInheritedList,
 }
 
 impl Parse for IncludeCppConfig {
@@ -1112,6 +1130,16 @@ impl IncludeCppConfig {
         self.exception_classes().any(|request| request == cpp_name)
     }
 
+    /// The `override_inherited!` requests, as superclass and method name, in
+    /// the order written. Deliberately not recorded as matched: the engine
+    /// settles each against what C++ name lookup finds in the superclass.
+    pub fn override_inherited_requests(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.override_inherited
+            .0
+            .iter()
+            .map(|(superclass, method)| (superclass.as_str(), method.as_str()))
+    }
+
     /// The C++ types `iterable!` names, in the order written. Deliberately
     /// not recorded as matched: the engine settles each against the range it
     /// resolved to.
@@ -1306,6 +1334,9 @@ impl IncludeCppConfig {
             // `callback!`, settled by the engine against the bindings the
             // directive changed, which says more than "matched nothing" can.
             callbacks: _,
+            // `override_inherited!`, settled by the engine against what C++
+            // name lookup finds in the superclass.
+            override_inherited: _,
 
             // Matched inside `bindgen`: `opaque!` becomes
             // `Builder::opaque_type` and `enum_style!` one of `Builder`'s
@@ -2680,5 +2711,82 @@ mod parse_tests {
             callback!("each", scope = call, callback = "f", context = "c")
         };
         assert_ne!(with.get_hash(), other.get_hash());
+    }
+
+    #[test]
+    fn test_config_hash_moves_only_with_override_inherited() {
+        let hexathorpe = syn::token::Pound(proc_macro2::Span::call_site());
+        let with: IncludeCppConfig = parse_quote! {
+            #hexathorpe include "a.h"
+            generate!("Foo")
+            override_inherited!("ns::B", "f")
+        };
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8_238f_4441_6b7b));
+        let other: IncludeCppConfig = parse_quote! {
+            #hexathorpe include "a.h"
+            generate!("Foo")
+            override_inherited!("ns::B", "g")
+        };
+        assert_ne!(with.get_hash(), other.get_hash());
+    }
+
+    /// Each request is kept once, in the order written.
+    #[test]
+    fn test_override_inherited_requests() {
+        let config: IncludeCppConfig = parse_quote! {
+            override_inherited!("ns::B", "f")
+            override_inherited!("C", "g")
+            override_inherited!("ns::B", "f")
+        };
+        assert_eq!(
+            config.override_inherited_requests().collect::<Vec<_>>(),
+            [("ns::B", "f"), ("C", "g")]
+        );
+    }
+
+    /// The method is named without its class, which the first argument names,
+    /// and each argument is refused saying what it should hold.
+    #[test]
+    fn test_override_inherited_qualified_method_rejected() {
+        for (directive, says) in [
+            (
+                quote::quote! { override_inherited!("B", "A::f") },
+                "names second the method as C++ declares it",
+            ),
+            (
+                quote::quote! { override_inherited!("B", "") },
+                "names second the method as C++ declares it",
+            ),
+            (
+                quote::quote! { override_inherited!("", "f") },
+                "names first the class a subclass! directive names",
+            ),
+        ] {
+            let err = syn::parse2::<IncludeCppConfig>(directive)
+                .expect_err("expected the override_inherited! directive to be rejected")
+                .to_string();
+            assert!(err.contains(says), "unhelpful error: {err}");
+        }
+        assert!(syn::parse2::<IncludeCppConfig>(quote::quote! {
+            override_inherited!("B")
+        })
+        .is_err());
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn test_override_inherited_reproduction_case_round_trips() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            override_inherited!("ns::B", "f")
+            override_inherited!("C", "g")
+        };
+        let reparsed: IncludeCppConfig = syn::parse2(quote::ToTokens::to_token_stream(&config))
+            .expect("a reproduction case parses as the block it came from");
+        assert_eq!(
+            reparsed.override_inherited_requests().collect::<Vec<_>>(),
+            [("ns::B", "f"), ("C", "g")]
+        );
+        assert_eq!(reparsed.get_hash(), config.get_hash());
     }
 }

@@ -129,6 +129,7 @@ impl<'a> ParseForeignMod<'a> {
                     explicit_object: self.parse_callback_results.is_explicit_object_member(&qn),
                     is_consteval: self.parse_callback_results.is_consteval_function(&qn),
                     is_volatile: self.parse_callback_results.is_volatile_member(&qn),
+                    is_final: self.parse_callback_results.is_final_member(&qn),
                     conversion_target: self.parse_callback_results.conversion_target(&qn),
                     is_call_operator: self.parse_callback_results.is_call_operator(&qn),
                     comparison_operator: self.parse_callback_results.comparison_operator(&qn),

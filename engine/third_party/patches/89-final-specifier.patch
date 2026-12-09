@@ -1,0 +1,155 @@
+Subject: Report classes and member functions declared final
+
+bindgen generates the same code for `struct S final` as for `struct S`, and
+for `virtual void f() final` as for `virtual void f()`: libclang reports the
+specifier only as a `CXXFinalAttr` child of the declaration's cursor, which
+`CompInfo` reads past and `Function` never looks at. C++ refuses a class
+deriving from a `final` class and a member function overriding a `final`
+one, so a consumer which writes either - a subclass of a bound class, an
+override of one of its virtual methods - has no way to stay clear of the
+error.
+
+Record the specifier on `CompInfo` and on the member function, and report
+it through an additive `ParseCallbacks::denote_final`, called only for a
+class or member function declared `final`. The generated code is
+unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -749,6 +749,15 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// with the key it was not declared with.
+     fn denote_class_key(&self, _id: DiscoveredItemId, _class_key: ClassKey) {}
+ 
++    /// Report that a C++ class or member function is declared `final`:
++    /// `struct S final { .. }` or `virtual void f() final`.
++    ///
++    /// Nothing bindgen generates differs for either, but C++ refuses a class
++    /// deriving from a `final` class and a member function overriding a
++    /// `final` one, so a consumer which writes such a class or override
++    /// needs to know.
++    fn denote_final(&self, _id: DiscoveredItemId) {}
++
+     /// Report one declaration that qualified name lookup at namespace scope
+     /// finds under a function's name: a function, a function template or a
+     /// using-declaration.
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3366,6 +3366,9 @@ impl CodeGenerator for CompInfo {
+ 
+         ctx.options()
+             .for_each_callback(|cb| cb.denote_class_key(id, self.class_key()));
++        if self.is_final() {
++            ctx.options().for_each_callback(|cb| cb.denote_final(id));
++        }
+         utils::report_data_members(ctx, id, self);
+         utils::report_using_declarations(ctx, id, self);
+         utils::report_member_function_templates(ctx, id, self);
+@@ -7027,6 +7030,11 @@ impl CodeGenerator for Function {
+                 cb.denote_comparison_function(discovered_id, function);
+             });
+         }
++        if self.is_final() {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_final(discovered_id);
++            });
++        }
+         let parameter_names: Vec<Option<String>> = signature
+             .argument_types()
+             .iter()
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1577,6 +1577,9 @@ pub(crate) struct CompInfo {
+     /// The class-key the definition was written with, or the declaration
+     /// where there is no definition.
+     class_key: ClassKey,
++
++    /// Whether the class is declared `final`.
++    is_final: bool,
+ }
+ 
+ impl CompInfo {
+@@ -1614,6 +1617,7 @@ impl CompInfo {
+                 CompKind::Struct => ClassKey::Struct,
+                 CompKind::Union => ClassKey::Union,
+             },
++            is_final: false,
+         }
+     }
+ 
+@@ -1780,6 +1784,11 @@ impl CompInfo {
+         self.class_key
+     }
+ 
++    /// Whether C++ declared this class `final`.
++    pub(crate) fn is_final(&self) -> bool {
++        self.is_final
++    }
++
+     /// Is this a union?
+     pub(crate) fn is_union(&self) -> bool {
+         self.kind() == CompKind::Union
+@@ -2400,8 +2409,9 @@ impl CompInfo {
+                         CXChildVisit_Continue
+                     });
+                 }
++                CXCursor_CXXFinalAttr => ci.is_final = true,
+                 // Intentionally not handled
+-                CXCursor_CXXAccessSpecifier | CXCursor_CXXFinalAttr => {}
++                CXCursor_CXXAccessSpecifier => {}
+                 _ => {
+                     warn!(
+                         "unhandled comp member `{}` (kind {:?}) in `{}` ({})",
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -634,6 +634,8 @@ pub(crate) struct AutocxxFuncInfo {
+     /// The comparison `--generate-comparison-operators` generated this
+     /// function for, if it did.
+     comparison: Option<ComparisonDeclaration>,
++    /// Whether the member function is declared `final`.
++    is_final: bool,
+ }
+ 
+ impl AutocxxFuncInfo {
+@@ -661,6 +663,7 @@ impl AutocxxFuncInfo {
+             volatile,
+             defaulted_parameters,
+             comparison: None,
++            is_final: false,
+         }
+     }
+ 
+@@ -725,6 +728,11 @@ impl AutocxxFuncInfo {
+     pub(crate) fn comparison(&self) -> Option<&ComparisonDeclaration> {
+         self.comparison.as_ref()
+     }
++
++    /// Whether the member function is declared `final`.
++    pub fn is_final(&self) -> bool {
++        self.is_final
++    }
+ }
+ 
+ /// A deprecation marker on a C++ declaration, and what it was written with.
+@@ -926,6 +934,11 @@ impl Function {
+     pub(crate) fn comparison(&self) -> Option<&ComparisonDeclaration> {
+         self.autocxx.comparison()
+     }
++
++    /// Whether this member function is declared `final`.
++    pub fn is_final(&self) -> bool {
++        self.autocxx.is_final()
++    }
+ }
+ 
+ impl DotAttributes for Function {
+@@ -1705,6 +1718,10 @@ impl ClangSubItemParser for Function {
+         );
+         autocxx_info.comparison = comparison_operator
+             .map(|operator| ComparisonDeclaration::new(operator, &cursor));
++        autocxx_info.is_final = cursor
++            .collect_children()
++            .iter()
++            .any(|child| child.kind() == clang_sys::CXCursor_CXXFinalAttr);
+ 
+         let function = Self::new(
+             name.clone(),

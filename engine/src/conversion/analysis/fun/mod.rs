@@ -17,6 +17,8 @@ mod instantiation_bases;
 mod overload_ambiguity;
 pub use overload_ambiguity::AmbiguousSuperCall;
 mod overload_tracker;
+mod override_inherited;
+pub use override_inherited::Grant as OverrideInheritedGrant;
 mod signature_check;
 mod std_container_elements;
 mod subclass;
@@ -386,6 +388,22 @@ pub struct SubclassAnalysis {
     /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
     pub(crate) inherited_unoverridable_pure_virtuals:
         Vec<(QualifiedName, UnoverridablePureVirtual)>,
+    /// Whether C++ declared the superclass `final`, which no class may derive
+    /// from; the directive is refused.
+    pub(crate) superclass_is_final: bool,
+    /// Whether C++ declared the superclass's destructor `final`, which no
+    /// class may derive from either; the directive is refused.
+    pub(crate) superclass_destructor_final: bool,
+    /// Why an `override_inherited!` directive naming the superclass cannot be
+    /// obeyed, if one cannot.
+    pub(crate) override_inherited_refusal: Option<ConvertErrorFromCpp>,
+    /// The `override_inherited!` directives naming the superclass which
+    /// function analysis obeyed, with the items made for each.
+    pub(crate) override_inherited_grants: Vec<OverrideInheritedGrant>,
+    /// The C++ names of the virtual methods the superclass inherits with an
+    /// implementation which no `override_inherited!` directive names, and so
+    /// stay C++'s.
+    pub(crate) inherited_virtuals_left_out: Vec<String>,
 }
 
 /// A generated override of a pure virtual method.
@@ -612,15 +630,25 @@ pub struct FnAnalyzer<'a> {
     specialization_by_value: Option<CanonicalTemplate>,
     /// The same for a completed specialization by rvalue reference.
     specialization_by_rvalue_reference: Option<CanonicalTemplate>,
-    /// The `_super` helpers made for each virtual method.
-    super_helpers: HashMap<QualifiedName, Vec<QualifiedName>>,
+    /// The `_super` helpers made for each virtual method, each with the
+    /// superclass whose peer class calls it.
+    super_helpers: HashMap<QualifiedName, Vec<(QualifiedName, QualifiedName)>>,
     /// For each superclass, the pure virtual methods it inherits from a base
     /// which no override can be generated for, with the class declaring each.
     inherited_override_refusals:
         HashMap<QualifiedName, Vec<(QualifiedName, UnoverridablePureVirtual)>>,
-    /// For each superclass, the Rust names of the pure virtual methods it
-    /// inherits which its Rust subclasses were given overrides of.
+    /// For each superclass, the Rust names of the virtual methods it inherits
+    /// which its Rust subclasses were given overrides of.
     inherited_virtual_overrides: HashMap<QualifiedName, HashSet<String>>,
+    /// For each superclass, why an `override_inherited!` directive naming it
+    /// cannot be obeyed.
+    override_inherited_refusals: HashMap<QualifiedName, ConvertErrorFromCpp>,
+    /// For each superclass, the `override_inherited!` directives obeyed, with
+    /// the items made for each.
+    override_inherited_grants: HashMap<QualifiedName, Vec<override_inherited::Grant>>,
+    /// For each superclass, the C++ names of the virtual methods with an
+    /// implementation it inherits which no directive asked to override.
+    inherited_virtuals_left_out: HashMap<QualifiedName, HashSet<String>>,
     /// The holder of each closure signature met so far, by the signature's
     /// converted types. See [`ClosureGlue`].
     closure_holders: HashMap<String, String>,
@@ -701,6 +729,7 @@ pub struct FnAnalyzer<'a> {
 }
 
 /// What one class's declaration says about where its members come from.
+#[derive(Clone)]
 struct Ancestry {
     /// Every base bindgen named, whatever the access. This is what C++ member
     /// name lookup walks: it finds a name first and applies access control to
@@ -848,6 +877,9 @@ impl<'a> FnAnalyzer<'a> {
             super_helpers: HashMap::new(),
             inherited_override_refusals: HashMap::new(),
             inherited_virtual_overrides: HashMap::new(),
+            override_inherited_refusals: HashMap::new(),
+            override_inherited_grants: HashMap::new(),
+            inherited_virtuals_left_out: HashMap::new(),
             closure_holders: HashMap::new(),
             function_value_types: HashMap::new(),
             function_pointer_adapters: HashMap::new(),
@@ -1875,8 +1907,7 @@ impl<'a> FnAnalyzer<'a> {
                 .passes_specialization_by_value
                 .as_ref()
                 .or(analysis.passes_specialization_by_rvalue_reference.as_ref()),
-            fun.is_volatile,
-            operator_override_refusal(fun),
+            fun,
         )
         .or_else(|| self.wrapped_smart_pointer_rvalue_refusal(analysis))
         // Only an immediate function may override an immediate virtual.
@@ -1892,8 +1923,7 @@ impl<'a> FnAnalyzer<'a> {
         returns_reference: bool,
         unsettled_reference_return: Option<&ConvertErrorFromCpp>,
         passes_specialization: Option<&CanonicalTemplate>,
-        is_volatile: bool,
-        operator_refusal: Option<ConvertErrorFromCpp>,
+        fun: &FuncToConvert,
     ) -> Option<ConvertErrorFromCpp> {
         let reference_refusal = (returns_reference
             && !matches!(
@@ -1907,8 +1937,12 @@ impl<'a> FnAnalyzer<'a> {
         });
         reference_refusal
             .or_else(|| passes_specialization.map(CanonicalTemplate::by_value_refusal))
-            .or_else(|| is_volatile.then_some(ConvertErrorFromCpp::VolatileMemberFunction))
-            .or(operator_refusal)
+            .or_else(|| {
+                fun.is_volatile
+                    .then_some(ConvertErrorFromCpp::VolatileMemberFunction)
+            })
+            .or_else(|| operator_override_refusal(fun))
+            .or_else(|| fun.is_final.then_some(ConvertErrorFromCpp::OverrideOfFinal))
     }
 
     /// Why, under `ReferencesWrappedAllFunctionsSafe`, no Rust subclass may
@@ -1993,8 +2027,7 @@ impl<'a> FnAnalyzer<'a> {
                         .clone()
                         .or_else(|| self.specialization_by_rvalue_reference.clone())
                         .as_ref(),
-                    fun.is_volatile,
-                    operator_override_refusal(fun),
+                    fun,
                 )
                 .is_none()
             && override_exception_specification(fun.exception_specification).is_ok()
@@ -2044,6 +2077,26 @@ impl<'a> FnAnalyzer<'a> {
     fn add_subclass_constructors(&mut self, apis: ApiVec<FnPrePhase2>) -> ApiVec<FnPrePhase3> {
         let mut results = ApiVec::new();
 
+        // C++ lets no class derive from one whose destructor is `final`.
+        let final_destructors: HashSet<QualifiedName> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::Function {
+                    fun,
+                    analysis:
+                        FnAnalysis {
+                            kind: FnKind::TraitMethod { impl_for, .. },
+                            ..
+                        },
+                    ..
+                } if fun.is_final
+                    && matches!(fun.special_member, Some(SpecialMemberKind::Destructor)) =>
+                {
+                    Some(impl_for.clone())
+                }
+                _ => None,
+            })
+            .collect();
         // Pre-assemble a list of superclass destructor visibility, to avoid
         // having to do a O(n^2) nested loop.
         let destructor_visibility_by_class: HashMap<_, _> = apis
@@ -2156,6 +2209,26 @@ impl<'a> FnAnalyzer<'a> {
                                     .into_iter()
                                     .flatten(),
                             )
+                            .cloned()
+                            .collect(),
+                        superclass_is_final: self
+                            .parse_callback_results
+                            .is_final_class(&superclass),
+                        superclass_destructor_final: final_destructors.contains(&superclass),
+                        override_inherited_refusal: self
+                            .override_inherited_refusals
+                            .get(&superclass)
+                            .cloned(),
+                        override_inherited_grants: self
+                            .override_inherited_grants
+                            .get(&superclass)
+                            .cloned()
+                            .unwrap_or_default(),
+                        inherited_virtuals_left_out: self
+                            .inherited_virtuals_left_out
+                            .get(&superclass)
+                            .into_iter()
+                            .flatten()
                             .cloned()
                             .collect(),
                     },
@@ -2388,7 +2461,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.super_helpers
                     .entry(name.name.clone())
                     .or_default()
-                    .push(super_fn_call_api_name.clone());
+                    .push((superclass.clone(), super_fn_call_api_name.clone()));
                 subclass_fn_deps.push(super_fn_call_api_name);
             }
 
@@ -2446,21 +2519,24 @@ impl<'a> FnAnalyzer<'a> {
 
     /// Let each Rust subclass override the pure virtual methods its superclass
     /// inherits unimplemented, as [`Self::add_virtual_method_overrides`] does
-    /// for those the superclass declares.
+    /// for those the superclass declares, and the other inherited virtual
+    /// methods an `override_inherited!` directive names.
     ///
-    /// Only those: C++ refuses to create an object of a class leaving one
-    /// unimplemented, so a subclass of such a superclass is refused unless it
-    /// overrides them all, and no subclass which exists without this changes.
-    /// An inherited virtual which C++ already implements stays the
-    /// superclass's, as it always was.
+    /// Only those: C++ refuses to create an object of a class leaving a pure
+    /// virtual unimplemented, so a subclass of such a superclass is refused
+    /// unless it overrides them all, and no subclass which exists without this
+    /// changes. An inherited virtual which C++ already implements stays the
+    /// superclass's unless a directive names it: overriding it puts every call
+    /// of it through Rust.
     ///
-    /// A pure virtual is unimplemented in the superclass where C++ name lookup
-    /// there finds it in the base declaring it: no class nearer the superclass
-    /// declares the name. Its override is made where the superclass reaches
-    /// that base through exactly one path, a public one, and its Rust name is
-    /// neither already in the superclass's trait nor the name of another
-    /// member lookup finds in the superclass, which would take that name
-    /// there; otherwise the subclass is refused, saying why.
+    /// An inherited method is overridable in the superclass where C++ name
+    /// lookup there finds it in the base declaring it: no class nearer the
+    /// superclass declares the name. Its override is made where the superclass
+    /// reaches that base through exactly one path, a public one, the method is
+    /// not `final`, and its Rust name is neither already in the superclass's
+    /// trait nor the name of another member lookup finds in the superclass,
+    /// which would take that name there; otherwise the subclass, or the
+    /// directive, is refused, saying why.
     ///
     /// Runs once every function has been analyzed, so that the superclass's
     /// own virtual methods have taken their trait names and `_super` names.
@@ -2473,7 +2549,13 @@ impl<'a> FnAnalyzer<'a> {
         if superclasses.is_empty() {
             return apis;
         }
-        let (declared_names, flat_scope) = self.declared_member_names(&apis);
+        let mut requests = override_inherited::Requests::new(self.config, &superclasses);
+        let lookup = override_inherited::InheritedLookup::new(
+            self.ancestry.clone(),
+            self.declared_member_names(&apis),
+            &apis,
+            &self.using_declarations_by_base,
+        );
         let mut results = ApiVec::new();
         for api in apis.iter() {
             let Api::Function {
@@ -2486,66 +2568,59 @@ impl<'a> FnAnalyzer<'a> {
             };
             let FnKind::Method {
                 impl_for: base,
-                method_kind: MethodKind::PureVirtual(_),
+                method_kind,
                 ..
             } = &analysis.kind
             else {
                 continue;
             };
+            let is_pure = match method_kind {
+                MethodKind::PureVirtual(_) => true,
+                MethodKind::Virtual(_) => false,
+                _ => continue,
+            };
+            let signature_refusal = analysis
+                .ignore_reason
+                .as_ref()
+                .err()
+                .filter(|_| withheld_from_subclasses(analysis))
+                .map(|err| err.0.clone())
+                .or_else(|| self.virtual_override_refusal(analysis, fun));
             // A pure virtual refused here is already among
             // `all_unoverridable_pure_virtuals`, with its reason.
-            if withheld_from_subclasses(analysis)
-                || self.virtual_override_refusal(analysis, fun).is_some()
-            {
+            if is_pure && signature_refusal.is_some() {
                 continue;
             }
             let cpp_name = signature_check::member_key(name, fun);
             for superclass in superclasses.iter().filter(|superclass| *superclass != base) {
-                let refusal = match look_up_member(
-                    &self.ancestry,
-                    &declared_names,
-                    &flat_scope,
-                    superclass,
-                    &cpp_name,
-                ) {
-                    // Not a base of this superclass, or the name is declared
-                    // again nearer it.
-                    MemberLookup::Nothing => continue,
-                    MemberLookup::Found(found) if found != *base => continue,
-                    MemberLookup::Ambiguous => {
-                        if !reached_at_all(&self.ancestry, superclass, base) {
-                            continue;
-                        }
-                        Some(ConvertErrorFromCpp::InheritedVirtualAmbiguous(
-                            base.to_cpp_name(),
-                        ))
+                let requested = !is_pure && requests.is_requested(superclass, &cpp_name);
+                let found = lookup.find(superclass, &cpp_name);
+                if !is_pure && !requested {
+                    if !fun.is_final
+                        && matches!(&found.lookup, MemberLookup::Found(found) if found == base)
+                    {
+                        self.inherited_virtuals_left_out
+                            .entry(superclass.clone())
+                            .or_default()
+                            .insert(cpp_name.clone());
                     }
-                    MemberLookup::Found(_) => {
-                        // The superclass numbers its overloads afresh, so a
-                        // member there of the Rust name the base gave this one
-                        // may take that name, and the trait item would forward
-                        // to it.
-                        let rust_name_is_a_member = analysis.rust_name != cpp_name
-                            && !matches!(
-                                look_up_member(
-                                    &self.ancestry,
-                                    &declared_names,
-                                    &flat_scope,
-                                    superclass,
-                                    &analysis.rust_name,
-                                ),
-                                MemberLookup::Nothing
-                            );
-                        self.inherited_override_refusal(
-                            base,
-                            superclass,
-                            &analysis.rust_name,
-                            rust_name_is_a_member,
-                        )
-                    }
+                    continue;
+                }
+                let declaration = override_inherited::Declaration {
+                    base,
+                    cpp_name: &cpp_name,
+                    rust_name: &analysis.rust_name,
+                    is_pure,
+                    is_final: fun.is_final,
                 };
-                match refusal {
-                    None => {
+                let Some(refusal) =
+                    self.inherited_lookup_refusal(&lookup, found, &declaration, superclass)
+                else {
+                    continue;
+                };
+                match (refusal, &signature_refusal) {
+                    (None, None) => {
+                        let made = results.iter().count();
                         self.inherited_virtual_overrides
                             .entry(superclass.clone())
                             .or_default()
@@ -2557,8 +2632,18 @@ impl<'a> FnAnalyzer<'a> {
                             superclass,
                             &mut results,
                         );
+                        if requested {
+                            let items: Vec<QualifiedName> = results
+                                .iter()
+                                .skip(made)
+                                .map(|api| api.name().clone())
+                                .collect();
+                            requests.grant(superclass, &cpp_name, items);
+                        }
                     }
-                    Some(err) => {
+                    (None, Some(err)) => requests.leave_to_cpp(superclass, &cpp_name, err.clone()),
+                    (Some(err), _) if !is_pure => requests.refuse(superclass, &cpp_name, err),
+                    (Some(err), _) => {
                         self.inherited_override_refusals
                             .entry(superclass.clone())
                             .or_default()
@@ -2576,8 +2661,123 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
         }
+        let (refusals, grants) = requests.settle(|superclass, method| {
+            Self::unanswered_request(&lookup, &apis, superclass, method)
+        });
+        self.override_inherited_refusals = refusals;
+        self.override_inherited_grants = grants;
         apis.extend(results.into_iter());
         apis
+    }
+
+    /// Whether an inherited virtual method `declaration`, which C++ name
+    /// lookup in `superclass` came to as `found`, may be overridden there:
+    /// `None` where lookup does not find this declaration, `Some(None)` where
+    /// it may be overridden and otherwise `Some` of the reason it may not.
+    fn inherited_lookup_refusal(
+        &self,
+        lookup: &override_inherited::InheritedLookup,
+        found: override_inherited::Found,
+        declaration: &override_inherited::Declaration,
+        superclass: &QualifiedName,
+    ) -> Option<Option<ConvertErrorFromCpp>> {
+        let override_inherited::Declaration {
+            base,
+            cpp_name,
+            rust_name,
+            is_pure,
+            is_final,
+        } = *declaration;
+        let refusal = match found.lookup {
+            // Not a base of this superclass, or the name is declared again
+            // nearer it.
+            MemberLookup::Nothing => return None,
+            MemberLookup::Found(found) if found != *base => return None,
+            MemberLookup::Ambiguous => {
+                if !reached_at_all(&self.ancestry, superclass, base) {
+                    return None;
+                }
+                Some(if is_pure {
+                    ConvertErrorFromCpp::InheritedVirtualAmbiguous(base.to_cpp_name())
+                } else {
+                    ConvertErrorFromCpp::OverrideInheritedAmbiguous
+                })
+            }
+            MemberLookup::Found(_) => {
+                // The superclass numbers its overloads afresh, so a member
+                // there of the Rust name the base gave this one may take that
+                // name, and the trait item would forward to it.
+                let rust_name_is_a_member = rust_name != cpp_name
+                    && !matches!(lookup.look_up(superclass, rust_name), MemberLookup::Nothing);
+                self.inherited_override_refusal(
+                    base,
+                    superclass,
+                    rust_name,
+                    rust_name_is_a_member,
+                    is_pure,
+                )
+                .or_else(|| {
+                    is_final
+                        .then(|| ConvertErrorFromCpp::OverrideInheritedFinal(base.to_cpp_name()))
+                })
+                .or_else(|| {
+                    found
+                        .through_using
+                        .filter(|(_, visibility)| {
+                            !is_pure && matches!(visibility, CppVisibility::Private)
+                        })
+                        .map(|(class, _)| {
+                            ConvertErrorFromCpp::OverrideInheritedPrivateUsing(class.to_cpp_name())
+                        })
+                })
+            }
+        };
+        Some(refusal)
+    }
+
+    /// What C++ name lookup in `superclass` finds for `method`, an
+    /// `override_inherited!` request no declaration answered.
+    fn unanswered_request(
+        lookup: &override_inherited::InheritedLookup,
+        apis: &ApiVec<FnPrePhase1>,
+        superclass: &QualifiedName,
+        method: &str,
+    ) -> override_inherited::Unanswered {
+        let found = lookup.find(superclass, method);
+        if let Some(class) = found.unfollowed_using {
+            return override_inherited::Unanswered::UnfollowedUsing(class);
+        }
+        match found.lookup {
+            MemberLookup::Nothing => override_inherited::Unanswered::Nothing,
+            MemberLookup::Ambiguous => override_inherited::Unanswered::Ambiguous,
+            MemberLookup::Found(found) if found == *superclass => {
+                override_inherited::Unanswered::Own
+            }
+            MemberLookup::Found(found) => {
+                let declares_pure = apis.iter().any(|api| {
+                    matches!(
+                        api,
+                        Api::Function {
+                            name,
+                            fun,
+                            analysis: FnAnalysis {
+                                kind: FnKind::Method {
+                                    impl_for,
+                                    method_kind: MethodKind::PureVirtual(_),
+                                    ..
+                                },
+                                ..
+                            },
+                        } if *impl_for == found && signature_check::member_key(name, fun) == method
+                    )
+                });
+                if declares_pure {
+                    override_inherited::Unanswered::OnlyPure(found)
+                } else {
+                    override_inherited::Unanswered::NotVirtual(found)
+                }
+            }
+        }
     }
 
     /// Why a virtual method `superclass` inherits from `base`, which name
@@ -2591,13 +2791,16 @@ impl<'a> FnAnalyzer<'a> {
         superclass: &QualifiedName,
         rust_name: &str,
         rust_name_is_a_member: bool,
+        is_pure: bool,
     ) -> Option<ConvertErrorFromCpp> {
         let reached_once = reached_exactly_once(&self.ancestry, superclass, base, Inheritance::Any)
             && reached_exactly_once(&self.ancestry, superclass, base, Inheritance::Public);
         if !reached_once {
-            return Some(ConvertErrorFromCpp::InheritedPureVirtual(
-                base.to_cpp_name(),
-            ));
+            return Some(if is_pure {
+                ConvertErrorFromCpp::InheritedPureVirtual(base.to_cpp_name())
+            } else {
+                ConvertErrorFromCpp::OverrideInheritedPath(base.to_cpp_name())
+            });
         }
         (rust_name_is_a_member
             || self
@@ -8150,6 +8353,7 @@ impl<'a> FnAnalyzer<'a> {
                         explicit_object: false,
                         is_consteval: false,
                         is_volatile: false,
+                        is_final: false,
                         conversion_target: None,
                         is_call_operator: false,
                         comparison_operator: None,
@@ -8615,6 +8819,7 @@ fn function_value_member(
         explicit_object: false,
         is_consteval: false,
         is_volatile: false,
+        is_final: false,
         conversion_target: None,
         is_call_operator: false,
         comparison_operator: None,
@@ -8671,6 +8876,7 @@ fn function_value_from_pointer(
         explicit_object: false,
         is_consteval: false,
         is_volatile: false,
+        is_final: false,
         conversion_target: None,
         is_call_operator: false,
         comparison_operator: None,
@@ -8813,6 +9019,7 @@ fn template_member_function(
         explicit_object: member.explicit_object,
         is_consteval: member.is_consteval,
         is_volatile: member.is_volatile,
+        is_final: false,
         conversion_target: None,
         is_call_operator: false,
         comparison_operator: None,

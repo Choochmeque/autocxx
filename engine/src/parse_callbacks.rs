@@ -587,6 +587,8 @@ pub struct UnindexedParseCallbackResults {
     explicit_object_members: HashSet<DiscoveredItemId>,
     consteval_functions: HashSet<DiscoveredItemId>,
     volatile_members: HashSet<DiscoveredItemId>,
+    /// The classes and member functions C++ declared `final`.
+    finals: HashSet<DiscoveredItemId>,
     default_arguments: HashMap<DiscoveredItemId, usize>,
     parameter_names: HashMap<DiscoveredItemId, Vec<Option<String>>>,
     /// The methods bindgen generated for conversion functions, with what each
@@ -672,6 +674,19 @@ impl UnindexedParseCallbackResults {
                         },
                         *id,
                     )
+                })
+            })
+            .collect();
+        // A class is indexed by its own name, as its class-key is: a function
+        // of the same name would answer `Self::id_by_name`.
+        let final_classes = self
+            .finals
+            .iter()
+            .filter(|id| self.class_keys.contains_key(*id))
+            .filter_map(|id| {
+                Some(NameAndParent {
+                    parent: *self.mods_for_items.get(id)?,
+                    name: self.names.get(id)?.clone(),
                 })
             })
             .collect();
@@ -790,6 +805,7 @@ impl UnindexedParseCallbackResults {
             index,
             variable_linkages,
             class_keys,
+            final_classes,
             bases,
             using_declarations,
             template_member_functions,
@@ -866,6 +882,8 @@ pub struct ParseCallbackResults {
     index: HashMap<NameAndParent, DiscoveredItemId>,
     variable_linkages: HashMap<NameAndParent, VariableLinkage>,
     class_keys: HashMap<NameAndParent, ClassKey>,
+    /// The classes C++ declared `final`.
+    final_classes: HashSet<NameAndParent>,
     bases: HashMap<QualifiedName, BaseClasses>,
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -1029,6 +1047,24 @@ impl ParseCallbackResults {
     pub(crate) fn is_volatile_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.volatile_members.contains(&id))
+    }
+
+    /// Whether C++ declared a member function `final`.
+    pub(crate) fn is_final_member(&self, name: &QualifiedName) -> bool {
+        self.id_by_name(name)
+            .is_some_and(|id| self.results.finals.contains(&id))
+    }
+
+    /// Whether C++ declared a class `final`. Found as
+    /// [`Self::get_class_key`] finds a class-key.
+    pub(crate) fn is_final_class(&self, name: &QualifiedName) -> bool {
+        self.mod_id_by_namespace(name.get_namespace())
+            .is_some_and(|parent| {
+                self.final_classes.contains(&NameAndParent {
+                    parent,
+                    name: name.get_final_item().to_string(),
+                })
+            })
     }
 
     /// What a method bindgen generated for a conversion function converts to,
@@ -1549,6 +1585,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_volatile_member(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().volatile_members.insert(id);
+    }
+
+    fn denote_final(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().finals.insert(id);
     }
 
     fn denote_default_arguments(&self, id: DiscoveredItemId, count: usize) {

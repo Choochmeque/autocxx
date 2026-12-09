@@ -378,6 +378,7 @@ mod tests {
                 explicit_object: false,
                 is_consteval: false,
                 is_volatile: false,
+                is_final: false,
                 conversion_target: None,
                 is_call_operator: false,
                 comparison_operator: None,

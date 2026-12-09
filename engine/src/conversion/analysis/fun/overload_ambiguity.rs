@@ -608,7 +608,7 @@ pub struct AmbiguousSuperCall {
 pub fn refuse_ambiguous_overloads(
     apis: ApiVec<FnPrePhase1>,
     items_found: &HashMap<QualifiedName, ItemsFound>,
-    super_helpers: &HashMap<QualifiedName, Vec<QualifiedName>>,
+    super_helpers: &HashMap<QualifiedName, Vec<(QualifiedName, QualifiedName)>>,
 ) -> (
     ApiVec<FnPrePhase1>,
     HashMap<QualifiedName, AmbiguousSuperCall>,
@@ -702,14 +702,19 @@ pub fn refuse_ambiguous_overloads(
             if analysis.deps.iter().any(|dep| ignored_types.contains(dep)) {
                 return None;
             }
-            if analysis.ignore_reason.is_err() {
-                return None;
-            }
-            if let FnKind::Method { impl_for, .. } = &analysis.kind {
-                let helper_emitted = super_helpers
-                    .get(&name.name)
-                    .is_some_and(|helpers| helpers.iter().any(|h| emitted.contains(h)));
-                if helper_emitted && !super_calls.contains_key(impl_for) {
+            // Asked before the method's own refusal: its `_super` helper calls
+            // it by name even where it has no binding, as an inherited method
+            // of a base nothing generates has not. Keyed by the superclass
+            // whose peer calls the helper, which for an inherited method is
+            // not the class declaring it.
+            let superclasses = super_helpers
+                .get(&name.name)
+                .into_iter()
+                .flatten()
+                .filter(|(_, helper)| emitted.contains(helper))
+                .map(|(superclass, _)| superclass);
+            for superclass in superclasses {
+                if !super_calls.contains_key(superclass) {
                     if let Some(tie) = ambiguous(index, &super_argument) {
                         let err = match tie {
                             Tie::ValueOrReference(parameter) => {
@@ -723,7 +728,7 @@ pub fn refuse_ambiguous_overloads(
                             }
                         };
                         super_calls.insert(
-                            impl_for.clone(),
+                            superclass.clone(),
                             AmbiguousSuperCall {
                                 method: name.cpp_name().to_string_for_cpp_generation().to_string(),
                                 err,
@@ -731,6 +736,9 @@ pub fn refuse_ambiguous_overloads(
                         );
                     }
                 }
+            }
+            if analysis.ignore_reason.is_err() {
+                return None;
             }
             // A member nothing outside its class may call gets no wrapper.
             if !analysis.externally_callable || !calls_by_name(analysis) {
