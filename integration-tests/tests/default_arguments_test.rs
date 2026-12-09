@@ -678,3 +678,120 @@ fn test_omit_default_arguments_note_beside_an_item_of_its_name() {
         None,
     );
 }
+
+/// A `callback!` directive goes with every form which keeps its callback and
+/// context; a form leaving out both is bound without it, and one leaving out
+/// only part of what the directive pairs is withheld.
+#[test]
+fn test_omit_default_arguments_with_a_callback_directive() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*sink_t)(void* data, int32_t v);
+        inline int32_t add_sink(sink_t cb, void* data = nullptr) {
+            cb(data, 1);
+            return 1;
+        }
+        inline int32_t maybe_sink(int32_t v, sink_t cb = nullptr, void* data = nullptr) {
+            if (cb) {
+                cb(data, v);
+            }
+            return v;
+        }
+        inline int32_t sink_times(sink_t cb, void* data, int32_t times = 2) {
+            for (int32_t i = 0; i < times; ++i) {
+                cb(data, i);
+            }
+            return times;
+        }
+        class Source {
+        public:
+            Source(sink_t cb, void* data, int32_t start = 4) : n(start) { cb(data, start); }
+            int32_t get() const { return n; }
+        private:
+            int32_t n;
+        };
+    "};
+    let rs = quote! {
+        let seen = ::std::cell::Cell::new(0);
+        assert_eq!(ffi::add_sink(|v| seen.set(seen.get() + v)), 1);
+        assert_eq!(seen.get(), 1);
+        assert_eq!(ffi::maybe_sink(5, |v| seen.set(seen.get() + v)), 5);
+        assert_eq!(seen.get(), 6);
+        assert_eq!(ffi::maybe_sink_omit2(7), 7);
+        assert_eq!(seen.get(), 6);
+        assert_eq!(ffi::sink_times_omit1(|v| seen.set(seen.get() + 10 + v)), 2);
+        assert_eq!(seen.get(), 27);
+        let source = ffi::Source::new_omit1(|v| seen.set(seen.get() + v)).within_unique_ptr();
+        assert_eq!(source.get(), 4);
+        assert_eq!(seen.get(), 31);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("add_sink")
+            generate!("maybe_sink")
+            generate!("sink_times")
+            generate!("Source")
+            callback!("add_sink", scope = call)
+            callback!("maybe_sink", scope = call, callback = "cb", context = "data")
+            callback!("sink_times", scope = call)
+            callback!("Source::Source", scope = call)
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("add_sink_omit1"),
+            make_error_finder("maybe_sink_omit1"),
+            make_string_finder(vec!["callback! directive".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// `throws!` names the C++ function, which every form calls: each form of a
+/// constructor and of a method designated so throws as the full one does.
+#[test]
+fn test_omit_default_arguments_of_throwing_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class Risky {
+        public:
+            Risky(int32_t a, int32_t b = 1) : v(a + b) {
+                if (a < 0) {
+                    throw std::runtime_error(\"negative\");
+                }
+            }
+            int32_t check(int32_t a, int32_t b = 1) const {
+                if (a < 0) {
+                    throw std::runtime_error(\"negative\");
+                }
+                return v + a + b;
+            }
+        private:
+            int32_t v;
+        };
+    "};
+    let rs = quote! {
+        assert!(ffi::Risky::new_omit1(-1).try_within_unique_ptr().is_err());
+        let risky = ffi::Risky::new_omit1(2)
+            .try_within_unique_ptr()
+            .expect("constructs");
+        assert!(risky.check_omit1(-1).is_err());
+        assert!(matches!(risky.check_omit1(1), Ok(5)));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("Risky")
+            throws!("Risky::Risky")
+            throws!("Risky::check")
+        },
+        None,
+        None,
+        None,
+    );
+}
