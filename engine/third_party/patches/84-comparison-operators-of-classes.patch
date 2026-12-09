@@ -31,14 +31,20 @@ The names are reserved identifiers, with two underscores, so no C++ function
 has one: a function C++ names `operator_eq`, and the number overloads of it
 are given, are the same whether or not comparison operators are generated.
 `denote_comparison_function` says which comparison each generated function
-is, with two facts a consumer calling it needs. One is whether a qualified
+is, with four facts a consumer calling it needs. One is whether a qualified
 name finds it: a member's always, a non-member's where it is declared at
 namespace scope, and a hidden friend's never, so a call of one has to be
-written `lhs == rhs`. The other is whether that expression may find another
+written `lhs == rhs`. The second is whether that expression may find another
 function: a second declaration of the comparison whose first operand is the
 same class, or one whose first operand is a base of it, deleted and private
 ones included. Every declaration is recorded with USRs as it is parsed and the
-question is answered at codegen, when all of them have been.
+question is answered at codegen, when all of them have been. The third is
+whether the class its first operand is declares it, as a member or as a
+friend: argument-dependent lookup on that operand finds a friend declared
+there, not one declared only in another class. The fourth is whether it is
+`consteval`, which allows neither a call with arguments known only at run time
+nor taking its address; it is read off the declaration's tokens as the
+overload-set reports read it.
 
 A comparison operator libclang reports unavailable is generated as a deleted
 function, which is what it is: declared `= delete`, or defaulted where C++
@@ -105,7 +111,7 @@ With the option off nothing changes at all.
      /// Report the exception specification a C++ function was declared with.
      ///
      /// Nothing bindgen generates carries one, and no ABI mangles one into a
-@@ -1311,6 +1342,27 @@ pub enum ComparisonOperator {
+@@ -1311,6 +1342,39 @@ pub enum ComparisonOperator {
      ThreeWay,
  }
  
@@ -128,6 +134,18 @@ With the option off nothing changes at all.
 +    /// included. A call written `lhs == rhs` considers each such function, so
 +    /// only one which is not contested is certain to be the one it calls.
 +    pub contested: bool,
++
++    /// Whether the class its first operand is declares it: a member, or a
++    /// friend declared in that class, which argument-dependent lookup on that
++    /// operand finds. A friend declared only in another class is found by
++    /// `lhs == rhs` only where an operand is associated with that class.
++    pub declared_in_operand_class: bool,
++
++    /// Whether it is `consteval`, an immediate function, which is called with
++    /// constant arguments only and whose address is never taken outside a
++    /// constant expression. Also `true` where its declaration has no text to
++    /// tell by.
++    pub is_consteval: bool,
 +}
 +
  /// What [`ParseCallbacks::denote_comparison_operator`] reports about one
@@ -380,7 +398,7 @@ With the option off nothing changes at all.
  use crate::clang::{self, ABIKind, Cursor};
  use crate::codegen::CodegenError;
  use crate::ir::item::ItemCanonicalName;
-@@ -445,6 +451,19 @@ pub(crate) struct BindgenContext {
+@@ -445,6 +451,23 @@ pub(crate) struct BindgenContext {
      /// recorded during parsing for `--report-comparison-operators`.
      comparison_operators: Vec<ComparisonOperatorDeclaration>,
  
@@ -393,6 +411,10 @@ With the option off nothing changes at all.
 +    /// The USRs of the comparison operators declared at namespace scope.
 +    namespace_scope_comparisons: HashSet<String>,
 +
++    /// The USRs of the comparison operators declared as friends in the class
++    /// their first operand is.
++    operand_class_friend_comparisons: HashSet<String>,
++
 +    /// The USRs of each class's direct bases, by the class's USR, recorded
 +    /// for `--generate-comparison-operators`.
 +    comparison_class_bases: HashMap<String, Vec<String>>,
@@ -400,17 +422,18 @@ With the option off nothing changes at all.
      /// Whether a bindgen complex was generated
      generated_bindgen_complex: Cell<bool>,
  
-@@ -671,6 +690,9 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+@@ -671,6 +694,10 @@ If you encounter an error missing from this list, please file an issue or a PR!"
              generated_opaque_array: Default::default(),
              dependent_length_arrays: Default::default(),
              comparison_operators: Default::default(),
 +            comparison_declarations: Default::default(),
 +            namespace_scope_comparisons: Default::default(),
++            operand_class_friend_comparisons: Default::default(),
 +            comparison_class_bases: Default::default(),
              allowlisted: None,
              blocklisted_types_implement_traits: Default::default(),
              codegen_items: None,
-@@ -3041,6 +3063,75 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+@@ -3041,6 +3068,75 @@ If you encounter an error missing from this list, please file an issue or a PR!"
      }
  
      /// Compute the allowlisted items set and populate `self.allowlisted`.
@@ -486,7 +509,7 @@ With the option off nothing changes at all.
      fn compute_allowlisted_and_codegen_items(&mut self) {
          assert!(self.in_codegen_phase());
          assert_eq!(self.current_module, self.root_module);
-@@ -3177,6 +3268,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+@@ -3177,6 +3273,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
              // resulting in more stable-ish bindgen-generated names for
              // anonymous types (like unions).
              roots.reverse();
@@ -494,7 +517,7 @@ With the option off nothing changes at all.
              roots
          };
  
-@@ -3256,6 +3348,124 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+@@ -3256,6 +3353,136 @@ If you encounter an error missing from this list, please file an issue or a PR!"
          self.dependent_length_arrays.contains(&id)
      }
  
@@ -526,6 +549,12 @@ With the option off nothing changes at all.
 +        };
 +        if at_namespace_scope && !declaration.is_member() {
 +            self.namespace_scope_comparisons.insert(function.to_owned());
++        }
++        if !declaration.is_member() &&
++            cursor.lexical_parent().canonical().usr().as_deref() == Some(class)
++        {
++            self.operand_class_friend_comparisons
++                .insert(function.to_owned());
 +        }
 +        self.comparison_declarations
 +            .entry((operator, class.to_owned()))
@@ -571,10 +600,16 @@ With the option off nothing changes at all.
 +            }
 +            _ => true,
 +        };
++        let declared_in_operand_class = declaration.is_member() ||
++            declaration
++                .function()
++                .is_some_and(|f| self.operand_class_friend_comparisons.contains(f));
 +        ComparisonFunction {
 +            operator,
 +            nameable,
 +            contested,
++            declared_in_operand_class,
++            is_consteval: declaration.is_consteval(),
 +        }
 +    }
 +
@@ -750,7 +785,7 @@ With the option off nothing changes at all.
  
          let function = Self::new(
              name.clone(),
-@@ -1694,3 +1739,164 @@ pub(crate) fn function_type_qualifiers(
+@@ -1694,3 +1739,172 @@ pub(crate) fn function_type_qualifiers(
      }
      qualifiers
  }
@@ -837,6 +872,7 @@ With the option off nothing changes at all.
 +pub(crate) struct ComparisonDeclaration {
 +    operator: ComparisonOperator,
 +    member: bool,
++    consteval: bool,
 +    function: Option<String>,
 +    class: Option<String>,
 +}
@@ -856,6 +892,7 @@ With the option off nothing changes at all.
 +        Self {
 +            operator,
 +            member,
++            consteval: crate::codegen::utils::is_consteval(cursor),
 +            function: cursor.usr(),
 +            class: class.and_then(|class| class.usr()),
 +        }
@@ -869,6 +906,12 @@ With the option off nothing changes at all.
 +    /// Whether it is a member function.
 +    pub(crate) fn is_member(&self) -> bool {
 +        self.member
++    }
++
++    /// Whether it is `consteval`, or may be; see
++    /// [`crate::codegen::utils::is_consteval`].
++    pub(crate) fn is_consteval(&self) -> bool {
++        self.consteval
 +    }
 +
 +    /// The function's USR, where libclang gives one.
