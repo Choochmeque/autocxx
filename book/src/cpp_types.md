@@ -727,9 +727,12 @@ which the C++ compiler refuses if destroying the type needs the argument
 complete. An instantiation with a non-type or template template argument, such
 as `concrete!("Buffer<16>", Buf16)`, is generated under the chosen name and
 can be owned, but a signature using it stays unbound: bindgen cannot name such
-an instantiation in a signature. `instantiable!` gives such a type `new()`.
-bindgen reports none of the member functions of a class template with a
-non-type parameter, so it gets none of those, and its documentation says so.
+an instantiation in a signature. `instantiable!` gives such a type `new()`
+and the member functions of its class template whose signatures do not depend
+on a template parameter, such as `int32_t size() const`; one which does, such
+as `Buffer<N> twice() const`, is left out with a note. bindgen reports no
+member function of a class template with a template template parameter, so an
+instantiation of one gets none, and its documentation says so.
 
 These are refused, each with an error naming the directive:
 
