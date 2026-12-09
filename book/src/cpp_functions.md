@@ -204,6 +204,10 @@ the function:
   not generated;
 - `block_functions!`: blocks the function and every form of it.
 
+A form is `unsafe` for what it takes, as any function is: `peek_omit1()` for
+`int peek(const int* p = nullptr)` is safe, since the pointer it leaves out
+is one C++ supplies. Without a `safety!` directive every form is `unsafe`.
+
 A function `autocxx` cannot bind because of a parameter with a default
 argument still gets the forms which leave that parameter out: for
 `Ring(hash_fn hash = &md5)`, where `hash_fn` has no binding, there is no
