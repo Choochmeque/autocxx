@@ -93,6 +93,18 @@ impl OverloadTracker {
         };
     }
 
+    /// Whether a method of `type_name` already has `name`, or a real one is
+    /// going to ask for it.
+    pub(crate) fn is_method_name_taken(&self, type_name: &str, name: &str) -> bool {
+        self.reserved_method_names_by_type
+            .get(type_name)
+            .is_some_and(|reserved| reserved.contains(name))
+            || self
+                .method_names_by_type
+                .get(type_name)
+                .is_some_and(|scope| scope.assigned.contains(name))
+    }
+
     /// Note a member of `type_name` which will request `name`, so that the
     /// members requesting one name can be told apart before any is named.
     pub(crate) fn note_member(&mut self, type_name: &str, name: &str, member: NotedMember) {

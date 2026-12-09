@@ -1,0 +1,70 @@
+# Uploaded by .github/workflows/ci.yml from the `test` job's stable leg
+# (flag `normal`) and the `force-wrapper-generation` job (`forced-wrappers`).
+
+codecov:
+  notify:
+    # Two uploads of the commit, whichever flags they carry: a rerun of one
+    # job counts as a second upload.
+    after_n_builds: 2
+    # The status speaks for coverage alone, whatever the other jobs do.
+    wait_for_ci: false
+  require_ci_to_pass: false
+
+coverage:
+  precision: 2
+  round: down
+  status:
+    project:
+      default:
+        # Measured against the pull request's base. The threshold absorbs
+        # rounding and run-to-run differences.
+        target: auto
+        threshold: 0.02%
+        # Deleting covered code lowers the percentage without making
+        # anything worse: the base is recomputed without the removed lines.
+        removed_code_behavior: adjust_base
+        only_pulls: true
+    patch:
+      default:
+        target: auto
+        informational: true
+        only_pulls: true
+
+flag_management:
+  default_rules:
+    # A flag missing from a commit takes its most recent earlier coverage
+    # rather than counting as zero.
+    carryforward: true
+  individual_flags:
+    - name: normal
+      carryforward: true
+    - name: forced-wrappers
+      carryforward: true
+
+comment:
+  layout: "header, diff, flags, files"
+  # One comment, edited in place on later pushes.
+  behavior: default
+  # Posted only once coverage differs from the base.
+  require_changes: true
+  require_base: true
+  after_n_builds: 2
+  hide_project_coverage: false
+
+ignore:
+  # The vendored bindgen and generated code are not ours to measure.
+  - "engine/third_party/"
+  # The runtime crate runs mostly inside fixture programs, which are not
+  # instrumented, and a proc macro runs inside rustc.
+  - "src/"
+  - "macro/"
+  # Test harnesses, examples and tooling.
+  - "integration-tests/"
+  - "gen/cmd/tests/"
+  - "examples/"
+  - "demo/"
+  - "tools/"
+  - "book/"
+  - "parser/fuzz/"
+  - "build.rs"
+  - "**/build.rs"

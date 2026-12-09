@@ -66453,6 +66453,710 @@ fn test_named_base_keeps_constructor_and_inherited_members() {
     );
 }
 
+/// A class deriving from an instantiation which `instantiable!` names gets the
+/// member functions the class template declares: const and non-const ones and
+/// each of an overload set.
+///
+/// Addresses the bug reported upstream as google/autocxx#1356.
+#[test]
+fn test_instantiation_base_members_bound_when_instantiable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        template <typename T> struct ib_S {
+            uint32_t ib_get() const { return v; }
+            void ib_set(uint32_t x) { v = x; }
+            uint32_t ib_over(uint32_t x) const { return x + 1; }
+            uint32_t ib_over(uint32_t x, uint32_t y) const { return x + y; }
+            uint32_t v = 7;
+            T* ib_t = nullptr;
+        };
+        struct ib_A {};
+        class ib_B : public ib_S<ib_A> { public: uint32_t ib_bar() const { return 2; } };
+        inline std::unique_ptr<ib_B> ib_make_b() { return std::unique_ptr<ib_B>(new ib_B()); }
+    "};
+    let rs = quote! {
+        let mut b = ffi::ib_make_b();
+        assert_eq!(b.ib_get(), 7);
+        b.pin_mut().ib_set(9);
+        assert_eq!(b.ib_get(), 9);
+        assert_eq!(b.ib_over(1), 2);
+        assert_eq!(b.ib_over1(1, 2), 3);
+        assert_eq!(b.ib_bar(), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("ib_B")
+            generate!("ib_make_b")
+            concrete!("ib_S<ib_A>", IbSA)
+            instantiable!("IbSA")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The template a few of the tests below derive from. `T` appears in a field
+/// so that bindgen keeps the parameter.
+const IB_TEMPLATE: &str = "
+    #include <cstdint>
+    template <typename T> struct ib_S {
+        uint32_t ib_get() const { return v; }
+        static uint32_t ib_stat() { return 11; }
+        T* ib_dep() const { return ib_t; }
+        uint32_t v = 7;
+        T* ib_t = nullptr;
+    };
+    struct ib_A {};
+";
+
+/// The directives naming `ib_S<ib_A>` for [`IB_TEMPLATE`].
+fn ib_instantiable() -> TokenStream {
+    quote! {
+        concrete!("ib_S<ib_A>", IbSA)
+        instantiable!("IbSA")
+    }
+}
+
+/// With the base named by `instantiable!`, C++'s implicit default constructor
+/// and one written `= default` are given to the class, as `instantiable!`
+/// gives one to the instantiation itself.
+///
+/// Addresses the bug reported upstream as google/autocxx#1356.
+#[test]
+fn test_instantiation_base_gives_derived_class_new_when_instantiable() {
+    let hdr = format!(
+        "{IB_TEMPLATE}
+        class ib_B2 : public ib_S<ib_A> {{ public: uint32_t ib_bar() const {{ return 2; }} }};
+        class ib_Bd : public ib_S<ib_A> {{ public: ib_Bd() = default; }};
+        "
+    );
+    let rs = quote! {
+        let b = ffi::ib_B2::new().within_unique_ptr();
+        assert_eq!(b.ib_get(), 7);
+        assert_eq!(b.ib_bar(), 2);
+        let d = ffi::ib_Bd::new().within_unique_ptr();
+        assert_eq!(d.ib_get(), 7);
+    };
+    let directives = ib_instantiable();
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("ib_B2")
+            generate!("ib_Bd")
+            #directives
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A static member, one whose signature mentions the template's parameter and
+/// one the class hides are each documented in place of a binding.
+#[test]
+fn test_instantiation_base_members_withheld_with_notes() {
+    let hdr = format!(
+        "{IB_TEMPLATE}
+        class ib_B3 : public ib_S<ib_A> {{ public: uint32_t ib_get(uint32_t x) const {{ return x; }} }};
+        "
+    );
+    let rs = quote! {
+        let b = ffi::ib_B3::new().within_unique_ptr();
+        assert_eq!(b.ib_get(3), 3);
+    };
+    let directives = ib_instantiable();
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("ib_B3")
+            #directives
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "autocxx does not bind it on this class: it is a static member function.".to_string(),
+            "autocxx does not bind it on this class: its signature mentions a parameter of \
+             the class template."
+                .to_string(),
+            "autocxx does not bind it on this class: this class declares a member of the \
+             same name, which hides it in C++."
+                .to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// Without `instantiable!` nothing is bound, as before.
+#[test]
+fn test_instantiation_base_members_not_bound_without_instantiable() {
+    let hdr = format!(
+        "{IB_TEMPLATE}
+        class ib_B4 : public ib_S<ib_A> {{ public: uint32_t ib_bar() const {{ return 2; }} }};
+        "
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {},
+        directives_from_lists(&["ib_B4"], &[], None),
+        None,
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "autocxx does not yet bind what a class inherits from a class template \
+                 instantiation."
+                    .to_string(),
+            ]),
+            make_string_absence_finder(vec!["ib_get".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// Through a named class between: `ib_L3 : ib_B5 : ib_S<ib_A>`.
+#[test]
+fn test_instantiation_base_members_reach_through_a_named_base() {
+    let hdr = format!(
+        "{IB_TEMPLATE}
+        class ib_B5 : public ib_S<ib_A> {{ public: uint32_t ib_bar() const {{ return 2; }} }};
+        class ib_L3 : public ib_B5 {{ public: uint32_t ib_baz() const {{ return 3; }} }};
+        "
+    );
+    let rs = quote! {
+        let l = ffi::ib_L3::new().within_unique_ptr();
+        assert_eq!(l.ib_get(), 7);
+        assert_eq!(l.ib_bar(), 2);
+        assert_eq!(l.ib_baz(), 3);
+    };
+    let directives = ib_instantiable();
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("ib_B5")
+            generate!("ib_L3")
+            #directives
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A class with a named base beside the instantiation gets the instantiation's
+/// members and a constructor. The named base's members are still not imported
+/// beside a base autocxx cannot name.
+#[test]
+fn test_instantiation_base_beside_a_named_base() {
+    let hdr = format!(
+        "{IB_TEMPLATE}
+        struct ib_N {{ uint32_t ib_named() const {{ return 4; }} }};
+        class ib_M : public ib_N, public ib_S<ib_A> {{ public: uint32_t ib_own() const {{ return 6; }} }};
+        "
+    );
+    let rs = quote! {
+        let m = ffi::ib_M::new().within_unique_ptr();
+        assert_eq!(m.ib_get(), 7);
+        assert_eq!(m.ib_own(), 6);
+    };
+    let directives = ib_instantiable();
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("ib_N")
+            generate!("ib_M")
+            #directives
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A base with virtual functions: an inherited one dispatches virtually. One
+/// the class overrides is its own.
+#[test]
+fn test_instantiation_base_with_virtuals_when_instantiable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct ib_SV {
+            virtual uint32_t ib_v() const { return 1; }
+            virtual uint32_t ib_u() const { return ib_v() + 10; }
+            virtual ~ib_SV() {}
+            T* ib_t = nullptr;
+        };
+        struct ib_A {};
+        class ib_BV : public ib_SV<ib_A> { public: uint32_t ib_v() const override { return 2; } };
+    "};
+    let rs = quote! {
+        let b = ffi::ib_BV::new().within_unique_ptr();
+        assert_eq!(b.ib_v(), 2);
+        assert_eq!(b.ib_u(), 12);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("ib_BV")
+            concrete!("ib_SV<ib_A>", IbSVA)
+            instantiable!("IbSVA")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// CRTP: the template's member calls into the deriving class, which is
+/// complete where the binding takes the member's address, so it works.
+#[test]
+fn test_instantiation_base_crtp_when_instantiable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename D> struct ib_Crtp {
+            uint32_t ib_via() const { return static_cast<const D*>(this)->ib_own() + 1; }
+            D* ib_d = nullptr;
+        };
+        class ib_Cr : public ib_Crtp<ib_Cr> { public: uint32_t ib_own() const { return 1; } };
+    "};
+    let rs = quote! {
+        let c = ffi::ib_Cr::new().within_unique_ptr();
+        assert_eq!(c.ib_via(), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("ib_Cr")
+            concrete!("ib_Crtp<ib_Cr>", IbCrtp)
+            instantiable!("IbCrtp")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `instantiable!` is the user's word that the instantiation's members compile
+/// for its arguments. One which does not is a C++ build error naming what the
+/// argument lacks.
+#[test]
+fn test_instantiation_base_member_ill_formed_for_the_argument() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct ib_Bad {
+            uint32_t ib_ok() const { return 1; }
+            uint32_t ib_bad() const { return T::ib_value; }
+            T* ib_t = nullptr;
+        };
+        struct ib_A {};
+        class ib_D : public ib_Bad<ib_A> { public: uint32_t ib_bar() const { return 2; } };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("ib_D")
+            concrete!("ib_Bad<ib_A>", IbBad)
+            instantiable!("IbBad")
+        },
+        None,
+        &["CppBuild", "ib_value"],
+    );
+}
+
+/// A base defined by an explicit specialization has members of its own, so
+/// nothing is bound from it. The class says why. One instantiated from a
+/// partial specialization is one bindgen describes nothing of, so it keeps the
+/// note it had.
+#[test]
+fn test_instantiation_base_specializations_are_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct ib_P { uint32_t ib_prim() const { return 1; } T ib_t{}; };
+        template <typename T> struct ib_P<T*> { uint32_t ib_part() const { return 2; } T* ib_t = nullptr; };
+        template <> struct ib_P<uint32_t> { uint32_t ib_expl() const { return 3; } uint32_t ib_t = 0; };
+        struct ib_A {};
+        class ib_BP : public ib_P<ib_A*> { public: uint32_t ib_bar() const { return 2; } };
+        class ib_BE : public ib_P<uint32_t> { public: uint32_t ib_bar() const { return 2; } };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("ib_BP")
+            generate!("ib_BE")
+            concrete!("ib_P<ib_A*>", IbPA)
+            instantiable!("IbPA")
+            concrete!("ib_P<uint32_t>", IbPU)
+            instantiable!("IbPU")
+        },
+        None,
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "are not bound, although an `instantiable!` directive names that \
+                 instantiation: it is an explicit specialization or instantiation"
+                    .to_string(),
+                "autocxx does not yet bind what a class inherits from a class template \
+                 instantiation."
+                    .to_string(),
+            ]),
+            make_string_absence_finder(vec!["ib_BE_IbPU".to_string(), "ib_BP_IbPA".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A member blocked on the instantiation is not bound on a class deriving
+/// from it either, so its body is never instantiated: the class gets only
+/// what the instantiation itself has.
+#[test]
+fn test_instantiation_base_member_blocked_on_the_instantiation() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct ibr_S1 {
+            uint32_t ibr_ok() const { return 1; }
+            uint32_t ibr_bad() const { return T::ibr_missing; }
+            T* ibr_t = nullptr;
+        };
+        struct ibr_A {};
+        class ibr_B1 : public ibr_S1<ibr_A> { public: uint32_t ibr_own() const { return 2; } };
+    "};
+    let rs = quote! {
+        let b = ffi::ibr_B1::new().within_unique_ptr();
+        assert_eq!(b.ibr_ok(), 1);
+        assert_eq!(b.ibr_own(), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("ibr_B1")
+            concrete!("ibr_S1<ibr_A>", IbrS1A)
+            instantiable!("IbrS1A")
+            block_functions!("IbrS1A::ibr_bad")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "autocxx does not bind it on this class: it is not bound on the instantiation itself."
+                .to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// The template the ambiguity tests below derive from.
+const IBR_TEMPLATE: &str = "
+    #include <cstdint>
+    #include <memory>
+    template <typename T> struct ibr_S {
+        uint32_t ibr_f() const { return 1; }
+        T* ibr_t = nullptr;
+    };
+    struct ibr_A {};
+    struct ibr_Z {};
+";
+
+/// A class holding two subobjects of one instantiation cannot call its
+/// members in C++, whichever path reaches the second one: privately,
+/// protectedly, through a named base inherited privately or inside another
+/// instantiation. The members are withheld with a note.
+#[test]
+fn test_instantiation_base_ambiguous_subobjects_withheld() {
+    let hdr = format!(
+        "{IBR_TEMPLATE}
+        struct ibr_L : ibr_S<ibr_A> {{}};
+        struct ibr_R : private ibr_S<ibr_A> {{}};
+        struct ibr_P : protected ibr_S<ibr_A> {{}};
+        struct ibr_D : ibr_L, ibr_R {{ uint32_t ibr_own() const {{ return 2; }} }};
+        struct ibr_D1 : ibr_L, ibr_P {{ uint32_t ibr_own() const {{ return 3; }} }};
+        struct ibr_L2 : ibr_S<ibr_A> {{}};
+        struct ibr_D2 : ibr_L, private ibr_L2 {{ uint32_t ibr_own() const {{ return 4; }} }};
+        template <typename T> struct ibr_X : ibr_S<T> {{}};
+        struct ibr_D5 : ibr_L, ibr_X<ibr_A> {{ uint32_t ibr_own() const {{ return 6; }} }};
+        inline std::unique_ptr<ibr_D> ibr_make_d() {{ return std::unique_ptr<ibr_D>(new ibr_D()); }}
+        inline std::unique_ptr<ibr_D1> ibr_make_d1() {{ return std::unique_ptr<ibr_D1>(new ibr_D1()); }}
+        inline std::unique_ptr<ibr_D2> ibr_make_d2() {{ return std::unique_ptr<ibr_D2>(new ibr_D2()); }}
+        inline std::unique_ptr<ibr_D5> ibr_make_d5() {{ return std::unique_ptr<ibr_D5>(new ibr_D5()); }}
+        "
+    );
+    let rs = quote! {
+        let l = ffi::ibr_L::new().within_unique_ptr();
+        assert_eq!(l.ibr_f(), 1);
+        assert_eq!(ffi::ibr_make_d().ibr_own(), 2);
+        assert_eq!(ffi::ibr_make_d1().ibr_own(), 3);
+        assert_eq!(ffi::ibr_make_d2().ibr_own(), 4);
+        assert_eq!(ffi::ibr_make_d5().ibr_own(), 6);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("ibr_L")
+            generate!("ibr_D")
+            generate!("ibr_D1")
+            generate!("ibr_D2")
+            generate!("ibr_make_d")
+            generate!("ibr_make_d1")
+            generate!("ibr_make_d2")
+            generate!("ibr_D5")
+            generate!("ibr_make_d5")
+            concrete!("ibr_S<ibr_A>", IbrSA)
+            instantiable!("IbrSA")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "autocxx does not bind it on this class: this class may hold more than one \
+             subobject of that instantiation, so C++ cannot tell which one to call it on."
+                .to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// `throws!` naming the member under a typedef of the instantiation
+/// designates the member a deriving class inherits too.
+#[test]
+fn test_instantiation_base_member_throws_through_the_alias() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        template <typename T> struct ibr_ST {
+            uint32_t ibr_boom(uint32_t x) const {
+                if (x == 0u) {
+                    throw std::runtime_error(\"ibr boom\");
+                }
+                return x;
+            }
+            T* ibr_t = nullptr;
+        };
+        struct ibr_A {};
+        using ibr_STA = ibr_ST<ibr_A>;
+        class ibr_BT : public ibr_ST<ibr_A> {};
+    "};
+    let rs = quote! {
+        let s = ffi::ibr_STA::new();
+        assert!(s.ibr_boom(0).is_err());
+        let b = ffi::ibr_BT::new().within_unique_ptr();
+        assert!(b.ibr_boom(0).is_err());
+        assert_eq!(b.ibr_boom(3).ok(), Some(3));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("ibr_BT")
+            generate!("ibr_STA")
+            instantiable!("ibr_STA")
+            throws!("ibr_STA::ibr_boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `throws!` naming the member under the deriving class designates that
+/// class's binding alone.
+#[test]
+fn test_instantiation_base_member_throws_by_the_deriving_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        template <typename T> struct ibr_SU {
+            uint32_t ibr_boom(uint32_t x) const {
+                if (x == 0u) {
+                    throw std::runtime_error(\"ibr boom\");
+                }
+                return x;
+            }
+            T* ibr_t = nullptr;
+        };
+        struct ibr_A {};
+        class ibr_BU : public ibr_SU<ibr_A> {};
+    "};
+    let rs = quote! {
+        let s = ffi::IbrSUA::new();
+        assert_eq!(s.ibr_boom(3), 3);
+        let b = ffi::ibr_BU::new().within_unique_ptr();
+        assert!(b.ibr_boom(0).is_err());
+        assert_eq!(b.ibr_boom(3).ok(), Some(3));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("ibr_BU")
+            concrete!("ibr_SU<ibr_A>", IbrSUA)
+            instantiable!("IbrSUA")
+            throws!("ibr_BU::ibr_boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Two instantiation bases declaring a member of one name: a call of it on the
+/// class is ambiguous in C++, so it is withheld from each with a note in place
+/// of a binding. A member only one of them declares is bound.
+#[test]
+fn test_instantiation_base_member_name_in_two_instantiations_withheld() {
+    let hdr = format!(
+        "{IBR_TEMPLATE}
+        template <typename T> struct ibr_SG {{
+            uint32_t ibr_h() const {{ return 5; }}
+            T* ibr_g = nullptr;
+        }};
+        class ibr_DF : public ibr_S<ibr_A>, public ibr_S<ibr_Z>, public ibr_SG<ibr_A> {{
+        public:
+            uint32_t ibr_own() const {{ return 2; }}
+        }};
+        "
+    );
+    let rs = quote! {
+        let d = ffi::ibr_DF::new().within_unique_ptr();
+        assert_eq!(d.ibr_h(), 5);
+        assert_eq!(d.ibr_own(), 2);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("ibr_DF")
+            concrete!("ibr_S<ibr_A>", IbrSA)
+            instantiable!("IbrSA")
+            concrete!("ibr_S<ibr_Z>", IbrSZ)
+            instantiable!("IbrSZ")
+            concrete!("ibr_SG<ibr_A>", IbrSGA)
+            instantiable!("IbrSGA")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "C++ inherits this member function from ibr_S<ibr_A>, a class template \
+                 instantiation which an `instantiable!` directive names. autocxx does not bind \
+                 it on this class: another base of this class which is a class template \
+                 instantiation declares a member of the same name, so a call of it on this \
+                 class is ambiguous in C++."
+                .to_string(),
+            "C++ inherits this member function from ibr_S<ibr_Z>, a class template \
+                 instantiation which an `instantiable!` directive names. autocxx does not bind \
+                 it on this class: another base of this class which is a class template \
+                 instantiation declares a member of the same name, so a call of it on this \
+                 class is ambiguous in C++."
+                .to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A named base spelled by a typedef of the instantiation holds a second
+/// subobject of it, which autocxx does not count. Not knowing how many there
+/// are, the members are withheld with a note.
+#[test]
+fn test_instantiation_base_behind_a_typedef_base_withheld() {
+    let hdr = format!(
+        "{IBR_TEMPLATE}
+        using ibr_Alias = ibr_S<ibr_A>;
+        struct ibr_TL : ibr_S<ibr_A> {{}};
+        struct ibr_TM : ibr_Alias {{}};
+        struct ibr_TD : ibr_TL, ibr_TM {{ uint32_t ibr_own() const {{ return 2; }} }};
+        inline std::unique_ptr<ibr_TD> ibr_make_td() {{ return std::unique_ptr<ibr_TD>(new ibr_TD()); }}
+        "
+    );
+    let rs = quote! {
+        let l = ffi::ibr_TL::new().within_unique_ptr();
+        assert_eq!(l.ibr_f(), 1);
+        assert_eq!(ffi::ibr_make_td().ibr_own(), 2);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("ibr_TL")
+            generate!("ibr_TM")
+            generate!("ibr_Alias")
+            generate!("ibr_TD")
+            generate!("ibr_make_td")
+            concrete!("ibr_S<ibr_A>", IbrSA)
+            instantiable!("IbrSA")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "autocxx does not bind it on this class: this class may hold more than one \
+             subobject of that instantiation, so C++ cannot tell which one to call it on."
+                .to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A named base declaring a member of the instantiation's name makes a call of
+/// it on the class ambiguous in C++, beside the instantiation or reached
+/// through a class which has both as bases. The instantiation's member is
+/// withheld with a note.
+#[test]
+fn test_instantiation_base_member_name_in_a_named_base_withheld() {
+    let hdr = format!(
+        "{IBR_TEMPLATE}
+        struct ibr_NN {{ uint32_t ibr_f() const {{ return 2; }} }};
+        struct ibr_ND : ibr_NN, ibr_S<ibr_A> {{ uint32_t ibr_own() const {{ return 3; }} }};
+        struct ibr_LQ : ibr_S<ibr_A>, ibr_NN {{}};
+        struct ibr_DQ : ibr_LQ {{ uint32_t ibr_own() const {{ return 4; }} }};
+        inline std::unique_ptr<ibr_ND> ibr_make_nd() {{ return std::unique_ptr<ibr_ND>(new ibr_ND()); }}
+        inline std::unique_ptr<ibr_DQ> ibr_make_dq() {{ return std::unique_ptr<ibr_DQ>(new ibr_DQ()); }}
+        "
+    );
+    let rs = quote! {
+        let n = ffi::ibr_NN::new().within_unique_ptr();
+        assert_eq!(n.ibr_f(), 2);
+        assert_eq!(ffi::ibr_make_nd().ibr_own(), 3);
+        assert_eq!(ffi::ibr_make_dq().ibr_own(), 4);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("ibr_NN")
+            generate!("ibr_ND")
+            generate!("ibr_LQ")
+            generate!("ibr_DQ")
+            generate!("ibr_make_nd")
+            generate!("ibr_make_dq")
+            concrete!("ibr_S<ibr_A>", IbrSA)
+            instantiable!("IbrSA")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "autocxx does not bind it on this class: another base of this class declares a \
+             member of the same name, so a call of it on this class is ambiguous in C++."
+                .to_string(),
+        ])])),
+        None,
+    );
+}
+
 /// A C++ reference member reaches the same arm under a different marker, so
 /// the same fix has to cover it: name the member, never
 /// `__bindgen_marker_Reference`.

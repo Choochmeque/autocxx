@@ -56,7 +56,7 @@ jobs:
         include:
           - rust: nightly
           - rust: beta
-          - rust: stable
+          - { rust: stable, coverage: true, coverage-flag: normal }
           - { name: macOS, rust: nightly, os: macos, shard: 1, shards: 3 }
           - { name: macOS, rust: nightly, os: macos, shard: 2, shards: 3 }
           - { name: macOS, rust: nightly, os: macos, shard: 3, shards: 3 }
@@ -83,6 +83,9 @@ jobs:
       # Not spare, though: rust-cache runs before the replacement and hashes
       # RUST* variables into its key.
       RUSTFLAGS: --cfg deny_warnings -Dwarnings -Cdebuginfo=1
+      # The leg's Codecov flag, empty where nothing is measured. Dependabot's
+      # pull requests get no secrets to upload with.
+      COVERAGE_FLAG: ${{ github.event_name != 'schedule' && github.event.pull_request.user.login != 'dependabot[bot]' && matrix.coverage && matrix['coverage-flag'] || '' }}
 
     steps:
       - uses: actions/checkout@v7
@@ -137,7 +140,7 @@ jobs:
         env:
           RUSTFLAGS: "-Cdebuginfo=1"
         shell: bash
-      - if: ${{ !matrix.shards }}
+      - if: ${{ !matrix.shards && !env.COVERAGE_FLAG }}
         run: cargo test --workspace
       - name: Run shard ${{matrix.shard}} of ${{matrix.shards}} of the tests
         if: ${{ matrix.shards }}
@@ -147,6 +150,37 @@ jobs:
         env:
           MSYS2_ENV_CONV_EXCL: CXXFLAGS
         run: bash .github/ci/test-shard.sh ${{matrix.shard}} ${{matrix.shards}} cargo test
+      - name: Install cargo-llvm-cov
+        if: env.COVERAGE_FLAG
+        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          # From 0.7 its RUSTC_WRAPPER reaches fixture builds and instruments
+          # them; a newer version needs `--no-rustc-wrapper`.
+          tool: cargo-llvm-cov@0.6.19
+          fallback: none
+      - name: Tests with coverage
+        if: env.COVERAGE_FLAG
+        run: |
+          rustup component add llvm-tools-preview
+          cargo llvm-cov --workspace --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
+      # cargo-llvm-cov runs doctests only on nightly.
+      - name: Doctests
+        if: env.COVERAGE_FLAG
+        run: cargo test --workspace --doc
+      - name: Upload coverage
+        id: upload
+        if: env.COVERAGE_FLAG
+        # A Codecov outage must not fail the tests.
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: lcov.info
+          disable_search: true
+          flags: ${{ env.COVERAGE_FLAG }}
+          fail_ci_if_error: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+      - if: steps.upload.outcome == 'failure'
+        run: echo "::warning title=Coverage (${{ env.COVERAGE_FLAG }})::The upload to Codecov failed."
 
   # Every other job runs on nightly, beta or stable, so nothing checks that we
   # still build on the version `rust-version` in Cargo.toml promises. Compile
@@ -347,15 +381,51 @@ jobs:
   force-wrapper-generation:
     name: Test forcing wrapper generation
     runs-on: ubuntu-latest
+    env:
+      # As in the `test` job.
+      COVERAGE_FLAG: ${{ github.event_name != 'schedule' && github.event.pull_request.user.login != 'dependabot[bot]' && 'forced-wrappers' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
       - uses: Swatinem/rust-cache@v2
       - name: Tests generating all possible shims
+        if: ${{ !env.COVERAGE_FLAG }}
         env:
           AUTOCXX_FORCE_WRAPPER_GENERATION: 1
         run: cargo test --workspace
+      - name: Install cargo-llvm-cov
+        if: env.COVERAGE_FLAG
+        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          # See the `test` job.
+          tool: cargo-llvm-cov@0.6.19
+          fallback: none
+      - name: Tests generating all possible shims, with coverage
+        if: env.COVERAGE_FLAG
+        env:
+          AUTOCXX_FORCE_WRAPPER_GENERATION: 1
+        run: |
+          rustup component add llvm-tools-preview
+          cargo llvm-cov --workspace --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
+      - name: Doctests generating all possible shims
+        if: env.COVERAGE_FLAG
+        env:
+          AUTOCXX_FORCE_WRAPPER_GENERATION: 1
+        run: cargo test --workspace --doc
+      - name: Upload coverage
+        id: upload
+        if: env.COVERAGE_FLAG
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: lcov.info
+          disable_search: true
+          flags: ${{ env.COVERAGE_FLAG }}
+          fail_ci_if_error: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+      - if: steps.upload.outcome == 'failure'
+        run: echo "::warning title=Coverage (${{ env.COVERAGE_FLAG }})::The upload to Codecov failed."
 
   # Clippy check
   clippy:

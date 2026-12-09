@@ -107,6 +107,20 @@ git switch my-branch
 AUTOCXX_TEST_FINGERPRINTS=default cargo test --workspace --test integration_tests
 ```
 
+Line coverage comes from [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov)
+0.6.19, which needs the `llvm-tools-preview` component; from 0.7 it instruments
+the test fixtures too unless given `--no-rustc-wrapper`. The command below
+measures one wrapper mode: run it again with `AUTOCXX_FORCE_WRAPPER_GENERATION=1`
+for the other, or replace `--lcov --output-path lcov.info` with `--html` to
+browse the result. Test fixtures are not instrumented, so the `autocxx` runtime
+and macro crates show little coverage here. Its output counts every crate of the
+workspace: the exclusions listed in `codecov.yml` apply only to the figures on
+pull requests, which also combine both wrapper modes.
+
+```ignore
+cargo llvm-cov --workspace --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
+```
+
 In CI the macOS, Windows and Address Sanitizer test jobs are each split into
 numbered shards, named like "Test Windows (msvc) (2/3)" or "Address Sanitizer
 (4/4)". Each shard runs its share of the integration suite, every third or

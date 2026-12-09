@@ -64,7 +64,7 @@ use super::{
             function_wrapper::{ClosureGlue, ContextGlue, TypeConversionPolicy},
             FnKind, FnPhase, PodAndDepAnalysis, ReceiverMutability, SubclassAnalysis,
         },
-        pod::{describe_instantiation_bases, PodAnalysis},
+        pod::{describe_instantiation_bases, InstantiationBaseUses, PodAnalysis},
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
@@ -1711,6 +1711,7 @@ impl<'a> RsCodeGenerator<'a> {
                                 kind,
                                 has_unnamed_base,
                                 instantiation_bases,
+                                instantiation_base_uses,
                                 ..
                             },
                         constructors,
@@ -1719,7 +1720,11 @@ impl<'a> RsCodeGenerator<'a> {
                 ..
             } => {
                 let mut doc_attrs = get_doc_attrs(&details.item.attrs);
-                if has_unnamed_base {
+                if has_unnamed_base && !instantiation_base_uses.uses.is_empty() {
+                    doc_attrs.extend(make_doc_attrs(&describe_instantiation_base_uses(
+                        &instantiation_base_uses,
+                    )));
+                } else if has_unnamed_base {
                     // Name lookup declines every inherited name once a base is
                     // unnamed, so without this the absence is silent.
                     doc_attrs.extend(make_doc_attrs(&format!(
@@ -5849,6 +5854,44 @@ fn test_maybe_unsafes_to_tokens() {
         }
         .to_string()
     );
+}
+
+/// What the `instantiable!` directives naming a class's instantiation bases
+/// did for it, for the class's documentation.
+fn describe_instantiation_base_uses(uses: &InstantiationBaseUses) -> String {
+    let mut sentences: Vec<String> = uses
+        .uses
+        .iter()
+        .map(|base| {
+            let spelled = &base.base;
+            base.members.refusal().map_or_else(
+                || {
+                    format!(
+                        "The member functions this class inherits from `{spelled}` are bound, \
+                         because an `instantiable!` directive names that instantiation: each is \
+                         called through a pointer to member typed with the class template's \
+                         declaration of it, so the C++ build fails if the instantiation declares \
+                         it differently. A member left out says why in its place."
+                    )
+                },
+                |why| {
+                    format!(
+                        "The member functions this class inherits from `{spelled}` are not \
+                         bound, although an `instantiable!` directive names that instantiation: \
+                         {why}."
+                    )
+                },
+            )
+        })
+        .collect();
+    if !uses.covers_every_unnamed_base {
+        sentences.push(
+            "Nor are the members it inherits from its other class template instantiations: \
+             autocxx binds those only for one an `instantiable!` directive names."
+                .to_owned(),
+        );
+    }
+    sentences.join(" ")
 }
 
 #[cfg(test)]

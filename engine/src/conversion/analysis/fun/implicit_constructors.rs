@@ -117,6 +117,9 @@ pub enum WhyNoSpecialMember {
     /// autocxx has neither its name nor its members to run C++'s rules over.
     /// Holds the C++ spelling of each such base it can spell.
     InstantiationBase(Vec<String>),
+    /// A base class is an instantiation `instantiable!` names. That directive
+    /// claims no such member for it. Holds the base, described.
+    NotClaimedForInstantiationBase(String),
     /// A base class or a field has no version of the member which this class
     /// could have called.
     DependencyLacksIt {
@@ -198,6 +201,11 @@ impl WhyNoSpecialMember {
                  one, because it does not understand {}. Write the constructor out in the C++ \
                  source, not as `= default`, or make one through a C++ factory function.",
                 describe_instantiation_bases(spelled)
+            ),
+            Self::NotClaimedForInstantiationBase(dependency) => format!(
+                "autocxx has not given this type a {member}: its {dependency} is a class template \
+                 instantiation which an `instantiable!` directive names. That directive \
+                 vouches only for a default constructor and a destructor."
             ),
             Self::DependencyLacksIt {
                 dependency,
@@ -553,6 +561,28 @@ pub(super) fn find_constructors_present(
     //
     // These analyses include all bases and members of each class.
     let mut all_items_found: HashMap<QualifiedName, ItemsFound> = HashMap::new();
+    let claimed_for_instantiable = |name: &ApiName| ItemsFound {
+        default_constructor: SpecialMemberFound::Implicit,
+        destructor: SpecialMemberFound::Implicit,
+        const_copy_constructor: SpecialMemberFound::NotPresent,
+        non_const_copy_constructor: SpecialMemberFound::NotPresent,
+        move_constructor: SpecialMemberFound::NotPresent,
+        const_move_constructor: None,
+        // Nothing is known of the members, so nothing says destroying one
+        // does nothing.
+        destructor_is_trivial: false,
+        name: Some(name.clone()),
+        why_no_constructors: WhyNoConstructors::default(),
+    };
+    let instantiables: HashMap<&QualifiedName, &ApiName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType { name, .. } if instantiable_concrete_types.contains(&name.name) => {
+                Some((&name.name, name))
+            }
+            _ => None,
+        })
+        .collect();
 
     for api in fields_and_bases_first(apis.iter()) {
         if let Api::Struct {
@@ -577,6 +607,7 @@ pub(super) fn find_constructors_present(
                     bases,
                     has_unnamed_base,
                     instantiation_bases,
+                    instantiation_base_uses,
                     field_info,
                     unconverted_fields,
                     bitfields,
@@ -653,10 +684,49 @@ pub(super) fn find_constructors_present(
                     _ => None,
                 }
             };
-            let bases_items_found: Vec<(String, ItemsFound)> = bases
+            // The instantiations among the bases, where `instantiable!` names
+            // every one autocxx cannot otherwise name: each has what that
+            // directive claims for it, as below.
+            let claimed_bases: Vec<(String, ItemsFound)> =
+                if instantiation_base_uses.claims_special_members() {
+                    instantiation_base_uses
+                        .uses
+                        .iter()
+                        .filter_map(|base| {
+                            let name = instantiables.get(&base.concrete)?;
+                            Some((
+                                format!("base class `{}`", base.base),
+                                claimed_for_instantiable(name),
+                            ))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let claims_every_unnamed_base = !claimed_bases.is_empty()
+                && claimed_bases.len() == instantiation_base_uses.uses.len();
+            let mut bases_items_found: Vec<(String, ItemsFound)> = bases
                 .iter()
                 .map_while(|base| Some((describe_base(base), get_base_items_found(base)?)))
                 .collect();
+            let named_bases_found = bases_items_found.len();
+            let claimed_descriptions: Vec<String> = claimed_bases
+                .iter()
+                .map(|(described, _)| described.clone())
+                .collect();
+            bases_items_found.extend(claimed_bases);
+            // What `instantiable!` leaves unclaimed is not something C++ was
+            // seen to withhold.
+            let unclaimed = |why: Option<WhyNoSpecialMember>| match why {
+                Some(WhyNoSpecialMember::DependencyLacksIt { dependency, .. })
+                    if claimed_descriptions.contains(&dependency) =>
+                {
+                    Some(WhyNoSpecialMember::NotClaimedForInstantiationBase(
+                        dependency,
+                    ))
+                }
+                other => other,
+            };
             // A `std::vector` field whose type did not convert, such as one of
             // `std::unique_ptr`, is asked about as a vector where its element
             // is known to have no copy constructor: `std::vector` declares a
@@ -922,8 +992,8 @@ pub(super) fn find_constructors_present(
                 // A base bindgen reported but could not name is missing from
                 // `bases` entirely, so the count below would agree while the
                 // set was short of an ancestor.
-                || *has_unnamed_base
-                || bases_items_found.len() != bases.len()
+                || (*has_unnamed_base && !claims_every_unnamed_base)
+                || named_bases_found != bases.len()
                 || fields_items_found.len() != field_info.len() + understood_unconverted.len()
                 // The `const` rules below read `field_info` alone.
                 || understood_unconverted.iter().any(|field| field.is_const)
@@ -1388,9 +1458,9 @@ pub(super) fn find_constructors_present(
                     destructor_is_trivial,
                     name: Some(name.clone()),
                     why_no_constructors: WhyNoConstructors {
-                        default_constructor: why_no_default_constructor,
-                        copy_constructor: why_no_copy_constructor,
-                        move_constructor: why_no_move_constructor,
+                        default_constructor: unclaimed(why_no_default_constructor),
+                        copy_constructor: unclaimed(why_no_copy_constructor),
+                        move_constructor: unclaimed(why_no_move_constructor),
                     },
                 };
                 log::info!("Special member items found for {name:?}: {items_found:?}");
@@ -1439,22 +1509,7 @@ pub(super) fn find_constructors_present(
             if !instantiable_concrete_types.contains(&name.name) {
                 continue;
             }
-            all_items_found.insert(
-                name.name.clone(),
-                ItemsFound {
-                    default_constructor: SpecialMemberFound::Implicit,
-                    destructor: SpecialMemberFound::Implicit,
-                    const_copy_constructor: SpecialMemberFound::NotPresent,
-                    non_const_copy_constructor: SpecialMemberFound::NotPresent,
-                    move_constructor: SpecialMemberFound::NotPresent,
-                    const_move_constructor: None,
-                    // Nothing is known of the members, so nothing says
-                    // destroying one does nothing.
-                    destructor_is_trivial: false,
-                    name: Some(name.clone()),
-                    why_no_constructors: WhyNoConstructors::default(),
-                },
-            );
+            all_items_found.insert(name.name.clone(), claimed_for_instantiable(name));
         }
     }
 
