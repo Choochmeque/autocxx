@@ -2139,6 +2139,90 @@ mod tests {
     }
 
     #[test]
+    fn new_needs_the_standard_functors_and_allocator_and_destruction() {
+        let new = |api: Api<FnPhase>, extra: Option<Api<FnPhase>>, policy: &UnsafePolicy| {
+            let mut apis = ApiVec::new();
+            apis.extend(extra.into_iter());
+            apis.push(api);
+            let api = apis.iter().last().expect("the container was pushed");
+            automatic_operations(api, &apis, policy)
+                .expect("a container in the table")
+                .new
+        };
+        let with_facts = |container, change: &dyn Fn(&mut StdContainerFacts)| {
+            let mut api = int_container(container);
+            if let Api::ConcreteType {
+                std_container: Some(facts),
+                ..
+            } = &mut api
+            {
+                change(facts);
+            }
+            api
+        };
+        for container in [
+            StdContainer::Set,
+            StdContainer::Multiset,
+            StdContainer::UnorderedSet,
+            StdContainer::UnorderedMultiset,
+            StdContainer::List,
+            StdContainer::Deque,
+            StdContainer::ForwardList,
+            StdContainer::Multimap,
+            StdContainer::UnorderedMultimap,
+        ] {
+            for policy in [
+                UnsafePolicy::AllFunctionsUnsafe,
+                UnsafePolicy::ReferencesWrappedAllFunctionsSafe,
+            ] {
+                assert_eq!(new(int_container(container), None, &policy), Ok(()));
+            }
+            let pool = Withheld::UserAllocator("Pool<int>".into());
+            let allocated = with_facts(container, &|facts| facts.allocator = Err(pool.clone()));
+            assert_eq!(
+                new(allocated, None, &UnsafePolicy::AllFunctionsUnsafe),
+                Err(pool)
+            );
+        }
+        let descending = Withheld::UserFunctor {
+            role: "comparator",
+            functor: "Descending".into(),
+            default: "less",
+        };
+        let ordered = with_facts(StdContainer::Set, &|facts| {
+            facts.key = Some(Err(descending.clone()));
+        });
+        assert_eq!(
+            new(ordered, None, &UnsafePolicy::AllFunctionsUnsafe),
+            Err(descending)
+        );
+        let declared = Api::ForwardDeclaration {
+            name: name("Item"),
+            err: None,
+        };
+        assert!(matches!(
+            new(
+                multimap_of_item(),
+                Some(declared),
+                &UnsafePolicy::AllFunctionsUnsafe
+            ),
+            Err(Withheld::Undestroyable(..))
+        ));
+        let mut incomplete = int_container(StdContainer::List);
+        if let Api::ConcreteType {
+            incomplete_argument,
+            ..
+        } = &mut incomplete
+        {
+            *incomplete_argument = Some(QualifiedName::new_from_cpp_name("Item"));
+        }
+        assert_eq!(
+            new(incomplete, None, &UnsafePolicy::AllFunctionsUnsafe),
+            Err(Withheld::IncompleteArgument("Item".into()))
+        );
+    }
+
+    #[test]
     fn an_unusable_key_withholds_the_mutators_taking_one() {
         let mut apis = ApiVec::new();
         let mut set = int_container(StdContainer::Set);
