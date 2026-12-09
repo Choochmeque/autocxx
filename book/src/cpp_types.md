@@ -1314,6 +1314,12 @@ or instantiation, whose members need not be the ones the template declares.
 Nor is anything bound from a standard library template. The members of a named base beside the instantiation
 are still not bound on `B`.
 
+The instantiation may have a non-type argument, as in `class P : public
+Point<2>` with `concrete!("Point<2>", Point2)`. `autocxx` then knows the
+instantiation only by the directive's text, which has to spell the base as C++
+does once aliases are followed and default arguments filled in, spacing aside:
+`Point< 2 >` names that base, while `Point<1 + 1>` or `Point<>` names none.
+
 `throws!` designates an inherited member under the instantiation's names,
 its typedefs included, and under `B`'s: `throws!("SA::f")` and
 `throws!("B::f")` each make `B`'s `f` fallible.
