@@ -154,16 +154,17 @@ jobs:
         if: env.COVERAGE_FLAG
         uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
-          # From 0.7 its RUSTC_WRAPPER reaches fixture builds and instruments
-          # them; a newer version needs `--no-rustc-wrapper`.
-          tool: cargo-llvm-cov@0.6.19
+          # Before 0.8.6 test binaries in Cargo's v2 build-dir layout are left
+          # out of the report.
+          tool: cargo-llvm-cov@0.9.1
           fallback: none
       - name: Tests with coverage
         if: env.COVERAGE_FLAG
         run: |
           rustup component add llvm-tools-preview
-          # A killed test subprocess leaves a truncated profile behind.
-          cargo llvm-cov --workspace --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
+          # A killed test subprocess leaves a truncated profile behind. The
+          # default RUSTC_WRAPPER would reach fixture builds and instrument them.
+          cargo llvm-cov --workspace --no-rustc-wrapper --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
       # cargo-llvm-cov runs doctests only on nightly.
       - name: Doctests
         if: env.COVERAGE_FLAG
@@ -400,7 +401,7 @@ jobs:
         uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
           # See the `test` job.
-          tool: cargo-llvm-cov@0.6.19
+          tool: cargo-llvm-cov@0.9.1
           fallback: none
       - name: Tests generating all possible shims, with coverage
         if: env.COVERAGE_FLAG
@@ -408,8 +409,9 @@ jobs:
           AUTOCXX_FORCE_WRAPPER_GENERATION: 1
         run: |
           rustup component add llvm-tools-preview
-          # A killed test subprocess leaves a truncated profile behind.
-          cargo llvm-cov --workspace --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
+          # A killed test subprocess leaves a truncated profile behind. The
+          # default RUSTC_WRAPPER would reach fixture builds and instrument them.
+          cargo llvm-cov --workspace --no-rustc-wrapper --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
       - name: Doctests generating all possible shims
         if: env.COVERAGE_FLAG
         env:
