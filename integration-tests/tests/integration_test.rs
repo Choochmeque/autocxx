@@ -94606,7 +94606,8 @@ fn test_override_inherited_overrides_every_overload() {
 
 /// A name with a pure virtual overload beside one with an implementation:
 /// the pure one is a required item as it is without the directive, and the
-/// directive adds the other.
+/// directive adds the other. A class subclassed beside it, which does not
+/// derive from the base, is given neither.
 #[test]
 fn test_override_inherited_beside_inherited_pure_virtual() {
     let hdr = indoc! {"
@@ -94621,6 +94622,10 @@ fn test_override_inherited_beside_inherited_pure_virtual() {
             uint32_t call_m() const { return m(); }
             uint32_t call_m_k(uint32_t k) const { return m(k); }
         };
+        struct oip_Other {
+            virtual ~oip_Other() {}
+            virtual uint32_t other() const { return 1; }
+        };
     "};
     run_test_ex(
         "",
@@ -94632,6 +94637,7 @@ fn test_override_inherited_beside_inherited_pure_virtual() {
         },
         quote! {
             subclass!("oip_B", MyB)
+            subclass!("oip_Other", MyOther)
             override_inherited!("oip_B", "m")
         },
         None,
@@ -94649,6 +94655,9 @@ fn test_override_inherited_beside_inherited_pure_virtual() {
                     10 + self.m1_super(k)
                 }
             }
+            #[subclass]
+            pub struct MyOther;
+            impl ffi::oip_Other_methods for MyOther {}
         }),
     );
 }
@@ -95017,6 +95026,29 @@ fn test_override_inherited_refusals() {
             oe_Clash() {}
             virtual uint32_t get1() const { return 2; }
         };
+        struct oe_Z {
+            virtual ~oe_Z() {}
+            virtual uint32_t dup() const { return 3; }
+        };
+        struct oe_F1 {
+            uint32_t dup = 0;
+        };
+        struct oe_F2 {
+            uint32_t dup = 0;
+        };
+        struct oe_Fields : oe_F1, oe_F2 {
+            oe_Fields() {}
+            virtual ~oe_Fields() {}
+        };
+        struct oe_C1 : oe_A1 {
+            using oe_A1::dup;
+        };
+        struct oe_C2 : oe_C1 {
+            using oe_C1::dup;
+        };
+        struct oe_Chain : oe_C2 {
+            oe_Chain() {}
+        };
     "};
     for (superclass, method, reason) in [
         ("oe_B", "missing", "C++ name lookup finds no member of that name in oe_B"),
@@ -95029,6 +95061,8 @@ fn test_override_inherited_refusals() {
         ("oe_Priv", "hid", "It is declared by oe_H, a base which the superclass reaches through more than one path, or through one which is not public"),
         ("oe_Diamond", "vee", "It is declared by oe_V, a base which the superclass reaches through more than one path"),
         ("oe_Clash", "get", "Its Rust name get1 is already the name of another virtual method"),
+        ("oe_Fields", "dup", "C++ name lookup in the superclass does not find one declaration of it"),
+        ("oe_Chain", "dup", "through a using-declaration in oe_C2 which autocxx cannot follow"),
     ] {
         let subclass = quote::format_ident!("Rust{}", superclass);
         let methods = quote::format_ident!("{}_methods", superclass);
@@ -95036,7 +95070,9 @@ fn test_override_inherited_refusals() {
             "",
             hdr,
             quote! {},
+            // `oe_Z` declares a `dup` of a class no superclass derives from.
             quote! {
+                generate!("oe_Z")
                 subclass!(#superclass, #subclass)
                 override_inherited!(#superclass, #method)
             },
@@ -95333,7 +95369,9 @@ fn test_override_inherited_when_references_wrapped() {
         "},
         quote! {
             let r = R::new_rust_owned(R { cpp_peer: Default::default() });
-            assert_eq!(ffi::run(r.borrow().as_ref()), autocxx::c_int(7));
+            let r = r.borrow();
+            let sup: &ffi::B = r.as_ref();
+            assert_eq!(ffi::run(autocxx::CppRef::from_ptr(sup)), autocxx::c_int(7));
         },
         quote! {
             generate!("run")

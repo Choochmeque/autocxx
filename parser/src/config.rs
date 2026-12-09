@@ -2744,16 +2744,49 @@ mod parse_tests {
         );
     }
 
-    /// The method is named without its class, which the first argument names.
+    /// The method is named without its class, which the first argument names,
+    /// and each argument is refused saying what it should hold.
     #[test]
     fn test_override_inherited_qualified_method_rejected() {
-        for directive in [
-            quote::quote! { override_inherited!("B", "A::f") },
-            quote::quote! { override_inherited!("B", "") },
-            quote::quote! { override_inherited!("", "f") },
-            quote::quote! { override_inherited!("B") },
+        for (directive, says) in [
+            (
+                quote::quote! { override_inherited!("B", "A::f") },
+                "names second the method as C++ declares it",
+            ),
+            (
+                quote::quote! { override_inherited!("B", "") },
+                "names second the method as C++ declares it",
+            ),
+            (
+                quote::quote! { override_inherited!("", "f") },
+                "names first the class a subclass! directive names",
+            ),
         ] {
-            assert!(syn::parse2::<IncludeCppConfig>(directive).is_err());
+            let err = syn::parse2::<IncludeCppConfig>(directive)
+                .expect_err("expected the override_inherited! directive to be rejected")
+                .to_string();
+            assert!(err.contains(says), "unhelpful error: {err}");
         }
+        assert!(syn::parse2::<IncludeCppConfig>(quote::quote! {
+            override_inherited!("B")
+        })
+        .is_err());
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn test_override_inherited_reproduction_case_round_trips() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            override_inherited!("ns::B", "f")
+            override_inherited!("C", "g")
+        };
+        let reparsed: IncludeCppConfig = syn::parse2(quote::ToTokens::to_token_stream(&config))
+            .expect("a reproduction case parses as the block it came from");
+        assert_eq!(
+            reparsed.override_inherited_requests().collect::<Vec<_>>(),
+            [("ns::B", "f"), ("C", "g")]
+        );
+        assert_eq!(reparsed.get_hash(), config.get_hash());
     }
 }
