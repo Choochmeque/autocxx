@@ -8,7 +8,7 @@
 
 use crate::conversion::generated_names;
 use crate::types::Namespace;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Type to generate unique names for entries in the [`cxx::bridge`]
 /// mod which is flat.
@@ -49,6 +49,9 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub struct BridgeNameTracker {
     next_cxx_bridge_name_for_prefix: HashMap<String, usize>,
+    /// Every name handed out, numbered ones included: a real function may be
+    /// called what another's numbering produces.
+    assigned: HashSet<String>,
 }
 
 impl BridgeNameTracker {
@@ -85,9 +88,10 @@ impl BridgeNameTracker {
             .next_cxx_bridge_name_for_prefix
             .entry(found_name.to_string())
             .or_default();
-        if *count == 0 {
+        if *count == 0 && !self.assigned.contains(found_name) {
             // Oh, good, we can use this function name as-is.
             *count += 1;
+            self.assigned.insert(found_name.to_string());
             return found_name.to_string();
         }
         let type_name = type_name.map(std::string::ToString::to_string);
@@ -102,11 +106,16 @@ impl BridgeNameTracker {
             .or_default();
         if *count == 0 {
             *count += 1;
-            prefix
-        } else {
-            let r = generated_names::numbered_bridge_name(&prefix, *count);
+            if self.assigned.insert(prefix.clone()) {
+                return prefix;
+            }
+        }
+        loop {
+            let candidate = generated_names::numbered_bridge_name(&prefix, *count);
             *count += 1;
-            r
+            if self.assigned.insert(candidate.clone()) {
+                return candidate;
+            }
         }
     }
 }
@@ -153,6 +162,39 @@ mod tests {
         assert_eq!(
             bnt.get_unique_cxx_bridge_name(Some("ty"), "do", &ns_ab),
             "A_B_ty_do"
+        );
+    }
+
+    #[test]
+    fn test_skips_names_already_handed_out() {
+        let mut bnt = BridgeNameTracker::new();
+        let ns_root = Namespace::new();
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(None, "foo1", &ns_root),
+            "foo1"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(None, "Bob_foo1", &ns_root),
+            "Bob_foo1"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(None, "Bob_foo1_autocxx1", &ns_root),
+            "Bob_foo1_autocxx1"
+        );
+        // Qualified and first numbered names both taken by real functions.
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(Some("Bob"), "foo1", &ns_root),
+            "Bob_foo1_autocxx2"
+        );
+        // A real function arriving after a numbered name took its name.
+        assert_eq!(bnt.get_unique_cxx_bridge_name(None, "do", &ns_root), "do");
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(None, "do", &ns_root),
+            "do_autocxx1"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(None, "do_autocxx1", &ns_root),
+            "do_autocxx1_autocxx1"
         );
     }
 
