@@ -93150,6 +93150,246 @@ fn test_override_inherited_refusals() {
     );
 }
 
+/// An inherited overload set whose zero-argument call C++ cannot resolve,
+/// because another overload has a default for every parameter, refuses the
+/// subclass readably: the `_super` helper would make that call.
+#[test]
+fn test_override_inherited_default_argument_ambiguity_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        indoc! {"
+            struct oda_A {
+                virtual ~oda_A() {}
+                virtual int f() const { return 1; }
+                virtual int f(int n = 0) const { return n; }
+            };
+            struct oda_B : oda_A {};
+        "},
+        quote! {},
+        quote! {
+            subclass!("oda_B", R)
+            override_inherited!("oda_B", "f")
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct R;
+            impl ffi::oda_B_methods for R {}
+        }),
+        &[
+            "The 'subclass' directive for 'R' cannot be obeyed",
+            "which C++ cannot resolve",
+        ],
+    );
+}
+
+/// A directive whose only overload gets no override in the end, here an
+/// rvalue-qualified one, is refused with the reason.
+#[test]
+fn test_override_inherited_with_nothing_overridable_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        indoc! {"
+            struct orv_A {
+                virtual ~orv_A() {}
+                virtual int f() && { return 7; }
+            };
+            struct orv_B : orv_A {
+                virtual int own() const { return 1; }
+            };
+        "},
+        quote! {},
+        quote! {
+            subclass!("orv_B", R)
+            override_inherited!("orv_B", "f")
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct R;
+            impl ffi::orv_B_methods for R {}
+        }),
+        &[
+            "override_inherited!(\"orv_B\", \"f\") cannot be obeyed",
+            "rvalue-reference-qualified",
+        ],
+    );
+}
+
+/// A virtual brought into a class by a using-declaration is found where C++
+/// finds it: in the base the declaration names. The class declaring the
+/// using-declaration, and one deriving from it, may both name it. Inheriting
+/// constructors changes nothing.
+#[test]
+fn test_override_inherited_through_using_declaration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct ou_A {
+            virtual ~ou_A() {}
+            virtual uint32_t f() const { return 1; }
+        };
+        struct ou_M : ou_A {
+            ou_M() {}
+            using ou_A::f;
+            uint32_t call_f() const { return f(); }
+        };
+        struct ou_B : ou_M {
+            ou_B() {}
+        };
+        struct ou_C : ou_A {
+            using ou_A::ou_A;
+        };
+        struct ou_CB : ou_C {
+            ou_CB() {}
+            uint32_t call_f() const { return f(); }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let m = MyM::new_rust_owned(MyM { cpp_peer: Default::default() });
+            assert_eq!(m.borrow().as_ref().call_f(), 11);
+            let b = MyB::new_rust_owned(MyB { cpp_peer: Default::default() });
+            assert_eq!(b.borrow().as_ref().call_f(), 21);
+            let c = MyCB::new_rust_owned(MyCB { cpp_peer: Default::default() });
+            assert_eq!(c.borrow().as_ref().call_f(), 31);
+        },
+        quote! {
+            subclass!("ou_M", MyM)
+            subclass!("ou_B", MyB)
+            subclass!("ou_CB", MyCB)
+            override_inherited!("ou_M", "f")
+            override_inherited!("ou_B", "f")
+            override_inherited!("ou_CB", "f")
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct MyM;
+            impl ffi::ou_M_methods for MyM {
+                fn f(&self) -> u32 {
+                    use ffi::ou_M_supers;
+                    10 + self.f_super()
+                }
+            }
+            #[subclass]
+            pub struct MyB;
+            impl ffi::ou_B_methods for MyB {
+                fn f(&self) -> u32 {
+                    use ffi::ou_B_supers;
+                    20 + self.f_super()
+                }
+            }
+            #[subclass]
+            pub struct MyCB;
+            impl ffi::ou_CB_methods for MyCB {
+                fn f(&self) -> u32 {
+                    use ffi::ou_CB_supers;
+                    30 + self.f_super()
+                }
+            }
+        }),
+    );
+}
+
+/// A using-declaration in a private section makes the inherited virtual
+/// inaccessible to the subclass's peer, so the directive is refused.
+#[test]
+fn test_override_inherited_through_private_using_declaration_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        indoc! {"
+            #include <cstdint>
+            struct oup_A {
+                virtual ~oup_A() {}
+                virtual uint32_t f() const { return 1; }
+            };
+            struct oup_P : oup_A {
+            private:
+                using oup_A::f;
+            };
+            struct oup_B : oup_P {
+                oup_B() {}
+            };
+        "},
+        quote! {},
+        quote! {
+            subclass!("oup_B", R)
+            override_inherited!("oup_B", "f")
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct R;
+            impl ffi::oup_B_methods for R {}
+        }),
+        &[
+            "override_inherited!(\"oup_B\", \"f\") cannot be obeyed",
+            "a private using-declaration in oup_P",
+        ],
+    );
+}
+
+/// A class declared `final` is refused readably even where a function of
+/// the same name hides it.
+#[test]
+fn test_subclass_of_final_class_beside_function_of_its_name_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        indoc! {"
+            struct ofn_C final {
+                ofn_C() {}
+                virtual ~ofn_C() {}
+                virtual int f() const { return 1; }
+            };
+            void ofn_C(int);
+        "},
+        quote! {},
+        quote! { subclass!("ofn_C", R) },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct R;
+            impl ffi::ofn_C_methods for R {}
+        }),
+        &[
+            "The 'subclass' directive for 'R' cannot be obeyed",
+            "ofn_C is declared final",
+        ],
+    );
+}
+
+/// A class whose destructor is declared `final` cannot be derived from, and
+/// the directive says so.
+#[test]
+fn test_subclass_of_class_with_final_destructor_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        indoc! {"
+            struct ofd_D {
+                ofd_D() {}
+                virtual ~ofd_D() final {}
+                virtual int f() const { return 1; }
+            };
+        "},
+        quote! {},
+        quote! { subclass!("ofd_D", R) },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct R;
+            impl ffi::ofd_D_methods for R {}
+        }),
+        &[
+            "The 'subclass' directive for 'R' cannot be obeyed",
+            "has its destructor declared final",
+        ],
+    );
+}
+
 /// Under `safety!(unsafe_references_wrapped)` an inherited virtual named by
 /// the directive is overridden too. autocxx accepts the policy only on
 /// nightly Rust.
