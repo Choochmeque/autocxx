@@ -204,6 +204,14 @@ the function:
   not generated;
 - `block_functions!`: blocks the function and every form of it.
 
+A function `autocxx` cannot bind because of a parameter with a default
+argument still gets the forms which leave that parameter out: for
+`Ring(hash_fn hash = &md5)`, where `hash_fn` has no binding, there is no
+`Ring::new` but there is `Ring::new_omit1()`. The note on the full function
+says why it was refused. A form keeping such a parameter is not generated,
+nor is a form returning a reference, since which argument it borrows from
+cannot be checked against the full function.
+
 For a virtual function the defaults are the ones the class you call it on
 declares, as in C++: calling `scaled_omit1` on a `Shape` uses `Shape`'s
 default even where the object is a `Square` whose override declares another.
