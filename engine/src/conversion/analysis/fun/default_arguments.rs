@@ -28,6 +28,11 @@
 //! | a `callback!` directive pairs a parameter left out with one kept | the closure would have no context or no callback to reach it |
 //! | another binding already has the form's name | that one keeps it; the note is on the full form |
 //!
+//! A function refused for a parameter still has the forms which leave out
+//! every parameter it was refused for, but for one returning a reference: no
+//! `returns_borrow_from!` directive can be checked against the full function
+//! to say which parameter it borrows from.
+//!
 //! A form leaving out every parameter a `callback!` directive pairs is bound
 //! without the directive, there being nothing for it to apply to.
 //!
@@ -45,14 +50,14 @@ use crate::{
                 declared_parameter_name,
                 function_wrapper::{CppFunctionBody, CppFunctionKind},
                 signature_check::{declaration_scope, member_key, DeclarationScope},
-                ArgumentAnalysis, FnAnalysis, FnAnalyzer, FnKind, FnPrePhase3, MethodKind,
+                FnAnalysis, FnAnalyzer, FnKind, FnPrePhase3, MethodKind,
                 TypeConversionSophistication,
             },
             pod::PodPhase,
         },
         api::{Api, ApiName, FuncToConvert, NullPhase, Provenance, UnsafetyNeeded},
         apivec::ApiVec,
-        convert_error::{ErrorContext, ErrorContextType},
+        convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
         generated_names, ConvertErrorFromCpp, CppEffectiveName, CppOriginalName,
     },
     minisyn::{minisynize_vec, Attribute, Ident},
@@ -199,9 +204,20 @@ impl TakenNames {
     }
 }
 
-/// A form to generate: its name, the function, its Rust name and the
-/// unsafety of the full function.
-type Form = (ApiName, Box<FuncToConvert>, String, UnsafetyNeeded);
+/// A form to analyse, with what deciding on it needs of the full function.
+struct Candidate {
+    name: ApiName,
+    form: Box<FuncToConvert>,
+    rust_name: String,
+    /// The full function's name and kind, which a note is filed under.
+    full: (ApiName, FnKind),
+    /// Whether the full function was refused for one of its parameters,
+    /// which the form may leave out.
+    full_refused: bool,
+    /// Why the form is withheld, where that was settled before analysing it.
+    refusal: Option<ConvertErrorFromCpp>,
+    full_unsafety: UnsafetyNeeded,
+}
 
 impl FnAnalyzer<'_> {
     /// Adds the forms of each function which leave out arguments C++ has
@@ -214,8 +230,7 @@ impl FnAnalyzer<'_> {
         arities: &DeclaredArities,
     ) -> ApiVec<FnPrePhase3> {
         let mut taken = TakenNames::new(&apis, &self.extra_apis);
-        let mut forms: Vec<Form> = Vec::new();
-        let mut notes = Vec::new();
+        let mut candidates = Vec::new();
         let mut results = ApiVec::new();
         for mut api in apis.into_iter() {
             if let Api::Function {
@@ -246,34 +261,61 @@ impl FnAnalyzer<'_> {
                         ))));
                         continue;
                     }
-                    if let Some(err) =
-                        self.omission_refusal(name, fun, analysis, kept, keep, omitted, arities)
-                    {
-                        notes.push(note(name, analysis, &rust_name, err, &mut taken));
-                    } else {
-                        let (name, form) =
-                            shortened(name, fun, analysis, &call, keep, omitted, &rust_name);
-                        if matches!(callback_parts(analysis, keep), CallbackParts::LeftOut) {
-                            self.forms_leaving_out_callbacks.insert(name.name.clone());
-                        }
-                        forms.push((
-                            name,
-                            Box::new(form),
-                            rust_name,
-                            analysis.requires_unsafe.clone(),
-                        ));
+                    let refusal =
+                        self.omission_refusal(name, fun, analysis, kept, keep, omitted, arities);
+                    let (form_name, form) =
+                        shortened(name, fun, analysis, &call, keep, omitted, &rust_name);
+                    if matches!(callback_parts(analysis, keep), CallbackParts::LeftOut) {
+                        self.forms_leaving_out_callbacks
+                            .insert(form_name.name.clone());
                     }
+                    candidates.push(Candidate {
+                        name: form_name,
+                        form: Box::new(form),
+                        rust_name,
+                        full: (name.clone(), analysis.kind.clone()),
+                        full_refused: analysis.ignore_reason.is_err(),
+                        refusal,
+                        full_unsafety: analysis.requires_unsafe.clone(),
+                    });
                 }
             }
             results.push(api);
         }
-        for (name, form, rust_name, full_unsafety) in forms {
+        let mut notes = Vec::new();
+        for candidate in candidates {
+            let Candidate {
+                name,
+                form,
+                rust_name,
+                full: (full_name, full_kind),
+                full_refused,
+                refusal,
+                full_unsafety,
+            } = candidate;
+            if !full_refused {
+                if let Some(err) = refusal {
+                    notes.push(note(&full_name, &full_kind, &rust_name, err, &mut taken));
+                    continue;
+                }
+            }
             let (mut analysis, name) = self.analyze_foreign_fn(
                 &name,
                 &form,
                 TypeConversionSophistication::Regular,
-                Some(rust_name),
+                Some(rust_name.clone()),
             );
+            // The full function's refusal stands for every form which keeps
+            // what it was refused for. A reference it returns may borrow from
+            // a parameter left out, which no directive could be checked
+            // against on a function whose parameters did not all convert.
+            if full_refused && (analysis.ignore_reason.is_err() || analysis.returns_reference) {
+                continue;
+            }
+            if let Some(err) = refusal {
+                notes.push(note(&full_name, &full_kind, &rust_name, err, &mut taken));
+                continue;
+            }
             analysis.requires_unsafe = stricter(analysis.requires_unsafe, &full_unsafety);
             results.push(Api::Function {
                 fun: form,
@@ -298,25 +340,26 @@ impl FnAnalyzer<'_> {
         arities: &DeclaredArities,
     ) -> Option<ConvertErrorFromCpp> {
         let full = analysis.rust_name.clone();
-        // By the index `cpp_param_names` has them at, receiver included.
+        // By the index `cpp_param_names` has them at, receiver included. Only
+        // a function whose parameters all converted has one for each input.
         let mut omitted_params = analysis
             .param_details
             .iter()
             .enumerate()
             .filter(|(_, p)| p.self_type.is_none() && !p.is_placement_return_destination)
-            .skip(kept);
-        if let Some((index, source)) = omitted_params.find(|(_, param)| param.is_borrow_source) {
-            let parameter = parameter_name(fun, index, source);
+            .skip(kept)
+            .filter(|_| analysis.ignore_reason.is_ok());
+        if let Some((index, _)) = omitted_params.find(|(_, param)| param.is_borrow_source) {
             return Some(ConvertErrorFromCpp::OmittedArgumentIsBorrowSource {
                 full,
-                parameter,
+                parameter: parameter_name(fun, index),
                 left_out: last(omitted),
             });
         }
         if let CallbackParts::Split(index) = callback_parts(analysis, keep) {
             return Some(ConvertErrorFromCpp::OmittedArgumentIsPairedByCallback {
                 full,
-                parameter: parameter_name(fun, index, &analysis.param_details[index]),
+                parameter: parameter_name(fun, index),
                 left_out: last(omitted),
             });
         }
@@ -421,8 +464,16 @@ fn omittable<'a>(
             None | Some(SpecialMemberKind::DefaultConstructor)
         );
     let cpp_name = name.cpp_name_if_present()?;
-    (ordinary && analysis.ignore_reason.is_ok() && analysis.externally_callable)
-        .then_some((cpp_name, call))
+    // A function refused for a parameter may have forms leaving it out.
+    let analysable = matches!(
+        analysis.ignore_reason,
+        Ok(())
+            | Err(ConvertErrorWithContext(
+                ConvertErrorFromCpp::Argument { .. },
+                _
+            ))
+    );
+    (ordinary && analysable && analysis.externally_callable).then_some((cpp_name, call))
 }
 
 /// Where the parameters a `callback!` directive pairs fall in a form keeping
@@ -452,11 +503,16 @@ fn callback_parts(analysis: &FnAnalysis, keep: usize) -> CallbackParts {
     }
 }
 
-/// What a note or a doc comment calls the parameter at `index` of `fun`: its
-/// C++ name, or the one it reaches Rust under where C++ gives none.
-fn parameter_name(fun: &FuncToConvert, index: usize, param: &ArgumentAnalysis) -> String {
-    declared_parameter_name(&fun.cpp_param_names, index)
-        .map_or_else(|| param.name.to_token_stream().to_string(), str::to_string)
+/// What a note or a doc comment calls the input at `index` of `fun`: its C++
+/// name, or the one bindgen gives it where C++ gives none.
+fn parameter_name(fun: &FuncToConvert, index: usize) -> String {
+    declared_parameter_name(&fun.cpp_param_names, index).map_or_else(
+        || match fun.inputs.iter().nth(index).map(|input| &input.0) {
+            Some(syn::FnArg::Typed(pt)) => pt.pat.to_token_stream().to_string(),
+            _ => format!("#{index}"),
+        },
+        str::to_string,
+    )
 }
 
 /// The form's own unsafety, made `Always` where the full function's is: what
@@ -532,14 +588,8 @@ fn shortened(
     form.synthetic_cpp = Some(body);
     form.doc_attrs
         .extend(minisynize_vec::<_, Attribute>(analysis.rename_doc.clone()));
-    // `param_details` follows `inputs`, a placement return added at the end.
-    let left_out: Vec<String> = analysis
-        .param_details
-        .iter()
-        .take(fun.inputs.len())
-        .enumerate()
-        .skip(keep)
-        .map(|(index, param)| format!("`{}`", parameter_name(fun, index, param)))
+    let left_out: Vec<String> = (keep..fun.inputs.len())
+        .map(|index| format!("`{}`", parameter_name(fun, index)))
         .collect();
     let defaults = if omitted == 1 { "default" } else { "defaults" };
     form.doc_attrs
@@ -570,12 +620,12 @@ fn shortened(
 /// The note standing in for a withheld form: a stub under its name.
 fn note(
     name: &ApiName,
-    analysis: &FnAnalysis,
+    kind: &FnKind,
     rust_name: &str,
     err: ConvertErrorFromCpp,
     taken: &mut TakenNames,
 ) -> Api<FnPrePhase3> {
-    let (item, ctx) = match &analysis.kind {
+    let (item, ctx) = match kind {
         FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => (
             taken.item_for_note(
                 &name.name,
