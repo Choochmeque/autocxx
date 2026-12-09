@@ -21898,10 +21898,10 @@ fn test_mutable_comparison_operator() {
 }
 
 /// Comparison operators declared outside the class - hidden friends and
-/// functions at namespace scope - whose first parameter is the class, by
-/// reference or by value, are bound as methods of it, one declared both as a
-/// friend and at namespace scope once. One whose first parameter is not a
-/// class is left unbound.
+/// functions at namespace scope - whose first parameter is the class by
+/// reference are bound as methods of it, one declared both as a friend and at
+/// namespace scope once. One taking the class by value is withheld, and one
+/// whose first parameter is not a class is left unbound.
 #[test]
 fn test_free_and_friend_comparison_operators() {
     let hdr = indoc! {"
@@ -21934,17 +21934,20 @@ fn test_free_and_friend_comparison_operators() {
             assert!(!a.operator_eq(&b));
             assert!(a.operator_lt(5));
             assert!(a.operator_ne(&b));
-            assert!(b.operator_gt(&a));
             assert!(a.operator_le(&b));
         },
         quote! {
             generate!("geo::Point")
         },
         None,
-        Some(make_string_absence_finder(vec![
-            "operator_eq1".to_string(),
-            "operator_le1".to_string(),
-            "BindingGenerationFailure".to_string(),
+        Some(make_checks(vec![
+            make_string_absence_finder(vec![
+                "operator_eq1".to_string(),
+                "operator_le1".to_string(),
+            ]),
+            make_string_finder(vec![
+                "fn operator_gt (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            ]),
         ])),
         None,
     );
@@ -22335,6 +22338,601 @@ fn test_comparison_operator_of_a_class_template() {
         Some(make_string_absence_finder(vec!["operator_eq".to_string()])),
         None,
     );
+}
+
+/// Functions C++ names like the bindings of comparison operators, numbered
+/// ones among them, keep their names and stay bound beside an operator, free
+/// and member alike.
+#[test]
+fn test_comparison_operators_leave_numbered_names_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Keyed {
+        public:
+            Keyed() {}
+            uint32_t get() const { return 3; }
+        };
+        inline bool operator==(const Keyed&, uint32_t a) { return a == 3; }
+        inline uint32_t operator_eq(uint32_t a) { return a; }
+        inline uint32_t operator_eq1() { return 7; }
+        class Member {
+        public:
+            Member() {}
+            bool operator==(const Member&) const { return true; }
+            uint32_t operator_eq() const { return 1; }
+            uint32_t operator_eq1() const { return 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::operator_eq(4), 4);
+            assert_eq!(ffi::operator_eq1(), 7);
+            let k = ffi::Keyed::new().within_unique_ptr();
+            assert_eq!(k.get(), 3);
+            assert!(k.operator_eq(3));
+            let m = ffi::Member::new().within_unique_ptr();
+            assert_eq!(m.operator_eq(), 1);
+            assert_eq!(m.operator_eq1(), 2);
+        },
+        quote! {
+            generate!("Keyed")
+            generate!("Member")
+            generate!("operator_eq")
+            generate!("operator_eq1")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A comparison operator whose first operand is taken by value or by rvalue
+/// reference is withheld with a note: a method's receiver cannot stand for
+/// either, and copying the receiver needs a copy constructor C++ need not
+/// declare. The class's other members are bound.
+#[test]
+fn test_comparison_operator_first_operand_by_value_is_withheld() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class MoveOnlyKey {
+        public:
+            MoveOnlyKey() {}
+            MoveOnlyKey(const MoveOnlyKey&) = delete;
+            MoveOnlyKey(MoveOnlyKey&&) = default;
+            uint32_t get() const { return 1; }
+            friend bool operator==(MoveOnlyKey, uint32_t) { return true; }
+        };
+        class Temporary {
+        public:
+            Temporary() {}
+            uint32_t get() const { return 2; }
+            friend bool operator==(Temporary&&, uint32_t) { return true; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::MoveOnlyKey::new().within_unique_ptr().get(), 1);
+            assert_eq!(ffi::Temporary::new().within_unique_ptr().get(), 2);
+        },
+        quote! {
+            generate!("MoveOnlyKey")
+            generate!("Temporary")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn operator_eq (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "which the receiver of a method".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A comparison operator taking a class by value as its other operand is
+/// withheld with a note, whether the class can be moved or not; the same
+/// operators taking it by reference are bound.
+#[test]
+fn test_comparison_operator_operand_by_value_is_withheld() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Pinned {
+        public:
+            Pinned() {}
+            Pinned(const Pinned&) = delete;
+            Pinned& operator=(const Pinned&) = delete;
+        };
+        class MoveOnly {
+        public:
+            MoveOnly() {}
+            MoveOnly(const MoveOnly&) = delete;
+            MoveOnly(MoveOnly&&) = default;
+        };
+        class Holder {
+        public:
+            Holder() {}
+            uint32_t get() const { return 1; }
+            bool operator==(Pinned) const { return true; }
+            bool operator<(MoveOnly) const { return true; }
+            bool operator<=(const Pinned&) const { return true; }
+        };
+        inline bool operator!=(const Holder&, Pinned) { return true; }
+        inline bool operator>(const Holder&, MoveOnly) { return true; }
+        inline bool operator>=(const Holder&, const MoveOnly&) { return true; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h = ffi::Holder::new().within_unique_ptr();
+            assert_eq!(h.get(), 1);
+            let p = ffi::Pinned::new().within_unique_ptr();
+            let m = ffi::MoveOnly::new().within_unique_ptr();
+            assert!(h.operator_le(&p));
+            assert!(h.operator_ge(&m));
+        },
+        quote! {
+            generate!("Holder")
+            generate!("Pinned")
+            generate!("MoveOnly")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn operator_eq (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn operator_lt (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn operator_ne (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn operator_gt (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "autocxx hands a comparison operator its operands by reference only".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A comparison operator C++ declares at namespace scope beside a member of
+/// the same comparison, which `lhs == rhs` cannot choose between, is called
+/// through a pointer of its own type, as the member is: each binding calls
+/// the declaration it is named for. So is a friend C++ declares at namespace
+/// scope too.
+#[test]
+fn test_comparison_operators_named_beside_each_other() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Both {
+        public:
+            Both() {}
+            bool operator==(const Both&) const { return true; }
+        };
+        inline bool operator==(const Both&, const Both&) { return false; }
+        class Redeclared {
+        public:
+            Redeclared() {}
+            friend bool operator<(const Redeclared&, const Redeclared&) { return true; }
+        };
+        bool operator<(const Redeclared&, const Redeclared&);
+        class Overloaded {
+        public:
+            Overloaded() {}
+            bool operator==(uint32_t) const { return true; }
+            bool operator==(const uint32_t&) const { return false; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let b = ffi::Both::new().within_unique_ptr();
+            assert!(b.operator_eq(&b));
+            assert!(!b.operator_eq1(&b));
+            let r = ffi::Redeclared::new().within_unique_ptr();
+            assert!(r.operator_lt(&r));
+            let o = ffi::Overloaded::new().within_unique_ptr();
+            assert!(o.operator_eq(1));
+            assert!(!o.operator_eq1(&1));
+        },
+        quote! {
+            generate!("Both")
+            generate!("Redeclared")
+            generate!("Overloaded")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "BindingGenerationFailure".to_string()
+        ])),
+        None,
+    );
+}
+
+/// A hidden friend, which only `lhs == rhs` can call, is withheld with a note
+/// where C++ declares another function of its comparison over the class, or
+/// a member of it in a base, which that expression may call instead.
+#[test]
+fn test_hidden_friend_comparison_beside_another_is_withheld() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class WithMember {
+        public:
+            WithMember() {}
+            uint32_t get() const { return 1; }
+            bool operator==(const WithMember&) const { return true; }
+            friend bool operator==(const WithMember&, uint32_t) { return true; }
+        };
+        class WithFree {
+        public:
+            WithFree() {}
+            uint32_t get() const { return 2; }
+            friend bool operator<(const WithFree&, const WithFree&) { return true; }
+        };
+        inline bool operator<(const WithFree&, uint32_t) { return false; }
+        class Base {
+        public:
+            Base() {}
+            bool operator!=(uint32_t) const { return true; }
+        };
+        class Derived : public Base {
+        public:
+            Derived() {}
+            uint32_t get() const { return 3; }
+            friend bool operator!=(const Derived&, const Derived&) { return true; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let m = ffi::WithMember::new().within_unique_ptr();
+            assert_eq!(m.get(), 1);
+            assert!(m.operator_eq(&m));
+            let f = ffi::WithFree::new().within_unique_ptr();
+            assert_eq!(f.get(), 2);
+            assert!(!f.operator_lt1(1));
+            assert_eq!(ffi::Derived::new().within_unique_ptr().get(), 3);
+        },
+        quote! {
+            generate!("WithMember")
+            generate!("WithFree")
+            generate!("Base")
+            generate!("Derived")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn operator_eq1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn operator_lt (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "only argument-dependent lookup finds".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A defaulted comparison operator C++ defines as deleted, because a member
+/// has no such comparison, is noted as deleted, a friend and a member alike.
+#[test]
+fn test_defaulted_comparison_operator_defined_deleted_is_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Incomparable {};
+        // The subject is a defaulted comparison C++ defines as deleted, which
+        // clang warns of whatever declares it.
+        #ifdef __clang__
+        #pragma clang diagnostic push
+        #pragma clang diagnostic ignored \"-Wdefaulted-function-deleted\"
+        #endif
+        class FriendDefaulted {
+        public:
+            FriendDefaulted() {}
+            uint32_t get() const { return 1; }
+            Incomparable value;
+            friend bool operator==(const FriendDefaulted&, const FriendDefaulted&) = default;
+        };
+        class MemberDefaulted {
+        public:
+            MemberDefaulted() {}
+            uint32_t get() const { return 2; }
+            Incomparable value;
+            bool operator==(const MemberDefaulted&) const = default;
+        };
+        #ifdef __clang__
+        #pragma clang diagnostic pop
+        #endif
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::FriendDefaulted::new().within_unique_ptr().get(), 1);
+            assert_eq!(ffi::MemberDefaulted::new().within_unique_ptr().get(), 2);
+        },
+        quote! {
+            generate!("FriendDefaulted")
+            generate!("MemberDefaulted")
+        },
+        make_cpp20_adder(),
+        Some(make_string_finder(vec![
+            "fn operator_eq (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// `block_functions!` withholds a comparison operator by its C++ name, and no
+/// C++ autocxx generates refers to it: how to leave out one C++ declares and
+/// never defines.
+#[test]
+fn test_block_functions_withholds_a_comparison_operator() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Declared {
+        public:
+            Declared() {}
+            uint32_t value() const { return 7; }
+            bool operator==(const Declared&) const;
+            bool operator<(const Declared&) const { return true; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::Declared::new().within_unique_ptr();
+            assert_eq!(d.value(), 7);
+            assert!(d.operator_lt(&d));
+        },
+        quote! {
+            generate!("Declared")
+            block_functions!("Declared::operator==")
+        },
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["&::Declared::operator<;"],
+            &["Declared::operator=="],
+        ))),
+        None,
+    );
+}
+
+/// A non-member comparison operator returning a class nobody asked for is not
+/// bound, and does not bring that class into the bindings.
+#[test]
+fn test_comparison_operator_returning_another_class_is_not_generated() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Outcome { uint32_t value; };
+        class Asked {
+        public:
+            Asked() {}
+            uint32_t get() const { return 1; }
+        };
+        inline Outcome operator==(const Asked&, const Asked&) { return Outcome{1}; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::Asked::new().within_unique_ptr().get(), 1);
+        },
+        quote! {
+            generate!("Asked")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "Outcome".to_string(),
+            "operator_eq".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// Comparison operators of a POD struct, member and non-member, are bound on
+/// it as on any class.
+#[test]
+fn test_comparison_operators_of_a_pod() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Plain {
+            uint32_t a;
+            bool operator==(const Plain& o) const { return a == o.a; }
+            friend bool operator<(const Plain& l, const Plain& r) { return l.a < r.a; }
+        };
+        inline bool operator!=(const Plain& l, const Plain& r) { return l.a != r.a; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let p = ffi::Plain { a: 1 };
+            let q = ffi::Plain { a: 2 };
+            assert!(p.operator_eq(&p));
+            assert!(p.operator_lt(&q));
+            assert!(p.operator_ne(&q));
+        },
+        quote! {
+            generate_pod!("Plain")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A base's comparison operators reach a deriving class without moving the
+/// names of the members it declares itself, one of which holds the name an
+/// inherited operator would have had.
+#[test]
+fn test_inherited_comparison_operators_leave_names_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Root {
+        public:
+            Root() {}
+            bool operator==(const Root&) const { return true; }
+            bool operator<(const Root&) const { return true; }
+            uint32_t operator_eq1() const { return 5; }
+            uint32_t value() const { return 1; }
+        };
+        class Leaf : public Root {
+        public:
+            Leaf() {}
+            uint32_t operator_eq() const { return 2; }
+            uint32_t operator_lt() const { return 3; }
+        };
+        inline bool operator!=(const Root&, const Root&) { return false; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let r = ffi::Root::new().within_unique_ptr();
+            assert_eq!(r.operator_eq1(), 5);
+            assert!(r.operator_eq(&r));
+            let l = ffi::Leaf::new().within_unique_ptr();
+            assert_eq!(l.operator_eq(), 2);
+            assert_eq!(l.operator_lt(), 3);
+            assert_eq!(l.value(), 1);
+            assert_eq!(l.operator_eq1(), 5);
+        },
+        quote! {
+            generate!("Root")
+            generate!("Leaf")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `throws!(\"*\")` gives every comparison operator a catching wrapper, which
+/// builds whichever way the operator is called.
+#[test]
+fn test_throws_wildcard_covers_comparison_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace tw {
+        class Caught {
+        public:
+            Caught() {}
+            bool operator==(const Caught&) const { return true; }
+            bool operator<(uint32_t) const { return true; }
+            friend bool operator!=(const Caught&, const Caught&) { return false; }
+        };
+        inline bool operator>(const Caught&, const Caught&) { return false; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::tw::Caught::new().try_within_unique_ptr().expect("constructed");
+            assert_eq!(c.operator_eq(&c).ok(), Some(true));
+            assert_eq!(c.operator_lt(1).ok(), Some(true));
+            assert_eq!(c.operator_ne(&c).ok(), Some(false));
+            assert_eq!(c.operator_gt(&c).ok(), Some(false));
+        },
+        quote! {
+            generate!("tw::Caught")
+            throws!("*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Comparison operators of a nested class are bound on it.
+#[test]
+fn test_comparison_operators_of_a_nested_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace nest {
+        class Outer {
+        public:
+            Outer() {}
+            class Inner {
+            public:
+                Inner() {}
+                bool operator==(const Inner&) const { return true; }
+                friend bool operator<(const Inner&, const Inner&) { return true; }
+            };
+        };
+        inline bool operator!=(const Outer::Inner&, const Outer::Inner&) { return false; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let i = ffi::nest::Outer_Inner::new().within_unique_ptr();
+            assert!(i.operator_eq(&i));
+            assert!(i.operator_lt(&i));
+            assert!(!i.operator_ne(&i));
+        },
+        quote! {
+            generate!("nest::Outer_Inner")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A class in an anonymous namespace stays unbound, with its comparison
+/// operators, under `generate_ns!`; the namespace's other classes are bound.
+#[test]
+fn test_comparison_operators_in_an_anonymous_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace an {
+        namespace {
+        class Hidden {
+        public:
+            Hidden() {}
+            bool operator==(const Hidden&) const { return true; }
+            friend bool operator<(const Hidden&, const Hidden&) { return true; }
+        };
+        }
+        inline bool operator!=(const Hidden&, const Hidden&) { return false; }
+        class Shown {
+        public:
+            Shown() {}
+            uint32_t get() const { return 2; }
+        };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::an::Shown::new().within_unique_ptr().get(), 2);
+        },
+        quote! {
+            generate_ns!("an")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `generate_all!` over comparison operators of every shape, a non-member
+/// returning a class among them.
+#[test]
+fn test_comparison_operators_under_generate_all() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace ga {
+        class Every {
+        public:
+            Every() {}
+            bool operator==(const Every&) const { return true; }
+            friend bool operator<(const Every&, const Every&) { return true; }
+        };
+        inline bool operator!=(const Every&, const Every&) { return false; }
+        inline bool operator>(const Every&, uint32_t) { return false; }
+        struct Outcome { uint32_t value; };
+        inline Outcome operator>=(const Every&, const Every&) { return Outcome{1}; }
+        }
+    "};
+    run_generate_all_test(hdr);
 }
 
 /// Operators on a class in a namespace: both are bound on the class there.
