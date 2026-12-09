@@ -5987,10 +5987,10 @@ impl<'a> FnAnalyzer<'a> {
     /// processed later (google/autocxx#1316, e.g. overloads of
     /// `byteSwap` alongside a real `byteSwap2`). This mirrors the
     /// `ideal_rust_name` derivation in
-    /// [`Self::analyze_foreign_fn_and_subclasses`]. Reservations are
-    /// namespace-wide and over-reservation is harmless (a generated
-    /// suffix just skips a number), so approximations err in that
-    /// direction.
+    /// [`Self::analyze_foreign_fn_and_subclasses`]. Each name is reserved in
+    /// the scope it is later assigned in, its class's methods or its
+    /// namespace's free functions: a reservation anywhere else moves a
+    /// suffix there by a number.
     fn reserve_ideal_names(&mut self, apis: &ApiVec<PodPhase>) {
         (self.operator_rust_names, self.withheld_comparison_operators) =
             Self::build_operator_rust_names(apis);
@@ -6008,15 +6008,21 @@ impl<'a> FnAnalyzer<'a> {
                     .as_ref()
                     .map(|ty| ty.get_final_item().to_string());
                 let tracker = self.overload_trackers_by_mod.entry(ns).or_default();
-                // A field setter has no `self_ty` and is a method all the
-                // same, so it reserves among its class's methods. Only the
-                // setter: a field getter has reserved a free function's name
-                // since getters existed, and names users call depend on it.
-                if matches!(fun.synthetic_cpp, Some((CppFunctionBody::FieldWrite(_), _))) {
-                    if let Some(class) = signature_check::receiver_class(fun) {
-                        tracker.reserve(Some(class.get_final_item()), &bare);
+                // A field accessor has no `self_ty` and is a method all the
+                // same, so it reserves no free function's name. A setter
+                // reserves among its class's methods. A getter reserves
+                // nothing: a numbered overload of its class has taken a
+                // getter's name since getters existed, and names users call
+                // depend on it.
+                match &fun.synthetic_cpp {
+                    Some((CppFunctionBody::FieldWrite(_), _)) => {
+                        if let Some(class) = signature_check::receiver_class(fun) {
+                            tracker.reserve(Some(class.get_final_item()), &bare);
+                        }
+                        continue;
                     }
-                    continue;
+                    Some((CppFunctionBody::FieldRead(_), _)) => continue,
+                    _ => {}
                 }
                 tracker.reserve(type_scope.as_deref(), &bare);
                 if let (Some(type_scope), Some(cpp_name)) =

@@ -160,12 +160,22 @@ comment giving the C++ signature it binds, so the IDE has something to show
 you: `saw` says ``C++: overload `saw(const View&)`.`` and `saw1` says
 ``C++: overload `saw(const Tree&)`, declaration 2 of that name, counting in the
 order autocxx met them.`` Read the position rather than the digits: a suffix
-skips any number already taken by a real function, so `func3` is not
-necessarily the fourth `func`. The count is in the order `autocxx` met the
+skips any number already taken by a real function in the same scope, so
+`func3` is not necessarily the fourth `func`. The count is in the order `autocxx` met the
 declarations, which is usually the header's order but not guaranteed to be - a
 member function template, for one, is met after every ordinary method. The
 same note names the C++ function behind a name Rust would not accept as an
 identifier, where `type` reaches you as `type_`.
+
+Overloads are numbered within the Rust scope their bindings land in: a
+namespace's free functions among themselves, and a class's member functions,
+static member functions and constructors among themselves. Nothing in another
+scope moves a number: a member function or data member `func1` of a class, or
+overloads of `func` in another class or namespace, leave free functions `func`
+named `func` and `func1`. Within a class, an overload numbered into the name of
+a data member's getter keeps it: beside member functions `func(int)` and
+`func(double)`, which are `func` and `func1`, a data member `func1` is read
+through `func11`.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(

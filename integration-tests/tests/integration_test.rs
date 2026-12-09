@@ -2159,6 +2159,262 @@ fn test_field_setter_withheld_where_an_overload_is_numbered_into_its_name() {
     );
 }
 
+/// A class's members live in its `impl`, so none of their names numbers the
+/// overloads of a free function: `foo` and `foo1` call the two C++ `foo`s
+/// beside a member function `foo1`.
+#[test]
+fn test_overload_names_free_functions_ignore_member_function_names() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Bob {
+            uint32_t foo1() const { return 7; }
+            std::string name;
+        };
+        inline uint32_t foo(uint32_t value) { return value; }
+        inline uint32_t foo(double value) { return static_cast<uint32_t>(value) + 1; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::foo(3), 3);
+        assert_eq!(ffi::foo1(3.0), 4);
+        let b = ffi::Bob::new().within_unique_ptr();
+        assert_eq!(b.foo1(), 7);
+    };
+    run_test("", hdr, rs, &["Bob", "foo"], &[]);
+}
+
+/// The getter of a data member `foo1` is a method, so it numbers no overload
+/// of a free function `foo`.
+#[test]
+fn test_overload_names_free_functions_ignore_field_getter_names() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Bob {
+            std::string name;
+            uint32_t foo1 = 7;
+        };
+        inline uint32_t foo(uint32_t value) { return value; }
+        inline uint32_t foo(double value) { return static_cast<uint32_t>(value) + 1; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::foo(3), 3);
+        assert_eq!(ffi::foo1(3.0), 4);
+        let b = ffi::Bob::new().within_unique_ptr();
+        assert_eq!(b.foo1(), 7);
+    };
+    run_test("", hdr, rs, &["Bob", "foo"], &[]);
+}
+
+/// Each class numbers its own overloads: a member function `get1` of one
+/// class moves the second `get` of that class to `get2` and leaves another
+/// class's overloads and free overloads of `get` alone.
+#[test]
+fn test_overload_names_numbered_per_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct A {
+            uint32_t get(uint32_t value) const { return value; }
+            uint32_t get(double value) const { return static_cast<uint32_t>(value) + 1; }
+            std::string name;
+        };
+        struct B {
+            uint32_t get(uint32_t value) const { return value + 10; }
+            uint32_t get(double value) const { return static_cast<uint32_t>(value) + 11; }
+            uint32_t get1() const { return 12; }
+            std::string name;
+        };
+        inline uint32_t get(uint32_t value) { return value + 20; }
+        inline uint32_t get(double value) { return static_cast<uint32_t>(value) + 21; }
+    "};
+    let rs = quote! {
+        let a = ffi::A::new().within_unique_ptr();
+        assert_eq!(a.get(1), 1);
+        assert_eq!(a.get1(1.0), 2);
+        let b = ffi::B::new().within_unique_ptr();
+        assert_eq!(b.get(1), 11);
+        assert_eq!(b.get2(1.0), 12);
+        assert_eq!(b.get1(), 12);
+        assert_eq!(ffi::get(1), 21);
+        assert_eq!(ffi::get1(1.0), 22);
+    };
+    run_test("", hdr, rs, &["A", "B", "get"], &[]);
+}
+
+/// Each namespace numbers its own free functions, whatever another namespace
+/// or a class in it declares.
+#[test]
+fn test_overload_names_numbered_per_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace ns1 {
+            inline uint32_t foo(uint32_t value) { return value; }
+            inline uint32_t foo(double value) { return static_cast<uint32_t>(value) + 1; }
+        }
+        namespace ns2 {
+            inline uint32_t foo(uint32_t value) { return value + 10; }
+            inline uint32_t foo(double value) { return static_cast<uint32_t>(value) + 11; }
+            inline uint32_t foo1() { return 12; }
+            struct C {
+                std::string name;
+                uint32_t foo1 = 13;
+            };
+        }
+        namespace ns3 {
+            inline uint32_t foo(uint32_t value) { return value + 20; }
+            inline uint32_t foo(double value) { return static_cast<uint32_t>(value) + 21; }
+            struct D {
+                std::string name;
+                uint32_t foo1 = 23;
+                uint32_t foo2() const { return 24; }
+            };
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::ns1::foo(1), 1);
+        assert_eq!(ffi::ns1::foo1(1.0), 2);
+        assert_eq!(ffi::ns2::foo(1), 11);
+        assert_eq!(ffi::ns2::foo2(1.0), 12);
+        assert_eq!(ffi::ns2::foo1(), 12);
+        assert_eq!(ffi::ns2::C::new().within_unique_ptr().foo1(), 13);
+        assert_eq!(ffi::ns3::foo(1), 21);
+        assert_eq!(ffi::ns3::foo1(1.0), 22);
+        let d = ffi::ns3::D::new().within_unique_ptr();
+        assert_eq!(d.foo1(), 23);
+        assert_eq!(d.foo2(), 24);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "ns1::foo",
+            "ns2::foo",
+            "ns2::foo1",
+            "ns2::C",
+            "ns3::foo",
+            "ns3::D",
+        ],
+        &[],
+    );
+}
+
+/// A static member function is in its class's `impl`: a static `foo1` numbers
+/// no free `foo`, and a free `make1` numbers no static `make`.
+#[test]
+fn test_overload_names_static_methods_and_free_functions_apart() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Bob {
+            static uint32_t foo1() { return 7; }
+            static uint32_t make(uint32_t value) { return value + 10; }
+            static uint32_t make(double value) { return static_cast<uint32_t>(value) + 11; }
+            std::string name;
+        };
+        inline uint32_t foo(uint32_t value) { return value; }
+        inline uint32_t foo(double value) { return static_cast<uint32_t>(value) + 1; }
+        inline uint32_t make1(uint32_t value) { return value + 20; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::foo(3), 3);
+        assert_eq!(ffi::foo1(3.0), 4);
+        assert_eq!(ffi::Bob::foo1(), 7);
+        assert_eq!(ffi::Bob::make(1), 11);
+        assert_eq!(ffi::Bob::make1(1.0), 12);
+        assert_eq!(ffi::make1(1), 21);
+    };
+    run_test("", hdr, rs, &["Bob", "foo", "make1"], &[]);
+}
+
+/// Constructors are named `new`, `new1` in their class's `impl`, whatever a
+/// free function `new1` or another class's static `new1` is called.
+#[test]
+fn test_overload_names_constructors_and_free_new1_apart() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Bob {
+            Bob() : value(1) {}
+            explicit Bob(uint32_t v) : value(v) {}
+            uint32_t get() const { return value; }
+            uint32_t value;
+            std::string name;
+        };
+        struct Other {
+            static uint32_t new1() { return 30; }
+            std::string name;
+        };
+        inline uint32_t new1(uint32_t value) { return value + 20; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Bob::new().within_unique_ptr().get(), 1);
+        assert_eq!(ffi::Bob::new1(5).within_unique_ptr().get(), 5);
+        assert_eq!(ffi::new1(1), 21);
+        assert_eq!(ffi::Other::new1(), 30);
+    };
+    run_test("", hdr, rs, &["Bob", "Other", "new1"], &[]);
+}
+
+/// Every function keeps a `cxx::bridge` name of its own where the names it
+/// would be numbered or qualified into belong to real functions: the getter
+/// of `Bob::foo1` beside free functions `Bob_foo1` and `Bob_foo1_autocxx1`.
+#[test]
+fn test_bridge_names_skip_names_real_functions_have() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Bob {
+            std::string name;
+            uint32_t foo1 = 7;
+        };
+        inline uint32_t foo(uint32_t value) { return value; }
+        inline uint32_t foo(double value) { return static_cast<uint32_t>(value) + 1; }
+        inline uint32_t Bob_foo1() { return 8; }
+        inline std::string Bob_foo1_autocxx1() { return \"x\"; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::foo(3), 3);
+        assert_eq!(ffi::foo1(3.0), 4);
+        let b = ffi::Bob::new().within_unique_ptr();
+        assert_eq!(b.foo1(), 7);
+        assert_eq!(ffi::Bob_foo1(), 8);
+        assert_eq!(ffi::Bob_foo1_autocxx1().to_string_lossy(), "x");
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["Bob", "foo", "Bob_foo1", "Bob_foo1_autocxx1"],
+        &[],
+    );
+}
+
+/// Within a class, an overload numbered into the name of a data member's
+/// getter keeps it, and the getter is numbered after it.
+#[test]
+fn test_overload_names_member_overload_keeps_name_of_field_getter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Bob {
+            uint32_t foo(uint32_t value) const { return value; }
+            uint32_t foo(double value) const { return static_cast<uint32_t>(value) + 1; }
+            std::string name;
+            uint32_t foo1 = 7;
+        };
+    "};
+    let rs = quote! {
+        let b = ffi::Bob::new().within_unique_ptr();
+        assert_eq!(b.foo(1), 1);
+        assert_eq!(b.foo1(1.0), 2);
+        assert_eq!(b.foo11(), 7);
+    };
+    run_test("", hdr, rs, &["Bob"], &[]);
+}
+
 /// Members C++ cannot assign, or which a setter would have to take by
 /// reference, get none: a `const` member (through an alias too), a reference,
 /// an array, a class-typed member, a `std::nullptr_t`, a function pointer, a
