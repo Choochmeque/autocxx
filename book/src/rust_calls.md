@@ -114,12 +114,113 @@ It must also override each pure virtual method the superclass inherits and no
 class on the way implements, from a direct base or one further up: the
 `_methods` trait has an item for each, required, with no `_super` helper since
 there is no implementation to call. A virtual method the superclass inherits
-with an implementation stays C++'s and is no item of the trait. A pure virtual
+with an implementation stays C++'s and is no item of the trait, unless an
+`override_inherited!` directive names it (see below). A pure virtual
 which can't be overridden refuses the `subclass!` directive, naming it and the
 reason: one taking a `std::function`, for instance, or one which C++ finds in
 two bases of the superclass, or in a base the superclass doesn't reach through
 exactly one public path, or one whose Rust name is already that of another
 virtual method in the trait or of another member of the superclass.
+
+A virtual method declared `final` is left to C++, since C++ lets no subclass
+override it. A superclass declared `final` refuses the `subclass!` directive.
+
+### Overriding inherited virtual methods
+
+To override a virtual method the superclass inherits with an implementation,
+name the superclass and the method in an `override_inherited!` directive:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+class Listener {
+public:
+    virtual ~Listener() {}
+    virtual uint32_t on_event(uint32_t id) { return id; }
+};
+class ButtonListener : public Listener {
+public:
+    ButtonListener() {}
+    uint32_t fire(uint32_t id) { return on_event(id); }
+};
+",
+{
+use autocxx::prelude::*;
+use autocxx::subclass::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    subclass!("ButtonListener", MyListener)
+    override_inherited!("ButtonListener", "on_event")
+}
+
+use ffi::*;
+
+#[subclass]
+#[derive(Default)]
+pub struct MyListener;
+
+impl ButtonListener_methods for MyListener {
+    fn on_event(&mut self, id: u32) -> u32 {
+        100 + self.on_event_super(id)
+    }
+}
+
+fn main() {
+    let listener = MyListener::default_cpp_owned();
+    let mut listener = MyListener::as_ButtonListener_unique_ptr(listener);
+    assert_eq!(listener.pin_mut().fire(1), 101);
+}
+}
+)
+```
+
+The first argument is the class as its `subclass!` directive names it,
+namespaces included. The second is the method as C++ declares it, without its
+class. Nothing else is needed: the base which declares the method needs no
+`generate!` of its own.
+
+The trait then has an item for every overload of that name which C++ name
+lookup in the superclass finds, as it has for a virtual method the superclass
+declares: each has a default which calls the inherited implementation through
+its `_super` helper. A private method has no `_super` helper, so every Rust
+subclass has to implement it. A protected one has a `_super` helper too, but
+the superclass then no longer implements its own `_methods` trait, as for a
+protected virtual method it declares itself. An overload which can't be
+overridden for a reason of its own signature, such as returning a reference,
+is left to C++, as it would be if the superclass declared it.
+
+Without the directive, implementing such a method in the trait fails with
+`E0407`, "method is not a member of trait". The trait's documentation lists
+the inherited virtual methods it leaves out, each with the directive to write.
+
+Overriding an inherited method has a cost, which is why it takes a directive.
+Every C++ call of it now goes through Rust, even where your subclass keeps the
+default, and holds a borrow of your Rust object for the call. So:
+
+* an exception the inherited implementation throws can't pass through Rust:
+  reached through the default, it terminates the process;
+* an inherited implementation which calls another method your subclass
+  overrides, on the same object, re-enters it. That panics where either method
+  takes `&mut self`.
+
+These are the same rules as for the virtual methods the superclass declares.
+
+The directive is a build error, saying why, where:
+
+* no `subclass!` directive names the class;
+* the class declares the method itself, whose override needs no directive;
+* C++ name lookup in the class finds no such member, finds one which isn't
+  virtual, or finds it in two bases;
+* every overload of it is pure virtual, which needs no directive either;
+* the method is `final`;
+* the class reaches the base declaring the method through more than one path,
+  as in a diamond, or through one which isn't public;
+* a Rust name the method would take is already taken in the trait, or by
+  another member of the class;
+* no overload of it can be overridden at all.
 
 ## Subclass ownership
 
