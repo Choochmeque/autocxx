@@ -37,6 +37,10 @@
 //! A form leaving out every parameter a `callback!` directive pairs is bound
 //! without the directive, there being nothing for it to apply to.
 //!
+//! Each form is as unsafe as what it passes makes it, and as the safety
+//! policy makes every function: a raw pointer left out to its default makes
+//! nothing unsafe.
+//!
 //! Names are allocated after every real one and outside the overload
 //! numbering, so no other binding's name changes.
 
@@ -57,7 +61,7 @@ use crate::{
             },
             pod::PodPhase,
         },
-        api::{Api, ApiName, FuncToConvert, NullPhase, Provenance, UnsafetyNeeded},
+        api::{Api, ApiName, FuncToConvert, NullPhase, Provenance},
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
         generated_names, ConvertErrorFromCpp, CppEffectiveName, CppOriginalName,
@@ -398,7 +402,6 @@ struct Candidate {
     full_refused: bool,
     /// Why the form is withheld, where that was settled before analysing it.
     refusal: Option<ConvertErrorFromCpp>,
-    full_unsafety: UnsafetyNeeded,
     /// What deciding whether another declaration may take the form's call
     /// needs.
     overloads: OverloadQuestion,
@@ -472,7 +475,6 @@ impl FnAnalyzer<'_> {
                         full: (name.clone(), analysis.kind.clone()),
                         full_refused: analysis.ignore_reason.is_err(),
                         refusal,
-                        full_unsafety: analysis.requires_unsafe.clone(),
                         overloads: OverloadQuestion {
                             key: (declaration_scope(name, fun), member_key(name, fun)),
                             is_constructor: matches!(
@@ -501,7 +503,6 @@ impl FnAnalyzer<'_> {
                 full: (full_name, full_kind),
                 full_refused,
                 refusal,
-                full_unsafety,
                 overloads: question,
             } = candidate;
             if !full_refused {
@@ -510,7 +511,7 @@ impl FnAnalyzer<'_> {
                     continue;
                 }
             }
-            let (mut analysis, name) = self.analyze_foreign_fn(
+            let (analysis, name) = self.analyze_foreign_fn(
                 &name,
                 &form,
                 TypeConversionSophistication::Regular,
@@ -530,7 +531,6 @@ impl FnAnalyzer<'_> {
                 notes.push(note(&full_name, &full_kind, &rust_name, err, &mut taken));
                 continue;
             }
-            analysis.requires_unsafe = stricter(analysis.requires_unsafe, &full_unsafety);
             results.push(Api::Function {
                 fun: form,
                 analysis,
@@ -768,17 +768,6 @@ fn parameter_name(fun: &FuncToConvert, index: usize) -> String {
         },
         str::to_string,
     )
-}
-
-/// The form's own unsafety, made `Always` where the full function's is: what
-/// made that one unsafe to call may be an argument the form leaves out.
-/// `JustBridge` describes the full function's own bridge declaration and
-/// says nothing about the form's.
-const fn stricter(own: UnsafetyNeeded, full: &UnsafetyNeeded) -> UnsafetyNeeded {
-    match full {
-        UnsafetyNeeded::Always => UnsafetyNeeded::Always,
-        UnsafetyNeeded::JustBridge | UnsafetyNeeded::None => own,
-    }
 }
 
 /// `last argument` or `last n arguments`.
