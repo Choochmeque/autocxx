@@ -1166,6 +1166,17 @@ deleted is left out the same way where it is passed or returned by value; one
 whose destructor is only private may be destroyed by a container it befriends,
 so that is left to the C++ build.
 
+A `std::vector<T>` Rust owns, which is what a function returning one by value
+or a `std::unique_ptr<std::vector<T>>` hands over, needs `cxx`'s `CxxVector`
+support for `T`. The C++ behind it moves elements into and out of the vector
+and destroys them, so `autocxx` adds it for a class anyone may move and
+destroy without calling a `[[deprecated]]` member. A class with a copy constructor taking `const T&` and no move
+constructor counts as movable, as it does in C++. For any other class such a
+function is left out with a note saying why. An abstract class is the
+exception: `cxx` gives it support of its own, which never moves an element.
+Taking or returning the vector by reference asks nothing of `T` and is still
+bound.
+
 Many of the special members may be overloaded in C++. This generally means
 adding `const` or `volatile` qualifiers or extra arguments with defaults.
 `autocxx` avoids using any overloaded special members because choosing which
