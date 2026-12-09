@@ -171,6 +171,7 @@ fn test_omit_default_arguments_of_a_virtual_function() {
             Shape() {}
             virtual ~Shape() {}
             virtual int32_t scaled(int32_t by = 1) const { return by; }
+            virtual int32_t blend(int32_t a = 1, int32_t b = 2) const { return a + b; }
         };
         class Square : public Shape {
         public:
@@ -183,8 +184,20 @@ fn test_omit_default_arguments_of_a_virtual_function() {
         assert_eq!(square.scaled_omit1(), 200);
         let shape: &ffi::Shape = AsRef::<ffi::Shape>::as_ref(&*square);
         assert_eq!(shape.scaled_omit1(), 100);
+        assert_eq!(shape.blend_omit2(), 3);
     };
-    run_test("", hdr, rs, &["Shape", "Square"], &[]);
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Shape", "Square"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "The default is the one `Shape` declares".to_string(),
+            "The defaults are the ones `Shape` declares".to_string(),
+        ])),
+        None,
+    );
 }
 
 #[test]
