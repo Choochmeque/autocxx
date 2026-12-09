@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f9a6cd07.js";
+            window.path_to_searchindex_js = "searchindex-06003060.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -5381,12 +5381,31 @@ fn main() {
 }
 </code></pre>
 <p>A virtual method which returns a reference can’t be overridden from Rust. Your Rust object is borrowed for each call and no longer, so a reference into it couldn’t outlive the override which returned it; and where the method takes other references too, nothing says which of them the result borrows from. Where the superclass implements the method, your subclass inherits that implementation, and Rust can still call it through <code>as_ref()</code> if the method has a binding of its own, which one taking several references does not. Where it’s pure virtual there is no subclass to be had, and the <code>subclass!</code> directive is refused with an error naming the method. A <a href="#saying-which-parameter-a-returned-reference-borrows-from"><code>returns_borrow_from!</code></a> directive doesn’t make such a method overridable yet: the method your subclass would implement has nowhere to carry what the directive says. Naming one in that directive also takes away the binding Rust would have called it through, and for a pure virtual method is a build error of its own. Under <code>safety!(unsafe_references_wrapped)</code> an override returns a <code>CppRef</code>, which borrows from nothing, so a pure virtual method of either kind can be overridden, and so can any method whose only reference is <code>this</code>.</p>
+<p>A virtual method taking a <code>std::unique_ptr&lt;T&gt;&amp;&amp;</code> or a <code>std::shared_ptr&lt;T&gt;&amp;&amp;</code>
+is overridden with a method taking <code>&amp;mut UniquePtr&lt;T&gt;</code> or <code>&amp;mut SharedPtr&lt;T&gt;</code>
+(<code>&amp;UniquePtr&lt;T&gt;</code> or <code>&amp;SharedPtr&lt;T&gt;</code> for a <code>const</code> rvalue reference): a
+reference to the caller’s pointer, which stays the caller’s unless something
+moves from it. Take it with <code>std::mem::replace(p, UniquePtr::null())</code> to own
+it, or hand the reference to the <code>_super</code> helper, which passes it to the
+superclass’s implementation by rvalue reference, so that implementation
+decides as it would for any C++ caller. A superclass with such a method does
+not implement its own <code>_methods</code> trait, since its binding of the method
+takes the pointer itself. As with any reference a C++ caller hands an
+override, the pointers a caller passes for two such parameters must be
+distinct objects. Under <code>safety!(unsafe_references_wrapped)</code>, which never makes
+a C++ reference into a Rust one, such a method is not overridden: it is left
+to the superclass, and a pure virtual one refuses the subclass.</p>
 <p>Your subclass overrides the virtual methods its superclass declares itself.
-A pure virtual method the superclass inherits from a base of its own and
-leaves unimplemented can’t be overridden, so the <code>subclass!</code> directive is
-refused naming it, and giving the reason the base’s method has where it has
-one, such as taking a <code>std::function</code>. One an intermediate base implements is
-no obstacle.</p>
+It must also override each pure virtual method the superclass inherits and no
+class on the way implements, from a direct base or one further up: the
+<code>_methods</code> trait has an item for each, required, with no <code>_super</code> helper since
+there is no implementation to call. A virtual method the superclass inherits
+with an implementation stays C++’s and is no item of the trait. A pure virtual
+which can’t be overridden refuses the <code>subclass!</code> directive, naming it and the
+reason: one taking a <code>std::function</code>, for instance, or one which C++ finds in
+two bases of the superclass, or in a base the superclass doesn’t reach through
+exactly one public path, or one whose Rust name is already that of another
+virtual method in the trait or of another member of the superclass.</p>
 <h2 id="subclass-ownership"><a class="header" href="#subclass-ownership">Subclass ownership</a></h2>
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclass.html"><code>subclass::CppSubclass</code></a>
 for full details, but you must decide who owns your subclass:</p>
