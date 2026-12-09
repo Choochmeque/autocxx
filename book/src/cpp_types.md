@@ -727,7 +727,9 @@ which the C++ compiler refuses if destroying the type needs the argument
 complete. An instantiation with a non-type or template template argument, such
 as `concrete!("Buffer<16>", Buf16)`, is generated under the chosen name and
 can be owned, but a signature using it stays unbound: bindgen cannot name such
-an instantiation in a signature.
+an instantiation in a signature. `instantiable!` gives such a type `new()`.
+bindgen reports none of the member functions of a class template with a
+non-type parameter, so it gets none of those, and its documentation says so.
 
 These are refused, each with an error naming the directive:
 
@@ -752,8 +754,10 @@ path: `MyTrait::first(&pair)`.
 What other directives take for such a type:
 
 * `instantiable!` takes the directive's text or the chosen name. Another
-  spelling of the type names nothing. It has no effect on a standard
-  container or any other instantiation autocxx names by all of its arguments;
+  spelling of the type names nothing. It is refused, with an error naming the
+  directive, for an instantiation autocxx names by all of its arguments, which
+  it reaches only by reference: an instantiation of a class template with a
+  type parameter no data member uses, which bindgen drops, is one;
 * `iterable!` takes the C++ spelling or the chosen name;
 * `block!` and `movable!` take C++ names only: `block!` a template's or a
   class's, `movable!` a map's mapped class, which an instantiation is not;
