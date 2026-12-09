@@ -504,6 +504,112 @@ nor noted, nor is the call operator of a lambda; a pure virtual private or
 protected one still makes its class abstract. A Rust subclass cannot
 override a virtual call operator.
 
+## Comparison operators
+
+A public comparison operator is bound as a method named for its comparison:
+`operator==` is `operator_eq`, `operator!=` is `operator_ne`, `operator<` is
+`operator_lt`, `operator<=` is `operator_le`, `operator>` is `operator_gt` and
+`operator>=` is `operator_ge`.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <cstdint>
+class Version {
+public:
+    Version(uint32_t value) : v(value) {}
+    bool operator==(const Version& o) const { return v == o.v; }
+    bool operator<(const Version& o) const { return v < o.v; }
+    friend bool operator!=(const Version& a, const Version& b) { return a.v != b.v; }
+private:
+    uint32_t v;
+};
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Version")
+}
+
+impl PartialEq for ffi::Version {
+    fn eq(&self, other: &Self) -> bool {
+        self.operator_eq(other)
+    }
+}
+
+fn main() {
+    let a = ffi::Version::new(1).within_unique_ptr();
+    let b = ffi::Version::new(2).within_unique_ptr();
+    assert!(a.operator_lt(&b));
+    assert!(a.operator_ne(&b));
+    assert!(*a != *b);
+}
+}
+)
+```
+
+No trait is implemented for you: a class may compare in ways `PartialEq` and
+`PartialOrd` do not describe. An implementation autocxx made would also collide
+with your own. The three lines above are all it takes where the class's
+`operator==` is the equality you want.
+
+A comparison operator declared outside the class - a friend, a hidden friend
+defined inside the class or a function at namespace scope - is bound as a
+method of the class its first parameter is, by reference, where that class is
+generated. Each binding calls exactly the declaration it is named for: a
+member, or a function C++ also declares at namespace scope, through a pointer
+of its own type. A hidden friend has no name to take a pointer to, so its
+binding compares the two operands with the operator expression, `a != b`, as
+C++ code does. It is bound only where that expression is certain to call it:
+
+* the class of its first parameter declares it, so argument-dependent lookup
+  finds it there;
+* that class declares no conversion function, which would let the built-in
+  comparisons of the converted value compete with it;
+* C++ declares no other operator of its kind over the class, or as a member of
+  a base.
+
+A comparison operator whose first parameter is anything else is not bound. Nor
+is one declared `consteval`, which only a constant expression may call.
+
+Several comparison operators of one kind in one class, such as `operator==`
+taking the class beside one taking an integer, are numbered as
+[overloads](#overloads---and-identifiers-ending-in-digits) are: `operator_eq`,
+`operator_eq1` and so on, the class's own operators before those declared
+outside it, each binding's doc comment saying which one it calls.
+The binding takes the receiver as any method does: by `&self` for a `const`
+operator and by `Pin<&mut Self>` otherwise. The result need not be `bool`. A
+defaulted operator, C++20's `bool operator==(const T&) const = default;`, is
+bound too, unless C++ defines it as deleted, as it does where a member has no
+such comparison. Only the operators C++ declares are bound: C++20 also rewrites `a !=
+b` from `operator==` and `a < b` from `operator<=>`, which autocxx does not.
+`throws!` names a comparison operator by its C++ name:
+`throws!("Version::operator<")`.
+
+The generated code carries a note where a comparison operator is not bound:
+
+* under the name its binding would have had, for one autocxx cannot bind - a
+  deleted or unavailable one, a `consteval` one, one declared `volatile`, one
+  returning a reference beside a parameter taken by reference, one taking a
+  class by value or a hidden friend autocxx cannot be certain to call - saying
+  why;
+* under the next free numbered name, for one whose name a method the class
+  declares already has: a C++ method called `operator_eq` keeps its name;
+* under `operator_cmp`, for `operator<=>`, which autocxx does not bind.
+
+A binding refers to the operator it calls, as every binding refers to its
+function. To leave out one C++ declares and never defines, name it in
+`block_functions!` as you would any function:
+`block_functions!("Version::operator<")`.
+
+A private or protected comparison operator, a comparison operator template and
+a comparison operator of a class template are neither bound nor noted. A Rust
+subclass cannot override a virtual comparison operator.
+
 ## Member function templates
 
 ```cpp

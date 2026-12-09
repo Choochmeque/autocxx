@@ -7,8 +7,8 @@
 // except according to those terms.
 
 use crate::vendored_bindgen::callbacks::{
-    Deprecation, ExceptionSpecification, Explicitness, MethodKind as CppMethodKind,
-    SpecialMemberKind, StandardFunctor, TypeLayout, Virtualness,
+    ComparisonOperator, Deprecation, ExceptionSpecification, Explicitness,
+    MethodKind as CppMethodKind, SpecialMemberKind, StandardFunctor, TypeLayout, Virtualness,
 };
 
 use syn::{
@@ -2012,6 +2012,12 @@ pub struct FuncToConvert {
     /// Whether this is a call operator, which bindgen names `operator_call`
     /// for want of an identifier to name it by.
     pub(crate) is_call_operator: bool,
+    /// For a comparison operator, which comparison it is: bindgen names each
+    /// for its comparison, `operator_eq` for `operator==`, which C++ may name
+    /// a function too. A non-member one is a method of the class its first
+    /// parameter is by the time functions are analyzed. `None` for every other
+    /// function.
+    pub(crate) comparison_operator: Option<ComparisonOperator>,
     /// Whether it has the target's default calling convention for its kind,
     /// which a pointer to it declared without one can hold.
     pub(crate) default_calling_convention: bool,
