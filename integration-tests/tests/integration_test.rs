@@ -65811,6 +65811,94 @@ fn test_instantiation_base_member_name_in_two_instantiations_withheld() {
     );
 }
 
+/// A named base spelled by a typedef of the instantiation holds a second
+/// subobject of it, which autocxx does not count. Not knowing how many there
+/// are, the members are withheld with a note.
+#[test]
+fn test_instantiation_base_behind_a_typedef_base_withheld() {
+    let hdr = format!(
+        "{IBR_TEMPLATE}
+        using ibr_Alias = ibr_S<ibr_A>;
+        struct ibr_TL : ibr_S<ibr_A> {{}};
+        struct ibr_TM : ibr_Alias {{}};
+        struct ibr_TD : ibr_TL, ibr_TM {{ uint32_t ibr_own() const {{ return 2; }} }};
+        inline std::unique_ptr<ibr_TD> ibr_make_td() {{ return std::unique_ptr<ibr_TD>(new ibr_TD()); }}
+        "
+    );
+    let rs = quote! {
+        let l = ffi::ibr_TL::new().within_unique_ptr();
+        assert_eq!(l.ibr_f(), 1);
+        assert_eq!(ffi::ibr_make_td().ibr_own(), 2);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("ibr_TL")
+            generate!("ibr_TM")
+            generate!("ibr_Alias")
+            generate!("ibr_TD")
+            generate!("ibr_make_td")
+            concrete!("ibr_S<ibr_A>", IbrSA)
+            instantiable!("IbrSA")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "autocxx does not bind it on this class: this class may hold more than one \
+             subobject of that instantiation, so C++ cannot tell which one to call it on."
+                .to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A named base declaring a member of the instantiation's name makes a call of
+/// it on the class ambiguous in C++, beside the instantiation or reached
+/// through a class which has both as bases. The instantiation's member is
+/// withheld with a note.
+#[test]
+fn test_instantiation_base_member_name_in_a_named_base_withheld() {
+    let hdr = format!(
+        "{IBR_TEMPLATE}
+        struct ibr_NN {{ uint32_t ibr_f() const {{ return 2; }} }};
+        struct ibr_ND : ibr_NN, ibr_S<ibr_A> {{ uint32_t ibr_own() const {{ return 3; }} }};
+        struct ibr_LQ : ibr_S<ibr_A>, ibr_NN {{}};
+        struct ibr_DQ : ibr_LQ {{ uint32_t ibr_own() const {{ return 4; }} }};
+        inline std::unique_ptr<ibr_ND> ibr_make_nd() {{ return std::unique_ptr<ibr_ND>(new ibr_ND()); }}
+        inline std::unique_ptr<ibr_DQ> ibr_make_dq() {{ return std::unique_ptr<ibr_DQ>(new ibr_DQ()); }}
+        "
+    );
+    let rs = quote! {
+        let n = ffi::ibr_NN::new().within_unique_ptr();
+        assert_eq!(n.ibr_f(), 2);
+        assert_eq!(ffi::ibr_make_nd().ibr_own(), 3);
+        assert_eq!(ffi::ibr_make_dq().ibr_own(), 4);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("ibr_NN")
+            generate!("ibr_ND")
+            generate!("ibr_LQ")
+            generate!("ibr_DQ")
+            generate!("ibr_make_nd")
+            generate!("ibr_make_dq")
+            concrete!("ibr_S<ibr_A>", IbrSA)
+            instantiable!("IbrSA")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "autocxx does not bind it on this class: another base of this class declares a \
+             member of the same name, so a call of it on this class is ambiguous in C++."
+                .to_string(),
+        ])])),
+        None,
+    );
+}
+
 /// A C++ reference member reaches the same arm under a different marker, so
 /// the same fix has to cover it: name the member, never
 /// `__bindgen_marker_Reference`.
