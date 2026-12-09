@@ -140,6 +140,7 @@ pub(super) fn create_subclass_fn_wrapper(
         // method promises.
         exception_specification: ExceptionSpecification::None,
         explicit_object: false,
+        is_consteval: false,
         is_volatile: false,
         is_final: false,
         conversion_target: None,
@@ -435,6 +436,7 @@ pub(super) fn create_subclass_constructor(
         ref_qualifier: CppRefQualifier::None,
         exception_specification: ExceptionSpecification::None,
         explicit_object: false,
+        is_consteval: false,
         is_volatile: false,
         is_final: false,
         conversion_target: None,

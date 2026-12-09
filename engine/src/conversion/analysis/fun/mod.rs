@@ -10,6 +10,7 @@ mod bridge_name_tracker;
 mod callbacks;
 mod comparison_operators;
 pub mod conversion_names;
+mod default_arguments;
 pub mod function_wrapper;
 mod implicit_constructors;
 mod instantiation_bases;
@@ -714,6 +715,9 @@ pub struct FnAnalyzer<'a> {
     /// namespace and class.
     bindgen_declarations:
         std::collections::HashMap<(signature_check::DeclarationScope, String), usize>,
+    /// The names in each namespace and class under which bindgen declared a
+    /// `consteval` function, whatever spelled the keyword.
+    consteval_declarations: std::collections::HashSet<(signature_check::DeclarationScope, String)>,
     /// The Rust name each conversion function and call operator bindgen
     /// generated asks for, by the function's API name: see
     /// [`Self::build_operator_rust_names`].
@@ -927,8 +931,15 @@ impl<'a> FnAnalyzer<'a> {
                     _ => None,
                 }),
             ),
+            consteval_declarations: signature_check::bindgen_consteval_declarations(
+                apis.iter().filter_map(|api| match api {
+                    Api::Function { name, fun, .. } => Some((name, fun.as_ref())),
+                    _ => None,
+                }),
+            ),
         };
         me.reserve_ideal_names(&apis);
+        let declared_arities = default_arguments::DeclaredArities::new(&apis);
         me.read_named_function_types(function_type_directives);
         let apis = me.check_pod_function_pointer_fields(apis, pod_function_pointer_fields);
         let mut results = ApiVec::new();
@@ -961,7 +972,8 @@ impl<'a> FnAnalyzer<'a> {
         let results = me.add_function_value_entry_points(results);
         let results = me.add_function_value_members(results);
         let results = me.add_constructors_present(results);
-        let mut results = me.add_subclass_constructors(results);
+        let results = me.add_subclass_constructors(results);
+        let mut results = me.add_omitted_argument_forms(results, &declared_arities);
         results.extend(
             std::mem::take(&mut me.extra_apis)
                 .into_iter()
@@ -1898,6 +1910,11 @@ impl<'a> FnAnalyzer<'a> {
             fun,
         )
         .or_else(|| self.wrapped_smart_pointer_rvalue_refusal(analysis))
+        // Only an immediate function may override an immediate virtual.
+        .or_else(|| {
+            fun.is_consteval
+                .then_some(ConvertErrorFromCpp::ConstevalFunction)
+        })
     }
 
     fn override_refusal(
@@ -2264,7 +2281,8 @@ impl<'a> FnAnalyzer<'a> {
         // rvalue reference, which an override would take by value: left to
         // the superclass, or, for a pure virtual one, refusing the subclass.
         // Nor for a `volatile` method, which an override declared without the
-        // qualifier would not override, or a conversion or call operator, which
+        // qualifier would not override, a `consteval` one, which only an
+        // immediate function may override, or a conversion or call operator, which
         // the peer class would have to declare under its C++ name.
         let override_refusal = self.virtual_override_refusal(&analysis, &fun);
         if let (
@@ -2809,9 +2827,9 @@ impl<'a> FnAnalyzer<'a> {
     /// overload may have default arguments which make it callable with fewer,
     /// and two of the same length may differ only in ways which make the call
     /// ambiguous, such as `foo(int)` beside `foo(const int&)`. bindgen reports
-    /// neither the default arguments nor enough of the types to tell, so the
-    /// one shim which can be relied on is the one whose name resolves to a
-    /// single member.
+    /// how many trailing parameters have defaults but not enough of the types
+    /// to tell, so the one shim which can be relied on is the one whose name
+    /// resolves to a single member.
     ///
     /// Beside a member function of the same name in the importer, `d.foo(args)`
     /// would be overload resolution among the importer's members, so the
@@ -2871,8 +2889,8 @@ impl<'a> FnAnalyzer<'a> {
         // types nor their number settle it - a longer overload may have
         // default arguments which make it callable with fewer, and two of the
         // same length may differ only in ways which make the call ambiguous,
-        // such as `foo(int)` beside `foo(const int&)`. bindgen reports neither
-        // the default arguments nor enough of the types to tell.
+        // such as `foo(int)` beside `foo(const int&)`. bindgen reports how many
+        // trailing parameters have defaults, not enough of the types to tell.
         let mut members_named: HashMap<(QualifiedName, String), usize> = HashMap::new();
         for api in apis.iter() {
             if let Api::Function {
@@ -3091,8 +3109,8 @@ impl<'a> FnAnalyzer<'a> {
     /// template, is called by name on the cast. A name it declares several
     /// member functions of, static ones and templates counted, is an overload
     /// set, and a call by name would leave the choice to C++'s overload
-    /// resolution, which bindgen reports too little for: neither default
-    /// arguments nor enough of the types. So
+    /// resolution, which bindgen reports too little for: not enough of the
+    /// types. So
     /// each member of a set is called through a pointer to member typed with
     /// that member's own signature, see
     /// [`CppFunctionBody::InheritedOverloadCall`], and only a member whose
@@ -4936,6 +4954,21 @@ impl<'a> FnAnalyzer<'a> {
         if fun.variadic {
             set_ignore_reason(ConvertErrorFromCpp::Variadic);
         }
+        // A call by name passing nothing, which needs no object either, is a
+        // constant expression; any other call of an immediate function is not.
+        if fun.is_consteval
+            && !(param_details.is_empty()
+                && matches!(
+                    kind,
+                    FnKind::Function
+                        | FnKind::Method {
+                            method_kind: MethodKind::Static,
+                            ..
+                        }
+                ))
+        {
+            set_ignore_reason(ConvertErrorFromCpp::ConstevalFunction);
+        }
         let (callback_requests, callback_applied) = self.apply_callback_directive(
             fun,
             &kind,
@@ -5662,6 +5695,9 @@ impl<'a> FnAnalyzer<'a> {
             // cxx calls a function by name, and a call operator's is
             // `operator()`.
             _ if fun.is_call_operator => true,
+            // cxx takes the address of every function it declares, which C++
+            // refuses for an immediate function. Our wrapper calls it by name.
+            _ if fun.is_consteval => true,
             // And a comparison operator's is `operator==` or the like.
             _ if fun.comparison_operator.is_some() => true,
             _ => false,
@@ -5701,6 +5737,8 @@ impl<'a> FnAnalyzer<'a> {
         let exact_overload_call = if !(overloaded || fun.comparison_operator.is_some())
             || fun.is_call_operator
             || fun.conversion_target.is_some()
+            // Its address may not be taken.
+            || fun.is_consteval
             // The pointer is declared with the default convention.
             || !fun.default_calling_convention
         {
@@ -6156,10 +6194,10 @@ impl<'a> FnAnalyzer<'a> {
     /// processed later (google/autocxx#1316, e.g. overloads of
     /// `byteSwap` alongside a real `byteSwap2`). This mirrors the
     /// `ideal_rust_name` derivation in
-    /// [`Self::analyze_foreign_fn_and_subclasses`]. Reservations are
-    /// namespace-wide and over-reservation is harmless (a generated
-    /// suffix just skips a number), so approximations err in that
-    /// direction.
+    /// [`Self::analyze_foreign_fn_and_subclasses`]. Each name is reserved in
+    /// the scope it is later assigned in, its class's methods or its
+    /// namespace's free functions: a reservation anywhere else moves a
+    /// suffix there by a number.
     fn reserve_ideal_names(&mut self, apis: &ApiVec<PodPhase>) {
         (self.operator_rust_names, self.withheld_comparison_operators) =
             Self::build_operator_rust_names(apis);
@@ -6177,15 +6215,21 @@ impl<'a> FnAnalyzer<'a> {
                     .as_ref()
                     .map(|ty| ty.get_final_item().to_string());
                 let tracker = self.overload_trackers_by_mod.entry(ns).or_default();
-                // A field setter has no `self_ty` and is a method all the
-                // same, so it reserves among its class's methods. Only the
-                // setter: a field getter has reserved a free function's name
-                // since getters existed, and names users call depend on it.
-                if matches!(fun.synthetic_cpp, Some((CppFunctionBody::FieldWrite(_), _))) {
-                    if let Some(class) = signature_check::receiver_class(fun) {
-                        tracker.reserve(Some(class.get_final_item()), &bare);
+                // A field accessor has no `self_ty` and is a method all the
+                // same, so it reserves no free function's name. A setter
+                // reserves among its class's methods. A getter reserves
+                // nothing: a numbered overload of its class has taken a
+                // getter's name since getters existed, and names users call
+                // depend on it.
+                match &fun.synthetic_cpp {
+                    Some((CppFunctionBody::FieldWrite(_), _)) => {
+                        if let Some(class) = signature_check::receiver_class(fun) {
+                            tracker.reserve(Some(class.get_final_item()), &bare);
+                        }
+                        continue;
                     }
-                    continue;
+                    Some((CppFunctionBody::FieldRead(_), _)) => continue,
+                    _ => {}
                 }
                 tracker.reserve(type_scope.as_deref(), &bare);
                 if let (Some(type_scope), Some(cpp_name)) =
@@ -8308,6 +8352,7 @@ impl<'a> FnAnalyzer<'a> {
                         ref_qualifier: CppRefQualifier::None,
                         exception_specification: ExceptionSpecification::None,
                         explicit_object: false,
+                        is_consteval: false,
                         is_volatile: false,
                         is_final: false,
                         conversion_target: None,
@@ -8773,6 +8818,7 @@ fn function_value_member(
         deprecation: None,
         exception_specification: ExceptionSpecification::None,
         explicit_object: false,
+        is_consteval: false,
         is_volatile: false,
         is_final: false,
         conversion_target: None,
@@ -8829,6 +8875,7 @@ fn function_value_from_pointer(
         deprecation: None,
         exception_specification: ExceptionSpecification::None,
         explicit_object: false,
+        is_consteval: false,
         is_volatile: false,
         is_final: false,
         conversion_target: None,
@@ -8971,6 +9018,7 @@ fn template_member_function(
         // which generates no subclass override.
         exception_specification: ExceptionSpecification::None,
         explicit_object: member.explicit_object,
+        is_consteval: member.is_consteval,
         is_volatile: member.is_volatile,
         is_final: false,
         conversion_target: None,

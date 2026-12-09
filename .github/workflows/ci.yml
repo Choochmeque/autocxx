@@ -162,7 +162,8 @@ jobs:
         if: env.COVERAGE_FLAG
         run: |
           rustup component add llvm-tools-preview
-          cargo llvm-cov --workspace --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
+          # A killed test subprocess leaves a truncated profile behind.
+          cargo llvm-cov --workspace --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
       # cargo-llvm-cov runs doctests only on nightly.
       - name: Doctests
         if: env.COVERAGE_FLAG
@@ -407,7 +408,8 @@ jobs:
           AUTOCXX_FORCE_WRAPPER_GENERATION: 1
         run: |
           rustup component add llvm-tools-preview
-          cargo llvm-cov --workspace --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
+          # A killed test subprocess leaves a truncated profile behind.
+          cargo llvm-cov --workspace --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
       - name: Doctests generating all possible shims
         if: env.COVERAGE_FLAG
         env:

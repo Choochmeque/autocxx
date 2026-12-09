@@ -1,0 +1,568 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! Calls which leave out trailing arguments C++ declares defaults for.
+
+use crate::code_checkers::{make_checks, make_error_finder, make_string_finder};
+use autocxx_integration_tests::{
+    directives_from_lists, make_msvc_warning_scope, run_test, run_test_ex,
+};
+use indoc::indoc;
+use quote::quote;
+
+/// The text a withheld form's note gives where another declaration of the
+/// name may be selected instead.
+const MAY_NOT_SELECT: &str = "may not select";
+
+#[test]
+fn test_omit_default_arguments_of_a_free_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        inline std::string describe(int32_t a, int32_t b = 2, const std::string& s = std::string(\"x\")) {
+            return std::to_string(a) + \":\" + std::to_string(b) + \":\" + s;
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::describe_omit2(1).to_str().expect("utf-8"), "1:2:x");
+        assert_eq!(ffi::describe_omit1(1, 5).to_str().expect("utf-8"), "1:5:x");
+        cxx::let_cxx_string!(s = "y");
+        assert_eq!(ffi::describe(1, 5, &s).to_str().expect("utf-8"), "1:5:y");
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["describe"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "`describe` without its last 2 arguments, for which C++ supplies the defaults it declares: `b`, `s`.".to_string(),
+        ])])),
+        None,
+    );
+}
+
+#[test]
+fn test_omit_each_count_of_three_default_arguments() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t tally(int32_t a = 1, int32_t b = 10, int32_t c = 100) { return a + b + c; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::tally_omit3(), 111);
+        assert_eq!(ffi::tally_omit2(2), 112);
+        assert_eq!(ffi::tally_omit1(2, 20), 122);
+        assert_eq!(ffi::tally(2, 20, 200), 222);
+    };
+    run_test("", hdr, rs, &["tally"], &[]);
+}
+
+#[test]
+fn test_omit_default_arguments_of_methods() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Meter {
+        public:
+            Meter() : base(0) {}
+            int32_t read(int32_t scale = 2) const { return base * scale + scale; }
+            void bump(int32_t by = 3) { base += by; }
+            int32_t lvalue_only(int32_t add = 4) & { return base + add; }
+            static int32_t twice(int32_t v = 21) { return v * 2; }
+        private:
+            int32_t base;
+        };
+    "};
+    let rs = quote! {
+        let mut m = ffi::Meter::new().within_unique_ptr();
+        m.pin_mut().bump_omit1();
+        assert_eq!(m.read_omit1(), 8);
+        assert_eq!(m.read(3), 12);
+        assert_eq!(m.pin_mut().lvalue_only_omit1(), 7);
+        assert_eq!(ffi::Meter::twice_omit1(), 42);
+        assert_eq!(ffi::Meter::twice(2), 4);
+    };
+    run_test("", hdr, rs, &["Meter"], &[]);
+}
+
+/// Declared copy and move constructors take a `Kept`, which a construction
+/// from an integer reaches only through a conversion, so they leave the
+/// shorter form of `Kept`'s other constructor alone.
+#[test]
+fn test_omit_default_arguments_of_a_constructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Widget {
+        public:
+            Widget(int32_t a, int32_t b = 5) : total(a + b) {}
+            int32_t sum() const { return total; }
+        private:
+            int32_t total;
+        };
+        class Kept {
+        public:
+            Kept(int32_t a, int32_t b = 5) : total(a + b) {}
+            Kept(const Kept& other) : total(other.total) {}
+            Kept(Kept&& other) : total(other.total) {}
+            int32_t sum() const { return total; }
+        private:
+            int32_t total;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Widget::new_omit1(1).within_unique_ptr().sum(), 6);
+        assert_eq!(ffi::Widget::new_omit1(2).within_box().sum(), 7);
+        assert_eq!(ffi::Widget::new(1, 2).within_unique_ptr().sum(), 3);
+        assert_eq!(ffi::Kept::new_omit1(1).within_unique_ptr().sum(), 6);
+    };
+    run_test("", hdr, rs, &["Widget", "Kept"], &[]);
+}
+
+/// `Both()` beside `Both(int32_t = 3)`: a construction passing nothing
+/// matches both, so neither the default constructor nor the shorter form of
+/// the other is generated.
+#[test]
+fn test_omit_default_arguments_beside_a_default_constructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Both {
+        public:
+            Both() : v(1) {}
+            Both(int32_t a = 3) : v(a) {}
+            int32_t get() const { return v; }
+        private:
+            int32_t v;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Both::new1(7).within_unique_ptr().get(), 7);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Both"], &[], None),
+        // C4520, multiple default constructors, is what this test declares.
+        make_msvc_warning_scope(&[4520]),
+        Some(make_checks(vec![make_string_finder(vec![
+            "new1_omit1".to_string(),
+            MAY_NOT_SELECT.to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// The defaults of a virtual function are those of the class the call is
+/// made through, whichever override it reaches.
+#[test]
+fn test_omit_default_arguments_of_a_virtual_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Shape {
+        public:
+            Shape() {}
+            virtual ~Shape() {}
+            virtual int32_t scaled(int32_t by = 1) const { return by; }
+        };
+        class Square : public Shape {
+        public:
+            Square() {}
+            int32_t scaled(int32_t by = 2) const override { return by * 100; }
+        };
+    "};
+    let rs = quote! {
+        let square = ffi::Square::new().within_unique_ptr();
+        assert_eq!(square.scaled_omit1(), 200);
+        let shape: &ffi::Shape = AsRef::<ffi::Shape>::as_ref(&*square);
+        assert_eq!(shape.scaled_omit1(), 100);
+    };
+    run_test("", hdr, rs, &["Shape", "Square"], &[]);
+}
+
+#[test]
+fn test_omit_default_arguments_of_a_throwing_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        inline int32_t risky(int32_t a, int32_t b = 1) {
+            if (a < 0) {
+                throw std::runtime_error(\"negative\");
+            }
+            return a + b;
+        }
+    "};
+    let rs = quote! {
+        assert!(ffi::risky_omit1(-1).is_err());
+        assert!(matches!(ffi::risky_omit1(2), Ok(3)));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("risky")
+            throws!("risky")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Defaults which are temporaries, move-only values, statics and calls,
+/// each evaluated by C++ at the call.
+#[test]
+fn test_omit_default_arguments_of_every_kind_of_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        class MoveOnly {
+        public:
+            explicit MoveOnly(int32_t v) : value(v) {}
+            MoveOnly(MoveOnly&&) = default;
+            MoveOnly(const MoveOnly&) = delete;
+            int32_t get() const { return value; }
+        private:
+            int32_t value;
+        };
+        struct Limits {
+            static const int32_t kDefault = 9;
+        };
+        inline int32_t next_count() {
+            static int32_t n = 0;
+            return ++n;
+        }
+        inline int32_t consume(int32_t a, MoveOnly m = MoveOnly(5)) { return a + m.get(); }
+        inline int32_t owned(int32_t a, std::unique_ptr<int32_t> p = std::make_unique<int32_t>(6)) { return a + *p; }
+        inline int32_t limited(int32_t a = Limits::kDefault) { return a; }
+        inline int32_t counted(int32_t a = next_count()) { return a; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::consume_omit1(1), 6);
+        assert_eq!(ffi::owned_omit1(1), 7);
+        assert_eq!(ffi::limited_omit1(), 9);
+        assert_eq!(ffi::counted_omit1(), 1);
+        assert_eq!(ffi::counted_omit1(), 2);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["MoveOnly", "consume", "owned", "limited", "counted"],
+        &[],
+    );
+}
+
+/// A default which a later declaration adds is one C++ supplies all the same.
+#[test]
+fn test_omit_default_argument_added_by_a_redeclaration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t later(int32_t a, int32_t b);
+        inline int32_t later(int32_t a, int32_t b = 7);
+        inline int32_t later(int32_t a, int32_t b) { return a + b; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::later_omit1(1), 8);
+    };
+    run_test("", hdr, rs, &["later"], &[]);
+}
+
+/// `pick(int32_t)` beside `pick(int32_t, int32_t = 2)`: a call passing one
+/// argument matches both, so the shorter form is withheld and both
+/// declarations stay callable with every argument.
+#[test]
+fn test_omit_default_arguments_beside_a_shorter_overload() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t pick(int32_t a) { return a; }
+        inline int32_t pick(int32_t a, int32_t b = 2) { return a * b + 1000; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::pick(3), 3);
+        assert_eq!(ffi::pick1(3, 4), 1012);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["pick"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("pick1_omit1"),
+            make_string_finder(vec![MAY_NOT_SELECT.to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// Overloads whose defaults reach arities no other overload accepts each keep
+/// those forms; two overloads which both accept one argument lose theirs.
+#[test]
+fn test_omit_default_arguments_of_overloads() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t spread(int32_t a, int32_t b = 1) { return a + b; }
+        inline int32_t spread(int32_t a, int32_t b, int32_t c, int32_t d = 4) { return a + b + c + d + 100; }
+        inline int32_t blend(int32_t a, int32_t b = 1) { return a + b; }
+        inline int32_t blend(int32_t a, double c = 2.0) { return a + static_cast<int32_t>(c) + 100; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::spread_omit1(5), 6);
+        assert_eq!(ffi::spread1_omit1(1, 2, 3), 110);
+        assert_eq!(ffi::blend(1, 2), 3);
+        assert_eq!(ffi::blend1(1, 2.0), 103);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["spread", "blend"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("blend_omit1"),
+            make_error_finder("blend1_omit1"),
+        ])),
+        None,
+    );
+}
+
+/// A C++ function already named like a shorter form keeps its name, and the
+/// form is withheld with a note on the function it would have shortened.
+#[test]
+fn test_omit_default_arguments_beside_a_function_of_the_same_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t clash(int32_t a, int32_t b = 2) { return a + b; }
+        inline int32_t clash_omit1(int32_t a) { return a * 1000; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::clash_omit1(3), 3000);
+        assert_eq!(ffi::clash(3, 4), 7);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["clash", "clash_omit1"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "another binding already has that name".to_string(),
+        ])])),
+        None,
+    );
+}
+
+#[test]
+fn test_omit_default_arguments_in_a_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace outer {
+            inline int32_t nsf(int32_t a = 3) { return a; }
+            class InNs {
+            public:
+                InNs(int32_t v = 4) : val(v) {}
+                int32_t get() const { return val; }
+                class Core {
+                public:
+                    Core() {}
+                    int32_t twice(int32_t v = 6) const { return v * 2; }
+                };
+            private:
+                int32_t val;
+            };
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::outer::nsf_omit1(), 3);
+        assert_eq!(ffi::outer::InNs::new_omit1().within_unique_ptr().get(), 4);
+        assert_eq!(ffi::outer::InNs_Core::new().within_unique_ptr().twice_omit1(), 12);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["outer::nsf", "outer::InNs", "outer::InNs_Core"],
+        &[],
+    );
+}
+
+#[test]
+fn test_omit_default_arguments_of_a_call_operator() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Adder {
+            int32_t operator()(int32_t a, int32_t b = 5) const { return a + b; }
+        };
+    "};
+    let rs = quote! {
+        let adder = ffi::Adder::new().within_unique_ptr();
+        assert_eq!(adder.call_omit1(1), 6);
+        assert_eq!(adder.call(1, 2), 3);
+    };
+    run_test("", hdr, rs, &["Adder"], &[]);
+}
+
+/// A `returns_borrow_from!` directive naming a parameter the shorter form
+/// leaves out withholds that form; one naming a parameter it keeps does not.
+#[test]
+fn test_omit_default_arguments_with_a_borrow_directive() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Item {
+            int32_t v;
+        };
+        inline const Item& fallback() {
+            static const Item item{7};
+            return item;
+        }
+        inline const Item& choose(const Item& a, const Item& b = fallback()) { return a.v > b.v ? a : b; }
+        inline const Item& first(const Item& a, const Item& b = fallback()) { return a.v > b.v ? a : a; }
+    "};
+    let rs = quote! {
+        let item = ffi::Item { v: 3 };
+        assert_eq!(ffi::first_omit1(&item).v, 3);
+        assert_eq!(ffi::choose(&item, &item).v, 3);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate_pod!("Item")
+            generate!("choose")
+            generate!("first")
+            returns_borrow_from!("choose", "b")
+            returns_borrow_from!("first", "a")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("choose_omit1"),
+            make_string_finder(vec!["names the parameter b".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A function template of the name may be selected by a call passing fewer
+/// arguments, and autocxx cannot see its parameters.
+#[test]
+fn test_omit_default_arguments_beside_a_function_template() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> int32_t tmpl(T) { return 1; }
+        inline int32_t tmpl(int32_t a, int32_t b = 2) { return a + b; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::tmpl(1, 2), 3);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["tmpl"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("tmpl_omit1"),
+            make_string_finder(vec![MAY_NOT_SELECT.to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A using-declaration brings members of a base into the set a call on the
+/// deriving class chooses from.
+#[test]
+fn test_omit_default_arguments_beside_a_using_declaration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() {}
+            int32_t m(int32_t a) const { return a; }
+        };
+        class Derived : public Base {
+        public:
+            Derived() {}
+            using Base::m;
+            int32_t m(int32_t a, int32_t b = 1) const { return a + b; }
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::Derived::new().within_unique_ptr();
+        assert_eq!(d.m(1, 2), 3);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Derived"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "m_omit1".to_string(),
+            MAY_NOT_SELECT.to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A form is as unsafe as the function it shortens: the argument it leaves
+/// out may be the one that made the full function unsafe.
+#[test]
+fn test_omit_default_arguments_keeps_unsafety() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t peek(const int32_t* p = nullptr) { return p ? *p : -1; }
+    "};
+    let rs = quote! {
+        assert_eq!(unsafe { ffi::peek_omit1() }, -1);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["peek"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "unsafe fn peek_omit1".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A namespace is a module, so a withheld form's stub does not take its name.
+#[test]
+fn test_omit_default_arguments_beside_a_namespace_of_the_same_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t nsclash(int32_t a, int32_t b = 2) { return a + b; }
+        inline int32_t nsclash(int32_t a) { return a; }
+        namespace nsclash_omit1 {
+            struct S {
+                int32_t value;
+            };
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::nsclash(1, 2), 3);
+        assert_eq!(ffi::nsclash_omit1::S { value: 4 }.value, 4);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("nsclash")
+            generate_pod!("nsclash_omit1::S")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "another binding already has that name".to_string(),
+        ])])),
+        None,
+    );
+}

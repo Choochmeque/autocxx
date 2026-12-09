@@ -532,6 +532,22 @@ pub enum ConvertErrorFromCpp {
     AmbiguousConstructorDefaultArguments { other: String, defaulted: usize },
     #[error("Another overload of this name, bound as {other}, takes the same parameters followed by {defaulted} with default arguments, so a call passing these arguments matches both and C++ overload resolution cannot choose between them. The C++ wrapper autocxx generates for this overload calls it by name, which would not compile. Bind a C++ function of your own which calls the overload you want through a cast to its exact function pointer type.")]
     AmbiguousCallDefaultArguments { other: String, defaulted: usize },
+    #[error("C++ declares another function of this name which accepts {accepted}, so a call by name leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
+    OmittedArgumentsReachAnotherOverload {
+        full: String,
+        /// `1 argument`, `2 arguments`.
+        accepted: String,
+        /// `last argument`, `last 2 arguments`.
+        left_out: String,
+    },
+    #[error("A call to this name may also reach a declaration autocxx knows too little about to rule out - a template, a using-declaration or one bindgen did not report - so a call leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
+    OmittedArgumentsReachHiddenDeclarations { full: String, left_out: String },
+    #[error("The returns_borrow_from! directive for {full} names the parameter {parameter}, which a call leaving out the {left_out} does not pass. autocxx generates no such form; pass every argument to {full}.")]
+    OmittedArgumentIsBorrowSource {
+        full: String,
+        parameter: String,
+        left_out: String,
+    },
     #[error("The base class {base} declares several members of this name. On this class autocxx binds each public instance member function of them which it can call through a pointer to member typed with that function's exact C++ signature, so neither overload resolution nor default arguments decide what is called; each such binding's doc comment gives the signature it binds. These members are not bound here: {left_out}. Call them on a reference to {base} instead - where that base is generated too, its AsRef impl hands you a shared one, which reaches the members callable on a const receiver - or bind a C++ function of your own which takes the deriving class and calls the member there.")]
     InheritedOverloadsLeftOut {
         /// The base's C++ spelling: bindgen's flattened identifier for a
@@ -572,6 +588,8 @@ pub enum ConvertErrorFromCpp {
     ExplicitObjectMemberFunction,
     #[error("This member function is declared `volatile`, which autocxx does not bind: bindgen does not report the qualifier, so a binding would treat the member as one which is not `volatile`. Beside an overload of the same name which is not `volatile` it would call that overload instead, and on its own the C++ generated for it may not compile. Bind a C++ function of your own which takes the class and calls the member there.")]
     VolatileMemberFunction,
+    #[error("This function is `consteval`: C++ lets only a constant expression call it or take its address, while a call from Rust passes values known only at run time. autocxx binds an immediate function only where it is a free function or a static member taking no parameters, which it calls by name. Bind a C++ function of your own which calls it with constant arguments, or declare it `constexpr`.")]
+    ConstevalFunction,
     #[error("autocxx could not read the Rust signature bindgen reported for this member function of a class template: {0}. Nothing about the C++ decides this - bindgen renders that signature from the Rust types it would itself have generated - so there is nothing to change in the header; please report it.")]
     TemplateMemberSignatureNotRust(String),
     #[error("This is a member function template, declared with template parameters of its own ({0} of them). autocxx does not bind member function templates: a call has to reach one chosen specialization, and nothing autocxx generates can name one. Bind a non-template C++ function which calls it, choosing the template arguments there. Writing an explicit specialization or an explicit instantiation in the header is not enough on its own - libclang reports either outside the class, so autocxx does not see it as a member. See https://github.com/google/autocxx/issues/109.")]
