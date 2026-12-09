@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f86ffc76.js";
+            window.path_to_searchindex_js = "searchindex-519d90f8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -745,9 +745,18 @@ and binds the member functions its class template declares, so that an
 <code>ffi::Boba</code> can be made and asked to do things. <code>bindgen</code> tells <code>autocxx</code>
 nothing at all about a specialization, so that directive is you vouching for
 what it generates and your C++ compiler is the arbiter; see its documentation
-for what is claimed and for the members it cannot reach. Otherwise,
+for what is claimed and for the members it cannot reach. A class deriving from
+the instantiation gets those members and the constructor too; see
+<a href="#inherited-member-functions">inherited member functions</a>. Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
 extract data or otherwise deal with them.</p>
+<p>If you already use <code>instantiable!</code>, note what it now does beyond the
+instantiation itself: a class deriving from an instantiation it names gets the
+member functions bound on the instantiation and, where the rules for inherited
+members allow, <code>new()</code>. The class gets no member the instantiation does not
+have bound, so your C++ build compiles the same member bodies as before. A
+method of that name which your own Rust <code>impl</code> block gives the class now
+clashes with the generated one.</p>
 <p>An instantiation with <code>begin</code> and <code>end</code> can also be walked from Rust: see
 <a href="iteration.html">Iterating C++ ranges</a>.</p>
 <h3 id="naming-an-instantiation-concrete"><a class="header" href="#naming-an-instantiation-concrete">Naming an instantiation: <code>concrete!</code></a></h3>
@@ -1296,8 +1305,41 @@ the access of a protected one, so its call is made on the object itself - there
 being no cast to a private base to make.</p>
 <p>A class whose base is an instantiation of a class template, such as
 <code>class B : public S&lt;A&gt;</code>, binds its own members and any constructor it writes
-out in the C++ source. What it inherits from <code>S&lt;A&gt;</code> is not bound yet. Nor is a
-constructor which C++ declares for it implicitly or which is written
+out in the C++ source. What it inherits from <code>S&lt;A&gt;</code> is bound only once an
+<a href="https://docs.rs/autocxx/latest/autocxx/macro.instantiable.html"><code>instantiable!</code></a>
+directive names that instantiation, through a <code>concrete!</code> name or a typedef:</p>
+<pre><code class="language-rust ignore">include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("B")
+    concrete!("S&lt;A&gt;", SA)
+    instantiable!("SA")
+}</code></pre>
+<p><code>B</code> then gets the member functions the class template <code>S</code> declares, called
+through a pointer to member typed with that declaration, so a member the
+instantiation declares differently fails the C++ build rather than calling
+something else. So does a member whose body does not compile for <code>A</code>: the
+directive is your word that it does. A class deriving from <code>B</code> gets them too.
+<code>B</code> also gets the <code>new()</code> C++ gives it implicitly or as <code>= default</code>, since the
+directive vouches for a default constructor and a destructor of <code>S&lt;A&gt;</code>. It
+vouches for no copy or move constructor, so <code>B</code> gets none.</p>
+<p>Left out, each with a note in its place: a member not bound on <code>SA</code> itself
+(one <code>block_functions!</code> names there, say), a static member, a member whose
+signature mentions the template’s parameter, one <code>B</code> hides by declaring the
+same name and one whose Rust name <code>B</code> already uses. So is a name two
+instantiation bases of <code>B</code> both declare, which C++ finds ambiguous on <code>B</code>.
+<code>B</code> gets nothing from an instantiation it holds more than once, whatever the
+access or virtuality of the paths to each copy, nor from one it reaches only
+through a virtual base. Nothing is bound from an
+instantiation of a partial specialization or from an explicit specialization
+or instantiation, whose members need not be the ones the template declares.
+Nor is anything bound from a standard library template. The members of a named base beside the instantiation
+are still not bound on <code>B</code>.</p>
+<p><code>throws!</code> designates an inherited member under the instantiation’s names,
+its typedefs included, and under <code>B</code>’s: <code>throws!("SA::f")</code> and
+<code>throws!("B::f")</code> each make <code>B</code>’s <code>f</code> fallible.</p>
+<p>Without the directive, nothing inherited from <code>S&lt;A&gt;</code> is bound. Nor is a
+constructor which C++ declares for <code>B</code> implicitly or which is written
 <code>= default</code>: <code>autocxx</code> cannot tell whether C++ provides one without
 understanding the base. The generated type’s documentation says so and names
 the base where it can. Write the constructor out (<code>B() {}</code>) or make one through
