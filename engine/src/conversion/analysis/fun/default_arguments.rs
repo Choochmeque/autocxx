@@ -850,7 +850,12 @@ fn shortened(
     {
         form.doc_attrs
             .extend(minisynize_vec(make_doc_attrs(&format!(
-                " The {defaults} are the ones `{}` declares, whichever override the call reaches.",
+                " {} `{}` declares, whichever override the call reaches.",
+                if omitted == 1 {
+                    "The default is the one"
+                } else {
+                    "The defaults are the ones"
+                },
                 impl_for.get_final_item()
             ))));
     }
