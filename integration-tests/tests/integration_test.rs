@@ -2358,6 +2358,40 @@ fn test_overload_names_constructors_and_free_new1_apart() {
     run_test("", hdr, rs, &["Bob", "Other", "new1"], &[]);
 }
 
+/// Every function keeps a `cxx::bridge` name of its own where the names it
+/// would be numbered or qualified into belong to real functions: the getter
+/// of `Bob::foo1` beside free functions `Bob_foo1` and `Bob_foo1_autocxx1`.
+#[test]
+fn test_bridge_names_skip_names_real_functions_have() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Bob {
+            std::string name;
+            uint32_t foo1 = 7;
+        };
+        inline uint32_t foo(uint32_t value) { return value; }
+        inline uint32_t foo(double value) { return static_cast<uint32_t>(value) + 1; }
+        inline uint32_t Bob_foo1() { return 8; }
+        inline std::string Bob_foo1_autocxx1() { return \"x\"; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::foo(3), 3);
+        assert_eq!(ffi::foo1(3.0), 4);
+        let b = ffi::Bob::new().within_unique_ptr();
+        assert_eq!(b.foo1(), 7);
+        assert_eq!(ffi::Bob_foo1(), 8);
+        assert_eq!(ffi::Bob_foo1_autocxx1().to_string_lossy(), "x");
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["Bob", "foo", "Bob_foo1", "Bob_foo1_autocxx1"],
+        &[],
+    );
+}
+
 /// Within a class, an overload numbered into the name of a data member's
 /// getter keeps it, and the getter is numbered after it.
 #[test]
