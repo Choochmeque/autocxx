@@ -178,7 +178,7 @@ With the option off nothing changes at all.
          if ctx.options().report_namespace_scope_overload_set_members {
              utils::report_member_overload_set_members(ctx, id, self);
          }
-@@ -6968,6 +6969,12 @@ impl CodeGenerator for Function {
+@@ -7015,6 +7016,12 @@ impl CodeGenerator for Function {
                  cb.denote_volatile_member(discovered_id);
              });
          }
@@ -191,7 +191,7 @@ With the option off nothing changes at all.
          let parameter_names: Vec<Option<String>> = signature
              .argument_types()
              .iter()
-@@ -8837,6 +8844,23 @@ pub(crate) mod utils {
+@@ -8884,6 +8891,23 @@ pub(crate) mod utils {
          }
      }
  
@@ -231,12 +231,12 @@ With the option off nothing changes at all.
  use super::template::TemplateParameters;
  use super::traversal::{EdgeKind, Trace, Tracer};
  use super::ty::RUST_DERIVE_IN_ARRAY_LIMIT;
--use crate::callbacks::FieldInfo;
-+use crate::callbacks::{ComparisonOperator, FieldInfo};
+-use crate::callbacks::{FieldInfo, InstantiationKind};
++use crate::callbacks::{ComparisonOperator, FieldInfo, InstantiationKind};
  use crate::clang;
  use crate::codegen::struct_layout::align_to;
  use crate::ir::derive::CanDeriveCopy;
-@@ -1494,6 +1497,11 @@ pub(crate) struct CompInfo {
+@@ -1522,6 +1525,11 @@ pub(crate) struct CompInfo {
      /// `--generate-call-operators` made a method of is in `methods` as well.
      call_operators: Vec<CallOperator>,
  
@@ -248,7 +248,7 @@ With the option off nothing changes at all.
      /// Whether this type should generate an vtable (TODO: Should be able to
      /// look at the virtual methods and ditch this field).
      has_own_virtual_method: bool,
-@@ -1564,6 +1572,7 @@ impl CompInfo {
+@@ -1592,6 +1600,7 @@ impl CompInfo {
              member_overload_set_members: vec![],
              conversion_functions: vec![],
              call_operators: vec![],
@@ -256,7 +256,7 @@ With the option off nothing changes at all.
              has_own_virtual_method: false,
              has_destructor: false,
              has_nonempty_base: false,
-@@ -1783,6 +1792,48 @@ impl CompInfo {
+@@ -1811,6 +1820,48 @@ impl CompInfo {
          &self.call_operators
      }
  
@@ -305,7 +305,7 @@ With the option off nothing changes at all.
      /// Construct a new compound type from a Clang type.
      /// Whether a base or field of `definition` names a template parameter.
      fn member_names_template_parameter(definition: &clang::Cursor) -> bool {
-@@ -2037,6 +2088,7 @@ impl CompInfo {
+@@ -2065,6 +2116,7 @@ impl CompInfo {
                      ci.template_params.push(param);
                  }
                  CXCursor_CXXBaseSpecifier => {
@@ -313,7 +313,7 @@ With the option off nothing changes at all.
                      let is_virtual_base = cur.is_virtual_base();
                      ci.has_own_virtual_method |= is_virtual_base;
  
-@@ -2127,6 +2179,29 @@ impl CompInfo {
+@@ -2156,6 +2208,29 @@ impl CompInfo {
                          return CXChildVisit_Continue;
                      }
  
@@ -343,7 +343,7 @@ With the option off nothing changes at all.
                      // NB: This gets us an owned `Function`, not a
                      // `FunctionSig`.
                      let signature =
-@@ -2142,6 +2217,12 @@ impl CompInfo {
+@@ -2171,6 +2246,12 @@ impl CompInfo {
                              // A member bindgen made no function for.
                              _ => {
                                  report_call_operator(&mut ci, ctx, None);
@@ -356,7 +356,7 @@ With the option off nothing changes at all.
                                  return CXChildVisit_Continue;
                              }
                          };
-@@ -2279,10 +2360,14 @@ impl CompInfo {
+@@ -2308,10 +2389,14 @@ impl CompInfo {
                  // here only by argument-dependent lookup, which is how it
                  // finds an operator over an enumeration nested in the class.
                  CXCursor_FriendDecl
