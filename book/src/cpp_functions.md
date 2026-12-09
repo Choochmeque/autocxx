@@ -191,7 +191,18 @@ Constructors get `new_omit1` and so on, which construct the object however
 `new` would: `.within_unique_ptr()`, `.within_box()` or `moveit!`. An overload
 named `foo1` gives `foo1_omit1`. A doc comment on each form says which
 arguments it leaves out. The forms inherit everything else from the full
-function, `throws!` included.
+function. The directives which name it apply to each form as they apply to
+the function:
+
+- `throws!`: every form throws as the function does;
+- `returns_borrow_from!`: a form keeping the parameter it names returns a
+  borrow from that parameter, and a form leaving it out is not generated;
+- `callback!`: a form keeping the callback and its context takes one closure
+  for them, as the function does. A form leaving out both is generated
+  without the directive, there being nothing for it to apply to: C++
+  supplies the defaults for both. A form leaving out one but not the other is
+  not generated;
+- `block_functions!`: blocks the function and every form of it.
 
 For a virtual function the defaults are the ones the class you call it on
 declares, as in C++: calling `scaled_omit1` on a `Shape` uses `Shape`'s
@@ -207,7 +218,9 @@ those arguments might not reach the function:
   them only through a conversion;
 - the name also belongs to a function template, a using-declaration or a
   declaration `autocxx` was not told about, whose parameters it cannot see;
-- a `returns_borrow_from!` directive names a parameter the form leaves out.
+- a `returns_borrow_from!` directive names a parameter the form leaves out;
+- a `callback!` directive pairs a parameter the form leaves out with one it
+  keeps.
 
 A C++ function which already has a form's name keeps it, and the full
 function's doc comment says that form was not generated.
