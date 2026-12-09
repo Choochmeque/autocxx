@@ -1,0 +1,162 @@
+Subject: Report classes and member functions declared final
+
+bindgen generates the same code for `struct S final` as for `struct S`, and
+for `virtual void f() final` as for `virtual void f()`: libclang reports the
+specifier only as a `CXXFinalAttr` child of the declaration's cursor, which
+`CompInfo` reads past and `Function` never looks at. C++ refuses a class
+deriving from a `final` class and a member function overriding a `final`
+one, so a consumer which writes either - a subclass of a bound class, an
+override of one of its virtual methods - has no way to stay clear of the
+error.
+
+Record the specifier on `CompInfo` and on the member function, and report
+it through an additive `ParseCallbacks::denote_final`, called only for a
+class or member function declared `final`. The generated code is
+unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -709,6 +709,15 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// with the key it was not declared with.
+     fn denote_class_key(&self, _id: DiscoveredItemId, _class_key: ClassKey) {}
+ 
++    /// Report that a C++ class or member function is declared `final`:
++    /// `struct S final { .. }` or `virtual void f() final`.
++    ///
++    /// Nothing bindgen generates differs for either, but C++ refuses a class
++    /// deriving from a `final` class and a member function overriding a
++    /// `final` one, so a consumer which writes such a class or override
++    /// needs to know.
++    fn denote_final(&self, _id: DiscoveredItemId) {}
++
+     /// Report one declaration that qualified name lookup at namespace scope
+     /// finds under a function's name: a function, a function template or a
+     /// using-declaration.
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3366,6 +3366,9 @@ impl CodeGenerator for CompInfo {
+ 
+         ctx.options()
+             .for_each_callback(|cb| cb.denote_class_key(id, self.class_key()));
++        if self.is_final() {
++            ctx.options().for_each_callback(|cb| cb.denote_final(id));
++        }
+         utils::report_data_members(ctx, id, self);
+         utils::report_using_declarations(ctx, id, self);
+         utils::report_member_function_templates(ctx, id, self);
+@@ -7015,6 +7018,11 @@ impl CodeGenerator for Function {
+                 cb.denote_volatile_member(discovered_id);
+             });
+         }
++        if self.is_final() {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_final(discovered_id);
++            });
++        }
+         let parameter_names: Vec<Option<String>> = signature
+             .argument_types()
+             .iter()
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1569,6 +1569,9 @@ pub(crate) struct CompInfo {
+     /// The class-key the definition was written with, or the declaration
+     /// where there is no definition.
+     class_key: ClassKey,
++
++    /// Whether the class is declared `final`.
++    is_final: bool,
+ }
+ 
+ impl CompInfo {
+@@ -1605,6 +1608,7 @@ impl CompInfo {
+                 CompKind::Struct => ClassKey::Struct,
+                 CompKind::Union => ClassKey::Union,
+             },
++            is_final: false,
+         }
+     }
+ 
+@@ -1771,6 +1775,11 @@ impl CompInfo {
+         self.class_key
+     }
+ 
++    /// Whether C++ declared this class `final`.
++    pub(crate) fn is_final(&self) -> bool {
++        self.is_final
++    }
++
+     /// Is this a union?
+     pub(crate) fn is_union(&self) -> bool {
+         self.kind() == CompKind::Union
+@@ -2315,8 +2324,9 @@ impl CompInfo {
+                         CXChildVisit_Continue
+                     });
+                 }
++                CXCursor_CXXFinalAttr => ci.is_final = true,
+                 // Intentionally not handled
+-                CXCursor_CXXAccessSpecifier | CXCursor_CXXFinalAttr => {}
++                CXCursor_CXXAccessSpecifier => {}
+                 _ => {
+                     warn!(
+                         "unhandled comp member `{}` (kind {:?}) in `{}` ({})",
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -506,6 +506,8 @@ pub(crate) struct AutocxxFuncInfo {
+     explicit_object: bool,
+     /// Whether the member function is declared `volatile`.
+     volatile: bool,
++    /// Whether the member function is declared `final`.
++    is_final: bool,
+     /// How many trailing parameters have a default argument.
+     defaulted_parameters: usize,
+ }
+@@ -520,6 +522,7 @@ impl AutocxxFuncInfo {
+         exception_specifications: ExceptionSpecifications,
+         explicit_object: bool,
+         volatile: bool,
++        is_final: bool,
+         defaulted_parameters: usize,
+     ) -> Self {
+         Self {
+@@ -531,6 +534,7 @@ impl AutocxxFuncInfo {
+             exception_specifications,
+             explicit_object,
+             volatile,
++            is_final,
+             defaulted_parameters,
+         }
+     }
+@@ -575,6 +579,11 @@ impl AutocxxFuncInfo {
+         self.volatile
+     }
+ 
++    /// Whether the member function is declared `final`.
++    pub fn is_final(&self) -> bool {
++        self.is_final
++    }
++
+     /// How many trailing parameters have a default argument.
+     pub fn defaulted_parameters(&self) -> usize {
+         self.defaulted_parameters
+@@ -759,6 +768,11 @@ impl Function {
+         self.autocxx.is_volatile()
+     }
+ 
++    /// Whether this member function is declared `final`.
++    pub fn is_final(&self) -> bool {
++        self.autocxx.is_final()
++    }
++
+     /// How many trailing parameters have a default argument.
+     pub fn defaulted_parameters(&self) -> usize {
+         self.autocxx.defaulted_parameters()
+@@ -1522,6 +1536,9 @@ impl ClangSubItemParser for Function {
+                 has_explicit_object_parameter(&cursor),
+             (cursor.kind() == CXCursor_CXXMethod || is_conversion_function) &&
+                 cursor.method_is_volatile(),
++            cursor.collect_children().iter().any(|child| {
++                child.kind() == clang_sys::CXCursor_CXXFinalAttr
++            }),
+             defaulted_parameters(&cursor, context),
+         );
+ 
