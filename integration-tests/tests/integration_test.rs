@@ -22605,6 +22605,139 @@ fn test_hidden_friend_comparison_beside_another_is_withheld() {
     );
 }
 
+/// A hidden friend declared in a class other than its first operand's is
+/// withheld with a note: `lhs == rhs` would not find it, as argument-dependent
+/// lookup does not search the class declaring it.
+#[test]
+fn test_hidden_friend_comparison_of_another_class_is_withheld() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Convertible {
+        public:
+            Convertible() {}
+            uint32_t get() const { return 1; }
+            operator int() const { return 0; }
+        };
+        class Plain {
+        public:
+            Plain() {}
+            uint32_t get() const { return 2; }
+        };
+        class Declarer {
+        public:
+            Declarer() {}
+            uint32_t get() const { return 3; }
+            friend bool operator==(const Convertible&, int) { return false; }
+            friend bool operator<(const Plain&, int) { return false; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::Convertible::new().within_unique_ptr().get(), 1);
+            assert_eq!(ffi::Plain::new().within_unique_ptr().get(), 2);
+            assert_eq!(ffi::Declarer::new().within_unique_ptr().get(), 3);
+        },
+        quote! {
+            generate!("Convertible")
+            generate!("Plain")
+            generate!("Declarer")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn operator_eq (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn operator_lt (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "declared in another class".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A hidden friend of a class with a conversion function is withheld with a
+/// note: `lhs == rhs` also considers the built-in comparisons of the value the
+/// class converts to.
+#[test]
+fn test_hidden_friend_comparison_of_a_converting_class_is_withheld() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Counted {
+        public:
+            Counted() {}
+            uint32_t get() const { return 4; }
+            operator int() const { return 0; }
+            friend bool operator==(const Counted&, int) { return false; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::Counted::new().within_unique_ptr().get(), 4);
+        },
+        quote! {
+            generate!("Counted")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn operator_eq (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "conversion function".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A `consteval` comparison operator is withheld with a note, a member, a
+/// hidden friend and one at namespace scope alike: an immediate function is
+/// called only with constant arguments, and its address is never taken
+/// outside a constant expression.
+#[test]
+fn test_consteval_comparison_operators_are_withheld() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class ImmediateFree {
+        public:
+            ImmediateFree() {}
+            uint32_t get() const { return 1; }
+        };
+        consteval bool operator==(const ImmediateFree&, int n) { return n == 0; }
+        class ImmediateMember {
+        public:
+            ImmediateMember() {}
+            uint32_t get() const { return 2; }
+            consteval bool operator<(int n) const { return n == 0; }
+        };
+        class ImmediateFriend {
+        public:
+            ImmediateFriend() {}
+            uint32_t get() const { return 3; }
+            friend consteval bool operator>(const ImmediateFriend&, int n) { return n == 0; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::ImmediateFree::new().within_unique_ptr().get(), 1);
+            assert_eq!(ffi::ImmediateMember::new().within_unique_ptr().get(), 2);
+            assert_eq!(ffi::ImmediateFriend::new().within_unique_ptr().get(), 3);
+        },
+        quote! {
+            generate!("ImmediateFree")
+            generate!("ImmediateMember")
+            generate!("ImmediateFriend")
+        },
+        make_cpp20_adder(),
+        Some(make_string_finder(vec![
+            "fn operator_eq (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn operator_lt (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn operator_gt (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "consteval".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// A defaulted comparison operator C++ defines as deleted, because a member
 /// has no such comparison, is noted as deleted, a friend and a member alike.
 #[test]
