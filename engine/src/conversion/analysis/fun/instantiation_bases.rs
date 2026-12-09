@@ -34,7 +34,7 @@ use crate::{
         analysis::pod::{
             InstantiationBaseMembers, InstantiationBaseUse, InstantiationBaseUses, PodAnalysis,
         },
-        api::{Api, ApiName, FuncToConvert},
+        api::{Api, ApiName, FuncToConvert, TypeKind},
         apivec::ApiVec,
         convert_error::InstantiationMemberWithheld,
         ConvertErrorFromCpp, CppOriginalName,
@@ -89,6 +89,8 @@ struct Subobjects {
     /// The member names each instantiation declares, keyed by the concrete
     /// type or, for another instantiation, by its position.
     names: HashMap<String, HashSet<String>>,
+    /// The member names the named classes among them declare.
+    class_names: HashSet<String>,
 }
 
 impl Subobjects {
@@ -134,6 +136,9 @@ struct Inheritance<'a> {
     /// Whether the class holds this one subobject of the instantiation.
     unique: bool,
     ambiguous_names: &'a HashSet<String>,
+    /// Every name a named base of the class declares. One not hiding the
+    /// inherited member makes it ambiguous.
+    class_names: &'a HashSet<String>,
     /// The members each concrete type has bound, by identifier.
     bound: &'a HashSet<(QualifiedName, String)>,
 }
@@ -176,7 +181,7 @@ impl FnAnalyzer<'_> {
             if reached.is_empty() {
                 continue;
             }
-            let subobjects = self.subobjects(derived, &instantiables);
+            let subobjects = self.subobjects(derived, &apis, &instantiables);
             let ambiguous_names = subobjects.ambiguous_names();
             for (base, path) in reached {
                 // A member any class on the way declares hides the inherited
@@ -191,6 +196,7 @@ impl FnAnalyzer<'_> {
                     declared,
                     unique: subobjects.is_unique(&base.concrete),
                     ambiguous_names: &ambiguous_names,
+                    class_names: &subobjects.class_names,
                     bound: &bound,
                 };
                 self.inherited_members(&inheritance, &apis, &mut members);
@@ -366,10 +372,16 @@ impl FnAnalyzer<'_> {
     /// Every instantiation subobject `class` holds. A conversion to one of
     /// them is ambiguous in C++ where there are two, whatever the access of
     /// the path to either, so every path counts.
-    fn subobjects(&self, class: &QualifiedName, instantiables: &[Instantiable<'_>]) -> Subobjects {
+    fn subobjects(
+        &self,
+        class: &QualifiedName,
+        apis: &ApiVec<FnPrePhase1>,
+        instantiables: &[Instantiable<'_>],
+    ) -> Subobjects {
         let mut subobjects = Subobjects::default();
         self.count_subobjects(
             class,
+            apis,
             instantiables,
             &mut subobjects,
             &mut HashSet::new(),
@@ -381,6 +393,7 @@ impl FnAnalyzer<'_> {
     fn count_subobjects(
         &self,
         class: &QualifiedName,
+        apis: &ApiVec<FnPrePhase1>,
         instantiables: &[Instantiable<'_>],
         subobjects: &mut Subobjects,
         shared: &mut HashSet<SharedBase>,
@@ -396,8 +409,17 @@ impl FnAnalyzer<'_> {
             {
                 continue;
             }
+            // Bases are known only for a class bindgen generated: a typedef
+            // may name an instantiation, an opaque class hides its bases.
+            if !is_generated_class(apis, &base.name) {
+                subobjects.unseen = true;
+                continue;
+            }
+            subobjects
+                .class_names
+                .extend(declared_names(apis, &base.name));
             path.push(base.name.clone());
-            self.count_subobjects(&base.name, instantiables, subobjects, shared, path);
+            self.count_subobjects(&base.name, apis, instantiables, subobjects, shared, path);
             path.pop();
         }
         for base in &reported.instantiations {
@@ -542,6 +564,8 @@ impl FnAnalyzer<'_> {
                 Some(InstantiationMemberWithheld::AmbiguousSubobject)
             } else if inheritance.ambiguous_names.contains(&member.name) {
                 Some(InstantiationMemberWithheld::AmbiguousName)
+            } else if inheritance.class_names.contains(&member.name) {
+                Some(InstantiationMemberWithheld::AmbiguousNameWithClass)
             } else if self.is_method_name_taken(derived, &rust_name) {
                 Some(InstantiationMemberWithheld::NameTaken)
             } else if matches!(member.kind, CppMethodKind::Static) {
@@ -666,6 +690,15 @@ fn bound_instantiation_members(apis: &ApiVec<FnPrePhase1>) -> HashSet<(Qualified
             _ => None,
         })
         .collect()
+}
+
+/// Whether `class` is a class bindgen generated, so one whose bases it
+/// reported.
+fn is_generated_class(apis: &ApiVec<FnPrePhase1>, class: &QualifiedName) -> bool {
+    apis.iter().any(|api| {
+        matches!(api, Api::Struct { name, analysis, .. }
+            if name.name == *class && !matches!(analysis.kind, TypeKind::Opaque))
+    })
 }
 
 /// Every member name `class` declares in C++, which hides an inherited one.

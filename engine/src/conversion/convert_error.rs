@@ -698,6 +698,8 @@ pub enum InstantiationMemberWithheld {
     AmbiguousSubobject,
     #[error("another base of this class which is a class template instantiation declares a member of the same name, so a call of it on this class is ambiguous in C++.")]
     AmbiguousName,
+    #[error("another base of this class declares a member of the same name, so a call of it on this class is ambiguous in C++.")]
+    AmbiguousNameWithClass,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
