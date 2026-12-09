@@ -12,7 +12,7 @@ use crate::conversion::ConversionTarget;
 use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace, NamespaceSpellings};
 use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
-    BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonOperator,
+    BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonFunction, ComparisonOperator,
     ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem,
     DiscoveredItemId, EnumRepresentation, ExceptionSpecification, ExceptionSpecifications,
     Explicitness, InstantiationKind, MemberFunctionTemplateInfo, MemberOverloadSetMemberInfo,
@@ -53,6 +53,19 @@ pub struct CppOriginalName(String);
 
 /// The C++ name of every call operator.
 pub const CALL_OPERATOR: &str = "operator()";
+
+/// How C++ names a comparison operator.
+pub const fn comparison_operator_cpp_name(operator: ComparisonOperator) -> &'static str {
+    match operator {
+        ComparisonOperator::Equal => "operator==",
+        ComparisonOperator::NotEqual => "operator!=",
+        ComparisonOperator::Less => "operator<",
+        ComparisonOperator::Greater => "operator>",
+        ComparisonOperator::LessEqual => "operator<=",
+        ComparisonOperator::GreaterEqual => "operator>=",
+        ComparisonOperator::ThreeWay => "operator<=>",
+    }
+}
 
 impl Display for CppOriginalName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -167,6 +180,14 @@ impl CppOriginalName {
     /// never becomes the name an API is known by.
     pub(crate) fn of_call_operator() -> Self {
         Self(CALL_OPERATOR.to_string())
+    }
+
+    /// The C++ name of a comparison operator, `operator==` and the like.
+    /// bindgen reports one under the identifier it generated it under,
+    /// `operator_eq` and the like, as [`Self::of_call_operator`] says of a
+    /// call operator.
+    pub(crate) fn of_comparison_operator(operator: ComparisonOperator) -> Self {
+        Self(comparison_operator_cpp_name(operator).to_string())
     }
 
     /// Work out what to call a Rust-side API given a C++-side name.
@@ -567,6 +588,9 @@ pub struct UnindexedParseCallbackResults {
     conversion_function_methods: HashMap<DiscoveredItemId, ConversionTarget>,
     /// The methods bindgen generated for call operators.
     call_operator_methods: HashSet<DiscoveredItemId>,
+    /// The functions and methods bindgen generated for comparison operators,
+    /// with the comparison each is and what a call of it may find.
+    comparison_functions: HashMap<DiscoveredItemId, ComparisonFunction>,
     ref_qualifiers: HashMap<DiscoveredItemId, RefQualifier>,
     /// Kept apart from `names`: a variable may share its name with a type in
     /// the same scope, and the index built from `names` answers one item per
@@ -582,6 +606,10 @@ pub struct UnindexedParseCallbackResults {
     member_attributes: HashMap<DiscoveredItemId, HashMap<String, MemberAddressFacts>>,
     conversion_functions: HashMap<DiscoveredItemId, Vec<ConversionFunction>>,
     call_operators: HashMap<DiscoveredItemId, Vec<CallOperator>>,
+    /// The comparison operators each class declares, as a member or a friend,
+    /// which bindgen generated nothing for.
+    ungenerated_comparison_operators:
+        HashMap<DiscoveredItemId, Vec<(ComparisonOperator, Visibility)>>,
     layouts: HashMap<DiscoveredItemId, TypeLayout>,
     /// Keyed by the named, non-inline namespaces the declarations are in,
     /// outermost first, and the name.
@@ -744,6 +772,12 @@ impl UnindexedParseCallbackResults {
             .filter_map(|(id, operators)| Some((self.qualified_name(*id)?, operators.clone())))
             .collect();
 
+        let ungenerated_comparison_operators = self
+            .ungenerated_comparison_operators
+            .iter()
+            .filter_map(|(id, operators)| Some((self.qualified_name(*id)?, operators.clone())))
+            .collect();
+
         ParseCallbackResults {
             results: self,
             exception_specifications_are_part_of_the_type,
@@ -757,6 +791,7 @@ impl UnindexedParseCallbackResults {
             member_attributes,
             conversion_functions,
             call_operators,
+            ungenerated_comparison_operators,
         }
     }
 
@@ -832,6 +867,7 @@ pub struct ParseCallbackResults {
     member_attributes: HashMap<QualifiedName, HashMap<String, MemberAddressFacts>>,
     conversion_functions: HashMap<QualifiedName, Vec<ConversionFunction>>,
     call_operators: HashMap<QualifiedName, Vec<CallOperator>>,
+    ungenerated_comparison_operators: HashMap<QualifiedName, Vec<(ComparisonOperator, Visibility)>>,
 }
 
 impl ParseCallbackResults {
@@ -994,6 +1030,21 @@ impl ParseCallbackResults {
     pub(crate) fn is_call_operator(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.call_operator_methods.contains(&id))
+    }
+
+    /// The comparison bindgen generated this function for, if it is a
+    /// comparison operator; `None` for any other function, one C++ itself
+    /// names `operator_eq` included.
+    pub(crate) fn comparison_operator(&self, name: &QualifiedName) -> Option<ComparisonOperator> {
+        self.comparison_function(name)
+            .map(|function| function.operator)
+    }
+
+    /// What bindgen reported of the comparison operator it generated this
+    /// function for, if it is one.
+    pub(crate) fn comparison_function(&self, name: &QualifiedName) -> Option<ComparisonFunction> {
+        self.id_by_name(name)
+            .and_then(|id| self.results.comparison_functions.get(&id).copied())
     }
 
     /// The class-key C++ defined a struct, class or union with.
@@ -1263,6 +1314,19 @@ impl ParseCallbackResults {
     /// Empty for a class which declares none.
     pub(crate) fn call_operators(&self, name: &QualifiedName) -> &[CallOperator] {
         self.call_operators
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// The comparison operators a class declares, as members or friends,
+    /// which bindgen generated nothing for, with the access of each, in
+    /// declaration order. `operator<=>` is always among them.
+    pub(crate) fn ungenerated_comparison_operators(
+        &self,
+        name: &QualifiedName,
+    ) -> &[(ComparisonOperator, Visibility)] {
+        self.ungenerated_comparison_operators
             .get(name)
             .map(Vec::as_slice)
             .unwrap_or_default()
@@ -1727,6 +1791,27 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 visibility: function.visibility,
                 generated: function.function.is_some(),
             });
+    }
+
+    fn denote_comparison_function(&self, id: DiscoveredItemId, function: ComparisonFunction) {
+        self.results
+            .borrow_mut()
+            .comparison_functions
+            .insert(id, function);
+    }
+
+    fn denote_ungenerated_comparison_operator(
+        &self,
+        parent: DiscoveredItemId,
+        operator: ComparisonOperator,
+        visibility: Visibility,
+    ) {
+        self.results
+            .borrow_mut()
+            .ungenerated_comparison_operators
+            .entry(parent)
+            .or_default()
+            .push((operator, visibility));
     }
 
     fn denote_call_operator(&self, parent: DiscoveredItemId, operator: CallOperatorInfo) {
