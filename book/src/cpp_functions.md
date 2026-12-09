@@ -344,7 +344,8 @@ constructor is not bound: the rest of its class or header is, and the
 generated code carries an explanation where it would have been. Naming one on
 its own in `generate!` is an error saying why. A Rust subclass cannot
 override a `consteval` virtual; a class declaring a pure one cannot be
-subclassed from Rust. `constexpr` functions are bound like any other.
+subclassed from Rust. A Rust subclass of a class with a `consteval` virtual is
+not exercised on MSVC. `constexpr` functions are bound like any other.
 
 ## Conversion operators
 
