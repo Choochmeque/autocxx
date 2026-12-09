@@ -726,6 +726,14 @@ impl CppEffectiveName {
         Self(crate::parse_callbacks::CALL_OPERATOR.to_string())
     }
 
+    /// A comparison operator's name, `operator==` and the like: what
+    /// `receiver.operator==(arg)` calls a member by.
+    pub(crate) fn of_comparison_operator(
+        operator: crate::vendored_bindgen::callbacks::ComparisonOperator,
+    ) -> Self {
+        Self(crate::parse_callbacks::comparison_operator_cpp_name(operator).to_string())
+    }
+
     /// `operator` and a conversion function's target type qualified from the
     /// global namespace, which names exactly the conversion functions to that
     /// type in a call written `receiver.operator T()`.

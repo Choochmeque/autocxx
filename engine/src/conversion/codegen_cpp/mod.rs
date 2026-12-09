@@ -37,7 +37,7 @@ use type_to_cpp::CppNameMap;
 
 use crate::conversion::analysis::fun::conversion_names::globally_qualified;
 use crate::conversion::analysis::fun::function_wrapper::{
-    DeclaredCppType, MemberSignature, TypeConversionPolicy,
+    DeclaredCppType, MemberSignature, NonMemberComparisonCall, TypeConversionPolicy,
 };
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
@@ -2203,6 +2203,56 @@ impl<'a> CppCodeGenerator<'a> {
                     false,
                 )
             }
+            // The analysis makes every such body a method's, so the operands
+            // are the receiver and the one argument.
+            CppFunctionBody::NonMemberComparison { operator, call } => {
+                let receiver = receiver.ok_or_else(|| {
+                    ConvertErrorFromCpp::ComparisonOperatorInexact("it has no receiver".to_string())
+                })?;
+                match call {
+                    NonMemberComparisonCall::Named {
+                        ns,
+                        class,
+                        signature,
+                    } => {
+                        let signature = signature.as_ref().ok_or_else(|| {
+                            ConvertErrorFromCpp::ComparisonOperatorInexact(
+                                "its signature was not analyzed".to_string(),
+                            )
+                        })?;
+                        let target = self.original_name_map.in_namespace(
+                            ns,
+                            crate::parse_callbacks::comparison_operator_cpp_name(*operator),
+                        );
+                        callee_declaration = self.typed_non_member_comparison_pointer(
+                            &target,
+                            &self.namespaced_name(class),
+                            signature,
+                        )?;
+                        (
+                            format!("{TYPED_CALLEE}({receiver}, {arg_list})"),
+                            String::new(),
+                            false,
+                        )
+                    }
+                    // Infix, so that argument-dependent lookup finds a hidden
+                    // friend.
+                    NonMemberComparisonCall::Infix => {
+                        let infix = crate::parse_callbacks::comparison_operator_cpp_name(*operator)
+                            .trim_start_matches("operator");
+                        (
+                            format!("({receiver}) {infix} ({arg_list})"),
+                            String::new(),
+                            false,
+                        )
+                    }
+                    NonMemberComparisonCall::Withheld(_) => {
+                        return Err(ConvertErrorFromCpp::ComparisonOperatorInexact(
+                            "it is withheld".to_string(),
+                        ))
+                    }
+                }
+            }
             // The receiver has already been converted to whatever C++ needs to
             // read a member off it, which for the `const T&` an accessor takes
             // is `(*autocxx_gen_this)`.
@@ -2495,6 +2545,29 @@ impl<'a> CppCodeGenerator<'a> {
         inexact: fn(String) -> ConvertErrorFromCpp,
     ) -> Result<String, ConvertErrorFromCpp> {
         let (ret, params) = self.exact_signature_types(signature, inexact)?;
+        Ok(if returns_function_pointer(signature) {
+            format!("auto (*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
+        } else {
+            format!("{ret} (*const {TYPED_CALLEE})({params}) = &::{target}; ")
+        })
+    }
+
+    /// As [`Self::typed_function_pointer`], a pointer to the comparison
+    /// operator `target`, whose first parameter is a reference to `class`,
+    /// `const` where `signature`'s receiver is, and whose others are
+    /// `signature`'s.
+    fn typed_non_member_comparison_pointer(
+        &self,
+        target: &str,
+        class: &str,
+        signature: &MemberSignature,
+    ) -> Result<String, ConvertErrorFromCpp> {
+        let (ret, params) =
+            self.exact_signature_types(signature, ConvertErrorFromCpp::ComparisonOperatorInexact)?;
+        let constness = if signature.is_const { "const " } else { "" };
+        let params = std::iter::once(format!("{constness}::{class}&"))
+            .chain((!params.is_empty()).then_some(params))
+            .join(", ");
         Ok(if returns_function_pointer(signature) {
             format!("auto (*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
         } else {

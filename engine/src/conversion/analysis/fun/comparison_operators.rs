@@ -1,0 +1,226 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! Comparison operators C++ declares outside a class, which autocxx binds as
+//! methods of the class their first parameter is.
+
+use indexmap::set::IndexSet as HashSet;
+use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
+
+use crate::conversion::analysis::pod::PodPhase;
+use crate::conversion::api::{Api, ApiName, Provenance};
+use crate::conversion::apivec::ApiVec;
+use crate::conversion::generated_names;
+use crate::conversion::type_helpers::{ptr_is_mut, unwrap_const};
+use crate::minisyn::FnArg;
+use crate::parse_callbacks::ParseCallbackResults;
+use crate::types::{make_ident, QualifiedName};
+
+use super::function_wrapper::{
+    CppFunctionBody, CppFunctionKind, NonMemberComparisonCall, NonMemberComparisonRefusal,
+};
+use super::signature_check::receiver_class;
+
+/// Make each non-member comparison operator bindgen generated a method of the
+/// class its first parameter is, where the APIs hold that class; drop the
+/// others, which nothing binds.
+///
+/// The method calls the operator through a pointer of its own type where a
+/// qualified name finds it, which selects exactly that declaration. A hidden
+/// friend has no such name: it is called as C++ code compares, `lhs == rhs`,
+/// only where that expression is certain to call it - the class declaring it
+/// is the first operand's, which converts to nothing, and nothing else of its
+/// comparison may be found instead - and withheld otherwise. So is one whose
+/// first operand is not an lvalue reference, which a receiver cannot stand
+/// for, and a `consteval` one, which no call at run time may name. The method
+/// is autocxx's own, no member of the class, so a deriving class inherits
+/// nothing from it.
+pub(super) fn attach_non_member_comparison_operators(
+    apis: ApiVec<PodPhase>,
+    parse_callback_results: &ParseCallbackResults,
+) -> ApiVec<PodPhase> {
+    let classes: HashSet<QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Struct { name, .. } => Some(name.name.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut taken: HashSet<QualifiedName> = apis.iter().map(|api| api.name().clone()).collect();
+    let mut results = ApiVec::new();
+    for api in apis.into_iter() {
+        let Api::Function {
+            name,
+            mut fun,
+            analysis,
+        } = api
+        else {
+            results.push(api);
+            continue;
+        };
+        // A member has a `this`, whether or not bindgen put it in an `impl`
+        // block, which it does not for a virtual one.
+        let Some(operator) = fun
+            .comparison_operator
+            .filter(|_| receiver_class(&fun).is_none())
+        else {
+            results.push(Api::Function {
+                name,
+                fun,
+                analysis,
+            });
+            continue;
+        };
+        let Some(first) = fun.inputs.first().and_then(|first| receiver(&first.0)) else {
+            continue;
+        };
+        let class_name = QualifiedName::from_type_path(&first.class);
+        if !classes.contains(&class_name) {
+            continue;
+        }
+        let lookup = parse_callback_results.comparison_function(&name.name);
+        let converts = !parse_callback_results
+            .conversion_functions(&class_name)
+            .is_empty();
+        let call = match (first.category, lookup) {
+            (_, Some(lookup)) if lookup.is_consteval => {
+                NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::Consteval)
+            }
+            (OperandCategory::LvalueReference, Some(lookup)) if lookup.nameable => {
+                NonMemberComparisonCall::Named {
+                    ns: name.name.get_namespace().clone(),
+                    class: class_name.clone(),
+                    signature: None,
+                }
+            }
+            (OperandCategory::LvalueReference, Some(lookup))
+                if !lookup.declared_in_operand_class =>
+            {
+                NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::FriendOfAnotherClass)
+            }
+            (OperandCategory::LvalueReference, Some(_)) if converts => {
+                NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::FirstOperandConverts)
+            }
+            (OperandCategory::LvalueReference, Some(lookup)) if !lookup.contested => {
+                NonMemberComparisonCall::Infix
+            }
+            (OperandCategory::LvalueReference, _) => {
+                NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::Contested)
+            }
+            (OperandCategory::Other, _) => NonMemberComparisonCall::Withheld(
+                NonMemberComparisonRefusal::FirstOperandNotAnLvalueReference,
+            ),
+        };
+        let stem =
+            generated_names::member_item(class_name.get_final_item(), &fun.ident.to_string());
+        let mut ident = stem.clone();
+        let mut suffix = 1;
+        while !taken.insert(QualifiedName::new(
+            class_name.get_namespace(),
+            make_ident(&ident),
+        )) {
+            ident = generated_names::numbered(&stem, suffix);
+            suffix += 1;
+        }
+        let rest = fun.inputs.iter().skip(1).cloned();
+        fun.inputs = std::iter::once(FnArg::from(first.this))
+            .chain(rest)
+            .collect();
+        fun.provenance = Provenance::SynthesizedOther;
+        fun.self_ty = Some(class_name.clone());
+        fun.synthesized_this_type = Some(class_name.clone());
+        fun.synthetic_cpp = Some((
+            CppFunctionBody::NonMemberComparison { operator, call },
+            CppFunctionKind::Method,
+        ));
+        results.push(Api::Function {
+            name: ApiName::new_with_cpp_name(
+                class_name.get_namespace(),
+                make_ident(ident),
+                name.cpp_name_if_present().cloned(),
+            ),
+            fun,
+            analysis,
+        });
+    }
+    results
+}
+
+/// How a comparison operator's first parameter takes its class.
+#[derive(Clone, Copy)]
+enum OperandCategory {
+    LvalueReference,
+    /// By value or by rvalue reference.
+    Other,
+}
+
+/// A comparison operator's first parameter, as the receiver of a method.
+struct FirstOperand {
+    class: TypePath,
+    category: OperandCategory,
+    /// The `this` parameter a method of the class takes in its place.
+    this: syn::FnArg,
+}
+
+/// The class a comparison operator's first parameter is, by value or by
+/// reference, with the `this` a method of that class takes in its place:
+/// through a pointer to `const` for a parameter by `const` reference or by
+/// value, a pointer to mutable for any other reference. `None` for anything
+/// else.
+fn receiver(first: &syn::FnArg) -> Option<FirstOperand> {
+    let syn::FnArg::Typed(pt) = first else {
+        return None;
+    };
+    let Type::Path(typ) = pt.ty.as_ref() else {
+        return None;
+    };
+    let last = typ.path.segments.last()?;
+    let (class, mutable, category) = if last.ident == "__bindgen_marker_Reference"
+        || last.ident == "__bindgen_marker_RValueReference"
+    {
+        let PathArguments::AngleBracketed(args) = &last.arguments else {
+            return None;
+        };
+        let Some(GenericArgument::Type(Type::Ptr(ptr))) = args.args.first() else {
+            return None;
+        };
+        let pointee = match ptr.elem.as_ref() {
+            Type::Path(pointee) => unwrap_const(pointee).unwrap_or(&ptr.elem),
+            other => other,
+        };
+        let Type::Path(class) = pointee else {
+            return None;
+        };
+        let category = if last.ident == "__bindgen_marker_Reference" {
+            OperandCategory::LvalueReference
+        } else {
+            OperandCategory::Other
+        };
+        (class.clone(), ptr_is_mut(&ptr.mutability), category)
+    } else {
+        (typ.clone(), false, OperandCategory::Other)
+    };
+    if class
+        .path
+        .segments
+        .iter()
+        .any(|segment| segment.ident.to_string().starts_with("__bindgen_marker"))
+    {
+        return None;
+    }
+    let this: syn::FnArg = if mutable {
+        parse_quote! { this: *mut #class }
+    } else {
+        parse_quote! { this: *const #class }
+    };
+    Some(FirstOperand {
+        class,
+        category,
+        this,
+    })
+}

@@ -28,7 +28,7 @@ use crate::types::{Namespace, QualifiedName};
 use crate::vendored_bindgen::callbacks::{Explicitness, Visibility as CppVisibility};
 
 use super::{conversion_names, ArgumentAnalysis, FnAnalyzer, FnKind, Inheritance, MethodKind};
-use crate::parse_callbacks::CALL_OPERATOR;
+use crate::parse_callbacks::{comparison_operator_cpp_name, CALL_OPERATOR};
 
 /// The checks for one function.
 #[derive(Clone, Debug)]
@@ -173,7 +173,10 @@ pub(super) fn member_key(name: &ApiName, fun: &FuncToConvert) -> String {
     match &fun.conversion_target {
         Some(target) => format!("operator {}", conversion_names::compact(&target.canonical)),
         None if fun.is_call_operator => CALL_OPERATOR.to_string(),
-        None => name.cpp_name().to_string_for_cpp_generation().to_string(),
+        None => match fun.comparison_operator {
+            Some(operator) => comparison_operator_cpp_name(operator).to_string(),
+            None => name.cpp_name().to_string_for_cpp_generation().to_string(),
+        },
     }
 }
 
