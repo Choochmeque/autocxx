@@ -1,0 +1,294 @@
+Subject: Report `consteval` functions through `ParseCallbacks`
+
+C++20 lets a function be declared `consteval`, an immediate function. Every
+call of one must be a constant expression; its address may be taken only
+inside one. bindgen generates such a function as it does a `constexpr` or an
+ordinary one: nothing in its output tells them apart. A consumer which calls
+a generated function from C++ of its own with arguments known only at run
+time, or which takes its address, then writes C++ that does not compile.
+
+libclang has no query for it. libclang's pretty-printer
+(`clang_getCursorPrettyPrinted`, libclang 7 and later) writes a declaration
+from the AST, so it keeps a `consteval` spelled through a macro. It writes
+every decl-specifier ahead of the type and the declarator. With
+`CXPrintingPolicy_TerseOutput` it writes no body. Only that leading run is read:
+attribute groups, `explicit` with or without its condition and the other
+function specifiers are passed over; reading stops at the first word which is
+none of them. The word `consteval` in a parameter name, a default argument, a
+trailing return type, an exception specification or a requires-clause is
+therefore never taken for the specifier. Before C++20 `consteval` is an
+ordinary identifier, which in that leading run can only be the name of the
+return type; a function whose return type names it is not taken for an
+immediate one.
+
+Record the fact at parse time. Report it through an additive
+`ParseCallbacks::denote_consteval_function`, as well as on
+`TemplateMemberFunctionInfo` for a member of a class template, which bindgen
+reports without generating it. The generated code is unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -618,6 +618,15 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// are called differently: `s.f(x)` passes `s` as the object parameter.
+     fn denote_explicit_object_member(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report that a C++ function is `consteval`, an immediate function.
++    ///
++    /// Only a constant expression may call one or take its address, so a
++    /// consumer which calls it from code of its own, with arguments known
++    /// only at run time, or which takes its address, writes C++ that does not
++    /// compile. Nothing bindgen generates for it tells it apart from a
++    /// `constexpr` or an ordinary function.
++    fn denote_consteval_function(&self, _id: DiscoveredItemId) {}
++
+     /// Report one member function a class declares, with the attributes on
+     /// it, as [`Self::denote_namespace_scope_overload_set_member`] does for a
+     /// namespace member: `&C::f` is refused for the same attributes.
+@@ -1148,6 +1157,11 @@ pub struct TemplateMemberFunctionInfo<'a> {
+     /// arguments in the signature.
+     pub explicit_object: bool,
+ 
++    /// Whether the member is `consteval`, as
++    /// [`ParseCallbacks::denote_consteval_function`] reports for a function
++    /// bindgen did generate.
++    pub is_consteval: bool,
++
+     /// Whether the member is declared `volatile`, as
+     /// [`ParseCallbacks::denote_volatile_member`] reports for one bindgen did
+     /// generate.
+--- a/clang.rs
++++ b/clang.rs
+@@ -183,6 +183,24 @@ impl Cursor {
+         }
+     }
+ 
++    /// The declaration this cursor refers to as libclang's pretty-printer
++    /// writes it from the AST, without a function's body or a class's
++    /// members.
++    pub(crate) fn terse_pretty_printed(&self) -> String {
++        unsafe {
++            let policy = clang_getCursorPrintingPolicy(self.x);
++            clang_PrintingPolicy_setProperty(
++                policy,
++                CXPrintingPolicy_TerseOutput,
++                1,
++            );
++            let printed =
++                cxstring_into_string(clang_getCursorPrettyPrinted(self.x, policy));
++            clang_PrintingPolicy_dispose(policy);
++            printed
++        }
++    }
++
+     /// Get this cursor's referent's display name.
+     ///
+     /// This is not necessarily a valid identifier. It includes extra
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -7010,6 +7010,11 @@ impl CodeGenerator for Function {
+                 cb.denote_explicit_object_member(discovered_id);
+             });
+         }
++        if self.is_consteval() {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_consteval_function(discovered_id);
++            });
++        }
+         if self.is_volatile() {
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_volatile_member(discovered_id);
+@@ -9015,6 +9020,7 @@ pub(crate) mod utils {
+                 deprecation: function.deprecation(),
+                 ref_qualifier: function.ref_qualifier(),
+                 explicit_object: function.explicit_object(),
++                is_consteval: function.is_consteval(),
+                 is_volatile: function.is_volatile(),
+                 signature: writable.then_some(
+                     crate::callbacks::TemplateMemberFunctionSignature {
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -487,6 +487,127 @@ mod explicit_object_parameter_tests {
+     }
+ }
+ 
++/// Whether a function is declared `consteval`.
++///
++/// libclang has no query for it. Its pretty-printer writes the declaration
++/// from the AST, so a keyword spelled through a macro is there as well. It
++/// writes every decl-specifier ahead of the type and the declarator.
++/// Before C++20 `consteval` is an identifier, which a decl-specifier can only
++/// be as the name of the return type, so a return type which names it rules
++/// the keyword out.
++fn is_consteval_function(cursor: &clang::Cursor) -> bool {
++    specifiers_have_consteval(&cursor.terse_pretty_printed()) &&
++        !cursor
++            .ret_type()
++            .is_some_and(|ty| names_consteval(&ty.spelling()))
++}
++
++/// Whether `text` has the identifier `consteval` in it.
++fn names_consteval(text: &str) -> bool {
++    text.split(|c: char| !is_identifier_char(c))
++        .any(|word| word == "consteval")
++}
++
++fn is_identifier_char(c: char) -> bool {
++    c == '_' || c.is_alphanumeric()
++}
++
++/// Whether a declaration as libclang's pretty-printer writes it has
++/// `consteval` among the specifiers in front of its type: attribute groups,
++/// `explicit` with or without a condition and the keywords below. The
++/// parameters, a trailing return type, an exception specification and a
++/// requires-clause all come after the type; none of them is read.
++fn specifiers_have_consteval(printed: &str) -> bool {
++    const SPECIFIERS: &[&str] = &[
++        "static",
++        "extern",
++        "inline",
++        "__inline",
++        "__inline__",
++        "__forceinline",
++        "virtual",
++        "constexpr",
++        "constinit",
++        "friend",
++        "explicit",
++    ];
++    let mut rest = printed.trim_start();
++    loop {
++        if rest.starts_with("[[") {
++            match skip_group(rest) {
++                Some(after) => rest = after.trim_start(),
++                None => return false,
++            }
++            continue;
++        }
++        let end = rest
++            .find(|c: char| !is_identifier_char(c))
++            .unwrap_or(rest.len());
++        let Some((word, after)) = rest.split_at_checked(end) else {
++            return false;
++        };
++        let after = after.trim_start();
++        let takes_group = matches!(
++            word,
++            "__attribute__" | "__declspec" | "alignas" | "explicit"
++        );
++        if word == "consteval" {
++            return true;
++        }
++        rest = if takes_group && after.starts_with('(') {
++            match skip_group(after) {
++                Some(after) => after.trim_start(),
++                None => return false,
++            }
++        } else if SPECIFIERS.contains(&word) {
++            after
++        } else {
++            return false;
++        };
++    }
++}
++
++#[cfg(test)]
++mod consteval_tests {
++    use super::{names_consteval, specifiers_have_consteval};
++
++    #[test]
++    fn printed_reading() {
++        let read = specifiers_have_consteval;
++        assert!(read("consteval int f(int x)"));
++        assert!(read("static consteval int g()"));
++        assert!(read("consteval S(int)"));
++        assert!(read("consteval explicit(true) S(int)"));
++        assert!(read("explicit(true) consteval S(int)"));
++        assert!(read("virtual consteval int b() const"));
++        assert!(read("[[nodiscard(\"a \\\" ]] b\")]] static consteval int a()"));
++        assert!(read(
++            "[[nodiscard(\"\")]] __attribute__((unused)) static inline consteval int e()"
++        ));
++        assert!(read("consteval operator int() const"));
++        assert!(!read("constexpr int h() const"));
++        assert!(!read("[[deprecated(\"consteval\")]] int k()"));
++        assert!(!read("int f(int consteval)"));
++        assert!(!read("int g(int x = consteval) noexcept(consteval > 0)"));
++        assert!(!read("auto f() -> consteval"));
++        assert!(!read("int consteval_count()"));
++        assert!(!read("decltype(consteval) f()"));
++        assert!(!read("[[unclosed consteval int f()"));
++        assert!(!read("é consteval int f()"));
++        assert!(!read(""));
++    }
++
++    #[test]
++    fn return_type_reading() {
++        assert!(names_consteval("consteval"));
++        assert!(names_consteval("const consteval *"));
++        assert!(names_consteval("std::vector<consteval>"));
++        assert!(!names_consteval("int"));
++        assert!(!names_consteval("consteval_t"));
++        assert!(!names_consteval(""));
++    }
++}
++
+ /// Extra C++ facts autocxx needs which vanilla bindgen does not record.
+ #[derive(Debug)]
+ pub(crate) struct AutocxxFuncInfo {
+@@ -502,6 +623,8 @@ pub(crate) struct AutocxxFuncInfo {
+     ref_qualifier: RefQualifier,
+     /// What C++ said about the exceptions the function allows.
+     exception_specifications: ExceptionSpecifications,
++    /// Whether the function is `consteval`.
++    consteval: bool,
+     /// Whether the first parameter is a C++23 explicit object parameter.
+     explicit_object: bool,
+     /// Whether the member function is declared `volatile`.
+@@ -518,6 +641,7 @@ impl AutocxxFuncInfo {
+         is_defaulted: bool,
+         ref_qualifier: RefQualifier,
+         exception_specifications: ExceptionSpecifications,
++        consteval: bool,
+         explicit_object: bool,
+         volatile: bool,
+         defaulted_parameters: usize,
+@@ -529,6 +653,7 @@ impl AutocxxFuncInfo {
+             is_defaulted,
+             ref_qualifier,
+             exception_specifications,
++            consteval,
+             explicit_object,
+             volatile,
+             defaulted_parameters,
+@@ -565,6 +690,11 @@ impl AutocxxFuncInfo {
+         self.exception_specifications
+     }
+ 
++    /// Whether the function is `consteval`.
++    pub fn is_consteval(&self) -> bool {
++        self.consteval
++    }
++
+     /// Whether the first parameter is a C++23 explicit object parameter.
+     pub fn explicit_object(&self) -> bool {
+         self.explicit_object
+@@ -747,6 +877,11 @@ impl Function {
+         self.autocxx.exception_specifications()
+     }
+ 
++    /// Whether this function is `consteval`, an immediate function.
++    pub fn is_consteval(&self) -> bool {
++        self.autocxx.is_consteval()
++    }
++
+     /// Whether this member function's first parameter is a C++23 explicit
+     /// object parameter, `this Self& self`.
+     pub fn explicit_object(&self) -> bool {
+@@ -1518,6 +1653,7 @@ impl ClangSubItemParser for Function {
+                     cursor.cur_type().canonical_type().exception_specification(),
+                 ),
+             },
++            is_consteval_function(&cursor),
+             (cursor.kind() == CXCursor_CXXMethod || is_conversion_function) &&
+                 has_explicit_object_parameter(&cursor),
+             (cursor.kind() == CXCursor_CXXMethod || is_conversion_function) &&
