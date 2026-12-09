@@ -552,7 +552,7 @@ pub enum ConvertErrorFromCpp {
     CallOperatorNotBound(#[source] Box<Self>),
     #[error("autocxx does not let a Rust subclass override a call operator: the C++ peer class would have to declare it as `operator()`, which autocxx does not write. The subclass gets no override for it, and the superclass's own implementation stands where it has one.")]
     OverrideOfCallOperator,
-    #[error("C++ declares {0} here, and bindgen generated no function for it, so autocxx has nothing to bind: it is deleted, or bindgen declined it. Add a named C++ method which does what the operator does, and bind that instead.")]
+    #[error("C++ declares {0} here, and bindgen generated no function for it, so autocxx has nothing to bind: it is deleted or unavailable, or bindgen declined it. Add a named C++ method which does what the operator does, and bind that instead.")]
     ComparisonOperator(String),
     #[error("C++ declares {operator} here, which autocxx cannot bind: {reason} Add a named C++ method which does what the operator does, and bind that instead.")]
     ComparisonOperatorNotBound {
@@ -566,6 +566,14 @@ pub enum ConvertErrorFromCpp {
     ComparisonFirstOperandNotAnLvalueReference,
     #[error("It is a friend defined in the class, which only argument-dependent lookup finds, so autocxx could call it only as C++ code compares, and C++ declares another function of this comparison over the class, or a member of it in a base, which that comparison may call instead.")]
     HiddenFriendComparisonContested,
+    #[error("It is a friend defined in a class, which only argument-dependent lookup finds, declared in another class than the one its first operand is. That lookup searches the classes of the operands, so the comparison C++ code writes need not call it.")]
+    HiddenFriendComparisonOfAnotherClass,
+    #[error("It is a friend defined in the class, which only argument-dependent lookup finds, so autocxx could call it only as C++ code compares. The class declares a conversion function, so that comparison also considers the built-in comparisons of the value the class converts to.")]
+    HiddenFriendComparisonOfConvertingClass,
+    #[error("It is consteval: C++ calls an immediate function with constant arguments only, never taking its address outside a constant expression, so nothing called at run time may call it.")]
+    ConstevalComparisonOperator,
+    #[error("It is deleted or unavailable, so nothing may call it.")]
+    UnavailableComparisonOperator,
     #[error("It takes a class by value, and autocxx hands a comparison operator its operands by reference only.")]
     ComparisonOperandByValue,
     #[error("autocxx calls a comparison operator through a pointer of its exact type, and cannot here: {0}.")]

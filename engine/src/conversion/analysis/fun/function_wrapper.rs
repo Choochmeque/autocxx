@@ -1157,6 +1157,15 @@ pub enum NonMemberComparisonRefusal {
     /// A hidden friend, which only `lhs == rhs` can call, beside another
     /// function of its comparison which that expression may find instead.
     Contested,
+    /// A hidden friend declared in another class than its first operand's,
+    /// which argument-dependent lookup on the operands need not search.
+    FriendOfAnotherClass,
+    /// A hidden friend of a class with a conversion function, beside which
+    /// `lhs == rhs` considers the built-in comparisons of the converted value.
+    FirstOperandConverts,
+    /// `consteval`: called with constant arguments only, its address never
+    /// taken outside a constant expression.
+    Consteval,
 }
 
 /// Why a member function's type has no exact spelling.

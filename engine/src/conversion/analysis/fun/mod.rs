@@ -4777,7 +4777,19 @@ impl<'a> FnAnalyzer<'a> {
             // are fine, and are handled by forcing a C++ wrapper below.
             set_ignore_reason(ConvertErrorFromCpp::RValueRefQualifiedMethod);
         } else if matches!(fun.is_deleted, Some(Explicitness::Deleted)) {
-            set_ignore_reason(ConvertErrorFromCpp::Deleted);
+            // bindgen reports an unavailable comparison operator as deleted.
+            set_ignore_reason(if fun.comparison_operator.is_some() {
+                ConvertErrorFromCpp::UnavailableComparisonOperator
+            } else {
+                ConvertErrorFromCpp::Deleted
+            });
+        } else if fun.comparison_operator.is_some()
+            && self
+                .parse_callback_results
+                .comparison_function(&name.name)
+                .is_some_and(|function| function.is_consteval)
+        {
+            set_ignore_reason(ConvertErrorFromCpp::ConstevalComparisonOperator);
         } else if let Some(operator) = fun
             .comparison_operator
             .filter(|_| self.withheld_comparison_operators.contains(&name.name))
@@ -4800,6 +4812,15 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 NonMemberComparisonRefusal::Contested => {
                     ConvertErrorFromCpp::HiddenFriendComparisonContested
+                }
+                NonMemberComparisonRefusal::FriendOfAnotherClass => {
+                    ConvertErrorFromCpp::HiddenFriendComparisonOfAnotherClass
+                }
+                NonMemberComparisonRefusal::FirstOperandConverts => {
+                    ConvertErrorFromCpp::HiddenFriendComparisonOfConvertingClass
+                }
+                NonMemberComparisonRefusal::Consteval => {
+                    ConvertErrorFromCpp::ConstevalComparisonOperator
                 }
             });
         } else if fun.comparison_operator.is_some()

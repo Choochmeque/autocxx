@@ -33,10 +33,13 @@ use super::signature_check::receiver_class;
 /// The method calls the operator through a pointer of its own type where a
 /// qualified name finds it, which selects exactly that declaration. A hidden
 /// friend has no such name: it is called as C++ code compares, `lhs == rhs`,
-/// where nothing else of its comparison may be found instead, and withheld
-/// otherwise. So is one whose first operand is not an lvalue reference, which
-/// a receiver cannot stand for. The method is autocxx's own, no member of the
-/// class, so a deriving class inherits nothing from it.
+/// only where that expression is certain to call it - the class declaring it
+/// is the first operand's, which converts to nothing, and nothing else of its
+/// comparison may be found instead - and withheld otherwise. So is one whose
+/// first operand is not an lvalue reference, which a receiver cannot stand
+/// for, and a `consteval` one, which no call at run time may name. The method
+/// is autocxx's own, no member of the class, so a deriving class inherits
+/// nothing from it.
 pub(super) fn attach_non_member_comparison_operators(
     apis: ApiVec<PodPhase>,
     parse_callback_results: &ParseCallbackResults,
@@ -81,13 +84,27 @@ pub(super) fn attach_non_member_comparison_operators(
             continue;
         }
         let lookup = parse_callback_results.comparison_function(&name.name);
+        let converts = !parse_callback_results
+            .conversion_functions(&class_name)
+            .is_empty();
         let call = match (first.category, lookup) {
+            (_, Some(lookup)) if lookup.is_consteval => {
+                NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::Consteval)
+            }
             (OperandCategory::LvalueReference, Some(lookup)) if lookup.nameable => {
                 NonMemberComparisonCall::Named {
                     ns: name.name.get_namespace().clone(),
                     class: class_name.clone(),
                     signature: None,
                 }
+            }
+            (OperandCategory::LvalueReference, Some(lookup))
+                if !lookup.declared_in_operand_class =>
+            {
+                NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::FriendOfAnotherClass)
+            }
+            (OperandCategory::LvalueReference, Some(_)) if converts => {
+                NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::FirstOperandConverts)
             }
             (OperandCategory::LvalueReference, Some(lookup)) if !lookup.contested => {
                 NonMemberComparisonCall::Infix
