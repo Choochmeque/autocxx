@@ -12,10 +12,12 @@ use crate::code_checkers::{
     make_checks, make_error_finder, make_string_absence_finder, make_string_finder,
 };
 use autocxx_integration_tests::{
-    directives_from_lists, make_msvc_warning_scope, run_test, run_test_ex,
+    directives_from_lists, do_run_test_manual, make_msvc_warning_scope, run_test, run_test_ex,
 };
 use indoc::indoc;
+use proc_macro2::Span;
 use quote::quote;
+use syn::Token;
 
 /// The text a withheld form's note gives where another declaration of the
 /// name may be selected instead.
@@ -512,28 +514,68 @@ fn test_omit_default_arguments_beside_a_using_declaration() {
     );
 }
 
-/// A form is as unsafe as the function it shortens: the argument it leaves
-/// out may be the one that made the full function unsafe.
+/// A form is unsafe for what it passes, as any function is: one leaving out
+/// every raw pointer is safe, one keeping a raw pointer is not.
 #[test]
-fn test_omit_default_arguments_keeps_unsafety() {
+fn test_omit_default_arguments_unsafety_of_their_own() {
     let hdr = indoc! {"
         #include <cstdint>
         inline int32_t peek(const int32_t* p = nullptr) { return p ? *p : -1; }
+        inline int32_t poke(const int32_t* p, int32_t add = 1) { return *p + add; }
+        class Path {
+        public:
+            Path(const char* s = nullptr, int32_t n = 0) : len(s ? n : -1) {}
+            int32_t get() const { return len; }
+        private:
+            int32_t len;
+        };
     "};
     let rs = quote! {
-        assert_eq!(unsafe { ffi::peek_omit1() }, -1);
+        assert_eq!(ffi::peek_omit1(), -1);
+        let value = 4;
+        assert_eq!(unsafe { ffi::poke_omit1(&value) }, 5);
+        assert_eq!(ffi::Path::new_omit2().within_unique_ptr().get(), -1);
     };
     run_test_ex(
         "",
         hdr,
         rs,
-        directives_from_lists(&["peek"], &[], None),
+        directives_from_lists(&["peek", "poke", "Path"], &[], None),
         None,
-        Some(make_checks(vec![make_string_finder(vec![
-            "unsafe fn peek_omit1".to_string(),
-        ])])),
+        Some(make_checks(vec![
+            make_string_finder(vec!["unsafe fn poke_omit1".to_string()]),
+            make_string_absence_finder(vec!["unsafe fn peek_omit1".to_string()]),
+        ])),
         None,
     );
+}
+
+/// Without a `safety!` directive every form is unsafe, as every function is.
+#[test]
+fn test_omit_default_arguments_unsafe_policy() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t peek(const int32_t* p = nullptr) { return p ? *p : -1; }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp!(
+            #hexathorpe include "input.h"
+            generate!("peek")
+        );
+        fn main() {
+            assert_eq!(unsafe { ffi::peek_omit1() }, -1);
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_string_finder(vec!["unsafe fn peek_omit1".to_string()])),
+    )
+    .expect("builds and runs");
 }
 
 /// A namespace is a module, so a withheld form's stub does not take its name.
