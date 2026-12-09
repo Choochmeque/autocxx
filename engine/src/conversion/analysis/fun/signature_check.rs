@@ -17,7 +17,7 @@
 //! set, so a check is made only where nothing else can be meant by the name,
 //! and none is made wherever that is not established.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use syn::{GenericArgument, PathArguments, Type};
 
@@ -162,6 +162,21 @@ pub(super) fn bindgen_declaration_counts<'a>(
             .or_default() += 1;
     }
     counts
+}
+
+/// Each name in each namespace and class under which bindgen declared a
+/// `consteval` function, keyed as [`bindgen_declaration_counts`] keys them.
+pub(super) fn bindgen_consteval_declarations<'a>(
+    functions: impl Iterator<Item = (&'a ApiName, &'a FuncToConvert)>,
+) -> HashSet<(DeclarationScope, String)> {
+    functions
+        .filter(|(name, fun)| {
+            matches!(fun.provenance, Provenance::Bindgen)
+                && fun.is_consteval
+                && name.cpp_name_if_present().is_some()
+        })
+        .map(|(name, fun)| (declaration_scope(name, fun), member_key(name, fun)))
+        .collect()
 }
 
 /// The C++ name a member is declared under, as counting, hiding and overload
@@ -369,6 +384,9 @@ impl FnAnalyzer<'_> {
     ) -> bool {
         let found = self.parse_callback_results.namespace_scope_name(ns, name);
         !found.has_consteval
+            && !self
+                .consteval_declarations
+                .contains(&(DeclarationScope::Namespace(ns.clone()), name.to_string()))
             && found
                 .attributes
                 .iter()
@@ -383,15 +401,19 @@ impl FnAnalyzer<'_> {
         class: &QualifiedName,
         name: &str,
     ) -> bool {
-        self.parse_callback_results
-            .member_address_facts(class, name)
-            .is_none_or(|facts| {
-                !facts.has_consteval
-                    && facts
-                        .attributes
-                        .iter()
-                        .all(|attribute| leaves_the_address_alone(attribute))
-            })
+        !self
+            .consteval_declarations
+            .contains(&(DeclarationScope::Class(class.clone()), name.to_string()))
+            && self
+                .parse_callback_results
+                .member_address_facts(class, name)
+                .is_none_or(|facts| {
+                    !facts.has_consteval
+                        && facts
+                            .attributes
+                            .iter()
+                            .all(|attribute| leaves_the_address_alone(attribute))
+                })
     }
 
     /// Whether `class`, or any class it derives from, has a member function

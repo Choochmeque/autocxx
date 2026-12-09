@@ -321,6 +321,8 @@ pub struct TemplateMemberFunction {
     /// Whether the member takes a C++23 explicit object parameter, which is
     /// then the first of the signature's arguments.
     pub(crate) explicit_object: bool,
+    /// Whether C++ declared the member `consteval`.
+    pub(crate) is_consteval: bool,
     /// Whether C++ declared the member `volatile`.
     pub(crate) is_volatile: bool,
     /// The signature, for a member whose signature names none of the
@@ -583,6 +585,7 @@ pub struct UnindexedParseCallbackResults {
     deprecations: HashMap<DiscoveredItemId, Deprecation>,
     exception_specifications: HashMap<DiscoveredItemId, ExceptionSpecifications>,
     explicit_object_members: HashSet<DiscoveredItemId>,
+    consteval_functions: HashSet<DiscoveredItemId>,
     volatile_members: HashSet<DiscoveredItemId>,
     default_arguments: HashMap<DiscoveredItemId, usize>,
     parameter_names: HashMap<DiscoveredItemId, Vec<Option<String>>>,
@@ -998,6 +1001,12 @@ impl ParseCallbackResults {
     pub(crate) fn is_explicit_object_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.explicit_object_members.contains(&id))
+    }
+
+    /// Whether C++ declared a function bindgen generated `consteval`.
+    pub(crate) fn is_consteval_function(&self, name: &QualifiedName) -> bool {
+        self.id_by_name(name)
+            .is_some_and(|id| self.results.consteval_functions.contains(&id))
     }
 
     /// How many trailing parameters of a function bindgen generated have a
@@ -1534,6 +1543,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         self.results.borrow_mut().explicit_object_members.insert(id);
     }
 
+    fn denote_consteval_function(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().consteval_functions.insert(id);
+    }
+
     fn denote_volatile_member(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().volatile_members.insert(id);
     }
@@ -1723,6 +1736,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 deprecation: member.deprecation.cloned(),
                 ref_qualifier: member.ref_qualifier,
                 explicit_object: member.explicit_object,
+                is_consteval: member.is_consteval,
                 is_volatile: member.is_volatile,
                 signature: member.signature.map(|signature| TemplateMemberSignature {
                     arguments: signature.arguments.to_vec(),
