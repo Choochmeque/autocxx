@@ -559,10 +559,15 @@ with your own. The three lines above are all it takes where the class's
 
 A comparison operator declared outside the class - a friend, a hidden friend
 defined inside the class or a function at namespace scope - is bound as a
-method of the class its first parameter is, by value or by reference, where
-that class is generated. The binding compares the two operands with the
-operator expression, `a != b`, which finds a hidden friend as C++ code does. A
-comparison operator whose first parameter is anything else is not bound.
+method of the class its first parameter is, by reference, where that class is
+generated. Each binding calls exactly the declaration it is named for: a
+member, or a function C++ also declares at namespace scope, through a pointer
+of its own type. A hidden friend has no name to take a pointer to, so its
+binding compares the two operands with the operator expression, `a != b`, as
+C++ code does; it is bound only where C++ declares no other operator of its
+kind over the class, or as a member of a base, which that expression could
+call instead. A comparison operator whose first parameter is anything else is
+not bound.
 
 Several comparison operators of one kind in one class, such as `operator==`
 taking the class beside one taking an integer, are numbered as
@@ -572,7 +577,8 @@ outside it, each binding's doc comment saying which one it calls.
 The binding takes the receiver as any method does: by `&self` for a `const`
 operator and by `Pin<&mut Self>` otherwise. The result need not be `bool`. A
 defaulted operator, C++20's `bool operator==(const T&) const = default;`, is
-bound too. Only the operators C++ declares are bound: C++20 also rewrites `a !=
+bound too, unless C++ defines it as deleted, as it does where a member has no
+such comparison. Only the operators C++ declares are bound: C++20 also rewrites `a !=
 b` from `operator==` and `a < b` from `operator<=>`, which autocxx does not.
 `throws!` names a comparison operator by its C++ name:
 `throws!("Version::operator<")`.
@@ -580,12 +586,17 @@ b` from `operator==` and `a < b` from `operator<=>`, which autocxx does not.
 The generated code carries a note where a comparison operator is not bound:
 
 * under the name its binding would have had, for one autocxx cannot bind - a
-  deleted one, one declared `volatile` or one returning a reference beside a
-  parameter taken by reference - saying why;
+  deleted one, one declared `volatile`, one returning a reference beside a
+  parameter taken by reference, one taking a class by value, or a hidden
+  friend beside another operator of its kind - saying why;
 * under the next free numbered name, for one whose name a method the class
   declares already has: a C++ method called `operator_eq` keeps its name;
-* under `operator_cmp`, for `operator<=>`, which returns a class of the
-  standard library.
+* under `operator_cmp`, for `operator<=>`, which autocxx does not bind.
+
+A binding refers to the operator it calls, as every binding refers to its
+function. To leave out one C++ declares and never defines, name it in
+`block_functions!` as you would any function:
+`block_functions!("Version::operator<")`.
 
 A private or protected comparison operator, a comparison operator template and
 a comparison operator of a class template are neither bound nor noted. A Rust
