@@ -136,9 +136,81 @@ fn main() {
 
 ## Default parameters
 
-Are not yet supported[^default].
+A function whose last parameters have default arguments is bound with every
+argument, and also once for each number of those arguments you may leave out:
+`f_omit1` takes all but the last argument, `f_omit2` all but the last two, and
+so on. C++ supplies what is left out, exactly as at any call written in C++, so
+a default may be a temporary, a move-only value or a call, and is evaluated
+afresh each time.
 
-[^default]: the work is [planned here](https://github.com/google/autocxx/issues/563).
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+#include <string>
+
+inline std::string label(uint32_t id, uint32_t width = 4, const std::string& prefix = \"#\") {
+    std::string digits = std::to_string(id);
+    while (digits.size() < width) {
+        digits = \"0\" + digits;
+    }
+    return prefix + digits;
+}
+
+class Counter {
+public:
+    Counter(uint32_t start, uint32_t by = 1) : value(start), step(by) {}
+    uint32_t advance(uint32_t times = 1) { value += step * times; return value; }
+private:
+    uint32_t value;
+    uint32_t step;
+};
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("label")
+    generate!("Counter")
+}
+
+fn main() {
+    assert_eq!(ffi::label_omit2(7).to_str().expect("ASCII"), "#0007");
+    assert_eq!(ffi::label_omit1(7, 2).to_str().expect("ASCII"), "#07");
+    let mut counter = ffi::Counter::new_omit1(10).within_unique_ptr();
+    assert_eq!(counter.pin_mut().advance_omit1(), 11);
+    assert_eq!(counter.pin_mut().advance(3), 14);
+}
+}
+)
+```
+
+Constructors get `new_omit1` and so on, which construct the object however
+`new` would: `.within_unique_ptr()`, `.within_box()` or `moveit!`. An overload
+named `foo1` gives `foo1_omit1`. A doc comment on each form says which
+arguments it leaves out. The forms inherit everything else from the full
+function, `throws!` included.
+
+For a virtual function the defaults are the ones the class you call it on
+declares, as in C++: calling `scaled_omit1` on a `Shape` uses `Shape`'s
+default even where the object is a `Square` whose override declares another.
+
+A form is left out, with a note in its place, where a C++ call leaving out
+those arguments might not reach the function:
+
+- another declaration of the same name accepts that many arguments, as
+  `f(uint32_t)` does beside `f(uint32_t, uint32_t = 2)`, so the call could
+  select it or be ambiguous. A class's copy and move constructors do not count
+  against its other constructors, since an argument of another type reaches
+  them only through a conversion;
+- the name also belongs to a function template, a using-declaration or a
+  declaration `autocxx` was not told about, whose parameters it cannot see;
+- a `returns_borrow_from!` directive names a parameter the form leaves out.
+
+A C++ function which already has a form's name keeps it, and the full
+function's doc comment says that form was not generated.
 
 ## Return values
 
@@ -207,7 +279,7 @@ fn main() {
 )
 ```
 
-`autocxx` doesn't yet support default parameters.
+Defaults can also be left out: see [default parameters](#default-parameters).
 
 Each binding of an overload calls the declaration it was made from, even
 where a call by name could not tell two apart: `foo(uint32_t)` beside
@@ -226,10 +298,6 @@ naming the other, which binds and is called with every argument written out.
 A default argument counts wherever the header gives it, as in C++: on the
 first declaration, on a later one or on the out-of-line definition of a
 member function.
-
-It's fairly likely we'll change the model here in the future, such that
-we can pass tuples of different parameter types into a single function
-implementation.
 
 ## Methods
 
@@ -483,8 +551,8 @@ numbered names after it.
 
 The binding takes the receiver as any method does: by `&self` for a `const`
 call operator and by `Pin<&mut Self>` otherwise. Parameters and the result are
-converted as any method's are, and a default argument has to be passed
-explicitly. A C++23 static call operator is bound as an associated function. A
+converted as any method's are, and a call operator with default arguments
+gets [shorter forms](#default-parameters) such as `call_omit1`. A C++23 static call operator is bound as an associated function. A
 virtual call operator dispatches to the override, and a pure virtual one makes
 its class abstract. A class deriving from one which declares a call operator
 gets it too, unless it declares one of its own, and `using Base::operator();`
