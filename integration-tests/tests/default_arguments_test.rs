@@ -566,3 +566,115 @@ fn test_omit_default_arguments_beside_a_namespace_of_the_same_name() {
         None,
     );
 }
+
+/// A constructor template may be selected by a construction passing fewer
+/// arguments, and autocxx cannot see its parameters.
+#[test]
+fn test_omit_default_arguments_beside_a_constructor_template() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Tpl {
+        public:
+            template <typename T> Tpl(T a, T b, T c) : v(static_cast<int32_t>(a + b + c)) {}
+            Tpl(int32_t a, int32_t b = 1) : v(a + b) {}
+            int32_t get() const { return v; }
+        private:
+            int32_t v;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Tpl::new(1, 2).within_unique_ptr().get(), 3);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Tpl"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "new_omit1".to_string(),
+            "knows too little".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A parameter C++ leaves unnamed is named in notes and doc comments as it
+/// reaches Rust.
+#[test]
+fn test_omit_default_arguments_of_unnamed_parameters() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Item {
+            int32_t v;
+        };
+        inline const Item& fallback() {
+            static const Item item{7};
+            return item;
+        }
+        inline const Item& second(const Item& a, const Item& = fallback()) { return a; }
+        inline int32_t unnamed(int32_t a, int32_t = 3) { return a; }
+    "};
+    let rs = quote! {
+        let item = ffi::Item { v: 3 };
+        assert_eq!(ffi::second(&item, &item).v, 3);
+        assert_eq!(ffi::unnamed_omit1(5), 5);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate_pod!("Item")
+            generate!("second")
+            generate!("unnamed")
+            returns_borrow_from!("second", "#1")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("second_omit1"),
+            make_string_finder(vec![
+                "names the parameter arg1".to_string(),
+                "C++ supplies the default it declares: `arg1`".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// The item a method's note is filed under is renamed where a C++ item
+/// already has that name; the note's stub keeps the form's name.
+#[test]
+fn test_omit_default_arguments_note_beside_an_item_of_its_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() {}
+            int32_t m(int32_t a) const { return a; }
+        };
+        class Derived : public Base {
+        public:
+            Derived() {}
+            using Base::m;
+            int32_t m(int32_t a, int32_t b = 1) const { return a + b; }
+        };
+        inline int32_t Derived_m_omit1() { return 9; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Derived_m_omit1(), 9);
+        assert_eq!(ffi::Derived::new().within_unique_ptr().m(1, 2), 3);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Derived", "Derived_m_omit1"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "m_omit1".to_string(),
+            MAY_NOT_SELECT.to_string(),
+        ])])),
+        None,
+    );
+}
