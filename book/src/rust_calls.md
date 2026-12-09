@@ -123,7 +123,8 @@ exactly one public path, or one whose Rust name is already that of another
 virtual method in the trait or of another member of the superclass.
 
 A virtual method declared `final` is left to C++, since C++ lets no subclass
-override it. A superclass declared `final` refuses the `subclass!` directive.
+override it. A superclass declared `final`, or whose destructor is, refuses the
+`subclass!` directive.
 
 ### Overriding inherited virtual methods
 
@@ -184,8 +185,10 @@ class. Nothing else is needed: the base which declares the method needs no
 
 The trait then has an item for every overload of that name which C++ name
 lookup in the superclass finds, as it has for a virtual method the superclass
-declares: each has a default which calls the inherited implementation through
-its `_super` helper. A private method has no `_super` helper, so every Rust
+declares. A using-declaration on the way, such as `using Base::on_event;` in a
+class between the two, is followed to the base it names. Each item has a
+default which calls the inherited implementation through its `_super` helper.
+A private method has no `_super` helper, so every Rust
 subclass has to implement it. A protected one has a `_super` helper too, but
 the superclass then no longer implements its own `_methods` trait, as for a
 protected virtual method it declares itself. An overload which can't be
@@ -215,12 +218,18 @@ The directive is a build error, saying why, where:
 * C++ name lookup in the class finds no such member, finds one which isn't
   virtual, or finds it in two bases;
 * every overload of it is pure virtual, which needs no directive either;
-* the method is `final`;
+* the method is `final`, or lookup finds it through a using-declaration in a
+  private section, which the subclass can't call it through;
 * the class reaches the base declaring the method through more than one path,
   as in a diamond, or through one which isn't public;
 * a Rust name the method would take is already taken in the trait, or by
   another member of the class;
 * no overload of it can be overridden at all.
+
+Where the `_super` helper's call of the inherited method by name would be
+ambiguous, say beside an overload whose parameters all have defaults, the
+`subclass!` directive is refused saying so, as it is for a method the
+superclass declares.
 
 ## Subclass ownership
 
