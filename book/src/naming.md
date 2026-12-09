@@ -7,6 +7,11 @@ ffi mod. However, at present there is an internal limitation that
 autocxx can't handle multiple types with the same identifier, even
 if they're in different namespaces. This will be fixed in future.
 
+A C++ namespace named `std` becomes `ffi::std`, which appears as soon as a
+bound signature mentions a type such as `std::ostream`. After `use ffi::*;` a
+plain `use std::...` is then ambiguous: write `::std::...` for Rust's own, or
+import the items you need by name.
+
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
 "
