@@ -1916,9 +1916,9 @@ impl<'a> RsCodeGenerator<'a> {
                 if let Some(template) = self.memberless_instantiations.get(&name) {
                     doc_attrs.extend(make_doc_attrs(&format!(
                         "autocxx has given this type no member function of the class template \
-                         `{}`: bindgen reported none, which is what it does for a class template \
-                         with a non-type parameter. A C++ function taking `{cpp_definition}` can \
-                         reach one for Rust.",
+                         `{}`: bindgen reported none, which it does for a class template which \
+                         declares none and for one with a template template parameter. A C++ \
+                         function taking `{cpp_definition}` can reach one for Rust.",
                         template.to_cpp_name()
                     )));
                 }

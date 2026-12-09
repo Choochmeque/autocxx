@@ -604,7 +604,9 @@ fn instantiable_verdicts<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
 
 /// Each `instantiable!` concrete type which a `concrete!` directive named by
 /// its text alone and whose class template bindgen reported no member function
-/// of, so that the directive gave it nothing beyond its special members.
+/// of, so that the directive gave it nothing beyond its special members: one
+/// which declares none, or one with a template template parameter, which
+/// bindgen writes as a class rather than a template.
 ///
 /// bindgen writes such an instantiation as a blob, so it is a directive's
 /// alone; one bindgen writes out arrives with the members its template has.
