@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-1c5cc939.js";
+            window.path_to_searchindex_js = "searchindex-405bd4f9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -4199,6 +4199,17 @@ object which is about to be discarded, and autocxx only ever holds a C++ object
 behind a reference or a smart pointer. There’s no way to express that, so no
 bindings are generated for such methods. The rest of the type is unaffected,
 and the generated code carries an explanation where the method would have been.</p>
+<h2 id="consteval-functions"><a class="header" href="#consteval-functions"><code>consteval</code> functions</a></h2>
+<p>C++ lets only a constant expression call a <code>consteval</code> function; a call from
+Rust passes values known only at run time. A <code>consteval</code> function or
+static member which takes no parameters is bound and called by name, which is
+a constant expression. Any other <code>consteval</code> function, member function or
+constructor is not bound: the rest of its class or header is, and the
+generated code carries an explanation where it would have been. Naming one on
+its own in <code>generate!</code> is an error saying why. A Rust subclass cannot
+override a <code>consteval</code> virtual; a class declaring a pure one cannot be
+subclassed from Rust. A Rust subclass of a class with a <code>consteval</code> virtual is
+not exercised on MSVC. <code>constexpr</code> functions are bound like any other.</p>
 <h2 id="conversion-operators"><a class="header" href="#conversion-operators">Conversion operators</a></h2>
 <p>A public conversion operator is bound as a method called <code>to_</code> and the type it
 converts to:</p>
