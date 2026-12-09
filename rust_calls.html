@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c71a851b.js";
+            window.path_to_searchindex_js = "searchindex-48778b7e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -280,12 +280,111 @@ It must also override each pure virtual method the superclass inherits and no
 class on the way implements, from a direct base or one further up: the
 <code>_methods</code> trait has an item for each, required, with no <code>_super</code> helper since
 there is no implementation to call. A virtual method the superclass inherits
-with an implementation stays C++’s and is no item of the trait. A pure virtual
+with an implementation stays C++’s and is no item of the trait, unless an
+<code>override_inherited!</code> directive names it (see below). A pure virtual
 which can’t be overridden refuses the <code>subclass!</code> directive, naming it and the
 reason: one taking a <code>std::function</code>, for instance, or one which C++ finds in
 two bases of the superclass, or in a base the superclass doesn’t reach through
 exactly one public path, or one whose Rust name is already that of another
 virtual method in the trait or of another member of the superclass.</p>
+<p>A virtual method declared <code>final</code> is left to C++, since C++ lets no subclass
+override it. A superclass declared <code>final</code>, or whose destructor is, refuses the
+<code>subclass!</code> directive.</p>
+<h3 id="overriding-inherited-virtual-methods"><a class="header" href="#overriding-inherited-virtual-methods">Overriding inherited virtual methods</a></h3>
+<p>To override a virtual method the superclass inherits with an implementation,
+name the superclass and the method in an <code>override_inherited!</code> directive:</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+class Listener {
+public:
+    virtual ~Listener() {}
+    virtual uint32_t on_event(uint32_t id) { return id; }
+};
+class ButtonListener : public Listener {
+public:
+    ButtonListener() {}
+    uint32_t fire(uint32_t id) { return on_event(id); }
+};
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+use autocxx::subclass::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    subclass!("ButtonListener", MyListener)
+    override_inherited!("ButtonListener", "on_event")
+}
+
+use ffi::*;
+
+#[subclass]
+#[derive(Default)]
+pub struct MyListener;
+
+impl ButtonListener_methods for MyListener {
+    fn on_event(&amp;mut self, id: u32) -&gt; u32 {
+        100 + self.on_event_super(id)
+    }
+}
+
+fn main() {
+    let listener = MyListener::default_cpp_owned();
+    let mut listener = MyListener::as_ButtonListener_unique_ptr(listener);
+    assert_eq!(listener.pin_mut().fire(1), 101);
+}
+</code></pre>
+<p>The first argument is the class as its <code>subclass!</code> directive names it,
+namespaces included. The second is the method as C++ declares it, without its
+class. Nothing else is needed: the base which declares the method needs no
+<code>generate!</code> of its own.</p>
+<p>The trait then has an item for every overload of that name which C++ name
+lookup in the superclass finds, as it has for a virtual method the superclass
+declares. A using-declaration on the way, such as <code>using Base::on_event;</code> in a
+class between the two, is followed to the base it names. Each item has a
+default which calls the inherited implementation through its <code>_super</code> helper.
+A private method has no <code>_super</code> helper, so every Rust
+subclass has to implement it. A protected one has a <code>_super</code> helper too, but
+the superclass then no longer implements its own <code>_methods</code> trait, as for a
+protected virtual method it declares itself. An overload which can’t be
+overridden for a reason of its own signature, such as returning a reference,
+is left to C++, as it would be if the superclass declared it.</p>
+<p>Without the directive, implementing such a method in the trait fails with
+<code>E0407</code>, “method is not a member of trait”. The trait’s documentation lists
+the inherited virtual methods it leaves out, each with the directive to write.</p>
+<p>Overriding an inherited method has a cost, which is why it takes a directive.
+Every C++ call of it now goes through Rust, even where your subclass keeps the
+default, and holds a borrow of your Rust object for the call. So:</p>
+<ul>
+<li>an exception the inherited implementation throws can’t pass through Rust:
+reached through the default, it terminates the process;</li>
+<li>an inherited implementation which calls another method your subclass
+overrides, on the same object, re-enters it. That panics where either method
+takes <code>&amp;mut self</code>.</li>
+</ul>
+<p>These are the same rules as for the virtual methods the superclass declares.</p>
+<p>The directive is a build error, saying why, where:</p>
+<ul>
+<li>no <code>subclass!</code> directive names the class;</li>
+<li>the class declares the method itself, whose override needs no directive;</li>
+<li>C++ name lookup in the class finds no such member, finds one which isn’t
+virtual, or finds it in two bases;</li>
+<li>every overload of it is pure virtual, which needs no directive either;</li>
+<li>the method is <code>final</code>, or lookup finds it through a using-declaration in a
+private section, which the subclass can’t call it through;</li>
+<li>the class reaches the base declaring the method through more than one path,
+as in a diamond, or through one which isn’t public;</li>
+<li>a Rust name the method would take is already taken in the trait, or by
+another member of the class;</li>
+<li>no overload of it can be overridden at all.</li>
+</ul>
+<p>Where the <code>_super</code> helper’s call of the inherited method by name would be
+ambiguous, say beside an overload whose parameters all have defaults, the
+<code>subclass!</code> directive is refused saying so, as it is for a method the
+superclass declares.</p>
 <h2 id="subclass-ownership"><a class="header" href="#subclass-ownership">Subclass ownership</a></h2>
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclass.html"><code>subclass::CppSubclass</code></a>
 for full details, but you must decide who owns your subclass:</p>
