@@ -131,6 +131,7 @@ impl<'a> ParseForeignMod<'a> {
                     is_volatile: self.parse_callback_results.is_volatile_member(&qn),
                     conversion_target: self.parse_callback_results.conversion_target(&qn),
                     is_call_operator: self.parse_callback_results.is_call_operator(&qn),
+                    comparison_operator: self.parse_callback_results.comparison_operator(&qn),
                     default_calling_convention: self.default_calling_convention,
                     defaulted_parameters: self.parse_callback_results.defaulted_parameters(&qn),
                     cpp_param_names: self.parse_callback_results.parameter_names(&qn),

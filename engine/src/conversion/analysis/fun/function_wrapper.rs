@@ -11,6 +11,7 @@ use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::parse::CppRefQualifier;
 use crate::conversion::{ConvertErrorFromCpp, CppEffectiveName};
 use crate::minisyn::Ident;
+use crate::vendored_bindgen::callbacks::ComparisonOperator;
 use crate::{
     conversion::{
         api::SubclassName,
@@ -1123,6 +1124,50 @@ pub struct MemberSignature {
     pub(crate) spelled: String,
 }
 
+/// How the method autocxx makes of a comparison operator C++ declares outside
+/// a class calls it.
+#[derive(Clone, Debug)]
+pub enum NonMemberComparisonCall {
+    /// Through a pointer of the declaration's own type to `ns::operator==` or
+    /// the like, which selects exactly that declaration, its first parameter
+    /// a reference to `class`. `signature` is filled in by the analysis of
+    /// this function, from the types it converted, as the receiver and the
+    /// argument of a member's; codegen refuses a body without one.
+    Named {
+        ns: Namespace,
+        class: QualifiedName,
+        signature: Option<Box<MemberSignature>>,
+    },
+    /// As the infix expression `receiver == arg`: a hidden friend, which only
+    /// argument-dependent lookup finds, and which C++ declares no other
+    /// function of its comparison to compete with.
+    Infix,
+    /// Not at all: the operator is withheld, for this reason.
+    Withheld(NonMemberComparisonRefusal),
+}
+
+/// Why a comparison operator C++ declares outside a class is not bound as a
+/// method of it.
+#[derive(Clone, Copy, Debug)]
+pub enum NonMemberComparisonRefusal {
+    /// Its first parameter is the class by value or by rvalue reference,
+    /// which a method's receiver, a reference to an object which stays where
+    /// it is, cannot be handed as.
+    FirstOperandNotAnLvalueReference,
+    /// A hidden friend, which only `lhs == rhs` can call, beside another
+    /// function of its comparison which that expression may find instead.
+    Contested,
+    /// A hidden friend declared in another class than its first operand's,
+    /// which argument-dependent lookup on the operands need not search.
+    FriendOfAnotherClass,
+    /// A hidden friend of a class with a conversion function, beside which
+    /// `lhs == rhs` considers the built-in comparisons of the converted value.
+    FirstOperandConverts,
+    /// `consteval`: called with constant arguments only, its address never
+    /// taken outside a constant expression.
+    Consteval,
+}
+
 /// Why a member function's type has no exact spelling.
 #[derive(Clone, Debug)]
 pub enum InexactSignature {
@@ -1208,6 +1253,13 @@ pub enum CppFunctionBody {
     /// see `conversion_names::globally_qualified`.
     ConversionFunctionCall {
         target: String,
+    },
+    /// A call of a comparison operator C++ declares outside the receiver's
+    /// class, with the receiver as its first operand and the argument as its
+    /// second. See [`NonMemberComparisonCall`].
+    NonMemberComparison {
+        operator: ComparisonOperator,
+        call: NonMemberComparisonCall,
     },
     /// A call to one member of an overload set a base declares, inherited by
     /// the receiver's class: through a pointer to member whose type is that
