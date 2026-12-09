@@ -542,6 +542,12 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("A call to this name may also reach a declaration autocxx knows too little about to rule out - a template, a using-declaration or one bindgen did not report - so a call leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
     OmittedArgumentsReachHiddenDeclarations { full: String, left_out: String },
+    #[error("The callback! directive for {full} pairs the parameter {parameter}, which a call leaving out the {left_out} does not pass, with one that call passes. autocxx generates no such form; pass every argument to {full}.")]
+    OmittedArgumentIsPairedByCallback {
+        full: String,
+        parameter: String,
+        left_out: String,
+    },
     #[error("The returns_borrow_from! directive for {full} names the parameter {parameter}, which a call leaving out the {left_out} does not pass. autocxx generates no such form; pass every argument to {full}.")]
     OmittedArgumentIsBorrowSource {
         full: String,

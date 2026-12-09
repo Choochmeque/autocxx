@@ -25,7 +25,11 @@
 //! | another declaration of the name accepts as many arguments | it may be selected, or make the call ambiguous; a copy or move constructor taking nothing else never is, the argument being of another type |
 //! | the name also has a template, a using-declaration or a declaration bindgen did not report | nothing says what those accept |
 //! | a `returns_borrow_from!` directive names a parameter left out | the result would borrow from a default |
+//! | a `callback!` directive pairs a parameter left out with one kept | the closure would have no context or no callback to reach it |
 //! | another binding already has the form's name | that one keeps it; the note is on the full form |
+//!
+//! A form leaving out every parameter a `callback!` directive pairs is bound
+//! without the directive, there being nothing for it to apply to.
 //!
 //! Names are allocated after every real one and outside the overload
 //! numbering, so no other binding's name changes.
@@ -243,12 +247,15 @@ impl FnAnalyzer<'_> {
                         continue;
                     }
                     if let Some(err) =
-                        self.omission_refusal(name, fun, analysis, kept, omitted, arities)
+                        self.omission_refusal(name, fun, analysis, kept, keep, omitted, arities)
                     {
                         notes.push(note(name, analysis, &rust_name, err, &mut taken));
                     } else {
                         let (name, form) =
                             shortened(name, fun, analysis, &call, keep, omitted, &rust_name);
+                        if matches!(callback_parts(analysis, keep), CallbackParts::LeftOut) {
+                            self.forms_leaving_out_callbacks.insert(name.name.clone());
+                        }
                         forms.push((
                             name,
                             Box::new(form),
@@ -286,6 +293,7 @@ impl FnAnalyzer<'_> {
         fun: &FuncToConvert,
         analysis: &FnAnalysis,
         kept: usize,
+        keep: usize,
         omitted: usize,
         arities: &DeclaredArities,
     ) -> Option<ConvertErrorFromCpp> {
@@ -302,6 +310,13 @@ impl FnAnalyzer<'_> {
             return Some(ConvertErrorFromCpp::OmittedArgumentIsBorrowSource {
                 full,
                 parameter,
+                left_out: last(omitted),
+            });
+        }
+        if let CallbackParts::Split(index) = callback_parts(analysis, keep) {
+            return Some(ConvertErrorFromCpp::OmittedArgumentIsPairedByCallback {
+                full,
+                parameter: parameter_name(fun, index, &analysis.param_details[index]),
                 left_out: last(omitted),
             });
         }
@@ -408,6 +423,33 @@ fn omittable<'a>(
     let cpp_name = name.cpp_name_if_present()?;
     (ordinary && analysis.ignore_reason.is_ok() && analysis.externally_callable)
         .then_some((cpp_name, call))
+}
+
+/// Where the parameters a `callback!` directive pairs fall in a form keeping
+/// the first `keep` inputs.
+enum CallbackParts {
+    /// It keeps every one of them, or there are none.
+    Kept,
+    /// It keeps none of them, so the directive has nothing to apply to.
+    LeftOut,
+    /// It keeps some, and leaves out the one at this index.
+    Split(usize),
+}
+
+fn callback_parts(analysis: &FnAnalysis, keep: usize) -> CallbackParts {
+    let paired = || {
+        analysis
+            .param_details
+            .iter()
+            .enumerate()
+            .filter(|(_, param)| param.conversion.is_paired_by_callback_directive())
+            .map(|(index, _)| index)
+    };
+    match paired().find(|index| *index >= keep) {
+        None => CallbackParts::Kept,
+        Some(_) if paired().all(|index| index >= keep) => CallbackParts::LeftOut,
+        Some(index) => CallbackParts::Split(index),
+    }
 }
 
 /// What a note or a doc comment calls the parameter at `index` of `fun`: its
