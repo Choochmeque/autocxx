@@ -534,7 +534,7 @@ macro_rules! subclass {
 /// The syntax is:
 /// `override_inherited!("ns::Derived", "method")`
 ///
-/// The first argument is the class, as a [`subclass!`](subclass) directive
+/// The first argument is the class, as a [`subclass!`] directive
 /// names it; the second is the method, as C++ declares it, without its class.
 /// The `_methods` trait of the class then has an item for every overload of
 /// the method which C++ name lookup in the class finds, following a
