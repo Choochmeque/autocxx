@@ -483,12 +483,15 @@ pub struct MemberAddressFacts {
     pub(crate) attributes: Vec<String>,
     /// Whether any is `consteval`.
     pub(crate) has_consteval: bool,
+    /// How many there are, whether or not bindgen generated anything for each.
+    pub(crate) declarations: usize,
 }
 
 impl MemberAddressFacts {
     fn add(&mut self, attributes: &[String], is_consteval: bool) {
         self.attributes.extend(attributes.iter().cloned());
         self.has_consteval |= is_consteval;
+        self.declarations += 1;
     }
 }
 

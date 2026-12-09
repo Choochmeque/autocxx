@@ -394,7 +394,7 @@ impl FnAnalyzer<'_> {
     /// Whether `class`, or any class it derives from, has a member function
     /// template called `name` or a using-declaration of it. Also `true` where
     /// a base is one bindgen could not name, which may declare anything.
-    fn class_shares_member_name(&self, class: &QualifiedName, name: &str) -> bool {
+    pub(super) fn class_shares_member_name(&self, class: &QualifiedName, name: &str) -> bool {
         let mut pending = vec![class.clone()];
         let mut seen = std::collections::HashSet::new();
         while let Some(class) = pending.pop() {
