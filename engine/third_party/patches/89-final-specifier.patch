@@ -16,7 +16,7 @@ unchanged.
 
 --- a/callbacks.rs
 +++ b/callbacks.rs
-@@ -709,6 +709,15 @@ pub trait ParseCallbacks: fmt::Debug {
+@@ -749,6 +749,15 @@ pub trait ParseCallbacks: fmt::Debug {
      /// with the key it was not declared with.
      fn denote_class_key(&self, _id: DiscoveredItemId, _class_key: ClassKey) {}
  
@@ -44,8 +44,8 @@ unchanged.
          utils::report_data_members(ctx, id, self);
          utils::report_using_declarations(ctx, id, self);
          utils::report_member_function_templates(ctx, id, self);
-@@ -7015,6 +7018,11 @@ impl CodeGenerator for Function {
-                 cb.denote_volatile_member(discovered_id);
+@@ -7027,6 +7030,11 @@ impl CodeGenerator for Function {
+                 cb.denote_comparison_function(discovered_id, function);
              });
          }
 +        if self.is_final() {
@@ -58,7 +58,7 @@ unchanged.
              .iter()
 --- a/ir/comp.rs
 +++ b/ir/comp.rs
-@@ -1569,6 +1569,9 @@ pub(crate) struct CompInfo {
+@@ -1577,6 +1577,9 @@ pub(crate) struct CompInfo {
      /// The class-key the definition was written with, or the declaration
      /// where there is no definition.
      class_key: ClassKey,
@@ -68,7 +68,7 @@ unchanged.
  }
  
  impl CompInfo {
-@@ -1605,6 +1608,7 @@ impl CompInfo {
+@@ -1614,6 +1617,7 @@ impl CompInfo {
                  CompKind::Struct => ClassKey::Struct,
                  CompKind::Union => ClassKey::Union,
              },
@@ -76,7 +76,7 @@ unchanged.
          }
      }
  
-@@ -1771,6 +1775,11 @@ impl CompInfo {
+@@ -1780,6 +1784,11 @@ impl CompInfo {
          self.class_key
      }
  
@@ -88,7 +88,7 @@ unchanged.
      /// Is this a union?
      pub(crate) fn is_union(&self) -> bool {
          self.kind() == CompKind::Union
-@@ -2315,8 +2324,9 @@ impl CompInfo {
+@@ -2400,8 +2409,9 @@ impl CompInfo {
                          CXChildVisit_Continue
                      });
                  }
@@ -101,62 +101,55 @@ unchanged.
                          "unhandled comp member `{}` (kind {:?}) in `{}` ({})",
 --- a/ir/function.rs
 +++ b/ir/function.rs
-@@ -506,6 +506,8 @@ pub(crate) struct AutocxxFuncInfo {
-     explicit_object: bool,
-     /// Whether the member function is declared `volatile`.
-     volatile: bool,
+@@ -634,6 +634,8 @@ pub(crate) struct AutocxxFuncInfo {
+     /// The comparison `--generate-comparison-operators` generated this
+     /// function for, if it did.
+     comparison: Option<ComparisonDeclaration>,
 +    /// Whether the member function is declared `final`.
 +    is_final: bool,
-     /// How many trailing parameters have a default argument.
-     defaulted_parameters: usize,
  }
-@@ -520,6 +522,7 @@ impl AutocxxFuncInfo {
-         exception_specifications: ExceptionSpecifications,
-         explicit_object: bool,
-         volatile: bool,
-+        is_final: bool,
-         defaulted_parameters: usize,
-     ) -> Self {
-         Self {
-@@ -531,6 +534,7 @@ impl AutocxxFuncInfo {
-             exception_specifications,
-             explicit_object,
+ 
+ impl AutocxxFuncInfo {
+@@ -661,6 +663,7 @@ impl AutocxxFuncInfo {
              volatile,
-+            is_final,
              defaulted_parameters,
+             comparison: None,
++            is_final: false,
          }
      }
-@@ -575,6 +579,11 @@ impl AutocxxFuncInfo {
-         self.volatile
-     }
  
+@@ -725,6 +728,11 @@ impl AutocxxFuncInfo {
+     pub(crate) fn comparison(&self) -> Option<&ComparisonDeclaration> {
+         self.comparison.as_ref()
+     }
++
 +    /// Whether the member function is declared `final`.
 +    pub fn is_final(&self) -> bool {
 +        self.is_final
 +    }
-+
-     /// How many trailing parameters have a default argument.
-     pub fn defaulted_parameters(&self) -> usize {
-         self.defaulted_parameters
-@@ -759,6 +768,11 @@ impl Function {
-         self.autocxx.is_volatile()
-     }
+ }
  
+ /// A deprecation marker on a C++ declaration, and what it was written with.
+@@ -926,6 +934,11 @@ impl Function {
+     pub(crate) fn comparison(&self) -> Option<&ComparisonDeclaration> {
+         self.autocxx.comparison()
+     }
++
 +    /// Whether this member function is declared `final`.
 +    pub fn is_final(&self) -> bool {
 +        self.autocxx.is_final()
 +    }
-+
-     /// How many trailing parameters have a default argument.
-     pub fn defaulted_parameters(&self) -> usize {
-         self.autocxx.defaulted_parameters()
-@@ -1522,6 +1536,9 @@ impl ClangSubItemParser for Function {
-                 has_explicit_object_parameter(&cursor),
-             (cursor.kind() == CXCursor_CXXMethod || is_conversion_function) &&
-                 cursor.method_is_volatile(),
-+            cursor.collect_children().iter().any(|child| {
-+                child.kind() == clang_sys::CXCursor_CXXFinalAttr
-+            }),
-             defaulted_parameters(&cursor, context),
-         );
+ }
  
+ impl DotAttributes for Function {
+@@ -1705,6 +1718,10 @@ impl ClangSubItemParser for Function {
+         );
+         autocxx_info.comparison = comparison_operator
+             .map(|operator| ComparisonDeclaration::new(operator, &cursor));
++        autocxx_info.is_final = cursor
++            .collect_children()
++            .iter()
++            .any(|child| child.kind() == clang_sys::CXCursor_CXXFinalAttr);
+ 
+         let function = Self::new(
+             name.clone(),
