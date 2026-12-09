@@ -61,6 +61,7 @@ callback_callback=", callback = \""
 callback_context=", context = \""
 callback_context_arg=", context_arg = 0"
 callback_destroy=", destroy = \""
+override_inherited="override_inherited!(\""
 
 # The directive taking an identifier, a comma, and then one or more string
 # literals, plus every style `EnumStyle::parse` accepts.

@@ -528,6 +528,49 @@ macro_rules! subclass {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
+/// Lets Rust subclasses of a C++ class override a virtual method the class
+/// inherits with an implementation.
+///
+/// The syntax is:
+/// `override_inherited!("ns::Derived", "method")`
+///
+/// The first argument is the class, as a [`subclass!`](subclass) directive
+/// names it; the second is the method, as C++ declares it, without its class.
+/// The `_methods` trait of the class then has an item for every overload of
+/// the method which C++ name lookup in the class finds, with a default which
+/// calls the inherited implementation through its `_super` helper, as for a
+/// virtual method the class declares itself. A private one has no `_super`
+/// helper, so its item has no default and every Rust subclass implements it.
+///
+/// Without the directive such a method stays C++'s: a Rust subclass overrides
+/// only the virtual methods its superclass declares and the pure virtual ones
+/// it inherits unimplemented. The `_methods` trait's documentation names each
+/// method it leaves out, with the directive to write.
+///
+/// Every C++ call of a method overridden this way goes through Rust, even
+/// where the subclass keeps the default. A C++ exception thrown by the
+/// inherited implementation terminates the process when it reaches the
+/// override, and an inherited implementation which calls another overridden
+/// method on the same object is a re-entrant call, which panics where either
+/// method takes `&mut self`.
+///
+/// It is a build error where no `subclass!` names the class, where the class
+/// declares the method itself, where C++ name lookup in the class finds no
+/// such method, finds it in two bases or finds one which is not virtual, or
+/// where every overload is pure virtual (those are overridden without the
+/// directive). It is also an error where the method is `final`, where the
+/// class reaches the base declaring it through more than one path or a path
+/// which is not public, where the method's Rust name is already taken in the
+/// trait, or where no overload of it can be overridden, for the reasons a
+/// virtual method the class declares can't be.
+///
+/// A directive to be included inside
+/// [`include_cpp`] - see [`include_cpp`] for general information.
+#[macro_export]
+macro_rules! override_inherited {
+    ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
+}
+
 /// Indicates that a C++ type can definitely be instantiated. This has effect
 /// in two cases, both of them types autocxx cannot inspect for itself:
 ///

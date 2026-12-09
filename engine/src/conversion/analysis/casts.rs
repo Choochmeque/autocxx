@@ -123,6 +123,7 @@ fn create_cast(from: &QualifiedName, to: &QualifiedName, mutable: CastMutability
             exception_specification: ExceptionSpecification::None,
             explicit_object: false,
             is_volatile: false,
+            is_final: false,
             conversion_target: None,
             is_call_operator: false,
             default_calling_convention: true,

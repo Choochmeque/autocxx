@@ -138,6 +138,10 @@ struct SuperclassTraitContents {
     /// only do by forwarding each method to its own binding for that method.
     /// See <https://github.com/google/autocxx/issues/609>.
     superclass_implements_traits: bool,
+    /// The C++ names of the virtual methods with an implementation the
+    /// superclass inherits which are no items of the traits, because no
+    /// `override_inherited!` directive names them.
+    inherited_left_out: Vec<String>,
 }
 
 /// The Rust names of the methods which codegen will really emit, grouped by
@@ -1495,10 +1499,26 @@ impl<'a> RsCodeGenerator<'a> {
             )
         }));
         for api in apis.iter() {
-            if let Api::SubclassTraitItem { details, .. } = api {
-                if let Some(contents) = results.get_mut(&details.receiver) {
-                    contents.methods.push(details.clone());
+            match api {
+                Api::SubclassTraitItem { details, .. } => {
+                    if let Some(contents) = results.get_mut(&details.receiver) {
+                        contents.methods.push(details.clone());
+                    }
                 }
+                Api::Subclass {
+                    superclass,
+                    analysis,
+                    ..
+                } => {
+                    if let Some(contents) = results.get_mut(superclass) {
+                        for method in &analysis.inherited_virtuals_left_out {
+                            if !contents.inherited_left_out.contains(method) {
+                                contents.inherited_left_out.push(method.clone());
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         // The superclass can only implement its own traits by forwarding each
@@ -4099,8 +4119,10 @@ impl<'a> RsCodeGenerator<'a> {
                 .unzip();
             let supers: Vec<_> = supers.into_iter().flatten().collect();
             let methods_name = SubclassName::get_methods_trait_name(name).get_final_ident();
+            let docs = Self::inherited_left_out_docs(name, &contents.inherited_left_out);
             if supers.is_empty() {
                 output_mod_items.push(parse_quote! {
+                    #(#docs)*
                     #[allow(non_snake_case)]
                     pub trait #methods_name {
                         #(#mains)*
@@ -4114,6 +4136,7 @@ impl<'a> RsCodeGenerator<'a> {
                     }
                 });
                 output_mod_items.push(parse_quote! {
+                    #(#docs)*
                     #[allow(non_snake_case)]
                     pub trait #methods_name : #supers_name {
                         #(#mains)*
@@ -4130,6 +4153,25 @@ impl<'a> RsCodeGenerator<'a> {
                 );
             }
         }
+    }
+
+    /// The documentation of a superclass's `_methods` trait naming the
+    /// inherited virtual methods it has no items for, each with the directive
+    /// which would give it one. None where there are none.
+    fn inherited_left_out_docs(superclass: &QualifiedName, methods: &[String]) -> Vec<Attribute> {
+        if methods.is_empty() {
+            return Vec::new();
+        }
+        let superclass = superclass.to_cpp_name();
+        std::iter::once(format!(
+            " Virtual methods `{superclass}` inherits with an implementation, which a Rust subclass overrides only once the `include_cpp!` block names each in a directive:"
+        ))
+        .chain(std::iter::once(String::new()))
+        .chain(methods.iter().map(|method| {
+            format!(" * `{method}`: `override_inherited!(\"{superclass}\", \"{method}\")`")
+        }))
+        .map(|line| parse_quote! { #[doc = #line] })
+        .collect()
     }
 
     /// The signature a `_methods`/`_supers` trait item gets for one superclass

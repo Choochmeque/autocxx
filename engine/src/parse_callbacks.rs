@@ -560,6 +560,8 @@ pub struct UnindexedParseCallbackResults {
     exception_specifications: HashMap<DiscoveredItemId, ExceptionSpecifications>,
     explicit_object_members: HashSet<DiscoveredItemId>,
     volatile_members: HashSet<DiscoveredItemId>,
+    /// The classes and member functions C++ declared `final`.
+    finals: HashSet<DiscoveredItemId>,
     default_arguments: HashMap<DiscoveredItemId, usize>,
     parameter_names: HashMap<DiscoveredItemId, Vec<Option<String>>>,
     /// The methods bindgen generated for conversion functions, with what each
@@ -981,6 +983,12 @@ impl ParseCallbackResults {
     pub(crate) fn is_volatile_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.volatile_members.contains(&id))
+    }
+
+    /// Whether C++ declared a class or member function `final`.
+    pub(crate) fn is_final(&self, name: &QualifiedName) -> bool {
+        self.id_by_name(name)
+            .is_some_and(|id| self.results.finals.contains(&id))
     }
 
     /// What a method bindgen generated for a conversion function converts to,
@@ -1469,6 +1477,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_volatile_member(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().volatile_members.insert(id);
+    }
+
+    fn denote_final(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().finals.insert(id);
     }
 
     fn denote_default_arguments(&self, id: DiscoveredItemId, count: usize) {

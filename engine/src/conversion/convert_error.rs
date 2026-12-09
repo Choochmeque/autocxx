@@ -291,6 +291,35 @@ pub enum ConvertErrorFromCpp {
         method: String,
         err: Box<Self>,
     },
+    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} is declared final, and C++ lets no class derive from it.", .superclass.to_cpp_name_for_diagnostics())]
+    SubclassOfFinalClass {
+        subclass: String,
+        superclass: QualifiedName,
+    },
+    #[error("This method is declared final, and C++ lets no subclass override it. A Rust subclass leaves it to the class declaring it.")]
+    OverrideOfFinal,
+    #[error("override_inherited!(\"{superclass}\", \"{method}\") names {superclass}, which no subclass! directive in this include_cpp! block names. Name the class a subclass! directive names, spelled the same way, with its namespaces.")]
+    OverrideInheritedNoSubclass { superclass: String, method: String },
+    #[error("override_inherited!(\"{superclass}\", \"{method}\") cannot be obeyed. {reason}")]
+    OverrideInheritedRefused {
+        superclass: String,
+        method: String,
+        reason: Box<Self>,
+    },
+    #[error("C++ name lookup finds no member of that name in {0}.")]
+    OverrideInheritedNotFound(String),
+    #[error("{0} declares a member of that name itself. A Rust subclass of {0} overrides the virtual methods {0} declares without this directive, so remove it.")]
+    OverrideInheritedOwnMethod(String),
+    #[error("It is declared by {0}, a base of the superclass, and not as a virtual method, so no subclass can override it.")]
+    OverrideInheritedNotVirtual(String),
+    #[error("Each declaration of it in {0}, a base of the superclass, is pure virtual, and a Rust subclass overrides an inherited pure virtual method without this directive. Remove the directive.")]
+    OverrideInheritedOnlyPure(String),
+    #[error("It is declared by {0}, a base of the superclass, as final, and C++ lets no subclass override it.")]
+    OverrideInheritedFinal(String),
+    #[error("C++ name lookup in the superclass does not find one declaration of it: two of its bases declare the name, or a base is a template instantiation autocxx cannot see into. An override could not say which it overrides.")]
+    OverrideInheritedAmbiguous,
+    #[error("It is declared by {0}, a base which the superclass reaches through more than one path, or through one which is not public. A Rust subclass overrides an inherited virtual method only where the superclass reaches the base declaring it through exactly one path, a public one.")]
+    OverrideInheritedPath(String),
     #[error("The 'derive' directive for '{0}' matched nothing autocxx generated. Perhaps this was mis-spelled, or you didn't qualify the name with any namespaces, or there is no 'generate' directive for it?")]
     DeriveDirectiveMatchedNothing(String),
     #[error("The 'smart_pointer' directive for '{0}' matched no template instantiation. Name the class template - 'smart_pointer!(\"MyPtr\")', not 'MyPtr<Widget>' - and check that something autocxx generates uses an instantiation of it; a directive which matches nothing would leave you without the accessor you asked for.")]

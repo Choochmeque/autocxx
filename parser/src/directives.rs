@@ -67,6 +67,9 @@ pub const ITERABLE: &str = "iterable";
 /// names the directive in what it reports about one.
 pub const CALLBACK: &str = "callback";
 
+/// The name of the `override_inherited!` directive.
+pub const OVERRIDE_INHERITED: &str = "override_inherited";
+
 static DIRECTIVES: OnceCell<DirectivesMap> = OnceCell::new();
 
 pub fn get_directives() -> &'static DirectivesMap {
@@ -171,6 +174,10 @@ pub fn get_directives() -> &'static DirectivesMap {
             Box::new(ReturnsBorrowFromDirective),
         );
         need_exclamation.insert(CALLBACK.into(), Box::new(CallbackDirective));
+        need_exclamation.insert(
+            OVERRIDE_INHERITED.into(),
+            Box::new(OverrideInheritedDirective),
+        );
         need_exclamation.insert("name".into(), Box::new(ModName));
         need_exclamation.insert("concrete".into(), Box::new(Concrete));
         need_exclamation.insert("rust_type".into(), Box::new(RustType { output: false }));
@@ -1014,6 +1021,55 @@ impl Directive for ReturnsBorrowFromDirective {
                 #function, #source
             }
         }))
+    }
+}
+
+/// `override_inherited!("ns::Derived", "method")` - let Rust subclasses of
+/// `ns::Derived` override the virtual method of that name it inherits.
+struct OverrideInheritedDirective;
+
+impl Directive for OverrideInheritedDirective {
+    fn parse(
+        &self,
+        args: ParseStream,
+        config: &mut IncludeCppConfig,
+        _ident_span: &Span,
+    ) -> ParseResult<()> {
+        let superclass: syn::LitStr = args.parse()?;
+        args.parse::<syn::token::Comma>()?;
+        let method: syn::LitStr = args.parse()?;
+        if superclass.value().trim().is_empty() {
+            return Err(syn::Error::new(
+                superclass.span(),
+                "override_inherited! names first the class a subclass! directive names, \
+                 such as override_inherited!(\"ns::Derived\", \"method\")",
+            ));
+        }
+        let method_name = method.value();
+        if method_name.trim().is_empty() || method_name.contains("::") {
+            return Err(syn::Error::new(
+                method.span(),
+                "override_inherited! names second the method as C++ declares it, without \
+                 its class, such as override_inherited!(\"ns::Derived\", \"method\")",
+            ));
+        }
+        let request = (superclass.value(), method_name);
+        if !config.override_inherited.0.contains(&request) {
+            config.override_inherited.0.push(request);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    fn output<'a>(
+        &self,
+        config: &'a IncludeCppConfig,
+    ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
+        Box::new(
+            config
+                .override_inherited_requests()
+                .map(|(superclass, method)| quote! { #superclass, #method }),
+        )
     }
 }
 

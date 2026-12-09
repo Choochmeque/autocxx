@@ -2002,6 +2002,9 @@ pub struct FuncToConvert {
     /// argument does not say. Always `false` for a function we synthesize
     /// ourselves.
     pub(crate) is_volatile: bool,
+    /// Whether C++ declared this member function `final`, which no override
+    /// may override. Always `false` for a function we synthesize ourselves.
+    pub(crate) is_final: bool,
     /// For a conversion function, what it converts to. bindgen names every
     /// conversion function alike, so this is what tells one from another.
     /// `None` for every other function.
