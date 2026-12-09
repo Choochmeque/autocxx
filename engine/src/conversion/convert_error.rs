@@ -500,6 +500,12 @@ pub enum ConvertErrorFromCpp {
         /// Each member left out, with why, joined.
         left_out: String,
     },
+    #[error("C++ inherits this member function from {base}, a class template instantiation which an `instantiable!` directive names. autocxx does not bind it on this class: {reason}")]
+    InheritedFromInstantiationWithheld {
+        /// The instantiation's C++ spelling.
+        base: String,
+        reason: InstantiationMemberWithheld,
+    },
     #[error("This member of an overload set a base class declares is not inherited onto this class: {0}. autocxx calls an inherited member of an overload set only through a pointer to member typed with its exact C++ signature.")]
     InheritedOverloadInexact(String),
     #[error("This call operator shares its class with others, so autocxx calls it through a pointer typed with its own declaration, which a call by name could confuse with another through a default argument; and it cannot write that type exactly: {0}.")]
@@ -683,6 +689,29 @@ pub enum ConvertErrorFromCpp {
 /// Each of these is refused where the accessor is synthesized rather than left
 /// to the conversion machinery, because what the machinery would write is C++
 /// which does not compile.
+/// Why a member function a class inherits from an `instantiable!`
+/// instantiation is not bound on the class; see
+/// [`ConvertErrorFromCpp::InheritedFromInstantiationWithheld`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum InstantiationMemberWithheld {
+    #[error("its signature mentions a parameter of the class template. autocxx does not work out what that parameter is in this instantiation. Bind a C++ function of your own which takes this class and calls the member.")]
+    DependentSignature,
+    #[error("it is a static member function. Bind a C++ function of your own which calls it.")]
+    Static,
+    #[error("this class declares a member of the same name, which hides it in C++.")]
+    Hidden,
+    #[error("another method of this class already has its name. Bind a C++ function of your own which takes this class and calls the member.")]
+    NameTaken,
+    #[error("it is not bound on the instantiation itself. A class deriving from the instantiation gets only the members the instantiation has.")]
+    NotBoundOnInstantiation,
+    #[error("this class may hold more than one subobject of that instantiation, so C++ cannot tell which one to call it on.")]
+    AmbiguousSubobject,
+    #[error("another base of this class which is a class template instantiation declares a member of the same name, so a call of it on this class is ambiguous in C++.")]
+    AmbiguousName,
+    #[error("another base of this class declares a member of the same name, so a call of it on this class is ambiguous in C++.")]
+    AmbiguousNameWithClass,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnrepresentableMember {
     /// C++ cannot return an array by value, and the reference to one it can

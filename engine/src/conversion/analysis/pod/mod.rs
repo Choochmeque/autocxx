@@ -93,6 +93,11 @@ pub struct PodAnalysis {
     /// explains things to the user; a base with no field (an empty one, or a
     /// virtual one) is not here.
     pub(crate) instantiation_bases: Vec<String>,
+    /// What `instantiable!` directives naming the class template
+    /// instantiations among its bases do for this class. Empty until the
+    /// function analysis. Empty after it for a class no such directive
+    /// reaches.
+    pub(crate) instantiation_base_uses: InstantiationBaseUses,
     /// The subset of `bases` this type inherits virtually. Such a base is one
     /// subobject shared with everything else which inherits it virtually, so
     /// it sits at no fixed offset here, and a function overriding one of its
@@ -130,6 +135,82 @@ pub struct PodAnalysis {
     /// does not bind, each with why: they keep their place and size as an
     /// `autocxx::UnboundFunctionPointer`. Filled in by function analysis.
     pub(crate) unbound_function_pointer_fields: Vec<(String, String)>,
+}
+
+/// The class template instantiations among a class's bases which an
+/// `instantiable!` directive names, with what it does for the class.
+#[derive(Debug, Clone, Default)]
+pub struct InstantiationBaseUses {
+    pub(crate) uses: Vec<InstantiationBaseUse>,
+    /// Whether every base of the class autocxx cannot name is among `uses`.
+    pub(crate) covers_every_unnamed_base: bool,
+}
+
+impl InstantiationBaseUses {
+    /// Whether C++'s rules for the class's implicit special members can run
+    /// over its bases, taking each instantiation among them as having what
+    /// `instantiable!` claims for it.
+    pub fn claims_special_members(&self) -> bool {
+        self.covers_every_unnamed_base
+            && self.uses.iter().all(|base| {
+                matches!(
+                    base.members,
+                    InstantiationBaseMembers::Bound | InstantiationBaseMembers::NotPublic
+                )
+            })
+    }
+}
+
+/// One class template instantiation among a class's bases, which an
+/// `instantiable!` directive names.
+#[derive(Debug, Clone)]
+pub struct InstantiationBaseUse {
+    /// How C++ spells the instantiation.
+    pub(crate) base: String,
+    /// The concrete type the directive names.
+    pub(crate) concrete: QualifiedName,
+    pub(crate) members: InstantiationBaseMembers,
+}
+
+/// What becomes of the member functions a class inherits from an
+/// [`InstantiationBaseUse`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstantiationBaseMembers {
+    /// Bound on the class, each where its signature allows.
+    Bound,
+    /// Inherited privately or protectedly, so out of reach from outside.
+    NotPublic,
+    /// Defined by a partial specialization, whose members are not the
+    /// template's.
+    PartialSpecialization,
+    /// Declared where the program spells it out, as an explicit
+    /// specialization with members of its own or an explicit instantiation.
+    ExplicitSpecialization,
+    /// A specialization of a standard library template.
+    Standard,
+}
+
+impl InstantiationBaseMembers {
+    /// Why nothing is bound, for one which binds nothing.
+    #[must_use]
+    pub const fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Bound => None,
+            Self::NotPublic => Some("it is not a public base, so they are out of reach"),
+            Self::PartialSpecialization => Some(
+                "it is instantiated from a partial specialization, whose members are not the ones \
+                 the class template declares",
+            ),
+            Self::ExplicitSpecialization => Some(
+                "it is an explicit specialization or instantiation, which autocxx cannot tell \
+                 apart. An explicit specialization declares members of its own",
+            ),
+            Self::Standard => Some(
+                "it is a standard library template, whose instantiations autocxx binds through \
+                 their own surface if at all",
+            ),
+        }
+    }
 }
 
 /// Names the bases [`PodAnalysis::has_unnamed_base`] stands for, for a note:
@@ -368,6 +449,7 @@ fn analyze_struct(
             using_declarations,
             has_unnamed_base,
             instantiation_bases,
+            instantiation_base_uses: InstantiationBaseUses::default(),
             virtual_bases,
             castable_bases,
             field_deps,

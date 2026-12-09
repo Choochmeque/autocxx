@@ -2929,6 +2929,30 @@ impl<'a> TypeConverter<'a> {
         identity_of(rs_definition, &facts)
     }
 
+    /// Which of `candidates` - concrete types, each with what it was made
+    /// from where that is known - is the instantiation `ty` names, however
+    /// either spells it. A `concrete!` type is known by the identity its
+    /// directive was resolved to.
+    pub(crate) fn concrete_type_for<'c>(
+        &self,
+        ty: &Type,
+        candidates: impl IntoIterator<Item = (&'c QualifiedName, Option<&'c Type>)>,
+    ) -> Option<QualifiedName> {
+        let identity = self.identity(ty);
+        let directive = self
+            .concrete_names
+            .directive_for(&identity)
+            .map(|directive| QualifiedName::new_from_cpp_name(&directive.name));
+        candidates
+            .into_iter()
+            .find(|(name, definition)| {
+                directive.as_ref() == Some(*name)
+                    || self.directive_identities.get(*name) == Some(&identity)
+                    || definition.is_some_and(|definition| self.identity(definition) == identity)
+            })
+            .map(|(name, _)| name.clone())
+    }
+
     /// The identity of the concrete type `made`, from what it was made from:
     /// here, or in an earlier phase.
     fn identity_of_made(&self, made: &QualifiedName) -> Option<&InstantiationIdentity> {

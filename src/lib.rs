@@ -585,6 +585,16 @@ macro_rules! subclass {
 /// these types Rust cannot provide. A destructor is, so that C++ destroys the
 /// object however Rust lets go of it.
 ///
+/// A class which derives from the instantiation, such as
+/// `class B : public A<uint32_t>`, is given the same members and the same
+/// default constructor and destructor, as far as C++ lets it inherit them,
+/// when the instantiation is instantiated from the primary template: not from a partial specialization,
+/// an explicit specialization or a standard library template. Each member is
+/// called through a pointer to member typed with the template's declaration of
+/// it, so one the instantiation declares differently fails to compile. A static
+/// member is documented in its place too, as is one the class hides or whose
+/// name it already uses.
+///
 /// `throws!` designates a constructor or member of such a type under any
 /// typedef naming the instantiation, as the C++ author writes it -
 /// `throws!("C::C")` for the constructor, `throws!("C::foo")` for a member -

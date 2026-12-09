@@ -15,9 +15,9 @@ use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonOperator,
     ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem,
     DiscoveredItemId, EnumRepresentation, ExceptionSpecification, ExceptionSpecifications,
-    Explicitness, MemberFunctionTemplateInfo, MemberOverloadSetMemberInfo, MethodKind,
-    NamespaceScopeOverloadSetMemberInfo, OverloadSetMemberKind, RefQualifier, SpecialMemberKind,
-    SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
+    Explicitness, InstantiationKind, MemberFunctionTemplateInfo, MemberOverloadSetMemberInfo,
+    MethodKind, NamespaceScopeOverloadSetMemberInfo, OverloadSetMemberKind, RefQualifier,
+    SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
     TemplateMemberFunctionInfo, TypeLayout, UsingDeclarationInfo, VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{ItemInfo, ItemKind, ParseCallbacks, SourceLocation};
@@ -405,6 +405,24 @@ pub struct BaseClasses {
     pub(crate) any_unnamed: bool,
     /// Whether any base, named or not, is inherited virtually.
     pub(crate) any_virtual: bool,
+    /// The unnamed bases bindgen said are class template specializations.
+    pub(crate) instantiations: Vec<InstantiationBase>,
+    /// Whether any unnamed base is not among `instantiations`.
+    pub(crate) any_unnamed_other: bool,
+}
+
+/// A base class which is a class template specialization, as bindgen reported
+/// it (86-base-class-instantiation.patch).
+#[derive(Debug, Clone)]
+pub struct InstantiationBase {
+    /// The base's type as bindgen writes it, specialization marker included,
+    /// where bindgen writes a field of that type for the base.
+    pub(crate) rendered: Option<String>,
+    /// The primary template, where bindgen named it.
+    pub(crate) template: Option<QualifiedName>,
+    pub(crate) kind: InstantiationKind,
+    pub(crate) is_public: bool,
+    pub(crate) is_virtual: bool,
 }
 
 /// A base class of some type, as bindgen reported it.
@@ -491,6 +509,16 @@ struct ReportedBase {
     base: DiscoveredItemId,
     is_virtual: bool,
     is_public: bool,
+    instantiation: Option<ReportedInstantiation>,
+}
+
+/// [`InstantiationBase`] before its template's identifier has been turned
+/// back into a name.
+#[derive(Debug, Clone)]
+struct ReportedInstantiation {
+    rendered: Option<String>,
+    template: Option<DiscoveredItemId>,
+    kind: InstantiationKind,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -655,7 +683,23 @@ impl UnindexedParseCallbackResults {
                             is_virtual: base.is_virtual,
                             is_public: base.is_public,
                         }),
-                        None => bases.any_unnamed = true,
+                        None => {
+                            bases.any_unnamed = true;
+                            match &base.instantiation {
+                                Some(instantiation) => {
+                                    bases.instantiations.push(InstantiationBase {
+                                        rendered: instantiation.rendered.clone(),
+                                        template: instantiation
+                                            .template
+                                            .and_then(|template| self.qualified_name(template)),
+                                        kind: instantiation.kind,
+                                        is_public: base.is_public,
+                                        is_virtual: base.is_virtual,
+                                    });
+                                }
+                                None => bases.any_unnamed_other = true,
+                            }
+                        }
                     }
                 }
                 Some((self.qualified_name(*derived)?, bases))
@@ -1580,6 +1624,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 base: base.base,
                 is_virtual: matches!(base.kind, BaseKind::Virtual),
                 is_public: matches!(base.visibility, Visibility::Public),
+                instantiation: base
+                    .instantiation
+                    .map(|instantiation| ReportedInstantiation {
+                        rendered: instantiation.rendered.map(str::to_owned),
+                        template: instantiation.template,
+                        kind: instantiation.kind,
+                    }),
             });
     }
 
