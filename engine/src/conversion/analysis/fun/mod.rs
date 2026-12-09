@@ -75,7 +75,8 @@ use autocxx_parser::{
 };
 use function_wrapper::{
     ClosureGlue, ContextGlue, CppExceptionSpecification, CppFunction, CppFunctionBody,
-    DeclaredCppType, InexactSignature, MemberSignature, TypeConversionPolicy, RECEIVER_ARG_NAME,
+    DeclaredCppType, InexactSignature, MemberSignature, NonMemberComparisonCall,
+    NonMemberComparisonRefusal, TypeConversionPolicy, RECEIVER_ARG_NAME,
 };
 use itertools::Itertools;
 use quote::{quote, ToTokens};
@@ -785,7 +786,10 @@ impl<'a> FnAnalyzer<'a> {
             named_function_types: function_type_directives,
             pod_function_pointer_fields,
         } = callbacks;
-        let apis = comparison_operators::attach_non_member_comparison_operators(apis);
+        let apis = comparison_operators::attach_non_member_comparison_operators(
+            apis,
+            parse_callback_results,
+        );
         let ancestry = Self::build_ancestry(&apis);
         let scoped_enums = apis
             .iter()
@@ -4782,6 +4786,39 @@ impl<'a> FnAnalyzer<'a> {
                 operator: comparison_operator_cpp_name(operator).to_string(),
                 name: comparison_operator_rust_name(operator).to_string(),
             });
+        } else if let Some((
+            CppFunctionBody::NonMemberComparison {
+                call: NonMemberComparisonCall::Withheld(refusal),
+                ..
+            },
+            _,
+        )) = &fun.synthetic_cpp
+        {
+            set_ignore_reason(match refusal {
+                NonMemberComparisonRefusal::FirstOperandNotAnLvalueReference => {
+                    ConvertErrorFromCpp::ComparisonFirstOperandNotAnLvalueReference
+                }
+                NonMemberComparisonRefusal::Contested => {
+                    ConvertErrorFromCpp::HiddenFriendComparisonContested
+                }
+            });
+        } else if fun.comparison_operator.is_some()
+            && param_details.iter().any(|param| {
+                matches!(
+                    param.conversion,
+                    TypeConversionPolicy::Whole {
+                        cpp: WholeCppConversion::Move
+                            | WholeCppConversion::MoveOrCopy
+                            | WholeCppConversion::FromUniquePtrToValue
+                            | WholeCppConversion::FromPtrToValue,
+                        ..
+                    }
+                )
+            })
+        {
+            // Moving a class into a parameter needs a move or copy
+            // constructor, which C++ need not declare.
+            set_ignore_reason(ConvertErrorFromCpp::ComparisonOperandByValue);
         } else {
             match kind {
                 // A method whose receiver is one of the types we substitute
@@ -5438,12 +5475,12 @@ impl<'a> FnAnalyzer<'a> {
         );
         let selects_among_call_operators = fun.is_call_operator && !is_static && overloaded;
         // Through a pointer typed with this declaration. Where its type cannot
-        // be written exactly, the call by name stays.
-        // A comparison operator takes no default argument, so a call by name
-        // selects among a class's own as a call through a pointer would.
-        let exact_overload_call = if !overloaded
+        // be written exactly, the call by name stays. A member comparison
+        // operator is always called so: overload resolution among a class's
+        // own may be ambiguous, between `operator==(int)` and
+        // `operator==(const int&)`.
+        let exact_overload_call = if !(overloaded || fun.comparison_operator.is_some())
             || fun.is_call_operator
-            || fun.comparison_operator.is_some()
             || fun.conversion_target.is_some()
             // The pointer is declared with the default convention.
             || !fun.default_calling_convention
@@ -5560,24 +5597,48 @@ impl<'a> FnAnalyzer<'a> {
             } else {
                 None
             };
-            // A defaulted comparison operator is called as C++ code compares,
-            // through the operator expression.
-            let comparison_call = fun
-                .comparison_operator
-                .filter(|_| matches!(fun.is_deleted, Some(Explicitness::Defaulted)))
-                .map(|operator| {
-                    (
-                        CppFunctionBody::ComparisonOperatorCall(operator),
-                        CppFunctionKind::Method,
-                    )
-                });
+            // A member comparison operator which cannot be called through a
+            // pointer of its type is called by name, which only a class
+            // declaring no other of its kind selects it by.
+            if fun.comparison_operator.is_some()
+                && fun.synthetic_cpp.is_none()
+                && exact_overload_call.is_none()
+                && overloaded
+            {
+                set_ignore_reason(ConvertErrorFromCpp::ComparisonOperatorInexact(
+                    member_signature.as_ref().err().map_or_else(
+                        || "its address may not be taken".to_string(),
+                        ToString::to_string,
+                    ),
+                ));
+            }
             let mut synthetic_cpp = fun
                 .synthetic_cpp
                 .clone()
                 .or(conversion_call)
-                .or(comparison_call)
                 .or(exact_call_operator)
                 .or(exact_overload_call);
+            // The pointer's type is the operator's own, its first parameter the
+            // receiver's reference.
+            if let Some((
+                CppFunctionBody::NonMemberComparison {
+                    call:
+                        NonMemberComparisonCall::Named {
+                            signature: signature @ None,
+                            ..
+                        },
+                    ..
+                },
+                _,
+            )) = &mut synthetic_cpp
+            {
+                match &member_signature {
+                    Ok(exact) => *signature = Some(Box::new(exact.clone())),
+                    Err(inexact) => set_ignore_reason(
+                        ConvertErrorFromCpp::ComparisonOperatorInexact(inexact.to_string()),
+                    ),
+                }
+            }
             // The pointer's type is this function's own, as converted here.
             if let Some((
                 CppFunctionBody::InheritedOverloadCall {

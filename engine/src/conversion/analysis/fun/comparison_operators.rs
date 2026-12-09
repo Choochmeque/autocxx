@@ -18,20 +18,29 @@ use crate::conversion::apivec::ApiVec;
 use crate::conversion::generated_names;
 use crate::conversion::type_helpers::{ptr_is_mut, unwrap_const};
 use crate::minisyn::FnArg;
+use crate::parse_callbacks::ParseCallbackResults;
 use crate::types::{make_ident, QualifiedName};
 
-use super::function_wrapper::{CppFunctionBody, CppFunctionKind};
+use super::function_wrapper::{
+    CppFunctionBody, CppFunctionKind, NonMemberComparisonCall, NonMemberComparisonRefusal,
+};
 use super::signature_check::receiver_class;
 
 /// Make each non-member comparison operator bindgen generated a method of the
-/// class its first parameter is, by value or by reference, where the APIs
-/// hold that class; drop the others, which nothing binds.
+/// class its first parameter is, where the APIs hold that class; drop the
+/// others, which nothing binds.
 ///
-/// The method is called through the operator expression, `lhs == rhs`, which
-/// is how C++ code reaches a hidden friend: only argument-dependent lookup
-/// finds one. It is autocxx's own, no member of the class, so a deriving class
-/// inherits nothing from it.
-pub(super) fn attach_non_member_comparison_operators(apis: ApiVec<PodPhase>) -> ApiVec<PodPhase> {
+/// The method calls the operator through a pointer of its own type where a
+/// qualified name finds it, which selects exactly that declaration. A hidden
+/// friend has no such name: it is called as C++ code compares, `lhs == rhs`,
+/// where nothing else of its comparison may be found instead, and withheld
+/// otherwise. So is one whose first operand is not an lvalue reference, which
+/// a receiver cannot stand for. The method is autocxx's own, no member of the
+/// class, so a deriving class inherits nothing from it.
+pub(super) fn attach_non_member_comparison_operators(
+    apis: ApiVec<PodPhase>,
+    parse_callback_results: &ParseCallbackResults,
+) -> ApiVec<PodPhase> {
     let classes: HashSet<QualifiedName> = apis
         .iter()
         .filter_map(|api| match api {
@@ -64,13 +73,32 @@ pub(super) fn attach_non_member_comparison_operators(apis: ApiVec<PodPhase>) -> 
             });
             continue;
         };
-        let Some((class, this)) = fun.inputs.first().and_then(|first| receiver(&first.0)) else {
+        let Some(first) = fun.inputs.first().and_then(|first| receiver(&first.0)) else {
             continue;
         };
-        let class_name = QualifiedName::from_type_path(&class);
+        let class_name = QualifiedName::from_type_path(&first.class);
         if !classes.contains(&class_name) {
             continue;
         }
+        let lookup = parse_callback_results.comparison_function(&name.name);
+        let call = match (first.category, lookup) {
+            (OperandCategory::LvalueReference, Some(lookup)) if lookup.nameable => {
+                NonMemberComparisonCall::Named {
+                    ns: name.name.get_namespace().clone(),
+                    class: class_name.clone(),
+                    signature: None,
+                }
+            }
+            (OperandCategory::LvalueReference, Some(lookup)) if !lookup.contested => {
+                NonMemberComparisonCall::Infix
+            }
+            (OperandCategory::LvalueReference, _) => {
+                NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::Contested)
+            }
+            (OperandCategory::Other, _) => NonMemberComparisonCall::Withheld(
+                NonMemberComparisonRefusal::FirstOperandNotAnLvalueReference,
+            ),
+        };
         let stem =
             generated_names::member_item(class_name.get_final_item(), &fun.ident.to_string());
         let mut ident = stem.clone();
@@ -83,12 +111,14 @@ pub(super) fn attach_non_member_comparison_operators(apis: ApiVec<PodPhase>) -> 
             suffix += 1;
         }
         let rest = fun.inputs.iter().skip(1).cloned();
-        fun.inputs = std::iter::once(FnArg::from(this)).chain(rest).collect();
+        fun.inputs = std::iter::once(FnArg::from(first.this))
+            .chain(rest)
+            .collect();
         fun.provenance = Provenance::SynthesizedOther;
         fun.self_ty = Some(class_name.clone());
         fun.synthesized_this_type = Some(class_name.clone());
         fun.synthetic_cpp = Some((
-            CppFunctionBody::ComparisonOperatorCall(operator),
+            CppFunctionBody::NonMemberComparison { operator, call },
             CppFunctionKind::Method,
         ));
         results.push(Api::Function {
@@ -104,11 +134,28 @@ pub(super) fn attach_non_member_comparison_operators(apis: ApiVec<PodPhase>) -> 
     results
 }
 
-/// The class a comparison operator's first parameter is, and the `this`
-/// parameter a method of that class takes in its place: through a pointer to
-/// `const` for a parameter by value or by `const` reference, a pointer to
-/// mutable for one by any other lvalue reference. `None` for anything else.
-fn receiver(first: &syn::FnArg) -> Option<(TypePath, syn::FnArg)> {
+/// How a comparison operator's first parameter takes its class.
+#[derive(Clone, Copy)]
+enum OperandCategory {
+    LvalueReference,
+    /// By value or by rvalue reference.
+    Other,
+}
+
+/// A comparison operator's first parameter, as the receiver of a method.
+struct FirstOperand {
+    class: TypePath,
+    category: OperandCategory,
+    /// The `this` parameter a method of the class takes in its place.
+    this: syn::FnArg,
+}
+
+/// The class a comparison operator's first parameter is, by value or by
+/// reference, with the `this` a method of that class takes in its place:
+/// through a pointer to `const` for a parameter by `const` reference or by
+/// value, a pointer to mutable for any other reference. `None` for anything
+/// else.
+fn receiver(first: &syn::FnArg) -> Option<FirstOperand> {
     let syn::FnArg::Typed(pt) = first else {
         return None;
     };
@@ -116,7 +163,9 @@ fn receiver(first: &syn::FnArg) -> Option<(TypePath, syn::FnArg)> {
         return None;
     };
     let last = typ.path.segments.last()?;
-    let (class, mutable) = if last.ident == "__bindgen_marker_Reference" {
+    let (class, mutable, category) = if last.ident == "__bindgen_marker_Reference"
+        || last.ident == "__bindgen_marker_RValueReference"
+    {
         let PathArguments::AngleBracketed(args) = &last.arguments else {
             return None;
         };
@@ -130,9 +179,14 @@ fn receiver(first: &syn::FnArg) -> Option<(TypePath, syn::FnArg)> {
         let Type::Path(class) = pointee else {
             return None;
         };
-        (class.clone(), ptr_is_mut(&ptr.mutability))
+        let category = if last.ident == "__bindgen_marker_Reference" {
+            OperandCategory::LvalueReference
+        } else {
+            OperandCategory::Other
+        };
+        (class.clone(), ptr_is_mut(&ptr.mutability), category)
     } else {
-        (typ.clone(), false)
+        (typ.clone(), false, OperandCategory::Other)
     };
     if class
         .path
@@ -147,5 +201,9 @@ fn receiver(first: &syn::FnArg) -> Option<(TypePath, syn::FnArg)> {
     } else {
         parse_quote! { this: *const #class }
     };
-    Some((class, this))
+    Some(FirstOperand {
+        class,
+        category,
+        this,
+    })
 }

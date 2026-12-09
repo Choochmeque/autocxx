@@ -12,7 +12,7 @@ use crate::conversion::ConversionTarget;
 use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace, NamespaceSpellings};
 use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
-    BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonOperator,
+    BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonFunction, ComparisonOperator,
     ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem,
     DiscoveredItemId, EnumRepresentation, ExceptionSpecification, ExceptionSpecifications,
     Explicitness, MemberFunctionTemplateInfo, MemberOverloadSetMemberInfo, MethodKind,
@@ -561,8 +561,8 @@ pub struct UnindexedParseCallbackResults {
     /// The methods bindgen generated for call operators.
     call_operator_methods: HashSet<DiscoveredItemId>,
     /// The functions and methods bindgen generated for comparison operators,
-    /// with the comparison each is.
-    comparison_functions: HashMap<DiscoveredItemId, ComparisonOperator>,
+    /// with the comparison each is and what a call of it may find.
+    comparison_functions: HashMap<DiscoveredItemId, ComparisonFunction>,
     ref_qualifiers: HashMap<DiscoveredItemId, RefQualifier>,
     /// Kept apart from `names`: a variable may share its name with a type in
     /// the same scope, and the index built from `names` answers one item per
@@ -992,6 +992,13 @@ impl ParseCallbackResults {
     /// comparison operator; `None` for any other function, one C++ itself
     /// names `operator_eq` included.
     pub(crate) fn comparison_operator(&self, name: &QualifiedName) -> Option<ComparisonOperator> {
+        self.comparison_function(name)
+            .map(|function| function.operator)
+    }
+
+    /// What bindgen reported of the comparison operator it generated this
+    /// function for, if it is one.
+    pub(crate) fn comparison_function(&self, name: &QualifiedName) -> Option<ComparisonFunction> {
         self.id_by_name(name)
             .and_then(|id| self.results.comparison_functions.get(&id).copied())
     }
@@ -1735,11 +1742,11 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             });
     }
 
-    fn denote_comparison_function(&self, id: DiscoveredItemId, operator: ComparisonOperator) {
+    fn denote_comparison_function(&self, id: DiscoveredItemId, function: ComparisonFunction) {
         self.results
             .borrow_mut()
             .comparison_functions
-            .insert(id, operator);
+            .insert(id, function);
     }
 
     fn denote_ungenerated_comparison_operator(

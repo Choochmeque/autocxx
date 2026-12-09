@@ -562,7 +562,15 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("C++ declares {operator} here, which autocxx binds as {name}, but the class has a member of that name already, which keeps it. Rename one of them in C++, or add a named C++ method which does what the operator does, and bind that instead.")]
     ComparisonOperatorNameTaken { operator: String, name: String },
-    #[error("C++ declares a three-way comparison operator, operator<=>, here, which autocxx does not bind: it returns a class of the standard library. The comparison operators C++ declares beside it are bound, as operator_eq, operator_lt and the like; C++20 rewrites the others from operator<=>, and autocxx does not.")]
+    #[error("Its first parameter takes the class by value or by rvalue reference, which the receiver of a method, a reference to an object which stays where it is, cannot stand for.")]
+    ComparisonFirstOperandNotAnLvalueReference,
+    #[error("It is a friend defined in the class, which only argument-dependent lookup finds, so autocxx could call it only as C++ code compares, and C++ declares another function of this comparison over the class, or a member of it in a base, which that comparison may call instead.")]
+    HiddenFriendComparisonContested,
+    #[error("It takes a class by value, and autocxx hands a comparison operator its operands by reference only.")]
+    ComparisonOperandByValue,
+    #[error("autocxx calls a comparison operator through a pointer of its exact type, and cannot here: {0}.")]
+    ComparisonOperatorInexact(String),
+    #[error("C++ declares a three-way comparison operator, operator<=>, here, which autocxx does not bind. The comparison operators C++ declares beside it are bound, as operator_eq, operator_lt and the like; C++20 rewrites the others from operator<=>, and autocxx does not.")]
     ThreeWayComparisonOperator,
     #[error("autocxx does not let a Rust subclass override a comparison operator: the C++ peer class would have to declare it under its C++ name, `operator==` or the like, which autocxx does not write. The subclass gets no override for it, and the superclass's own implementation stands where it has one.")]
     OverrideOfComparisonOperator,
