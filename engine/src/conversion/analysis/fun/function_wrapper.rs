@@ -243,6 +243,20 @@ pub enum WholeCppConversion {
     /// [`TypeConversionPolicy::cpp_work_needed`]). It only says how a wrapper
     /// which exists anyway should spell the hand-over. See google/autocxx#1252.
     MoveOrCopy,
+    /// A subclass's view of a `std::unique_ptr<T>&&` or `std::shared_ptr<T>&&`
+    /// parameter of a virtual method, which the bridge carries as a reference
+    /// to the pointer (`ty` is `&mut UniquePtr<T>`, or `&UniquePtr<T>` where
+    /// `is_const`). The `_super` helper takes that reference and moves from it
+    /// into the superclass method, which decides whether to take the pointer,
+    /// as it would for any C++ caller.
+    RValueReferenceThroughReference {
+        is_const: bool,
+    },
+    /// The way back: the peer's override declares the rvalue reference the
+    /// method does and hands Rust a reference to the caller's pointer.
+    ReferenceFromRValueReference {
+        is_const: bool,
+    },
     FromUniquePtrToValue,
     FromPtrToValue,
     /// `static_cast<T&&>(*p)`, or `const T&&` where `is_const`: an rvalue
@@ -456,6 +470,16 @@ impl WholeCppConversion {
             // way back is a subclass peer's override receiving such a value and
             // passing it to Rust, which needs the move for the same reason.
             Self::Move => Self::Move,
+            Self::RValueReferenceThroughReference { is_const } => {
+                Self::ReferenceFromRValueReference {
+                    is_const: *is_const,
+                }
+            }
+            Self::ReferenceFromRValueReference { is_const } => {
+                Self::RValueReferenceThroughReference {
+                    is_const: *is_const,
+                }
+            }
             // Placement new is the wrapper constructing its result into a
             // pointer the caller supplied, which is a shape the way back does
             // not have: a subclass peer's override returns its value.
@@ -880,9 +904,13 @@ impl TypeConversionPolicy {
     pub(crate) const fn cpp_work_needed(&self) -> bool {
         match self {
             Self::Pointer { cpp, .. } => !matches!(cpp, PointerCppConversion::None),
+            // The bridge's reference is what the `_super` helper takes, so
+            // only the helper's own body, which moves from it, does any work.
             Self::Whole { cpp, .. } => !matches!(
                 cpp,
-                WholeCppConversion::None | WholeCppConversion::MoveOrCopy
+                WholeCppConversion::None
+                    | WholeCppConversion::MoveOrCopy
+                    | WholeCppConversion::RValueReferenceThroughReference { .. }
             ),
         }
     }
@@ -1499,6 +1527,12 @@ mod tests {
                 WholeCppConversion::Move,
                 WholeRustConversion::None,
             ),
+            // A subclass's view of a smart pointer by rvalue reference.
+            TypeConversionPolicy::whole(
+                ty("&mut UniquePtr<Bob>"),
+                WholeCppConversion::RValueReferenceThroughReference { is_const: false },
+                WholeRustConversion::None,
+            ),
             // A POD out of the user's own headers, by value.
             TypeConversionPolicy::whole(
                 ty("Bob"),
@@ -1603,6 +1637,7 @@ mod tests {
                 "None",
                 "Move",
                 "Move",
+                "ReferenceFromRValueReference { is_const: false }",
                 "None",
                 "FromValueToUniquePtr { direct_new: false }",
                 "FromValueToUniquePtr { direct_new: false }",

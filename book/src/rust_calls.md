@@ -94,12 +94,32 @@ fn main() {
 
 A virtual method which returns a reference can't be overridden from Rust. Your Rust object is borrowed for each call and no longer, so a reference into it couldn't outlive the override which returned it; and where the method takes other references too, nothing says which of them the result borrows from. Where the superclass implements the method, your subclass inherits that implementation, and Rust can still call it through `as_ref()` if the method has a binding of its own, which one taking several references does not. Where it's pure virtual there is no subclass to be had, and the `subclass!` directive is refused with an error naming the method. A [`returns_borrow_from!`](references_etc.md#saying-which-parameter-a-returned-reference-borrows-from) directive doesn't make such a method overridable yet: the method your subclass would implement has nowhere to carry what the directive says. Naming one in that directive also takes away the binding Rust would have called it through, and for a pure virtual method is a build error of its own. Under `safety!(unsafe_references_wrapped)` an override returns a `CppRef`, which borrows from nothing, so a pure virtual method of either kind can be overridden, and so can any method whose only reference is `this`.
 
+A virtual method taking a `std::unique_ptr<T>&&` or a `std::shared_ptr<T>&&`
+is overridden with a method taking `&mut UniquePtr<T>` or `&mut SharedPtr<T>`
+(`&UniquePtr<T>` or `&SharedPtr<T>` for a `const` rvalue reference): a
+reference to the caller's pointer, which stays the caller's unless something
+moves from it. Take it with `std::mem::replace(p, UniquePtr::null())` to own
+it, or hand the reference to the `_super` helper, which passes it to the
+superclass's implementation by rvalue reference, so that implementation
+decides as it would for any C++ caller. A superclass with such a method does
+not implement its own `_methods` trait, since its binding of the method
+takes the pointer itself. As with any reference a C++ caller hands an
+override, the pointers a caller passes for two such parameters must be
+distinct objects. Under `safety!(unsafe_references_wrapped)`, which never makes
+a C++ reference into a Rust one, such a method is not overridden: it is left
+to the superclass, and a pure virtual one refuses the subclass.
+
 Your subclass overrides the virtual methods its superclass declares itself.
-A pure virtual method the superclass inherits from a base of its own and
-leaves unimplemented can't be overridden, so the `subclass!` directive is
-refused naming it, and giving the reason the base's method has where it has
-one, such as taking a `std::function`. One an intermediate base implements is
-no obstacle.
+It must also override each pure virtual method the superclass inherits and no
+class on the way implements, from a direct base or one further up: the
+`_methods` trait has an item for each, required, with no `_super` helper since
+there is no implementation to call. A virtual method the superclass inherits
+with an implementation stays C++'s and is no item of the trait. A pure virtual
+which can't be overridden refuses the `subclass!` directive, naming it and the
+reason: one taking a `std::function`, for instance, or one which C++ finds in
+two bases of the superclass, or in a base the superclass doesn't reach through
+exactly one public path, or one whose Rust name is already that of another
+virtual method in the trait or of another member of the superclass.
 
 ## Subclass ownership
 

@@ -30,7 +30,7 @@ use crate::{
     conversion::{
         analysis::fun::function_wrapper::{
             CppExceptionSpecification, CppFunction, CppFunctionBody, CppFunctionKind,
-            TypeConversionPolicy,
+            TypeConversionPolicy, WholeCppConversion,
         },
         api::{Api, ApiName},
     },
@@ -180,6 +180,15 @@ pub(super) fn create_subclass_trait_item(
             .param_details
             .iter()
             .any(|pd| pd.is_placement_return_destination),
+        takes_rvalue_reference_through_reference: analysis.param_details.iter().any(|pd| {
+            matches!(
+                pd.conversion,
+                TypeConversionPolicy::Whole {
+                    cpp: WholeCppConversion::RValueReferenceThroughReference { .. },
+                    ..
+                }
+            )
+        }),
     };
     Api::SubclassTraitItem {
         name,

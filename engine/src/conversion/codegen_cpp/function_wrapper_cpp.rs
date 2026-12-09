@@ -101,6 +101,21 @@ impl TypeConversionPolicy {
                 cpp: WholeCppConversion::FromFunctionPointerToVoidPtr(cpp),
                 ..
             } => Ok(cpp.clone()),
+            // The rvalue reference the overridden method declares; the
+            // reference to the same pointer is what the bridge carries.
+            Self::Whole {
+                ty,
+                cpp: WholeCppConversion::ReferenceFromRValueReference { is_const },
+                ..
+            } => {
+                let syn::Type::Reference(reference) = &ty.0 else {
+                    return Err(ConvertErrorFromCpp::NonInvertibleConversion);
+                };
+                Ok(format!(
+                    "{}&&",
+                    cpp_name_map.pointee_to_cpp(&reference.elem, !is_const)?
+                ))
+            }
             _ => self.unwrapped_type_as_string(cpp_name_map),
         }
     }
@@ -173,7 +188,13 @@ impl TypeConversionPolicy {
                 ..
             }
             | Self::Whole {
-                cpp: WholeCppConversion::None | WholeCppConversion::FromReturnValueToPlacementPtr,
+                cpp:
+                    WholeCppConversion::None
+                    | WholeCppConversion::FromReturnValueToPlacementPtr
+                    // A reference to the pointer, which the named parameter
+                    // binds either way round.
+                    | WholeCppConversion::RValueReferenceThroughReference { .. }
+                    | WholeCppConversion::ReferenceFromRValueReference { .. },
                 ..
             } => Some(var_name.to_string()),
             Self::Pointer {
@@ -386,6 +407,19 @@ impl TypeConversionPolicy {
                 ..
             } => return Err(ConvertErrorFromCpp::RValueReturn),
         })
+    }
+
+    /// Whether the C++ function takes this parameter by rvalue reference
+    /// while the caller holds a reference to it: see
+    /// [`WholeCppConversion::RValueReferenceThroughReference`].
+    pub(super) const fn passes_rvalue_reference_through_reference(&self) -> bool {
+        matches!(
+            self,
+            Self::Whole {
+                cpp: WholeCppConversion::RValueReferenceThroughReference { .. },
+                ..
+            }
+        )
     }
 
     /// Whether [`Self::cpp_conversion`] names `std::string_view`, so that
