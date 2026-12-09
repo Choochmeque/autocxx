@@ -1,0 +1,1047 @@
+Subject: Generate comparison operators as named functions and methods
+
+A comparison operator reaches `Function::parse` and is dropped there. With
+`--represent-cxx-operators` the name is checked against the operators bindgen
+has a Rust spelling for, and only `operator=` is among them; without that
+option the name is refused sooner, for not being an identifier. A friend
+function is not a member either, and the visitor in `CompInfo::from_ty` passes
+over the `CXCursor_FriendDecl` holding one. So nothing bindgen generates lets
+a consumer compare two objects of a class the way C++ code does, although
+equality and ordering are among the most common things a class declares.
+
+`--generate-comparison-operators` generates each `operator==`, `operator!=`,
+`operator<`, `operator<=`, `operator>` and `operator>=` under a name of its
+own - `__bindgen_comparison_eq`, `__bindgen_comparison_ne`,
+`__bindgen_comparison_lt`, `__bindgen_comparison_le`,
+`__bindgen_comparison_gt` and `__bindgen_comparison_ge` - numbered as
+overloads are:
+
+* a member of a class which is not a template, parsed as any member function
+  is, so it carries the receiver and its constness, the ref-qualifier,
+  virtualness, the access and the exception specification;
+* a non-member declared at namespace scope, or as a friend in a class which is
+  not a template, where its first parameter is a class by value or by
+  reference, which is the shape a consumer can make a method of that class.
+  A friend defined in the class - a hidden friend - is found only by
+  argument-dependent lookup, so nothing else ever parses it; it is parsed as
+  the function it declares, and one declared both as a friend and at
+  namespace scope is generated once, codegen keeping one function per symbol.
+
+The names are reserved identifiers, with two underscores, so no C++ function
+has one: a function C++ names `operator_eq`, and the number overloads of it
+are given, are the same whether or not comparison operators are generated.
+`denote_comparison_function` says which comparison each generated function
+is, with four facts a consumer calling it needs. One is whether a qualified
+name finds it: a member's always, a non-member's where it is declared at
+namespace scope, and a hidden friend's never, so a call of one has to be
+written `lhs == rhs`. The second is whether that expression may find another
+function: a second declaration of the comparison whose first operand is the
+same class, or one whose first operand is a base of it, deleted and private
+ones included. Every declaration is recorded with USRs as it is parsed and the
+question is answered at codegen, when all of them have been. The third is
+whether the class its first operand is declares it, as a member or as a
+friend: argument-dependent lookup on that operand finds a friend declared
+there, not one declared only in another class. The fourth is whether it is
+`consteval`, which allows neither a call with arguments known only at run time
+nor taking its address; it is read off the declaration's tokens as the
+overload-set reports read it.
+
+A comparison operator libclang reports unavailable is generated as a deleted
+function, which is what it is: declared `= delete`, or defaulted where C++
+defines it as deleted, a defaulted `operator==` of a class with a member which
+has none. `clang_CXXMethod_isDefaulted` answers for members only, so a friend
+defined `= default`, which C++20 allows of a comparison operator, is told from
+a deleted one by its declaration, as a deleted member of a class template is;
+without that it would be taken for deleted, being inline with no definition.
+
+With an allowlist, a non-member operator matches no entry of its own. It is
+allowlisted where each of its parameters and its return type is a builtin
+type or an allowlisted item, which brings it in with the class it compares
+and brings no other class in with it.
+
+`operator<=>` is not generated. It is reported instead, with its access,
+through `denote_ungenerated_comparison_operator`, as is any other comparison
+operator a class declares as a member or a friend which was not generated:
+one declined for being deleted or private, or one of a class template, whose
+members get no method and whose comparison operators have no identifier to be
+reported under as template members.
+
+A comparison operator template is neither generated nor reported. libclang
+gives one a `CXCursor_FunctionTemplate`.
+
+With the option off nothing changes at all.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -586,6 +586,37 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report that a function `--generate-comparison-operators` generated is a
++    /// comparison operator, which comparison it is, and what a call of it
++    /// written as C++ compares, `lhs == rhs`, may find besides it.
++    ///
++    /// The generated name is a reserved identifier no C++ declaration has, so
++    /// only this says which comparison a function is. Called once for each
++    /// such function or method which reaches codegen.
++    fn denote_comparison_function(
++        &self,
++        _id: DiscoveredItemId,
++        _function: ComparisonFunction,
++    ) {
++    }
++
++    /// Report a comparison operator a class declares, as a member or as a
++    /// friend, for which `--generate-comparison-operators` generated nothing.
++    ///
++    /// `operator<=>` is always one: it is not generated. Any other is one
++    /// where the declaration was declined - deleted or private without the
++    /// options which keep those, or declared in a class template. A friend is reported only where its first parameter is a
++    /// class, and with public access, which is how anything may call one.
++    /// Called for each, in declaration order, for every compound type which
++    /// reaches codegen.
++    fn denote_ungenerated_comparison_operator(
++        &self,
++        _parent: DiscoveredItemId,
++        _operator: ComparisonOperator,
++        _visibility: Visibility,
++    ) {
++    }
++
+     /// Report the exception specification a C++ function was declared with.
+     ///
+     /// Nothing bindgen generates carries one, and no ABI mangles one into a
+@@ -1311,6 +1342,39 @@ pub enum ComparisonOperator {
+     ThreeWay,
+ }
+ 
++/// What [`ParseCallbacks::denote_comparison_function`] reports about one
++/// function `--generate-comparison-operators` generated.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct ComparisonFunction {
++    /// Which comparison it is.
++    pub operator: ComparisonOperator,
++
++    /// Whether a qualified name finds the function: a member's always, and a
++    /// non-member's where it is declared at namespace scope, not only as a
++    /// friend in a class, which argument-dependent lookup alone finds.
++    pub nameable: bool,
++
++    /// Whether C++ declares another function of this comparison whose first
++    /// operand is the same class, or a member of it in a base: a member, a
++    /// friend or a function at namespace scope, deleted and private ones
++    /// included. A call written `lhs == rhs` considers each such function, so
++    /// only one which is not contested is certain to be the one it calls.
++    pub contested: bool,
++
++    /// Whether the class its first operand is declares it: a member, or a
++    /// friend declared in that class, which argument-dependent lookup on that
++    /// operand finds. A friend declared only in another class is found by
++    /// `lhs == rhs` only where an operand is associated with that class.
++    pub declared_in_operand_class: bool,
++
++    /// Whether it is `consteval`, an immediate function, which is called with
++    /// constant arguments only and whose address is never taken outside a
++    /// constant expression. Also `true` where its declaration has no text to
++    /// tell by.
++    pub is_consteval: bool,
++}
++
+ /// What [`ParseCallbacks::denote_comparison_operator`] reports about one
+ /// comparison operator.
+ #[derive(Debug, Clone, Copy)]
+--- a/clang.rs
++++ b/clang.rs
+@@ -1289,6 +1289,14 @@ impl Cursor {
+         unsafe { clang_EnumDecl_isScoped(self.x) != 0 }
+     }
+ 
++    /// Whether C++ makes the declaration unusable: `= delete`, written or
++    /// implied, as a defaulted comparison operator C++ cannot define is, or
++    /// `__attribute__((unavailable))`.
++    pub(crate) fn is_unavailable(&self) -> bool {
++        let availability = unsafe { clang_getCursorAvailability(self.x) };
++        availability == CXAvailability_NotAvailable
++    }
++
+     /// The deprecation C++ marked this cursor's referent with, if it marked it
+     /// at all.
+     ///
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3371,6 +3371,7 @@ impl CodeGenerator for CompInfo {
+         utils::report_member_function_templates(ctx, id, self);
+         utils::report_conversion_functions(ctx, id, self);
+         utils::report_call_operators(ctx, id, self);
++        utils::report_ungenerated_comparison_operators(ctx, id, self);
+         if ctx.options().report_namespace_scope_overload_set_members {
+             utils::report_member_overload_set_members(ctx, id, self);
+         }
+@@ -7015,6 +7016,12 @@ impl CodeGenerator for Function {
+                 cb.denote_volatile_member(discovered_id);
+             });
+         }
++        if let Some(comparison) = self.comparison() {
++            let function = ctx.comparison_function(comparison);
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_comparison_function(discovered_id, function);
++            });
++        }
+         let parameter_names: Vec<Option<String>> = signature
+             .argument_types()
+             .iter()
+@@ -8884,6 +8891,23 @@ pub(crate) mod utils {
+         }
+     }
+ 
++    /// Report the comparison operators of a struct or class which were not
++    /// generated through
++    /// [`crate::callbacks::ParseCallbacks::denote_ungenerated_comparison_operator`].
++    pub(super) fn report_ungenerated_comparison_operators(
++        ctx: &BindgenContext,
++        parent: DiscoveredItemId,
++        comp: &CompInfo,
++    ) {
++        for &(operator, visibility) in comp.ungenerated_comparison_operators() {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_ungenerated_comparison_operator(
++                    parent, operator, visibility,
++                );
++            });
++        }
++    }
++
+     pub(super) fn callback_with_cpp_name(
+         ctx: &BindgenContext,
+         item: &Item,
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -4,13 +4,16 @@ use super::analysis::Sizedness;
+ use super::annotations::Annotations;
+ use super::context::{BindgenContext, FunctionId, ItemId, TypeId, VarId};
+ use super::dot::DotAttributes;
+-use super::function::Visibility;
++use super::function::{
++    comparison_operator_of, first_parameter_is_class,
++    generated_comparison_operator, Visibility,
++};
+ use super::item::{IsOpaque, Item};
+ use super::layout::Layout;
+ use super::template::TemplateParameters;
+ use super::traversal::{EdgeKind, Trace, Tracer};
+ use super::ty::RUST_DERIVE_IN_ARRAY_LIMIT;
+-use crate::callbacks::{FieldInfo, InstantiationKind};
++use crate::callbacks::{ComparisonOperator, FieldInfo, InstantiationKind};
+ use crate::clang;
+ use crate::codegen::struct_layout::align_to;
+ use crate::ir::derive::CanDeriveCopy;
+@@ -1522,6 +1525,11 @@ pub(crate) struct CompInfo {
+     /// `--generate-call-operators` made a method of is in `methods` as well.
+     call_operators: Vec<CallOperator>,
+ 
++    /// The comparison operators this class declares, as members or as
++    /// friends, which `--generate-comparison-operators` generated nothing
++    /// for.
++    ungenerated_comparison_operators: Vec<(ComparisonOperator, Visibility)>,
++
+     /// Whether this type should generate an vtable (TODO: Should be able to
+     /// look at the virtual methods and ditch this field).
+     has_own_virtual_method: bool,
+@@ -1592,6 +1600,7 @@ impl CompInfo {
+             member_overload_set_members: vec![],
+             conversion_functions: vec![],
+             call_operators: vec![],
++            ungenerated_comparison_operators: vec![],
+             has_own_virtual_method: false,
+             has_destructor: false,
+             has_nonempty_base: false,
+@@ -1811,6 +1820,48 @@ impl CompInfo {
+         &self.call_operators
+     }
+ 
++    /// The comparison operators this class declares which were not generated,
++    /// in declaration order.
++    pub(crate) fn ungenerated_comparison_operators(
++        &self,
++    ) -> &[(ComparisonOperator, Visibility)] {
++        &self.ungenerated_comparison_operators
++    }
++
++    /// Generate a function for a comparison operator declared as a friend of
++    /// this class, where `--generate-comparison-operators` generates one, or
++    /// record it as one which was not.
++    ///
++    /// A friend is no member: it is parsed as the function it declares, under
++    /// the module being parsed, which is the class's own where the class is
++    /// parsed from its definition. A friend defined in the class - a hidden
++    /// friend - is found only by argument-dependent lookup, so nothing else
++    /// would ever parse it. One declared here and again at namespace scope is
++    /// generated once, codegen keeping one function per symbol.
++    fn parse_friend_comparison_operator(
++        &mut self,
++        friend: &clang::Cursor,
++        ctx: &mut BindgenContext,
++    ) {
++        let Some(operator) = comparison_operator_of(friend) else {
++            return;
++        };
++        if friend.kind() != clang_sys::CXCursor_FunctionDecl ||
++            !first_parameter_is_class(friend)
++        {
++            return;
++        }
++        ctx.note_comparison_declaration(friend, false);
++        let generated = self.template_params.is_empty() &&
++            generated_comparison_operator(friend, ctx).is_some() &&
++            Item::parse(*friend, None, ctx)
++                .is_ok_and(|item| ctx.resolve_item(item).kind().is_function());
++        if !generated {
++            self.ungenerated_comparison_operators
++                .push((operator, Visibility::Public));
++        }
++    }
++
+     /// Construct a new compound type from a Clang type.
+     /// Whether a base or field of `definition` names a template parameter.
+     fn member_names_template_parameter(definition: &clang::Cursor) -> bool {
+@@ -2065,6 +2116,7 @@ impl CompInfo {
+                     ci.template_params.push(param);
+                 }
+                 CXCursor_CXXBaseSpecifier => {
++                    ctx.note_comparison_class_base(&cursor, &cur);
+                     let is_virtual_base = cur.is_virtual_base();
+                     ci.has_own_virtual_method |= is_virtual_base;
+ 
+@@ -2156,6 +2208,29 @@ impl CompInfo {
+                         return CXChildVisit_Continue;
+                     }
+ 
++                    // A comparison operator `Function::parse` makes no method
++                    // of, `operator<=>` always, is reported as such; one of a
++                    // class template is not parsed, its name being no
++                    // identifier to report it as a template member under.
++                    let comparison_operator =
++                        if ctx.options().generate_comparison_operators {
++                            comparison_operator_of(&cur)
++                        } else {
++                            None
++                        };
++                    if let Some(operator) = comparison_operator {
++                        ctx.note_comparison_declaration(&cur, false);
++                        if operator == ComparisonOperator::ThreeWay ||
++                            !ci.template_params.is_empty()
++                        {
++                            ci.ungenerated_comparison_operators.push((
++                                operator,
++                                Visibility::from(cur.access_specifier()),
++                            ));
++                            return CXChildVisit_Continue;
++                        }
++                    }
++
+                     // NB: This gets us an owned `Function`, not a
+                     // `FunctionSig`.
+                     let signature =
+@@ -2171,6 +2246,12 @@ impl CompInfo {
+                             // A member bindgen made no function for.
+                             _ => {
+                                 report_call_operator(&mut ci, ctx, None);
++                                if let Some(operator) = comparison_operator {
++                                    ci.ungenerated_comparison_operators.push((
++                                        operator,
++                                        Visibility::from(cur.access_specifier()),
++                                    ));
++                                }
+                                 return CXChildVisit_Continue;
+                             }
+                         };
+@@ -2308,10 +2389,14 @@ impl CompInfo {
+                 // here only by argument-dependent lookup, which is how it
+                 // finds an operator over an enumeration nested in the class.
+                 CXCursor_FriendDecl
+-                    if ctx.options().report_comparison_operators =>
++                    if ctx.options().report_comparison_operators ||
++                        ctx.options().generate_comparison_operators =>
+                 {
+                     cur.visit(|friend| {
+                         ctx.note_comparison_operator(&friend);
++                        if ctx.options().generate_comparison_operators {
++                            ci.parse_friend_comparison_operator(&friend, ctx);
++                        }
+                         CXChildVisit_Continue
+                     });
+                 }
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -11,7 +11,10 @@ use super::derive::{
+     CanDerive, CanDeriveCopy, CanDeriveDebug, CanDeriveDefault, CanDeriveEq,
+     CanDeriveHash, CanDeriveOrd, CanDerivePartialEq, CanDerivePartialOrd,
+ };
+-use super::function::{ComparisonOperatorDeclaration, Function};
++use super::function::{
++    comparison_operator_of, first_parameter_is_class, ComparisonDeclaration,
++    ComparisonOperatorDeclaration, Function, FunctionKind,
++};
+ use super::int::IntKind;
+ use super::item::{IsOpaque, Item, ItemAncestors, ItemSet};
+ use super::item_kind::ItemKind;
+@@ -19,7 +22,10 @@ use super::module::{Module, ModuleKind};
+ use super::template::{TemplateInstantiation, TemplateParameters};
+ use super::traversal::{self, Edge, ItemTraversal};
+ use super::ty::{FloatKind, Type, TypeKind};
+-use crate::callbacks::{ComparisonOperatorInfo, DiscoveredItemId};
++use crate::callbacks::{
++    ComparisonFunction, ComparisonOperator, ComparisonOperatorInfo,
++    DiscoveredItemId,
++};
+ use crate::clang::{self, ABIKind, Cursor};
+ use crate::codegen::CodegenError;
+ use crate::ir::item::ItemCanonicalName;
+@@ -445,6 +451,23 @@ pub(crate) struct BindgenContext {
+     /// recorded during parsing for `--report-comparison-operators`.
+     comparison_operators: Vec<ComparisonOperatorDeclaration>,
+ 
++    /// The comparison operators `--generate-comparison-operators` saw
++    /// declared, by comparison and the USR of the class their first operand
++    /// is: the USRs of the functions declaring each.
++    comparison_declarations:
++        HashMap<(ComparisonOperator, String), HashSet<String>>,
++
++    /// The USRs of the comparison operators declared at namespace scope.
++    namespace_scope_comparisons: HashSet<String>,
++
++    /// The USRs of the comparison operators declared as friends in the class
++    /// their first operand is.
++    operand_class_friend_comparisons: HashSet<String>,
++
++    /// The USRs of each class's direct bases, by the class's USR, recorded
++    /// for `--generate-comparison-operators`.
++    comparison_class_bases: HashMap<String, Vec<String>>,
++
+     /// Whether a bindgen complex was generated
+     generated_bindgen_complex: Cell<bool>,
+ 
+@@ -671,6 +694,10 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             generated_opaque_array: Default::default(),
+             dependent_length_arrays: Default::default(),
+             comparison_operators: Default::default(),
++            comparison_declarations: Default::default(),
++            namespace_scope_comparisons: Default::default(),
++            operand_class_friend_comparisons: Default::default(),
++            comparison_class_bases: Default::default(),
+             allowlisted: None,
+             blocklisted_types_implement_traits: Default::default(),
+             codegen_items: None,
+@@ -3041,6 +3068,75 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+     }
+ 
+     /// Compute the allowlisted items set and populate `self.allowlisted`.
++    /// Add to `roots` each non-member comparison operator
++    /// `--generate-comparison-operators` generated whose parameters and
++    /// return type are each a builtin type or among `roots` already. Such an
++    /// operator matches no allowlist entry of its own, being named for its
++    /// comparison, and is a comparison of the classes it takes; one which
++    /// takes or returns any other class would bring that class in.
++    fn add_comparison_operator_roots(&self, roots: &mut Vec<ItemId>) {
++        if !self.options().generate_comparison_operators {
++            return;
++        }
++        let rooted: HashSet<ItemId> = roots.iter().copied().collect();
++        let operators: Vec<ItemId> = self
++            .items()
++            .filter(|&(id, item)| {
++                !rooted.contains(&id) &&
++                    item.is_enabled_for_codegen(self) &&
++                    item.kind().as_function().is_some_and(|function| {
++                        function.comparison_operator().is_some() &&
++                            matches!(function.kind(), FunctionKind::Function) &&
++                            self.signature_rooted(function, &rooted)
++                    })
++            })
++            .map(|(id, _)| id)
++            .collect();
++        roots.extend(operators);
++    }
++
++    /// Whether each parameter of `function`, and its return type, is a
++    /// builtin type or, through any reference, pointer, `const` and alias, an
++    /// item in `rooted`.
++    fn signature_rooted(
++        &self,
++        function: &Function,
++        rooted: &HashSet<ItemId>,
++    ) -> bool {
++        let TypeKind::Function(ref signature) =
++            *self.resolve_type(function.signature()).kind()
++        else {
++            return false;
++        };
++        self.operand_rooted(signature.return_type(), rooted) &&
++            signature
++                .argument_types()
++                .iter()
++                .all(|&(_, ty)| self.operand_rooted(ty, rooted))
++    }
++
++    /// See `signature_rooted`.
++    fn operand_rooted(&self, ty: TypeId, rooted: &HashSet<ItemId>) -> bool {
++        let referent = ty.into_resolver().through_type_refs().resolve(self);
++        if rooted.contains(&referent.id()) {
++            return true;
++        }
++        let Some(referent_ty) = referent.as_type() else {
++            return false;
++        };
++        match *referent_ty.kind() {
++            TypeKind::Reference(inner, _) |
++            TypeKind::Pointer(inner) |
++            TypeKind::Alias(inner) => self.operand_rooted(inner, rooted),
++            TypeKind::Void |
++            TypeKind::NullPtr |
++            TypeKind::Int(..) |
++            TypeKind::Float(..) |
++            TypeKind::Complex(..) => true,
++            _ => false,
++        }
++    }
++
+     fn compute_allowlisted_and_codegen_items(&mut self) {
+         assert!(self.in_codegen_phase());
+         assert_eq!(self.current_module, self.root_module);
+@@ -3177,6 +3273,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             // resulting in more stable-ish bindgen-generated names for
+             // anonymous types (like unions).
+             roots.reverse();
++            self.add_comparison_operator_roots(&mut roots);
+             roots
+         };
+ 
+@@ -3256,6 +3353,136 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         self.dependent_length_arrays.contains(&id)
+     }
+ 
++    /// Record the comparison operator `cursor` declares, a member or a
++    /// non-member whose first parameter is a class, for
++    /// [`Self::comparison_function`], where
++    /// `--generate-comparison-operators` asks for them.
++    pub(crate) fn note_comparison_declaration(
++        &mut self,
++        cursor: &Cursor,
++        at_namespace_scope: bool,
++    ) {
++        if !self.options().generate_comparison_operators {
++            return;
++        }
++        let Some(operator) = comparison_operator_of(cursor) else {
++            return;
++        };
++        if cursor.kind() == clang_sys::CXCursor_FunctionDecl &&
++            !first_parameter_is_class(cursor)
++        {
++            return;
++        }
++        let declaration = ComparisonDeclaration::new(operator, cursor);
++        let (Some(function), Some(class)) =
++            (declaration.function(), declaration.class())
++        else {
++            return;
++        };
++        if at_namespace_scope && !declaration.is_member() {
++            self.namespace_scope_comparisons.insert(function.to_owned());
++        }
++        if !declaration.is_member() &&
++            cursor.lexical_parent().canonical().usr().as_deref() == Some(class)
++        {
++            self.operand_class_friend_comparisons
++                .insert(function.to_owned());
++        }
++        self.comparison_declarations
++            .entry((operator, class.to_owned()))
++            .or_default()
++            .insert(function.to_owned());
++    }
++
++    /// Record that `class` declares `base`, a `CXCursor_CXXBaseSpecifier`,
++    /// a base, for [`Self::comparison_function`].
++    pub(crate) fn note_comparison_class_base(
++        &mut self,
++        class: &Cursor,
++        base: &Cursor,
++    ) {
++        if !self.options().generate_comparison_operators {
++            return;
++        }
++        let base = base.cur_type().canonical_type().declaration().canonical();
++        if let (Some(class), Some(base)) = (class.canonical().usr(), base.usr())
++        {
++            self.comparison_class_bases
++                .entry(class)
++                .or_default()
++                .push(base);
++        }
++    }
++
++    /// What a call of the comparison operator `declaration` declares may
++    /// find besides it, answered once every declaration has been parsed.
++    /// Where libclang gives no USR to tell, it is taken to be contested.
++    pub(crate) fn comparison_function(
++        &self,
++        declaration: &ComparisonDeclaration,
++    ) -> ComparisonFunction {
++        let operator = declaration.operator();
++        let nameable = declaration.is_member() ||
++            declaration
++                .function()
++                .is_some_and(|f| self.namespace_scope_comparisons.contains(f));
++        let contested = match (declaration.function(), declaration.class()) {
++            (Some(function), Some(class)) => {
++                self.comparison_contested(operator, function, class)
++            }
++            _ => true,
++        };
++        let declared_in_operand_class = declaration.is_member() ||
++            declaration
++                .function()
++                .is_some_and(|f| self.operand_class_friend_comparisons.contains(f));
++        ComparisonFunction {
++            operator,
++            nameable,
++            contested,
++            declared_in_operand_class,
++            is_consteval: declaration.is_consteval(),
++        }
++    }
++
++    /// Whether another declaration of `operator` takes `class` as its first
++    /// operand, or any declaration of it takes a base of `class`, through
++    /// every base.
++    fn comparison_contested(
++        &self,
++        operator: ComparisonOperator,
++        function: &str,
++        class: &str,
++    ) -> bool {
++        let declared = |class: &str| {
++            self.comparison_declarations
++                .get(&(operator, class.to_owned()))
++        };
++        if declared(class)
++            .is_some_and(|functions| functions.iter().any(|f| f != function))
++        {
++            return true;
++        }
++        let mut seen = HashSet::default();
++        let mut bases: Vec<&str> = self
++            .comparison_class_bases
++            .get(class)
++            .map(|bases| bases.iter().map(String::as_str).collect())
++            .unwrap_or_default();
++        while let Some(base) = bases.pop() {
++            if !seen.insert(base) {
++                continue;
++            }
++            if declared(base).is_some_and(|functions| !functions.is_empty()) {
++                return true;
++            }
++            if let Some(more) = self.comparison_class_bases.get(base) {
++                bases.extend(more.iter().map(String::as_str));
++            }
++        }
++        false
++    }
++
+     /// Record `cursor` if it declares a comparison operator over an
+     /// enumeration and `--report-comparison-operators` asks for them.
+     pub(crate) fn note_comparison_operator(&mut self, cursor: &Cursor) {
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -508,6 +508,9 @@ pub(crate) struct AutocxxFuncInfo {
+     volatile: bool,
+     /// How many trailing parameters have a default argument.
+     defaulted_parameters: usize,
++    /// The comparison `--generate-comparison-operators` generated this
++    /// function for, if it did.
++    comparison: Option<ComparisonDeclaration>,
+ }
+ 
+ impl AutocxxFuncInfo {
+@@ -532,6 +535,7 @@ impl AutocxxFuncInfo {
+             explicit_object,
+             volatile,
+             defaulted_parameters,
++            comparison: None,
+         }
+     }
+ 
+@@ -579,6 +583,18 @@ impl AutocxxFuncInfo {
+     pub fn defaulted_parameters(&self) -> usize {
+         self.defaulted_parameters
+     }
++
++    /// The comparison this function was generated for, if it is a
++    /// comparison operator.
++    pub fn comparison_operator(&self) -> Option<ComparisonOperator> {
++        self.comparison.as_ref().map(ComparisonDeclaration::operator)
++    }
++
++    /// The comparison operator this function was generated for, if it is
++    /// one.
++    pub(crate) fn comparison(&self) -> Option<&ComparisonDeclaration> {
++        self.comparison.as_ref()
++    }
+ }
+ 
+ /// A deprecation marker on a C++ declaration, and what it was written with.
+@@ -763,6 +779,18 @@ impl Function {
+     pub fn defaulted_parameters(&self) -> usize {
+         self.autocxx.defaulted_parameters()
+     }
++
++    /// The comparison `--generate-comparison-operators` generated this
++    /// function for, if it did.
++    pub fn comparison_operator(&self) -> Option<ComparisonOperator> {
++        self.autocxx.comparison_operator()
++    }
++
++    /// The comparison operator `--generate-comparison-operators` generated
++    /// this function for, if it did.
++    pub(crate) fn comparison(&self) -> Option<&ComparisonDeclaration> {
++        self.autocxx.comparison()
++    }
+ }
+ 
+ impl DotAttributes for Function {
+@@ -1054,6 +1082,7 @@ impl FunctionSig {
+             kind != CXCursor_ConversionFunction &&
+             !(ctx.options().generate_call_operators &&
+                 CallOperator::is_call_operator(cursor)) &&
++            generated_comparison_operator(cursor, ctx).is_none() &&
+             !ctx.options().represent_cxx_operators
+         {
+             return Err(ParseError::Continue);
+@@ -1362,6 +1391,18 @@ impl ClangSubItemParser for Function {
+         if is_call_operator && !context.options().generate_call_operators {
+             return Err(ParseError::Continue);
+         }
++        let comparison_operator =
++            generated_comparison_operator(&cursor, context);
++        let defaulted_non_member = comparison_operator.is_some() &&
++            is_defaulted_non_member(&cursor);
++        // Deleted as written, or defaulted where C++ cannot define it, which
++        // makes it deleted too.
++        let deleted = (cursor.is_deleted_function_in_any_context() &&
++            !defaulted_non_member) ||
++            (comparison_operator.is_some() && cursor.is_unavailable());
++        if deleted && !context.options().generate_deleted_functions {
++            return Err(ParseError::Continue);
++        }
+ 
+         debug!("Function::parse({cursor:?}, {:?})", cursor.cur_type());
+         let visibility = cursor.visibility();
+@@ -1392,9 +1433,7 @@ impl ClangSubItemParser for Function {
+                 return Err(ParseError::Continue);
+             }
+ 
+-            if cursor.is_deleted_function_in_any_context() &&
+-                !context.options().generate_deleted_functions
+-            {
++            if deleted && !context.options().generate_deleted_functions {
+                 return Err(ParseError::Continue);
+             }
+ 
+@@ -1424,6 +1463,10 @@ impl ClangSubItemParser for Function {
+         if is_call_operator {
+             name = "operator_call".to_owned();
+         }
++        // A comparison operator, which is no identifier either.
++        if let Some(operator) = comparison_operator {
++            name = comparison_function_name(operator).to_owned();
++        }
+ 
+         if cursor.kind() == CXCursor_Destructor {
+             // Remove the leading `~`. The alternative to this is special-casing
+@@ -1500,11 +1543,11 @@ impl ClangSubItemParser for Function {
+             }
+         });
+ 
+-        let autocxx_info = AutocxxFuncInfo::new(
++        let mut autocxx_info = AutocxxFuncInfo::new(
+             special_member,
+             visibility,
+-            cursor.is_deleted_function_in_any_context(),
+-            cursor.is_defaulted_function(),
++            deleted,
++            cursor.is_defaulted_function() || defaulted_non_member,
+             match cursor.cur_type().cxx_ref_qualifier() {
+                 CXRefQualifier_LValue => RefQualifier::LValue,
+                 CXRefQualifier_RValue => RefQualifier::RValue,
+@@ -1524,6 +1567,8 @@ impl ClangSubItemParser for Function {
+                 cursor.method_is_volatile(),
+             defaulted_parameters(&cursor, context),
+         );
++        autocxx_info.comparison = comparison_operator
++            .map(|operator| ComparisonDeclaration::new(operator, &cursor));
+ 
+         let function = Self::new(
+             name.clone(),
+@@ -1694,3 +1739,172 @@ pub(crate) fn function_type_qualifiers(
+     }
+     qualifiers
+ }
++
++/// Which comparison a cursor declares, for a function or member function C++
++/// spells `operator==`, `operator!=`, `operator<`, `operator>`, `operator<=`,
++/// `operator>=` or `operator<=>`. Read off the cursor's own spelling, which no
++/// `ParseCallbacks::generated_name_override` has rewritten.
++pub(crate) fn comparison_operator_of(
++    cursor: &clang::Cursor,
++) -> Option<ComparisonOperator> {
++    if !matches!(
++        cursor.kind(),
++        clang_sys::CXCursor_FunctionDecl | clang_sys::CXCursor_CXXMethod
++    ) {
++        return None;
++    }
++    Some(match cursor.spelling().strip_prefix("operator")? {
++        "==" => ComparisonOperator::Equal,
++        "!=" => ComparisonOperator::NotEqual,
++        "<" => ComparisonOperator::Less,
++        ">" => ComparisonOperator::Greater,
++        "<=" => ComparisonOperator::LessEqual,
++        ">=" => ComparisonOperator::GreaterEqual,
++        "<=>" => ComparisonOperator::ThreeWay,
++        _ => return None,
++    })
++}
++
++/// The comparison `--generate-comparison-operators` generates a function for
++/// `cursor` as, if it generates one: any comparison operator but
++/// `operator<=>`, and of the non-members only one whose first parameter is a
++/// class, by value or by reference.
++pub(crate) fn generated_comparison_operator(
++    cursor: &clang::Cursor,
++    ctx: &BindgenContext,
++) -> Option<ComparisonOperator> {
++    if !ctx.options().generate_comparison_operators {
++        return None;
++    }
++    let operator = comparison_operator_of(cursor)?;
++    if operator == ComparisonOperator::ThreeWay {
++        return None;
++    }
++    if cursor.kind() == clang_sys::CXCursor_FunctionDecl &&
++        !first_parameter_is_class(cursor)
++    {
++        return None;
++    }
++    Some(operator)
++}
++
++/// Whether a function's first parameter is a class, by value or by
++/// reference, through any `const` and alias.
++pub(crate) fn first_parameter_is_class(cursor: &clang::Cursor) -> bool {
++    first_parameter_class(cursor).is_some()
++}
++
++/// The declaration of the class a function's first parameter is, by value or
++/// by reference, through any `const` and alias.
++fn first_parameter_class(cursor: &clang::Cursor) -> Option<clang::Cursor> {
++    let first = cursor.cur_type().args()?.into_iter().next()?;
++    let first = first.canonical_type();
++    let first = match first.kind() {
++        clang_sys::CXType_LValueReference |
++        clang_sys::CXType_RValueReference => first
++            .pointee_type()
++            .map_or(first, |referent| referent.canonical_type()),
++        _ => first,
++    };
++    (first.kind() == clang_sys::CXType_Record)
++        .then(|| first.declaration().canonical())
++}
++
++/// A comparison operator declaration, as `--generate-comparison-operators`
++/// records it: which comparison it is, whether it is a member, and the USRs
++/// of the function and of the class its first operand is, the class of a
++/// member or the first parameter's of a non-member.
++///
++/// What a call `lhs == rhs` may find besides the function is answered from
++/// these, once every declaration has been parsed; see
++/// [`BindgenContext::comparison_function`].
++#[derive(Debug, Clone)]
++pub(crate) struct ComparisonDeclaration {
++    operator: ComparisonOperator,
++    member: bool,
++    consteval: bool,
++    function: Option<String>,
++    class: Option<String>,
++}
++
++impl ComparisonDeclaration {
++    /// Read one off a cursor C++ spells as a comparison operator.
++    pub(crate) fn new(
++        operator: ComparisonOperator,
++        cursor: &clang::Cursor,
++    ) -> Self {
++        let member = cursor.kind() == clang_sys::CXCursor_CXXMethod;
++        let class = if member {
++            Some(cursor.semantic_parent().canonical())
++        } else {
++            first_parameter_class(cursor)
++        };
++        Self {
++            operator,
++            member,
++            consteval: crate::codegen::utils::is_consteval(cursor),
++            function: cursor.usr(),
++            class: class.and_then(|class| class.usr()),
++        }
++    }
++
++    /// Which comparison it is.
++    pub(crate) fn operator(&self) -> ComparisonOperator {
++        self.operator
++    }
++
++    /// Whether it is a member function.
++    pub(crate) fn is_member(&self) -> bool {
++        self.member
++    }
++
++    /// Whether it is `consteval`, or may be; see
++    /// [`crate::codegen::utils::is_consteval`].
++    pub(crate) fn is_consteval(&self) -> bool {
++        self.consteval
++    }
++
++    /// The function's USR, where libclang gives one.
++    pub(crate) fn function(&self) -> Option<&str> {
++        self.function.as_deref()
++    }
++
++    /// The USR of the class its first operand is, where libclang gives one.
++    pub(crate) fn class(&self) -> Option<&str> {
++        self.class.as_deref()
++    }
++}
++
++/// The name a comparison operator is generated under: a reserved identifier,
++/// with two underscores, so that no function C++ names - and so no number
++/// overloads of one are given - depends on whether comparison operators are
++/// generated.
++pub(crate) fn comparison_function_name(
++    operator: ComparisonOperator,
++) -> &'static str {
++    match operator {
++        ComparisonOperator::Equal => "__bindgen_comparison_eq",
++        ComparisonOperator::NotEqual => "__bindgen_comparison_ne",
++        ComparisonOperator::Less => "__bindgen_comparison_lt",
++        ComparisonOperator::Greater => "__bindgen_comparison_gt",
++        ComparisonOperator::LessEqual => "__bindgen_comparison_le",
++        ComparisonOperator::GreaterEqual => "__bindgen_comparison_ge",
++        ComparisonOperator::ThreeWay => "__bindgen_comparison_cmp",
++    }
++}
++
++/// Whether a non-member function is defaulted, `= default`, which C++20
++/// allows of a comparison operator declared as a friend.
++///
++/// `clang_CXXMethod_isDefaulted` answers for a member function only, and
++/// [`clang::Cursor::is_deleted_function`] takes an inline function with no
++/// definition which it does not call defaulted for a deleted one. Inline with
++/// no definition, a non-member is deleted or defaulted, and the declaration
++/// says which; where a macro wrote its end, it is taken to be deleted, as
++/// [`clang::Cursor::is_deleted_function_in_any_context`] takes it.
++fn is_defaulted_non_member(cursor: &clang::Cursor) -> bool {
++    cursor.kind() == clang_sys::CXCursor_FunctionDecl &&
++        cursor.is_inlined_function() &&
++        cursor.definition().is_none() &&
++        cursor.is_deleted_as_written() == Some(false)
++}
+--- a/lib.rs
++++ b/lib.rs
+@@ -1135,6 +1135,7 @@ fn parse_one(
+     // `Item::parse` goes on to make of it, which for an operator may be
+     // nothing at all.
+     ctx.note_comparison_operator(&cursor);
++    ctx.note_comparison_declaration(&cursor, true);
+ 
+     match Item::parse(cursor, parent, ctx) {
+         Ok(..) => {}
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -497,6 +497,9 @@ struct BindgenCommand {
+     /// through `ParseCallbacks`.
+     #[arg(long)]
+     report_comparison_operators: bool,
++    /// Generate a method or function for each comparison operator.
++    #[arg(long)]
++    generate_comparison_operators: bool,
+     /// Report every namespace-scope function, function template and
+     /// using-declaration through `ParseCallbacks`.
+     #[arg(long)]
+@@ -769,6 +772,7 @@ where
+         report_conversion_functions,
+         report_call_operators,
+         report_comparison_operators,
++        generate_comparison_operators,
+         report_namespace_scope_overload_set_members,
+         report_standard_functor_specializations,
+         use_specific_virtual_function_receiver,
+@@ -1099,6 +1103,7 @@ where
+             report_conversion_functions,
+             report_call_operators,
+             report_comparison_operators,
++            generate_comparison_operators,
+             report_namespace_scope_overload_set_members,
+             report_standard_functor_specializations,
+             use_specific_virtual_function_receiver,
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -383,6 +383,46 @@ options! {
+         as_args: "--report-comparison-operators",
+     },
+ 
++    /// Generate a method or function for each comparison operator, which
++    /// `Function::parse` otherwise declines for want of a name to generate it
++    /// under: `operator==`, `operator!=`, `operator<`, `operator<=`,
++    /// `operator>` and `operator>=`, named `__bindgen_comparison_eq`,
++    /// `__bindgen_comparison_ne`, `__bindgen_comparison_lt`,
++    /// `__bindgen_comparison_le`, `__bindgen_comparison_gt` and
++    /// `__bindgen_comparison_ge`, and numbered as overloads are. Each is
++    /// reported through [`ParseCallbacks::denote_comparison_function`], with
++    /// what a call written as the operator expression may find besides it.
++    ///
++    /// A member of a class which is not a template is generated as any member
++    /// function is. A non-member, declared at namespace scope or as a friend in
++    /// a class which is not a template, is generated where its first parameter
++    /// is a class, by value or by reference: the one shape a consumer can make
++    /// a method of. With an allowlist, such a non-member is allowlisted where
++    /// each of its parameters and its return type is a builtin type or an
++    /// allowlisted item. One which C++ declares deleted, or defaulted where
++    /// C++ defines it as deleted, is generated as a deleted function, where
++    /// deleted functions are.
++    ///
++    /// `operator<=>` is never generated. It is reported, with any other
++    /// comparison operator a class declares which was not generated, through
++    /// [`ParseCallbacks::denote_ungenerated_comparison_operator`].
++    ///
++    /// [`ParseCallbacks::denote_comparison_function`]:
++    ///     callbacks::ParseCallbacks::denote_comparison_function
++    /// [`ParseCallbacks::denote_ungenerated_comparison_operator`]:
++    ///     callbacks::ParseCallbacks::denote_ungenerated_comparison_operator
++    generate_comparison_operators: bool {
++        methods: {
++            /// If this is true, generate a method or function for each
++            /// comparison operator.
++            pub fn generate_comparison_operators(mut self, doit: bool) -> Builder {
++                self.options.generate_comparison_operators = doit;
++                self
++            }
++        },
++        as_args: "--generate-comparison-operators",
++    },
++
+     /// Report every namespace-scope function, function template and
+     /// using-declaration through
+     /// [`ParseCallbacks::denote_namespace_scope_overload_set_member`].

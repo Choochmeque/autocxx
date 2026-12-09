@@ -30,7 +30,7 @@ use crate::{
         ConvertErrorFromCpp, CppEffectiveName,
     },
     minisyn::FnArg,
-    parse_callbacks::CppOriginalName,
+    parse_callbacks::{comparison_operator_cpp_name, CppOriginalName},
 };
 use crate::{
     conversion::{api::Api, apivec::ApiVec},
@@ -61,10 +61,13 @@ impl Signature {
                 .conversion_target
                 .as_ref()
                 .map(|target| target.canonical.clone()),
-            // bindgen names a call operator `operator_call`, which a member
-            // may be called too.
+            // bindgen names a call operator `operator_call`, and a comparison
+            // operator `operator_eq` and the like, which a member may be
+            // called too.
             name: if fun.is_call_operator {
                 CppEffectiveName::of_call_operator()
+            } else if let Some(operator) = fun.comparison_operator {
+                CppEffectiveName::of_comparison_operator(operator)
             } else {
                 name.cpp_name()
             },
@@ -483,11 +486,13 @@ pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
         apis,
         &mut apis_new,
         |name, fun, mut analysis| {
-            // A conversion or call operator which is not public is a method
-            // only so that it counts toward the class being abstract. It gets
-            // no note, nothing generated outside the class being able to name
-            // it.
-            if (fun.conversion_target.is_some() || fun.is_call_operator)
+            // A conversion, call or comparison operator which is not public
+            // is a method only so that it counts toward the class being
+            // abstract. It gets no note, nothing generated outside the class
+            // being able to name it.
+            if (fun.conversion_target.is_some()
+                || fun.is_call_operator
+                || fun.comparison_operator.is_some())
                 && !matches!(fun.cpp_vis, CppVisibility::Public)
                 && analysis.ignore_reason.is_err()
             {
@@ -509,6 +514,18 @@ pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
                 (fun.is_call_operator, &mut analysis.ignore_reason)
             {
                 *err = ConvertErrorFromCpp::CallOperatorNotBound(Box::new(err.clone()));
+            }
+            // So does a comparison operator's, which bindgen names for its
+            // comparison; one withheld for its name says so already.
+            if let (Some(operator), Err(ConvertErrorWithContext(err, _))) =
+                (fun.comparison_operator, &mut analysis.ignore_reason)
+            {
+                if !matches!(err, ConvertErrorFromCpp::ComparisonOperatorNameTaken { .. }) {
+                    *err = ConvertErrorFromCpp::ComparisonOperatorNotBound {
+                        operator: comparison_operator_cpp_name(operator).to_string(),
+                        reason: Box::new(err.clone()),
+                    };
+                }
             }
             // A refused free function keeps the C++ name it shares with its
             // overloads, so that the directive naming that keeps its stub.
