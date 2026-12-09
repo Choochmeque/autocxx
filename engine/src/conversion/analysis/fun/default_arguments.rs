@@ -40,7 +40,6 @@ use crate::{
             fun::{
                 declared_parameter_name,
                 function_wrapper::{CppFunctionBody, CppFunctionKind},
-                rust_parameter_name,
                 signature_check::{declaration_scope, member_key, DeclarationScope},
                 ArgumentAnalysis, FnAnalysis, FnAnalyzer, FnKind, FnPrePhase3, MethodKind,
                 TypeConversionSophistication,
@@ -50,11 +49,11 @@ use crate::{
         api::{Api, ApiName, FuncToConvert, NullPhase, Provenance, UnsafetyNeeded},
         apivec::ApiVec,
         convert_error::{ErrorContext, ErrorContextType},
-        generated_names, ConvertErrorFromCpp, CppEffectiveName,
+        generated_names, ConvertErrorFromCpp, CppEffectiveName, CppOriginalName,
     },
-    minisyn::{minisynize_vec, Attribute},
+    minisyn::{minisynize_vec, Attribute, Ident},
     types::{make_ident, Namespace, QualifiedName},
-    vendored_bindgen::callbacks::{MethodKind as CppMethodKind, SpecialMemberKind},
+    vendored_bindgen::callbacks::SpecialMemberKind,
 };
 
 use super::super::doc_label::make_doc_attrs;
@@ -221,7 +220,19 @@ impl FnAnalyzer<'_> {
                 analysis,
             } = &mut api
             {
-                for omitted in 1..=omittable(fun, analysis) {
+                let Some(call) = omittable(name, fun, analysis) else {
+                    results.push(api);
+                    continue;
+                };
+                // Each form keeps one argument fewer: the arguments it passes,
+                // and the inputs it keeps, receiver included.
+                let shorter = (0..declared_parameters(fun))
+                    .rev()
+                    .zip((0..fun.inputs.len()).rev())
+                    .take(fun.defaulted_parameters)
+                    .enumerate();
+                for (index, (kept, keep)) in shorter {
+                    let omitted = index + 1;
                     let rust_name =
                         generated_names::omitted_arguments(&analysis.rust_name, omitted);
                     if !taken.take(&analysis.kind, &name.name, &rust_name) {
@@ -231,13 +242,13 @@ impl FnAnalyzer<'_> {
                         ))));
                         continue;
                     }
-                    if let Some(err) = self.omission_refusal(name, fun, analysis, omitted, arities)
+                    if let Some(err) =
+                        self.omission_refusal(name, fun, analysis, kept, omitted, arities)
                     {
                         notes.push(note(name, analysis, &rust_name, err, &mut taken));
-                    } else if let Some((name, form)) =
-                        // `omittable` admits nothing this declines.
-                        shortened(name, fun, analysis, omitted, &rust_name)
-                    {
+                    } else {
+                        let (name, form) =
+                            shortened(name, fun, analysis, &call, keep, omitted, &rust_name);
                         forms.push((
                             name,
                             Box::new(form),
@@ -274,37 +285,20 @@ impl FnAnalyzer<'_> {
         name: &ApiName,
         fun: &FuncToConvert,
         analysis: &FnAnalysis,
+        kept: usize,
         omitted: usize,
         arities: &DeclaredArities,
     ) -> Option<ConvertErrorFromCpp> {
         let full = analysis.rust_name.clone();
-        let hidden = |full| {
-            Some(
-                ConvertErrorFromCpp::OmittedArgumentsReachHiddenDeclarations {
-                    full,
-                    left_out: last(omitted),
-                },
-            )
-        };
-        let params: Vec<(usize, &ArgumentAnalysis)> = analysis
+        // By the index `cpp_param_names` has them at, receiver included.
+        let mut omitted_params = analysis
             .param_details
             .iter()
             .enumerate()
             .filter(|(_, p)| p.self_type.is_none() && !p.is_placement_return_destination)
-            .collect();
-        // `omittable` counts no more than there are.
-        let Some(kept) = params.len().checked_sub(omitted) else {
-            return hidden(full);
-        };
-        if let Some((index, source)) = params
-            .iter()
-            .skip(kept)
-            .find(|(_, param)| param.is_borrow_source)
-        {
-            let parameter = declared_parameter_name(&fun.cpp_param_names, *index)
-                .map(str::to_string)
-                .or_else(|| rust_parameter_name(source))
-                .unwrap_or_else(|| source.name.to_token_stream().to_string());
+            .skip(kept);
+        if let Some((index, source)) = omitted_params.find(|(_, param)| param.is_borrow_source) {
+            let parameter = parameter_name(fun, index, source);
             return Some(ConvertErrorFromCpp::OmittedArgumentIsBorrowSource {
                 full,
                 parameter,
@@ -320,9 +314,12 @@ impl FnAnalyzer<'_> {
                 ..
             }
         );
-        let Some(siblings) = arities.0.get(&(scope.clone(), key_name.clone())) else {
-            return hidden(full);
-        };
+        // None only for a function bindgen did not report, which leaves the
+        // counts below unequal and so the form withheld.
+        let siblings = arities
+            .0
+            .get(&(scope.clone(), key_name.clone()))
+            .map_or(&[][..], Vec::as_slice);
         let unseen = match &scope {
             DeclarationScope::Namespace(ns) => {
                 let found = self
@@ -337,16 +334,15 @@ impl FnAnalyzer<'_> {
                     .member_address_facts(class, &key_name)
                     .is_none_or(|facts| facts.declarations != siblings.len())
                     || self.class_shares_member_name(class, &key_name)
-                    || (is_constructor
-                        && self
-                            .parse_callback_results
-                            .member_function_templates(class)
-                            .iter()
-                            .any(|t| matches!(t.kind, CppMethodKind::Constructor)))
             }
         };
         if unseen {
-            return hidden(full);
+            return Some(
+                ConvertErrorFromCpp::OmittedArgumentsReachHiddenDeclarations {
+                    full,
+                    left_out: last(omitted),
+                },
+            );
         }
         let reaching = siblings
             .iter()
@@ -363,23 +359,40 @@ impl FnAnalyzer<'_> {
     }
 }
 
-/// How many forms the function has, each leaving out one more argument: none
-/// for anything but a function C++ declared, bound and public, which a call
-/// by name reaches as it is.
-fn omittable(fun: &FuncToConvert, analysis: &FnAnalysis) -> usize {
-    let callable_by_name = match &analysis.kind {
-        FnKind::Function => true,
-        FnKind::Method { method_kind, .. } => matches!(
-            method_kind,
-            MethodKind::Normal
-                | MethodKind::Static
-                | MethodKind::Constructor { .. }
-                | MethodKind::Virtual(_)
-                | MethodKind::PureVirtual(_)
-        ),
-        FnKind::TraitMethod { .. } => false,
+/// How the forms of a function call it.
+enum Call {
+    Function,
+    Method,
+    Static(Ident),
+    Constructor(Ident),
+}
+
+/// What the function's forms call, by name, or `None` where it has no forms:
+/// it is not a function C++ declared with defaults, bound and public, which a
+/// call by name reaches as it is.
+fn omittable<'a>(
+    name: &'a ApiName,
+    fun: &FuncToConvert,
+    analysis: &FnAnalysis,
+) -> Option<(&'a CppOriginalName, Call)> {
+    let call = match &analysis.kind {
+        FnKind::Function => Call::Function,
+        FnKind::Method {
+            impl_for,
+            method_kind: MethodKind::Constructor { .. },
+        } => Call::Constructor(impl_for.get_final_ident()),
+        FnKind::Method {
+            impl_for,
+            method_kind: MethodKind::Static,
+        } => Call::Static(impl_for.get_final_ident()),
+        FnKind::Method {
+            method_kind: MethodKind::Normal | MethodKind::Virtual(_) | MethodKind::PureVirtual(_),
+            ..
+        } => Call::Method,
+        FnKind::TraitMethod { .. } => return None,
     };
     let ordinary = matches!(fun.provenance, Provenance::Bindgen)
+        && fun.defaulted_parameters > 0
         && fun.synthetic_cpp.is_none()
         && fun.add_to_trait.is_none()
         && fun.synthesized_this_type.is_none()
@@ -392,15 +405,16 @@ fn omittable(fun: &FuncToConvert, analysis: &FnAnalysis) -> usize {
             fun.special_member,
             None | Some(SpecialMemberKind::DefaultConstructor)
         );
-    if callable_by_name
-        && ordinary
-        && analysis.ignore_reason.is_ok()
-        && analysis.externally_callable
-    {
-        fun.defaulted_parameters.min(declared_parameters(fun))
-    } else {
-        0
-    }
+    let cpp_name = name.cpp_name_if_present()?;
+    (ordinary && analysis.ignore_reason.is_ok() && analysis.externally_callable)
+        .then_some((cpp_name, call))
+}
+
+/// What a note or a doc comment calls the parameter at `index` of `fun`: its
+/// C++ name, or the one it reaches Rust under where C++ gives none.
+fn parameter_name(fun: &FuncToConvert, index: usize, param: &ArgumentAnalysis) -> String {
+    declared_parameter_name(&fun.cpp_param_names, index)
+        .map_or_else(|| param.name.to_token_stream().to_string(), str::to_string)
 }
 
 /// The form's own unsafety, made `Always` where the full function's is: what
@@ -432,48 +446,41 @@ fn count_of_arguments(n: usize) -> String {
     }
 }
 
-/// The function with its last `omitted` parameters gone, calling the full one
-/// by name, under an [`ApiName`] of its own.
+/// The function keeping its first `keep` inputs, receiver included, and
+/// calling the full one by name, under an [`ApiName`] of its own.
 fn shortened(
     name: &ApiName,
     fun: &FuncToConvert,
     analysis: &FnAnalysis,
+    (cpp_name, call): &(&CppOriginalName, Call),
+    keep: usize,
     omitted: usize,
     rust_name: &str,
-) -> Option<(ApiName, FuncToConvert)> {
-    let cpp_name = name.cpp_name_if_present()?;
+) -> (ApiName, FuncToConvert) {
     let callee = if fun.is_call_operator {
         CppEffectiveName::of_call_operator()
     } else {
         cpp_name.to_effective_name()
     };
     let ns = name.name.get_namespace().clone();
-    let body = match &analysis.kind {
-        FnKind::Function => (
+    let body = match call {
+        Call::Function => (
             CppFunctionBody::FunctionCall(ns, callee),
             CppFunctionKind::Function,
         ),
-        FnKind::Method {
-            impl_for,
-            method_kind: MethodKind::Constructor { .. },
-        } => (
-            CppFunctionBody::PlacementNew(ns, impl_for.get_final_ident()),
+        Call::Constructor(class) => (
+            CppFunctionBody::PlacementNew(ns, class.clone()),
             CppFunctionKind::Constructor,
         ),
-        FnKind::Method {
-            impl_for,
-            method_kind: MethodKind::Static,
-        } => (
-            CppFunctionBody::StaticMethodCall(ns, impl_for.get_final_ident(), callee),
+        Call::Static(class) => (
+            CppFunctionBody::StaticMethodCall(ns, class.clone(), callee),
             CppFunctionKind::Function,
         ),
-        FnKind::Method { .. } => (
+        Call::Method => (
             CppFunctionBody::FunctionCall(ns, callee),
             CppFunctionKind::Method,
         ),
-        FnKind::TraitMethod { .. } => return None,
     };
-    let keep = fun.inputs.len().checked_sub(omitted)?;
     let mut form = fun.clone();
     form.inputs = fun.inputs.iter().take(keep).cloned().collect();
     form.cpp_param_names.truncate(keep);
@@ -483,20 +490,14 @@ fn shortened(
     form.synthetic_cpp = Some(body);
     form.doc_attrs
         .extend(minisynize_vec::<_, Attribute>(analysis.rename_doc.clone()));
-    let left_out: Vec<String> = fun
-        .inputs
+    // `param_details` follows `inputs`, a placement return added at the end.
+    let left_out: Vec<String> = analysis
+        .param_details
         .iter()
+        .take(fun.inputs.len())
         .enumerate()
         .skip(keep)
-        .map(|(index, arg)| {
-            declared_parameter_name(&fun.cpp_param_names, index).map_or_else(
-                || match &arg.0 {
-                    syn::FnArg::Typed(pt) => format!("`{}`", pt.pat.to_token_stream()),
-                    syn::FnArg::Receiver(receiver) => format!("`{}`", receiver.to_token_stream()),
-                },
-                |name| format!("`{name}`"),
-            )
-        })
+        .map(|(index, param)| format!("`{}`", parameter_name(fun, index, param)))
         .collect();
     let defaults = if omitted == 1 { "default" } else { "defaults" };
     form.doc_attrs
@@ -519,9 +520,9 @@ fn shortened(
     }
     let name = ApiName::new_from_qualified_name_and_cpp_name(
         QualifiedName::new(name.name.get_namespace(), make_ident(rust_name)),
-        Some(cpp_name.clone()),
+        Some((*cpp_name).clone()),
     );
-    Some((name, form))
+    (name, form)
 }
 
 /// The note standing in for a withheld form: a stub under its name.
