@@ -334,6 +334,18 @@ behind a reference or a smart pointer. There's no way to express that, so no
 bindings are generated for such methods. The rest of the type is unaffected,
 and the generated code carries an explanation where the method would have been.
 
+## `consteval` functions
+
+C++ lets only a constant expression call a `consteval` function; a call from
+Rust passes values known only at run time. A `consteval` function or
+static member which takes no parameters is bound and called by name, which is
+a constant expression. Any other `consteval` function, member function or
+constructor is not bound: the rest of its class or header is, and the
+generated code carries an explanation where it would have been. Naming one on
+its own in `generate!` is an error saying why. A Rust subclass cannot
+override a `consteval` virtual; a class declaring a pure one cannot be
+subclassed from Rust. `constexpr` functions are bound like any other.
+
 ## Conversion operators
 
 A public conversion operator is bound as a method called `to_` and the type it
