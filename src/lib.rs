@@ -537,7 +537,8 @@ macro_rules! subclass {
 /// The first argument is the class, as a [`subclass!`](subclass) directive
 /// names it; the second is the method, as C++ declares it, without its class.
 /// The `_methods` trait of the class then has an item for every overload of
-/// the method which C++ name lookup in the class finds, with a default which
+/// the method which C++ name lookup in the class finds, following a
+/// using-declaration to the base it names, with a default which
 /// calls the inherited implementation through its `_super` helper, as for a
 /// virtual method the class declares itself. A private one has no `_super`
 /// helper, so its item has no default and every Rust subclass implements it.
@@ -558,7 +559,8 @@ macro_rules! subclass {
 /// declares the method itself, where C++ name lookup in the class finds no
 /// such method, finds it in two bases or finds one which is not virtual, or
 /// where every overload is pure virtual (those are overridden without the
-/// directive). It is also an error where the method is `final`, where the
+/// directive). It is also an error where the method is `final` or found
+/// through a private using-declaration, where the
 /// class reaches the base declaring it through more than one path or a path
 /// which is not public, where the method's Rust name is already taken in the
 /// trait, or where no overload of it can be overridden, for the reasons a

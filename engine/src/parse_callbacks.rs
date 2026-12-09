@@ -643,6 +643,19 @@ impl UnindexedParseCallbackResults {
                 })
             })
             .collect();
+        // A class is indexed by its own name, as its class-key is: a function
+        // of the same name would answer `Self::id_by_name`.
+        let final_classes = self
+            .finals
+            .iter()
+            .filter(|id| self.class_keys.contains_key(*id))
+            .filter_map(|id| {
+                Some(NameAndParent {
+                    parent: *self.mods_for_items.get(id)?,
+                    name: self.names.get(id)?.clone(),
+                })
+            })
+            .collect();
         let class_keys = self
             .class_keys
             .iter()
@@ -752,6 +765,7 @@ impl UnindexedParseCallbackResults {
             index,
             variable_linkages,
             class_keys,
+            final_classes,
             bases,
             using_declarations,
             template_member_functions,
@@ -827,6 +841,8 @@ pub struct ParseCallbackResults {
     index: HashMap<NameAndParent, DiscoveredItemId>,
     variable_linkages: HashMap<NameAndParent, VariableLinkage>,
     class_keys: HashMap<NameAndParent, ClassKey>,
+    /// The classes C++ declared `final`.
+    final_classes: HashSet<NameAndParent>,
     bases: HashMap<QualifiedName, BaseClasses>,
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -985,10 +1001,22 @@ impl ParseCallbackResults {
             .is_some_and(|id| self.results.volatile_members.contains(&id))
     }
 
-    /// Whether C++ declared a class or member function `final`.
-    pub(crate) fn is_final(&self, name: &QualifiedName) -> bool {
+    /// Whether C++ declared a member function `final`.
+    pub(crate) fn is_final_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.finals.contains(&id))
+    }
+
+    /// Whether C++ declared a class `final`. Found as
+    /// [`Self::get_class_key`] finds a class-key.
+    pub(crate) fn is_final_class(&self, name: &QualifiedName) -> bool {
+        self.mod_id_by_namespace(name.get_namespace())
+            .is_some_and(|parent| {
+                self.final_classes.contains(&NameAndParent {
+                    parent,
+                    name: name.get_final_item().to_string(),
+                })
+            })
     }
 
     /// What a method bindgen generated for a conversion function converts to,

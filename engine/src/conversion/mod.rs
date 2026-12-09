@@ -33,7 +33,7 @@ mod utilities;
 pub use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::ClassKey;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
-use analysis::fun::{CallbackFacts, FnAnalyzer};
+use analysis::fun::{CallbackFacts, FnAnalyzer, OverrideInheritedGrant};
 pub use api::ConversionTarget;
 use autocxx_parser::{
     name_matches_directive, IncludeCppConfig, UnmatchedDirective, MOVABLE, RETURNS_BORROW_FROM,
@@ -459,8 +459,12 @@ impl<'a> BridgeConverter<'a> {
                 // `subclass!` likewise: the pure virtual method which rules a
                 // subclass out is found during function analysis, and this is
                 // the first place a directive can be refused over it.
-                confirm_subclass_directives_obeyed(self.config, &analyzed_apis)
-                    .map_err(ConvertError::Cpp)?;
+                confirm_subclass_directives_obeyed(
+                    self.config,
+                    &analyzed_apis,
+                    &callback_late_refusals,
+                )
+                .map_err(ConvertError::Cpp)?;
                 // Asked of what codegen will emit, which is only settled here.
                 confirm_no_throws_on_subclassed_virtual(&analyzed_apis)
                     .map_err(ConvertError::Cpp)?;
@@ -856,6 +860,7 @@ fn note_discarded_pure_virtual_overrides(apis: ApiVec<FnPhase>) -> ApiVec<FnPhas
 fn confirm_subclass_directives_obeyed(
     config: &IncludeCppConfig,
     apis: &ApiVec<FnPhase>,
+    late_refusals: &HashMap<QualifiedName, ConvertErrorFromCpp>,
 ) -> Result<(), ConvertErrorFromCpp> {
     for api in apis.iter() {
         if let Api::Subclass {
@@ -869,6 +874,21 @@ fn confirm_subclass_directives_obeyed(
         } = api
         {
             return Err(ConvertErrorFromCpp::SubclassOfFinalClass {
+                subclass: name.0.name.get_final_item().to_string(),
+                superclass: superclass.clone(),
+            });
+        }
+        if let Api::Subclass {
+            name,
+            superclass,
+            analysis:
+                SubclassAnalysis {
+                    superclass_destructor_final: true,
+                    ..
+                },
+        } = api
+        {
+            return Err(ConvertErrorFromCpp::SubclassOfClassWithFinalDestructor {
                 subclass: name.0.name.get_final_item().to_string(),
                 superclass: superclass.clone(),
             });
@@ -918,6 +938,13 @@ fn confirm_subclass_directives_obeyed(
         {
             return Err(err.clone());
         }
+        if let Api::Subclass { analysis, .. } = api {
+            confirm_override_inherited_survived(
+                &analysis.override_inherited_grants,
+                apis,
+                late_refusals,
+            )?;
+        }
     }
     // A directive naming a class no `subclass!` names reached no analysis.
     let superclasses: HashSet<&QualifiedName> = apis
@@ -934,6 +961,39 @@ fn confirm_subclass_directives_obeyed(
                 method: method.to_string(),
             });
         }
+    }
+    Ok(())
+}
+
+/// Refuse an `override_inherited!` directive whose every override a pass
+/// after function analysis discarded, with the reason the first item made
+/// for it was refused.
+fn confirm_override_inherited_survived(
+    grants: &[OverrideInheritedGrant],
+    apis: &ApiVec<FnPhase>,
+    late_refusals: &HashMap<QualifiedName, ConvertErrorFromCpp>,
+) -> Result<(), ConvertErrorFromCpp> {
+    let overrides: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter(|api| matches!(api, Api::RustSubclassFn { .. }))
+        .map(Api::name)
+        .collect();
+    for grant in grants {
+        if grant.items.iter().any(|item| overrides.contains(item)) {
+            continue;
+        }
+        let reason = grant
+            .items
+            .iter()
+            .find_map(|item| late_refusals.get(item))
+            .or(grant.left_to_cpp.as_ref())
+            .cloned()
+            .unwrap_or(ConvertErrorFromCpp::OverrideInheritedDiscarded);
+        return Err(ConvertErrorFromCpp::OverrideInheritedRefused {
+            superclass: grant.superclass.clone(),
+            method: grant.method.clone(),
+            reason: Box::new(reason),
+        });
     }
     Ok(())
 }

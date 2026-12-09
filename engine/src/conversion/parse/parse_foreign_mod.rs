@@ -128,7 +128,7 @@ impl<'a> ParseForeignMod<'a> {
                         .get_exception_specification(&qn),
                     explicit_object: self.parse_callback_results.is_explicit_object_member(&qn),
                     is_volatile: self.parse_callback_results.is_volatile_member(&qn),
-                    is_final: self.parse_callback_results.is_final(&qn),
+                    is_final: self.parse_callback_results.is_final_member(&qn),
                     conversion_target: self.parse_callback_results.conversion_target(&qn),
                     is_call_operator: self.parse_callback_results.is_call_operator(&qn),
                     default_calling_convention: self.default_calling_convention,

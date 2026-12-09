@@ -298,6 +298,11 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("This method is declared final, and C++ lets no subclass override it. A Rust subclass leaves it to the class declaring it.")]
     OverrideOfFinal,
+    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} has its destructor declared final, and C++ lets no class derive from it.", .superclass.to_cpp_name_for_diagnostics())]
+    SubclassOfClassWithFinalDestructor {
+        subclass: String,
+        superclass: QualifiedName,
+    },
     #[error("override_inherited!(\"{superclass}\", \"{method}\") names {superclass}, which no subclass! directive in this include_cpp! block names. Name the class a subclass! directive names, spelled the same way, with its namespaces.")]
     OverrideInheritedNoSubclass { superclass: String, method: String },
     #[error("override_inherited!(\"{superclass}\", \"{method}\") cannot be obeyed. {reason}")]
@@ -318,6 +323,12 @@ pub enum ConvertErrorFromCpp {
     OverrideInheritedFinal(String),
     #[error("C++ name lookup in the superclass does not find one declaration of it: two of its bases declare the name, or a base is a template instantiation autocxx cannot see into. An override could not say which it overrides.")]
     OverrideInheritedAmbiguous,
+    #[error("C++ name lookup finds it through a private using-declaration in {0}, which a subclass cannot call it through.")]
+    OverrideInheritedPrivateUsing(String),
+    #[error("No override of it could be generated.")]
+    OverrideInheritedDiscarded,
+    #[error("C++ name lookup finds it through a using-declaration in {0} which autocxx cannot follow to the one base declaring it.")]
+    OverrideInheritedUnfollowedUsing(String),
     #[error("It is declared by {0}, a base which the superclass reaches through more than one path, or through one which is not public. A Rust subclass overrides an inherited virtual method only where the superclass reaches the base declaring it through exactly one path, a public one.")]
     OverrideInheritedPath(String),
     #[error("The 'derive' directive for '{0}' matched nothing autocxx generated. Perhaps this was mis-spelled, or you didn't qualify the name with any namespaces, or there is no 'generate' directive for it?")]
