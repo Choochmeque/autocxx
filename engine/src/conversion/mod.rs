@@ -74,6 +74,7 @@ use self::{
         statics::{expose_statics, function_pointer_variables},
         tdef::convert_typedef_targets,
         type_converter::{enclosing_scopes, find_class_templates},
+        vector_elements::refuse_vectors_of_unsupported_elements,
     },
     api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
@@ -384,6 +385,9 @@ impl<'a> BridgeConverter<'a> {
                     "removing ownership of non-destructible types",
                     &analyzed_apis,
                 );
+                // A `std::vector` Rust would own needs cxx's support for its
+                // element, which codegen withholds from some classes.
+                let analyzed_apis = refuse_vectors_of_unsupported_elements(analyzed_apis);
                 // Annotate structs with a note of any copy/move constructors which
                 // we may want to retain to avoid garbage collecting them later.
                 let analyzed_apis = decorate_types_with_constructor_deps(analyzed_apis);

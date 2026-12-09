@@ -389,6 +389,15 @@ pub(super) struct ItemsFound {
     /// say: C++ declares no `T(const T&&)` of its own accord.
     pub(super) const_move_constructor: Option<SpecialMemberFound>,
 
+    /// Whether anyone may construct one from an rvalue of its own type, as
+    /// `std::is_move_constructible` asks. See [`is_move_constructible`].
+    pub(super) move_constructible: bool,
+
+    /// Whether the destructor, or the member which moves one - the move
+    /// constructor, or the copy constructor standing in for it - is declared
+    /// `[[deprecated]]`, so that C++ calling it outside the class warns.
+    pub(super) moves_or_destroys_deprecated: bool,
+
     /// Whether C++ calls this class's destructor *trivial*: the class declares
     /// none of its own, and every base and field is itself trivially
     /// destructible. Destroying one of these does nothing whatsoever, which
@@ -447,7 +456,7 @@ impl ItemsFound {
         self.destructor.exists_implicit()
     }
 }
-#[derive(Hash, Eq, PartialEq, Debug)]
+#[derive(Clone, Copy, Hash, Eq, PartialEq, Debug)]
 enum ExplicitKind {
     DefaultConstructor,
     ConstCopyConstructor,
@@ -521,6 +530,27 @@ const fn found_if_user_defined(explicit: Option<&ExplicitFound>) -> SpecialMembe
     }
 }
 
+/// Whether `T(std::move(t))` compiles outside the class.
+///
+/// Overload resolution prefers a move constructor; where none takes part, a
+/// `T(const T&)` binds the rvalue. A move constructor declared `= delete`,
+/// or several of them, reads `NotPresent` like an absent one but is still
+/// selected, and so is `selected_though_absent`; one C++ deletes for want of
+/// a base's or field's is excluded from overload resolution and is not.
+/// `T(const volatile T&)` binds no rvalue, hence `copy_is_const_volatile`.
+const fn is_move_constructible(
+    move_constructor: SpecialMemberFound,
+    selected_though_absent: bool,
+    const_copy_constructor: SpecialMemberFound,
+    copy_is_const_volatile: bool,
+) -> bool {
+    move_constructor.callable_any()
+        || (!move_constructor.exists()
+            && !selected_though_absent
+            && !copy_is_const_volatile
+            && const_copy_constructor.callable_any())
+}
+
 /// Analyzes which constructors are present for each type.
 ///
 /// If a type has explicit constructors, bindgen will generate corresponding
@@ -541,6 +571,7 @@ pub(super) fn find_constructors_present(
         unknown_types,
         const_move_constructors,
         const_volatile_copy_constructors,
+        deprecated,
     } = find_explicit_items(apis);
     let enums: HashSet<QualifiedName> = apis
         .iter()
@@ -568,6 +599,8 @@ pub(super) fn find_constructors_present(
         non_const_copy_constructor: SpecialMemberFound::NotPresent,
         move_constructor: SpecialMemberFound::NotPresent,
         const_move_constructor: None,
+        move_constructible: false,
+        moves_or_destroys_deprecated: false,
         // Nothing is known of the members, so nothing says destroying one
         // does nothing.
         destructor_is_trivial: false,
@@ -625,6 +658,21 @@ pub(super) fn find_constructors_present(
                     kind,
                 })
             };
+            let is_deprecated = |kind: ExplicitKind| {
+                deprecated.contains(&ExplicitType {
+                    ty: name.name.clone(),
+                    kind,
+                })
+            };
+            // Which of the two moves one is `move_constructible`'s answer.
+            let moves_or_destroys_deprecated = |move_constructor: SpecialMemberFound| {
+                is_deprecated(ExplicitKind::Destructor)
+                    || is_deprecated(if move_constructor.callable_any() {
+                        ExplicitKind::MoveConstructor
+                    } else {
+                        ExplicitKind::ConstCopyConstructor
+                    })
+            };
             let get_items_found = |qn: &QualifiedName| -> Option<ItemsFound> {
                 if enums.contains(qn) {
                     Some(ItemsFound {
@@ -634,6 +682,8 @@ pub(super) fn find_constructors_present(
                         non_const_copy_constructor: SpecialMemberFound::NotPresent,
                         move_constructor: SpecialMemberFound::Implicit,
                         const_move_constructor: None,
+                        move_constructible: true,
+                        moves_or_destroys_deprecated: false,
                         // An enum is an integer with a name on it.
                         destructor_is_trivial: true,
                         name: Some(name.clone()),
@@ -777,6 +827,8 @@ pub(super) fn find_constructors_present(
                             non_const_copy_constructor: SpecialMemberFound::NotPresent,
                             move_constructor: SpecialMemberFound::Implicit,
                             const_move_constructor: None,
+                            move_constructible: true,
+                            moves_or_destroys_deprecated: false,
                             // Destroying a pointer does not destroy the
                             // pointee; C++ leaves that to whoever owns it.
                             destructor_is_trivial: true,
@@ -794,6 +846,8 @@ pub(super) fn find_constructors_present(
                             non_const_copy_constructor: SpecialMemberFound::NotPresent,
                             move_constructor: SpecialMemberFound::Implicit,
                             const_move_constructor: None,
+                            move_constructible: true,
+                            moves_or_destroys_deprecated: false,
                             // As for a pointer: a reference member binds to
                             // something it does not own.
                             destructor_is_trivial: true,
@@ -1063,6 +1117,18 @@ pub(super) fn find_constructors_present(
                     const_move_constructor: const_move_constructors
                         .contains(&name.name)
                         .then(|| is_explicit(ExplicitKind::MoveConstructor)),
+                    // A declared move constructor of any kind is selected
+                    // here: whether a `= default`ed one is deleted is not
+                    // known.
+                    move_constructible: is_move_constructible(
+                        is_explicit(ExplicitKind::MoveConstructor),
+                        find_explicit(ExplicitKind::MoveConstructor).is_some(),
+                        is_explicit(ExplicitKind::ConstCopyConstructor),
+                        const_volatile_copy_constructors.contains(&name.name),
+                    ),
+                    moves_or_destroys_deprecated: moves_or_destroys_deprecated(is_explicit(
+                        ExplicitKind::MoveConstructor,
+                    )),
                     // We don't know all this class's bases and fields, so we
                     // cannot know that none of them has a destructor to run.
                     // The optimism above about the destructor *existing* is
@@ -1455,6 +1521,16 @@ pub(super) fn find_constructors_present(
                     const_move_constructor: const_move_constructors
                         .contains(&name.name)
                         .then_some(move_constructor),
+                    move_constructible: is_move_constructible(
+                        move_constructor,
+                        matches!(
+                            find_explicit(ExplicitKind::MoveConstructor),
+                            Some(ExplicitFound::Deleted | ExplicitFound::Multiple)
+                        ),
+                        const_copy_constructor,
+                        const_volatile_copy_constructors.contains(&name.name),
+                    ),
+                    moves_or_destroys_deprecated: moves_or_destroys_deprecated(move_constructor),
                     destructor_is_trivial,
                     name: Some(name.clone()),
                     why_no_constructors: WhyNoConstructors {
@@ -1632,24 +1708,33 @@ struct ExplicitItems {
     /// volatile type binding to no rvalue - so it is what a class holding one
     /// has to ask about; see where `fields_items_found` acts on `is_volatile`.
     const_volatile_copy_constructors: HashSet<QualifiedName>,
+    /// The members declared `[[deprecated]]`.
+    deprecated: HashSet<ExplicitType>,
 }
 
 fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
     let mut result = HashMap::new();
     let mut const_move_constructors = HashSet::new();
     let mut const_volatile_copy_constructors = HashSet::new();
-    let mut merge_fun = |ty: QualifiedName, kind: ExplicitKind, fun: &FuncToConvert| match result
-        .entry(ExplicitType { ty, kind })
-    {
-        Entry::Vacant(entry) => {
-            entry.insert(match fun.is_deleted {
-                Some(Explicitness::Deleted) => ExplicitFound::Deleted,
-                Some(Explicitness::Defaulted) => ExplicitFound::Defaulted(fun.cpp_vis),
-                None => ExplicitFound::UserDefined(fun.cpp_vis),
+    let mut deprecated = HashSet::new();
+    let mut merge_fun = |ty: QualifiedName, kind: ExplicitKind, fun: &FuncToConvert| {
+        if fun.deprecation.is_some() {
+            deprecated.insert(ExplicitType {
+                ty: ty.clone(),
+                kind,
             });
         }
-        Entry::Occupied(mut entry) => {
-            entry.insert(ExplicitFound::Multiple);
+        match result.entry(ExplicitType { ty, kind }) {
+            Entry::Vacant(entry) => {
+                entry.insert(match fun.is_deleted {
+                    Some(Explicitness::Deleted) => ExplicitFound::Deleted,
+                    Some(Explicitness::Defaulted) => ExplicitFound::Defaulted(fun.cpp_vis),
+                    None => ExplicitFound::UserDefined(fun.cpp_vis),
+                });
+            }
+            Entry::Occupied(mut entry) => {
+                entry.insert(ExplicitFound::Multiple);
+            }
         }
     };
     let mut unknown_types = HashSet::new();
@@ -1787,6 +1872,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
         unknown_types,
         const_move_constructors,
         const_volatile_copy_constructors,
+        deprecated,
     }
 }
 
@@ -1893,13 +1979,22 @@ fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> 
             SpecialMemberFound::NotPresent
         }
     };
+    let const_copy_constructor = exists_public_if(constructor_details.has_const_copy_constructor);
+    let move_constructor = exists_public_if(constructor_details.has_move_constructor);
     ItemsFound {
         default_constructor: exists_public,
         destructor: exists_public,
-        const_copy_constructor: exists_public_if(constructor_details.has_const_copy_constructor),
+        const_copy_constructor,
         non_const_copy_constructor: SpecialMemberFound::NotPresent,
-        move_constructor: exists_public_if(constructor_details.has_move_constructor),
+        move_constructor,
         const_move_constructor: None,
+        move_constructible: is_move_constructible(
+            move_constructor,
+            false,
+            const_copy_constructor,
+            false,
+        ),
+        moves_or_destroys_deprecated: false,
         destructor_is_trivial: constructor_details.destructor_is_trivial,
         name: None,
         why_no_constructors: WhyNoConstructors::default(),

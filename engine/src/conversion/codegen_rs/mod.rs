@@ -1855,14 +1855,15 @@ impl<'a> RsCodeGenerator<'a> {
                     )));
                 }
                 // `destroyable` is the smart-pointer trio and `movable` the
-                // vector; the note above says why both go.
+                // vector; the note above says why both go. Where the vector
+                // is withheld, `vector_elements` refuses what needs it.
                 let deletable = !constructors.abstract_without_virtual_destructor
                     && constructors.undestroyable_member.is_none();
                 self.generate_type(
                     &name,
                     &bridge_id,
                     kind,
-                    constructors.move_constructor && deletable,
+                    constructors.vector_element(kind),
                     constructors.destructor && deletable,
                     || Some(Item::Struct(details.item.into())),
                     &doc_attrs,
