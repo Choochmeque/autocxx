@@ -752,8 +752,10 @@ path: `MyTrait::first(&pair)`.
 What other directives take for such a type:
 
 * `instantiable!` takes the directive's text or the chosen name. Another
-  spelling of the type names nothing. It has no effect on a standard
-  container or any other instantiation autocxx names by all of its arguments;
+  spelling of the type names nothing. On a standard container or a map it
+  asks for the container's own `new()`, and is refused where that is left
+  out (see [Changing a container](iteration.md#changing-a-container)). It has
+  no effect on any other instantiation autocxx names by all of its arguments;
 * `iterable!` takes the C++ spelling or the chosen name;
 * `block!` and `movable!` take C++ names only: `block!` a template's or a
   class's, `movable!` a map's mapped class, which an instantiation is not;
