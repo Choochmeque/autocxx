@@ -8,7 +8,9 @@
 
 //! Calls which leave out trailing arguments C++ declares defaults for.
 
-use crate::code_checkers::{make_checks, make_error_finder, make_string_finder};
+use crate::code_checkers::{
+    make_checks, make_error_finder, make_string_absence_finder, make_string_finder,
+};
 use autocxx_integration_tests::{
     directives_from_lists, make_msvc_warning_scope, run_test, run_test_ex,
 };
@@ -792,6 +794,77 @@ fn test_omit_default_arguments_of_throwing_members() {
         },
         None,
         None,
+        None,
+    );
+}
+
+/// The C++ side of the forms which leave out a parameter autocxx cannot
+/// bind: a pointer to a function returning a class by value.
+const UNBINDABLE_DEFAULT_HDR: &str = indoc! {"
+    #include <cstdint>
+    class Label {
+    public:
+        Label() : v(0) {}
+        Label(const Label& other) : v(other.v) {}
+        ~Label() {}
+        int32_t v;
+    };
+    typedef Label (*make_label_t)(int32_t);
+    inline Label make_label(int32_t v) {
+        Label label;
+        label.v = v + 100;
+        return label;
+    }
+    class Ring {
+    public:
+        Ring(make_label_t make = &make_label) : make_(make) {}
+        int32_t apply(int32_t v) const { return make_(v).v; }
+        static const Label& pick(const Label& a, make_label_t make = &make_label) {
+            return make(0).v == a.v ? a : a;
+        }
+    private:
+        make_label_t make_;
+    };
+    class Span {
+    public:
+        Span(int32_t base, make_label_t make = &make_label, int32_t extra = 3) : total(make(base).v + extra) {}
+        int32_t get() const { return total; }
+    private:
+        int32_t total;
+    };
+    inline int32_t labelled(int32_t v, make_label_t make = &make_label) { return make(v).v; }
+    inline int32_t labelled_more(int32_t v, make_label_t make = &make_label, int32_t extra = 3) {
+        return make(v).v + extra;
+    }
+"};
+
+/// A form leaving out every parameter autocxx cannot bind is generated
+/// although the full function is not; one keeping such a parameter is not,
+/// nor is one returning a reference, which no `returns_borrow_from!` could
+/// be checked against on the full function.
+#[test]
+fn test_omit_default_arguments_leaving_out_an_unbindable_parameter() {
+    let rs = quote! {
+        assert_eq!(ffi::Ring::new_omit1().within_unique_ptr().apply(1), 101);
+        assert_eq!(ffi::Span::new_omit2(1).within_unique_ptr().get(), 104);
+        assert_eq!(ffi::labelled_omit1(2), 102);
+        assert_eq!(ffi::labelled_more_omit2(2), 105);
+    };
+    run_test_ex(
+        "",
+        UNBINDABLE_DEFAULT_HDR,
+        rs,
+        directives_from_lists(&["Ring", "Span", "labelled", "labelled_more"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("labelled"),
+            make_error_finder("labelled_more"),
+            make_string_absence_finder(vec![
+                "labelled_more_omit1".to_string(),
+                "Span_new_omit1".to_string(),
+                "pick_omit1".to_string(),
+            ]),
+        ])),
         None,
     );
 }
