@@ -868,3 +868,166 @@ fn test_omit_default_arguments_leaving_out_an_unbindable_parameter() {
         None,
     );
 }
+
+/// The C++ side of the overloads a call leaving out arguments may or may not
+/// reach. Each function says which declaration ran.
+const OVERLOADS_BY_TYPE_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct Name {
+        int32_t id;
+    };
+    class Tok {
+    public:
+        Tok(int32_t c, bool flag = false) : which(flag ? 11 : 1), value(c) {}
+        Tok(const Name& n, bool flag = false) : which(flag ? 12 : 2), value(n.id) {}
+        int32_t kind() const { return which; }
+        int32_t get() const { return value; }
+        int32_t at(int32_t i, int32_t step = 1) const { return 100 + i * step; }
+        int32_t at(const Name& n, int32_t step = 2) const { return 200 + n.id * step; }
+    private:
+        int32_t which;
+        int32_t value;
+    };
+    inline int32_t route(int32_t v, int32_t step = 2) { return 1000 + v * step; }
+    inline int32_t route(const Name& n, int32_t step = 3) { return 2000 + n.id * step; }
+    inline int32_t route(double d, int32_t extra = 0, int32_t step = 4) {
+        return 3000 + static_cast<int32_t>(d) * step + extra;
+    }
+"};
+
+/// Overloads which take different types where the forms stop are each
+/// reached by their own forms, as a call written in C++ with those arguments
+/// selects them by type.
+#[test]
+fn test_omit_default_arguments_beside_overloads_of_other_types() {
+    let rs = quote! {
+        let name = ffi::Name { id: 7 };
+        let by_int = ffi::Tok::new_omit1(5).within_unique_ptr();
+        assert_eq!(by_int.kind(), 1);
+        assert_eq!(by_int.get(), 5);
+        let by_name = ffi::Tok::new1_omit1(&name).within_unique_ptr();
+        assert_eq!(by_name.kind(), 2);
+        assert_eq!(by_name.get(), 7);
+        assert_eq!(by_int.at_omit1(3), 103);
+        assert_eq!(by_int.at1_omit1(&name), 214);
+        assert_eq!(ffi::route_omit1(3), 1006);
+        assert_eq!(ffi::route1_omit1(&name), 2021);
+        assert_eq!(ffi::route2_omit2(2.0), 3008);
+        assert_eq!(ffi::route2_omit1(2.0, 7), 3015);
+    };
+    run_test_ex(
+        "",
+        OVERLOADS_BY_TYPE_HDR,
+        rs,
+        quote! {
+            generate_pod!("Name")
+            generate!("Tok")
+            generate!("route")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Overloads whose types a call leaving out arguments cannot tell apart:
+/// the same type by value and by reference, by `const` and mutable
+/// reference, integers of two spellings, and a declaration whose parameter
+/// types are not all known. Each form is withheld; the full declarations
+/// still run as they should.
+#[test]
+fn test_omit_default_arguments_beside_overloads_of_matching_types() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Name {
+            int32_t id;
+        };
+        class Label {
+        public:
+            Label() : v(0) {}
+            Label(const Label& other) : v(other.v) {}
+            ~Label() {}
+            int32_t v;
+        };
+        inline int32_t byval(Name n, int32_t step = 0) { return 1 + n.id + step; }
+        inline int32_t byval(const Name& n, double step = 0.0) { return 2 + n.id + static_cast<int32_t>(step); }
+        inline int32_t byref(const Name& n, int32_t step = 0) { return 1 + n.id + step; }
+        inline int32_t byref(Name& n, double step = 0.0) { return 2 + n.id + static_cast<int32_t>(step); }
+        inline int32_t width(int32_t v, bool flag = false) { return flag ? 0 : 1 + v; }
+        inline int32_t width(int64_t v, bool flag = false) { return flag ? 0 : 2 + static_cast<int32_t>(v); }
+        inline int32_t unknown(const Name& n, int32_t step = 0) { return 1 + n.id + step; }
+        inline int32_t unknown(Label (*make)(int32_t)) { return make(0).v; }
+        inline int32_t apart(int32_t a, const Name& n, int32_t step = 0) { return 1 + a + n.id + step; }
+        inline int32_t apart(double a, Name& n, int32_t step = 0) { return 2 + static_cast<int32_t>(a) + n.id + step; }
+        class Pair {
+        public:
+            Pair(const Name& n, int32_t step = 0) : which(1 + n.id + step) {}
+            Pair(Name& n, double step = 0.0) : which(2 + n.id + static_cast<int32_t>(step)) {}
+            int32_t get() const { return which; }
+        private:
+            int32_t which;
+        };
+        class InBase {
+        public:
+            InBase(int64_t v) : which(static_cast<int32_t>(v)) {}
+            int32_t which;
+        };
+        class Inherits : public InBase {
+        public:
+            using InBase::InBase;
+            Inherits(const Name& n, int32_t step = 1) : InBase(static_cast<int64_t>(100 + n.id + step)) {}
+            int32_t get() const { return which; }
+        };
+    "};
+    let rs = quote! {
+        let name = ffi::Name { id: 10 };
+        assert_eq!(ffi::byval(ffi::Name { id: 10 }, 1), 12);
+        assert_eq!(ffi::byval1(&name, 1.0), 13);
+        assert_eq!(ffi::byref(&name, 1), 12);
+        let mut mutable = ffi::Name { id: 10 };
+        assert_eq!(ffi::byref1(::std::pin::Pin::new(&mut mutable), 1.0), 13);
+        assert_eq!(ffi::width(1, false), 2);
+        assert_eq!(ffi::width1(1, false), 3);
+        assert_eq!(ffi::unknown(&name, 1), 12);
+        assert_eq!(ffi::apart(1, &name, 1), 13);
+        assert_eq!(ffi::apart1(1.0, ::std::pin::Pin::new(&mut mutable), 1), 14);
+        assert_eq!(ffi::Pair::new(&name, 1).within_unique_ptr().get(), 12);
+        assert_eq!(ffi::Pair::new1(::std::pin::Pin::new(&mut mutable), 1.0).within_unique_ptr().get(), 13);
+        assert_eq!(ffi::Inherits::new(&name, 1).within_unique_ptr().get(), 111);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate_pod!("Name")
+            generate!("byval")
+            generate!("byref")
+            generate!("width")
+            generate!("unknown")
+            generate!("apart")
+            generate!("Pair")
+            generate!("Inherits")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("byval_omit1"),
+            make_error_finder("byval1_omit1"),
+            make_error_finder("byref_omit1"),
+            make_error_finder("byref1_omit1"),
+            make_error_finder("width_omit1"),
+            make_error_finder("width1_omit1"),
+            make_error_finder("unknown_omit1"),
+            make_error_finder("apart_omit1"),
+            make_error_finder("apart1_omit1"),
+            make_string_finder(vec![
+                "new1_omit1".to_string(),
+                "`Pair(Name&, double)`".to_string(),
+                "`Pair(const Name&, int32_t)`".to_string(),
+                MAY_NOT_SELECT.to_string(),
+                "knows too little".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
