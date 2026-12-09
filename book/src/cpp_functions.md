@@ -564,10 +564,17 @@ generated. Each binding calls exactly the declaration it is named for: a
 member, or a function C++ also declares at namespace scope, through a pointer
 of its own type. A hidden friend has no name to take a pointer to, so its
 binding compares the two operands with the operator expression, `a != b`, as
-C++ code does; it is bound only where C++ declares no other operator of its
-kind over the class, or as a member of a base, which that expression could
-call instead. A comparison operator whose first parameter is anything else is
-not bound.
+C++ code does. It is bound only where that expression is certain to call it:
+
+* the class of its first parameter declares it, so argument-dependent lookup
+  finds it there;
+* that class declares no conversion function, which would let the built-in
+  comparisons of the converted value compete with it;
+* C++ declares no other operator of its kind over the class, or as a member of
+  a base.
+
+A comparison operator whose first parameter is anything else is not bound. Nor
+is one declared `consteval`, which only a constant expression may call.
 
 Several comparison operators of one kind in one class, such as `operator==`
 taking the class beside one taking an integer, are numbered as
@@ -586,9 +593,10 @@ b` from `operator==` and `a < b` from `operator<=>`, which autocxx does not.
 The generated code carries a note where a comparison operator is not bound:
 
 * under the name its binding would have had, for one autocxx cannot bind - a
-  deleted one, one declared `volatile`, one returning a reference beside a
-  parameter taken by reference, one taking a class by value, or a hidden
-  friend beside another operator of its kind - saying why;
+  deleted or unavailable one, a `consteval` one, one declared `volatile`, one
+  returning a reference beside a parameter taken by reference, one taking a
+  class by value or a hidden friend autocxx cannot be certain to call - saying
+  why;
 * under the next free numbered name, for one whose name a method the class
   declares already has: a C++ method called `operator_eq` keeps its name;
 * under `operator_cmp`, for `operator<=>`, which autocxx does not bind.
