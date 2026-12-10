@@ -53911,6 +53911,40 @@ fn test_generated_code_wraps_unsafe_ops_in_unsafe_fns() {
     .unwrap();
 }
 
+/// bindgen's method for a declared `operator=` calls an extern function which,
+/// unlike every other one, keeps bindgen's name; the call still needs its own
+/// `unsafe` block.
+#[test]
+fn test_generated_assignment_operator_wraps_unsafe_call() {
+    let hdr = indoc! {"
+    #include <cstdint>
+    class A {
+    public:
+        A() {}
+        A& operator=(const A&) { return *this; }
+        uint32_t v = 0;
+    };
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let a = ffi::A::new().within_unique_ptr();
+            assert!(!a.is_null());
+        },
+        directives_from_lists(&["A"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(unsafe_op_in_unsafe_fn)]
+            #![deny(unused_unsafe)]
+        }),
+    )
+    .expect("the bindings build with unsafe_op_in_unsafe_fn and unused_unsafe denied");
+}
+
 #[test]
 fn test_abstract_private() {
     let hdr = indoc! {"
