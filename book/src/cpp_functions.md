@@ -235,7 +235,11 @@ those arguments might not reach the function:
   `Tok(const std::string&, bool = false)` get `new_omit1` and `new1_omit1`,
   each constructing through its own declaration. Integer types
   count as one type, since two spellings may name the same type on some
-  platform. A declaration whose parameter types `autocxx` could not convert
+  platform. A function pointer, a pointer to `void` and a number, class,
+  union or enum `autocxx` generates are never one another's type, so
+  `Args(void (*usage)(int), int = 0)` keeps `new_omit1` beside the class's
+  own copy constructor; any other pointer may still be either of the first
+  two. A declaration whose parameter types `autocxx` could not convert
   counts as taking any type, and one which binds by reference an argument
   whose type may be the same could make the call ambiguous, so both withhold
   the form too. The note names both C++ declarations;
