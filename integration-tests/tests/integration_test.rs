@@ -92674,7 +92674,7 @@ fn test_instantiable_explicit_specialization_of_non_type_template_does_not_conve
             instantiable!("NtiES2")
         },
         None,
-        &["CppBuild", "nti_value"],
+        &["CppBuild", "nti_ES"],
     );
 }
 
@@ -92698,7 +92698,7 @@ fn test_instantiable_explicit_specialization_of_type_template_does_not_convert()
             instantiable!("NtiETInt")
         },
         None,
-        &["CppBuild", "nti_value"],
+        &["CppBuild", "nti_ET"],
     );
 }
 
