@@ -626,7 +626,11 @@ and binds the member functions its class template declares, so that an
 `ffi::Boba` can be made and asked to do things. `bindgen` tells `autocxx`
 nothing at all about a specialization, so that directive is you vouching for
 what it generates and your C++ compiler is the arbiter; see its documentation
-for what is claimed and for the members it cannot reach. A class deriving from
+for what is claimed and for the members it cannot reach. Each member is called
+through a pointer typed with the member as the class template declares it, so
+an instantiation which declares one otherwise - an explicit specialization, or
+one where a constraint leaves only another member of that name - fails the
+C++ build rather than converting the value or calling the other member. A class deriving from
 the instantiation gets those members and the constructor too; see
 [inherited member functions](#inherited-member-functions). Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
