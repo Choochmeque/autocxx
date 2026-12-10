@@ -547,16 +547,26 @@ pub enum ConvertErrorFromCpp {
     AmbiguousConstructorDefaultArguments { other: String, defaulted: usize },
     #[error("Another overload of this name, bound as {other}, takes the same parameters followed by {defaulted} with default arguments, so a call passing these arguments matches both and C++ overload resolution cannot choose between them. The C++ wrapper autocxx generates for this overload calls it by name, which would not compile. Bind a C++ function of your own which calls the overload you want through a cast to its exact function pointer type.")]
     AmbiguousCallDefaultArguments { other: String, defaulted: usize },
-    #[error("C++ declares another function of this name which accepts {accepted}, so a call by name leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
+    #[error("C++ declares another function of this name{other}, of types autocxx cannot tell apart from those of {full}{signature} or which it could bind better, so a call by name leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
     OmittedArgumentsReachAnotherOverload {
         full: String,
-        /// `1 argument`, `2 arguments`.
-        accepted: String,
+        /// ` (`f(int32_t, bool)`)`, or empty where a parameter has no spelling.
+        signature: String,
+        /// `, `f(const Name&, bool)`, which accepts 1 argument`, `, bound as
+        /// f1, which accepts 1 argument`, or without the other declaration
+        /// where the declarations' types are not all known.
+        other: String,
         /// `last argument`, `last 2 arguments`.
         left_out: String,
     },
     #[error("A call to this name may also reach a declaration autocxx knows too little about to rule out - a template, a using-declaration or one bindgen did not report - so a call leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
     OmittedArgumentsReachHiddenDeclarations { full: String, left_out: String },
+    #[error("The callback! directive for {full} pairs the parameter {parameter}, which a call leaving out the {left_out} does not pass, with one that call passes. autocxx generates no such form; pass every argument to {full}.")]
+    OmittedArgumentIsPairedByCallback {
+        full: String,
+        parameter: String,
+        left_out: String,
+    },
     #[error("The returns_borrow_from! directive for {full} names the parameter {parameter}, which a call leaving out the {left_out} does not pass. autocxx generates no such form; pass every argument to {full}.")]
     OmittedArgumentIsBorrowSource {
         full: String,
