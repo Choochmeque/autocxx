@@ -29,6 +29,10 @@
 //! | a `callback!` directive pairs a parameter left out with one kept | the closure would have no context or no callback to reach it |
 //! | another binding already has the form's name | that one keeps it; the note is on the full form |
 //!
+//! A function pointer, a pointer Rust spells with `c_void` and an arithmetic
+//! type, class, union or enum autocxx generates are never one another's
+//! type, whatever else the conversion says of them.
+//!
 //! A function refused for a parameter still has the forms which leave out
 //! every parameter it was refused for, but for one returning a reference: no
 //! `returns_borrow_from!` directive can be checked against the full function
@@ -97,11 +101,27 @@ impl Arity {
 /// parameter of another declaration of the name: its type with references,
 /// `const` and `mut` taken off and every integer type made one, as two
 /// spellings of an integer type may be one C++ type. `ty` is `None` where
-/// the conversion does not say.
+/// the conversion does not say, and `kind` then says what it can.
 #[derive(Clone)]
 struct ParamIdentity {
     ty: Option<String>,
+    kind: ParamKind,
     reference: bool,
+}
+
+/// Which of some kinds of type, no two of which are one C++ type, a
+/// parameter's type is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParamKind {
+    /// A pointer to a function, which the wrapper casts to exactly the type
+    /// declared.
+    FunctionPointer,
+    /// A pointer Rust spells with `c_void`.
+    VoidPointer,
+    /// An arithmetic type, or a class, union or enum autocxx generates.
+    NoPointer,
+    /// Any type, those included.
+    Unknown,
 }
 
 /// The Rust spellings of the integer types, each of which may be the same
@@ -137,11 +157,25 @@ const INTEGER_TYPES: &[&str] = &[
 ];
 
 impl ParamIdentity {
-    fn of(param: &ArgumentAnalysis) -> Self {
+    /// `classes` are the classes, unions and enums autocxx generates.
+    fn of(param: &ArgumentAnalysis, classes: &HashSet<QualifiedName>) -> Self {
         let (spelled, reference) = match &param.passing {
             ParamPassing::Value(spelled) => (Some(spelled), false),
             ParamPassing::Reference(spelled, _) => (Some(spelled), true),
             ParamPassing::Other(_) => (None, true),
+        };
+        let kind = if param.conversion.function_pointer_cpp().is_some() {
+            ParamKind::FunctionPointer
+        } else {
+            match &param.passing {
+                ParamPassing::Other(spelled) if is_void_pointer(spelled) => ParamKind::VoidPointer,
+                ParamPassing::Value(spelled) | ParamPassing::Reference(spelled, _)
+                    if is_no_pointer(spelled, classes) =>
+                {
+                    ParamKind::NoPointer
+                }
+                _ => ParamKind::Unknown,
+            }
         };
         let ty = spelled.map(|spelled| {
             spelled
@@ -157,16 +191,66 @@ impl ParamIdentity {
                 .collect::<Vec<_>>()
                 .join(" ")
         });
-        Self { ty, reference }
+        Self {
+            ty,
+            kind,
+            reference,
+        }
     }
 
     /// Whether the two may be one C++ type, but for references and `const`.
     fn may_match(&self, other: &Self) -> bool {
         match (&self.ty, &other.ty) {
             (Some(ty), Some(other)) => ty == other,
-            _ => true,
+            _ => {
+                self.kind == other.kind
+                    || self.kind == ParamKind::Unknown
+                    || other.kind == ParamKind::Unknown
+            }
         }
     }
+}
+
+/// Whether `spelled` is a Rust pointer to `c_void`, or to a pointer to it.
+fn is_void_pointer(spelled: &str) -> bool {
+    let Ok(mut ty) = syn::parse_str::<syn::Type>(spelled) else {
+        return false;
+    };
+    let mut pointer = false;
+    while let syn::Type::Ptr(ptr) = ty {
+        pointer = true;
+        ty = *ptr.elem;
+    }
+    pointer
+        && matches!(&ty, syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "c_void"))
+}
+
+/// Whether `spelled` names an arithmetic type, or one of `classes`.
+fn is_no_pointer(spelled: &str, classes: &HashSet<QualifiedName>) -> bool {
+    let Ok(syn::Type::Path(p)) = syn::parse_str::<syn::Type>(spelled) else {
+        return false;
+    };
+    if p.qself.is_some()
+        || p.path
+            .segments
+            .iter()
+            .any(|segment| !segment.arguments.is_none())
+    {
+        return false;
+    }
+    let (Some(first), Some(last)) = (p.path.segments.first(), p.path.segments.last()) else {
+        return false;
+    };
+    // A C++ name is under `root` or `output`; a Rust one is not.
+    let cpp = first.ident == "root" || first.ident == "output";
+    if cpp && p.path.segments.len() < 2 {
+        return false;
+    }
+    let arithmetic = INTEGER_TYPES.iter().any(|integer| last.ident == integer)
+        || last.ident == "bool"
+        || last.ident == "f32"
+        || last.ident == "f64";
+    (arithmetic && !cpp) || classes.contains(&QualifiedName::from_type_path(&p))
 }
 
 /// The declared parameters of an analysed function, `None` where one did not
@@ -237,11 +321,28 @@ impl Overload {
 }
 
 /// The declarations bindgen reported of each name, as analysis left them,
-/// keyed as [`super::signature_check::bindgen_declaration_counts`] keys them.
-struct Overloads(HashMap<(DeclarationScope, String), Vec<Overload>>);
+/// keyed as [`super::signature_check::bindgen_declaration_counts`] keys them,
+/// and the classes, unions and enums autocxx generates.
+struct Overloads(
+    HashMap<(DeclarationScope, String), Vec<Overload>>,
+    HashSet<QualifiedName>,
+);
 
 impl Overloads {
     fn new(apis: &ApiVec<FnPrePhase3>) -> Self {
+        let classes: HashSet<QualifiedName> = apis
+            .iter()
+            .filter(|api| {
+                matches!(
+                    api,
+                    Api::Struct { .. }
+                        | Api::Enum { .. }
+                        | Api::ForwardDeclaration { .. }
+                        | Api::ConcreteType { .. }
+                )
+            })
+            .map(|api| api.name().clone())
+            .collect();
         let mut overloads: HashMap<_, Vec<Overload>> = HashMap::new();
         for api in apis.iter() {
             let Api::Function {
@@ -263,13 +364,17 @@ impl Overloads {
                 .push(Overload {
                     api: name.name.clone(),
                     arity: Arity::of(fun),
-                    params: declared_params(fun, analysis)
-                        .map(|params| params.into_iter().map(ParamIdentity::of).collect()),
+                    params: declared_params(fun, analysis).map(|params| {
+                        params
+                            .into_iter()
+                            .map(|param| ParamIdentity::of(param, &classes))
+                            .collect()
+                    }),
                     signature: signature_of(name, fun, analysis),
                     rust_name: analysis.rust_name.clone(),
                 });
         }
-        Self(overloads)
+        Self(overloads, classes)
     }
 }
 
@@ -607,7 +712,7 @@ fn reaching_overload(
         .param_details
         .iter()
         .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
-        .map(ParamIdentity::of)
+        .map(|param| ParamIdentity::of(param, &overloads.1))
         .collect();
     let other = overloads
         .0

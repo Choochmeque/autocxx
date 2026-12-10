@@ -1303,3 +1303,154 @@ fn test_omit_default_arguments_notified_callback_on_a_refused_function() {
         None,
     );
 }
+
+/// A constructor taking a function pointer first, beside a declared copy
+/// constructor: deleted, defaulted or written out. The copy constructor
+/// takes the class, which a function pointer reaches only through a
+/// user-defined conversion, so the form keeping the function pointer is
+/// bound and constructs through the constructor it shortens.
+#[test]
+fn test_omit_default_arguments_function_pointer_beside_a_copy_constructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*report_t)(int32_t);
+        class Deleted {
+        public:
+            Deleted(report_t r, int32_t count = 3) : n(count) { r(count); }
+            Deleted(const Deleted&) = delete;
+            int32_t get() const { return n; }
+        private:
+            int32_t n;
+        };
+        class Defaulted {
+        public:
+            Defaulted(report_t r, int32_t count = 4) : n(count) { r(count); }
+            Defaulted(const Defaulted&) = default;
+            int32_t get() const { return n; }
+        private:
+            int32_t n;
+        };
+        class Written {
+        public:
+            Written(report_t r, int32_t count = 5) : n(count) { r(count); }
+            Written(const Written& other) : n(other.n + 1000) {}
+            Written(Written&& other) : n(other.n + 2000) {}
+            int32_t get() const { return n; }
+        private:
+            int32_t n;
+        };
+    "};
+    let rs = quote! {
+        static SEEN: ::std::sync::atomic::AtomicI32 = ::std::sync::atomic::AtomicI32::new(0);
+        let report = |v: i32| {
+            SEEN.fetch_add(v, ::std::sync::atomic::Ordering::SeqCst);
+        };
+        assert_eq!(ffi::Deleted::new_omit1(report).within_unique_ptr().get(), 3);
+        assert_eq!(SEEN.load(::std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(ffi::Defaulted::new_omit1(report).within_unique_ptr().get(), 4);
+        assert_eq!(SEEN.load(::std::sync::atomic::Ordering::SeqCst), 7);
+        assert_eq!(ffi::Written::new_omit1(report).within_unique_ptr().get(), 5);
+        assert_eq!(SEEN.load(::std::sync::atomic::Ordering::SeqCst), 12);
+    };
+    run_test("", hdr, rs, &["Deleted", "Defaulted", "Written"], &[]);
+}
+
+/// A function pointer or a `void*` is neither a class nor a number, so
+/// overloads taking those leave the forms keeping one alone, for free
+/// functions and methods alike, and each form calls the function it
+/// shortens.
+#[test]
+fn test_omit_default_arguments_function_pointer_beside_other_kinds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*report_t)(int32_t);
+        struct Item {
+            int32_t id;
+        };
+        inline int32_t pick(report_t r, int32_t v = 4) { r(v); return 1; }
+        inline int32_t pick(const Item& item) { return 2 + item.id; }
+        inline int32_t pick(int32_t v) { return 3 + v; }
+        inline int32_t place(void* p, int32_t step = 6) { return (p ? 10 : 20) + step; }
+        inline int32_t place(Item item) { return 30 + item.id; }
+        class Host {
+        public:
+            Host() {}
+            int32_t pick(report_t r, int32_t v = 5) const { r(v); return 10; }
+            int32_t pick(Item item) const { return 20 + item.id; }
+            int32_t pick(double d) const { return 30 + static_cast<int32_t>(d); }
+        };
+    "};
+    let rs = quote! {
+        static SEEN: ::std::sync::atomic::AtomicI32 = ::std::sync::atomic::AtomicI32::new(0);
+        let report = |v: i32| {
+            SEEN.fetch_add(v, ::std::sync::atomic::Ordering::SeqCst);
+        };
+        assert_eq!(ffi::pick_omit1(report), 1);
+        assert_eq!(SEEN.load(::std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(ffi::pick1(&ffi::Item { id: 1 }), 3);
+        assert_eq!(ffi::pick2(1), 4);
+        assert_eq!(unsafe { ffi::place_omit1(::std::ptr::null_mut()) }, 26);
+        assert_eq!(ffi::place1(ffi::Item { id: 2 }), 32);
+        let host = ffi::Host::new().within_unique_ptr();
+        assert_eq!(host.pick_omit1(report), 10);
+        assert_eq!(SEEN.load(::std::sync::atomic::Ordering::SeqCst), 9);
+        assert_eq!(host.pick1(ffi::Item { id: 3 }), 23);
+        assert_eq!(host.pick2(4.0), 34);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate_pod!("Item")
+            generate!("pick")
+            generate!("place")
+            generate!("Host")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Overloads which may take what a form keeping a function pointer passes:
+/// another function pointer, and an object pointer, whose kind autocxx does
+/// not tell from a function pointer's. Each form is withheld.
+#[test]
+fn test_omit_default_arguments_function_pointer_beside_pointers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*report_t)(int32_t);
+        typedef void (*measure_t)(double);
+        inline int32_t twin(report_t r, int32_t v = 1) { r(v); return 1; }
+        inline int32_t twin(measure_t m) { m(1.0); return 2; }
+        inline int32_t vague(report_t r, int32_t v = 1) { r(v); return 1; }
+        inline int32_t vague(int32_t* p) { return p ? 2 : 3; }
+    "};
+    let rs = quote! {
+        static SEEN: ::std::sync::atomic::AtomicI32 = ::std::sync::atomic::AtomicI32::new(0);
+        assert_eq!(
+            ffi::twin(
+                |v: i32| {
+                    SEEN.fetch_add(v, ::std::sync::atomic::Ordering::SeqCst);
+                },
+                2
+            ),
+            1
+        );
+        assert_eq!(SEEN.load(::std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(unsafe { ffi::vague1(::std::ptr::null_mut()) }, 3);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["twin", "vague"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("twin_omit1"),
+            make_error_finder("vague_omit1"),
+        ])),
+        None,
+    );
+}
