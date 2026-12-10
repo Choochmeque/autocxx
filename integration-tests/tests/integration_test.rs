@@ -92185,6 +92185,53 @@ fn test_instantiable_template_template_instantiation_notes_missing_members() {
     );
 }
 
+/// `instantiable!` on an instantiation of a class template with a non-type
+/// parameter binds the members whose signatures do not depend on a template
+/// parameter, of each kind, and leaves a note for each which does.
+#[test]
+fn test_instantiable_non_type_instantiation_binds_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> class nti_Pt {
+            double nti_x_[N] = {0};
+        public:
+            nti_Pt() {}
+            explicit nti_Pt(double v) { for (int i = 0; i < N; i++) { nti_x_[i] = v; } }
+            double nti_x(int32_t axis) const { return nti_x_[axis]; }
+            void nti_set(int32_t axis, double v) { nti_x_[axis] = v; }
+            static int32_t nti_dims() { return N; }
+            nti_Pt<N> nti_twice() const { nti_Pt<N> r; for (int i = 0; i < N; i++) { r.nti_x_[i] = 2 * nti_x_[i]; } return r; }
+            const double (&nti_raw() const)[N] { return nti_x_; }
+            void nti_fill(const double (&v)[N]) { for (int i = 0; i < N; i++) { nti_x_[i] = v[i]; } }
+            bool nti_same(const nti_Pt& other) const { return nti_x_[0] == other.nti_x_[0]; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut p: cxx::UniquePtr<ffi::NtiPt2> = ffi::NtiPt2::new();
+            p.pin_mut().nti_set(1, 2.5);
+            assert_eq!(p.nti_x(1), 2.5);
+            assert_eq!(ffi::NtiPt2::nti_dims(), 2);
+        },
+        quote! {
+            concrete!("nti_Pt<2>", NtiPt2)
+            instantiable!("NtiPt2")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "has a signature which mentions a template parameter".to_string()
+            ]),
+            make_string_absence_finder(
+                vec!["no member function of the class template".to_string()],
+            ),
+        ])),
+        None,
+    );
+}
+
 /// `instantiable!` naming an instantiation which autocxx reaches only by
 /// reference - here because bindgen drops a type parameter no data member
 /// uses - is refused rather than accepted and dropped.
