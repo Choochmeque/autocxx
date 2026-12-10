@@ -20,40 +20,63 @@
 //!
 //! Every bare identifier pattern in generated code is meant as a binding:
 //! enumerators, `None` among them, are spelled with a path.
+//!
+//! The output depends only on the input: replacement names are handed out
+//! in the order the bindings first appear, and the hash maps here are only
+//! looked up, never iterated into the output.
 
 use std::collections::{HashMap, HashSet};
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Group, Spacing, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::{
     visit_mut::VisitMut, Expr, FieldPat, FieldValue, Fields, ForeignItem, Ident, ImplItem, Item,
-    Member, PatIdent, TraitItem, UseTree,
+    LitStr, Macro, Member, PatIdent, TraitItem, UseTree,
 };
 
 use super::tidy::is_cxx_bridge;
 
-/// How many imports a name is followed through before it is taken to
-/// capture: generated imports chain two or three deep.
+/// How many imports a module name is followed through: generated imports
+/// chain two or three deep.
 const IMPORT_DEPTH: u8 = 8;
+
+/// The macros whose string literals are format strings, which may name a
+/// local in a placeholder.
+const FORMAT_MACROS: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprint",
+    "eprintln",
+    "format",
+    "format_args",
+    "panic",
+    "print",
+    "println",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "write",
+    "writeln",
+];
 
 /// Renames, in each function, method and default trait method of `items`
 /// (the content of the module `ffi_mod_name`) and of the modules among them,
 /// every binding named like a constant, static, unit or tuple struct declared
-/// in or imported into the same module, along with each use of it. The new
-/// name is `autocxx_<name>`, with `_` appended while that is taken too.
+/// in or imported into the same module, along with each use of it, inside
+/// macro invocations too: see [`rewrite_macro_tokens`]. The new name is
+/// `autocxx_<name>`, with `_` appended while that is taken too.
 ///
 /// An import is followed to what it names; one leaving `ffi_mod_name`, other
 /// than for that module itself, or one it cannot follow, is taken to
-/// capture. Macro arguments are not rewritten: generated bodies pass no local
-/// to a macro. A glob import's names are unknown, and generated modules make
-/// none.
+/// capture. A glob import's names are unknown, and generated modules make
+/// none. A binding made only inside a macro invocation is not seen.
 pub(super) fn rename_captured_bindings(items: &mut [Item], ffi_mod_name: &str) {
-    let mut capturing = HashMap::new();
-    let tree = Tree {
-        root: items,
-        ffi: ffi_mod_name,
-    };
-    tree.collect(&mut Vec::new(), tree.root, &mut capturing);
+    let mut tree = Tree::new(items, ffi_mod_name);
+    let capturing = tree.capturing_names();
     rename_in_module(items, &mut Vec::new(), &capturing);
 }
 
@@ -101,89 +124,176 @@ enum Place {
     Outside,
 }
 
-/// The generated modules, for following imports.
-struct Tree<'a> {
-    root: &'a [Item],
-    ffi: &'a str,
+/// What one module declares and imports, by name.
+#[derive(Default)]
+struct ModuleIndex {
+    /// A `#[cxx::bridge]` module, which declares only functions and types.
+    bridge: bool,
+    /// Each declared name, and whether a declaration of it captures.
+    declared: HashMap<String, bool>,
+    /// The paths each imported name comes from.
+    imports: HashMap<String, Vec<Vec<String>>>,
+    /// Every declared or imported name, first appearance first.
+    names: Vec<String>,
+    /// The modules declared here, with their content.
+    children: HashSet<String>,
 }
 
-impl<'a> Tree<'a> {
-    /// Records, for the module at `path` holding `items` and each module
-    /// within, the names a bare identifier pattern would resolve to.
-    fn collect(
-        &self,
-        path: &mut Vec<String>,
-        items: &[Item],
-        capturing: &mut HashMap<Vec<String>, HashSet<String>>,
-    ) {
-        let mut names = HashSet::new();
+impl ModuleIndex {
+    fn of(items: &[Item], bridge: bool) -> Self {
+        let mut index = Self {
+            bridge,
+            ..Self::default()
+        };
         for item in items {
             match item {
-                Item::Const(c) => {
-                    names.insert(c.ident.to_string());
-                }
-                Item::Static(s) => {
-                    names.insert(s.ident.to_string());
-                }
-                Item::Struct(s) if !matches!(s.fields, Fields::Named(_)) => {
-                    names.insert(s.ident.to_string());
-                }
+                Item::Const(c) => index.declare(&c.ident, true),
+                Item::Static(s) => index.declare(&s.ident, true),
+                Item::Struct(s) => index.declare(&s.ident, !matches!(s.fields, Fields::Named(_))),
                 Item::ForeignMod(foreign) => {
                     for foreign_item in &foreign.items {
-                        if let ForeignItem::Static(s) = foreign_item {
-                            names.insert(s.ident.to_string());
+                        match foreign_item {
+                            ForeignItem::Static(s) => index.declare(&s.ident, true),
+                            ForeignItem::Fn(f) => index.declare(&f.sig.ident, false),
+                            ForeignItem::Type(t) => index.declare(&t.ident, false),
+                            _ => {}
                         }
                     }
                 }
                 Item::Use(u) => {
                     for (segments, bound) in use_leaves(&u.tree) {
-                        if self.import_captures(path, &segments, IMPORT_DEPTH) {
-                            names.insert(bound);
+                        if !index.declared.contains_key(&bound)
+                            && !index.imports.contains_key(&bound)
+                        {
+                            index.names.push(bound.clone());
                         }
+                        index.imports.entry(bound).or_default().push(segments);
                     }
                 }
-                Item::Mod(m) if !is_cxx_bridge(m) => {
-                    if let Some((_, content)) = &m.content {
-                        path.push(m.ident.to_string());
-                        self.collect(path, content, capturing);
-                        path.pop();
+                Item::Mod(m) => {
+                    index.declare(&m.ident, false);
+                    if m.content.is_some() {
+                        index.children.insert(m.ident.to_string());
                     }
                 }
+                Item::Fn(f) => index.declare(&f.sig.ident, false),
+                Item::Enum(e) => index.declare(&e.ident, false),
+                Item::Type(t) => index.declare(&t.ident, false),
+                Item::Trait(t) => index.declare(&t.ident, false),
+                Item::Union(u) => index.declare(&u.ident, false),
                 _ => {}
             }
         }
-        capturing.insert(path.clone(), names);
+        index
     }
 
-    fn module(&self, path: &[String]) -> Option<&'a [Item]> {
-        self.mod_item(path).map(|(items, _)| items)
-    }
-
-    /// The items of the module at `path`, and whether it is a
-    /// `#[cxx::bridge]` module, which declares only functions and types.
-    fn mod_item(&self, path: &[String]) -> Option<(&'a [Item], bool)> {
-        let mut items = self.root;
-        let mut bridge = false;
-        for name in path {
-            (items, bridge) = items.iter().find_map(|item| match item {
-                Item::Mod(m) if m.ident == name => m
-                    .content
-                    .as_ref()
-                    .map(|(_, c)| (c.as_slice(), is_cxx_bridge(m))),
-                _ => None,
-            })?;
+    fn declare(&mut self, ident: &Ident, captures: bool) {
+        let name = ident.to_string();
+        if !self.declared.contains_key(&name) && !self.imports.contains_key(&name) {
+            self.names.push(name.clone());
         }
-        Some((items, bridge))
+        *self.declared.entry(name).or_default() |= captures;
+    }
+}
+
+/// The generated modules, indexed for following imports.
+struct Tree<'a> {
+    modules: HashMap<Vec<String>, ModuleIndex>,
+    /// Every module's path, outermost first, in the order written.
+    order: Vec<Vec<String>>,
+    ffi: &'a str,
+    /// Whether a name in a module captures, as found so far.
+    known: HashMap<(Vec<String>, String), bool>,
+}
+
+impl<'a> Tree<'a> {
+    fn new(items: &[Item], ffi: &'a str) -> Self {
+        fn walk(
+            items: &[Item],
+            bridge: bool,
+            path: &mut Vec<String>,
+            modules: &mut HashMap<Vec<String>, ModuleIndex>,
+            order: &mut Vec<Vec<String>>,
+        ) {
+            modules.insert(path.clone(), ModuleIndex::of(items, bridge));
+            order.push(path.clone());
+            for item in items {
+                if let Item::Mod(m) = item {
+                    if let Some((_, content)) = &m.content {
+                        path.push(m.ident.to_string());
+                        walk(content, is_cxx_bridge(m), path, modules, order);
+                        path.pop();
+                    }
+                }
+            }
+        }
+        let mut modules = HashMap::new();
+        let mut order = Vec::new();
+        walk(items, false, &mut Vec::new(), &mut modules, &mut order);
+        Self {
+            modules,
+            order,
+            ffi,
+            known: HashMap::new(),
+        }
+    }
+
+    /// For each module, the names a bare identifier pattern would resolve
+    /// to.
+    fn capturing_names(&mut self) -> HashMap<Vec<String>, HashSet<String>> {
+        let mut capturing = HashMap::new();
+        for path in self.order.clone() {
+            let names = self
+                .modules
+                .get(&path)
+                .filter(|index| !index.bridge)
+                .map(|index| index.names.clone())
+                .unwrap_or_default();
+            let found = names
+                .into_iter()
+                .filter(|name| self.name_captures(&path, name))
+                .collect();
+            capturing.insert(path, found);
+        }
+        capturing
+    }
+
+    /// Whether `name` in the module at `path` would capture a pattern: a
+    /// constant, a static, a unit or tuple struct, an import of one, or a
+    /// name not declared there at all. Nothing in a `#[cxx::bridge]` module
+    /// does.
+    fn name_captures(&mut self, path: &[String], name: &str) -> bool {
+        let key = (path.to_vec(), name.to_string());
+        if let Some(known) = self.known.get(&key) {
+            return *known;
+        }
+        // An import leading back here, while it is being followed, captures.
+        self.known.insert(key.clone(), true);
+        let (declared, imports) = match self.modules.get(path) {
+            None => (None, Vec::new()),
+            Some(index) if index.bridge => (Some(false), Vec::new()),
+            Some(index) => (
+                index.declared.get(name).copied(),
+                index.imports.get(name).cloned().unwrap_or_default(),
+            ),
+        };
+        let captures = declared == Some(true)
+            || imports
+                .iter()
+                .any(|segments| self.import_captures(path, segments))
+            || (declared.is_none() && imports.is_empty());
+        self.known.insert(key, captures);
+        captures
     }
 
     /// Whether the item `segments` names, imported into the module at
     /// `from`, would capture a pattern of its name.
-    fn import_captures(&self, from: &[String], segments: &[String], depth: u8) -> bool {
+    fn import_captures(&mut self, from: &[String], segments: &[String]) -> bool {
         let Some((leaf, prefix)) = segments.split_last() else {
             return true;
         };
-        match self.resolve_module(from, prefix, depth) {
-            Some(Place::Inside(module)) => self.name_captures(&module, leaf, depth),
+        match self.resolve_module(from, prefix, IMPORT_DEPTH) {
+            Some(Place::Inside(module)) => self.name_captures(&module, leaf),
             Some(Place::Outside) => leaf != self.ffi,
             None => true,
         }
@@ -213,85 +323,19 @@ impl<'a> Tree<'a> {
     /// The module `name` stands for in the module at `path`: one declared
     /// there, or one imported.
     fn child_module(&self, path: &[String], name: &str, depth: u8) -> Option<Place> {
-        let items = self.module(path)?;
-        let declared = items
-            .iter()
-            .any(|item| matches!(item, Item::Mod(m) if m.ident == name));
-        if declared {
+        let index = self.modules.get(path)?;
+        if index.children.contains(name) {
             let mut child = path.to_vec();
             child.push(name.to_string());
             return Some(Place::Inside(child));
         }
         let depth = depth.checked_sub(1)?;
-        let segments = items.iter().find_map(|item| match item {
-            Item::Use(u) => use_leaves(&u.tree)
-                .into_iter()
-                .find(|(_, bound)| bound == name)
-                .map(|(segments, _)| segments),
-            _ => None,
-        })?;
+        let segments = index.imports.get(name)?.first()?;
         let (leaf, prefix) = segments.split_last()?;
         match self.resolve_module(path, prefix, depth)? {
             Place::Inside(module) => self.child_module(&module, leaf, depth),
             Place::Outside => (leaf == self.ffi).then_some(Place::Inside(Vec::new())),
         }
-    }
-
-    /// Whether `name` in the module at `path` would capture a pattern: a
-    /// constant, a static, a unit or tuple struct, an import of one, or a
-    /// name not declared there at all. Nothing in a `#[cxx::bridge]` module
-    /// does.
-    fn name_captures(&self, path: &[String], name: &str, depth: u8) -> bool {
-        let Some((items, bridge)) = self.mod_item(path) else {
-            return true;
-        };
-        if bridge {
-            return false;
-        }
-        let mut declared = false;
-        for item in items {
-            match item {
-                Item::Const(c) if c.ident == name => return true,
-                Item::Static(s) if s.ident == name => return true,
-                Item::Struct(s) if s.ident == name => {
-                    if !matches!(s.fields, Fields::Named(_)) {
-                        return true;
-                    }
-                    declared = true;
-                }
-                Item::ForeignMod(foreign) => {
-                    for foreign_item in &foreign.items {
-                        match foreign_item {
-                            ForeignItem::Static(s) if s.ident == name => return true,
-                            ForeignItem::Fn(f) if f.sig.ident == name => declared = true,
-                            ForeignItem::Type(t) if t.ident == name => declared = true,
-                            _ => {}
-                        }
-                    }
-                }
-                Item::Use(u) => {
-                    for (segments, bound) in use_leaves(&u.tree) {
-                        if bound == name {
-                            declared = true;
-                            let follows = depth
-                                .checked_sub(1)
-                                .is_some_and(|depth| !self.import_captures(path, &segments, depth));
-                            if !follows {
-                                return true;
-                            }
-                        }
-                    }
-                }
-                Item::Mod(m) if m.ident == name => declared = true,
-                Item::Fn(f) if f.sig.ident == name => declared = true,
-                Item::Enum(e) if e.ident == name => declared = true,
-                Item::Type(t) if t.ident == name => declared = true,
-                Item::Trait(t) if t.ident == name => declared = true,
-                Item::Union(u) if u.ident == name => declared = true,
-                _ => {}
-            }
-        }
-        !declared
     }
 }
 
@@ -340,7 +384,8 @@ fn rename_in<T: ToTokens>(
 ) {
     let mut captured = Captured {
         capturing,
-        names: HashSet::new(),
+        seen: HashSet::new(),
+        names: Vec::new(),
     };
     visit(&mut captured, node);
     if captured.names.is_empty() {
@@ -372,17 +417,18 @@ fn idents_in(tokens: TokenStream, idents: &mut HashSet<String>) {
     }
 }
 
-/// Collects the bindings named in `capturing`.
+/// Collects the bindings named in `capturing`, first appearance first.
 struct Captured<'c> {
     capturing: &'c HashSet<String>,
-    names: HashSet<String>,
+    seen: HashSet<String>,
+    names: Vec<String>,
 }
 
 impl VisitMut for Captured<'_> {
     fn visit_pat_ident_mut(&mut self, pat: &mut PatIdent) {
         let name = pat.ident.to_string();
-        if self.capturing.contains(&name) {
-            self.names.insert(name);
+        if self.capturing.contains(&name) && self.seen.insert(name.clone()) {
+            self.names.push(name);
         }
         syn::visit_mut::visit_pat_ident_mut(self, pat);
     }
@@ -435,6 +481,159 @@ impl VisitMut for Rename<'_> {
         }
         syn::visit_mut::visit_field_pat_mut(self, field);
     }
+
+    fn visit_macro_mut(&mut self, mac: &mut Macro) {
+        let format = mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| FORMAT_MACROS.iter().any(|name| segment.ident == name));
+        mac.tokens = rewrite_macro_tokens(mac.tokens.clone(), self.0, format, true);
+    }
+}
+
+/// Renames, in a macro invocation's tokens, each identifier which reads a
+/// renamed binding, and in a format macro each placeholder naming one.
+///
+/// An identifier is taken to read a binding unless it
+/// - follows `::`, a single `.` (a field or method, not the end of `..`) or
+///   `'` (a lifetime or label);
+/// - comes before `:` (a path, or a field or argument name) or `!` (a macro);
+/// - in a format macro's own arguments, comes first in an argument and before
+///   a lone `=`: a named argument.
+///
+/// A format macro's string literals have each `{name}` and `{name:..}`
+/// naming a renamed binding renamed, unless a named argument of the
+/// invocation has that name; `{{` is left alone. A struct literal's
+/// shorthand field inside a macro would lose its field name: generated code
+/// writes none.
+fn rewrite_macro_tokens(
+    tokens: TokenStream,
+    renames: &HashMap<String, Ident>,
+    format: bool,
+    top_level: bool,
+) -> TokenStream {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let named_arguments = format && top_level;
+    let named: HashSet<String> = if named_arguments {
+        tokens
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| is_named_argument(&tokens, *i))
+            .map(|(_, token)| token.to_string())
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let mut out = Vec::with_capacity(tokens.len());
+    for (i, token) in tokens.iter().enumerate() {
+        out.push(match token {
+            TokenTree::Ident(ident) => match renames.get(&ident.to_string()) {
+                Some(renamed)
+                    if reads_binding(&tokens, i)
+                        && !(named_arguments && is_named_argument(&tokens, i)) =>
+                {
+                    let mut renamed = renamed.clone();
+                    renamed.set_span(ident.span());
+                    TokenTree::Ident(renamed)
+                }
+                _ => token.clone(),
+            },
+            TokenTree::Group(group) => {
+                let mut rewritten = Group::new(
+                    group.delimiter(),
+                    rewrite_macro_tokens(group.stream(), renames, format, false),
+                );
+                rewritten.set_span(group.span());
+                TokenTree::Group(rewritten)
+            }
+            TokenTree::Literal(literal) if format => {
+                rewrite_format_string(literal, renames, &named).unwrap_or_else(|| token.clone())
+            }
+            TokenTree::Punct(_) | TokenTree::Literal(_) => token.clone(),
+        });
+    }
+    out.into_iter().collect()
+}
+
+fn is_punct(token: Option<&TokenTree>, ch: char) -> bool {
+    matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == ch)
+}
+
+/// See [`rewrite_macro_tokens`].
+fn reads_binding(tokens: &[TokenTree], i: usize) -> bool {
+    let before = i.checked_sub(1).and_then(|j| tokens.get(j));
+    let before_that = i.checked_sub(2).and_then(|j| tokens.get(j));
+    let after = tokens.get(i + 1);
+    let field = is_punct(before, '.')
+        && !matches!(before_that, Some(TokenTree::Punct(punct))
+            if punct.as_char() == '.' && punct.spacing() == Spacing::Joint);
+    !(is_punct(before, ':')
+        || is_punct(before, '\'')
+        || field
+        || is_punct(after, ':')
+        || is_punct(after, '!'))
+}
+
+/// Whether the token at `i` names a format macro's argument: an identifier
+/// starting an argument, before a lone `=`.
+fn is_named_argument(tokens: &[TokenTree], i: usize) -> bool {
+    let starts_argument = i
+        .checked_sub(1)
+        .and_then(|j| tokens.get(j))
+        .is_none_or(|before| is_punct(Some(before), ','));
+    matches!(tokens.get(i), Some(TokenTree::Ident(_)))
+        && starts_argument
+        && matches!(tokens.get(i + 1), Some(TokenTree::Punct(punct))
+            if punct.as_char() == '=' && punct.spacing() == Spacing::Alone)
+}
+
+/// The string literal with its placeholders renamed, where one changes.
+fn rewrite_format_string(
+    literal: &proc_macro2::Literal,
+    renames: &HashMap<String, Ident>,
+    named: &HashSet<String>,
+) -> Option<TokenTree> {
+    let string: LitStr = syn::parse2(TokenTree::Literal(literal.clone()).into()).ok()?;
+    let value = string.value();
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    let mut changed = false;
+    while let Some(c) = chars.next() {
+        out.push(c);
+        match c {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+                out.push('{');
+            }
+            '{' => {
+                let mut argument = String::new();
+                while let Some(&next) = chars.peek() {
+                    if next == '}' || next == ':' {
+                        break;
+                    }
+                    argument.push(next);
+                    chars.next();
+                }
+                match renames.get(&argument) {
+                    Some(renamed) if !named.contains(&argument) => {
+                        out.push_str(&renamed.to_string());
+                        changed = true;
+                    }
+                    _ => out.push_str(&argument),
+                }
+            }
+            _ => {}
+        }
+    }
+    changed.then(|| {
+        let mut rewritten = LitStr::new(&out, string.span())
+            .to_token_stream()
+            .into_iter();
+        rewritten
+            .next()
+            .unwrap_or_else(|| TokenTree::Literal(literal.clone()))
+    })
 }
 
 #[cfg(test)]
@@ -611,5 +810,101 @@ mod tests {
             parse_quote! { fn g(Marker: u32) -> u32 { Marker } },
         ]);
         assert!(out.contains("fn g (autocxx_Marker : u32)"), "{out}");
+    }
+
+    #[test]
+    fn macro_arguments_are_renamed_where_they_read_the_binding() {
+        let out = renamed(vec![
+            parse_quote! { pub const value: u32 = 1; },
+            parse_quote! { pub const x: u32 = 2; },
+            parse_quote! {
+                fn g(value: u8, x: u8) -> u8 {
+                    ::core::assert!(value < 3, "{} {value} {value:?} {{value}}", value);
+                    m!(self.value, a::value, value!(), value::B, 'value: loop {}, 0..value, x = value);
+                    ::std::println!("{x} {value}", x = value);
+                    value
+                }
+            },
+        ]);
+        assert!(
+            out.contains(
+                r#":: core :: assert ! (autocxx_value < 3 , "{} {autocxx_value} {autocxx_value:?} {{value}}" , autocxx_value)"#
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "m ! (self . value , a :: value , value ! () , value :: B , 'value : loop { } , 0 .. autocxx_value , autocxx_x = autocxx_value)"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#":: std :: println ! ("{x} {autocxx_value}" , x = autocxx_value)"#),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn replacement_names_follow_the_order_bindings_appear_in() {
+        let out = renamed(vec![
+            parse_quote! { pub const f: u32 = 1; },
+            parse_quote! { pub const f_: u32 = 2; },
+            parse_quote! { pub const autocxx_f: u32 = 3; },
+            parse_quote! { fn g(f: i32, f_: i32) -> i32 { f - f_ } },
+            parse_quote! { fn h(f_: i32, f: i32) -> i32 { f - f_ } },
+        ]);
+        assert!(
+            out.contains(
+                "fn g (autocxx_f_ : i32 , autocxx_f__ : i32) -> i32 { autocxx_f_ - autocxx_f__ }"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "fn h (autocxx_f_ : i32 , autocxx_f__ : i32) -> i32 { autocxx_f__ - autocxx_f_ }"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn many_imported_constants_take_little_time() {
+        const COUNT: usize = 20_000;
+        let consts = (0..COUNT).map(|n| {
+            let id = quote::format_ident!("C{}", n);
+            quote::quote! { pub const #id: u32 = 0; }
+        });
+        let mut items: Vec<Item> = vec![parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    #(#consts)*
+                }
+            }
+        }];
+        items.extend((0..COUNT).map(|n| {
+            let id = quote::format_ident!("C{}", n);
+            parse_quote! { pub use bindgen::root::#id; }
+        }));
+        items.extend((0..10_usize).map(|n| {
+            let f = quote::format_ident!("f{}", n);
+            let id = quote::format_ident!("C{}", n * 1000_usize);
+            parse_quote! { pub fn #f(#id: u32, other: u32) -> u32 { #id + other } }
+        }));
+        let start = std::time::Instant::now();
+        rename_captured_bindings(&mut items, "ffi");
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        let out = items
+            .iter()
+            .rev()
+            .take(10)
+            .map(|item| item.to_token_stream().to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            out.contains("pub fn f9 (autocxx_C9000 : u32 , other : u32)"),
+            "{out}"
+        );
+        println!("captured_bindings over {COUNT} imported constants: {took:?}");
     }
 }
