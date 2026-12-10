@@ -92153,6 +92153,98 @@ fn test_concrete_directive_with_non_type_arguments_leaves_signatures_unbound() {
     }
 }
 
+/// `instantiable!` on an instantiation of a class template with a template
+/// template parameter gives it a constructor, and says what it does not give
+/// it: bindgen reports none of that template's members.
+#[test]
+fn test_instantiable_template_template_instantiation_notes_missing_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct nti_Arg {};
+        template <template <class> class C> struct nti_Hold {
+            int32_t nti_v = 4;
+            int32_t nti_get() const { return nti_v; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h: cxx::UniquePtr<ffi::NtiHold> = ffi::NtiHold::new();
+            assert!(!h.is_null());
+        },
+        quote! {
+            concrete!("nti_Hold<nti_Arg>", NtiHold)
+            instantiable!("NtiHold")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "no member function of the class template".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// `instantiable!` naming an instantiation which autocxx reaches only by
+/// reference - here because bindgen drops a type parameter no data member
+/// uses - is refused rather than accepted and dropped.
+#[test]
+fn test_instantiable_on_completed_specialization_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> class nti_Unused {
+            int32_t nti_v = 3;
+        public:
+            int32_t nti_get() const { return nti_v; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            concrete!("nti_Unused<int>", NtiUnusedInt)
+            instantiable!("NtiUnusedInt")
+        },
+        None,
+        &["The 'instantiable' directive for 'NtiUnusedInt'"],
+    );
+}
+
+/// A signature naming a non-type instantiation through an alias in a class
+/// is refused with the cause that applies to it.
+#[test]
+fn test_non_type_instantiation_blob_names_its_cause() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> class nti_Vec { public: double nti_v[N] = {0}; };
+        class nti_P2 : public nti_Vec<2> {
+            using Base = nti_Vec<2>;
+        public:
+            nti_P2() {}
+            nti_P2(const Base& b) : Base(b) {}
+            double nti_first() const { return nti_v[0]; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let p = ffi::nti_P2::new().within_unique_ptr();
+            assert_eq!(p.nti_first(), 0.0);
+        },
+        quote! {
+            generate!("nti_P2")
+            concrete!("nti_Vec<2>", NtiVec2)
+        },
+        None,
+        Some(make_string_finder(vec![
+            "an instantiation of a class template with a non-type parameter".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// A directive naming an instantiation through an alias template which
 /// bindgen sees through names the type the alias template stands for.
 #[test]
