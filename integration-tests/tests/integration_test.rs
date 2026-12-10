@@ -98445,6 +98445,346 @@ fn test_pointer_template_arguments_make_distinct_types() {
     );
 }
 
+/// Functions refused for a parameter of a blocked type, each named like a
+/// binding of the Rust which passes closures for callbacks: each note on a
+/// refusal is a unit struct, which a pattern of its name would match.
+const NAMED_LIKE_GLUE_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct Blocked { int32_t v; };
+    inline void f(Blocked) {}
+    inline void trampoline(Blocked) {}
+    inline void context(Blocked) {}
+    inline void destroy(Blocked) {}
+    inline void call(Blocked) {}
+    inline void arg0(Blocked) {}
+    inline void arg1(Blocked) {}
+    int32_t each(int32_t (*cb)(int32_t, void*), void* ctx);
+    void subscribe(void (*cb)(int32_t, void*), void* ctx, void (*done)(void*));
+    void fire_and_clear(int32_t v);
+    void once(void (*cb)(int32_t, void*), void* ctx);
+"};
+
+const NAMED_LIKE_GLUE_CPP: &str = indoc! {"
+    #include \"input.h\"
+    namespace {
+    struct Kept {
+        void (*cb)(int32_t, void*);
+        void* ctx;
+        void (*done)(void*);
+    };
+    Kept kept = {nullptr, nullptr, nullptr};
+    }
+    int32_t each(int32_t (*cb)(int32_t, void*), void* ctx) { return cb(5, ctx); }
+    void subscribe(void (*cb)(int32_t, void*), void* ctx, void (*done)(void*)) {
+        kept = Kept{cb, ctx, done};
+    }
+    void fire_and_clear(int32_t v) {
+        Kept k = kept;
+        kept = Kept{nullptr, nullptr, nullptr};
+        if (k.cb) {
+            k.cb(v, k.ctx);
+            k.done(k.ctx);
+        }
+    }
+    void once(void (*cb)(int32_t, void*), void* ctx) { cb(7, ctx); }
+"};
+
+fn callback_glue_beside_refusals_named_like_its_bindings(
+    builder_modifier: Option<BuilderModifier>,
+) {
+    let rs = quote! {
+        use ::std::sync::atomic::{AtomicI32, Ordering};
+        static SEEN: AtomicI32 = AtomicI32::new(0);
+        let k = 2;
+        assert_eq!(ffi::each(|v| v * k), 10);
+        ffi::subscribe(|v| SEEN.store(v, Ordering::SeqCst));
+        ffi::fire_and_clear(3);
+        assert_eq!(SEEN.load(Ordering::SeqCst), 3);
+        let got = ::std::sync::Arc::new(AtomicI32::new(0));
+        let got_in_closure = got.clone();
+        ffi::once(move |v| got_in_closure.store(v, Ordering::SeqCst));
+        assert_eq!(got.load(Ordering::SeqCst), 7);
+    };
+    run_test_ex(
+        NAMED_LIKE_GLUE_CPP,
+        NAMED_LIKE_GLUE_HDR,
+        rs,
+        quote! {
+            generate_all!()
+            block!("Blocked")
+            callback!("each", scope = call)
+            callback!("subscribe", scope = notified, destroy = "done")
+            callback!("once", scope = once)
+        },
+        builder_modifier,
+        Some(make_checks(vec![
+            make_error_finder("f"),
+            make_error_finder("trampoline"),
+            make_error_finder("context"),
+            make_error_finder("destroy"),
+            make_error_finder("call"),
+            make_error_finder("arg0"),
+            make_error_finder("arg1"),
+        ])),
+        None,
+    );
+}
+
+/// Closures pass for callbacks beside notes on refused functions named like
+/// the generated bindings.
+#[test]
+fn test_callback_glue_beside_refusals_named_like_its_bindings() {
+    callback_glue_beside_refusals_named_like_its_bindings(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_callback_glue_beside_refusals_named_like_its_bindings_forced() {
+    callback_glue_beside_refusals_named_like_its_bindings(Some(Box::new(ForceWrapperGeneration)));
+}
+
+fn closures_beside_constants_named_like_their_bindings(builder_modifier: Option<BuilderModifier>) {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        enum { f = 1, trampoline = 2, arg0 = 3, arg1 = 4, holder = 5, address = 6 };
+        typedef int32_t (*Transform)(int32_t);
+        inline int32_t twice(int32_t v) { return v * 2; }
+        inline int32_t apply(Transform t, int32_t v) { return t ? t(v) : -1; }
+        inline Transform get_twice() { return &twice; }
+        inline int32_t run(std::function<int32_t(int32_t, int32_t)> fun) { return fun(2, 3); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::apply(|v| v + 1, 1), 2);
+        assert_eq!(unsafe { ffi::apply_fn(None, 2) }, -1);
+        let doubled = ffi::get_twice().expect("a function");
+        assert_eq!(unsafe { doubled(4) }, 8);
+        assert_eq!(ffi::run(|a, b| a + b), 5);
+        assert_eq!(i64::from(ffi::holder), 5);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("apply")
+            generate!("get_twice")
+            generate!("run")
+            generate!("f")
+            generate!("trampoline")
+            generate!("arg0")
+            generate!("arg1")
+            generate!("holder")
+            generate!("address")
+        },
+        builder_modifier,
+        None,
+        None,
+    );
+}
+
+/// Closures passed as function pointers and `std::function`s, and a
+/// function pointer returned, beside constants named like the bindings of
+/// the Rust generated for them.
+#[test]
+fn test_closures_beside_constants_named_like_their_bindings() {
+    closures_beside_constants_named_like_their_bindings(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_closures_beside_constants_named_like_their_bindings_forced() {
+    closures_beside_constants_named_like_their_bindings(Some(Box::new(ForceWrapperGeneration)));
+}
+
+fn wrappers_beside_constants_named_like_their_locals(builder_modifier: Option<BuilderModifier>) {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <string>
+        enum { space0 = 1, r = 2, other = 3, key = 4, value = 5, found = 6 };
+        struct NonPod {
+            std::string s;
+            NonPod() : s(\"x\") {}
+            NonPod(const NonPod& o) : s(o.s) {}
+        };
+        inline uint32_t take(NonPod n) { return static_cast<uint32_t>(n.s.size()); }
+        inline std::map<int32_t, int32_t> make_map() { return {{1, 10}}; }
+    "};
+    let rs = quote! {
+        let n = ffi::NonPod::new().within_unique_ptr();
+        assert_eq!(ffi::take(n), 1);
+        let m = ffi::make_map();
+        let (k, v) = m.iter().next().expect("an entry");
+        assert_eq!(m.get(k), Some(v));
+        assert_eq!(i64::from(ffi::found), 6);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("NonPod")
+            generate!("take")
+            generate!("make_map")
+            generate!("space0")
+            generate!("r")
+            generate!("other")
+            generate!("key")
+            generate!("value")
+            generate!("found")
+        },
+        builder_modifier,
+        None,
+        None,
+    );
+}
+
+/// A by-value parameter, a copy constructor and a map's lookup and iterator
+/// beside constants named like the locals of the Rust generated for them.
+#[test]
+fn test_wrappers_beside_constants_named_like_their_locals() {
+    wrappers_beside_constants_named_like_their_locals(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_wrappers_beside_constants_named_like_their_locals_forced() {
+    wrappers_beside_constants_named_like_their_locals(Some(Box::new(ForceWrapperGeneration)));
+}
+
+fn parameters_named_like_constants(builder_modifier: Option<BuilderModifier>) {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum { LIMIT = 3 };
+        inline int32_t g(int32_t LIMIT) { return LIMIT + 1; }
+        namespace ns {
+        constexpr int32_t STEP = 4;
+        struct S {
+            int32_t m(int32_t STEP) const { return STEP + 2; }
+        };
+        inline int32_t h(int32_t STEP) { return STEP + 3; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::g(1), 2);
+        let s = ffi::ns::S::new().within_unique_ptr();
+        assert_eq!(s.m(1), 3);
+        assert_eq!(ffi::ns::h(1), 4);
+        assert_eq!(i64::from(ffi::LIMIT) + i64::from(ffi::ns::STEP), 7);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("g")
+            generate!("LIMIT")
+            generate!("ns::S")
+            generate!("ns::h")
+            generate!("ns::STEP")
+        },
+        builder_modifier,
+        None,
+        None,
+    );
+}
+
+/// C++ parameters named like a constant of their namespace.
+///
+/// Not built with MSVC: it warns that such a parameter hides the constant
+/// (C4459), in the header itself, and the suite treats warnings as errors.
+#[test]
+fn test_parameters_named_like_constants() {
+    if cfg!(target_env = "msvc") {
+        return;
+    }
+    parameters_named_like_constants(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_parameters_named_like_constants_forced() {
+    if cfg!(target_env = "msvc") {
+        return;
+    }
+    parameters_named_like_constants(Some(Box::new(ForceWrapperGeneration)));
+}
+
+fn macro_arguments_beside_constants_named_like_them(builder_modifier: Option<BuilderModifier>) {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        enum { value = 7, bit_offset = 8, bit_width = 9 };
+        enum class Shade : uint32_t { Light, Dark };
+        inline std::map<int32_t, Shade> shades() { return std::map<int32_t, Shade>{{1, Shade::Dark}}; }
+        inline void store_raw(std::map<int32_t, Shade>& m, int32_t k, uint32_t v) {
+            m[k] = static_cast<Shade>(v);
+        }
+        struct Bits {
+            uint32_t a : 3;
+            uint32_t b : 5;
+        };
+        inline Bits make_bits() {
+            Bits bits{};
+            bits.a = 5;
+            bits.b = 9;
+            return bits;
+        }
+    "};
+    let rs = quote! {
+        use autocxx::c_int;
+        let mut m = ffi::shades();
+        assert!(m.get_copied(&c_int(1)) == Some(ffi::Shade::Dark));
+        ffi::store_raw(m.pin_mut(), 9, 99);
+        let payload = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+            m.get_copied(&c_int(9));
+        }))
+        .expect_err("no panic");
+        assert_eq!(
+            payload.downcast_ref::<String>().expect("a formatted message"),
+            "C++ stored 99 in a `Shade`, which is not one of its enumerators"
+        );
+        let bits = ffi::make_bits();
+        assert_eq!((bits.a(), bits.b()), (5, 9));
+        assert_eq!(
+            i64::from(ffi::value) + i64::from(ffi::bit_offset) + i64::from(ffi::bit_width),
+            24
+        );
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("shades")
+            generate!("store_raw")
+            generate!("make_bits")
+            generate_pod!("Bits")
+            generate!("value")
+            generate!("bit_offset")
+            generate!("bit_width")
+            enum_style!(RustifiedEnum, "Shade")
+        },
+        builder_modifier,
+        None,
+        None,
+    );
+}
+
+/// Locals passed to macros, in a map's check of an enum it copies out and in
+/// bindgen's bitfield accessors, beside constants named like them.
+#[test]
+fn test_macro_arguments_beside_constants_named_like_them() {
+    macro_arguments_beside_constants_named_like_them(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_macro_arguments_beside_constants_named_like_them_forced() {
+    macro_arguments_beside_constants_named_like_them(Some(Box::new(ForceWrapperGeneration)));
+}
+
 /// `Stream<char>` is `Stream<char, Traits<char>>`, and bindgen writes
 /// `Traits<char>` bare, as `Traits` makes no use of its parameter. A header's
 /// typedef of it names the same type as the direct spelling.

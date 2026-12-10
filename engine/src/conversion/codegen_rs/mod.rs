@@ -7,6 +7,7 @@
 // except according to those terms.
 
 mod bindgen_sanitizer;
+mod captured_bindings;
 mod fun_codegen;
 mod function_wrapper_rs;
 mod impl_item_creator;
@@ -607,6 +608,7 @@ impl<'a> RsCodeGenerator<'a> {
             use super::#ffi_mod_name as output;
         }));
         all_items.append(&mut output_mod_items);
+        captured_bindings::rename_captured_bindings(&mut all_items, &ffi_mod_name.to_string());
         tidy::end_unit_tails(&mut all_items);
         tidy::elide_single_lifetimes(&mut all_items);
         tidy::document_unsafe_fns(

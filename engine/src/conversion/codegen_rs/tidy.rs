@@ -70,7 +70,7 @@ pub(super) fn end_unit_tails(items: &mut [Item]) {
     }
 }
 
-fn is_cxx_bridge(m: &ItemMod) -> bool {
+pub(super) fn is_cxx_bridge(m: &ItemMod) -> bool {
     m.attrs
         .iter()
         .any(|attr| attr.path().to_token_stream().to_string() == "cxx :: bridge")
