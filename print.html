@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4debc598.js";
+            window.path_to_searchindex_js = "searchindex-117d9481.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1649,6 +1649,18 @@ standard container or map holding by value a class whose destructor is
 deleted is left out the same way where it is passed or returned by value; one
 whose destructor is only private may be destroyed by a container it befriends,
 so that is left to the C++ build.</p>
+<p>A <code>std::vector&lt;T&gt;</code> Rust owns, which is what a function returning one by value
+or a <code>std::unique_ptr&lt;std::vector&lt;T&gt;&gt;</code> hands over, needs <code>cxx</code>’s <code>CxxVector</code>
+support for <code>T</code>. The C++ behind it moves elements into and out of the vector
+and destroys them, so <code>autocxx</code> adds it for a class anyone may move and
+destroy without calling a <code>[[deprecated]]</code> member. A class which declares no
+move constructor counts as movable, as it does in C++, where its copy
+constructor is a public <code>T(const T&amp;)</code> written out, or one C++ declares
+implicitly in a class which declares no destructor. For any other class
+such a function is left out with a note saying why. An abstract class is the
+exception: <code>cxx</code> gives it support of its own, which never moves an element.
+Taking or returning the vector by reference asks nothing of <code>T</code> and is still
+bound.</p>
 <p>Many of the special members may be overloaded in C++. This generally means
 adding <code>const</code> or <code>volatile</code> qualifiers or extra arguments with defaults.
 <code>autocxx</code> avoids using any overloaded special members because choosing which
