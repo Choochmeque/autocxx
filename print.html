@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-117d9481.js";
+            window.path_to_searchindex_js = "searchindex-17299fe9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -4173,21 +4173,56 @@ fn main() {
 <code>new</code> would: <code>.within_unique_ptr()</code>, <code>.within_box()</code> or <code>moveit!</code>. An overload
 named <code>foo1</code> gives <code>foo1_omit1</code>. A doc comment on each form says which
 arguments it leaves out. The forms inherit everything else from the full
-function, <code>throws!</code> included.</p>
+function. The directives which name it apply to each form as they apply to
+the function:</p>
+<ul>
+<li><code>throws!</code>: every form throws as the function does;</li>
+<li><code>returns_borrow_from!</code>: a form keeping the parameter it names returns a
+borrow from that parameter, and a form leaving it out is not generated;</li>
+<li><code>callback!</code>: a form keeping the callback and its context takes one closure
+for them, as the function does. A form leaving out both is generated
+without the directive, there being nothing for it to apply to: C++
+supplies the defaults for both. A form leaving out one but not the other is
+not generated;</li>
+<li><code>block_functions!</code>: blocks the function and every form of it.</li>
+</ul>
+<p>A form is <code>unsafe</code> for what it takes, as any function is: <code>peek_omit1()</code> for
+<code>int peek(const int* p = nullptr)</code> is safe, since the pointer it leaves out
+is one C++ supplies. Without a <code>safety!</code> directive every form is <code>unsafe</code>.</p>
+<p>A function <code>autocxx</code> cannot bind because of a parameter with a default
+argument still gets the forms which leave that parameter out: for
+<code>Ring(hash_fn hash = &amp;md5)</code>, where <code>hash_fn</code> has no binding, there is no
+<code>Ring::new</code> but there is <code>Ring::new_omit1()</code>. The note on the full function
+says why it was refused. A form keeping such a parameter is not generated,
+nor is a form returning a reference, since which argument it borrows from
+cannot be checked against the full function. A <code>callback!</code> directive naming
+such a function is obeyed by the forms which leave out what it was refused
+for and keep the callback and its context; where there is none, the
+directive is a build error, as for any function <code>autocxx</code> refuses.</p>
 <p>For a virtual function the defaults are the ones the class you call it on
 declares, as in C++: calling <code>scaled_omit1</code> on a <code>Shape</code> uses <code>Shape</code>’s
 default even where the object is a <code>Square</code> whose override declares another.</p>
 <p>A form is left out, with a note in its place, where a C++ call leaving out
 those arguments might not reach the function:</p>
 <ul>
-<li>another declaration of the same name accepts that many arguments, as
-<code>f(uint32_t)</code> does beside <code>f(uint32_t, uint32_t = 2)</code>, so the call could
-select it or be ambiguous. A class’s copy and move constructors do not count
-against its other constructors, since an argument of another type reaches
-them only through a conversion;</li>
+<li>another declaration of the same name accepts that many arguments of types
+which may be the same, references and <code>const</code> aside, as <code>f(uint32_t)</code> does
+beside <code>f(uint32_t, uint32_t = 2)</code>, so the call could select it or be
+ambiguous. The form passes arguments of exactly the types the function
+declares, so a declaration taking other types there loses to it, as it
+would to a call written in C++: <code>Tok(char, bool = false)</code> and
+<code>Tok(const std::string&amp;, bool = false)</code> get <code>new_omit1</code> and <code>new1_omit1</code>,
+each constructing through its own declaration. Integer types
+count as one type, since two spellings may name the same type on some
+platform. A declaration whose parameter types <code>autocxx</code> could not convert
+counts as taking any type, and one which binds by reference an argument
+whose type may be the same could make the call ambiguous, so both withhold
+the form too. The note names both C++ declarations;</li>
 <li>the name also belongs to a function template, a using-declaration or a
 declaration <code>autocxx</code> was not told about, whose parameters it cannot see;</li>
-<li>a <code>returns_borrow_from!</code> directive names a parameter the form leaves out.</li>
+<li>a <code>returns_borrow_from!</code> directive names a parameter the form leaves out;</li>
+<li>a <code>callback!</code> directive pairs a parameter the form leaves out with one it
+keeps.</li>
 </ul>
 <p>A C++ function which already has a form’s name keeps it, and the full
 function’s doc comment says that form was not generated.</p>
