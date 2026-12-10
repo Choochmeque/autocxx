@@ -266,7 +266,8 @@ What you get:
   copied out of a map or a thrown exception is handed over as it is.
 * The enumerators of an anonymous enum are constants of its integer type. One
   declared inside a class is named after the class: `LOW` in `struct A { enum {
-  LOW }; }` is `ffi::A_LOW`.
+  LOW }; }` is `ffi::A_LOW`. Each one is asked for by that name, as in
+  `generate!("A_LOW")`: generating `A` does not bring them.
 * The type is generated in your crate, so you can give it methods and traits of
   your own with an `impl ffi::Colour` block.
 

@@ -363,9 +363,11 @@ pub trait CppPeerConstructor<CppPeer: CppSubclassCppPeer>: Sized {
 ///
 /// * *Protected methods.* We don't do anything clever here - they're public.
 ///
-/// * *Non-trivial class hierarchies*. We don't yet consider virtual methods
-///   on base classes of base classes. This is a temporary limitation,
-///   [see this issue](https://github.com/google/autocxx/issues/610).
+/// * *Inherited virtual methods*. A pure virtual method the superclass
+///   inherits and leaves unimplemented is part of the trait, and a subclass
+///   whose hierarchy makes that impossible is refused with the reason. Any
+///   other inherited virtual method is left to C++ unless an
+///   [`override_inherited!`](crate::override_inherited) directive names it.
 pub trait CppSubclass<CppPeer: CppSubclassCppPeer>: CppPeerConstructor<CppPeer> {
     /// Return the field which holds the C++ peer object. This is normally
     /// implemented by the [`#[subclass]`][subclass] macro, but you're welcome
