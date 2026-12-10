@@ -944,7 +944,6 @@ impl<'a> FnAnalyzer<'a> {
             ),
         };
         me.reserve_ideal_names(&apis);
-        let declared_arities = default_arguments::DeclaredArities::new(&apis);
         me.read_named_function_types(function_type_directives);
         let apis = me.check_pod_function_pointer_fields(apis, pod_function_pointer_fields);
         let mut results = ApiVec::new();
@@ -978,7 +977,7 @@ impl<'a> FnAnalyzer<'a> {
         let results = me.add_function_value_members(results);
         let results = me.add_constructors_present(results);
         let results = me.add_subclass_constructors(results);
-        let mut results = me.add_omitted_argument_forms(results, &declared_arities);
+        let mut results = me.add_omitted_argument_forms(results);
         results.extend(
             std::mem::take(&mut me.extra_apis)
                 .into_iter()

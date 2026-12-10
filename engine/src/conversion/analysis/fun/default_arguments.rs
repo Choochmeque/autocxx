@@ -24,7 +24,7 @@
 //! |---|---|
 //! | another declaration of the name accepts as many arguments, of types which may be the same as the form's but for references and `const`, or binds by reference one which may be | it may be selected, or make the call ambiguous: the form passes arguments of exactly its own parameter types, which only an identity conversion ties and only a reference binding of the same type beats |
 //! | another declaration accepts as many arguments and one of its parameters did not convert | its type is not known |
-//! | the name also has a template, a using-declaration or a declaration bindgen did not report | nothing says what those accept |
+//! | the name also has a template, a using-declaration or a declaration bindgen did not report or autocxx did not analyse | nothing says what those accept |
 //! | a `returns_borrow_from!` directive names a parameter left out | the result would borrow from a default |
 //! | a `callback!` directive pairs a parameter left out with one kept | the closure would have no context or no callback to reach it |
 //! | another binding already has the form's name | that one keeps it; the note is on the full form |
@@ -47,20 +47,16 @@
 use autocxx_parser::BorrowSource;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
-use quote::ToTokens;
 
 use crate::{
     conversion::{
-        analysis::{
-            fun::{
-                cpp_signature, declared_parameter_name, find_named,
-                function_wrapper::{CppFunctionBody, CppFunctionKind},
-                overload_ambiguity::ParamPassing,
-                signature_check::{declaration_scope, member_key, DeclarationScope},
-                ArgumentAnalysis, FnAnalysis, FnAnalyzer, FnKind, FnPrePhase3, MethodKind,
-                TypeConversionSophistication,
-            },
-            pod::PodPhase,
+        analysis::fun::{
+            cpp_signature, declared_parameter_name, describe_arg, find_named,
+            function_wrapper::{CppFunctionBody, CppFunctionKind},
+            overload_ambiguity::ParamPassing,
+            signature_check::{declaration_scope, member_key, DeclarationScope},
+            ArgumentAnalysis, FnAnalysis, FnAnalyzer, FnKind, FnPrePhase3, MethodKind,
+            TypeConversionSophistication,
         },
         api::{Api, ApiName, FuncToConvert, NullPhase, Provenance},
         apivec::ApiVec,
@@ -80,10 +76,6 @@ struct Arity {
     required: usize,
     declared: usize,
     variadic: bool,
-    /// A copy or move constructor taking its source and nothing else. A
-    /// construction from an argument of another type reaches it only through
-    /// a conversion, which loses to the exact match every form passes.
-    plain_copy_or_move: bool,
 }
 
 impl Arity {
@@ -93,41 +85,11 @@ impl Arity {
             required: declared.saturating_sub(fun.defaulted_parameters),
             declared,
             variadic: fun.variadic,
-            plain_copy_or_move: declared == 1
-                && matches!(
-                    fun.special_member,
-                    Some(SpecialMemberKind::CopyConstructor | SpecialMemberKind::MoveConstructor)
-                ),
         }
     }
 
     const fn accepts(self, count: usize) -> bool {
         self.required <= count && (self.variadic || count <= self.declared)
-    }
-}
-
-/// How many arguments each declaration bindgen reported accepts, keyed as
-/// [`super::signature_check::bindgen_declaration_counts`] keys them.
-pub struct DeclaredArities(HashMap<(DeclarationScope, String), Vec<Arity>>);
-
-impl DeclaredArities {
-    pub fn new(apis: &ApiVec<PodPhase>) -> Self {
-        let mut arities: HashMap<_, Vec<Arity>> = HashMap::new();
-        for api in apis.iter() {
-            let Api::Function { name, fun, .. } = api else {
-                continue;
-            };
-            if !matches!(fun.provenance, Provenance::Bindgen)
-                || name.cpp_name_if_present().is_none()
-            {
-                continue;
-            }
-            arities
-                .entry((declaration_scope(name, fun), member_key(name, fun)))
-                .or_default()
-                .push(Arity::of(fun));
-        }
-        Self(arities)
     }
 }
 
@@ -274,7 +236,8 @@ impl Overload {
     }
 }
 
-/// Each name's declarations, keyed as [`DeclaredArities`] keys them.
+/// The declarations bindgen reported of each name, as analysis left them,
+/// keyed as [`super::signature_check::bindgen_declaration_counts`] keys them.
 struct Overloads(HashMap<(DeclarationScope, String), Vec<Overload>>);
 
 impl Overloads {
@@ -413,7 +376,6 @@ struct Candidate {
 /// What [`FnAnalyzer::reaching_overload`] asks about one form.
 struct OverloadQuestion {
     key: (DeclarationScope, String),
-    is_constructor: bool,
     kept: usize,
     omitted: usize,
     full_rust_name: String,
@@ -428,7 +390,6 @@ impl FnAnalyzer<'_> {
     pub(super) fn add_omitted_argument_forms(
         &mut self,
         apis: ApiVec<FnPrePhase3>,
-        arities: &DeclaredArities,
     ) -> ApiVec<FnPrePhase3> {
         let mut taken = TakenNames::new(&apis, &self.extra_apis);
         let overloads = Overloads::new(&apis);
@@ -464,7 +425,7 @@ impl FnAnalyzer<'_> {
                         continue;
                     }
                     let refusal =
-                        self.omission_refusal(name, fun, analysis, kept, omitted, arities);
+                        self.omission_refusal(name, fun, analysis, kept, omitted, &overloads);
                     let (form_name, form) =
                         shortened(name, fun, analysis, &call, keep, omitted, &rust_name);
                     let without_callback = matches!(
@@ -481,13 +442,6 @@ impl FnAnalyzer<'_> {
                         refusal,
                         overloads: OverloadQuestion {
                             key: (declaration_scope(name, fun), member_key(name, fun)),
-                            is_constructor: matches!(
-                                analysis.kind,
-                                FnKind::Method {
-                                    method_kind: MethodKind::Constructor { .. },
-                                    ..
-                                }
-                            ),
                             kept,
                             omitted,
                             full_rust_name: analysis.rust_name.clone(),
@@ -534,9 +488,8 @@ impl FnAnalyzer<'_> {
             if full_refused && (analysis.ignore_reason.is_err() || analysis.returns_reference) {
                 continue;
             }
-            let refusal = refusal.or_else(|| {
-                reaching_overload(&overloads, arities, &question, &full_name, &form, &analysis)
-            });
+            let refusal =
+                refusal.or_else(|| reaching_overload(&overloads, &question, &full_name, &analysis));
             if let Some(err) = refusal {
                 notes.push(note(&full_name, &full_kind, &rust_name, err, &mut taken));
                 continue;
@@ -577,7 +530,7 @@ impl FnAnalyzer<'_> {
         analysis: &FnAnalysis,
         kept: usize,
         omitted: usize,
-        arities: &DeclaredArities,
+        overloads: &Overloads,
     ) -> Option<ConvertErrorFromCpp> {
         let full = analysis.rust_name.clone();
         // The inputs the form keeps, receiver included.
@@ -607,9 +560,10 @@ impl FnAnalyzer<'_> {
         }
         let scope = declaration_scope(name, fun);
         let key_name = member_key(name, fun);
-        // None only for a function bindgen did not report, which leaves the
-        // counts below unequal and so the form withheld.
-        let declarations = arities
+        // Every declaration clang counts has to have been analysed, or its
+        // types are unknown: the counts below are unequal and the form
+        // withheld.
+        let declarations = overloads
             .0
             .get(&(scope.clone(), key_name.clone()))
             .map_or(0, Vec::len);
@@ -643,60 +597,38 @@ impl FnAnalyzer<'_> {
 /// own type.
 fn reaching_overload(
     overloads: &Overloads,
-    arities: &DeclaredArities,
     question: &OverloadQuestion,
     full_name: &ApiName,
-    form: &FuncToConvert,
     form_analysis: &FnAnalysis,
 ) -> Option<ConvertErrorFromCpp> {
-    let refusal = |other: Option<&Overload>| {
-        let accepts = format!("which accepts {}", count_of_arguments(question.kept));
-        let other = other.map_or_else(
-            || format!(" {accepts}"),
-            |other| {
-                other.signature.as_ref().map_or_else(
-                    || format!(", bound as {}, {accepts}", other.rust_name),
-                    |signature| format!(", `{signature}`, {accepts}"),
-                )
-            },
-        );
-        let signature = question
-            .full_signature
-            .as_ref()
-            .map_or_else(String::new, |signature| format!(" (`{signature}`)"));
-        Some(ConvertErrorFromCpp::OmittedArgumentsReachAnotherOverload {
-            full: question.full_rust_name.clone(),
-            signature,
-            other,
-            left_out: last(question.omitted),
-        })
-    };
-    let declared = arities.0.get(&question.key).map_or(&[][..], Vec::as_slice);
-    let analysed = overloads
-        .0
-        .get(&question.key)
-        .map_or(&[][..], Vec::as_slice);
-    // Without the types of every declaration, as many arguments are all
-    // there is to go on.
-    let args: Option<Vec<ParamIdentity>> = (declared.len() == analysed.len())
-        .then(|| declared_params(form, form_analysis))
-        .flatten()
-        .map(|params| params.into_iter().map(ParamIdentity::of).collect());
-    let Some(args) = args else {
-        let reaching = declared
-            .iter()
-            .filter(|arity| {
-                !(question.is_constructor && arity.plain_copy_or_move)
-                    && arity.accepts(question.kept)
-            })
-            .count();
-        // One of them is this function.
-        return if reaching > 1 { refusal(None) } else { None };
-    };
-    analysed
+    // The hidden declarations refusal has made sure every declaration of
+    // the name was analysed.
+    let args: Vec<ParamIdentity> = form_analysis
+        .param_details
         .iter()
-        .find(|other| other.api != full_name.name && other.may_take(&args))
-        .and_then(|other| refusal(Some(other)))
+        .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
+        .map(ParamIdentity::of)
+        .collect();
+    let other = overloads
+        .0
+        .get(&question.key)?
+        .iter()
+        .find(|other| other.api != full_name.name && other.may_take(&args))?;
+    let accepts = format!("which accepts {}", count_of_arguments(question.kept));
+    let other = other.signature.as_ref().map_or_else(
+        || format!(", bound as {}, {accepts}", other.rust_name),
+        |signature| format!(", `{signature}`, {accepts}"),
+    );
+    let signature = question
+        .full_signature
+        .as_ref()
+        .map_or_else(String::new, |signature| format!(" (`{signature}`)"));
+    Some(ConvertErrorFromCpp::OmittedArgumentsReachAnotherOverload {
+        full: question.full_rust_name.clone(),
+        signature,
+        other,
+        left_out: last(question.omitted),
+    })
 }
 
 /// How the forms of a function call it.
@@ -821,10 +753,7 @@ impl FnAnalyzer<'_> {
         let bindgen_names: Vec<Option<String>> = fun
             .inputs
             .iter()
-            .map(|input| match &input.0 {
-                syn::FnArg::Typed(pt) => Some(pt.pat.to_token_stream().to_string()),
-                syn::FnArg::Receiver(_) => None,
-            })
+            .map(|input| Some(describe_arg(&input.0)))
             .collect();
         let resolve = |source: &BorrowSource| match source {
             BorrowSource::Named(name) => find_named(
@@ -834,6 +763,7 @@ impl FnAnalyzer<'_> {
                 declared.iter().copied(),
             ),
             BorrowSource::Position(position) => declared.get(*position).copied(),
+            // The parser refuses `self` in a `callback!` directive.
             BorrowSource::Receiver => None,
         };
         let mut paired = vec![
@@ -850,13 +780,17 @@ impl FnAnalyzer<'_> {
 /// What a note or a doc comment calls the input at `index` of `fun`: its C++
 /// name, or the one bindgen gives it where C++ gives none.
 fn parameter_name(fun: &FuncToConvert, index: usize) -> String {
-    declared_parameter_name(&fun.cpp_param_names, index).map_or_else(
-        || match fun.inputs.iter().nth(index).map(|input| &input.0) {
-            Some(syn::FnArg::Typed(pt)) => pt.pat.to_token_stream().to_string(),
-            _ => format!("#{index}"),
-        },
-        str::to_string,
-    )
+    // Every caller's `index` is one of `fun`'s inputs, so the name C++ or
+    // bindgen gives it is always there.
+    declared_parameter_name(&fun.cpp_param_names, index)
+        .map(str::to_string)
+        .or_else(|| {
+            fun.inputs
+                .iter()
+                .nth(index)
+                .map(|input| describe_arg(&input.0))
+        })
+        .unwrap_or_default()
 }
 
 /// `last argument` or `last n arguments`.
