@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-cfa1b444.js";
+            window.path_to_searchindex_js = "searchindex-5665d43d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1146,7 +1146,11 @@ and binds the member functions its class template declares, so that an
 <code>ffi::Boba</code> can be made and asked to do things. <code>bindgen</code> tells <code>autocxx</code>
 nothing at all about a specialization, so that directive is you vouching for
 what it generates and your C++ compiler is the arbiter; see its documentation
-for what is claimed and for the members it cannot reach. A class deriving from
+for what is claimed and for the members it cannot reach. Each member is called
+through a pointer typed with the member as the class template declares it, so
+an instantiation which declares one otherwise - an explicit specialization, or
+one where a constraint leaves only another member of that name - fails the
+C++ build rather than converting the value or calling the other member. A class deriving from
 the instantiation gets those members and the constructor too; see
 <a href="#inherited-member-functions">inherited member functions</a>. Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
@@ -1236,7 +1240,12 @@ which the C++ compiler refuses if destroying the type needs the argument
 complete. An instantiation with a non-type or template template argument, such
 as <code>concrete!("Buffer&lt;16&gt;", Buf16)</code>, is generated under the chosen name and
 can be owned, but a signature using it stays unbound: bindgen cannot name such
-an instantiation in a signature.</p>
+an instantiation in a signature. <code>instantiable!</code> gives such a type <code>new()</code>
+and the member functions of its class template whose signatures do not depend
+on a template parameter, such as <code>int32_t size() const</code>; one which does, such
+as <code>Buffer&lt;N&gt; twice() const</code>, is left out with a note. bindgen reports no
+member function of a class template with a template template parameter, so an
+instantiation of one gets none, and its documentation says so.</p>
 <p>These are refused, each with an error naming the directive:</p>
 <ul>
 <li>two directives naming one type, whatever their texts;</li>
@@ -1261,8 +1270,11 @@ path: <code>MyTrait::first(&amp;pair)</code>.</p>
 <li><code>instantiable!</code> takes the directive’s text or the chosen name. Another
 spelling of the type names nothing. On a standard container or a map it
 asks for the container’s own <code>new()</code>, and is refused where that is left
-out (see <a href="#changing-a-container">Changing a container</a>). It has
-no effect on any other instantiation autocxx names by all of its arguments;</li>
+out (see <a href="#changing-a-container">Changing a container</a>). It is
+refused, with an error naming the directive, for any other instantiation
+autocxx names by all of its arguments, which it reaches only by reference:
+an instantiation of a class template with a type parameter no data member
+uses, which bindgen drops, is one;</li>
 <li><code>iterable!</code> takes the C++ spelling or the chosen name;</li>
 <li><code>block!</code> and <code>movable!</code> take C++ names only: <code>block!</code> a template’s or a
 class’s, <code>movable!</code> a map’s mapped class, which an instantiation is not;</li>
@@ -1738,6 +1750,10 @@ instantiation of a partial specialization or from an explicit specialization
 or instantiation, whose members need not be the ones the template declares.
 Nor is anything bound from a standard library template. The members of a named base beside the instantiation
 are still not bound on <code>B</code>.</p>
+<p>The instantiation may have a non-type argument, as in <code>class P : public Point&lt;2&gt;</code> with <code>concrete!("Point&lt;2&gt;", Point2)</code>. <code>autocxx</code> then knows the
+instantiation only by the directive’s text, which has to spell the base as C++
+does once aliases are followed and default arguments filled in, spacing aside:
+<code>Point&lt; 2 &gt;</code> names that base, while <code>Point&lt;1 + 1&gt;</code> or <code>Point&lt;&gt;</code> names none.</p>
 <p><code>throws!</code> designates an inherited member under the instantiation’s names,
 its typedefs included, and under <code>B</code>’s: <code>throws!("SA::f")</code> and
 <code>throws!("B::f")</code> each make <code>B</code>’s <code>f</code> fallible.</p>
