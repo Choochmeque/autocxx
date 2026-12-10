@@ -77792,7 +77792,7 @@ fn test_noexcept_virtual_method_call_unaffected() {
 /// crossing in both directions, a `subclass!` with its peer and its
 /// `_methods` trait, a method taking a `std::ostream&`, which bindgen cannot
 /// lay out, and a base which is a class template instantiation with overloaded
-/// members, which have no symbol.
+/// members, which have no symbol, twice under one name in two namespaces.
 ///
 /// MAINTENANCE CONTRACT. A crate-level attribute holds the Rust written here to
 /// the same standard as the Rust autocxx generates, so when this fails, read
@@ -77897,6 +77897,24 @@ fn test_generated_code_is_warning_free() {
             Pair() {}
             uint32_t first() const { return data()[0]; }
         };
+
+        namespace other {
+        template <int N> class Cells {
+        public:
+            Cells() { for (int i = 0; i < N; ++i) { cells_[i] = 1; } }
+            uint32_t* data() { return cells_; }
+            const uint32_t* data() const { return cells_; }
+            void clear() { cells_[0] = 1; }
+            void clear(uint32_t value) { cells_[0] = value; }
+        private:
+            uint32_t cells_[N];
+        };
+        class Pair : public Cells<3> {
+        public:
+            Pair() {}
+            uint32_t first() const { return data()[0]; }
+        };
+        }
     "};
     do_run_test(
         "",
@@ -77904,6 +77922,8 @@ fn test_generated_code_is_warning_free() {
         quote! {
             let pair = ffi::Pair::new().within_unique_ptr();
             assert_eq!(pair.first(), 0);
+            let other = ffi::other::Pair::new().within_unique_ptr();
+            assert_eq!(other.first(), 1);
             let _writer = ffi::Writer::new().within_unique_ptr();
             let p = ffi::shift(ffi::Point { x: 1, y: 2 });
             assert_eq!(p.x, 2);
@@ -77921,6 +77941,7 @@ fn test_generated_code_is_warning_free() {
             generate!("ask")
             generate!("Writer")
             generate!("Pair")
+            generate!("other::Pair")
             subclass!("Observer", MyObserver)
         },
         None,
