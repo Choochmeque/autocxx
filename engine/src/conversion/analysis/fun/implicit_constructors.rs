@@ -27,7 +27,7 @@ use crate::{
             pod::{describe_instantiation_bases, FieldInfo, PodAnalysis},
             tdef::{resolve_typedefs, typedef_targets},
         },
-        api::{Api, ApiName, FuncToConvert},
+        api::{Api, ApiName},
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext},
         ConvertErrorFromCpp,
@@ -1729,8 +1729,12 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
     let mut const_move_constructors = HashSet::new();
     let mut const_volatile_copy_constructors = HashSet::new();
     let mut deprecated = HashSet::new();
-    let mut merge_fun = |ty: QualifiedName, kind: ExplicitKind, fun: &FuncToConvert| {
-        if fun.deprecation.is_some() {
+    let mut merge = |ty: QualifiedName,
+                     kind: ExplicitKind,
+                     explicitness: Option<Explicitness>,
+                     cpp_vis: CppVisibility,
+                     is_deprecated: bool| {
+        if is_deprecated {
             deprecated.insert(ExplicitType {
                 ty: ty.clone(),
                 kind,
@@ -1738,10 +1742,10 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
         }
         match result.entry(ExplicitType { ty, kind }) {
             Entry::Vacant(entry) => {
-                entry.insert(match fun.is_deleted {
+                entry.insert(match explicitness {
                     Some(Explicitness::Deleted) => ExplicitFound::Deleted,
-                    Some(Explicitness::Defaulted) => ExplicitFound::Defaulted(fun.cpp_vis),
-                    None => ExplicitFound::UserDefined(fun.cpp_vis),
+                    Some(Explicitness::Defaulted) => ExplicitFound::Defaulted(cpp_vis),
+                    None => ExplicitFound::UserDefined(cpp_vis),
                 });
             }
             Entry::Occupied(mut entry) => {
@@ -1752,26 +1756,23 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
     let typedef_targets = typedef_targets(apis);
     for api in apis.iter() {
         match api {
-            // Declared is what C++'s rules ask, whatever kept autocxx from
-            // binding it. An `operator=` taking anything but the class is no
-            // special member, and those rules do not ask about it.
-            Api::Function {
-                analysis:
-                    FnAnalysis {
-                        kind: FnKind::Method { impl_for, .. },
-                        ..
-                    },
-                fun,
-                ..
-            } if matches!(
-                fun.special_member,
-                Some(SpecialMemberKind::AssignmentOperator)
-            ) =>
-            {
-                if let Some(kind) = assignment_operator_kind(&fun.inputs, impl_for, |name| {
-                    resolve_typedefs(&typedef_targets, name)
-                }) {
-                    merge_fun(impl_for.clone(), kind, fun);
+            // An `operator=` taking anything but the class is no special
+            // member, and C++'s rules for the others do not ask about it.
+            Api::Struct { name, details, .. } => {
+                for operator in &details.assignment_operators {
+                    if let Some(kind) =
+                        assignment_operator_kind(&operator.inputs, &name.name, |name| {
+                            resolve_typedefs(&typedef_targets, name)
+                        })
+                    {
+                        merge(
+                            name.name.clone(),
+                            kind,
+                            operator.explicitness,
+                            operator.visibility,
+                            false,
+                        );
+                    }
                 }
             }
             Api::Function {
@@ -1818,7 +1819,13 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 _ => None,
             }
             .map_or((), |explicit_kind| {
-                merge_fun(impl_for.clone(), explicit_kind, fun);
+                merge(
+                    impl_for.clone(),
+                    explicit_kind,
+                    fun.is_deleted,
+                    fun.cpp_vis,
+                    fun.deprecation.is_some(),
+                );
             }),
             Api::Function {
                 analysis:
@@ -1863,7 +1870,13 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 _ => None,
             }
             .map_or((), |explicit_kind| {
-                merge_fun(impl_for.clone(), explicit_kind, fun);
+                merge(
+                    impl_for.clone(),
+                    explicit_kind,
+                    fun.is_deleted,
+                    fun.cpp_vis,
+                    fun.deprecation.is_some(),
+                );
             }),
             _ => (),
         }

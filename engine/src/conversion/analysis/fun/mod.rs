@@ -4821,11 +4821,12 @@ impl<'a> FnAnalyzer<'a> {
             ),
         };
 
-        // Whether this is C++'s `operator=`, which is never bound; three of
-        // the ignore reasons below turn on it. `implicit_constructors` reads
-        // the declaration whatever the reason. bindgen tags one only if
-        // `generated_name_override` left its name alone, which
-        // `AutocxxParseCallbacks` does for `operator=` alone.
+        // Whether this is C++'s `operator=`, which three of the ignore
+        // reasons below turn on. Nothing reaches them: the parse phase hands
+        // every `operator=` to its class's `StructDetails` for the special
+        // member analysis, and makes no function of it, since a function
+        // named for it would meet a member's name and every pass which acts
+        // on functions.
         let is_assignment_operator = matches!(
             fun.special_member,
             Some(SpecialMemberKind::AssignmentOperator)
@@ -5030,6 +5031,9 @@ impl<'a> FnAnalyzer<'a> {
             // Parameters only: the return is converted further down.
             set_ignore_reason(template.by_value_refusal());
         } else if is_assignment_operator {
+            // Be careful with the order of this if-else tree. Anything above here means we won't
+            // treat it as an assignment operator, but anything below we still consider when
+            // deciding which other C++ special member functions are implicitly defined.
             set_ignore_reason(ConvertErrorFromCpp::AssignmentOperator);
         } else if return_type_is_reference(&fun.output) {
             set_ignore_reason(ConvertErrorFromCpp::RValueReturn);
@@ -6199,13 +6203,6 @@ impl<'a> FnAnalyzer<'a> {
         // of the stub can do something about.
         if self.is_blocked_by_directive(&kind, &diagnostic_name, &directive_members) {
             set_ignore_reason(ConvertErrorFromCpp::FunctionBlocked);
-        }
-        // Read only by the special member analysis: no stub in the bindings,
-        // as for every other operator without a Rust spelling.
-        if is_assignment_operator {
-            if let Err(ConvertErrorWithContext(_, ctx)) = &mut ignore_reason {
-                *ctx = None;
-            }
         }
 
         let signature_check = if ignore_reason.is_ok() && externally_callable {

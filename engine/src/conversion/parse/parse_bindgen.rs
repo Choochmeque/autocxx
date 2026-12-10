@@ -12,9 +12,9 @@ use indexmap::set::IndexSet as HashSet;
 use crate::{
     conversion::{
         api::{
-            Api, ApiName, ConcreteProvenance, EnumCharacter, EnumDefinition, EnumRepr, EnumShape,
-            EnumUnderlying, ImportedDefinition, NullPhase, StructDetails, SubclassName,
-            TypedefKind, UnanalyzedApi,
+            Api, ApiName, ConcreteProvenance, DeclaredAssignmentOperator, EnumCharacter,
+            EnumDefinition, EnumRepr, EnumShape, EnumUnderlying, ImportedDefinition, NullPhase,
+            StructDetails, SubclassName, TypedefKind, UnanalyzedApi,
         },
         apivec::ApiVec,
         check_for_fatal_attrs,
@@ -49,6 +49,7 @@ pub struct ParseBindgen<'a> {
     parse_callback_results: &'a ParseCallbackResults,
     blocked_enums: HashSet<QualifiedName>,
     newtype_enums: HashMap<QualifiedName, EnumUnderlying>,
+    assignment_operators: HashMap<QualifiedName, Vec<DeclaredAssignmentOperator>>,
 }
 
 /// What [`ParseBindgen::parse_items`] found.
@@ -99,6 +100,7 @@ impl<'a> ParseBindgen<'a> {
             parse_callback_results,
             blocked_enums: HashSet::new(),
             newtype_enums: HashMap::new(),
+            assignment_operators: HashMap::new(),
         }
     }
 
@@ -125,8 +127,21 @@ impl<'a> ParseBindgen<'a> {
         self.confirm_all_generate_directives_obeyed()
             .map_err(ConvertError::Cpp)?;
         self.replace_extern_cpp_types(concrete_names);
+        let mut assignment_operators = self.assignment_operators;
+        let apis = self
+            .apis
+            .into_iter()
+            .map(|mut api| {
+                if let Api::Struct { name, details, .. } = &mut api {
+                    if let Some(operators) = assignment_operators.swap_remove(&name.name) {
+                        details.assignment_operators = operators;
+                    }
+                }
+                api
+            })
+            .collect();
         Ok(ParsedItems {
-            apis: self.apis,
+            apis,
             blocked_enums: self.blocked_enums,
             newtype_enums: self.newtype_enums,
         })
@@ -312,7 +327,12 @@ impl<'a> ParseBindgen<'a> {
             });
         }
         self.apis.append(&mut more_apis);
-        mod_converter.finished(&mut self.apis);
+        for (class, operator) in mod_converter.finished(&mut self.apis) {
+            self.assignment_operators
+                .entry(class)
+                .or_default()
+                .push(operator);
+        }
     }
 
     /// Tell the config which directives name this type, before anything can
@@ -519,6 +539,7 @@ impl<'a> ParseBindgen<'a> {
                             item: s.clone().into(),
                             has_rvalue_reference_fields,
                             layout,
+                            assignment_operators: Vec::new(),
                         }),
                         analysis: (),
                     })

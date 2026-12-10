@@ -6,7 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::conversion::api::{ApiName, NullPhase, Provenance};
+use crate::conversion::api::{ApiName, DeclaredAssignmentOperator, NullPhase, Provenance};
 use crate::conversion::apivec::ApiVec;
 use crate::conversion::doc_attr::get_doc_attrs;
 use crate::conversion::error_reporter::report_any_error;
@@ -50,6 +50,9 @@ pub struct ParseForeignMod<'a> {
     // deduce which functions are actually static methods. Hence
     // store them.
     funcs_to_convert: Vec<FuncToConvert>,
+    // Each `operator=`, by bindgen's identifier for it, which becomes no
+    // function: see `DeclaredAssignmentOperator`.
+    assignment_operators: Vec<(Ident, DeclaredAssignmentOperator)>,
     // Evidence from 'impl' blocks about which of these items
     // may actually be methods (static or otherwise). Mapping from
     // function name to type name.
@@ -68,6 +71,7 @@ impl<'a> ParseForeignMod<'a> {
         Self {
             ns,
             funcs_to_convert: Vec::new(),
+            assignment_operators: Vec::new(),
             method_receivers: HashMap::new(),
             statics: ApiVec::new(),
             ignored_apis: ApiVec::new(),
@@ -96,8 +100,27 @@ impl<'a> ParseForeignMod<'a> {
     fn parse_foreign_item(&mut self, i: &ForeignItem) -> Result<(), ConvertErrorWithContext> {
         match i {
             ForeignItem::Fn(item) => {
-                let doc_attrs = get_doc_attrs(&item.attrs);
                 let unsuffixed_name = strip_bindgen_original_suffix_from_ident(&item.sig.ident);
+                // Every function but an `operator=` bears the suffix. One
+                // bindgen did not report as an assignment operator is left
+                // out as bindgen used to leave every one: unseen.
+                if unsuffixed_name == item.sig.ident {
+                    if let Some((explicitness, visibility)) = self
+                        .parse_callback_results
+                        .assignment_operator(&self.ns, &item.sig.ident.to_string())
+                    {
+                        self.assignment_operators.push((
+                            item.sig.ident.clone(),
+                            DeclaredAssignmentOperator {
+                                inputs: minisynize_punctuated(item.sig.inputs.clone()),
+                                explicitness,
+                                visibility,
+                            },
+                        ));
+                    }
+                    return Ok(());
+                }
+                let doc_attrs = get_doc_attrs(&item.attrs);
                 let qn = QualifiedName::new(&self.ns, unsuffixed_name.clone().into());
                 self.funcs_to_convert.push(FuncToConvert {
                     provenance: Provenance::Bindgen,
@@ -199,7 +222,12 @@ impl<'a> ParseForeignMod<'a> {
     /// Indicate that all foreign mods and all impl blocks have been
     /// fed into us, and we should process that information to generate
     /// the resulting APIs.
-    pub(crate) fn finished(mut self, apis: &mut ApiVec<NullPhase>) {
+    ///
+    /// Returns each `operator=` by the class declaring it.
+    pub(crate) fn finished(
+        mut self,
+        apis: &mut ApiVec<NullPhase>,
+    ) -> Vec<(QualifiedName, DeclaredAssignmentOperator)> {
         apis.append(&mut self.ignored_apis);
         apis.append(&mut self.statics);
         while !self.funcs_to_convert.is_empty() {
@@ -215,6 +243,14 @@ impl<'a> ParseForeignMod<'a> {
                 analysis: (),
             });
         }
+        // An `operator=` whose class bindgen wrote no `impl` for has no class
+        // to count for, as no method of it would.
+        self.assignment_operators
+            .into_iter()
+            .filter_map(|(ident, operator)| {
+                Some((self.method_receivers.get(&ident)?.clone(), operator))
+            })
+            .collect()
     }
 }
 
