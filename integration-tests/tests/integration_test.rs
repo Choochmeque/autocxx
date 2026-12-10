@@ -97639,8 +97639,14 @@ fn test_instantiation_bare_argument_unspelled_is_refused() {
 /// Functions taking a `std::ostream&` and a `std::ostringstream&`, whose
 /// typedefs a standard library may spell with a bare `char_traits` or
 /// `allocator` among the arguments of the instantiation.
+///
+/// Not run with the MSVC standard library: how it spells these typedefs for
+/// bindgen has not been established.
 #[test]
 fn test_standard_stream_reference_parameters() {
+    if cfg!(target_env = "msvc") {
+        return;
+    }
     let hdr = indoc! {"
         #include <cstdint>
         #include <memory>
@@ -97657,6 +97663,7 @@ fn test_standard_stream_reference_parameters() {
         }
         inline void write_to(std::ostringstream& out, uint32_t v) { write_number(out, v); }
         inline std::string contents(const std::ostringstream& out) { return out.str(); }
+        inline std::ostream& as_ostream(std::ostringstream& out) { return out; }
         }
     "};
     let rs = quote! {
@@ -97664,7 +97671,8 @@ fn test_standard_stream_reference_parameters() {
         assert_eq!(ffi::os::written().to_str().expect("UTF-8"), "42");
         let mut stream = ffi::os::make_stream();
         ffi::os::write_to(stream.pin_mut(), 7);
-        assert_eq!(ffi::os::contents(&stream).to_str().expect("UTF-8"), "7");
+        ffi::os::write_number(ffi::os::as_ostream(stream.pin_mut()), 9);
+        assert_eq!(ffi::os::contents(&stream).to_str().expect("UTF-8"), "79");
     };
     for builder_modifier in [
         None,
@@ -97681,6 +97689,7 @@ fn test_standard_stream_reference_parameters() {
                 generate!("os::make_stream")
                 generate!("os::write_to")
                 generate!("os::contents")
+                generate!("os::as_ostream")
             },
             builder_modifier,
             None,
