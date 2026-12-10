@@ -44,6 +44,7 @@
 //! Names are allocated after every real one and outside the overload
 //! numbering, so no other binding's name changes.
 
+use autocxx_parser::BorrowSource;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use quote::ToTokens;
@@ -52,7 +53,7 @@ use crate::{
     conversion::{
         analysis::{
             fun::{
-                cpp_signature, declared_parameter_name,
+                cpp_signature, declared_parameter_name, find_named,
                 function_wrapper::{CppFunctionBody, CppFunctionKind},
                 overload_ambiguity::ParamPassing,
                 signature_check::{declaration_scope, member_key, DeclarationScope},
@@ -466,8 +467,10 @@ impl FnAnalyzer<'_> {
                         self.omission_refusal(name, fun, analysis, kept, omitted, arities);
                     let (form_name, form) =
                         shortened(name, fun, analysis, &call, keep, omitted, &rust_name);
-                    let without_callback =
-                        matches!(callback_parts(analysis, keep), CallbackParts::LeftOut);
+                    let without_callback = matches!(
+                        self.callback_parts(fun, analysis, keep),
+                        CallbackParts::LeftOut
+                    );
                     candidates.push(Candidate {
                         name: form_name,
                         without_callback,
@@ -496,6 +499,7 @@ impl FnAnalyzer<'_> {
             results.push(api);
         }
         let mut notes = Vec::new();
+        let mut obeyed_by_a_form = HashSet::new();
         for candidate in candidates {
             let Candidate {
                 name,
@@ -513,7 +517,9 @@ impl FnAnalyzer<'_> {
                     continue;
                 }
             }
-            self.analysing_form_without_callback = without_callback;
+            // A form already withheld is analysed only to see whether it keeps
+            // what the full function was refused for.
+            self.analysing_form_without_callback = without_callback || refusal.is_some();
             let (analysis, name) = self.analyze_foreign_fn(
                 &name,
                 &form,
@@ -535,12 +541,29 @@ impl FnAnalyzer<'_> {
                 notes.push(note(&full_name, &full_kind, &rust_name, err, &mut taken));
                 continue;
             }
+            if full_refused && !analysis.callback_requests.is_empty() {
+                obeyed_by_a_form.insert(full_name.name.clone());
+            }
             results.push(Api::Function {
                 fun: form,
                 analysis,
                 name,
             });
         }
+        // A `callback!` directive naming a function refused for a parameter
+        // is obeyed by the form leaving that parameter out and taking the
+        // closure, which answers to the directive itself.
+        let mut results: ApiVec<FnPrePhase3> = results
+            .into_iter()
+            .map(|mut api| {
+                if let Api::Function { name, analysis, .. } = &mut api {
+                    if obeyed_by_a_form.contains(&name.name) {
+                        analysis.callback_requests.clear();
+                    }
+                }
+                api
+            })
+            .collect();
         results.extend(notes.into_iter());
         results
     }
@@ -575,7 +598,7 @@ impl FnAnalyzer<'_> {
                 left_out: last(omitted),
             });
         }
-        if let CallbackParts::Split(index) = callback_parts(analysis, keep) {
+        if let CallbackParts::Split(index) = self.callback_parts(fun, analysis, keep) {
             return Some(ConvertErrorFromCpp::OmittedArgumentIsPairedByCallback {
                 full,
                 parameter: parameter_name(fun, index),
@@ -746,19 +769,81 @@ enum CallbackParts {
     Split(usize),
 }
 
-fn callback_parts(analysis: &FnAnalysis, keep: usize) -> CallbackParts {
-    let paired = || {
-        analysis
-            .param_details
+impl FnAnalyzer<'_> {
+    /// Where the parameters a `callback!` directive pairs fall in a form of
+    /// `fun` keeping the first `keep` inputs.
+    fn callback_parts(
+        &self,
+        fun: &FuncToConvert,
+        analysis: &FnAnalysis,
+        keep: usize,
+    ) -> CallbackParts {
+        let paired: Vec<usize> = if analysis.ignore_reason.is_ok() {
+            analysis
+                .param_details
+                .iter()
+                .enumerate()
+                .filter(|(_, param)| param.conversion.is_paired_by_callback_directive())
+                .map(|(index, _)| index)
+                .collect()
+        } else {
+            // The directive was not applied to a function whose parameters
+            // did not all convert, so read what it names off the declaration.
+            // Where it names nothing - the short form, which needs the
+            // parameters' types - the form's own analysis applies it.
+            self.named_by_callback_directive(fun, analysis)
+                .unwrap_or_default()
+        };
+        match paired.iter().find(|index| **index >= keep) {
+            None => CallbackParts::Kept,
+            Some(_) if paired.iter().all(|index| *index >= keep) => CallbackParts::LeftOut,
+            Some(index) => CallbackParts::Split(*index),
+        }
+    }
+
+    /// The inputs of `fun` a `callback!` directive covering it names, by
+    /// name or position, or `None` where it names them in no way the
+    /// declaration alone resolves.
+    fn named_by_callback_directive(
+        &self,
+        fun: &FuncToConvert,
+        analysis: &FnAnalysis,
+    ) -> Option<Vec<usize>> {
+        let (index, _) = analysis.callback_requests.first()?;
+        let (_, request) = self.config.callback_requests().iter().nth(*index)?;
+        let declared: Vec<usize> = fun
+            .inputs
             .iter()
             .enumerate()
-            .filter(|(_, param)| param.conversion.is_paired_by_callback_directive())
+            .filter(|(_, input)| !is_this(&input.0))
             .map(|(index, _)| index)
-    };
-    match paired().find(|index| *index >= keep) {
-        None => CallbackParts::Kept,
-        Some(_) if paired().all(|index| index >= keep) => CallbackParts::LeftOut,
-        Some(index) => CallbackParts::Split(index),
+            .collect();
+        let bindgen_names: Vec<Option<String>> = fun
+            .inputs
+            .iter()
+            .map(|input| match &input.0 {
+                syn::FnArg::Typed(pt) => Some(pt.pat.to_token_stream().to_string()),
+                syn::FnArg::Receiver(_) => None,
+            })
+            .collect();
+        let resolve = |source: &BorrowSource| match source {
+            BorrowSource::Named(name) => find_named(
+                name,
+                &fun.cpp_param_names,
+                &bindgen_names,
+                declared.iter().copied(),
+            ),
+            BorrowSource::Position(position) => declared.get(*position).copied(),
+            BorrowSource::Receiver => None,
+        };
+        let mut paired = vec![
+            resolve(request.callback.as_ref()?)?,
+            resolve(request.context.as_ref()?)?,
+        ];
+        if let Some(destroy) = &request.destroy {
+            paired.push(resolve(destroy)?);
+        }
+        Some(paired)
     }
 }
 
