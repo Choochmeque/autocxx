@@ -214,7 +214,10 @@ argument still gets the forms which leave that parameter out: for
 `Ring::new` but there is `Ring::new_omit1()`. The note on the full function
 says why it was refused. A form keeping such a parameter is not generated,
 nor is a form returning a reference, since which argument it borrows from
-cannot be checked against the full function.
+cannot be checked against the full function. A `callback!` directive naming
+such a function is obeyed by the forms which leave out what it was refused
+for and keep the callback and its context; where there is none, the
+directive is a build error, as for any function `autocxx` refuses.
 
 For a virtual function the defaults are the ones the class you call it on
 declares, as in C++: calling `scaled_omit1` on a `Shape` uses `Shape`'s
