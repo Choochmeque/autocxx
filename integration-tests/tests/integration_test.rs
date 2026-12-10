@@ -97789,3 +97789,77 @@ fn test_parameters_named_like_constants() {
 fn test_parameters_named_like_constants_forced() {
     parameters_named_like_constants(Some(Box::new(ForceWrapperGeneration)));
 }
+
+fn macro_arguments_beside_constants_named_like_them(builder_modifier: Option<BuilderModifier>) {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        enum { value = 7, bit_offset = 8, bit_width = 9 };
+        enum class Shade : uint32_t { Light, Dark };
+        inline std::map<int32_t, Shade> shades() { return std::map<int32_t, Shade>{{1, Shade::Dark}}; }
+        inline void store_raw(std::map<int32_t, Shade>& m, int32_t k, uint32_t v) {
+            m[k] = static_cast<Shade>(v);
+        }
+        struct Bits {
+            uint32_t a : 3;
+            uint32_t b : 5;
+        };
+        inline Bits make_bits() {
+            Bits bits{};
+            bits.a = 5;
+            bits.b = 9;
+            return bits;
+        }
+    "};
+    let rs = quote! {
+        use autocxx::c_int;
+        let mut m = ffi::shades();
+        assert!(m.get_copied(&c_int(1)) == Some(ffi::Shade::Dark));
+        ffi::store_raw(m.pin_mut(), 9, 99);
+        let payload = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+            m.get_copied(&c_int(9));
+        }))
+        .expect_err("no panic");
+        assert_eq!(
+            payload.downcast_ref::<String>().expect("a formatted message"),
+            "C++ stored 99 in a `Shade`, which is not one of its enumerators"
+        );
+        let bits = ffi::make_bits();
+        assert_eq!((bits.a(), bits.b()), (5, 9));
+        assert_eq!(
+            i64::from(ffi::value) + i64::from(ffi::bit_offset) + i64::from(ffi::bit_width),
+            24
+        );
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("shades")
+            generate!("store_raw")
+            generate!("make_bits")
+            generate_pod!("Bits")
+            generate!("value")
+            generate!("bit_offset")
+            generate!("bit_width")
+            enum_style!(RustifiedEnum, "Shade")
+        },
+        builder_modifier,
+        None,
+        None,
+    );
+}
+
+/// Locals passed to macros, in a map's check of an enum it copies out and in
+/// bindgen's bitfield accessors, beside constants named like them.
+#[test]
+fn test_macro_arguments_beside_constants_named_like_them() {
+    macro_arguments_beside_constants_named_like_them(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_macro_arguments_beside_constants_named_like_them_forced() {
+    macro_arguments_beside_constants_named_like_them(Some(Box::new(ForceWrapperGeneration)));
+}
