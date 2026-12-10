@@ -15,10 +15,11 @@ use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonFunction, ComparisonOperator,
     ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem,
     DiscoveredItemId, EnumRepresentation, ExceptionSpecification, ExceptionSpecifications,
-    Explicitness, InstantiationKind, MemberFunctionTemplateInfo, MemberOverloadSetMemberInfo,
-    MethodKind, NamespaceScopeOverloadSetMemberInfo, OverloadSetMemberKind, RefQualifier,
-    SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-    TemplateMemberFunctionInfo, TypeLayout, UsingDeclarationInfo, VariableLinkage, Visibility,
+    Explicitness, InstantiationKind, MemberFunctionTemplateInfo, MemberOperator,
+    MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
+    OverloadSetMemberKind, RefQualifier, SpecialMemberKind, SpecializedArgument, StandardFunctor,
+    StandardFunctorSpecializationInfo, TemplateMemberFunctionInfo, TypeLayout,
+    UsingDeclarationInfo, VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{ItemInfo, ItemKind, ParseCallbacks, SourceLocation};
 use crate::{conversion::CppEffectiveName, types::QualifiedName, RebuildDependencyRecorder};
@@ -153,7 +154,8 @@ impl CppOriginalName {
     /// constructor is that there is no function under it for the usual
     /// `denote_cpp_name` route to have named. A destructor's reported name is
     /// not a spelling - bindgen trades the `~` for a suffix - and none is
-    /// passed here, the caller binding no destructor.
+    /// passed here, the caller binding no destructor. Nor is an operator's:
+    /// see [`TemplateMemberFunction::operator`].
     pub(crate) fn from_template_member_function_name(name: &str) -> Self {
         Self(name.to_string())
     }
@@ -299,8 +301,12 @@ pub struct DataMember {
 pub struct TemplateMemberFunction {
     /// The name bindgen would have generated the function under: the C++ name
     /// with a destructor's `~` traded for a `_destructor` suffix, and with the
-    /// rename `generated_name_override` asks for taken off again.
+    /// rename `generated_name_override` asks for taken off again. An
+    /// operator's is an identifier of bindgen's own, which an ordinary member
+    /// may also be declared under: see [`Self::operator`].
     pub(crate) name: String,
+    /// Which operator the member is, where it is one `name` does not spell.
+    pub(crate) operator: Option<TemplateMemberOperator>,
     /// What kind of member function C++ declared.
     pub(crate) kind: MethodKind,
     /// Whether C++ declared the member `const`, which is what says how a
@@ -330,6 +336,34 @@ pub struct TemplateMemberFunction {
     /// anyone outside the template can write for it, because the parameter has
     /// no meaning there and bindgen has no instantiation to substitute.
     pub(crate) signature: Option<TemplateMemberSignature>,
+}
+
+/// Which operator a class template's member is, where bindgen reports it
+/// under an identifier of its own because the C++ name is no identifier.
+#[derive(Debug, Clone)]
+pub enum TemplateMemberOperator {
+    Call,
+    Comparison(ComparisonOperator),
+    Conversion {
+        /// The target type with every typedef and alias resolved, as libclang
+        /// spells it; `None` where it gave none.
+        canonical_target_type: Option<String>,
+    },
+}
+
+impl TemplateMemberOperator {
+    fn from_reported(operator: MemberOperator<'_>) -> Self {
+        match operator {
+            MemberOperator::Call => Self::Call,
+            MemberOperator::Comparison(operator) => Self::Comparison(operator),
+            MemberOperator::Conversion {
+                canonical_target_type,
+                ..
+            } => Self::Conversion {
+                canonical_target_type: canonical_target_type.map(str::to_string),
+            },
+        }
+    }
 }
 
 /// The signature of a class template's member function, as bindgen would have
@@ -1820,6 +1854,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 // bindgen reports the name under which it would have emitted
                 // the function, which `generated_name_override` above renamed.
                 name: strip_bindgen_original_suffix(member.name),
+                operator: member.operator.map(TemplateMemberOperator::from_reported),
                 kind: member.kind,
                 is_const: member.is_const,
                 visibility: member.visibility,

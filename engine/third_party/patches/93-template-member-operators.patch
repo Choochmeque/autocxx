@@ -1,0 +1,175 @@
+Report which operator a class template's member function is
+
+`--report-template-member-functions` reports each member under the name
+bindgen would have generated it under. For a call operator, a comparison
+operator or a conversion function that is an identifier bindgen makes up,
+`operator_call`, `__bindgen_comparison_eq` or `operator_conversion`, since
+the C++ name is no identifier. A consumer writing C++ for an
+instantiation needs the C++ name, and a member may be declared under the
+same identifier: `int operator_call(int)` beside `int operator()(int)`
+reaches the report as two members named `operator_call`.
+
+`TemplateMemberFunctionInfo::operator` now says which operator the member
+is, taken where the name is traded for the identifier, so a member declared
+under that identifier is reported as no operator. A conversion function
+carries its target type, written and canonical, as
+`ConversionFunctionInfo` reports them for a class.
+
+`TemplateMemberFunctionInfo` and the new `MemberOperator` are
+`#[non_exhaustive]`, so the change is additive. The generated code is
+unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 6ebda16..8d772d2 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1210,6 +1210,31 @@ pub struct TemplateMemberFunctionInfo<'a> {
+     /// The signature, where it can be written down outside the template;
+     /// `None` where it cannot. See [`TemplateMemberFunctionSignature`].
+     pub signature: Option<TemplateMemberFunctionSignature<'a>>,
++
++    /// Which operator the member is, where it is one bindgen names with an
++    /// identifier of its own: `name` is then that identifier, which a member
++    /// may also be declared under, and not what C++ calls the member. `None`
++    /// for any other member, whatever its name.
++    pub operator: Option<MemberOperator<'a>>,
++}
++
++/// An operator bindgen generates a method for under an identifier of its own,
++/// the C++ name being no identifier.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum MemberOperator<'a> {
++    /// `operator()`, generated as `operator_call`.
++    Call,
++    /// A comparison operator, generated under a reserved identifier.
++    Comparison(ComparisonOperator),
++    /// A conversion function, generated as `operator_conversion`.
++    Conversion {
++        /// What it converts to, as libclang spells the type it was declared
++        /// to return, qualified; `None` where libclang gave no result type.
++        target_type: Option<&'a str>,
++        /// The same type with every typedef and alias resolved.
++        canonical_target_type: Option<&'a str>,
++    },
+ }
+ 
+ /// The signature of a class template's member function, as bindgen would have
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 47f74e5..299985f 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -9073,6 +9073,7 @@ pub(crate) mod utils {
+                         is_variadic: signature.is_variadic(),
+                     },
+                 ),
++                operator: function.operator(),
+             };
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_template_member_function(parent, member);
+diff --git a/ir/function.rs b/ir/function.rs
+index 6bc92d5..a81ecec 100644
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -6,7 +6,9 @@ use super::dot::DotAttributes;
+ use super::item::Item;
+ use super::traversal::{EdgeKind, Trace, Tracer};
+ use super::ty::TypeKind;
+-use crate::callbacks::{ComparisonOperator, ItemInfo, ItemKind};
++use crate::callbacks::{
++    ComparisonOperator, ItemInfo, ItemKind, MemberOperator,
++};
+ use crate::clang::{self, ABIKind, Attribute};
+ use crate::parse::{ClangSubItemParser, ParseError, ParseResult};
+ use clang_sys::{
+@@ -636,6 +638,21 @@ pub(crate) struct AutocxxFuncInfo {
+     comparison: Option<ComparisonDeclaration>,
+     /// Whether the member function is declared `final`.
+     is_final: bool,
++    /// Which operator the function is, where bindgen names it with an
++    /// identifier of its own.
++    operator: Option<FunctionOperator>,
++}
++
++/// An operator bindgen names with an identifier of its own: the owned form of
++/// [`MemberOperator`].
++#[derive(Debug, Clone)]
++enum FunctionOperator {
++    Call,
++    Comparison(ComparisonOperator),
++    Conversion {
++        target_type: Option<String>,
++        canonical_target_type: Option<String>,
++    },
+ }
+ 
+ impl AutocxxFuncInfo {
+@@ -664,6 +681,7 @@ impl AutocxxFuncInfo {
+             defaulted_parameters,
+             comparison: None,
+             is_final: false,
++            operator: None,
+         }
+     }
+ 
+@@ -733,6 +751,24 @@ impl AutocxxFuncInfo {
+     pub fn is_final(&self) -> bool {
+         self.is_final
+     }
++
++    /// Which operator the function is, where bindgen names it with an
++    /// identifier of its own.
++    fn operator(&self) -> Option<MemberOperator<'_>> {
++        Some(match self.operator.as_ref()? {
++            FunctionOperator::Call => MemberOperator::Call,
++            FunctionOperator::Comparison(operator) => {
++                MemberOperator::Comparison(*operator)
++            }
++            FunctionOperator::Conversion {
++                target_type,
++                canonical_target_type,
++            } => MemberOperator::Conversion {
++                target_type: target_type.as_deref(),
++                canonical_target_type: canonical_target_type.as_deref(),
++            },
++        })
++    }
+ }
+ 
+ /// A deprecation marker on a C++ declaration, and what it was written with.
+@@ -939,6 +975,12 @@ impl Function {
+     pub fn is_final(&self) -> bool {
+         self.autocxx.is_final()
+     }
++
++    /// Which operator this function is, where bindgen named it with an
++    /// identifier of its own rather than its C++ name.
++    pub(crate) fn operator(&self) -> Option<MemberOperator<'_>> {
++        self.autocxx.operator()
++    }
+ }
+ 
+ impl DotAttributes for Function {
+@@ -1718,6 +1760,22 @@ impl ClangSubItemParser for Function {
+         );
+         autocxx_info.comparison = comparison_operator
+             .map(|operator| ComparisonDeclaration::new(operator, &cursor));
++        // Taken where the name was traded for an identifier above, so that a
++        // member declared under that identifier is no operator.
++        autocxx_info.operator = if is_call_operator {
++            Some(FunctionOperator::Call)
++        } else if let Some(operator) = comparison_operator {
++            Some(FunctionOperator::Comparison(operator))
++        } else if is_conversion_function {
++            let target = cursor.ret_type();
++            Some(FunctionOperator::Conversion {
++                target_type: target.as_ref().map(clang::Type::qualified_spelling),
++                canonical_target_type: target
++                    .map(|target| target.canonical_type().qualified_spelling()),
++            })
++        } else {
++            None
++        };
+         autocxx_info.is_final = cursor
+             .collect_children()
+             .iter()

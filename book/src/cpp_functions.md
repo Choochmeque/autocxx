@@ -235,7 +235,11 @@ those arguments might not reach the function:
   `Tok(const std::string&, bool = false)` get `new_omit1` and `new1_omit1`,
   each constructing through its own declaration. Integer types
   count as one type, since two spellings may name the same type on some
-  platform. A declaration whose parameter types `autocxx` could not convert
+  platform. A function pointer, a pointer to `void` and a number, class,
+  union or enum `autocxx` generates are never one another's type, so
+  `Args(void (*usage)(int), int = 0)` keeps `new_omit1` beside the class's
+  own copy constructor; any other pointer may still be either of the first
+  two. A declaration whose parameter types `autocxx` could not convert
   counts as taking any type, and one which binds by reference an argument
   whose type may be the same could make the call ambiguous, so both withhold
   the form too. The note names both C++ declarations;
@@ -563,7 +567,9 @@ The generated code carries a note where a conversion operator is not bound:
 A private or protected conversion operator, a conversion operator template and
 a conversion operator of a class template are neither bound nor noted; a pure
 virtual private or protected one still makes its class abstract. A Rust
-subclass cannot override a virtual conversion operator.
+subclass cannot override a virtual conversion operator. On an [`instantiable!`](cpp_types.md#generic-templated-types)
+instantiation of a class template with no type parameter, a conversion
+operator is left out with a note.
 
 ## Call operators
 
@@ -629,7 +635,8 @@ A private or protected call operator, a call operator template (which is what a
 generic lambda has) and a call operator of a class template are neither bound
 nor noted, nor is the call operator of a lambda; a pure virtual private or
 protected one still makes its class abstract. A Rust subclass cannot
-override a virtual call operator.
+override a virtual call operator. On an [`instantiable!`](cpp_types.md#generic-templated-types) instantiation of a class
+template with no type parameter, a call operator is bound as on a class.
 
 ## Comparison operators
 
@@ -735,7 +742,9 @@ function. To leave out one C++ declares and never defines, name it in
 
 A private or protected comparison operator, a comparison operator template and
 a comparison operator of a class template are neither bound nor noted. A Rust
-subclass cannot override a virtual comparison operator.
+subclass cannot override a virtual comparison operator. On an [`instantiable!`](cpp_types.md#generic-templated-types)
+instantiation of a class template with no type parameter, a comparison operator
+is bound as on a class.
 
 ## Member function templates
 
