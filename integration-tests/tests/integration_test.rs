@@ -99589,14 +99589,8 @@ fn test_instantiation_bare_argument_unspelled_is_refused() {
 /// Functions taking a `std::ostream&` and a `std::ostringstream&`, whose
 /// typedefs a standard library may spell with a bare `char_traits` or
 /// `allocator` among the arguments of the instantiation.
-///
-/// Not run with the MSVC standard library: how it spells these typedefs for
-/// bindgen has not been established.
 #[test]
 fn test_standard_stream_reference_parameters() {
-    if cfg!(target_env = "msvc") {
-        return;
-    }
     let hdr = indoc! {"
         #include <cstdint>
         #include <memory>
