@@ -1163,7 +1163,7 @@ fn test_omit_default_arguments_callback_directive_on_a_refused_function() {
     let hdr = indoc! {"
         #include <cstdint>
         typedef void (*sink_t)(void*, int32_t);
-        inline int32_t f(int32_t v, sink_t cb = nullptr, void* data = nullptr, long double extra = 0.0L) {
+        inline int32_t emit(int32_t v, sink_t cb = nullptr, void* data = nullptr, long double extra = 0.0L) {
             if (cb) {
                 cb(data, v);
             }
@@ -1172,9 +1172,9 @@ fn test_omit_default_arguments_callback_directive_on_a_refused_function() {
     "};
     let rs = quote! {
         let seen = ::std::cell::Cell::new(0);
-        assert_eq!(ffi::f_omit1(7, |v| seen.set(seen.get() + v)), 7);
+        assert_eq!(ffi::emit_omit1(7, |v| seen.set(seen.get() + v)), 7);
         assert_eq!(seen.get(), 7);
-        assert_eq!(ffi::f_omit3(8), 8);
+        assert_eq!(ffi::emit_omit3(8), 8);
         assert_eq!(seen.get(), 7);
     };
     run_test_ex(
@@ -1182,12 +1182,12 @@ fn test_omit_default_arguments_callback_directive_on_a_refused_function() {
         hdr,
         rs,
         quote! {
-            generate!("f")
-            callback!("f", scope = call, callback = "cb", context = "data")
+            generate!("emit")
+            callback!("emit", scope = call, callback = "cb", context = "data")
         },
         None,
         Some(make_checks(vec![
-            make_error_finder("f_omit2"),
+            make_error_finder("emit_omit2"),
             make_string_finder(vec!["callback! directive".to_string()]),
         ])),
         None,
