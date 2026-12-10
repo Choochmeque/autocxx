@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bdbc28d2.js";
+            window.path_to_searchindex_js = "searchindex-cfa1b444.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -332,7 +332,9 @@ signatures that bind:</p>
 <code>UniquePtr&lt;Map&gt;</code>. It exists where the comparator, hasher, key equality and
 allocator are the standard library’s and C++ can destroy the key and mapped
 types (<a href="#withheld-methods">Withheld methods</a> has the details). Otherwise the
-only maps you can have are the ones C++ hands you.</p>
+only maps you can have are the ones C++ hands you. An <code>instantiable!</code>
+directive naming a map asks for <code>new()</code>, and is refused where it is left
+out.</p>
 <p>A map is neither <code>Send</code> nor <code>Sync</code>.</p>
 <h2 id="methods"><a class="header" href="#methods">Methods</a></h2>
 <p><code>K</code> and <code>V</code> below are the key and mapped types as Rust sees them. A method

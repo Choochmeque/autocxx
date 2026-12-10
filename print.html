@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bdbc28d2.js";
+            window.path_to_searchindex_js = "searchindex-cfa1b444.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1259,8 +1259,10 @@ path: <code>MyTrait::first(&amp;pair)</code>.</p>
 <p>What other directives take for such a type:</p>
 <ul>
 <li><code>instantiable!</code> takes the directive’s text or the chosen name. Another
-spelling of the type names nothing. It has no effect on a standard
-container or any other instantiation autocxx names by all of its arguments;</li>
+spelling of the type names nothing. On a standard container or a map it
+asks for the container’s own <code>new()</code>, and is refused where that is left
+out (see <a href="#changing-a-container">Changing a container</a>). It has
+no effect on any other instantiation autocxx names by all of its arguments;</li>
 <li><code>iterable!</code> takes the C++ spelling or the chosen name;</li>
 <li><code>block!</code> and <code>movable!</code> take C++ names only: <code>block!</code> a template’s or a
 class’s, <code>movable!</code> a map’s mapped class, which an instantiation is not;</li>
@@ -2392,7 +2394,9 @@ signatures that bind:</p>
 <code>UniquePtr&lt;Map&gt;</code>. It exists where the comparator, hasher, key equality and
 allocator are the standard library’s and C++ can destroy the key and mapped
 types (<a href="#withheld-methods">Withheld methods</a> has the details). Otherwise the
-only maps you can have are the ones C++ hands you.</p>
+only maps you can have are the ones C++ hands you. An <code>instantiable!</code>
+directive naming a map asks for <code>new()</code>, and is refused where it is left
+out.</p>
 <p>A map is neither <code>Send</code> nor <code>Sync</code>.</p>
 <h2 id="methods"><a class="header" href="#methods">Methods</a></h2>
 <p><code>K</code> and <code>V</code> below are the key and mapped types as Rust sees them. A method
@@ -3515,10 +3519,54 @@ fn main() {
     assert_eq!(inventory.pin_mut().notes().count(&amp;c_int(1)), 2);
 }
 </code></pre>
-<p>These containers have no <code>new</code>. One to change comes from C++: from a method
-answering a non-<code>const</code> reference, called through <code>Pin&lt;&amp;mut&gt;</code> of its owner as
-above, or by value from a function, in the <code>cxx::UniquePtr</code> it arrives in,
-through <code>pin_mut()</code>.</p>
+<p>A container to change comes from C++: from a method answering a non-<code>const</code>
+reference, called through <code>Pin&lt;&amp;mut&gt;</code> of its owner as above, or by value from
+a function, in the <code>cxx::UniquePtr</code> it arrives in, through <code>pin_mut()</code>. Or
+Rust makes an empty one: <code>new()</code> makes it on the C++ heap and hands it over as
+a <code>UniquePtr&lt;Self&gt;</code>, as a map’s <code>new()</code> does. Name the container with
+<code>concrete!</code> to call it. Pass it to a function taking <code>const C&amp;</code> as <code>&amp;c</code> and to
+one taking <code>C&amp;</code> as <code>c.pin_mut()</code>. The element’s constructors do not matter to
+an empty container, so a <code>std::list</code> of a class with no default constructor
+has <code>new()</code> too. <code>new()</code> is left out, with a note saying why, where the
+comparator, hasher, key equality or allocator is not the standard library’s,
+where the key is not one <code>contains</code> takes, where dropping the container
+destroys something autocxx does not know C++ may destroy, as for <code>clear</code>
+below, or where a template argument is only declared. If allocating fails the
+process aborts.</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;set&gt;
+#include &lt;string&gt;
+inline bool has(const std::set&lt;std::string&gt;&amp; s, const std::string&amp; word) { return s.count(word) != 0; }
+inline void add_defaults(std::set&lt;std::string&gt;&amp; s) { s.insert("default"); }
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("has")
+    generate!("add_defaults")
+    concrete!("std::set&lt;std::string&gt;", Words)
+}
+
+fn main() {
+    let mut words = ffi::Words::new();
+    assert!(words.pin_mut().try_insert("red"));
+    ffi::add_defaults(words.pin_mut());
+    cxx::let_cxx_string!(red = "red");
+    assert!(ffi::has(&amp;words, &amp;red));
+    assert_eq!(words.len(), 2);
+}
+</code></pre>
+<p>An <a href="https://docs.rs/autocxx/latest/autocxx/macro.instantiable.html"><code>instantiable!</code></a>
+directive naming one of these containers, or a map, asks for exactly this
+<code>new()</code>. Where <code>new()</code> is generated the directive changes nothing. Where it is
+left out the directive is refused with the reason.</p>
+<p>A <code>std::vector</code> of pointers, which <code>cxx</code>’s <code>CxxVector</code> cannot hold, has
+<code>new()</code> too, beside <code>len</code>, <code>is_empty</code>, <code>get</code> and <code>iter</code>, so C++ can fill one
+Rust made. Rust cannot change one.</p>
 <p>Each method is left out, never refused, with a note in the container’s
 documentation saying why, where:</p>
 <ul>
