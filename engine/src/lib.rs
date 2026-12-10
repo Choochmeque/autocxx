@@ -1061,6 +1061,10 @@ impl IncludeCppEngine {
             #[allow(dead_code)]
             #[allow(non_upper_case_globals)]
             #[allow(non_camel_case_types)]
+            // Names taken from C++: a method called `add` or `next`, a class
+            // called `JSON`.
+            #[allow(clippy::should_implement_trait)]
+            #[allow(clippy::upper_case_acronyms)]
             #[doc = "Generated using autocxx - do not edit directly"]
             #[doc = "@generated"]
             mod #mod_name {

@@ -139,8 +139,9 @@ struct Inheritance<'a> {
     /// Every name a named base of the class declares. One not hiding the
     /// inherited member makes it ambiguous.
     class_names: &'a HashSet<String>,
-    /// The members each concrete type has bound, by identifier.
-    bound: &'a HashSet<(QualifiedName, String)>,
+    /// The members each concrete type has bound, by identifier, and whether
+    /// each is one to number after the rest. See [`bound_instantiation_members`].
+    bound: &'a HashMap<(QualifiedName, String), bool>,
 }
 
 impl FnAnalyzer<'_> {
@@ -167,6 +168,7 @@ impl FnAnalyzer<'_> {
         }
         let bound = bound_instantiation_members(&apis);
         let mut members = Vec::new();
+        let mut numbered_last = Vec::new();
         let classes: Vec<QualifiedName> = apis
             .iter()
             .filter_map(|api| match api {
@@ -199,9 +201,10 @@ impl FnAnalyzer<'_> {
                     class_names: &subobjects.class_names,
                     bound: &bound,
                 };
-                self.inherited_members(&inheritance, &apis, &mut members);
+                self.inherited_members(&inheritance, &apis, &mut members, &mut numbered_last);
             }
         }
+        members.extend(numbered_last);
         // Reserved now, after the check and before any is numbered: an
         // overload set of the template is one name, which the check found
         // free.
@@ -483,16 +486,31 @@ impl FnAnalyzer<'_> {
     ) -> Option<&'i Instantiable<'i>> {
         // Tokens bindgen wrote. Unparseable ones, or none, name nothing,
         // which leaves the class as it was without the directive.
-        let ty = syn::parse_str::<Type>(base.rendered.as_deref()?).ok()?;
-        let found = self.type_converter.concrete_type_for(
-            &ty,
-            instantiables
+        let rendered = base
+            .rendered
+            .as_deref()
+            .and_then(|rendered| syn::parse_str::<Type>(rendered).ok());
+        let found = rendered.and_then(|ty| {
+            self.type_converter.concrete_type_for(
+                &ty,
+                instantiables
+                    .iter()
+                    .map(|instantiable| (instantiable.name, instantiable.definition)),
+            )
+        });
+        if let Some(found) = found {
+            return instantiables
                 .iter()
-                .map(|instantiable| (instantiable.name, instantiable.definition)),
-        )?;
-        instantiables
-            .iter()
-            .find(|instantiable| *instantiable.name == found)
+                .find(|instantiable| *instantiable.name == found);
+        }
+        // An instantiation bindgen cannot write - one with a non-type
+        // argument - is a `concrete!` directive's text, which is what the
+        // directive names it by: matched against how clang spells the base.
+        let spelling = base.spelling.as_deref()?;
+        instantiables.iter().find(|instantiable| {
+            instantiable.definition.is_none()
+                && same_spelling(instantiable.cpp_definition, spelling)
+        })
     }
 
     /// Whether a method may be added to `class`, as for the members it
@@ -515,6 +533,7 @@ impl FnAnalyzer<'_> {
         inheritance: &Inheritance<'_>,
         apis: &ApiVec<FnPrePhase1>,
         members: &mut Vec<Member>,
+        numbered_last: &mut Vec<Member>,
     ) {
         let Inheritance { derived, base, .. } = *inheritance;
         let Some(template) = apis.iter().find_map(|api| match api {
@@ -583,12 +602,12 @@ impl FnAnalyzer<'_> {
                 members.push(withhold(base_err(reason)));
                 continue;
             }
+            let numbered_after_the_rest = inheritance
+                .bound
+                .get(&(base.concrete.clone(), concrete_ident))
+                .copied();
             match template_member_function(derived, member, make_ident(&ident), &cpp_name) {
-                Ok(_)
-                    if !inheritance
-                        .bound
-                        .contains(&(base.concrete.clone(), concrete_ident)) =>
-                {
+                Ok(_) if numbered_after_the_rest.is_none() => {
                     members.push(withhold(base_err(
                         InstantiationMemberWithheld::NotBoundOnInstantiation,
                     )));
@@ -612,14 +631,19 @@ impl FnAnalyzer<'_> {
                         },
                         CppFunctionKind::Method,
                     ));
-                    members.push(Member::Bind(
+                    let bind = Member::Bind(
                         ApiName::new_with_cpp_name(
                             derived.get_namespace(),
                             make_ident(&ident),
                             Some(cpp_name),
                         ),
                         fun,
-                    ));
+                    );
+                    if numbered_after_the_rest == Some(true) {
+                        numbered_last.push(bind);
+                    } else {
+                        members.push(bind);
+                    }
                 }
                 Err(ConvertErrorFromCpp::TemplateMemberWithDependentSignature) => {
                     members.push(withhold(base_err(
@@ -675,17 +699,38 @@ pub(super) fn instantiation_member_idents(
         .collect()
 }
 
+/// Whether two C++ spellings of a type are one spelling, apart from
+/// whitespace and a leading `::`.
+fn same_spelling(a: &str, b: &str) -> bool {
+    let tokens = |text: &str| {
+        text.trim_start()
+            .trim_start_matches("::")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    tokens(a) == tokens(b)
+}
+
 /// Each member of an instantiation which was bound on it, by its concrete
-/// type and identifier.
-fn bound_instantiation_members(apis: &ApiVec<FnPrePhase1>) -> HashSet<(QualifiedName, String)> {
+/// type and identifier, and whether it returns a reference with nothing to
+/// borrow from. Such a member was once refused, and so took no name on a
+/// derived class: it is numbered after the rest there, so that no name one of
+/// them had moves.
+fn bound_instantiation_members(
+    apis: &ApiVec<FnPrePhase1>,
+) -> HashMap<(QualifiedName, String), bool> {
     apis.iter()
         .filter_map(|api| match api {
             Api::Function { fun, analysis, .. }
                 if analysis.ignore_reason.is_ok() && analysis.externally_callable =>
             {
-                fun.self_ty
-                    .as_ref()
-                    .map(|self_ty| (self_ty.clone(), fun.ident.to_string()))
+                fun.self_ty.as_ref().map(|self_ty| {
+                    (
+                        (self_ty.clone(), fun.ident.to_string()),
+                        analysis.unbounded_reference_return.is_some(),
+                    )
+                })
             }
             _ => None,
         })
@@ -788,6 +833,7 @@ mod tests {
     fn base(template: &str, kind: InstantiationKind, is_public: bool) -> InstantiationBase {
         InstantiationBase {
             rendered: None,
+            spelling: None,
             template: Some(QualifiedName::new_from_cpp_name(template)),
             kind,
             is_public,
@@ -828,5 +874,14 @@ mod tests {
         for (base, expected) in cases {
             assert_eq!(members_of(&base, &instantiable), expected);
         }
+    }
+
+    #[test]
+    fn spellings_differing_in_whitespace_are_one() {
+        assert!(super::same_spelling("Point< 2 >", "Point<2>"));
+        assert!(super::same_spelling("::ns::Point<2>", "ns::Point<2>"));
+        assert!(super::same_spelling("A<B<1> >", "A<B<1>>"));
+        assert!(!super::same_spelling("Point<3>", "Point<2>"));
+        assert!(!super::same_spelling("Point<1 + 1>", "Point<2>"));
     }
 }

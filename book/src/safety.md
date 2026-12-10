@@ -10,6 +10,8 @@ You can optionally specify:
 
 within your `include_cpp!` macro invocation. If you do this, you are promising the Rust compiler that _all_ your C++ function calls are upholding the invariants which `rustc` expects, and thus each individual function is no longer `unsafe`.
 
+Some functions stay `unsafe` all the same, because what makes them so is a promise only the caller can keep: one which takes a raw pointer (see [references and pointers](references_etc.md#references-and-pointers)), and one which returns a reference with nothing to borrow from, such as a singleton accessor (see [references returned with nothing to borrow from](references_etc.md#references-returned-with-nothing-to-borrow-from)).
+
 See [`safety!`](https://docs.rs/autocxx/latest/autocxx/macro.safety.html) in the documentation for more details.
 
 ## Examples with and without `safety!(unsafe)`
