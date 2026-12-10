@@ -163,6 +163,8 @@ pub enum WhyNoSpecialMember {
     /// C++ withdraws a class's implicitly declared copy constructor once the
     /// class declares a move constructor.
     MoveConstructorDeclared,
+    /// Likewise once the class declares a move assignment operator.
+    MoveAssignmentDeclared,
     /// C++ declares this class's copy constructor as `T(T&)` rather than
     /// `T(const T&)`, because the named base or field has no copy constructor
     /// which accepts a const source. autocxx has no way to offer that shape:
@@ -250,6 +252,11 @@ impl WhyNoSpecialMember {
             Self::MoveConstructorDeclared => format!(
                 "C++ gives this type no {member}, because it declares a move constructor, which \
                  withdraws the copy constructor C++ would otherwise have declared implicitly."
+            ),
+            Self::MoveAssignmentDeclared => format!(
+                "C++ gives this type no {member}, because it declares a move assignment \
+                 operator, which withdraws the copy constructor C++ would otherwise have declared \
+                 implicitly."
             ),
             Self::ImplicitCopyConstructorIsNonConst { dependency } => format!(
                 "autocxx has not given this type a {member}. C++ declares one, but as \
@@ -655,18 +662,13 @@ pub(super) fn find_constructors_present(
             };
             // Whether the class's `T(const T&)` is certain to exist and be
             // callable: written out, public and taking `const T&`; or implicit
-            // in a class declaring no destructor, which leaves C++ deleting it
-            // only for a declared move assignment operator. A `= default`ed
+            // and not deleted, which the rules below decide. A `= default`ed
             // one may be deleted.
             let copy_serves_a_move = |const_copy_constructor: SpecialMemberFound| {
                 !const_volatile_copy_constructors.contains(&name.name)
                     && match find_explicit(ExplicitKind::ConstCopyConstructor) {
                         Some(ExplicitFound::UserDefined(CppVisibility::Public)) => true,
-                        None => {
-                            const_copy_constructor.exists_implicit()
-                                && find_explicit(ExplicitKind::Destructor).is_none()
-                                && find_explicit(ExplicitKind::MoveAssignmentOperator).is_none()
-                        }
+                        None => const_copy_constructor.exists_implicit(),
                         Some(_) => false,
                     }
             };
@@ -1315,7 +1317,7 @@ pub(super) fn find_constructors_present(
                 //
                 // The implicitly-declared or defaulted copy constructor for class T is defined as deleted if any of the following conditions are true:
                 // T is a union-like class and has a variant member with non-trivial copy constructor; // we don't support unions anyway
-                // T has a user-defined move constructor or move assignment operator (this condition only causes the implicitly-declared, not the defaulted, copy constructor to be deleted).
+                // T has a user-declared move constructor or move assignment operator (this condition only causes the implicitly-declared, not the defaulted, copy constructor to be deleted).
                 // T has non-static data members that cannot be copied (have deleted, inaccessible, or ambiguous copy constructors);
                 // T has direct or virtual base class that cannot be copied (has deleted, inaccessible, or ambiguous copy constructors);
                 // T has direct or virtual base class or a non-static data member with a deleted or inaccessible destructor;
@@ -1332,11 +1334,16 @@ pub(super) fn find_constructors_present(
                     if have_defaulted {
                         let blocker = if has_rvalue_reference_fields {
                             Some(WhyNoSpecialMember::RvalueReferenceField)
-                        // A user-declared move constructor deletes the
-                        // *implicitly declared* copy constructor, but not one
-                        // the user asked for with `= default`.
+                        // A user-declared move constructor or move
+                        // assignment operator deletes the *implicitly
+                        // declared* copy constructor, but not one the user
+                        // asked for with `= default`.
                         } else if !copy_is_defaulted && explicit_move.is_some() {
                             Some(WhyNoSpecialMember::MoveConstructorDeclared)
+                        } else if !copy_is_defaulted
+                            && find_explicit(ExplicitKind::MoveAssignmentOperator).is_some()
+                        {
+                            Some(WhyNoSpecialMember::MoveAssignmentDeclared)
                         } else {
                             first_dependency_lacking(&bases_items_found, |items_found| {
                                 [
