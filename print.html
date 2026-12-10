@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e4f89b6e.js";
+            window.path_to_searchindex_js = "searchindex-8ec3def0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1243,7 +1243,9 @@ can be owned, but a signature using it stays unbound: bindgen cannot name such
 an instantiation in a signature. <code>instantiable!</code> gives such a type <code>new()</code>
 and the member functions of its class template whose signatures do not depend
 on a template parameter, such as <code>int32_t size() const</code>; one which does, such
-as <code>Buffer&lt;N&gt; twice() const</code>, is left out with a note. bindgen reports no
+as <code>Buffer&lt;N&gt; twice() const</code>, is left out with a note. Its call and comparison
+operators are bound as on a class, as <code>call</code>, <code>operator_eq</code> and the like; a
+conversion operator is left out with a note. bindgen reports no
 member function of a class template with a template template parameter, so an
 instantiation of one gets none, and its documentation says so.</p>
 <p>These are refused, each with an error naming the directive:</p>
@@ -4574,7 +4576,9 @@ derived class’s <code>AsRef</code> impl for the base.</li>
 <p>A private or protected conversion operator, a conversion operator template and
 a conversion operator of a class template are neither bound nor noted; a pure
 virtual private or protected one still makes its class abstract. A Rust
-subclass cannot override a virtual conversion operator.</p>
+subclass cannot override a virtual conversion operator. On an <a href="#generic-templated-types"><code>instantiable!</code></a>
+instantiation of a class template with no type parameter, a conversion
+operator is left out with a note.</p>
 <h2 id="call-operators"><a class="header" href="#call-operators">Call operators</a></h2>
 <p>A public call operator is bound as a method called <code>call</code>:</p>
 <p><em>C++ header:</em></p>
@@ -4632,7 +4636,8 @@ a variadic one - saying why;</li>
 generic lambda has) and a call operator of a class template are neither bound
 nor noted, nor is the call operator of a lambda; a pure virtual private or
 protected one still makes its class abstract. A Rust subclass cannot
-override a virtual call operator.</p>
+override a virtual call operator. On an <a href="#generic-templated-types"><code>instantiable!</code></a> instantiation of a class
+template with no type parameter, a call operator is bound as on a class.</p>
 <h2 id="comparison-operators"><a class="header" href="#comparison-operators">Comparison operators</a></h2>
 <p>A public comparison operator is bound as a method named for its comparison:
 <code>operator==</code> is <code>operator_eq</code>, <code>operator!=</code> is <code>operator_ne</code>, <code>operator&lt;</code> is
@@ -4727,7 +4732,9 @@ function. To leave out one C++ declares and never defines, name it in
 <code>block_functions!("Version::operator&lt;")</code>.</p>
 <p>A private or protected comparison operator, a comparison operator template and
 a comparison operator of a class template are neither bound nor noted. A Rust
-subclass cannot override a virtual comparison operator.</p>
+subclass cannot override a virtual comparison operator. On an <a href="#generic-templated-types"><code>instantiable!</code></a>
+instantiation of a class template with no type parameter, a comparison operator
+is bound as on a class.</p>
 <h2 id="member-function-templates"><a class="header" href="#member-function-templates">Member function templates</a></h2>
 <pre><code class="language-cpp">class Sloth {
 public:

@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e4f89b6e.js";
+            window.path_to_searchindex_js = "searchindex-8ec3def0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -843,7 +843,9 @@ can be owned, but a signature using it stays unbound: bindgen cannot name such
 an instantiation in a signature. <code>instantiable!</code> gives such a type <code>new()</code>
 and the member functions of its class template whose signatures do not depend
 on a template parameter, such as <code>int32_t size() const</code>; one which does, such
-as <code>Buffer&lt;N&gt; twice() const</code>, is left out with a note. bindgen reports no
+as <code>Buffer&lt;N&gt; twice() const</code>, is left out with a note. Its call and comparison
+operators are bound as on a class, as <code>call</code>, <code>operator_eq</code> and the like; a
+conversion operator is left out with a note. bindgen reports no
 member function of a class template with a template template parameter, so an
 instantiation of one gets none, and its documentation says so.</p>
 <p>These are refused, each with an error naming the directive:</p>
