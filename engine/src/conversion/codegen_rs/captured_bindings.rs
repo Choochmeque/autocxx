@@ -395,12 +395,12 @@ fn rename_in<T: ToTokens>(
     idents_in(node.to_token_stream(), &mut taken);
     let mut renames = HashMap::new();
     for name in captured.names {
-        let mut renamed = format!("autocxx_{name}");
-        while capturing.contains(&renamed) || taken.contains(&renamed) {
-            renamed.push('_');
+        let mut fresh = format!("autocxx_{name}");
+        while capturing.contains(&fresh) || taken.contains(&fresh) {
+            fresh.push('_');
         }
-        taken.insert(renamed.clone());
-        renames.insert(name, Ident::new(&renamed, proc_macro2::Span::call_site()));
+        taken.insert(fresh.clone());
+        renames.insert(name, Ident::new(&fresh, proc_macro2::Span::call_site()));
     }
     visit(&mut Rename(&renames), node);
 }
@@ -529,13 +529,13 @@ fn rewrite_macro_tokens(
     for (i, token) in tokens.iter().enumerate() {
         out.push(match token {
             TokenTree::Ident(ident) => match renames.get(&ident.to_string()) {
-                Some(renamed)
+                Some(replacement)
                     if reads_binding(&tokens, i)
                         && !(named_arguments && is_named_argument(&tokens, i)) =>
                 {
-                    let mut renamed = renamed.clone();
-                    renamed.set_span(ident.span());
-                    TokenTree::Ident(renamed)
+                    let mut replacement = replacement.clone();
+                    replacement.set_span(ident.span());
+                    TokenTree::Ident(replacement)
                 }
                 _ => token.clone(),
             },
@@ -616,8 +616,8 @@ fn rewrite_format_string(
                     chars.next();
                 }
                 match renames.get(&argument) {
-                    Some(renamed) if !named.contains(&argument) => {
-                        out.push_str(&renamed.to_string());
+                    Some(replacement) if !named.contains(&argument) => {
+                        out.push_str(&replacement.to_string());
                         changed = true;
                     }
                     _ => out.push_str(&argument),

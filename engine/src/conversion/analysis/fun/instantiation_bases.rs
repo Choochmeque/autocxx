@@ -597,7 +597,7 @@ impl FnAnalyzer<'_> {
             }
             .unwrap_or_else(|| ideal_rust_name(ident.clone(), Some(&cpp_name)));
             let lookup_name = template_member_lookup_name(member);
-            let withheld = if inheritance.declared.contains(&lookup_name) {
+            let withheld_for = if inheritance.declared.contains(&lookup_name) {
                 Some(InstantiationMemberWithheld::Hidden)
             } else if !inheritance.unique {
                 Some(InstantiationMemberWithheld::AmbiguousSubobject)
@@ -618,7 +618,7 @@ impl FnAnalyzer<'_> {
                 base: base.base.clone(),
                 reason,
             };
-            if let Some(reason) = withheld {
+            if let Some(reason) = withheld_for {
                 members.push(withhold(base_err(reason)));
                 continue;
             }

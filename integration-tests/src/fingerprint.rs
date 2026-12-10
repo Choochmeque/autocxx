@@ -712,17 +712,19 @@ fn env_value_parts(name: &OsStr, value: &OsStr, target_dir: &Path) -> Vec<(&'sta
     }
     std::env::split_paths(value)
         .map(|entry| {
-            match entry
+            entry
                 .strip_prefix(target_dir)
                 .ok()
                 .filter(|_| target_dir.is_absolute())
-            {
-                Some(inside) => (
-                    "env entry in target dir",
-                    relative_name(Path::new(""), inside),
-                ),
-                None => ("env entry", entry.as_os_str().as_encoded_bytes().to_vec()),
-            }
+                .map_or_else(
+                    || ("env entry", entry.as_os_str().as_encoded_bytes().to_vec()),
+                    |inside| {
+                        (
+                            "env entry in target dir",
+                            relative_name(Path::new(""), inside),
+                        )
+                    },
+                )
         })
         .collect()
 }
