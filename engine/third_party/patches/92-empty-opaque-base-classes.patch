@@ -1,0 +1,295 @@
+Subject: Give an empty base class bindgen cannot see into no field
+
+An empty base class takes no room in the class deriving from it: given
+`struct E {}; struct D : E { int n; };` every ABI puts `n` at offset 0 and
+makes `D` four bytes. bindgen leaves such a base out of the struct when the
+sizedness analysis finds it zero-sized. That analysis answers from the layout
+alone for an opaque type, though, and the layout of an empty class is one
+byte, so an empty base which is opaque gets a one-byte field. `n` moves to
+offset 4 and `D` comes out eight bytes. A base is opaque that way when it is
+named with `--opaque-type` or the `opaque` annotation, and also when bindgen
+cannot write it at all: `std::true_type` is `std::integral_constant<bool,
+true>`, whose non-type argument makes it a blob of its layout, so
+`struct S : std::true_type { int n; };` is written eight bytes wide with no
+option asked for.
+
+The base-extent check sees it. The first member starts where the bases start,
+before the end of the fields written for them, and that is the arm written for
+a `[[no_unique_address]]` member overlapping the bases, which leaves them as
+they were and logs that the layout is wrong.
+
+In that arm, when the first member starts exactly where the bases start and
+every base which would get a field holds no data, write no field for them.
+That is what an empty base bindgen can see into already gets. The bases are
+still reported through `denote_base_class`, with no field name.
+
+Whether a base holds no data is asked of its class definition where bindgen
+has one parsed in full: no data members, no virtual functions or virtual bases
+and only bases which hold no data themselves. A type bindgen knows only by its
+layout has no definition to ask, and neither does a class template
+specialization, whose definition may be the primary template's or one written
+for it. For those the answer comes from the first member. Two subobjects share
+an address only where one of them takes no room, which only an empty class
+subobject can, so a first member which cannot be one leaves no byte where the
+bases start for a base to hold data in. A member of arithmetic, enumeration,
+pointer, reference or non-empty array type qualifies; one of class type
+qualifies only where its own definition has data; one bindgen knows only by
+its layout does not. Nor does a bitfield, because the offset taken for its allocation unit is
+its first bit rounded down to the unit's alignment: after `struct B { char c;
+}` a bitfield starts at bit 8 and its unit at 0, which would read as a base
+with no room. Where the evidence is missing the bases are left as they were.
+
+Nothing here models an ABI. The offsets are the ones clang reported, and the
+emptiness is the class's own. An empty base which the target does give a byte -
+MSVC gives one to the second of two empty bases unless the class says
+`__declspec(empty_bases)` - puts the first member after the bases rather than
+on them, so this arm is not reached and the fields stay. An empty base which
+is over-aligned keeps its alignment through the struct's explicit alignment,
+as it does where bindgen can see that it is empty.
+
+Two shapes stay as they were. A base bindgen has no definition for, followed
+by a first member of a class type which may be empty or which it has no
+definition for either, still gets its field. And a `[[no_unique_address]]`
+member of an empty class still overlaps nothing in the struct written here;
+that is https://github.com/rust-lang/rust-bindgen/issues/3438.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 6ebda16..547990d 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1583,7 +1583,8 @@ pub struct BaseClassInfo<'a> {
+ 
+     /// The field generated to store the base subobject, where one was
+     /// generated. `None` says the base exists in C++ but occupies no field:
+-    /// it is virtual, or bindgen found it zero-sized.
++    /// it is virtual, bindgen found it zero-sized, or it holds no data and the
++    /// target gave it no bytes.
+     pub field_name: Option<&'a str>,
+ 
+     /// Which specialization of which class template the base is, where it is
+diff --git a/codegen/impl_partialeq.rs b/codegen/impl_partialeq.rs
+index 62707e2..3e25430 100644
+--- a/codegen/impl_partialeq.rs
++++ b/codegen/impl_partialeq.rs
+@@ -1,3 +1,4 @@
++use super::BaseFields;
+ use crate::ir::comp::{CompInfo, CompKind, Field, FieldMethods};
+ use crate::ir::context::BindgenContext;
+ use crate::ir::item::{IsOpaque, Item};
+@@ -10,7 +11,7 @@ pub(crate) fn gen_partialeq_impl(
+     comp_info: &CompInfo,
+     item: &Item,
+     ty_for_impl: &proc_macro2::TokenStream,
+-    opaque_bases: bool,
++    bases: BaseFields,
+ ) -> Option<proc_macro2::TokenStream> {
+     let mut tokens = vec![];
+ 
+@@ -26,11 +27,11 @@ pub(crate) fn gen_partialeq_impl(
+     } else {
+         // The bases are one field of bytes rather than a field each, because
+         // the target left them less room than their own types take up.
+-        if opaque_bases {
++        if bases == BaseFields::Opaque {
+             tokens.push(quote! {
+                 self.__bindgen_bases == other.__bindgen_bases
+             });
+-        } else {
++        } else if bases == BaseFields::Each {
+             for base in comp_info.base_members() {
+                 if !base.requires_storage(ctx) {
+                     continue;
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 47f74e5..3a00507 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -1701,6 +1701,125 @@ fn wrap_union_field_if_needed(
+     }
+ }
+ 
++/// Whether bindgen can tell that the class `ty` is empty: no data members, no
++/// virtual functions, no virtual bases, and only bases which are empty
++/// themselves. `None` where there is no class definition to ask, which is the
++/// case for a type known only by its layout and for a class template
++/// specialization, whose definition may be the primary template's or one of
++/// its own; and where the definition was not parsed in full, which is what
++/// makes a class opaque whether or not it was asked to be.
++fn is_empty_class(
++    ctx: &BindgenContext,
++    ty: TypeId,
++    visiting: &mut HashSet<ItemId>,
++) -> Option<bool> {
++    let item = ty
++        .into_resolver()
++        .through_type_refs()
++        .through_type_aliases()
++        .resolve(ctx);
++    let ty = item.as_type()?;
++    let TypeKind::Comp(ref info) = *ty.kind() else {
++        return None;
++    };
++    if info.kind() == CompKind::Union {
++        return Some(false);
++    }
++    if info.is_forward_declaration() ||
++        info.is_opaque(ctx, &ty.layout(ctx)) ||
++        !visiting.insert(item.id())
++    {
++        return None;
++    }
++    // `has_own_virtual_method` is set by a virtual base as well.
++    let mut empty =
++        Some(info.fields().is_empty() && !info.has_own_virtual_method());
++    for base in info.base_members() {
++        if empty == Some(false) {
++            break;
++        }
++        match is_empty_class(ctx, base.ty, visiting) {
++            Some(true) => {}
++            Some(false) => empty = Some(false),
++            None => empty = None,
++        }
++    }
++    visiting.remove(&item.id());
++    empty
++}
++
++/// Whether a member of type `ty` is one which no other subobject can share an
++/// address with. Only a class type can be a potentially-overlapping subobject
++/// - a `[[no_unique_address]]` member - and only an empty one takes no room,
++/// so anything but a class which could be empty qualifies.
++fn cannot_share_its_address(ctx: &BindgenContext, ty: TypeId) -> bool {
++    let item = ty
++        .into_resolver()
++        .through_type_refs()
++        .through_type_aliases()
++        .resolve(ctx);
++    match item.as_type().map(Type::kind) {
++        Some(
++            TypeKind::Int(..) |
++            TypeKind::Float(..) |
++            TypeKind::Complex(..) |
++            TypeKind::Enum(..) |
++            TypeKind::Pointer(..) |
++            TypeKind::Reference(..) |
++            TypeKind::NullPtr |
++            TypeKind::Vector(..),
++        ) => true,
++        Some(TypeKind::Array(_, len)) => *len > 0,
++        Some(TypeKind::Comp(..)) => {
++            is_empty_class(ctx, ty, &mut HashSet::default()) == Some(false)
++        }
++        _ => false,
++    }
++}
++
++/// Whether the bases of `comp` which would get a field hold no data at all,
++/// given that the target puts the first member at `bases_start`, where the
++/// bases start.
++///
++/// A base bindgen can see into is asked directly. One it cannot is known to
++/// hold no data only through the member: two subobjects may share an address
++/// only where one of them takes no room, which an empty class subobject alone
++/// does, so a first member which cannot be one leaves no byte at
++/// `bases_start` for a base to hold data in. That is not so for a member
++/// which may itself be empty, and a bitfield's offset says where its bits
++/// start rather than its allocation unit.
++fn bases_hold_no_data(
++    ctx: &BindgenContext,
++    comp: &CompInfo,
++    bases_start: usize,
++) -> bool {
++    let first_member_takes_room = match comp.fields().first() {
++        Some(Field::DataMember(data)) => {
++            data.offset() == Some(bases_start * 8) &&
++                cannot_share_its_address(ctx, data.ty())
++        }
++        Some(Field::Bitfields(..)) | None => false,
++    };
++    comp.base_members()
++        .iter()
++        .filter(|base| base.requires_storage(ctx))
++        .all(|base| {
++            is_empty_class(ctx, base.ty, &mut HashSet::default())
++                .unwrap_or(first_member_takes_room)
++        })
++}
++
++/// How the fields a struct holds its base classes in are written.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum BaseFields {
++    /// A field of its own type for each base which needs storage.
++    Each,
++    /// One opaque field spanning the bytes the bases occupy.
++    Opaque,
++    /// No field: the bases hold no data.
++    None,
++}
++
+ /// The item whose layout the Rust type written for a field actually has.
+ ///
+ /// Usually that is the type the field was declared with, but not when a
+@@ -3503,6 +3622,8 @@ impl CodeGenerator for CompInfo {
+         // How many bytes the base classes occupy, where they had to become one
+         // opaque field rather than a field each; see below.
+         let mut opaque_bases = None;
++        // Whether the base classes hold no data and get no field at all.
++        let mut empty_bases = false;
+ 
+         if !is_opaque {
+             if item.has_vtable_ptr(ctx) {
+@@ -3613,6 +3734,19 @@ impl CodeGenerator for CompInfo {
+                             );
+                             Some(bytes)
+                         }
++                        // Bases with nothing in them, which the target gave
++                        // no bytes at all - the empty base optimisation - and
++                        // which have a field here only because bindgen could
++                        // not see that they are empty: an opaque class, or a
++                        // type it knows only by its layout. They get no field,
++                        // as an empty base bindgen can see into already gets
++                        // none.
++                        None if start == bases_start &&
++                            bases_hold_no_data(ctx, self, bases_start) =>
++                        {
++                            empty_bases = true;
++                            None
++                        }
+                         None => {
+                             warn!(
+                                 "The target overlaps a member of \
+@@ -3640,6 +3774,7 @@ impl CodeGenerator for CompInfo {
+             // nothing there either, its emitted fields being laid out at
+             // offsets this tracker does not model.
+             let bases_padding = if opaque_bases.is_none() &&
++                !empty_bases &&
+                 bases_end < declared_bases_end
+             {
+                 members_start
+@@ -3650,8 +3785,9 @@ impl CodeGenerator for CompInfo {
+             };
+ 
+             for base in self.base_members() {
+-                let requires_storage =
+-                    base.requires_storage(ctx) && opaque_bases.is_none();
++                let requires_storage = base.requires_storage(ctx) &&
++                    opaque_bases.is_none() &&
++                    !empty_bases;
+                 // Reported before the skip below, which is the only mention a
+                 // base with no storage would otherwise get anywhere.
+                 // `through_type_refs` so that the id names what the field
+@@ -4560,7 +4696,13 @@ impl CodeGenerator for CompInfo {
+                 self,
+                 item,
+                 &ty_for_impl,
+-                opaque_bases.is_some(),
++                if opaque_bases.is_some() {
++                    BaseFields::Opaque
++                } else if empty_bases {
++                    BaseFields::None
++                } else {
++                    BaseFields::Each
++                },
+             ) {
+                 let partialeq_bounds = {
+                     let mut predicates: Vec<proc_macro2::TokenStream> =
