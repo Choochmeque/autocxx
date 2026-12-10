@@ -9,8 +9,9 @@
 //! A `std::vector` of a class, and what `cxx`'s `CxxVector` support asks of
 //! the class: its C++ moves elements and destroys them.
 
+use crate::code_checkers::make_string_finder;
 use autocxx_integration_tests::{
-    run_test, run_test_ex, run_test_expect_fail_with_error, run_test_expect_fail_with_error_ex,
+    directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error,
 };
 use indoc::indoc;
 use quote::quote;
@@ -278,6 +279,19 @@ fn test_vector_of_unsupported_class_returned_is_refused() {
             "fx_Item() {} fx_Item(fx_Item&&) {} [[deprecated(\"x\")]] ~fx_Item() {}",
             "is moved or destroyed by a [[deprecated]] member",
         ),
+        (
+            "fx_Item() {} fx_Item& operator=(fx_Item&&) = delete;",
+            "has no move constructor anyone may call",
+        ),
+        (
+            "fx_Item() {} private: fx_Item& operator=(fx_Item&&) { return *this; }",
+            "has no move constructor anyone may call",
+        ),
+        (
+            "fx_Item() {} ~fx_Item() {} fx_Item& operator=(const fx_Item&) { return *this; } \
+             fx_Item& operator=(fx_Item&&) { return *this; }",
+            "has no move constructor anyone may call",
+        ),
     ] {
         let hdr = format!(
             "#include <vector>\n\
@@ -414,32 +428,225 @@ const ASSIGNED: &str = indoc! {"
 "};
 
 /// The destructor keeps C++ from declaring a move constructor, and the
-/// declared move assignment operator, which autocxx does not see, deletes
-/// the implicit copy constructor. So the implicit copy constructor of a class
-/// declaring a destructor does not stand in for a move.
+/// declared move assignment operator deletes the implicit copy constructor,
+/// so the class binds with neither and a vector of it is refused.
 #[test]
 fn test_class_with_move_assignment_and_destructor() {
-    run_test_ex(
-        "",
-        ASSIGNED,
-        quote! {},
-        quote! {
-            generate!("fx_Assigned")
-            block_constructors!("fx_Assigned")
-        },
-        None,
-        None,
-        None,
-    );
-    run_test_expect_fail_with_error_ex(
+    run_test("", ASSIGNED, quote! {}, &["fx_Assigned"], &[]);
+    run_test_expect_fail_with_error(
         "",
         &format!("{ASSIGNED}std::vector<fx_Assigned> fx_assigned_items();\n"),
         quote! {},
+        &["fx_Assigned", "fx_assigned_items"],
+        &[],
+        "has no move constructor anyone may call",
+    );
+}
+
+/// A class declaring a destructor and nothing else has no move constructor,
+/// and C++ moves it with its implicit copy constructor, which nothing
+/// deletes. Alongside it, the same with a polymorphic base whose copy
+/// constructor is protected, and with a base declaring only a virtual
+/// destructor.
+#[test]
+fn test_vector_of_class_declaring_a_destructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <vector>
+        class fx_Item {
+        public:
+            explicit fx_Item(uint32_t v) : v_(v) {}
+            ~fx_Item() {}
+            uint32_t value() const { return v_; }
+        private:
+            uint32_t v_;
+        };
+        class fx_Base {
+        public:
+            virtual ~fx_Base() {}
+        protected:
+            fx_Base() {}
+            fx_Base(const fx_Base&) {}
+        };
+        class fx_Derived : public fx_Base {
+        public:
+            fx_Derived() {}
+            ~fx_Derived() override {}
+        };
+        class fx_Plain {
+        public:
+            virtual ~fx_Plain() {}
+        };
+        class fx_Leaf : public fx_Plain {
+        public:
+            fx_Leaf() {}
+            ~fx_Leaf() override {}
+        };
+        inline std::vector<fx_Item> fx_items() { return {fx_Item(1), fx_Item(2)}; }
+        inline std::vector<fx_Derived> fx_derived() { return std::vector<fx_Derived>(2); }
+        inline std::vector<fx_Leaf> fx_leaves() { return std::vector<fx_Leaf>(3); }
+    "};
+    run_test(
+        "",
+        hdr,
         quote! {
-            generate!("fx_Assigned")
-            generate!("fx_assigned_items")
-            block_constructors!("fx_Assigned")
+            let v = ffi::fx_items();
+            assert_eq!(v.len(), 2);
+            assert_eq!(v.get(1).expect("two elements").value(), 2);
+            assert_eq!(ffi::fx_derived().len(), 2);
+            assert_eq!(ffi::fx_leaves().len(), 3);
         },
+        &[
+            "fx_Item",
+            "fx_Derived",
+            "fx_Leaf",
+            "fx_items",
+            "fx_derived",
+            "fx_leaves",
+        ],
+        &[],
+    );
+}
+
+/// A declared copy assignment operator withdraws the implicit move
+/// constructor and leaves the implicit copy constructor, which moves the
+/// class; so does it beside a declared destructor.
+#[test]
+fn test_vector_of_class_declaring_copy_assignment() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <vector>
+        class fx_Assigned {
+        public:
+            explicit fx_Assigned(uint32_t v) : v_(v) {}
+            fx_Assigned& operator=(const fx_Assigned& other) {
+                v_ = other.v_;
+                return *this;
+            }
+            uint32_t value() const { return v_; }
+        private:
+            uint32_t v_;
+        };
+        class fx_Both {
+        public:
+            explicit fx_Both(uint32_t v) : v_(v) {}
+            ~fx_Both() {}
+            fx_Both& operator=(const fx_Both& other) {
+                v_ = other.v_;
+                return *this;
+            }
+            uint32_t value() const { return v_; }
+        private:
+            uint32_t v_;
+        };
+        inline std::vector<fx_Assigned> fx_assigned() { return {fx_Assigned(3), fx_Assigned(4)}; }
+        inline std::vector<fx_Both> fx_both() { return {fx_Both(5), fx_Both(6), fx_Both(7)}; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let assigned = ffi::fx_assigned();
+            assert_eq!(assigned.get(1).expect("two elements").value(), 4);
+            let both = ffi::fx_both();
+            assert_eq!(both.len(), 3);
+            assert_eq!(both.get(2).expect("three elements").value(), 7);
+        },
+        &["fx_Assigned", "fx_Both", "fx_assigned", "fx_both"],
+        &[],
+    );
+}
+
+const MOVE_ASSIGNED: &str = indoc! {"
+    #include <cstdint>
+    #include <vector>
+    struct fx_MoveAssigned {
+        fx_MoveAssigned& operator=(fx_MoveAssigned&&) = default;
+        uint32_t value() const { return 9; }
+    };
+    inline uint32_t fx_value_of(const fx_MoveAssigned& m) { return m.value(); }
+"};
+
+/// A declared move assignment operator deletes the implicit copy constructor
+/// and withdraws the implicit move constructor, so the class binds with
+/// neither, says why, and a vector of it is refused.
+#[test]
+fn test_class_declaring_only_move_assignment() {
+    run_test_ex(
+        "",
+        MOVE_ASSIGNED,
+        quote! {
+            let m = ffi::fx_MoveAssigned::new().within_unique_ptr();
+            assert_eq!(ffi::fx_value_of(&m), 9);
+        },
+        directives_from_lists(&["fx_MoveAssigned", "fx_value_of"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "C++ gives this type no copy constructor, because it declares a move assignment \
+             operator, which withdraws the copy constructor C++ would otherwise have declared \
+             implicitly."
+                .to_string(),
+        ])),
+        None,
+    );
+    run_test_expect_fail_with_error(
+        "",
+        &format!("{MOVE_ASSIGNED}std::vector<fx_MoveAssigned> fx_move_assigned_items();\n"),
+        quote! {},
+        &["fx_MoveAssigned", "fx_move_assigned_items"],
+        &[],
+        "has no move constructor anyone may call",
+    );
+}
+
+/// An `operator=` from another type is no copy or move assignment operator and
+/// withdraws nothing; one from a typedef of the class is one.
+#[test]
+fn test_assignment_from_another_type_or_through_a_typedef() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <vector>
+        class fx_FromInt {
+        public:
+            fx_FromInt() : v_(0) {}
+            fx_FromInt& operator=(uint32_t v) {
+                v_ = v;
+                return *this;
+            }
+            uint32_t value() const { return v_; }
+        private:
+            uint32_t v_;
+        };
+        inline std::vector<fx_FromInt> fx_from_int() { return std::vector<fx_FromInt>(2); }
+        inline uint32_t fx_take(fx_FromInt f) { return f.value() + 1; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::fx_from_int().len(), 2);
+            assert_eq!(ffi::fx_take(ffi::fx_FromInt::new().within_unique_ptr()), 1);
+        },
+        &["fx_FromInt", "fx_from_int", "fx_take"],
+        &[],
+    );
+    let aliased = indoc! {"
+        #include <vector>
+        class fx_Aliased;
+        typedef fx_Aliased fx_Alias;
+        class fx_Aliased {
+        public:
+            fx_Aliased() {}
+            fx_Aliased& operator=(fx_Alias&&) = delete;
+        };
+        std::vector<fx_Aliased> fx_aliased_items();
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        aliased,
+        quote! {},
+        &["fx_Aliased", "fx_aliased_items"],
+        &[],
         "has no move constructor anyone may call",
     );
 }

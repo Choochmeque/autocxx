@@ -52806,6 +52806,54 @@ fn test_copy_and_move_constructor_moveit() {
     run_test("", hdr, rs, &["A"], &[]);
 }
 
+/// A class declaring a copy assignment operator, and a class holding one, keep
+/// the move autocxx synthesizes: C++ declares neither a move constructor, and
+/// `std::move` selects the copy constructor in its place.
+#[test]
+fn test_class_declaring_copy_assignment_moves_by_copy() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_CopyAssigned {
+            fx_CopyAssigned& operator=(const fx_CopyAssigned& other) {
+                v = other.v;
+                return *this;
+            }
+            uint32_t v = 1;
+        };
+        struct fx_HoldsCopyAssigned {
+            fx_CopyAssigned m;
+            uint32_t w = 2;
+        };
+        inline uint32_t fx_take(fx_CopyAssigned c) { return c.v; }
+        inline uint32_t fx_take_holder(fx_HoldsCopyAssigned h) { return h.w + h.m.v; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::fx_take(ffi::fx_CopyAssigned::new().within_unique_ptr()), 1);
+        assert_eq!(
+            ffi::fx_take_holder(ffi::fx_HoldsCopyAssigned::new().within_unique_ptr()),
+            3
+        );
+        moveit! {
+            let a = ffi::fx_CopyAssigned::new();
+        }
+        moveit! {
+            let _b = autocxx::moveit::new::mov(a);
+        }
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_CopyAssigned",
+            "fx_HoldsCopyAssigned",
+            "fx_take",
+            "fx_take_holder",
+        ],
+        &[],
+    );
+}
+
 #[test]
 fn test_uniqueptr_moveit() {
     let hdr = indoc! {"
