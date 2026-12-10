@@ -13,6 +13,7 @@ use crate::code_checkers::{
 };
 use autocxx_integration_tests::{
     directives_from_lists, do_run_test_manual, make_msvc_warning_scope, run_test, run_test_ex,
+    run_test_expect_fail_with_error_ex,
 };
 use indoc::indoc;
 use proc_macro2::Span;
@@ -1084,5 +1085,138 @@ fn test_omit_default_arguments_beside_overloads_of_matching_types() {
             ]),
         ])),
         None,
+    );
+}
+
+/// Whether a form takes a `callback!` directive is decided for that form
+/// alone: a form leaving out the callback says nothing of a form of the
+/// same name in another class or namespace which keeps it.
+#[test]
+fn test_omit_default_arguments_callback_directive_per_form() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*sink_t)(void*, int32_t);
+        struct A {
+            static int32_t f(int32_t v, sink_t cb = nullptr, void* data = nullptr) {
+                if (cb) {
+                    cb(data, v);
+                }
+                return v;
+            }
+        };
+        struct B {
+            static int32_t f(sink_t cb, void* data, int32_t x = 1, int32_t y = 2) {
+                cb(data, x + y);
+                return x + y;
+            }
+        };
+        namespace na {
+        inline int32_t g(int32_t v, sink_t cb = nullptr, void* data = nullptr) {
+            if (cb) {
+                cb(data, v);
+            }
+            return v;
+        }
+        }
+        namespace nb {
+        inline int32_t g(sink_t cb, void* data, int32_t x = 1, int32_t y = 2) {
+            cb(data, x + y);
+            return x + y;
+        }
+        }
+    "};
+    let rs = quote! {
+        let seen = ::std::cell::Cell::new(0);
+        assert_eq!(ffi::A::f_omit2(5), 5);
+        assert_eq!(ffi::B::f_omit2(|v| seen.set(seen.get() + v)), 3);
+        assert_eq!(seen.get(), 3);
+        assert_eq!(ffi::na::g_omit2(5), 5);
+        assert_eq!(ffi::nb::g_omit2(|v| seen.set(seen.get() + v)), 3);
+        assert_eq!(seen.get(), 6);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("A")
+            generate!("B")
+            generate!("na::g")
+            generate!("nb::g")
+            callback!("A::f", scope = call, callback = "cb", context = "data")
+            callback!("B::f", scope = call, callback = "cb", context = "data")
+            callback!("na::g", scope = call, callback = "cb", context = "data")
+            callback!("nb::g", scope = call, callback = "cb", context = "data")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A function refused for a parameter it has a default for keeps the forms
+/// leaving that parameter out, and a `callback!` directive is obeyed by the
+/// form taking the closure; a form leaving out everything the directive
+/// pairs is bound without it.
+#[test]
+fn test_omit_default_arguments_callback_directive_on_a_refused_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*sink_t)(void*, int32_t);
+        inline int32_t f(int32_t v, sink_t cb = nullptr, void* data = nullptr, long double extra = 0.0L) {
+            if (cb) {
+                cb(data, v);
+            }
+            return v + static_cast<int32_t>(extra);
+        }
+    "};
+    let rs = quote! {
+        let seen = ::std::cell::Cell::new(0);
+        assert_eq!(ffi::f_omit1(7, |v| seen.set(seen.get() + v)), 7);
+        assert_eq!(seen.get(), 7);
+        assert_eq!(ffi::f_omit3(8), 8);
+        assert_eq!(seen.get(), 7);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("f")
+            callback!("f", scope = call, callback = "cb", context = "data")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("f_omit2"),
+            make_string_finder(vec!["callback! directive".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A `callback!` directive naming a function no binding of which can take
+/// the closure stays a build error, although a form leaving out the callback
+/// exists.
+#[test]
+fn test_omit_default_arguments_callback_directive_obeyed_by_no_form() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*sink_t)(void*, int32_t);
+        inline int32_t f(int32_t v, long double unused = 0.0L, sink_t cb = nullptr, void* data = nullptr) {
+            if (cb) {
+                cb(data, v);
+            }
+            return v + static_cast<int32_t>(unused);
+        }
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("f")
+            callback!("f", scope = call, callback = "cb", context = "data")
+        },
+        "The 'callback' directive for 'f' reaches f, which autocxx did not bind",
     );
 }
