@@ -763,29 +763,27 @@ impl UnindexedParseCallbackResults {
                 let mut bases = BaseClasses::default();
                 for base in reported {
                     bases.any_virtual |= base.is_virtual;
-                    match self.qualified_name(base.base) {
-                        Some(name) => bases.named.push(BaseClass {
+                    if let Some(name) = self.qualified_name(base.base) {
+                        bases.named.push(BaseClass {
                             name,
                             is_virtual: base.is_virtual,
                             is_public: base.is_public,
-                        }),
-                        None => {
-                            bases.any_unnamed = true;
-                            match &base.instantiation {
-                                Some(instantiation) => {
-                                    bases.instantiations.push(InstantiationBase {
-                                        rendered: instantiation.rendered.clone(),
-                                        spelling: instantiation.spelling.clone(),
-                                        template: instantiation
-                                            .template
-                                            .and_then(|template| self.qualified_name(template)),
-                                        kind: instantiation.kind,
-                                        is_public: base.is_public,
-                                        is_virtual: base.is_virtual,
-                                    });
-                                }
-                                None => bases.any_unnamed_other = true,
-                            }
+                        });
+                    } else {
+                        bases.any_unnamed = true;
+                        if let Some(instantiation) = &base.instantiation {
+                            bases.instantiations.push(InstantiationBase {
+                                rendered: instantiation.rendered.clone(),
+                                spelling: instantiation.spelling.clone(),
+                                template: instantiation
+                                    .template
+                                    .and_then(|template| self.qualified_name(template)),
+                                kind: instantiation.kind,
+                                is_public: base.is_public,
+                                is_virtual: base.is_virtual,
+                            });
+                        } else {
+                            bases.any_unnamed_other = true;
                         }
                     }
                 }
