@@ -48795,10 +48795,8 @@ fn test_concrete_typedef_of_erased_alias_still_generated() {
     // a code checker; actually *calling* take() through the opaque
     // typedef currently trips the wrapper cast mismatch tracked as
     // upstream google/autocxx#1302, so the build step is skipped.
-    // get_conc() is deliberately NOT in the allowlist: returning a
-    // reference from a function with no reference parameters has never
-    // been generatable (no lifetime to elide), and explicitly
-    // requesting it is a hard error per google/autocxx#1269.
+    // get_conc() is deliberately NOT in the allowlist: it is not what this
+    // test is about.
     struct FindConcreteAndTake;
     impl CodeCheckerFns for FindConcreteAndTake {
         fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
@@ -68739,13 +68737,12 @@ fn test_generate_nested_class_with_methods_by_flattened_name() {
     );
 }
 
-/// A reference return whose lifetime can't be elided from any parameter is
-/// declined with a diagnostic, rather than emitted for rustc to reject with
-/// "missing lifetime specifier". This is the guard which keeps
-/// google/autocxx#1370 from arising: with no reference parameter there is
-/// nothing for the returned reference to borrow from.
+/// A reference return with no reference parameter has nothing to borrow
+/// from, so the lifetime is written out for the caller to choose rather than
+/// left for rustc to reject with "missing lifetime specifier", which is how
+/// google/autocxx#1370 arose. The function is `unsafe` for it.
 #[test]
-fn test_reference_return_with_no_reference_parameter_declined() {
+fn test_reference_return_with_no_reference_parameter_is_unsafe() {
     let hdr = indoc! {"
         template <typename T> class fx_Inner1 { public: T held; };
         class fx_Held1 { public: int a = 1; };
@@ -68754,16 +68751,22 @@ fn test_reference_return_with_no_reference_parameter_declined() {
             return b;
         }
     "};
-    run_test_expect_fail_with_error_ex(
+    run_test_ex(
         "",
         hdr,
-        quote! {},
+        quote! {
+            let _inner = unsafe { ffi::fx_get_global1() };
+        },
         quote! {
             generate!("fx_Held1")
             concrete!("fx_Inner1<fx_Held1>", fx_Inner1_fx_Held1)
             generate!("fx_get_global1")
         },
-        "NoMutableInputReference",
+        None,
+        Some(make_rust_code_finder(vec![quote! {
+            unsafe fn fx_get_global1<'a>()
+        }])),
+        None,
     );
 }
 
@@ -68793,6 +68796,362 @@ fn test_reference_return_with_several_reference_parameters_declined() {
             generate!("fx_get_inner2")
         },
         "MultipleMutableInputReferences",
+    );
+}
+
+/// The singleton accessor: a static member function returning a mutable
+/// reference with no reference parameter. Two calls would hand Rust two
+/// `&mut` to one object, so it is `unsafe` even under `safety!(unsafe_ffi)`,
+/// and what the caller promises is written on it.
+#[test]
+fn test_singleton_mutable_reference_return() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace sgl_ns {
+            class Registry {
+            public:
+                static Registry& instance() {
+                    static Registry r;
+                    return r;
+                }
+                static Registry& instance(uint32_t start) {
+                    instance().n_ = start;
+                    return instance();
+                }
+                static const Registry& view() { return instance(); }
+                void bump() { ++n_; }
+                uint32_t count() const { return n_; }
+                static uint32_t observed() { return instance().n_; }
+            private:
+                Registry() = default;
+                uint32_t n_ = 0;
+            };
+            inline Registry& registry() { return Registry::instance(); }
+        }
+    "};
+    let rs = quote! {
+        unsafe { ffi::sgl_ns::Registry::instance() }.bump();
+        assert_eq!(ffi::sgl_ns::Registry::observed(), 1);
+        unsafe { ffi::sgl_ns::registry() }.bump();
+        assert_eq!(ffi::sgl_ns::Registry::observed(), 2);
+        assert_eq!(unsafe { ffi::sgl_ns::Registry::view() }.count(), 2);
+        unsafe { ffi::sgl_ns::Registry::instance1(10) }.bump();
+        assert_eq!(ffi::sgl_ns::Registry::observed(), 11);
+    };
+    do_run_test(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("sgl_ns::Registry")
+            generate!("sgl_ns::registry")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "no other reference to that object may be used while this one is alive".into(),
+            "nothing may modify that object while this reference is alive".into(),
+        ])),
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(unused_unsafe)]
+        }),
+    )
+    .expect("singleton accessors bind");
+}
+
+/// Safe code cannot call the singleton accessor.
+#[test]
+fn test_singleton_mutable_reference_return_needs_unsafe() {
+    let hdr = indoc! {"
+        namespace sgl_ns {
+            class Counter {
+            public:
+                static Counter& instance() {
+                    static Counter c;
+                    return c;
+                }
+                void bump() { ++n_; }
+            private:
+                int n_ = 0;
+            };
+        }
+    "};
+    let rs = quote! {
+        ffi::sgl_ns::Counter::instance().bump();
+    };
+    run_test_expect_fail_with_error("", hdr, rs, &["sgl_ns::Counter"], &[], "E0133");
+}
+
+/// A POD and a built-in type come back as the same pinned references any
+/// mutable reference return does, and C++ sees what Rust wrote through them.
+#[test]
+fn test_global_pod_and_integer_mutable_reference_return() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace sgl_ns {
+            struct Settings { uint32_t level; };
+            inline Settings& settings() {
+                static Settings s{1};
+                return s;
+            }
+            inline uint32_t& counter() {
+                static uint32_t c = 0;
+                return c;
+            }
+            inline uint32_t level_seen() { return settings().level + counter(); }
+        }
+    "};
+    let rs = quote! {
+        unsafe { ffi::sgl_ns::settings() }.level = 5;
+        *unsafe { ffi::sgl_ns::counter() } = 3;
+        assert_eq!(ffi::sgl_ns::level_seen(), 8);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate_pod!("sgl_ns::Settings")
+            generate!("sgl_ns::settings")
+            generate!("sgl_ns::counter")
+            generate!("sgl_ns::level_seen")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A `const` member function returning a mutable reference has a receiver,
+/// but a `&mut` cannot borrow from a `&`, so the reference has no input to
+/// borrow from and the method is bound as the singleton accessor is.
+#[test]
+fn test_const_method_returning_mutable_reference() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace sgl_ns {
+            class Item {
+            public:
+                void set(uint32_t v) { v_ = v; }
+                uint32_t get() const { return v_; }
+            private:
+                uint32_t v_ = 0;
+            };
+            class Holder {
+            public:
+                Item& item() const { return item_; }
+                uint32_t value() const { return item_.get(); }
+            private:
+                mutable Item item_;
+            };
+        }
+    "};
+    let rs = quote! {
+        let holder = ffi::sgl_ns::Holder::new().within_unique_ptr();
+        unsafe { holder.item() }.set(9);
+        assert_eq!(holder.value(), 9);
+    };
+    do_run_test(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("sgl_ns::Holder")
+            generate!("sgl_ns::Item")
+        },
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(unused_unsafe)]
+        }),
+    )
+    .expect("const method returning a mutable reference binds");
+}
+
+/// The accessor through every other route a function takes: a form leaving
+/// out a default argument, a `throws!` function and an overload set a
+/// `returns_borrow_from!` directive covers only part of. Each gets the same
+/// `unsafe` binding; the directive still decides the overload it covers.
+#[test]
+fn test_singleton_reference_return_through_other_routes() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        namespace sgl_ns {
+            class Pool {
+            public:
+                static Pool& instance(uint32_t grow = 2) {
+                    static Pool p;
+                    p.size_ += grow;
+                    return p;
+                }
+                static Pool& checked(bool fail) {
+                    if (fail) throw std::runtime_error(\"no pool\");
+                    return instance(0);
+                }
+                const uint32_t& pick(const uint32_t& a, const uint32_t& b) const {
+                    (void)a;
+                    (void)b;
+                    return size_;
+                }
+                static const uint32_t& pick() { return instance(0).size_; }
+                uint32_t size() const { return size_; }
+            private:
+                uint32_t size_ = 0;
+            };
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(unsafe { ffi::sgl_ns::Pool::instance_omit1() }.size(), 2);
+        assert_eq!(unsafe { ffi::sgl_ns::Pool::instance(3) }.size(), 5);
+        assert!(unsafe { ffi::sgl_ns::Pool::checked(true) }.is_err());
+        assert_eq!(*unsafe { ffi::sgl_ns::Pool::pick1() }, 5);
+        let pool = unsafe { ffi::sgl_ns::Pool::checked(false) }.expect("no exception");
+        assert_eq!(pool.size(), 5);
+        let (a, b) = (4u32, 7u32);
+        assert_eq!(*pool.pick(&a, &b), 5);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("sgl_ns::Pool")
+            throws!("sgl_ns::Pool::checked")
+            returns_borrow_from!("sgl_ns::Pool::pick", "self")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `block_functions!` still removes a singleton accessor.
+#[test]
+fn test_singleton_reference_return_blocked() {
+    let hdr = indoc! {"
+        namespace sgl_ns {
+            class Solo {
+            public:
+                static Solo& instance() {
+                    static Solo s;
+                    return s;
+                }
+                int get() const { return 1; }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("sgl_ns::Solo")
+            block_functions!("sgl_ns::Solo::instance")
+        },
+        None,
+        Some(make_rust_code_finder(vec![quote! {
+            fn instance(_uhoh: autocxx::BindingGenerationFailure)
+        }])),
+        None,
+    );
+}
+
+/// A logging channel: a `std::ostream&` returned with nothing to borrow from,
+/// handed straight back to C++.
+#[test]
+fn test_ostream_channel_reference_return() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <ostream>
+        #include <sstream>
+        #include <string>
+        namespace sgl_ns {
+            inline std::ostringstream& buffer() {
+                static std::ostringstream b;
+                return b;
+            }
+            inline std::ostream& info() { return buffer(); }
+            inline void write_number(std::ostream& out, uint32_t n) { out << n; }
+            inline std::string written() { return buffer().str(); }
+        }
+    "};
+    let rs = quote! {
+        ffi::sgl_ns::write_number(unsafe { ffi::sgl_ns::info() }, 42);
+        assert_eq!(ffi::sgl_ns::written().to_str(), Ok("42"));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("sgl_ns::info")
+            generate!("sgl_ns::write_number")
+            generate!("sgl_ns::written")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A virtual member function returning a mutable reference with no input to
+/// borrow from is callable on the C++ object, and is not offered to a Rust
+/// subclass to override: an override returning a reference is not supported.
+#[test]
+fn test_singleton_style_virtual_on_subclassed_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace sgl_ns {
+            class Slot {
+            public:
+                uint32_t v = 0;
+            };
+            class Source {
+            public:
+                virtual ~Source() {}
+                virtual Slot& shared() const {
+                    static Slot s;
+                    return s;
+                }
+                virtual uint32_t tag() const { return 1; }
+            };
+            inline uint32_t shared_value(const Source& s) { return s.shared().v; }
+        }
+    "};
+    let rs = quote! {
+        let source = ffi::sgl_ns::Source::new().within_unique_ptr();
+        unsafe { source.shared() }.v = 6;
+        assert_eq!(ffi::sgl_ns::shared_value(&source), 6);
+        let mine = MySource::default_rust_owned();
+        assert_eq!(mine.borrow().as_ref().tag(), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("sgl_ns::Source")
+            generate_pod!("sgl_ns::Slot")
+            generate!("sgl_ns::shared_value")
+            subclass!("sgl_ns::Source", MySource)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySource;
+            impl ffi::sgl_ns::Source_methods for MySource {
+                fn tag(&self) -> u32 {
+                    2
+                }
+            }
+        }),
     );
 }
 

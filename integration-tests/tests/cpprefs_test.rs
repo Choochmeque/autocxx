@@ -323,6 +323,45 @@ fn test_return_mutable_reference_cpprefs() {
     run_cpprefs_test(cxx, hdr, rs, &["give_bob2"], &["Bob2"]);
 }
 
+/// A reference returned with no input to borrow from - the singleton accessor
+/// and a `const` method returning a mutable reference - comes back as the
+/// same lifetime-wrapped C++ reference any other return does. Such a reference
+/// carries no aliasing promise, so the policy decides whether calling it is
+/// `unsafe`, as it does for every other function.
+#[test]
+fn test_reference_return_with_no_source_cpprefs() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace sgl_ns {
+            class Registry {
+            public:
+                static Registry& instance() {
+                    static Registry r;
+                    return r;
+                }
+                static const Registry& view() { return instance(); }
+                void bump() { ++n_; }
+                uint32_t count() const { return n_; }
+            private:
+                Registry() = default;
+                uint32_t n_ = 0;
+            };
+            class Holder {
+            public:
+                Registry& registry() const { return Registry::instance(); }
+            };
+        }
+    "};
+    let rs = quote! {
+        ffi::sgl_ns::Registry::instance().lifetime_cast().bump();
+        let holder = ffi::sgl_ns::Holder::new().within_unique_ptr();
+        let holder = autocxx::CppUniquePtrPin::new(holder);
+        holder.as_cpp_ref().registry().lifetime_cast().bump();
+        assert_eq!(ffi::sgl_ns::Registry::view().lifetime_cast().count(), 2);
+    };
+    run_cpprefs_test("", hdr, rs, &["sgl_ns::Registry", "sgl_ns::Holder"], &[]);
+}
+
 /// Two mutable references to the same object, alive at the same time and both
 /// passed to one C++ function. This is ordinary C++ and instant undefined
 /// behaviour in Rust, so it is the thing the mode is for: with the parameters
