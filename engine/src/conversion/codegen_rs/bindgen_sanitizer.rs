@@ -231,51 +231,117 @@ use syn::{
 use crate::conversion::derives::DeriveRequests;
 use crate::types::{make_ident, Namespace, QualifiedName};
 
-/// Removes the declarations bindgen writes for functions with no symbol,
-/// such as the members of a class template: having no mangled name, each is
-/// given its own name, suffixed by the `generated_name_override` callback, as
-/// its `#[link_name]`. Overloads share that name, and so do like-named
-/// members in another namespace, so the declarations say one symbol has
-/// several signatures (`clashing_extern_declarations`), and none of them
-/// names a symbol which exists. One which other bindgen output names - by
-/// path from its own module or another, by import, or in a macro - is kept.
-pub(super) fn remove_placeholder_declarations(bindgen_mod: &mut ItemMod) {
+/// What the generated code outside the bindgen mod names: each identifier it
+/// spells, and the bindgen types it re-exports, whose inherent methods are
+/// public through the re-export.
+pub(super) struct NamedOutside {
+    idents: HashSet<String>,
+    reexported: HashSet<String>,
+    reexports_everything: bool,
+}
+
+impl NamedOutside {
+    pub(super) fn of<'a>(items: impl IntoIterator<Item = &'a Item>) -> Self {
+        let mut named = Self {
+            idents: HashSet::new(),
+            reexported: HashSet::new(),
+            reexports_everything: false,
+        };
+        for item in items {
+            idents_in(item.to_token_stream(), &mut named.idents);
+            named.note_reexports(item);
+        }
+        named
+    }
+
+    fn note_reexports(&mut self, item: &Item) {
+        match item {
+            Item::Use(item_use) => self.note_reexport_tree(&item_use.tree, false),
+            Item::Mod(m) => {
+                for item in m.content.iter().flat_map(|(_, items)| items) {
+                    self.note_reexports(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn note_reexport_tree(&mut self, tree: &UseTree, from_bindgen: bool) {
+        match tree {
+            UseTree::Path(path) => self.note_reexport_tree(
+                &path.tree,
+                from_bindgen || path.ident == "bindgen" || path.ident == "root",
+            ),
+            UseTree::Name(name) if from_bindgen => {
+                self.reexported.insert(name.ident.to_string());
+            }
+            UseTree::Rename(rename) if from_bindgen => {
+                self.reexported.insert(rename.ident.to_string());
+            }
+            UseTree::Glob(_) if from_bindgen => self.reexports_everything = true,
+            UseTree::Group(group) => {
+                for tree in &group.items {
+                    self.note_reexport_tree(tree, from_bindgen);
+                }
+            }
+            UseTree::Name(_) | UseTree::Rename(_) | UseTree::Glob(_) => {}
+        }
+    }
+}
+
+fn idents_in(tokens: TokenStream, idents: &mut HashSet<String>) {
+    for tree in tokens {
+        match tree {
+            TokenTree::Ident(ident) => {
+                idents.insert(ident.to_string());
+            }
+            TokenTree::Group(group) => idents_in(group.stream(), idents),
+            TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+        }
+    }
+}
+
+/// Removes the functions bindgen declares which nothing in the generated code
+/// calls, and the inherent methods bindgen writes only to call them.
+///
+/// autocxx calls C++ through cxx, so these declarations are left over from
+/// parsing. They are not harmless: two `include_cpp!` blocks each declare a
+/// class's members against their own copy of the class, and where rustc
+/// cannot prove the copies alike - a layout which reaches itself through a
+/// function pointer, as `std::ios_base` does - it reports each pair as
+/// `clashing_extern_declarations`. A class template's members have no symbol
+/// at all: bindgen gives each its own name as its `#[link_name]`, shared by
+/// overloads and by like-named members in another namespace.
+///
+/// Kept are a declaration named elsewhere - by path from its own module or
+/// another, by import, in a macro, or anywhere outside the bindgen mod - and
+/// the methods of a type re-exported from the mod, together with what they
+/// call: those methods are public. Variables are kept.
+pub(super) fn remove_unused_functions(bindgen_mod: &mut ItemMod, outside: &NamedOutside) {
     let mut declared = HashSet::new();
-    placeholders_in(bindgen_mod, &mut Vec::new(), &mut declared);
+    declarations_in(bindgen_mod, &mut Vec::new(), &mut declared);
     if declared.is_empty() {
         return;
     }
     let names: HashSet<String> = declared.iter().map(|(_, name)| name.clone()).collect();
+    if !outside.reexports_everything {
+        let forwarders = Forwarders {
+            declared: &declared,
+            names: &names,
+            outside,
+            public: &public_types(bindgen_mod, outside),
+        };
+        forwarders.remove_from(bindgen_mod, &mut Vec::new());
+    }
     let mut used = HashSet::new();
     uses_in(bindgen_mod, &mut Vec::new(), &names, &mut used);
-    remove_unused_placeholders(bindgen_mod, &mut Vec::new(), &used);
+    remove_unused_declarations(bindgen_mod, &mut Vec::new(), &used, outside);
 }
 
 /// A function in a module, by the module's path within the bindgen module.
 type Scoped = (Vec<String>, String);
 
-fn is_placeholder(f: &syn::ForeignItemFn) -> bool {
-    f.attrs.iter().any(|attr| match &attr.meta {
-        syn::Meta::NameValue(syn::MetaNameValue {
-            path,
-            value:
-                Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Str(link_name),
-                    ..
-                }),
-            ..
-        }) => {
-            path.is_ident("link_name")
-                && link_name
-                    .value()
-                    .trim_start_matches('\u{1}')
-                    .ends_with("_bindgen_original")
-        }
-        _ => false,
-    })
-}
-
-fn placeholders_in(item_mod: &ItemMod, scope: &mut Vec<String>, found: &mut HashSet<Scoped>) {
+fn declarations_in(item_mod: &ItemMod, scope: &mut Vec<String>, found: &mut HashSet<Scoped>) {
     let Some((_, items)) = &item_mod.content else {
         return;
     };
@@ -284,19 +350,110 @@ fn placeholders_in(item_mod: &ItemMod, scope: &mut Vec<String>, found: &mut Hash
             Item::ForeignMod(foreign) => {
                 for foreign_item in &foreign.items {
                     if let syn::ForeignItem::Fn(f) = foreign_item {
-                        if is_placeholder(f) {
-                            found.insert((scope.clone(), f.sig.ident.to_string()));
-                        }
+                        found.insert((scope.clone(), f.sig.ident.to_string()));
                     }
                 }
             }
             Item::Mod(m) => {
                 scope.push(m.ident.to_string());
-                placeholders_in(m, scope, found);
+                declarations_in(m, scope, found);
                 scope.pop();
             }
             _ => {}
         }
+    }
+}
+
+/// The types re-exported from the bindgen mod, and those its re-exported
+/// aliases name.
+fn public_types(bindgen_mod: &ItemMod, outside: &NamedOutside) -> HashSet<String> {
+    fn aliases_in(item_mod: &ItemMod, aliases: &mut Vec<(String, String)>) {
+        for item in item_mod.content.iter().flat_map(|(_, items)| items) {
+            match item {
+                Item::Type(alias) => {
+                    if let Some(target) = final_type_ident(&alias.ty) {
+                        aliases.push((alias.ident.to_string(), target));
+                    }
+                }
+                Item::Mod(m) => aliases_in(m, aliases),
+                _ => {}
+            }
+        }
+    }
+    let mut aliases = Vec::new();
+    aliases_in(bindgen_mod, &mut aliases);
+    let mut public = outside.reexported.clone();
+    loop {
+        let before = public.len();
+        for (alias, target) in &aliases {
+            if public.contains(alias) {
+                public.insert(target.clone());
+            }
+        }
+        if public.len() == before {
+            return public;
+        }
+    }
+}
+
+fn final_type_ident(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Path(path) => path.path.segments.last().map(|seg| seg.ident.to_string()),
+        _ => None,
+    }
+}
+
+/// Finds the inherent methods bindgen writes to call a declared function.
+struct Forwarders<'a> {
+    declared: &'a HashSet<Scoped>,
+    names: &'a HashSet<String>,
+    outside: &'a NamedOutside,
+    public: &'a HashSet<String>,
+}
+
+impl Forwarders<'_> {
+    fn remove_from(&self, item_mod: &mut ItemMod, scope: &mut Vec<String>) {
+        let Some((_, items)) = &mut item_mod.content else {
+            return;
+        };
+        items.retain_mut(|item| match item {
+            Item::Impl(imp) if imp.trait_.is_none() && !self.is_public(&imp.self_ty) => {
+                let before = imp.items.len();
+                imp.items
+                    .retain_mut(|member| !self.only_forwards(member, scope));
+                before == 0 || !imp.items.is_empty()
+            }
+            Item::Mod(m) => {
+                scope.push(m.ident.to_string());
+                self.remove_from(m, scope);
+                scope.pop();
+                true
+            }
+            _ => true,
+        });
+    }
+
+    fn is_public(&self, self_ty: &Type) -> bool {
+        final_type_ident(self_ty).is_none_or(|name| self.public.contains(&name))
+    }
+
+    fn only_forwards(&self, member: &mut ImplItem, scope: &[String]) -> bool {
+        let ImplItem::Fn(f) = member else {
+            return false;
+        };
+        if self.outside.idents.contains(&f.sig.ident.to_string()) {
+            return false;
+        }
+        let mut used = HashSet::new();
+        syn::visit_mut::VisitMut::visit_block_mut(
+            &mut Uses {
+                scope,
+                names: self.names,
+                used: &mut used,
+            },
+            &mut f.block,
+        );
+        used.iter().any(|call| self.declared.contains(call))
     }
 }
 
@@ -320,95 +477,100 @@ fn resolve(scope: &[String], segments: &[String]) -> Option<Scoped> {
     Some((module, name.clone()))
 }
 
+/// Notes the declared functions the code it visits names.
+struct Uses<'a> {
+    scope: &'a [String],
+    names: &'a HashSet<String>,
+    used: &'a mut HashSet<Scoped>,
+}
+
+impl Uses<'_> {
+    fn note(&mut self, segments: &[String]) {
+        let named = segments
+            .last()
+            .is_some_and(|last| self.names.contains(last));
+        if let Some(found) = resolve(self.scope, segments).filter(|_| named) {
+            self.used.insert(found);
+        }
+    }
+
+    fn note_tree(&mut self, prefix: &mut Vec<String>, tree: &UseTree) {
+        match tree {
+            UseTree::Path(path) => {
+                prefix.push(path.ident.to_string());
+                self.note_tree(prefix, &path.tree);
+                prefix.pop();
+            }
+            UseTree::Name(name) => {
+                prefix.push(name.ident.to_string());
+                self.note(prefix);
+                prefix.pop();
+            }
+            UseTree::Rename(rename) => {
+                prefix.push(rename.ident.to_string());
+                self.note(prefix);
+                prefix.pop();
+            }
+            // Everything the module holds may be reached through the glob.
+            UseTree::Glob(_) => {
+                for name in self.names {
+                    prefix.push(name.clone());
+                    let found = resolve(self.scope, prefix);
+                    prefix.pop();
+                    if let Some(found) = found {
+                        self.used.insert(found);
+                    }
+                }
+            }
+            UseTree::Group(group) => {
+                for tree in &group.items {
+                    self.note_tree(prefix, tree);
+                }
+            }
+        }
+    }
+
+    fn note_tokens(&mut self, tokens: TokenStream) {
+        for tree in tokens {
+            match tree {
+                TokenTree::Ident(ident) if self.names.contains(&ident.to_string()) => {
+                    self.used.insert((self.scope.to_vec(), ident.to_string()));
+                }
+                TokenTree::Group(group) => self.note_tokens(group.stream()),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl syn::visit_mut::VisitMut for Uses<'_> {
+    fn visit_path_mut(&mut self, path: &mut Path) {
+        let segments: Vec<String> = path
+            .segments
+            .iter()
+            .map(|seg| seg.ident.to_string())
+            .collect();
+        self.note(&segments);
+        syn::visit_mut::visit_path_mut(self, path);
+    }
+    fn visit_item_use_mut(&mut self, item: &mut syn::ItemUse) {
+        self.note_tree(&mut Vec::new(), &item.tree);
+    }
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        self.note_tokens(mac.tokens.clone());
+        syn::visit_mut::visit_macro_mut(self, mac);
+    }
+    // Declarations are not uses, and each module is its own scope.
+    fn visit_item_foreign_mod_mut(&mut self, _: &mut syn::ItemForeignMod) {}
+    fn visit_item_mod_mut(&mut self, _: &mut ItemMod) {}
+}
+
 fn uses_in(
     item_mod: &mut ItemMod,
     scope: &mut Vec<String>,
     names: &HashSet<String>,
     used: &mut HashSet<Scoped>,
 ) {
-    struct Uses<'a> {
-        scope: &'a [String],
-        names: &'a HashSet<String>,
-        used: &'a mut HashSet<Scoped>,
-    }
-    impl Uses<'_> {
-        fn note(&mut self, segments: &[String]) {
-            let named = segments
-                .last()
-                .is_some_and(|last| self.names.contains(last));
-            if let Some(found) = resolve(self.scope, segments).filter(|_| named) {
-                self.used.insert(found);
-            }
-        }
-        fn note_tree(&mut self, prefix: &mut Vec<String>, tree: &UseTree) {
-            match tree {
-                UseTree::Path(path) => {
-                    prefix.push(path.ident.to_string());
-                    self.note_tree(prefix, &path.tree);
-                    prefix.pop();
-                }
-                UseTree::Name(name) => {
-                    prefix.push(name.ident.to_string());
-                    self.note(prefix);
-                    prefix.pop();
-                }
-                UseTree::Rename(rename) => {
-                    prefix.push(rename.ident.to_string());
-                    self.note(prefix);
-                    prefix.pop();
-                }
-                // Everything the module holds may be reached through the glob.
-                UseTree::Glob(_) => {
-                    for name in self.names {
-                        prefix.push(name.clone());
-                        let found = resolve(self.scope, prefix);
-                        prefix.pop();
-                        if let Some(found) = found {
-                            self.used.insert(found);
-                        }
-                    }
-                }
-                UseTree::Group(group) => {
-                    for tree in &group.items {
-                        self.note_tree(prefix, tree);
-                    }
-                }
-            }
-        }
-        fn note_tokens(&mut self, tokens: TokenStream) {
-            for tree in tokens {
-                match tree {
-                    TokenTree::Ident(ident) if self.names.contains(&ident.to_string()) => {
-                        self.used.insert((self.scope.to_vec(), ident.to_string()));
-                    }
-                    TokenTree::Group(group) => self.note_tokens(group.stream()),
-                    _ => {}
-                }
-            }
-        }
-    }
-    impl syn::visit_mut::VisitMut for Uses<'_> {
-        fn visit_path_mut(&mut self, path: &mut Path) {
-            let segments: Vec<String> = path
-                .segments
-                .iter()
-                .map(|seg| seg.ident.to_string())
-                .collect();
-            self.note(&segments);
-            syn::visit_mut::visit_path_mut(self, path);
-        }
-        fn visit_item_use_mut(&mut self, item: &mut syn::ItemUse) {
-            self.note_tree(&mut Vec::new(), &item.tree);
-        }
-        fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
-            self.note_tokens(mac.tokens.clone());
-            syn::visit_mut::visit_macro_mut(self, mac);
-        }
-        // Declarations are not uses, and each module is its own scope.
-        fn visit_item_foreign_mod_mut(&mut self, _: &mut syn::ItemForeignMod) {}
-        fn visit_item_mod_mut(&mut self, _: &mut ItemMod) {}
-    }
-
     let Some((_, items)) = &mut item_mod.content else {
         return;
     };
@@ -423,30 +585,35 @@ fn uses_in(
     }
 }
 
-fn remove_unused_placeholders(
+fn remove_unused_declarations(
     item_mod: &mut ItemMod,
     scope: &mut Vec<String>,
     used: &HashSet<Scoped>,
+    outside: &NamedOutside,
 ) {
     let Some((_, items)) = &mut item_mod.content else {
         return;
     };
-    for item in items {
-        match item {
-            Item::ForeignMod(foreign) => foreign.items.retain(|foreign_item| match foreign_item {
-                syn::ForeignItem::Fn(f) if is_placeholder(f) => {
-                    used.contains(&(scope.clone(), f.sig.ident.to_string()))
+    items.retain_mut(|item| match item {
+        Item::ForeignMod(foreign) => {
+            let before = foreign.items.len();
+            foreign.items.retain(|foreign_item| match foreign_item {
+                syn::ForeignItem::Fn(f) => {
+                    let name = f.sig.ident.to_string();
+                    outside.idents.contains(&name) || used.contains(&(scope.clone(), name))
                 }
                 _ => true,
-            }),
-            Item::Mod(m) => {
-                scope.push(m.ident.to_string());
-                remove_unused_placeholders(m, scope, used);
-                scope.pop();
-            }
-            _ => {}
+            });
+            before == 0 || !foreign.items.is_empty()
         }
-    }
+        Item::Mod(m) => {
+            scope.push(m.ident.to_string());
+            remove_unused_declarations(m, scope, used, outside);
+            scope.pop();
+            true
+        }
+        _ => true,
+    });
 }
 
 /// Remove type aliases in the bindgen mod (recursively) which refer
@@ -1864,7 +2031,7 @@ mod tests {
         count
     }
 
-    fn placeholder_mod(extra_a: TokenStream, extra_b: TokenStream) -> ItemMod {
+    fn declarations_mod(extra_a: TokenStream, extra_b: TokenStream) -> ItemMod {
         parse_quote! {
             mod bindgen {
                 pub mod root {
@@ -1881,6 +2048,8 @@ mod tests {
                         unsafe extern "C" {
                             #[link_name = "\u{1}_ZN1a4Pair5firstEv"]
                             pub fn Pair_first_bindgen_original(this: *const u8) -> u32;
+                            #[link_name = "\u{1}_ZN1a5COUNTE"]
+                            pub static mut COUNT: u32;
                         }
                         #extra_a
                     }
@@ -1904,7 +2073,7 @@ mod tests {
     fn declared(m: &ItemMod) -> Vec<String> {
         let mut found = HashSet::new();
         let mut all = Vec::new();
-        placeholders_in(m, &mut Vec::new(), &mut found);
+        declarations_in(m, &mut Vec::new(), &mut found);
         for (scope, name) in found {
             all.push(format!("{}::{name}", scope.join("::")));
         }
@@ -1912,37 +2081,104 @@ mod tests {
         all
     }
 
-    #[test]
-    fn declarations_of_functions_with_no_symbol_are_removed_in_every_namespace() {
-        let mut m = placeholder_mod(TokenStream::new(), TokenStream::new());
-        remove_placeholder_declarations(&mut m);
-        assert!(declared(&m).is_empty(), "{:?}", declared(&m));
-        // A declaration with a real symbol stays.
-        assert!(m
-            .to_token_stream()
-            .to_string()
-            .contains("fn Pair_first_bindgen_original"));
+    fn nothing_outside() -> NamedOutside {
+        NamedOutside::of(&[])
+    }
+
+    /// A class `Cells` in namespace `a`, with a method bindgen forwards to its
+    /// declaration.
+    fn cells_with_forwarding_method() -> TokenStream {
+        quote::quote! {
+            #[repr(C)]
+            pub struct Cells {
+                pub x: u32,
+            }
+            impl Cells {
+                #[inline]
+                pub unsafe fn data_bindgen_original_bindgen_original(&mut self) -> *mut u32 {
+                    unsafe { Cells_data_bindgen_original(self) }
+                }
+            }
+        }
     }
 
     #[test]
-    fn a_called_declaration_with_no_symbol_is_kept_in_its_own_namespace_only() {
-        let mut m = placeholder_mod(
-            quote::quote! {
-                impl Cells {
-                    pub unsafe fn data(&mut self) -> *mut u32 {
-                        Cells_data_bindgen_original(self)
-                    }
-                }
-            },
-            TokenStream::new(),
-        );
-        remove_placeholder_declarations(&mut m);
+    fn declarations_nothing_names_are_removed_in_every_namespace() {
+        let mut m = declarations_mod(TokenStream::new(), TokenStream::new());
+        remove_unused_functions(&mut m, &nothing_outside());
+        assert!(declared(&m).is_empty(), "{:?}", declared(&m));
+        let rendered = m.to_token_stream().to_string();
+        // A variable stays, and so does the block declaring it.
+        assert!(rendered.contains("pub static mut COUNT"), "{rendered}");
+        // The blocks left empty go.
+        assert_eq!(rendered.matches("extern \"C\"").count(), 1, "{rendered}");
+    }
+
+    #[test]
+    fn a_method_only_forwarding_to_a_declaration_goes_with_it() {
+        let mut m = declarations_mod(cells_with_forwarding_method(), TokenStream::new());
+        remove_unused_functions(&mut m, &nothing_outside());
+        assert!(declared(&m).is_empty(), "{:?}", declared(&m));
+        let rendered = m.to_token_stream().to_string();
+        assert!(!rendered.contains("impl Cells"), "{rendered}");
+        assert!(rendered.contains("pub struct Cells"), "{rendered}");
+    }
+
+    #[test]
+    fn the_methods_of_a_reexported_type_are_kept_with_what_they_call() {
+        let outside: Vec<Item> = vec![parse_quote! {
+            pub use bindgen::root::a::Cells;
+        }];
+        let mut m = declarations_mod(cells_with_forwarding_method(), TokenStream::new());
+        remove_unused_functions(&mut m, &NamedOutside::of(&outside));
+        assert_eq!(declared(&m), vec!["root::a::Cells_data_bindgen_original"]);
+        assert!(m
+            .to_token_stream()
+            .to_string()
+            .contains("fn data_bindgen_original_bindgen_original"));
+    }
+
+    #[test]
+    fn the_methods_of_a_type_reexported_through_an_alias_are_kept() {
+        let outside: Vec<Item> = vec![parse_quote! {
+            pub use bindgen::root::a::Grid;
+        }];
+        let mut extra = cells_with_forwarding_method();
+        extra.extend(quote::quote! { pub type Grid = root::a::Cells; });
+        let mut m = declarations_mod(extra, TokenStream::new());
+        remove_unused_functions(&mut m, &NamedOutside::of(&outside));
         assert_eq!(declared(&m), vec!["root::a::Cells_data_bindgen_original"]);
     }
 
     #[test]
-    fn a_declaration_with_no_symbol_named_by_path_import_or_macro_is_kept() {
-        let mut m = placeholder_mod(
+    fn a_declaration_named_outside_the_bindgen_mod_is_kept() {
+        let outside: Vec<Item> = vec![parse_quote! {
+            pub fn first(p: *const u8) -> u32 {
+                unsafe { bindgen::root::a::Pair_first_bindgen_original(p) }
+            }
+        }];
+        let mut m = declarations_mod(TokenStream::new(), TokenStream::new());
+        remove_unused_functions(&mut m, &NamedOutside::of(&outside));
+        assert_eq!(declared(&m), vec!["root::a::Pair_first_bindgen_original"]);
+    }
+
+    #[test]
+    fn a_called_declaration_is_kept_in_its_own_namespace_only() {
+        let mut m = declarations_mod(
+            quote::quote! {
+                pub fn data(cells: *mut u8) -> *mut u32 {
+                    unsafe { Cells_data_bindgen_original(cells) }
+                }
+            },
+            TokenStream::new(),
+        );
+        remove_unused_functions(&mut m, &nothing_outside());
+        assert_eq!(declared(&m), vec!["root::a::Cells_data_bindgen_original"]);
+    }
+
+    #[test]
+    fn a_declaration_named_by_path_import_or_macro_is_kept() {
+        let mut m = declarations_mod(
             quote::quote! {
                 pub fn by_path() {
                     unsafe { root::b::Cells_data_bindgen_original1(core::ptr::null()) };
@@ -1955,7 +2191,7 @@ mod tests {
                 }
             },
         );
-        remove_placeholder_declarations(&mut m);
+        remove_unused_functions(&mut m, &nothing_outside());
         assert_eq!(
             declared(&m),
             vec![
