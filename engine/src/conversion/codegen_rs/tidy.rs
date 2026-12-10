@@ -13,8 +13,8 @@
 use proc_macro2::TokenStream;
 use quote::ToTokens;
 use syn::{
-    parse_quote, visit_mut::VisitMut, BinOp, Block, Expr, ExprCall, ImplItemFn, Item, ItemFn,
-    ItemMod, ReturnType, Stmt,
+    parse_quote, visit_mut::VisitMut, BinOp, Block, Expr, ExprCall, ImplItem, ImplItemFn, Item,
+    ItemFn, ItemMod, ReturnType, Stmt,
 };
 
 /// Ends each unit-valued call, assignment or macro at the tail of a function
@@ -178,9 +178,10 @@ fn calls_extern(block: &Block) -> bool {
 }
 
 /// Writes bindgen's bitfield storage arithmetic the way clippy asks for:
-/// `(n + 7) / 8` as `n.div_ceil(8)`, and `ptr.offset(i as isize)` with a
-/// `usize` index as `ptr.add(i)`. Only inside `__BindgenBitfieldUnit`, whose
-/// offsets and widths are all `usize`.
+/// `(n + 7) / 8` as `n.div_ceil(8)`, `ptr.offset(i as isize)` with a
+/// `usize` index as `ptr.add(i)`, and a masking `if` followed by another `if`
+/// as one assignment (see [`mask_unconditionally`]). Only inside
+/// `__BindgenBitfieldUnit`, whose offsets and widths are all `usize`.
 pub(super) fn tidy_bitfield_unit(bindgen_mod: &mut ItemMod) {
     struct Unit;
     impl VisitMut for Unit {
@@ -210,6 +211,10 @@ pub(super) fn tidy_bitfield_unit(bindgen_mod: &mut ItemMod) {
                 }
             }
         }
+        fn visit_block_mut(&mut self, block: &mut Block) {
+            syn::visit_mut::visit_block_mut(self, block);
+            mask_unconditionally(block);
+        }
         fn visit_expr_mut(&mut self, expr: &mut Expr) {
             syn::visit_mut::visit_expr_mut(self, expr);
             if let Some(dividend) = rounded_up_eighths(expr) {
@@ -228,6 +233,38 @@ pub(super) fn tidy_bitfield_unit(bindgen_mod: &mut ItemMod) {
         }
     }
     Unit.visit_item_mod_mut(bindgen_mod);
+}
+
+/// Rewrites `if c { v &= m; }` as `v &= if c { m } else { !0 };` where the
+/// next statement is an `if` or a block too. The generated code is one line,
+/// and clippy reads `} if` on one line as an `else` left out
+/// (`possible_missing_else`). Masking with all ones changes nothing.
+fn mask_unconditionally(block: &mut Block) {
+    for next in 1..block.stmts.len() {
+        let next_is_if_or_block = matches!(
+            block.stmts.get(next),
+            Some(Stmt::Expr(Expr::If(_) | Expr::Block(_), _))
+        );
+        let Some(stmt) = block.stmts.get_mut(next - 1) else {
+            continue;
+        };
+        let Stmt::Expr(Expr::If(masking), None) = &*stmt else {
+            continue;
+        };
+        if !next_is_if_or_block || masking.else_branch.is_some() {
+            continue;
+        }
+        let [Stmt::Expr(Expr::Binary(assign), Some(_))] = masking.then_branch.stmts.as_slice()
+        else {
+            continue;
+        };
+        if !matches!(assign.op, BinOp::BitAndAssign(_)) {
+            continue;
+        }
+        let (target, mask, cond) = (&assign.left, &assign.right, &masking.cond);
+        let rewritten = parse_quote! { #target &= if #cond { #mask } else { !0 }; };
+        *stmt = rewritten;
+    }
 }
 
 /// `n` where `expr` is `(n + 7) / 8`.
@@ -258,27 +295,63 @@ fn is_int_literal(expr: &Expr, value: &str) -> bool {
 /// would give every output the same one: it is named by exactly one input,
 /// which is the receiver or the sole input holding a reference, and the
 /// function has no other generic parameters.
+///
+/// In the cxx bridge it is dropped only from a receiver which is the sole
+/// input holding a reference. cxx before 1.0.179 cannot elide one on any other
+/// input naming an extern type (dtolnay/cxx#1024), and a receiver beside other
+/// references keeps the lifetime `returns_borrow_from!` wrote to say which
+/// input the result borrows; either keeps it and allows
+/// `clippy::needless_lifetimes`.
 pub(super) fn elide_single_lifetimes(items: &mut [Item]) {
     struct Elide;
     impl VisitMut for Elide {
         fn visit_item_fn_mut(&mut self, f: &mut ItemFn) {
             if !f.block.to_token_stream().to_string().contains('\'') {
-                elide_in_signature(&mut f.sig);
+                if let Some(elidable) = elidable_lifetime(&f.sig) {
+                    strip_lifetime(&mut f.sig, &elidable.lifetime);
+                }
             }
             syn::visit_mut::visit_item_fn_mut(self, f);
         }
         fn visit_impl_item_fn_mut(&mut self, f: &mut ImplItemFn) {
             if !f.block.to_token_stream().to_string().contains('\'') {
-                elide_in_signature(&mut f.sig);
+                if let Some(elidable) = elidable_lifetime(&f.sig) {
+                    strip_lifetime(&mut f.sig, &elidable.lifetime);
+                }
             }
             syn::visit_mut::visit_impl_item_fn_mut(self, f);
         }
         fn visit_item_mod_mut(&mut self, m: &mut ItemMod) {
-            // cxx returns a reference whose lifetime is elided through an
-            // out-parameter rather than directly, so the bridge keeps its
-            // explicit lifetimes.
-            if !is_cxx_bridge(m) {
+            if is_cxx_bridge(m) {
+                Bridge.visit_item_mod_mut(m);
+            } else {
                 syn::visit_mut::visit_item_mod_mut(self, m);
+            }
+        }
+    }
+    struct Bridge;
+    impl VisitMut for Bridge {
+        fn visit_item_foreign_mod_mut(&mut self, foreign: &mut syn::ItemForeignMod) {
+            if foreign
+                .abi
+                .name
+                .as_ref()
+                .is_some_and(|name| name.value() == "C++")
+            {
+                syn::visit_mut::visit_item_foreign_mod_mut(self, foreign);
+            }
+        }
+        fn visit_foreign_item_fn_mut(&mut self, f: &mut syn::ForeignItemFn) {
+            match elidable_lifetime(&f.sig) {
+                Some(Elidable {
+                    lifetime,
+                    named_by_receiver: true,
+                    others_borrow: false,
+                }) => strip_lifetime(&mut f.sig, &lifetime),
+                Some(_) => f
+                    .attrs
+                    .push(parse_quote! { #[allow(clippy::needless_lifetimes)] }),
+                None => {}
             }
         }
     }
@@ -287,7 +360,65 @@ pub(super) fn elide_single_lifetimes(items: &mut [Item]) {
     }
 }
 
-fn elide_in_signature(sig: &mut syn::Signature) {
+/// A lifetime parameter which elision would put back where it is.
+struct Elidable {
+    lifetime: syn::Lifetime,
+    named_by_receiver: bool,
+    others_borrow: bool,
+}
+
+fn elidable_lifetime(sig: &syn::Signature) -> Option<Elidable> {
+    let params: Vec<_> = sig.generics.params.iter().collect();
+    let [syn::GenericParam::Lifetime(only)] = params.as_slice() else {
+        return None;
+    };
+    if sig.generics.where_clause.is_some() || !only.bounds.is_empty() {
+        return None;
+    }
+    let lifetime = only.lifetime.clone();
+    let mentions = |tokens: TokenStream| {
+        tokens.to_string().split_whitespace().any(|word| {
+            word.trim_matches(|c: char| !(c == '\'' || c.is_alphanumeric() || c == '_'))
+                == lifetime.to_string()
+        })
+    };
+    let holding: Vec<&syn::FnArg> = sig
+        .inputs
+        .iter()
+        .filter(|arg| mentions(arg.to_token_stream()))
+        .collect();
+    let [named] = holding.as_slice() else {
+        return None;
+    };
+    // An `impl Trait` input's lifetime cannot be elided on stable Rust.
+    if named.to_token_stream().to_string().contains("impl ") {
+        return None;
+    }
+    let named_by_receiver = match named {
+        syn::FnArg::Receiver(_) => true,
+        syn::FnArg::Typed(pat) => {
+            matches!(&*pat.pat, syn::Pat::Ident(ident) if ident.ident == "self")
+        }
+    };
+    let others_borrow = sig
+        .inputs
+        .iter()
+        .filter(|arg| !mentions(arg.to_token_stream()))
+        .any(|arg| {
+            let text = arg.to_token_stream().to_string();
+            text.contains('&') || text.contains('\'')
+        });
+    if !named_by_receiver && others_borrow {
+        return None;
+    }
+    Some(Elidable {
+        lifetime,
+        named_by_receiver,
+        others_borrow,
+    })
+}
+
+fn strip_lifetime(sig: &mut syn::Signature, lifetime: &syn::Lifetime) {
     struct Strip<'l>(&'l syn::Lifetime);
     impl VisitMut for Strip<'_> {
         fn visit_type_reference_mut(&mut self, r: &mut syn::TypeReference) {
@@ -303,56 +434,151 @@ fn elide_in_signature(sig: &mut syn::Signature) {
         }
     }
 
-    let params: Vec<_> = sig.generics.params.iter().collect();
-    let [syn::GenericParam::Lifetime(only)] = params.as_slice() else {
-        return;
-    };
-    if sig.generics.where_clause.is_some() || !only.bounds.is_empty() {
-        return;
-    }
-    let lifetime = only.lifetime.clone();
-    let mentions = |tokens: TokenStream| {
-        tokens.to_string().split_whitespace().any(|word| {
-            word.trim_matches(|c: char| !(c == '\'' || c.is_alphanumeric() || c == '_'))
-                == lifetime.to_string()
-        })
-    };
-    let holding: Vec<&syn::FnArg> = sig
-        .inputs
-        .iter()
-        .filter(|arg| mentions(arg.to_token_stream()))
-        .collect();
-    let [named] = holding.as_slice() else {
-        return;
-    };
-    // An `impl Trait` input's lifetime cannot be elided on stable Rust.
-    if named.to_token_stream().to_string().contains("impl ") {
-        return;
-    }
-    let is_receiver = match named {
-        syn::FnArg::Receiver(_) => true,
-        syn::FnArg::Typed(pat) => {
-            matches!(&*pat.pat, syn::Pat::Ident(ident) if ident.ident == "self")
-        }
-    };
-    let others_borrow = sig
-        .inputs
-        .iter()
-        .filter(|arg| !mentions(arg.to_token_stream()))
-        .any(|arg| {
-            let text = arg.to_token_stream().to_string();
-            text.contains('&') || text.contains('\'')
-        });
-    if !is_receiver && others_borrow {
-        return;
-    }
     for input in &mut sig.inputs {
-        Strip(&lifetime).visit_fn_arg_mut(input);
+        Strip(lifetime).visit_fn_arg_mut(input);
     }
-    Strip(&lifetime).visit_return_type_mut(&mut sig.output);
+    Strip(lifetime).visit_return_type_mut(&mut sig.output);
     sig.generics.params.clear();
     sig.generics.lt_token = None;
     sig.generics.gt_token = None;
+}
+
+/// Gives each public `unsafe fn` without one a `# Safety` section
+/// (`clippy::missing_safety_doc`): the functions of inherent impls, public
+/// traits and the module itself, and the cxx bridge's C++ declarations, whose
+/// docs cxx copies onto what it generates. What it says comes from the
+/// signature: the raw pointers it takes, or else the block's `safety!`
+/// policy where that is what makes every function `unsafe`.
+pub(super) fn document_unsafe_fns(items: &mut [Item], every_call_unsafe: bool) {
+    struct Document {
+        every_call_unsafe: bool,
+    }
+    impl VisitMut for Document {
+        fn visit_item_fn_mut(&mut self, f: &mut ItemFn) {
+            if is_pub(&f.vis) {
+                document(&mut f.attrs, &f.sig, self.every_call_unsafe);
+            }
+            syn::visit_mut::visit_item_fn_mut(self, f);
+        }
+        fn visit_item_impl_mut(&mut self, imp: &mut syn::ItemImpl) {
+            if imp.trait_.is_none() {
+                for item in &mut imp.items {
+                    if let ImplItem::Fn(f) = item {
+                        if is_pub(&f.vis) {
+                            document(&mut f.attrs, &f.sig, self.every_call_unsafe);
+                        }
+                    }
+                }
+            }
+            syn::visit_mut::visit_item_impl_mut(self, imp);
+        }
+        fn visit_item_trait_mut(&mut self, t: &mut syn::ItemTrait) {
+            if is_pub(&t.vis) {
+                for item in &mut t.items {
+                    if let syn::TraitItem::Fn(f) = item {
+                        document(&mut f.attrs, &f.sig, self.every_call_unsafe);
+                    }
+                }
+            }
+            syn::visit_mut::visit_item_trait_mut(self, t);
+        }
+        fn visit_item_foreign_mod_mut(&mut self, foreign: &mut syn::ItemForeignMod) {
+            // bindgen's own extern blocks hold no `unsafe fn`; only the
+            // bridge's C++ declarations are reached here.
+            for item in &mut foreign.items {
+                if let syn::ForeignItem::Fn(f) = item {
+                    if is_pub(&f.vis) && matches!(f.sig.safety, syn::Safety::Unsafe(_)) {
+                        document(&mut f.attrs, &f.sig, self.every_call_unsafe);
+                        // cxx writes the docs out again with spans of its own,
+                        // and clippy does not read docs a macro wrote.
+                        f.attrs
+                            .push(parse_quote! { #[allow(clippy::missing_safety_doc)] });
+                    }
+                }
+            }
+        }
+    }
+    let mut visitor = Document { every_call_unsafe };
+    for item in items {
+        visitor.visit_item_mut(item);
+    }
+}
+
+const fn is_pub(vis: &syn::Visibility) -> bool {
+    matches!(vis, syn::Visibility::Public(_))
+}
+
+/// Adds the section unless `sig` is safe or the docs have one already.
+fn document(attrs: &mut Vec<syn::Attribute>, sig: &syn::Signature, every_call_unsafe: bool) {
+    if !matches!(sig.safety, syn::Safety::Unsafe(_)) {
+        return;
+    }
+    let docs: Vec<String> = attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("doc"))
+        .map(|attr| attr.meta.to_token_stream().to_string())
+        .collect();
+    if docs.iter().any(|doc| doc.contains("# Safety")) {
+        return;
+    }
+    let text = safety_text(sig, every_call_unsafe);
+    if !docs.is_empty() {
+        attrs.push(parse_quote! { #[doc = ""] });
+    }
+    attrs.push(parse_quote! { #[doc = " # Safety"] });
+    attrs.push(parse_quote! { #[doc = ""] });
+    attrs.push(parse_quote! { #[doc = #text] });
+}
+
+fn safety_text(sig: &syn::Signature, every_call_unsafe: bool) -> String {
+    let pointers: Vec<String> = sig
+        .inputs
+        .iter()
+        .filter_map(|arg| match arg {
+            syn::FnArg::Typed(pat) if holds_raw_pointer(&pat.ty) => {
+                Some(format!("`{}`", pat.pat.to_token_stream()))
+            }
+            _ => None,
+        })
+        .collect();
+    let by_bindgen = sig
+        .ident
+        .to_string()
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .ends_with("_bindgen_original");
+    match pointers.as_slice() {
+        [] if by_bindgen => {
+            " bindgen's own binding, which autocxx does not call: the caller must meet the \
+             C++ function's requirements unchecked."
+                .to_string()
+        }
+        [] if every_call_unsafe => " Under this block's `safety!` policy every call into C++ \
+             is `unsafe`: the caller must meet the C++ function's requirements, which Rust \
+             cannot check."
+            .to_string(),
+        [] => " The caller must meet the C++ function's requirements, which Rust cannot check."
+            .to_string(),
+        [only] => format!(" {only} must be valid for every access made through it."),
+        [init @ .., last] => format!(
+            " {} and {last} must each be valid for every access made through them.",
+            init.join(", ")
+        ),
+    }
+}
+
+/// Whether `ty` is or contains a raw pointer, other than in the signature of
+/// a function pointer.
+fn holds_raw_pointer(ty: &syn::Type) -> bool {
+    struct Find(bool);
+    impl VisitMut for Find {
+        fn visit_type_ptr_mut(&mut self, _: &mut syn::TypePtr) {
+            self.0 = true;
+        }
+        fn visit_type_fn_ptr_mut(&mut self, _: &mut syn::TypeFnPtr) {}
+    }
+    let mut find = Find(false);
+    find.visit_type_mut(&mut ty.clone());
+    find.0
 }
 
 /// Spells an inherent or trait impl's own type as `Self` in the signatures of
@@ -640,9 +866,170 @@ fn prune_tree(tree: &mut syn::UseTree, uses: &Uses) -> Kept {
 
 #[cfg(test)]
 mod tests {
-    use super::prune_unused_imports;
+    use super::{
+        document_unsafe_fns, elide_single_lifetimes, prune_unused_imports, tidy_bitfield_unit,
+    };
     use quote::ToTokens;
     use syn::{parse_quote, Item, ItemMod};
+
+    fn bridge_after_elision(bridge: ItemMod) -> String {
+        let mut items = vec![Item::Mod(bridge)];
+        elide_single_lifetimes(&mut items);
+        items[0].to_token_stream().to_string()
+    }
+
+    fn documented(item: Item, every_call_unsafe: bool) -> String {
+        let mut items = vec![item];
+        document_unsafe_fns(&mut items, every_call_unsafe);
+        items[0].to_token_stream().to_string()
+    }
+
+    #[test]
+    fn a_masking_if_followed_by_an_if_becomes_one_assignment() {
+        let mut m: ItemMod = parse_quote! {
+            mod bindgen {
+                impl<Storage> __BindgenBitfieldUnit<Storage> {
+                    fn get(width: u8) -> u64 {
+                        let mut val = 7u64;
+                        if width < 64 {
+                            val &= (1u64 << width) - 1;
+                        }
+                        if cfg!(target_endian = "big") {
+                            val = val.reverse_bits();
+                        }
+                        if width < 64 {
+                            val &= 1;
+                        }
+                        val
+                    }
+                }
+            }
+        };
+        tidy_bitfield_unit(&mut m);
+        let out = m.to_token_stream().to_string();
+        assert!(
+            out.contains("val &= if width < 64 { (1u64 << width) - 1 } else { ! 0 } ; if cfg !"),
+            "{out}"
+        );
+        // Followed by no `if`: nothing for clippy to misread.
+        assert!(out.contains("if width < 64 { val &= 1 ; } val"), "{out}");
+    }
+
+    #[test]
+    fn a_bridge_receiver_lifetime_is_elided() {
+        let out = bridge_after_elision(parse_quote! {
+            #[cxx::bridge]
+            mod cxxbridge {
+                unsafe extern "C++" {
+                    pub fn slot<'a>(self: Pin<&'a mut Bag>) -> Pin<&'a mut u32>;
+                }
+            }
+        });
+        assert!(
+            out.contains("pub fn slot (self : Pin < & mut Bag >) -> Pin < & mut u32 >"),
+            "{out}"
+        );
+        assert!(!out.contains("needless_lifetimes"), "{out}");
+    }
+
+    #[test]
+    fn a_bridge_lifetime_on_another_input_is_kept_and_allowed() {
+        let out = bridge_after_elision(parse_quote! {
+            #[cxx::bridge]
+            mod cxxbridge {
+                unsafe extern "C++" {
+                    pub fn first<'a>(b: &'a Bag) -> &'a u32;
+                    pub fn chain<'a>(self: Pin<&'a mut Bag>, k: &CxxString) -> Pin<&'a mut Bag>;
+                    pub fn pick<'a>(a: &'a Bag, b: &Bag) -> &'a u32;
+                }
+            }
+        });
+        assert!(
+            out.contains(
+                "# [allow (clippy :: needless_lifetimes)] pub fn first < 'a > (b : & 'a Bag) -> & 'a u32"
+            ),
+            "{out}"
+        );
+        // Says which input the result borrows, as `returns_borrow_from!` asked.
+        assert!(
+            out.contains(
+                "# [allow (clippy :: needless_lifetimes)] pub fn chain < 'a > (self : Pin < & 'a mut Bag > , k : & CxxString)"
+            ),
+            "{out}"
+        );
+        // Not elidable at all: the lifetime says which input is borrowed.
+        assert!(
+            out.contains("; pub fn pick < 'a > (a : & 'a Bag , b : & Bag) -> & 'a u32"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn an_unsafe_fn_taking_raw_pointers_names_them_in_its_safety_section() {
+        let out = documented(
+            parse_quote! {
+                /// Reads.
+                pub unsafe fn read(this: *const u32, n: u32, out: *mut u32) {}
+            },
+            false,
+        );
+        assert!(out.contains("# [doc = \" # Safety\"]"), "{out}");
+        assert!(
+            out.contains("`this` and `out` must each be valid for every access made through them."),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn an_unsafe_fn_under_the_unsafe_policy_says_so() {
+        let out = documented(
+            parse_quote! {
+                pub mod m {
+                    pub trait T {
+                        unsafe fn f(&self, cb: Option<unsafe extern "C" fn(*mut u8)>);
+                    }
+                    impl S {
+                        pub unsafe fn g(&self) {}
+                        unsafe fn private(&self) {}
+                    }
+                }
+            },
+            true,
+        );
+        assert_eq!(out.matches("`safety!` policy").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn an_existing_safety_section_is_kept_as_it_is() {
+        let out = documented(
+            parse_quote! {
+                /// # Safety
+                ///
+                /// Mine.
+                pub unsafe fn f(p: *const u8) {}
+            },
+            false,
+        );
+        assert_eq!(out.matches("# Safety").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn a_bridge_declaration_gets_its_section_and_an_allow() {
+        let out = documented(
+            parse_quote! {
+                #[cxx::bridge]
+                mod cxxbridge {
+                    unsafe extern "C++" {
+                        pub unsafe fn consume(p: *mut u32);
+                        pub fn safe(p: u32);
+                    }
+                }
+            },
+            false,
+        );
+        assert!(out.contains("`p` must be valid"), "{out}");
+        assert_eq!(out.matches("missing_safety_doc").count(), 1, "{out}");
+    }
 
     fn pruned(m: ItemMod) -> String {
         let mut items = vec![Item::Mod(m)];

@@ -231,6 +231,89 @@ use syn::{
 use crate::conversion::derives::DeriveRequests;
 use crate::types::{make_ident, Namespace, QualifiedName};
 
+/// Removes the declarations bindgen writes for functions with no symbol,
+/// such as the members of a class template: having no mangled name, each is
+/// given its own name, suffixed by the `generated_name_override` callback, as
+/// its `#[link_name]`. Overloads share that name, so the declarations say one
+/// symbol has several signatures (`clashing_extern_declarations`), and none of
+/// them names a symbol which exists. One which other bindgen output calls is
+/// kept.
+pub(super) fn remove_placeholder_declarations(bindgen_mod: &mut ItemMod) {
+    fn is_placeholder(f: &syn::ForeignItemFn) -> bool {
+        f.attrs.iter().any(|attr| match &attr.meta {
+            syn::Meta::NameValue(syn::MetaNameValue {
+                path,
+                value:
+                    Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(link_name),
+                        ..
+                    }),
+                ..
+            }) => {
+                path.is_ident("link_name")
+                    && link_name
+                        .value()
+                        .trim_start_matches('\u{1}')
+                        .ends_with("_bindgen_original")
+            }
+            _ => false,
+        })
+    }
+    fn placeholders(item_mod: &ItemMod, found: &mut HashSet<String>) {
+        let Some((_, items)) = &item_mod.content else {
+            return;
+        };
+        for item in items {
+            match item {
+                Item::ForeignMod(foreign) => {
+                    for foreign_item in &foreign.items {
+                        if let syn::ForeignItem::Fn(f) = foreign_item {
+                            if is_placeholder(f) {
+                                found.insert(f.sig.ident.to_string());
+                            }
+                        }
+                    }
+                }
+                Item::Mod(m) => placeholders(m, found),
+                _ => {}
+            }
+        }
+    }
+    fn remove(item_mod: &mut ItemMod, unused: &HashSet<String>) {
+        let Some((_, items)) = &mut item_mod.content else {
+            return;
+        };
+        for item in items {
+            match item {
+                Item::ForeignMod(foreign) => foreign.items.retain(|foreign_item| {
+                    !matches!(foreign_item, syn::ForeignItem::Fn(f)
+                        if is_placeholder(f) && unused.contains(&f.sig.ident.to_string()))
+                }),
+                Item::Mod(m) => remove(m, unused),
+                _ => {}
+            }
+        }
+    }
+
+    let mut found = HashSet::new();
+    placeholders(bindgen_mod, &mut found);
+    if found.is_empty() {
+        return;
+    }
+    // Each is named once by its own declaration; any further mention is a use.
+    let mut mentions: HashMap<String, usize> = HashMap::new();
+    for word in bindgen_mod.to_token_stream().to_string().split_whitespace() {
+        if found.contains(word) {
+            *mentions.entry(word.to_string()).or_default() += 1;
+        }
+    }
+    let unused: HashSet<String> = found
+        .into_iter()
+        .filter(|name| mentions.get(name).is_none_or(|&count| count <= 1))
+        .collect();
+    remove(bindgen_mod, &unused);
+}
+
 /// Remove type aliases in the bindgen mod (recursively) which refer
 /// to type names that are not bound anywhere: not a generic parameter
 /// of the alias, not a type defined or imported in the bindgen output,
@@ -1644,6 +1727,44 @@ mod tests {
         let mut count = 0;
         walk(item_mod, &mut count);
         count
+    }
+
+    #[test]
+    fn declarations_of_functions_with_no_symbol_are_removed_unless_called() {
+        let mut m: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    pub mod n {
+                        unsafe extern "C" {
+                            #[link_name = "\u{1}data_bindgen_original"]
+                            pub fn Cells_data_bindgen_original(this: *mut u8) -> *mut u32;
+                        }
+                        unsafe extern "C" {
+                            #[link_name = "\u{1}data_bindgen_original"]
+                            pub fn Cells_data_bindgen_original1(this: *const u8) -> *const u32;
+                        }
+                        unsafe extern "C" {
+                            #[link_name = "\u{1}size_bindgen_original"]
+                            pub fn Cells_size_bindgen_original(this: *const u8) -> u32;
+                        }
+                        unsafe extern "C" {
+                            #[link_name = "\u{1}_ZN1n4Pair5firstEv"]
+                            pub fn Pair_first_bindgen_original(this: *const u8) -> u32;
+                        }
+                        impl Cells {
+                            pub unsafe fn size(&self) -> u32 {
+                                Cells_size_bindgen_original(self)
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        remove_placeholder_declarations(&mut m);
+        let out = m.to_token_stream().to_string();
+        assert!(!out.contains("fn Cells_data_bindgen_original"), "{out}");
+        assert!(out.contains("fn Cells_size_bindgen_original"), "{out}");
+        assert!(out.contains("fn Pair_first_bindgen_original"), "{out}");
     }
 
     #[test]
