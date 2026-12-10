@@ -369,7 +369,7 @@ fn analyze_struct(
     let data_members = parse_callback_results
         .data_members(&name.name)
         .unwrap_or_default();
-    let Bases {
+    let FoundBases {
         bases,
         has_unnamed_base,
         instantiation_bases,
@@ -634,7 +634,7 @@ fn get_bases(
     item: &ItemStruct,
     data_members: &[DataMember],
     parse_callback_results: &ParseCallbackResults,
-) -> Bases {
+) -> FoundBases {
     let mut bases: HashMap<QualifiedName, BaseClass> = HashMap::new();
     let mut has_unnamed_base = false;
     let mut instantiation_bases = Vec::new();
@@ -680,7 +680,7 @@ fn get_bases(
         }
         bases.insert(base.name.clone(), base.clone());
     }
-    Bases {
+    FoundBases {
         bases,
         has_unnamed_base: has_unnamed_base || reported.is_some_and(|bases| bases.any_unnamed),
         instantiation_bases,
@@ -697,7 +697,7 @@ fn is_base_field_name(name: &str) -> bool {
 }
 
 /// What [`get_bases`] found.
-struct Bases {
+struct FoundBases {
     bases: HashMap<QualifiedName, BaseClass>,
     has_unnamed_base: bool,
     instantiation_bases: Vec<String>,
@@ -868,7 +868,7 @@ mod tests {
         let names: Vec<_> = bases.bases.keys().map(QualifiedName::to_cpp_name).collect();
         assert_eq!(names, ["P"]);
         assert!(!bases.has_unnamed_base);
-        assert!(bases.instantiation_bases.is_empty());
+        assert_eq!(bases.instantiation_bases, [] as [&str; 0]);
         assert!(is_base_field_name("_base_12"));
         assert!(!is_base_field_name("_base_"));
         assert!(!is_base_field_name("_based"));
@@ -883,7 +883,7 @@ mod tests {
         let name = QualifiedName::new(&Namespace::new(), parse_quote!(D));
         let bases = get_bases(&name, &item, &[], &results);
         assert!(!bases.has_unnamed_base);
-        assert!(bases.instantiation_bases.is_empty());
+        assert_eq!(bases.instantiation_bases, [] as [&str; 0]);
         assert_eq!(bases.bases.len(), 1);
     }
 

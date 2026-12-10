@@ -1864,7 +1864,7 @@ mod tests {
         count
     }
 
-    fn placeholder_mod(extra_a: TokenStream, extra_b: TokenStream) -> ItemMod {
+    fn placeholder_mod(extra_a: &TokenStream, extra_b: &TokenStream) -> ItemMod {
         parse_quote! {
             mod bindgen {
                 pub mod root {
@@ -1914,7 +1914,7 @@ mod tests {
 
     #[test]
     fn declarations_of_functions_with_no_symbol_are_removed_in_every_namespace() {
-        let mut m = placeholder_mod(TokenStream::new(), TokenStream::new());
+        let mut m = placeholder_mod(&TokenStream::new(), &TokenStream::new());
         remove_placeholder_declarations(&mut m);
         assert!(declared(&m).is_empty(), "{:?}", declared(&m));
         // A declaration with a real symbol stays.
@@ -1927,14 +1927,14 @@ mod tests {
     #[test]
     fn a_called_declaration_with_no_symbol_is_kept_in_its_own_namespace_only() {
         let mut m = placeholder_mod(
-            quote::quote! {
+            &quote::quote! {
                 impl Cells {
                     pub unsafe fn data(&mut self) -> *mut u32 {
                         Cells_data_bindgen_original(self)
                     }
                 }
             },
-            TokenStream::new(),
+            &TokenStream::new(),
         );
         remove_placeholder_declarations(&mut m);
         assert_eq!(declared(&m), vec!["root::a::Cells_data_bindgen_original"]);
@@ -1943,13 +1943,13 @@ mod tests {
     #[test]
     fn a_declaration_with_no_symbol_named_by_path_import_or_macro_is_kept() {
         let mut m = placeholder_mod(
-            quote::quote! {
+            &quote::quote! {
                 pub fn by_path() {
                     unsafe { root::b::Cells_data_bindgen_original1(core::ptr::null()) };
                 }
                 pub use super::b::Cells_data_bindgen_original as Imported;
             },
-            quote::quote! {
+            &quote::quote! {
                 pub fn in_macro() {
                     call!(Cells_data_bindgen_original1);
                 }

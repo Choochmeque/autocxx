@@ -552,7 +552,7 @@ pub enum ConvertErrorFromCpp {
     #[error("C++ declares another function of this name{other}, of types autocxx cannot tell apart from those of {full}{signature} or which it could bind better, so a call by name leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
     OmittedArgumentsReachAnotherOverload {
         full: String,
-        /// ` (`f(int32_t, bool)`)`, or empty where a parameter has no spelling.
+        /// `` (`f(int32_t, bool)`)``, or empty where a parameter has no spelling.
         signature: String,
         /// `, `f(const Name&, bool)`, which accepts 1 argument`, `, bound as
         /// f1, which accepts 1 argument`, or without the other declaration
