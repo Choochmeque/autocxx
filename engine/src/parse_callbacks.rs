@@ -1444,6 +1444,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         // if we generate an alternative implementation of a method
         // with a given name.
         match item_info.kind {
+            // bindgen tags `operator=` as an assignment operator only while
+            // it still has that spelling; the special member analysis needs
+            // the tag, and nothing is ever generated for it to collide with.
+            ItemKind::Function if item_info.name == "operator=" => None,
             ItemKind::Function => Some(format!("{}_bindgen_original", item_info.name)),
             _ => None,
         }

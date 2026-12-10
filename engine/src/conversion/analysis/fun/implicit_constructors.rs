@@ -17,7 +17,8 @@ use syn::{PatType, Type};
 
 use crate::conversion::analysis::type_converter::TypeKind;
 use crate::conversion::type_helpers::{
-    array_element_type, is_volatile_qualified, ptr_is_mut, unwrap_reference,
+    array_element_type, is_volatile_qualified, ptr_is_mut, strip_qualifier_markers,
+    unwrap_reference,
 };
 use crate::{
     conversion::{
@@ -563,7 +564,6 @@ pub(super) fn find_constructors_present(
 ) -> HashMap<QualifiedName, ItemsFound> {
     let ExplicitItems {
         explicits,
-        unknown_types,
         const_move_constructors,
         const_volatile_copy_constructors,
         deprecated,
@@ -656,11 +656,8 @@ pub(super) fn find_constructors_present(
             // Whether the class's `T(const T&)` is certain to exist and be
             // callable: written out, public and taking `const T&`; or implicit
             // in a class declaring no destructor, which leaves C++ deleting it
-            // only for a declared move assignment operator. autocxx never sees
-            // an `operator=` (see `analyze_foreign_fn`), so that is the
-            // assumption it already makes of every implicit move constructor:
-            // here it is made only where that alone is assumed. A
-            // `= default`ed one may be deleted.
+            // only for a declared move assignment operator. A `= default`ed
+            // one may be deleted.
             let copy_serves_a_move = |const_copy_constructor: SpecialMemberFound| {
                 !const_volatile_copy_constructors.contains(&name.name)
                     && match find_explicit(ExplicitKind::ConstCopyConstructor) {
@@ -668,6 +665,7 @@ pub(super) fn find_constructors_present(
                         None => {
                             const_copy_constructor.exists_implicit()
                                 && find_explicit(ExplicitKind::Destructor).is_none()
+                                && find_explicit(ExplicitKind::MoveAssignmentOperator).is_none()
                         }
                         Some(_) => false,
                     }
@@ -1065,7 +1063,6 @@ pub(super) fn find_constructors_present(
                 || fields_items_found.len() != field_info.len() + understood_unconverted.len()
                 // The `const` rules below read `field_info` alone.
                 || understood_unconverted.iter().any(|field| field.is_const)
-                || unknown_types.contains(&name.name)
             {
                 let is_explicit = |kind: ExplicitKind| -> SpecialMemberFound {
                     match find_explicit(kind) {
@@ -1436,7 +1433,7 @@ pub(super) fn find_constructors_present(
                     }
                 };
 
-                // If no user-defined move constructors are provided for a class type (struct, class, or union), and all of the following is true:
+                // If no user-declared move constructors are provided for a class type (struct, class, or union), and all of the following is true:
                 // there are no user-declared copy constructors;
                 // there are no user-declared copy assignment operators;
                 // there are no user-declared move assignment operators;
@@ -1455,13 +1452,16 @@ pub(super) fn find_constructors_present(
                     // As with the default constructor, `T(T&&) = default;`
                     // declares it whatever else the class declares; the
                     // implicit one appears only if nothing else does.
+                    //
+                    // Except a copy assignment operator, which C++ counts too:
+                    // it leaves the implicit copy constructor, which
+                    // `std::move` selects, so the move synthesized here still
+                    // compiles, and withdrawing it would cost this class and
+                    // every class holding one their `MoveNew`.
                     let have_defaulted = is_defaulted(explicit)
                         || !(explicit.is_some()
                             || find_explicit(ExplicitKind::ConstCopyConstructor).is_some()
                             || find_explicit(ExplicitKind::NonConstCopyConstructor).is_some()
-                            || find_explicit(ExplicitKind::ConstCopyAssignmentOperator).is_some()
-                            || find_explicit(ExplicitKind::NonConstCopyAssignmentOperator)
-                                .is_some()
                             || find_explicit(ExplicitKind::MoveAssignmentOperator).is_some()
                             || find_explicit(ExplicitKind::Destructor).is_some());
                     if have_defaulted {
@@ -1704,7 +1704,6 @@ pub(super) fn discard_deleted_defaulted_members(
 /// What [`find_explicit_items`] read out of the declarations bindgen gave us.
 struct ExplicitItems {
     explicits: HashMap<ExplicitType, ExplicitFound>,
-    unknown_types: HashSet<QualifiedName>,
     /// The classes whose declared move constructor takes a `const T&&`. See
     /// [`ItemsFound::const_move_constructor`].
     const_move_constructors: HashSet<QualifiedName>,
@@ -1743,27 +1742,12 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
             }
         }
     };
-    let mut unknown_types = HashSet::new();
+    let typedef_targets = typedef_targets(apis);
     for api in apis.iter() {
         match api {
-            Api::Function {
-                analysis:
-                    FnAnalysis {
-                        kind: FnKind::Method { impl_for, .. },
-                        ignore_reason:
-                            Ok(())
-                            | Err(ConvertErrorWithContext(ConvertErrorFromCpp::AssignmentOperator, _)),
-                        ..
-                    },
-                fun,
-                ..
-            } if matches!(
-                fun.special_member,
-                Some(SpecialMemberKind::AssignmentOperator)
-            ) =>
-            {
-                merge_fun(impl_for.clone(), assignment_operator_kind(&fun.inputs), fun);
-            }
+            // Declared is what C++'s rules ask, whatever kept autocxx from
+            // binding it. An `operator=` taking anything but the class is no
+            // special member, and those rules do not ask about it.
             Api::Function {
                 analysis:
                     FnAnalysis {
@@ -1777,7 +1761,11 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 Some(SpecialMemberKind::AssignmentOperator)
             ) =>
             {
-                unknown_types.insert(impl_for.clone());
+                if let Some(kind) = assignment_operator_kind(&fun.inputs, impl_for, |name| {
+                    resolve_typedefs(&typedef_targets, name)
+                }) {
+                    merge_fun(impl_for.clone(), kind, fun);
+                }
             }
             Api::Function {
                 analysis:
@@ -1875,54 +1863,57 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
     }
     ExplicitItems {
         explicits: result,
-        unknown_types,
         const_move_constructors,
         const_volatile_copy_constructors,
         deprecated,
     }
 }
 
-/// Which of the three assignment-operator slots a declared `operator=`
-/// belongs in.
+/// Which of the three assignment-operator slots a declared `operator=` of
+/// `class` belongs in, or `None` where it is none of them.
 ///
-/// C++ asks one question of the parameter and one only: an rvalue reference
-/// makes it a move assignment operator, and anything else which takes the
-/// class - `T`, `T&`, `const T&` and their `volatile` spellings - makes it a
-/// copy assignment operator ([class.copy.assign]). The copy pair is then split
-/// on whether the *source* may be `const`, which is the same axis
-/// `analyze_foreign_fn` splits the copy constructors on and the same question
-/// a containing class asks when deciding what it can assign from a `const`
-/// member.
+/// C++ counts an `operator=` as a copy or move assignment operator only where
+/// its one parameter is the class itself, by value or by reference, however
+/// cv-qualified ([class.copy.assign]); any other is an ordinary member, which
+/// decides nothing about the implicit constructors. An rvalue reference makes
+/// it a move assignment operator, anything else a copy assignment operator.
+/// The copy pair is then split on whether the *source* may be `const`, which
+/// is the same axis `analyze_foreign_fn` splits the copy constructors on.
 ///
 /// bindgen puts the receiver first and the source immediately after it, and
 /// writes a reference as `__bindgen_marker_Reference<P>` - or
 /// `__bindgen_marker_RValueReference<P>` - where `P` is a pointer carrying the
-/// constness of the referent. A source which is neither, so a by-value `T`,
-/// is filed with the const-qualified form, the split being on the parameter's
-/// own spelling: whether a `const` source can in fact be assigned from turns
-/// on the class's copy constructor as well, which the parameter does not say
-/// and no rule here asks about.
-///
-/// Nothing reaches this today, for the reason written where
-/// `is_assignment_operator` is computed; it is what the reader-back needs the
-/// moment such a function does arrive.
+/// constness of the referent. A by-value `T` is filed with the const-qualified
+/// form. `resolve` maps a typedef of the class to the class.
 fn assignment_operator_kind(
     inputs: &syn::punctuated::Punctuated<crate::minisyn::FnArg, syn::token::Comma>,
-) -> ExplicitKind {
-    let source = match inputs.iter().nth(1).map(|input| &input.0) {
-        Some(syn::FnArg::Typed(PatType { ty, .. }, ..)) => match ty.as_ref() {
-            Type::Path(typ) => Some(typ),
-            _ => None,
-        },
-        _ => None,
+    class: &QualifiedName,
+    resolve: impl Fn(&QualifiedName) -> QualifiedName,
+) -> Option<ExplicitKind> {
+    let names_class = |ty: &Type| match strip_qualifier_markers(ty) {
+        Type::Path(typ) => resolve(&QualifiedName::from_type_path(typ)) == *class,
+        _ => false,
     };
-    match source {
-        Some(typ) if unwrap_reference(typ, true).is_some() => ExplicitKind::MoveAssignmentOperator,
-        Some(typ) if matches!(unwrap_reference(typ, false), Some(ptr) if ptr_is_mut(&ptr.mutability)) => {
-            ExplicitKind::NonConstCopyAssignmentOperator
-        }
-        _ => ExplicitKind::ConstCopyAssignmentOperator,
+    if inputs.len() != 2 {
+        return None;
     }
+    let syn::FnArg::Typed(PatType { ty, .. }) = &inputs.iter().nth(1)?.0 else {
+        return None;
+    };
+    let Type::Path(typ) = ty.as_ref() else {
+        return None;
+    };
+    if let Some(ptr) = unwrap_reference(typ, true) {
+        return names_class(&ptr.elem).then_some(ExplicitKind::MoveAssignmentOperator);
+    }
+    if let Some(ptr) = unwrap_reference(typ, false) {
+        return names_class(&ptr.elem).then_some(if ptr_is_mut(&ptr.mutability) {
+            ExplicitKind::NonConstCopyAssignmentOperator
+        } else {
+            ExplicitKind::ConstCopyAssignmentOperator
+        });
+    }
+    names_class(ty).then_some(ExplicitKind::ConstCopyAssignmentOperator)
 }
 
 /// Whether the object a constructor moves *from* is a `const T&&`.
@@ -2009,21 +2000,37 @@ fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> 
 #[cfg(test)]
 mod tests {
     use super::{assignment_operator_kind, ExplicitKind};
+    use crate::types::QualifiedName;
     use syn::parse_quote;
 
     /// The parameter list bindgen writes for a member `operator=` whose source
     /// parameter is spelled `source`: the receiver first, then the source.
     macro_rules! inputs {
         ($($source:tt)*) => {
-            parse_quote! { this: *mut Thing, other: $($source)* }
+            parse_quote! { this: *mut root::Thing, other: $($source)* }
         };
+    }
+
+    /// What `operator=` with these inputs is, declared in `Thing`, where
+    /// `Alias` is a typedef of `Thing`.
+    fn kind_in_thing(
+        inputs: &syn::punctuated::Punctuated<crate::minisyn::FnArg, syn::token::Comma>,
+    ) -> Option<ExplicitKind> {
+        let thing = QualifiedName::new_from_cpp_name("Thing");
+        assignment_operator_kind(inputs, &thing, |name| {
+            if name.to_cpp_name() == "Alias" {
+                thing.clone()
+            } else {
+                name.clone()
+            }
+        })
     }
 
     #[test]
     fn move_assignment_operator_is_recognised_by_its_rvalue_reference() {
         assert_eq!(
-            assignment_operator_kind(&inputs!(__bindgen_marker_RValueReference<*mut Thing>)),
-            ExplicitKind::MoveAssignmentOperator
+            kind_in_thing(&inputs!(__bindgen_marker_RValueReference<*mut root::Thing>)),
+            Some(ExplicitKind::MoveAssignmentOperator)
         );
     }
 
@@ -2032,20 +2039,22 @@ mod tests {
     #[test]
     fn move_assignment_operator_from_a_const_source_is_still_a_move() {
         assert_eq!(
-            assignment_operator_kind(&inputs!(__bindgen_marker_RValueReference<*const Thing>)),
-            ExplicitKind::MoveAssignmentOperator
+            kind_in_thing(&inputs!(
+                __bindgen_marker_RValueReference<*const root::Thing>
+            )),
+            Some(ExplicitKind::MoveAssignmentOperator)
         );
     }
 
     #[test]
     fn copy_assignment_operator_is_split_on_the_source_being_const() {
         assert_eq!(
-            assignment_operator_kind(&inputs!(__bindgen_marker_Reference<*const Thing>)),
-            ExplicitKind::ConstCopyAssignmentOperator
+            kind_in_thing(&inputs!(__bindgen_marker_Reference<*const root::Thing>)),
+            Some(ExplicitKind::ConstCopyAssignmentOperator)
         );
         assert_eq!(
-            assignment_operator_kind(&inputs!(__bindgen_marker_Reference<*mut Thing>)),
-            ExplicitKind::NonConstCopyAssignmentOperator
+            kind_in_thing(&inputs!(__bindgen_marker_Reference<*mut root::Thing>)),
+            Some(ExplicitKind::NonConstCopyAssignmentOperator)
         );
     }
 
@@ -2054,8 +2063,43 @@ mod tests {
     #[test]
     fn copy_assignment_operator_taking_its_source_by_value() {
         assert_eq!(
-            assignment_operator_kind(&inputs!(Thing)),
-            ExplicitKind::ConstCopyAssignmentOperator
+            kind_in_thing(&inputs!(root::Thing)),
+            Some(ExplicitKind::ConstCopyAssignmentOperator)
         );
+    }
+
+    /// A `volatile` source is still the class.
+    #[test]
+    fn copy_assignment_operator_from_a_volatile_source() {
+        assert_eq!(
+            kind_in_thing(&inputs!(
+                __bindgen_marker_Reference<*const __bindgen_marker_Volatile<root::Thing>>
+            )),
+            Some(ExplicitKind::ConstCopyAssignmentOperator)
+        );
+    }
+
+    /// A source spelled through a typedef of the class is the class.
+    #[test]
+    fn copy_assignment_operator_through_a_typedef() {
+        assert_eq!(
+            kind_in_thing(&inputs!(__bindgen_marker_Reference<*const root::Alias>)),
+            Some(ExplicitKind::ConstCopyAssignmentOperator)
+        );
+    }
+
+    /// An `operator=` from anything but the class is no special member.
+    #[test]
+    fn assignment_from_another_type_is_no_special_member() {
+        assert_eq!(kind_in_thing(&inputs!(u32)), None);
+        assert_eq!(
+            kind_in_thing(&inputs!(__bindgen_marker_Reference<*const root::Other>)),
+            None
+        );
+        assert_eq!(
+            kind_in_thing(&inputs!(__bindgen_marker_RValueReference<*mut root::Other>)),
+            None
+        );
+        assert_eq!(kind_in_thing(&inputs!(*const root::Thing)), None);
     }
 }
