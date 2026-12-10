@@ -139,8 +139,9 @@ struct Inheritance<'a> {
     /// Every name a named base of the class declares. One not hiding the
     /// inherited member makes it ambiguous.
     class_names: &'a HashSet<String>,
-    /// The members each concrete type has bound, by identifier.
-    bound: &'a HashSet<(QualifiedName, String)>,
+    /// The members each concrete type has bound, by identifier, and whether
+    /// each is one to number after the rest. See [`bound_instantiation_members`].
+    bound: &'a HashMap<(QualifiedName, String), bool>,
 }
 
 impl FnAnalyzer<'_> {
@@ -167,6 +168,7 @@ impl FnAnalyzer<'_> {
         }
         let bound = bound_instantiation_members(&apis);
         let mut members = Vec::new();
+        let mut numbered_last = Vec::new();
         let classes: Vec<QualifiedName> = apis
             .iter()
             .filter_map(|api| match api {
@@ -199,9 +201,10 @@ impl FnAnalyzer<'_> {
                     class_names: &subobjects.class_names,
                     bound: &bound,
                 };
-                self.inherited_members(&inheritance, &apis, &mut members);
+                self.inherited_members(&inheritance, &apis, &mut members, &mut numbered_last);
             }
         }
+        members.extend(numbered_last);
         // Reserved now, after the check and before any is numbered: an
         // overload set of the template is one name, which the check found
         // free.
@@ -515,6 +518,7 @@ impl FnAnalyzer<'_> {
         inheritance: &Inheritance<'_>,
         apis: &ApiVec<FnPrePhase1>,
         members: &mut Vec<Member>,
+        numbered_last: &mut Vec<Member>,
     ) {
         let Inheritance { derived, base, .. } = *inheritance;
         let Some(template) = apis.iter().find_map(|api| match api {
@@ -583,12 +587,12 @@ impl FnAnalyzer<'_> {
                 members.push(withhold(base_err(reason)));
                 continue;
             }
+            let numbered_after_the_rest = inheritance
+                .bound
+                .get(&(base.concrete.clone(), concrete_ident))
+                .copied();
             match template_member_function(derived, member, make_ident(&ident), &cpp_name) {
-                Ok(_)
-                    if !inheritance
-                        .bound
-                        .contains(&(base.concrete.clone(), concrete_ident)) =>
-                {
+                Ok(_) if numbered_after_the_rest.is_none() => {
                     members.push(withhold(base_err(
                         InstantiationMemberWithheld::NotBoundOnInstantiation,
                     )));
@@ -612,14 +616,19 @@ impl FnAnalyzer<'_> {
                         },
                         CppFunctionKind::Method,
                     ));
-                    members.push(Member::Bind(
+                    let bind = Member::Bind(
                         ApiName::new_with_cpp_name(
                             derived.get_namespace(),
                             make_ident(&ident),
                             Some(cpp_name),
                         ),
                         fun,
-                    ));
+                    );
+                    if numbered_after_the_rest == Some(true) {
+                        numbered_last.push(bind);
+                    } else {
+                        members.push(bind);
+                    }
                 }
                 Err(ConvertErrorFromCpp::TemplateMemberWithDependentSignature) => {
                     members.push(withhold(base_err(
@@ -676,16 +685,24 @@ pub(super) fn instantiation_member_idents(
 }
 
 /// Each member of an instantiation which was bound on it, by its concrete
-/// type and identifier.
-fn bound_instantiation_members(apis: &ApiVec<FnPrePhase1>) -> HashSet<(QualifiedName, String)> {
+/// type and identifier, and whether it returns a reference with nothing to
+/// borrow from. Such a member was once refused, and so took no name on a
+/// derived class: it is numbered after the rest there, so that no name one of
+/// them had moves.
+fn bound_instantiation_members(
+    apis: &ApiVec<FnPrePhase1>,
+) -> HashMap<(QualifiedName, String), bool> {
     apis.iter()
         .filter_map(|api| match api {
             Api::Function { fun, analysis, .. }
                 if analysis.ignore_reason.is_ok() && analysis.externally_callable =>
             {
-                fun.self_ty
-                    .as_ref()
-                    .map(|self_ty| (self_ty.clone(), fun.ident.to_string()))
+                fun.self_ty.as_ref().map(|self_ty| {
+                    (
+                        (self_ty.clone(), fun.ident.to_string()),
+                        analysis.unbounded_reference_return.is_some(),
+                    )
+                })
             }
             _ => None,
         })

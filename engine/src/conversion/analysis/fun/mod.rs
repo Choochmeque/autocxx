@@ -3247,6 +3247,7 @@ impl<'a> FnAnalyzer<'a> {
         let nameable_classes = cpp_spellings_of_classes(&apis);
         let families = self.overload_families(&apis, &member_functions, &nameable_classes);
         let mut imports = Vec::new();
+        let mut numbered_last = Vec::new();
         // The deriving class, the base member's bindgen identifier, its C++
         // name and why the family was declined - one entry per family which
         // was not imported, for the note left in its place. The reason carries
@@ -3294,6 +3295,7 @@ impl<'a> FnAnalyzer<'a> {
                         ignore_reason,
                         param_details,
                         rust_name,
+                        unbounded_reference_return,
                         ..
                     },
             } = api
@@ -3303,6 +3305,14 @@ impl<'a> FnAnalyzer<'a> {
             if !matches!(fun.cpp_vis, CppVisibility::Public) {
                 continue;
             }
+            // A member returning a reference with nothing to borrow from was
+            // once refused, and a refused member takes no name here, so it is
+            // numbered after the rest: no name one of them had moves.
+            let imports = if unbounded_reference_return.is_some() {
+                &mut numbered_last
+            } else {
+                &mut imports
+            };
             // Only a member C++ declared. The shim calls the member by name on
             // the base, and a method autocxx synthesized has no member of that
             // name for it to call: a field accessor is named after a *data*
@@ -3452,6 +3462,8 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
         }
+
+        imports.extend(numbered_last);
 
         // Before any import is numbered, every name its class will hold from
         // C++ is reserved there: each import's own, and each member and data
