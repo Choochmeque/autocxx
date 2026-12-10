@@ -99846,3 +99846,68 @@ fn test_reexported_pod_keeps_its_bindgen_methods_warning_free() {
     )
     .expect("builds without warnings and runs");
 }
+
+const REACHED_BINDGEN_TYPE_CXX: &str = indoc! {"
+    uint32_t Thing::read() const { return value; }
+    Thing* the_thing() { static Thing t{5}; return &t; }
+    Holder make_holder() { return Holder{the_thing()}; }
+"};
+
+const REACHED_BINDGEN_TYPE_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct Thing {
+        uint32_t value;
+        uint32_t read() const;
+    };
+    using Handle = Thing*;
+    struct Holder { Thing* thing; };
+    Thing* the_thing();
+    Holder make_holder();
+"};
+
+/// A typedef of a pointer re-exports bindgen's alias, so bindgen's own
+/// rendering of the class it points to, and that type's methods, are reachable
+/// from user code: they stay.
+#[test]
+fn test_bindgen_methods_reached_through_a_pointer_typedef_stay() {
+    let rs = quote! {
+        let p: ffi::Handle = ffi::the_thing().cast();
+        assert_eq!(unsafe { (*p).read_bindgen_original_bindgen_original() }, 5);
+    };
+    run_test_ex(
+        REACHED_BINDGEN_TYPE_CXX,
+        REACHED_BINDGEN_TYPE_HDR,
+        rs,
+        quote! {
+            generate!("Thing")
+            generate!("Handle")
+            generate!("the_thing")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// As `test_bindgen_methods_reached_through_a_pointer_typedef_stay`, through
+/// a pointer field of a POD type.
+#[test]
+fn test_bindgen_methods_reached_through_a_pod_pointer_field_stay() {
+    let rs = quote! {
+        let holder = ffi::make_holder();
+        assert_eq!(unsafe { (*holder.thing).read_bindgen_original_bindgen_original() }, 5);
+    };
+    run_test_ex(
+        REACHED_BINDGEN_TYPE_CXX,
+        REACHED_BINDGEN_TYPE_HDR,
+        rs,
+        quote! {
+            generate!("Thing")
+            generate_pod!("Holder")
+            generate!("make_holder")
+        },
+        None,
+        None,
+        None,
+    );
+}
