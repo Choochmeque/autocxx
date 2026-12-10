@@ -248,6 +248,19 @@ fn main() {
 A `const` member function which returns a mutable reference gets the same
 treatment: a `&mut` cannot borrow from the `&self` it is called on.
 
+Such a function in an overload set is named by its place in the set on the
+class which declares it, as any overload is. On a class which inherits the set
+it is numbered after the other overloads, so it can have a different name
+there:
+
+```cpp
+struct Base {
+    uint32_t& f() const;          // Base::f, Derived::f1
+    uint32_t f(uint32_t n) const; // Base::f1, Derived::f
+};
+struct Derived : Base {};
+```
+
 Under `safety!(unsafe_references_wrapped)` the reference comes back as a
 `CppMutLtRef` or `CppLtRef`, as any other returned reference does there, and
 the policy decides whether the call is `unsafe`.
