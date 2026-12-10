@@ -93185,6 +93185,222 @@ fn test_instantiation_members_call_the_declared_member() {
     );
 }
 
+/// Each member of an instantiation of a class template with only a non-type
+/// parameter is called by its C++ name, on the instantiation and on a class
+/// deriving from it: the call operator as `call`, a comparison operator as
+/// `operator_eq` and the like, each of a `const` and non-`const` pair, a
+/// static member and members renamed for Rust. A conversion operator is left
+/// out with a note.
+#[test]
+fn test_nti_operators_and_renamed_members_of_non_type_instantiation() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> class nti_PK {
+            int32_t nti_v[N] = {0};
+        public:
+            nti_PK() {}
+            int32_t operator()(int32_t a) const { return a + 1; }
+            operator int32_t() const { return 7; }
+            bool operator==(int32_t a) const { return a == 3; }
+            bool operator<(int32_t a) const { return a > 3; }
+            int32_t operator[](int32_t a) const { return a; }
+            void operator=(int32_t a) { nti_v[0] = a; }
+            int32_t nti_w() { return 1; }
+            int32_t nti_w() const { return 2; }
+            static int32_t nti_s() { return 5; }
+            int32_t type() const { return 6; }
+            int32_t nti_u_() const { return 8; }
+        };
+        class nti_PD : public nti_PK<2> { public: nti_PD() {} };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut p: cxx::UniquePtr<ffi::NtiPK2> = ffi::NtiPK2::new();
+            assert_eq!(p.call(4), 5);
+            assert!(p.operator_eq(3));
+            assert!(!p.operator_eq(4));
+            assert!(p.operator_lt(4));
+            assert_eq!(p.pin_mut().nti_w(), 1);
+            assert_eq!(p.nti_w1(), 2);
+            assert_eq!(ffi::NtiPK2::nti_s(), 5);
+            assert_eq!(p.type_(), 6);
+            assert_eq!(p.nti_u_(), 8);
+            let mut d = ffi::nti_PD::new().within_unique_ptr();
+            assert_eq!(d.call(4), 5);
+            assert!(d.operator_eq(3));
+            assert!(!d.operator_lt(3));
+            assert_eq!(d.pin_mut().nti_w(), 1);
+            assert_eq!(d.nti_w1(), 2);
+            assert_eq!(d.type_(), 6);
+            assert_eq!(d.nti_u_(), 8);
+        },
+        quote! {
+            generate!("nti_PD")
+            concrete!("nti_PK<2>", NtiPK2)
+            instantiable!("NtiPK2")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "it is a conversion operator".to_string()
+        ])),
+        None,
+    );
+}
+
+/// As [`test_nti_operators_and_renamed_members_of_non_type_instantiation`],
+/// for a class template with a type parameter. bindgen reports none of its
+/// operators, so none is bound; its other members are.
+#[test]
+fn test_nti_operators_beside_members_of_type_parameter_instantiation() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> class nti_TK {
+            T nti_t{};
+        public:
+            nti_TK() {}
+            int32_t operator()(int32_t a) const { return a + 1; }
+            operator int32_t() const { return 7; }
+            bool operator==(int32_t a) const { return a == 3; }
+            int32_t nti_w() { return 1; }
+            int32_t nti_w() const { return 2; }
+            static int32_t nti_s() { return 5; }
+            int32_t type() const { return 6; }
+        };
+        class nti_TD : public nti_TK<int32_t> { public: nti_TD() {} };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut t: cxx::UniquePtr<ffi::NtiTKI> = ffi::NtiTKI::new();
+            assert_eq!(t.pin_mut().nti_w(), 1);
+            assert_eq!(t.nti_w1(), 2);
+            assert_eq!(ffi::NtiTKI::nti_s(), 5);
+            assert_eq!(t.type_(), 6);
+            let mut d = ffi::nti_TD::new().within_unique_ptr();
+            assert_eq!(d.pin_mut().nti_w(), 1);
+            assert_eq!(d.nti_w1(), 2);
+            assert_eq!(d.type_(), 6);
+        },
+        quote! {
+            generate!("nti_TD")
+            concrete!("nti_TK<int32_t>", NtiTKI)
+            instantiable!("NtiTKI")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A three-way comparison operator of a class template with only a non-type
+/// parameter, which bindgen does not report, leaves the comparison operators
+/// beside it bound on the instantiation.
+#[test]
+fn test_nti_three_way_comparison_beside_comparisons_of_non_type_instantiation() {
+    let hdr = indoc! {"
+        #include <compare>
+        #include <cstdint>
+        template <int N> class nti_WK {
+            int32_t nti_k[N] = {0};
+        public:
+            nti_WK() {}
+            std::strong_ordering operator<=>(int32_t a) const { return nti_k[0] <=> a; }
+            bool operator==(int32_t a) const { return nti_k[0] == a; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let w: cxx::UniquePtr<ffi::NtiWK2> = ffi::NtiWK2::new();
+            assert!(w.operator_eq(0));
+            assert!(!w.operator_eq(1));
+        },
+        quote! {
+            concrete!("nti_WK<2>", NtiWK2)
+            instantiable!("NtiWK2")
+        },
+        make_cpp20_adder(),
+        None,
+        None,
+    );
+}
+
+/// A call operator of a class template with a non-type parameter leaves the
+/// instantiation and a class deriving from it buildable.
+#[test]
+fn test_nti_call_operator_on_non_type_instantiation_builds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        template <int N = 2> class nti_CK {
+        protected:
+            double nti_c[N] = {0};
+        public:
+            nti_CK() {}
+            double operator()(const size_t& i) const { return nti_c[i]; }
+        };
+        class nti_C2 : public nti_CK<2> {
+        public:
+            nti_C2() {}
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::nti_C2::new().within_unique_ptr();
+            assert_eq!(c.call(&1), 0.0);
+            let k: cxx::UniquePtr<ffi::NtiCK2> = ffi::NtiCK2::new();
+            assert_eq!(k.call(&0), 0.0);
+        },
+        quote! {
+            generate!("nti_C2")
+            concrete!("nti_CK<2>", NtiCK2)
+            instantiable!("NtiCK2")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `block_functions!` names an operator of an instantiation by its C++ name,
+/// as on any class.
+#[test]
+fn test_nti_block_operators_of_instantiation_by_cpp_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> class nti_BK {
+            int32_t nti_b[N] = {0};
+        public:
+            nti_BK() {}
+            int32_t operator()(int32_t a) const { return a + nti_b[0]; }
+            bool operator==(int32_t a) const { return a == nti_b[0]; }
+            int32_t nti_get() const { return 9; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let b: cxx::UniquePtr<ffi::NtiBK2> = ffi::NtiBK2::new();
+            assert_eq!(b.nti_get(), 9);
+        },
+        quote! {
+            concrete!("nti_BK<2>", NtiBK2)
+            instantiable!("NtiBK2")
+            block_functions!("NtiBK2::operator()")
+            block_functions!("NtiBK2::operator==")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 /// An explicit specialization declares members of its own. One whose type
 /// differs from the primary template's is not bound with the primary's type:
 /// the C++ build fails rather than converting the value. A non-type
