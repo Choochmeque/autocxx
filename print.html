@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-48778b7e.js";
+            window.path_to_searchindex_js = "searchindex-bdbc28d2.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -828,7 +828,8 @@ copied out of a map or a thrown exception is handed over as it is.</p>
 </li>
 <li>
 <p>The enumerators of an anonymous enum are constants of its integer type. One
-declared inside a class is named after the class: <code>LOW</code> in <code>struct A { enum { LOW }; }</code> is <code>ffi::A_LOW</code>.</p>
+declared inside a class is named after the class: <code>LOW</code> in <code>struct A { enum { LOW }; }</code> is <code>ffi::A_LOW</code>. Each one is asked for by that name, as in
+<code>generate!("A_LOW")</code>: generating <code>A</code> does not bring them.</p>
 </li>
 <li>
 <p>The type is generated in your crate, so you can give it methods and traits of
@@ -3787,6 +3788,10 @@ references.</li>
 ffi mod. However, at present there is an internal limitation that
 autocxx can’t handle multiple types with the same identifier, even
 if they’re in different namespaces. This will be fixed in future.</p>
+<p>A C++ namespace named <code>std</code> becomes <code>ffi::std</code>, which appears as soon as a
+bound signature mentions a type such as <code>std::ostream</code>. After <code>use ffi::*;</code> a
+plain <code>use std::...</code> is then ambiguous: write <code>::std::...</code> for Rust’s own, or
+import the items you need by name.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">
 namespace generations {

@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-48778b7e.js";
+            window.path_to_searchindex_js = "searchindex-bdbc28d2.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -195,6 +195,10 @@
 ffi mod. However, at present there is an internal limitation that
 autocxx can’t handle multiple types with the same identifier, even
 if they’re in different namespaces. This will be fixed in future.</p>
+<p>A C++ namespace named <code>std</code> becomes <code>ffi::std</code>, which appears as soon as a
+bound signature mentions a type such as <code>std::ostream</code>. After <code>use ffi::*;</code> a
+plain <code>use std::...</code> is then ambiguous: write <code>::std::...</code> for Rust’s own, or
+import the items you need by name.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">
 namespace generations {
