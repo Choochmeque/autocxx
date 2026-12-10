@@ -10,6 +10,7 @@
 //! so that it compiles without warnings under stricter lints than rustc's
 //! defaults.
 
+use indexmap::set::IndexSet as HashSet;
 use proc_macro2::TokenStream;
 use quote::ToTokens;
 use syn::{
@@ -443,25 +444,38 @@ fn strip_lifetime(sig: &mut syn::Signature, lifetime: &syn::Lifetime) {
     sig.generics.gt_token = None;
 }
 
-/// Gives each public `unsafe fn` without one a `# Safety` section
-/// (`clippy::missing_safety_doc`): the functions of inherent impls, public
-/// traits and the module itself, and the cxx bridge's C++ declarations, whose
-/// docs cxx copies onto what it generates. What it says comes from the
-/// signature: the raw pointers it takes, or else the block's `safety!`
-/// policy where that is what makes every function `unsafe`.
+/// Gives each exported `unsafe fn` without one a `# Safety` section
+/// (`clippy::missing_safety_doc`): the public functions of inherent impls,
+/// public traits and the modules, and the cxx bridge's C++ declarations,
+/// whose docs cxx copies onto what it generates. In bindgen's module only the
+/// impls of types re-exported from it are reached, and in the bridge only
+/// methods and re-exported functions: the rest is private to the bindings.
 pub(super) fn document_unsafe_fns(items: &mut [Item], every_call_unsafe: bool) {
-    struct Document {
+    struct Document<'a> {
         every_call_unsafe: bool,
+        reexported: &'a HashSet<String>,
+        in_bindgen: bool,
     }
-    impl VisitMut for Document {
+    impl VisitMut for Document<'_> {
+        fn visit_item_mod_mut(&mut self, m: &mut ItemMod) {
+            let was_in_bindgen = self.in_bindgen;
+            // The private module, not a C++ namespace called `bindgen`.
+            self.in_bindgen |= m.ident == "bindgen" && matches!(m.vis, syn::Visibility::Inherited);
+            syn::visit_mut::visit_item_mod_mut(self, m);
+            self.in_bindgen = was_in_bindgen;
+        }
         fn visit_item_fn_mut(&mut self, f: &mut ItemFn) {
-            if is_pub(&f.vis) {
+            if is_pub(&f.vis) && !self.in_bindgen {
                 document(&mut f.attrs, &f.sig, self.every_call_unsafe);
             }
             syn::visit_mut::visit_item_fn_mut(self, f);
         }
         fn visit_item_impl_mut(&mut self, imp: &mut syn::ItemImpl) {
-            if imp.trait_.is_none() {
+            let exported = !self.in_bindgen
+                || matches!(&*imp.self_ty, syn::Type::Path(path)
+                    if path.path.segments.last().is_some_and(
+                        |seg| self.reexported.contains(&seg.ident.to_string())));
+            if imp.trait_.is_none() && exported {
                 for item in &mut imp.items {
                     if let ImplItem::Fn(f) = item {
                         if is_pub(&f.vis) {
@@ -486,22 +500,72 @@ pub(super) fn document_unsafe_fns(items: &mut [Item], every_call_unsafe: bool) {
             // bindgen's own extern blocks hold no `unsafe fn`; only the
             // bridge's C++ declarations are reached here.
             for item in &mut foreign.items {
-                if let syn::ForeignItem::Fn(f) = item {
-                    if is_pub(&f.vis) && matches!(f.sig.safety, syn::Safety::Unsafe(_)) {
-                        document(&mut f.attrs, &f.sig, self.every_call_unsafe);
-                        // cxx writes the docs out again with spans of its own,
-                        // and clippy does not read docs a macro wrote.
-                        f.attrs
-                            .push(parse_quote! { #[allow(clippy::missing_safety_doc)] });
+                let syn::ForeignItem::Fn(f) = item else {
+                    continue;
+                };
+                let is_method = match f.sig.inputs.first() {
+                    Some(syn::FnArg::Receiver(_)) => true,
+                    Some(syn::FnArg::Typed(pat)) => {
+                        matches!(&*pat.pat, syn::Pat::Ident(ident) if ident.ident == "self")
+                    }
+                    None => false,
+                };
+                if is_pub(&f.vis)
+                    && matches!(f.sig.safety, syn::Safety::Unsafe(_))
+                    && (is_method || self.reexported.contains(&f.sig.ident.to_string()))
+                {
+                    document(&mut f.attrs, &f.sig, self.every_call_unsafe);
+                    // cxx writes the docs out again with spans of its own,
+                    // and clippy does not read docs a macro wrote.
+                    f.attrs
+                        .push(parse_quote! { #[allow(clippy::missing_safety_doc)] });
+                }
+            }
+        }
+    }
+    let reexported = reexported_names(items);
+    let mut visitor = Document {
+        every_call_unsafe,
+        reexported: &reexported,
+        in_bindgen: false,
+    };
+    for item in items {
+        visitor.visit_item_mut(item);
+    }
+}
+
+/// The original name of everything any `use` in `items` brings in.
+fn reexported_names(items: &mut [Item]) -> HashSet<String> {
+    struct Names(HashSet<String>);
+    impl Names {
+        fn add(&mut self, tree: &syn::UseTree) {
+            match tree {
+                syn::UseTree::Path(path) => self.add(&path.tree),
+                syn::UseTree::Name(name) => {
+                    self.0.insert(name.ident.to_string());
+                }
+                syn::UseTree::Rename(rename) => {
+                    self.0.insert(rename.ident.to_string());
+                }
+                syn::UseTree::Glob(_) => {}
+                syn::UseTree::Group(group) => {
+                    for tree in &group.items {
+                        self.add(tree);
                     }
                 }
             }
         }
     }
-    let mut visitor = Document { every_call_unsafe };
-    for item in items {
-        visitor.visit_item_mut(item);
+    impl VisitMut for Names {
+        fn visit_item_use_mut(&mut self, item: &mut syn::ItemUse) {
+            self.add(&item.tree);
+        }
     }
+    let mut names = Names(HashSet::new());
+    for item in items {
+        names.visit_item_mut(item);
+    }
+    names.0
 }
 
 const fn is_pub(vis: &syn::Visibility) -> bool {
@@ -521,15 +585,17 @@ fn document(attrs: &mut Vec<syn::Attribute>, sig: &syn::Signature, every_call_un
     if docs.iter().any(|doc| doc.contains("# Safety")) {
         return;
     }
-    let text = safety_text(sig, every_call_unsafe);
-    if !docs.is_empty() {
-        attrs.push(parse_quote! { #[doc = ""] });
-    }
-    attrs.push(parse_quote! { #[doc = " # Safety"] });
-    attrs.push(parse_quote! { #[doc = ""] });
-    attrs.push(parse_quote! { #[doc = #text] });
+    let separator = if docs.is_empty() { "" } else { "\n" };
+    let section = format!(
+        "{separator} # Safety\n\n {}",
+        safety_text(sig, every_call_unsafe)
+    );
+    attrs.push(parse_quote! { #[doc = #section] });
 }
 
+/// What the section says. Never the whole contract, which is the C++ API's
+/// and which autocxx cannot see: the obligation to meet it, and what made
+/// this function `unsafe` where the signature or name shows it.
 fn safety_text(sig: &syn::Signature, every_call_unsafe: bool) -> String {
     let pointers: Vec<String> = sig
         .inputs
@@ -546,24 +612,24 @@ fn safety_text(sig: &syn::Signature, every_call_unsafe: bool) -> String {
         .to_string()
         .trim_end_matches(|c: char| c.is_ascii_digit())
         .ends_with("_bindgen_original");
-    match pointers.as_slice() {
-        [] if by_bindgen => {
-            " bindgen's own binding, which autocxx does not call: the caller must meet the \
-             C++ function's requirements unchecked."
-                .to_string()
-        }
-        [] if every_call_unsafe => " Under this block's `safety!` policy every call into C++ \
-             is `unsafe`: the caller must meet the C++ function's requirements, which Rust \
-             cannot check."
-            .to_string(),
-        [] => " The caller must meet the C++ function's requirements, which Rust cannot check."
-            .to_string(),
-        [only] => format!(" {only} must be valid for every access made through it."),
-        [init @ .., last] => format!(
-            " {} and {last} must each be valid for every access made through them.",
-            init.join(", ")
-        ),
-    }
+    let arguments = match pointers.as_slice() {
+        [] => String::new(),
+        [only] => format!(" (raw pointer {only} included)"),
+        [init @ .., last] => format!(" (raw pointers {} and {last} included)", init.join(", ")),
+    };
+    let reason = if !pointers.is_empty() {
+        ""
+    } else if by_bindgen {
+        " It is bindgen's binding, which autocxx does not use."
+    } else if every_call_unsafe {
+        " The `safety!` policy makes every C++ call `unsafe`."
+    } else {
+        ""
+    };
+    format!(
+        "Rust cannot check this function's requirements, such as the ownership and lifetime \
+         of its arguments{arguments}; the caller must meet them.{reason}"
+    )
 }
 
 /// Whether `ty` is or contains a raw pointer, other than in the signature of
@@ -971,11 +1037,14 @@ mod tests {
                 /// Reads.
                 pub unsafe fn read(this: *const u32, n: u32, out: *mut u32) {}
             },
-            false,
+            true,
         );
-        assert!(out.contains("# [doc = \" # Safety\"]"), "{out}");
         assert!(
-            out.contains("`this` and `out` must each be valid for every access made through them."),
+            out.contains(
+                "# [doc = \"\\n # Safety\\n\\n Rust cannot check this function's requirements, \
+                 such as the ownership and lifetime of its arguments (raw pointers `this` and \
+                 `out` included); the caller must meet them.\"]"
+            ),
             "{out}"
         );
     }
@@ -1014,21 +1083,57 @@ mod tests {
     }
 
     #[test]
-    fn a_bridge_declaration_gets_its_section_and_an_allow() {
-        let out = documented(
+    fn a_bridge_declaration_gets_its_section_and_an_allow_where_exported() {
+        let mut items: Vec<Item> = vec![
             parse_quote! {
                 #[cxx::bridge]
                 mod cxxbridge {
                     unsafe extern "C++" {
                         pub unsafe fn consume(p: *mut u32);
+                        pub unsafe fn poke(self: Pin<&mut Gauge>, p: *mut u32);
+                        pub unsafe fn consume_autocxx_wrapper(p: *mut u32);
                         pub fn safe(p: u32);
                     }
                 }
             },
-            false,
+            parse_quote! { pub use cxxbridge::consume; },
+        ];
+        document_unsafe_fns(&mut items, false);
+        let out = items[0].to_token_stream().to_string();
+        assert_eq!(out.matches("raw pointer `p` included").count(), 2, "{out}");
+        assert_eq!(out.matches("missing_safety_doc").count(), 2, "{out}");
+        assert!(
+            out.contains("; pub unsafe fn consume_autocxx_wrapper (p : * mut u32)"),
+            "{out}"
         );
-        assert!(out.contains("`p` must be valid"), "{out}");
-        assert_eq!(out.matches("missing_safety_doc").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn only_bindgen_impls_of_reexported_types_are_documented() {
+        let mut items: Vec<Item> = vec![
+            parse_quote! {
+                mod bindgen {
+                    pub mod root {
+                        impl Flags {
+                            pub unsafe fn a_raw(this: *const Self) -> u32 { 0 }
+                            pub unsafe fn get_bindgen_original_bindgen_original(&self) -> u32 { 0 }
+                        }
+                        impl __BindgenBitfieldUnit<S> {
+                            pub unsafe fn raw_get(this: *const Self) -> u64 { 0 }
+                        }
+                    }
+                }
+            },
+            parse_quote! { pub use bindgen::root::Flags; },
+        ];
+        document_unsafe_fns(&mut items, false);
+        let out = items[0].to_token_stream().to_string();
+        assert_eq!(out.matches("# Safety").count(), 2, "{out}");
+        assert!(
+            out.contains("It is bindgen's binding, which autocxx does not use."),
+            "{out}"
+        );
+        assert!(out.contains("> { pub unsafe fn raw_get"), "{out}");
     }
 
     fn pruned(m: ItemMod) -> String {
