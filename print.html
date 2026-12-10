@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8ec3def0.js";
+            window.path_to_searchindex_js = "searchindex-7ee8120f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -4289,7 +4289,11 @@ would to a call written in C++: <code>Tok(char, bool = false)</code> and
 <code>Tok(const std::string&amp;, bool = false)</code> get <code>new_omit1</code> and <code>new1_omit1</code>,
 each constructing through its own declaration. Integer types
 count as one type, since two spellings may name the same type on some
-platform. A declaration whose parameter types <code>autocxx</code> could not convert
+platform. A function pointer, a pointer to <code>void</code> and a number, class,
+union or enum <code>autocxx</code> generates are never one another’s type, so
+<code>Args(void (*usage)(int), int = 0)</code> keeps <code>new_omit1</code> beside the class’s
+own copy constructor; any other pointer may still be either of the first
+two. A declaration whose parameter types <code>autocxx</code> could not convert
 counts as taking any type, and one which binds by reference an argument
 whose type may be the same could make the call ambiguous, so both withhold
 the form too. The note names both C++ declarations;</li>
