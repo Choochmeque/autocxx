@@ -571,6 +571,8 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("This member of an overload set a base class declares is not inherited onto this class: {0}. autocxx calls an inherited member of an overload set only through a pointer to member typed with its exact C++ signature.")]
     InheritedOverloadInexact(String),
+    #[error("autocxx calls a member function of a class template instantiation only through a pointer typed with the member as the class template declares it, so that a specialization declaring it otherwise fails to compile rather than converting a value. It cannot write that type exactly: {0}.")]
+    InstantiationMemberInexact(String),
     #[error("This call operator shares its class with others, so autocxx calls it through a pointer typed with its own declaration, which a call by name could confuse with another through a default argument; and it cannot write that type exactly: {0}.")]
     OverloadedCallOperatorInexact(String),
     #[error("This function shares its name with others, so autocxx calls it through a pointer typed with its own declaration, which a call by name could confuse with another through a default argument; and it cannot write that type exactly: {0}.")]
