@@ -96208,7 +96208,7 @@ fn test_subclass_refuses_inherited_overload_named_as_another_member() {
 
 /// The scaffold for the tests of subclasses of a class inheriting virtuals
 /// which are not pure: those stay the superclass's, as before.
-fn inherited_kept_test(hdr: &str, rs: TokenStream, directives: TokenStream, extra: TokenStream) {
+fn inherited_kept_test(hdr: &str, rs: TokenStream, directives: &TokenStream, extra: &TokenStream) {
     run_test_ex(
         "",
         hdr,
@@ -96248,8 +96248,8 @@ fn test_subclass_keeps_inherited_private_virtual() {
             };
         "},
         quote! { assert_eq!(peer().call(), autocxx::c_int(7)); },
-        quote! {},
-        quote! {},
+        &quote! {},
+        &quote! {},
     );
 }
 
@@ -96274,8 +96274,8 @@ fn test_subclass_keeps_inherited_protected_virtual() {
             accepts(b.as_ref().expect("non-null"));
             let _ = peer();
         },
-        quote! { generate!("B") },
-        quote! { fn accepts<T: ffi::B_methods>(_: &T) {} },
+        &quote! { generate!("B") },
+        &quote! { fn accepts<T: ffi::B_methods>(_: &T) {} },
     );
 }
 
@@ -96293,8 +96293,8 @@ fn test_subclass_keeps_inherited_final_virtual() {
             };
         "},
         quote! { assert_eq!(peer().f(), autocxx::c_int(7)); },
-        quote! {},
-        quote! {},
+        &quote! {},
+        &quote! {},
     );
 }
 
@@ -96314,8 +96314,8 @@ fn test_subclass_keeps_inherited_throwing_virtual() {
             inline int run(const B& b) { return b.f(); }
         "},
         quote! { assert!(ffi::run(peer().as_ref().expect("non-null")).is_err()); },
-        quote! { generate!("run") throws!("run") },
-        quote! {},
+        &quote! { generate!("run") throws!("run") },
+        &quote! {},
     );
 }
 
@@ -96338,8 +96338,8 @@ fn test_subclass_keeps_inherited_virtual_calling_virtual() {
             let mut b = peer();
             ffi::run(b.pin_mut());
         },
-        quote! { generate!("run") },
-        quote! {},
+        &quote! { generate!("run") },
+        &quote! {},
     );
 }
 
@@ -96734,11 +96734,11 @@ fn test_override_inherited_protected_virtual() {
             let s = S::new_rust_owned(S { cpp_peer: Default::default() });
             assert_eq!(s.borrow().as_ref().call(), autocxx::c_int(15));
         },
-        quote! {
+        &quote! {
             subclass!("B", S)
             override_inherited!("B", "hidden")
         },
-        quote! {
+        &quote! {
             #[subclass]
             pub struct S;
             impl ffi::B_methods for S {
@@ -96774,13 +96774,13 @@ fn test_override_inherited_throwing_virtual() {
                 Ok(v) if v == autocxx::c_int(9)
             ));
         },
-        quote! {
+        &quote! {
             generate!("run")
             throws!("run")
             subclass!("B", S)
             override_inherited!("B", "f")
         },
-        quote! {
+        &quote! {
             #[subclass]
             pub struct S;
             impl ffi::B_methods for S {
@@ -96817,12 +96817,12 @@ fn test_override_inherited_virtual_called_by_inherited_virtual() {
             ffi::run(s.pin_mut());
             assert_eq!(CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
         },
-        quote! {
+        &quote! {
             generate!("run")
             subclass!("B", S)
             override_inherited!("B", "g")
         },
-        quote! {
+        &quote! {
             static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             #[subclass]
             pub struct S;
@@ -97454,7 +97454,7 @@ fn test_smart_pointer_by_rvalue_reference_param_takes_an_rvalue_param() {
 }
 
 /// The Rust subclass's side of [`UP_HDR`]'s `up_Sink`.
-fn up_subclass(inspect: Option<TokenStream>) -> TokenStream {
+fn up_subclass(inspect: Option<&TokenStream>) -> TokenStream {
     quote! {
         use autocxx::subclass::prelude::*;
         use ffi::up_Sink_supers;
@@ -97547,7 +97547,7 @@ fn test_subclass_rvalue_unique_ptr_is_the_callers_until_moved_from() {
             },
             None,
             None,
-            Some(up_subclass(inspect)),
+            Some(up_subclass(inspect.as_ref())),
         );
     }
 }

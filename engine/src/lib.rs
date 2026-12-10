@@ -2618,7 +2618,7 @@ mod diagnostic_output_tests {
             matches!(err, DiagnosticOutputError::Produce { .. }),
             "{err:?}"
         );
-        assert!(entries(dir.path()).is_empty());
+        assert_eq!(entries(dir.path()), [] as [&str; 0]);
     }
 
     #[test]
