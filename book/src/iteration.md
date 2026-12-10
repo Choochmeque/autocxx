@@ -412,10 +412,59 @@ fn main() {
 )
 ```
 
-These containers have no `new`. One to change comes from C++: from a method
-answering a non-`const` reference, called through `Pin<&mut>` of its owner as
-above, or by value from a function, in the `cxx::UniquePtr` it arrives in,
-through `pin_mut()`.
+A container to change comes from C++: from a method answering a non-`const`
+reference, called through `Pin<&mut>` of its owner as above, or by value from
+a function, in the `cxx::UniquePtr` it arrives in, through `pin_mut()`. Or
+Rust makes an empty one: `new()` makes it on the C++ heap and hands it over as
+a `UniquePtr<Self>`, as a map's `new()` does. Name the container with
+`concrete!` to call it. Pass it to a function taking `const C&` as `&c` and to
+one taking `C&` as `c.pin_mut()`. The element's constructors do not matter to
+an empty container, so a `std::list` of a class with no default constructor
+has `new()` too. `new()` is left out, with a note saying why, where the
+comparator, hasher, key equality or allocator is not the standard library's,
+where the key is not one `contains` takes, where dropping the container
+destroys something autocxx does not know C++ may destroy, as for `clear`
+below, or where a template argument is only declared. If allocating fails the
+process aborts.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <set>
+#include <string>
+inline bool has(const std::set<std::string>& s, const std::string& word) { return s.count(word) != 0; }
+inline void add_defaults(std::set<std::string>& s) { s.insert(\"default\"); }",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("has")
+    generate!("add_defaults")
+    concrete!("std::set<std::string>", Words)
+}
+
+fn main() {
+    let mut words = ffi::Words::new();
+    assert!(words.pin_mut().try_insert("red"));
+    ffi::add_defaults(words.pin_mut());
+    cxx::let_cxx_string!(red = "red");
+    assert!(ffi::has(&words, &red));
+    assert_eq!(words.len(), 2);
+}
+}
+)
+```
+
+An [`instantiable!`](https://docs.rs/autocxx/latest/autocxx/macro.instantiable.html)
+directive naming one of these containers, or a map, asks for exactly this
+`new()`. Where `new()` is generated the directive changes nothing. Where it is
+left out the directive is refused with the reason.
+
+A `std::vector` of pointers, which `cxx`'s `CxxVector` cannot hold, has
+`new()` too, beside `len`, `is_empty`, `get` and `iter`, so C++ can fill one
+Rust made. Rust cannot change one.
 
 Each method is left out, never refused, with a note in the container's
 documentation saying why, where:
