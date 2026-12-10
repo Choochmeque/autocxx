@@ -513,7 +513,9 @@ if !handler.is_empty() {
 One returned by value arrives in a `UniquePtr`. One returned by `const`
 reference arrives as a reference under the rules for any reference C++
 returns: a method's is borrowed from the object, so it cannot outlive it. A
-function with no reference parameter to borrow from is not generated.
+function with no reference parameter to borrow from is `unsafe`, with a
+lifetime you choose: see
+[references returned with nothing to borrow from](references_etc.md#references-returned-with-nothing-to-borrow-from).
 
 The type is one per signature in each `include_cpp!`. Its name is the first
 of these:

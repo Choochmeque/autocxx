@@ -26,6 +26,8 @@ We follow [`cxx`](https://cxx.rs) norms here. Specifically:
 * A C++ pointer becomes a Rust pointer.
 * If a reference is returned with an ambiguous lifetime, we don't generate
   code for the function
+* If a reference is returned with nothing to borrow from, the function is
+  `unsafe` and you choose the lifetime (see [below](#references-returned-with-nothing-to-borrow-from))
 * Pointers require use of `unsafe`, references don't necessarily.
 
 That last point is key. If your C++ API takes pointers, you're going
@@ -175,6 +177,95 @@ A `volatile` more than one pointer or reference deep, such as `volatile T**` or
 
 So is a pointer to an array, `T (*)[N]`: see
 [`std::array`](cpp_types.md#stdarray).
+
+## References returned with nothing to borrow from
+
+A singleton accessor returns a reference which no parameter lends:
+
+```cpp
+class Registry {
+public:
+    static Registry& instance();
+    void bump();
+};
+```
+
+There is no input for the returned reference to borrow from, so `autocxx`
+cannot give it a lifetime. Such a function is bound as an `unsafe fn` whose
+lifetime you choose:
+
+```rust,ignore
+pub unsafe fn instance<'a>() -> Pin<&'a mut Registry>;
+```
+
+It is `unsafe` whatever the [`safety!`](safety.md) policy says. Calling
+`instance()` twice gives Rust two `&mut` to one object, which C++ allows and
+Rust does not, so the call is your promise that the object outlives the
+reference and that no other reference to it is used while this one is alive.
+For a `const` reference the promise is that nothing modifies the object
+meanwhile. Keep the reference for as long as you need it, and get it again
+rather than holding two:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+class Registry {
+public:
+    static Registry& instance() {
+        static Registry r;
+        return r;
+    }
+    void bump() { ++count_; }
+    uint32_t count() const { return count_; }
+private:
+    Registry() = default;
+    uint32_t count_ = 0;
+};
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Registry")
+}
+
+fn main() {
+    // SAFETY: the registry lives until the program exits, and this is the
+    // only reference to it.
+    let mut registry = unsafe { ffi::Registry::instance() };
+    registry.as_mut().bump();
+    registry.as_mut().bump();
+    assert_eq!(registry.count(), 2);
+}
+}
+)
+```
+
+A `const` member function which returns a mutable reference gets the same
+treatment: a `&mut` cannot borrow from the `&self` it is called on.
+
+Such a function in an overload set is named by its place in the set on the
+class which declares it, as any overload is. On a class which inherits the set
+it is numbered after the other overloads, so it can have a different name
+there:
+
+```cpp
+struct Base {
+    uint32_t& f() const;          // Base::f, Derived::f1
+    uint32_t f(uint32_t n) const; // Base::f1, Derived::f
+};
+struct Derived : Base {};
+```
+
+Under `safety!(unsafe_references_wrapped)` the reference comes back as a
+`CppMutLtRef` or `CppLtRef`, as any other returned reference does there, and
+the policy decides whether the call is `unsafe`.
+
+A function whose reference does borrow from a parameter, but which has none
+`autocxx` can tell from the declaration, is the case for the directive below.
 
 ## Saying which parameter a returned reference borrows from
 

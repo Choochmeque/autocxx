@@ -37,11 +37,14 @@ use syn::{
 /// 5) a `returns_borrow_from!` directive named the parameter the return
 ///    borrows from, which has to be written down: elision would otherwise pick
 ///    the receiver, and pick it silently.
+/// 6) the returned reference has no input to borrow from (`unbounded_return`),
+///    so its lifetime is a parameter of its own which no input carries.
 ///
 /// Case 5 is also the only one where a single parameter is annotated rather
-/// than all of them. Everywhere else every reference parameter gets `'a`, which
-/// is sound because such a function has exactly one of them (see
-/// `NoInputReference` and `MultipleInputReferences` in `analysis::fun`).
+/// than all of them, and case 6 annotates none. Everywhere else every reference
+/// parameter gets `'a`, which is sound because such a function has exactly one
+/// of them (see `NoInputReference` and `MultipleInputReferences` in
+/// `analysis::fun`).
 /// A directive lifts that restriction, and giving `'a` to every parameter of a
 /// function which has several would tie the result's life to all of them: the
 /// chainable setter it exists for would keep every key and value it was ever
@@ -52,6 +55,7 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
     ret_type: Cow<'r, ReturnType>,
     non_pod_types: &HashSet<QualifiedName>,
     ret_conversion: Option<&TypeConversionPolicy>,
+    unbounded_return: bool,
 ) -> (
     Option<TokenStream>,
     Punctuated<FnArg, Comma>,
@@ -91,7 +95,8 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
         || returning_impl_with_a_reference_param
         || return_type_is_cppref
         || any_param_is_cppref
-        || borrow_source.is_some())
+        || borrow_source.is_some()
+        || unbounded_return)
     {
         return (None, params, ret_type);
     }
@@ -127,6 +132,11 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
             (Some(quote! { <'a> }), params, ret_type)
         }
         None => (None, params, ret_type),
+        // No parameter is where the reference comes from, so none shares its
+        // lifetime: each keeps the one elision gives it.
+        Some(new_return_type) if unbounded_return => {
+            (Some(quote! { <'a> }), params, Cow::Owned(new_return_type))
+        }
         Some(new_return_type) => {
             // How many times the directive's parameter was found in this
             // signature and given `'a`. The return type above already carries

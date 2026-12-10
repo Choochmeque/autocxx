@@ -34,7 +34,7 @@ use crate::{
         analysis::bridge_type_names::BridgeTypeNames,
         analysis::fun::{
             function_wrapper::TypeConversionPolicy, ArgumentAnalysis, FnAnalysis, FnKind,
-            MethodKind, RustRenameStrategy, TraitMethodDetails,
+            MethodKind, RustRenameStrategy, TraitMethodDetails, UnboundedReferenceReturn,
         },
         api::UnsafetyNeeded,
     },
@@ -135,6 +135,13 @@ pub(super) fn gen_function(
     // give this - which only exists where the two names differ.
     let mut doc_attrs = minisynize_vec(fun.doc_attrs);
     doc_attrs.extend(minisynize_vec(analysis.rename_doc));
+    let unbounded_return = analysis.unbounded_reference_return;
+    if let Some(unbounded) = unbounded_return {
+        if !doc_attrs.is_empty() {
+            doc_attrs.push(parse_quote! { #[doc = ""] });
+        }
+        doc_attrs.extend(minisynize_vec(unbounded_reference_return_doc(unbounded)));
+    }
     let deprecation = fun.deprecation.as_ref().map(|deprecation| {
         deprecation.message().map_or_else(
             || parse_quote! { #[deprecated] },
@@ -157,6 +164,7 @@ pub(super) fn gen_function(
         ret_conversion: &ret_conversion,
         may_throw,
         exception_slot: exception_slot.as_ref(),
+        unbounded_return: unbounded_return.is_some(),
     };
     // In rare occasions, we might need to give an explicit lifetime.
     let (lifetime_tokens, params, ret_type) = add_explicit_lifetime_if_necessary(
@@ -165,6 +173,7 @@ pub(super) fn gen_function(
         Cow::Borrowed(&ret_type),
         non_pod_types,
         ret_conversion.as_ref(),
+        unbounded_return.is_some(),
     );
 
     let mut output_mod_items = Vec::new();
@@ -278,6 +287,29 @@ pub(super) fn gen_function(
     }
 }
 
+/// The `# Safety` section of a function whose returned reference borrows from
+/// no input, so whose lifetime the caller chooses.
+fn unbounded_reference_return_doc(unbounded: UnboundedReferenceReturn) -> Vec<syn::Attribute> {
+    let promise = match unbounded {
+        UnboundedReferenceReturn::Mutable => {
+            "no other reference to that object may be used while this one is alive"
+        }
+        UnboundedReferenceReturn::Shared => {
+            "nothing may modify that object while this reference is alive"
+        }
+    };
+    let text = format!(
+        " The returned reference borrows from no argument, so its lifetime is \
+         the caller's choice: the object it refers to must outlive it, and \
+         {promise}."
+    );
+    vec![
+        parse_quote! { #[doc = " # Safety"] },
+        parse_quote! { #[doc = ""] },
+        parse_quote! { #[doc = #text] },
+    ]
+}
+
 /// `#[must_use]` for a function which hands back an `impl New` or an
 /// `impl TryNew`, or `None` if it hands back anything else.
 ///
@@ -384,6 +416,9 @@ struct FnGenerator<'a> {
     /// The hidden parameter through which the C++ wrapper hands back copies
     /// of the thrown object, where the bridge function takes one.
     exception_slot: Option<&'a crate::minisyn::Ident>,
+    /// Whether the returned reference has no input to borrow from. See
+    /// `add_explicit_lifetime_if_necessary`.
+    unbounded_return: bool,
 }
 
 impl<'a> FnGenerator<'a> {
@@ -468,6 +503,7 @@ impl<'a> FnGenerator<'a> {
             ret_type,
             self.non_pod_types,
             self.ret_conversion.as_ref(),
+            self.unbounded_return,
         );
 
         let cxxbridge_name = self.cxxbridge_name;
