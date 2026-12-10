@@ -8,12 +8,17 @@
 
 //! Calls which leave out trailing arguments C++ declares defaults for.
 
-use crate::code_checkers::{make_checks, make_error_finder, make_string_finder};
+use crate::code_checkers::{
+    make_checks, make_error_finder, make_string_absence_finder, make_string_finder,
+};
 use autocxx_integration_tests::{
-    directives_from_lists, make_msvc_warning_scope, run_test, run_test_ex,
+    directives_from_lists, do_run_test_manual, make_msvc_warning_scope, run_test, run_test_ex,
+    run_test_expect_fail_with_error_ex,
 };
 use indoc::indoc;
+use proc_macro2::Span;
 use quote::quote;
+use syn::Token;
 
 /// The text a withheld form's note gives where another declaration of the
 /// name may be selected instead.
@@ -167,6 +172,7 @@ fn test_omit_default_arguments_of_a_virtual_function() {
             Shape() {}
             virtual ~Shape() {}
             virtual int32_t scaled(int32_t by = 1) const { return by; }
+            virtual int32_t blend(int32_t a = 1, int32_t b = 2) const { return a + b; }
         };
         class Square : public Shape {
         public:
@@ -179,8 +185,20 @@ fn test_omit_default_arguments_of_a_virtual_function() {
         assert_eq!(square.scaled_omit1(), 200);
         let shape: &ffi::Shape = AsRef::<ffi::Shape>::as_ref(&*square);
         assert_eq!(shape.scaled_omit1(), 100);
+        assert_eq!(shape.blend_omit2(), 3);
     };
-    run_test("", hdr, rs, &["Shape", "Square"], &[]);
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Shape", "Square"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "The default is the one `Shape` declares".to_string(),
+            "The defaults are the ones `Shape` declares".to_string(),
+        ])),
+        None,
+    );
 }
 
 #[test]
@@ -510,28 +528,68 @@ fn test_omit_default_arguments_beside_a_using_declaration() {
     );
 }
 
-/// A form is as unsafe as the function it shortens: the argument it leaves
-/// out may be the one that made the full function unsafe.
+/// A form is unsafe for what it passes, as any function is: one leaving out
+/// every raw pointer is safe, one keeping a raw pointer is not.
 #[test]
-fn test_omit_default_arguments_keeps_unsafety() {
+fn test_omit_default_arguments_unsafety_of_their_own() {
     let hdr = indoc! {"
         #include <cstdint>
         inline int32_t peek(const int32_t* p = nullptr) { return p ? *p : -1; }
+        inline int32_t poke(const int32_t* p, int32_t add = 1) { return *p + add; }
+        class Path {
+        public:
+            Path(const char* s = nullptr, int32_t n = 0) : len(s ? n : -1) {}
+            int32_t get() const { return len; }
+        private:
+            int32_t len;
+        };
     "};
     let rs = quote! {
-        assert_eq!(unsafe { ffi::peek_omit1() }, -1);
+        assert_eq!(ffi::peek_omit1(), -1);
+        let value = 4;
+        assert_eq!(unsafe { ffi::poke_omit1(&value) }, 5);
+        assert_eq!(ffi::Path::new_omit2().within_unique_ptr().get(), -1);
     };
     run_test_ex(
         "",
         hdr,
         rs,
-        directives_from_lists(&["peek"], &[], None),
+        directives_from_lists(&["peek", "poke", "Path"], &[], None),
         None,
-        Some(make_checks(vec![make_string_finder(vec![
-            "unsafe fn peek_omit1".to_string(),
-        ])])),
+        Some(make_checks(vec![
+            make_string_finder(vec!["unsafe fn poke_omit1".to_string()]),
+            make_string_absence_finder(vec!["unsafe fn peek_omit1".to_string()]),
+        ])),
         None,
     );
+}
+
+/// Without a `safety!` directive every form is unsafe, as every function is.
+#[test]
+fn test_omit_default_arguments_unsafe_policy() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t peek(const int32_t* p = nullptr) { return p ? *p : -1; }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp!(
+            #hexathorpe include "input.h"
+            generate!("peek")
+        );
+        fn main() {
+            assert_eq!(unsafe { ffi::peek_omit1() }, -1);
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_string_finder(vec!["unsafe fn peek_omit1".to_string()])),
+    )
+    .expect("builds and runs");
 }
 
 /// A namespace is a module, so a withheld form's stub does not take its name.
@@ -675,6 +733,573 @@ fn test_omit_default_arguments_note_beside_an_item_of_its_name() {
             "m_omit1".to_string(),
             MAY_NOT_SELECT.to_string(),
         ])])),
+        None,
+    );
+}
+
+/// A `callback!` directive goes with every form which keeps its callback and
+/// context; a form leaving out both is bound without it, and one leaving out
+/// only part of what the directive pairs is withheld.
+#[test]
+fn test_omit_default_arguments_with_a_callback_directive() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*sink_t)(void* data, int32_t v);
+        inline int32_t add_sink(sink_t cb, void* data = nullptr) {
+            cb(data, 1);
+            return 1;
+        }
+        inline int32_t maybe_sink(int32_t v, sink_t cb = nullptr, void* data = nullptr) {
+            if (cb) {
+                cb(data, v);
+            }
+            return v;
+        }
+        inline int32_t sink_times(sink_t cb, void* data, int32_t times = 2) {
+            for (int32_t i = 0; i < times; ++i) {
+                cb(data, i);
+            }
+            return times;
+        }
+        class Source {
+        public:
+            Source(sink_t cb, void* data, int32_t start = 4) : n(start) { cb(data, start); }
+            int32_t get() const { return n; }
+        private:
+            int32_t n;
+        };
+    "};
+    let rs = quote! {
+        let seen = ::std::cell::Cell::new(0);
+        assert_eq!(ffi::add_sink(|v| seen.set(seen.get() + v)), 1);
+        assert_eq!(seen.get(), 1);
+        assert_eq!(ffi::maybe_sink(5, |v| seen.set(seen.get() + v)), 5);
+        assert_eq!(seen.get(), 6);
+        assert_eq!(ffi::maybe_sink_omit2(7), 7);
+        assert_eq!(seen.get(), 6);
+        assert_eq!(ffi::sink_times_omit1(|v| seen.set(seen.get() + 10 + v)), 2);
+        assert_eq!(seen.get(), 27);
+        let source = ffi::Source::new_omit1(|v| seen.set(seen.get() + v)).within_unique_ptr();
+        assert_eq!(source.get(), 4);
+        assert_eq!(seen.get(), 31);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("add_sink")
+            generate!("maybe_sink")
+            generate!("sink_times")
+            generate!("Source")
+            callback!("add_sink", scope = call)
+            callback!("maybe_sink", scope = call, callback = "cb", context = "data")
+            callback!("sink_times", scope = call)
+            callback!("Source::Source", scope = call)
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("add_sink_omit1"),
+            make_error_finder("maybe_sink_omit1"),
+            make_string_finder(vec!["callback! directive".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// `throws!` names the C++ function, which every form calls: each form of a
+/// constructor and of a method designated so throws as the full one does.
+#[test]
+fn test_omit_default_arguments_of_throwing_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class Risky {
+        public:
+            Risky(int32_t a, int32_t b = 1) : v(a + b) {
+                if (a < 0) {
+                    throw std::runtime_error(\"negative\");
+                }
+            }
+            int32_t check(int32_t a, int32_t b = 1) const {
+                if (a < 0) {
+                    throw std::runtime_error(\"negative\");
+                }
+                return v + a + b;
+            }
+        private:
+            int32_t v;
+        };
+    "};
+    let rs = quote! {
+        assert!(ffi::Risky::new_omit1(-1).try_within_unique_ptr().is_err());
+        let risky = ffi::Risky::new_omit1(2)
+            .try_within_unique_ptr()
+            .expect("constructs");
+        assert!(risky.check_omit1(-1).is_err());
+        assert!(matches!(risky.check_omit1(1), Ok(5)));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("Risky")
+            throws!("Risky::Risky")
+            throws!("Risky::check")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The C++ side of the forms which leave out a parameter autocxx cannot
+/// bind: a pointer to a function returning a class by value.
+const UNBINDABLE_DEFAULT_HDR: &str = indoc! {"
+    #include <cstdint>
+    class Label {
+    public:
+        Label() : v(0) {}
+        Label(const Label& other) : v(other.v) {}
+        ~Label() {}
+        int32_t v;
+    };
+    typedef Label (*make_label_t)(int32_t);
+    inline Label make_label(int32_t v) {
+        Label label;
+        label.v = v + 100;
+        return label;
+    }
+    class Ring {
+    public:
+        Ring(make_label_t make = &make_label) : make_(make) {}
+        int32_t apply(int32_t v) const { return make_(v).v; }
+        static const Label& pick(const Label& a, make_label_t make = &make_label) {
+            return make(0).v == a.v ? a : a;
+        }
+    private:
+        make_label_t make_;
+    };
+    class Span {
+    public:
+        Span(int32_t base, make_label_t make = &make_label, int32_t extra = 3) : total(make(base).v + extra) {}
+        int32_t get() const { return total; }
+    private:
+        int32_t total;
+    };
+    inline int32_t labelled(int32_t v, make_label_t make = &make_label) { return make(v).v; }
+    inline int32_t labelled_more(int32_t v, make_label_t make = &make_label, int32_t extra = 3) {
+        return make(v).v + extra;
+    }
+"};
+
+/// A form leaving out every parameter autocxx cannot bind is generated
+/// although the full function is not; one keeping such a parameter is not,
+/// nor is one returning a reference, which no `returns_borrow_from!` could
+/// be checked against on the full function.
+#[test]
+fn test_omit_default_arguments_leaving_out_an_unbindable_parameter() {
+    let rs = quote! {
+        assert_eq!(ffi::Ring::new_omit1().within_unique_ptr().apply(1), 101);
+        assert_eq!(ffi::Span::new_omit2(1).within_unique_ptr().get(), 104);
+        assert_eq!(ffi::labelled_omit1(2), 102);
+        assert_eq!(ffi::labelled_more_omit2(2), 105);
+    };
+    run_test_ex(
+        "",
+        UNBINDABLE_DEFAULT_HDR,
+        rs,
+        directives_from_lists(&["Ring", "Span", "labelled", "labelled_more"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("labelled"),
+            make_error_finder("labelled_more"),
+            make_string_absence_finder(vec![
+                "labelled_more_omit1".to_string(),
+                "Span_new_omit1".to_string(),
+                "pick_omit1".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// The C++ side of the overloads a call leaving out arguments may or may not
+/// reach. Each function says which declaration ran.
+const OVERLOADS_BY_TYPE_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct Name {
+        int32_t id;
+    };
+    class Tok {
+    public:
+        Tok(int32_t c, bool flag = false) : which(flag ? 11 : 1), value(c) {}
+        Tok(const Name& n, bool flag = false) : which(flag ? 12 : 2), value(n.id) {}
+        int32_t kind() const { return which; }
+        int32_t get() const { return value; }
+        int32_t at(int32_t i, int32_t step = 1) const { return 100 + i * step; }
+        int32_t at(const Name& n, int32_t step = 2) const { return 200 + n.id * step; }
+    private:
+        int32_t which;
+        int32_t value;
+    };
+    inline int32_t route(int32_t v, int32_t step = 2) { return 1000 + v * step; }
+    inline int32_t route(const Name& n, int32_t step = 3) { return 2000 + n.id * step; }
+    inline int32_t route(double d, int32_t extra = 0, int32_t step = 4) {
+        return 3000 + static_cast<int32_t>(d) * step + extra;
+    }
+"};
+
+/// Overloads which take different types where the forms stop are each
+/// reached by their own forms, as a call written in C++ with those arguments
+/// selects them by type.
+#[test]
+fn test_omit_default_arguments_beside_overloads_of_other_types() {
+    let rs = quote! {
+        let name = ffi::Name { id: 7 };
+        let by_int = ffi::Tok::new_omit1(5).within_unique_ptr();
+        assert_eq!(by_int.kind(), 1);
+        assert_eq!(by_int.get(), 5);
+        let by_name = ffi::Tok::new1_omit1(&name).within_unique_ptr();
+        assert_eq!(by_name.kind(), 2);
+        assert_eq!(by_name.get(), 7);
+        assert_eq!(by_int.at_omit1(3), 103);
+        assert_eq!(by_int.at1_omit1(&name), 214);
+        assert_eq!(ffi::route_omit1(3), 1006);
+        assert_eq!(ffi::route1_omit1(&name), 2021);
+        assert_eq!(ffi::route2_omit2(2.0), 3008);
+        assert_eq!(ffi::route2_omit1(2.0, 7), 3015);
+    };
+    run_test_ex(
+        "",
+        OVERLOADS_BY_TYPE_HDR,
+        rs,
+        quote! {
+            generate_pod!("Name")
+            generate!("Tok")
+            generate!("route")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Overloads whose types a call leaving out arguments cannot tell apart:
+/// the same type by value and by reference, by `const` and mutable
+/// reference, integers of two spellings, and a declaration whose parameter
+/// types are not all known. Each form is withheld; the full declarations
+/// still run as they should.
+#[test]
+fn test_omit_default_arguments_beside_overloads_of_matching_types() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Name {
+            int32_t id;
+        };
+        class Label {
+        public:
+            Label() : v(0) {}
+            Label(const Label& other) : v(other.v) {}
+            ~Label() {}
+            int32_t v;
+        };
+        inline int32_t byval(Name n, int32_t step = 0) { return 1 + n.id + step; }
+        inline int32_t byval(const Name& n, double step = 0.0) { return 2 + n.id + static_cast<int32_t>(step); }
+        inline int32_t byref(const Name& n, int32_t step = 0) { return 1 + n.id + step; }
+        inline int32_t byref(Name& n, double step = 0.0) { return 2 + n.id + static_cast<int32_t>(step); }
+        inline int32_t width(int32_t v, bool flag = false) { return flag ? 0 : 1 + v; }
+        inline int32_t width(int64_t v, bool flag = false) { return flag ? 0 : 2 + static_cast<int32_t>(v); }
+        inline int32_t unknown(const Name& n, int32_t step = 0) { return 1 + n.id + step; }
+        inline int32_t unknown(Label (*make)(int32_t)) { return make(0).v; }
+        inline int32_t apart(int32_t a, const Name& n, int32_t step = 0) { return 1 + a + n.id + step; }
+        inline int32_t apart(double a, Name& n, int32_t step = 0) { return 2 + static_cast<int32_t>(a) + n.id + step; }
+        class Pair {
+        public:
+            Pair(const Name& n, int32_t step = 0) : which(1 + n.id + step) {}
+            Pair(Name& n, double step = 0.0) : which(2 + n.id + static_cast<int32_t>(step)) {}
+            int32_t get() const { return which; }
+        private:
+            int32_t which;
+        };
+        class InBase {
+        public:
+            InBase(int64_t v) : which(static_cast<int32_t>(v)) {}
+            int32_t which;
+        };
+        class Inherits : public InBase {
+        public:
+            using InBase::InBase;
+            Inherits(const Name& n, int32_t step = 1) : InBase(static_cast<int64_t>(100 + n.id + step)) {}
+            int32_t get() const { return which; }
+        };
+    "};
+    let rs = quote! {
+        let name = ffi::Name { id: 10 };
+        assert_eq!(ffi::byval(ffi::Name { id: 10 }, 1), 12);
+        assert_eq!(ffi::byval1(&name, 1.0), 13);
+        assert_eq!(ffi::byref(&name, 1), 12);
+        let mut mutable = ffi::Name { id: 10 };
+        assert_eq!(ffi::byref1(::std::pin::Pin::new(&mut mutable), 1.0), 13);
+        assert_eq!(ffi::width(1, false), 2);
+        assert_eq!(ffi::width1(1, false), 3);
+        assert_eq!(ffi::unknown(&name, 1), 12);
+        assert_eq!(ffi::apart(1, &name, 1), 13);
+        assert_eq!(ffi::apart1(1.0, ::std::pin::Pin::new(&mut mutable), 1), 14);
+        assert_eq!(ffi::Pair::new(&name, 1).within_unique_ptr().get(), 12);
+        assert_eq!(ffi::Pair::new1(::std::pin::Pin::new(&mut mutable), 1.0).within_unique_ptr().get(), 13);
+        assert_eq!(ffi::Inherits::new(&name, 1).within_unique_ptr().get(), 111);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate_pod!("Name")
+            generate!("byval")
+            generate!("byref")
+            generate!("width")
+            generate!("unknown")
+            generate!("apart")
+            generate!("Pair")
+            generate!("Inherits")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("byval_omit1"),
+            make_error_finder("byval1_omit1"),
+            make_error_finder("byref_omit1"),
+            make_error_finder("byref1_omit1"),
+            make_error_finder("width_omit1"),
+            make_error_finder("width1_omit1"),
+            make_error_finder("unknown_omit1"),
+            make_error_finder("apart_omit1"),
+            make_error_finder("apart1_omit1"),
+            make_string_finder(vec![
+                "new1_omit1".to_string(),
+                "`Pair(Name&, double)`".to_string(),
+                "`Pair(const Name&, int32_t)`".to_string(),
+                MAY_NOT_SELECT.to_string(),
+                "knows too little".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// Whether a form takes a `callback!` directive is decided for that form
+/// alone: a form leaving out the callback says nothing of a form of the
+/// same name in another class or namespace which keeps it.
+#[test]
+fn test_omit_default_arguments_callback_directive_per_form() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*sink_t)(void*, int32_t);
+        struct A {
+            static int32_t f(int32_t v, sink_t cb = nullptr, void* data = nullptr) {
+                if (cb) {
+                    cb(data, v);
+                }
+                return v;
+            }
+        };
+        struct B {
+            static int32_t f(sink_t cb, void* data, int32_t x = 1, int32_t y = 2) {
+                cb(data, x + y);
+                return x + y;
+            }
+        };
+        namespace na {
+        inline int32_t g(int32_t v, sink_t cb = nullptr, void* data = nullptr) {
+            if (cb) {
+                cb(data, v);
+            }
+            return v;
+        }
+        }
+        namespace nb {
+        inline int32_t g(sink_t cb, void* data, int32_t x = 1, int32_t y = 2) {
+            cb(data, x + y);
+            return x + y;
+        }
+        }
+    "};
+    let rs = quote! {
+        let seen = ::std::cell::Cell::new(0);
+        assert_eq!(ffi::A::f_omit2(5), 5);
+        assert_eq!(ffi::B::f_omit2(|v| seen.set(seen.get() + v)), 3);
+        assert_eq!(seen.get(), 3);
+        assert_eq!(ffi::na::g_omit2(5), 5);
+        assert_eq!(ffi::nb::g_omit2(|v| seen.set(seen.get() + v)), 3);
+        assert_eq!(seen.get(), 6);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("A")
+            generate!("B")
+            generate!("na::g")
+            generate!("nb::g")
+            callback!("A::f", scope = call, callback = "cb", context = "data")
+            callback!("B::f", scope = call, callback = "cb", context = "data")
+            callback!("na::g", scope = call, callback = "cb", context = "data")
+            callback!("nb::g", scope = call, callback = "cb", context = "data")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A function refused for a parameter it has a default for keeps the forms
+/// leaving that parameter out, and a `callback!` directive is obeyed by the
+/// form taking the closure; a form leaving out everything the directive
+/// pairs is bound without it.
+#[test]
+fn test_omit_default_arguments_callback_directive_on_a_refused_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*sink_t)(void*, int32_t);
+        inline int32_t emit(int32_t v, sink_t cb = nullptr, void* data = nullptr, long double extra = 0.0L) {
+            if (cb) {
+                cb(data, v);
+            }
+            return v + static_cast<int32_t>(extra);
+        }
+    "};
+    let rs = quote! {
+        let seen = ::std::cell::Cell::new(0);
+        assert_eq!(ffi::emit_omit1(7, |v| seen.set(seen.get() + v)), 7);
+        assert_eq!(seen.get(), 7);
+        assert_eq!(ffi::emit_omit3(8), 8);
+        assert_eq!(seen.get(), 7);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("emit")
+            callback!("emit", scope = call, callback = "cb", context = "data")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("emit_omit2"),
+            make_string_finder(vec!["callback! directive".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A `callback!` directive naming a function no binding of which can take
+/// the closure stays a build error, although a form leaving out the callback
+/// exists.
+#[test]
+fn test_omit_default_arguments_callback_directive_obeyed_by_no_form() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*sink_t)(void*, int32_t);
+        inline int32_t f(int32_t v, long double unused = 0.0L, sink_t cb = nullptr, void* data = nullptr) {
+            if (cb) {
+                cb(data, v);
+            }
+            return v + static_cast<int32_t>(unused);
+        }
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("f")
+            callback!("f", scope = call, callback = "cb", context = "data")
+        },
+        "The 'callback' directive for 'f' reaches f, which autocxx did not bind",
+    );
+}
+
+/// A C variadic declaration takes the arguments past its fixed parameters
+/// through its ellipsis, which loses to any parameter, so a form passing
+/// more arguments than it has fixed parameters is bound. A `void*`
+/// parameter is a type autocxx cannot tell from `std::nullptr_t`, so a form
+/// stopping at one beside another declaration taking a pointer there is
+/// withheld.
+#[test]
+fn test_omit_default_arguments_beside_variadic_and_untyped_overloads() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t vary(int32_t a, ...) { return 2000 + a; }
+        inline int32_t vary(int32_t a, int32_t b, int32_t c = 5) { return a + b + c; }
+        inline int32_t point(void* p, int32_t step = 0) { return p ? 1 + step : 2 + step; }
+        inline int32_t point(int32_t* p, double step = 0.0) { return (p ? 3 : 4) + static_cast<int32_t>(step); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::vary1_omit1(1, 2), 8);
+        let mut value = 1;
+        assert_eq!(unsafe { ffi::point1(&mut value, 1.0) }, 4);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["vary", "point"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("point_omit1"),
+            make_error_finder("point1_omit1"),
+        ])),
+        None,
+    );
+}
+
+/// A `callback!` directive naming its parameters by position, with a
+/// destroy function, on a function refused for a parameter it has a default
+/// for: the form keeping all three takes the closure, the form leaving out
+/// all three is bound without it, and one keeping only some is withheld.
+#[test]
+fn test_omit_default_arguments_notified_callback_on_a_refused_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*sink_t)(void*, int32_t);
+        typedef void (*drop_t)(void*);
+        inline int32_t notify(int32_t v, sink_t cb = nullptr, void* data = nullptr, drop_t done = nullptr, long double extra = 0.0L) {
+            if (cb) {
+                cb(data, v);
+            }
+            if (done) {
+                done(data);
+            }
+            return v + static_cast<int32_t>(extra);
+        }
+    "};
+    let rs = quote! {
+        static SEEN: ::std::sync::atomic::AtomicI32 = ::std::sync::atomic::AtomicI32::new(0);
+        assert_eq!(
+            ffi::notify_omit1(7, |v| {
+                SEEN.fetch_add(v, ::std::sync::atomic::Ordering::SeqCst);
+            }),
+            7
+        );
+        assert_eq!(SEEN.load(::std::sync::atomic::Ordering::SeqCst), 7);
+        assert_eq!(ffi::notify_omit4(8), 8);
+        assert_eq!(SEEN.load(::std::sync::atomic::Ordering::SeqCst), 7);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("notify")
+            callback!("notify", scope = notified, callback = "#1", context = "#2", destroy = "done")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("notify_omit2"),
+            make_error_finder("notify_omit3"),
+        ])),
         None,
     );
 }

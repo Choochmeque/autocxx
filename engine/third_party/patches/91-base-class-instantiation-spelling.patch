@@ -1,0 +1,162 @@
+Subject: Report how C++ spells a base class template specialization
+
+`BaseInstantiation::rendered` says which specialization a base is by the
+tokens of the field generated for it. A base bindgen writes as an opaque
+blob has no such tokens, and that is every specialization of a class
+template with a non-type parameter: for `struct Point2 : Point<2>` a
+consumer learns that the base is some `Point` and not which one.
+
+`BaseInstantiation::spelling` is the base as C++ spells it, `Point<2>`:
+the class template's qualified name, then each argument, a type as its
+canonical type and a constant as its value. It is built from those parts
+rather than printed, because clang prints a specialization without the
+arguments equal to their defaults, so `Point<2>` as `Point<>` where `2` is
+the default. It is the same for each way the program names the
+specialization. It is left out wherever it could also spell another
+specialization: for a constant of a parameter whose type is deduced,
+`Point<2L>` beside `Point<2>`, and for a type argument which is itself a
+specialization, which clang prints.
+
+`BaseInstantiation` is `#[non_exhaustive]`, so the new field is additive.
+The generated code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index fe91f10..6ebda16 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1613,6 +1613,18 @@ pub struct BaseInstantiation<'a> {
+ 
+     /// Where the specialization's definition comes from.
+     pub kind: InstantiationKind,
++
++    /// The base as C++ spells it: the class template's qualified name, then
++    /// each argument, a type as its canonical type and a constant as its
++    /// value, defaults included, so the same for every way the program names
++    /// it. Set also where `rendered` is not, which is where a consumer has no
++    /// other way to tell which specialization the base is. `None` wherever
++    /// that could spell another specialization the same way: an argument
++    /// which is neither a type nor an integral constant, a constant of a
++    /// parameter whose type is deduced, a type argument which is itself a
++    /// specialization; and where the template is declared other than in a
++    /// namespace.
++    pub spelling: Option<&'a str>,
+ }
+ 
+ /// Where a class template specialization's definition comes from, which says
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index d6bd301..47f74e5 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3741,6 +3741,7 @@ impl CodeGenerator for CompInfo {
+                                         rendered: rendered.as_deref(),
+                                         template: *template,
+                                         kind: *kind,
++                                        spelling: base.spelling.as_deref(),
+                                     }
+                                 },
+                             ),
+diff --git a/ir/comp.rs b/ir/comp.rs
+index 15a7ee5..8201897 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -10,7 +10,7 @@ use super::function::{
+ };
+ use super::item::{IsOpaque, Item};
+ use super::layout::Layout;
+-use super::template::TemplateParameters;
++use super::template::{qualified_template_name, TemplateParameters};
+ use super::traversal::{EdgeKind, Trace, Tracer};
+ use super::ty::RUST_DERIVE_IN_ARRAY_LIMIT;
+ use crate::callbacks::{ComparisonOperator, FieldInfo, InstantiationKind};
+@@ -1377,6 +1377,61 @@ pub(crate) struct Base {
+     /// Where the base's definition comes from, if it is a class template
+     /// specialization.
+     pub(crate) instantiation: Option<InstantiationKind>,
++    /// The canonical type's spelling, if it is a class template
++    /// specialization.
++    pub(crate) spelling: Option<String>,
++}
++
++/// How C++ spells the class template specialization `ty`, built from its
++/// parts rather than printed, which leaves out an argument equal to its
++/// default: the template's qualified name, then each argument, a type as its
++/// canonical type and a constant as its value.
++///
++/// `None` wherever that could spell another specialization the same way: an
++/// argument which is neither a type nor an integral constant, a constant of a
++/// parameter whose type is deduced (`auto`), whose value alone does not say
++/// its type, and a type argument which is itself a specialization, which
++/// clang prints without the arguments equal to their defaults. `None` too
++/// where the template is declared other than in a namespace.
++fn specialization_spelling(ty: &clang::Type) -> Option<String> {
++    use clang_sys::*;
++
++    let declaration = ty.canonical_type().declaration();
++    let name = qualified_template_name(&declaration);
++    if name.is_empty() {
++        return None;
++    }
++    let mut template = declaration.specialized()?;
++    while template.kind() == CXCursor_ClassTemplatePartialSpecialization {
++        template = template.specialized()?;
++    }
++    let mut deduced = false;
++    template.visit(|parameter| {
++        if parameter.kind() == CXCursor_NonTypeTemplateParameter {
++            let ty = parameter.cur_type();
++            if ty.kind() == CXType_Auto || ty.spelling().contains("auto") {
++                deduced = true;
++                return CXChildVisit_Break;
++            }
++        }
++        CXChildVisit_Continue
++    });
++    if deduced {
++        return None;
++    }
++    let arguments = declaration
++        .template_arguments()?
++        .into_iter()
++        .map(|argument| match argument {
++            clang::TemplateArgument::Type(ty) => {
++                let spelling = ty.canonical_type().spelling();
++                (!spelling.contains('<')).then_some(spelling)
++            }
++            clang::TemplateArgument::Integral(value) => Some(value.to_string()),
++            clang::TemplateArgument::Other => None,
++        })
++        .collect::<Option<Vec<_>>>()?;
++    Some(format!("{name}<{}>", arguments.join(", ")))
+ }
+ 
+ /// Where the definition of the class `ty` comes from, if it is a class
+@@ -2153,12 +2208,15 @@ impl CompInfo {
+                     };
+                     let type_id =
+                         Item::from_ty_or_ref(cur.cur_type(), cur, None, ctx);
++                    let instantiation = instantiation_kind(&cur.cur_type());
+                     ci.base_members.push(Base {
+                         ty: type_id,
+                         kind,
+                         field_name,
+                         visibility: cur.access_specifier().into(),
+-                        instantiation: instantiation_kind(&cur.cur_type()),
++                        instantiation,
++                        spelling: instantiation
++                            .and_then(|_| specialization_spelling(&cur.cur_type())),
+                     });
+                 }
+                 CXCursor_Constructor | CXCursor_Destructor |
+diff --git a/ir/template.rs b/ir/template.rs
+index 740901e..07d1874 100644
+--- a/ir/template.rs
++++ b/ir/template.rs
+@@ -779,7 +779,7 @@ fn is_nameable_member(member: clang::Cursor, class: clang::Cursor) -> bool {
+ 
+ /// The qualified name of the class template `template`, or empty where
+ /// [`FunctionSignatureFacts::template`] says.
+-fn qualified_template_name(template: &clang::Cursor) -> String {
++pub(crate) fn qualified_template_name(template: &clang::Cursor) -> String {
+     use clang_sys::*;
+ 
+     let mut scopes = vec![template.spelling()];

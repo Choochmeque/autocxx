@@ -817,6 +817,20 @@ impl TypeConversionPolicy {
         )
     }
 
+    /// Whether a `callback!` directive pairs this parameter: the callback,
+    /// its context or its destroy function.
+    pub(crate) const fn is_paired_by_callback_directive(&self) -> bool {
+        matches!(
+            self,
+            Self::Whole {
+                rust: WholeRustConversion::FromContextClosure(_)
+                    | WholeRustConversion::CallbackContext
+                    | WholeRustConversion::CallbackDestroy,
+                ..
+            }
+        )
+    }
+
     /// The glue this parameter needs, if it is a callback passed a closure
     /// through a context.
     pub(crate) fn context_closure_glue(&self) -> Option<&ContextGlue> {
@@ -1276,6 +1290,19 @@ pub enum CppFunctionBody {
         base_cpp_spelling: String,
         method: CppEffectiveName,
         receiver_mutability: ReceiverMutability,
+        signature: Option<Box<MemberSignature>>,
+    },
+    /// A call to a member function of a class template instantiation through
+    /// a pointer to member, or to function for a static one, typed with the
+    /// member as the class template declares it. A specialization which
+    /// declares it otherwise - an explicit one, or one a constraint leaves
+    /// with only a sibling of that name - then fails to compile rather than
+    /// converting the value or calling the sibling. `signature` is filled in
+    /// by the analysis of this function; codegen refuses a body without one.
+    InstantiationMemberCall {
+        class: QualifiedName,
+        method: CppEffectiveName,
+        is_static: bool,
         signature: Option<Box<MemberSignature>>,
     },
     /// A call to one of several members of the receiver's class which share a
