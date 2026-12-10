@@ -277,6 +277,8 @@ pub enum ConvertErrorFromCpp {
     IterableIteratorNameClash(String, String),
     #[error("iterable!(\"{0}\") is not supported under the unsafe_references_wrapped safety policy, which passes C++ references between Rust and C++ as CppRef, where iteration hands out plain Rust references.")]
     IterableWrappedReferences(String),
+    #[error("instantiable! names {0}, a standard container which Rust creates with the new autocxx gives it, and autocxx has not generated new for it, because {1}.")]
+    InstantiableContainerWithoutNew(String, String),
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the pure virtual method {method}, which C++ requires a subclass to override before an object of it can be created, and autocxx cannot generate that override: {err}", .superclass.to_cpp_name_for_diagnostics())]
     SubclassCannotOverridePureVirtual {
         subclass: String,

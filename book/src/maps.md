@@ -151,7 +151,9 @@ signatures that bind:
 `UniquePtr<Map>`. It exists where the comparator, hasher, key equality and
 allocator are the standard library's and C++ can destroy the key and mapped
 types ([Withheld methods](#withheld-methods) has the details). Otherwise the
-only maps you can have are the ones C++ hands you.
+only maps you can have are the ones C++ hands you. An `instantiable!`
+directive naming a map asks for `new()`, and is refused where it is left
+out.
 
 A map is neither `Send` nor `Sync`.
 
