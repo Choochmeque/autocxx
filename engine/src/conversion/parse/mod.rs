@@ -9,6 +9,7 @@
 mod extern_fun_signatures;
 mod function_signatures;
 mod identity;
+mod opaque_constants;
 mod parse_bindgen;
 mod parse_foreign_mod;
 mod ref_qualifier;
@@ -21,6 +22,7 @@ pub use function_signatures::{
     SignatureShape, SignatureTypeKind, UnsupportedSignature,
 };
 pub use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
+pub use opaque_constants::OpaqueTypedConstants;
 pub use parse_bindgen::{ParseBindgen, ParsedItems};
 pub use ref_qualifier::CppRefQualifier;
 pub use shadowed_types::find_shadowed_types;
