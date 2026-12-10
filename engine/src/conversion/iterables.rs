@@ -22,6 +22,7 @@ use super::{
         bridge_type_names::BridgeTypeNames,
         fun::{FnKind, FnPhase},
         map_lookup::{destructible, is_enum, mapped_class, IMPORTED},
+        tdef::inert_instantiable_concrete_types,
     },
     api::{Api, HolderSurface, ImportedDefinition, InsertedValue, MappedClass, TypeKind},
     apivec::ApiVec,
@@ -90,6 +91,15 @@ pub struct Iterables {
     accessors: IndexMap<QualifiedName, PairAccessors>,
     lookups: IndexMap<QualifiedName, ContainerLookup>,
     mutations: IndexMap<QualifiedName, ContainerMutation>,
+    constructions: IndexMap<QualifiedName, ContainerNew>,
+}
+
+/// `new` of a standard container.
+#[derive(Debug)]
+pub struct ContainerNew {
+    pub(crate) container: StdContainer,
+    /// The C++ function behind it: its C++ name, and the bridge's.
+    pub(crate) shim: String,
 }
 
 /// The methods changing a standard container generated for it, each with
@@ -252,6 +262,17 @@ impl Iterables {
         self.mutations.get(range)
     }
 
+    /// Each standard container given `new`, with its shim: its C++ name, and
+    /// the bridge's.
+    pub(crate) fn constructions(&self) -> impl Iterator<Item = (&QualifiedName, &ContainerNew)> {
+        self.constructions.iter()
+    }
+
+    /// `range`'s `new`, where it has one.
+    pub(crate) fn construction_of(&self, range: &QualifiedName) -> Option<&ContainerNew> {
+        self.constructions.get(range)
+    }
+
     /// What is withheld from the standard container or pair `range`.
     pub(crate) fn withheld(&self, range: &QualifiedName) -> &[WithheldOperation] {
         self.withheld.get(range).map_or(&[], Vec::as_slice)
@@ -280,6 +301,8 @@ pub struct AutomaticOperations {
     pub(crate) get_all: Option<Result<LookupKey, Withheld>>,
     /// Each method changing the container, with what it takes.
     pub(crate) mutators: Vec<(Mutator, Result<MutatorOperands, Withheld>)>,
+    /// `new`, which value-initializes an empty container on the C++ heap.
+    pub(crate) new: Result<(), Withheld>,
 }
 
 /// The C++ functions behind a standard container's `len` and `is_empty`,
@@ -456,9 +479,31 @@ pub fn automatic_operations(
             (mutator, outcome)
         })
         .collect();
+    // As a map's `new`: the comparator, hasher, key equality and allocator
+    // are the standard library's, which value-initializing runs no code of
+    // the header's for, and dropping the container destroys every part.
+    // Nothing is asked of the element's constructors.
+    let new = (|| {
+        if let Some(argument) = incomplete_argument {
+            return Err(Withheld::IncompleteArgument(argument.to_cpp_name()));
+        }
+        if let Some(why) = &unstorable_element {
+            return Err(why.clone());
+        }
+        facts.allocator.clone()?;
+        if let Some(key) = &facts.key {
+            key.as_ref().map_err(Clone::clone)?;
+        }
+        destruction.clone()?;
+        if has_method(range, "new", apis) {
+            return Err(Withheld::MethodClash("new"));
+        }
+        Ok(())
+    })();
     Some(AutomaticOperations {
         container: facts.container,
         mutators,
+        new,
         iteration,
         len: if facts.container.has_size() {
             size("len")
@@ -1027,6 +1072,25 @@ pub fn settle(
         )
     };
     let mut iterables = Iterables::default();
+    // `instantiable!` asks that Rust may create one, which a standard
+    // container answers with `new` alone.
+    let instantiable = inert_instantiable_concrete_types(apis, config);
+    for api in apis.iter() {
+        if let Api::ConcreteType {
+            name,
+            cpp_definition,
+            holder_surface: Some(HolderSurface::Map { construction, .. }),
+            ..
+        } = api
+        {
+            if let (true, Err(why)) = (instantiable.contains(&name.name), construction.new_fn()) {
+                return Err(ConvertErrorFromCpp::InstantiableContainerWithoutNew(
+                    cpp_definition.clone(),
+                    why.to_string(),
+                ));
+            }
+        }
+    }
     for api in apis.iter() {
         let Some([first, second]) = pair_accessors(api, apis, &config.unsafe_policy) else {
             continue;
@@ -1060,6 +1124,14 @@ pub fn settle(
             continue;
         };
         let range = api.name().clone();
+        if let (true, Err(why), Api::ConcreteType { cpp_definition, .. }) =
+            (instantiable.contains(&range), &operations.new, api)
+        {
+            return Err(ConvertErrorFromCpp::InstantiableContainerWithoutNew(
+                cpp_definition.clone(),
+                why.to_string(),
+            ));
+        }
         let mut withheld = Vec::new();
         let mut generated = |method: &'static str, outcome: Result<(), Withheld>| match outcome {
             Ok(()) => Some(shim(&range, method)),
@@ -1068,6 +1140,15 @@ pub fn settle(
                 None
             }
         };
+        if let Some(shim) = generated("new", operations.new) {
+            iterables.constructions.insert(
+                range.clone(),
+                ContainerNew {
+                    container: operations.container,
+                    shim,
+                },
+            );
+        }
         let len = generated("len", operations.len);
         let is_empty = generated("is_empty", operations.is_empty);
         let mut lookup = None;
@@ -2055,6 +2136,90 @@ mod tests {
             automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
         assert!(matches!(operations.contains, Some(Ok(_))));
         assert_eq!(operations.len, Ok(()));
+    }
+
+    #[test]
+    fn new_needs_the_standard_functors_and_allocator_and_destruction() {
+        let new = |api: Api<FnPhase>, extra: Option<Api<FnPhase>>, policy: &UnsafePolicy| {
+            let mut apis = ApiVec::new();
+            apis.extend(extra.into_iter());
+            apis.push(api);
+            let api = apis.iter().last().expect("the container was pushed");
+            automatic_operations(api, &apis, policy)
+                .expect("a container in the table")
+                .new
+        };
+        let with_facts = |container, change: &dyn Fn(&mut StdContainerFacts)| {
+            let mut api = int_container(container);
+            if let Api::ConcreteType {
+                std_container: Some(facts),
+                ..
+            } = &mut api
+            {
+                change(facts);
+            }
+            api
+        };
+        for container in [
+            StdContainer::Set,
+            StdContainer::Multiset,
+            StdContainer::UnorderedSet,
+            StdContainer::UnorderedMultiset,
+            StdContainer::List,
+            StdContainer::Deque,
+            StdContainer::ForwardList,
+            StdContainer::Multimap,
+            StdContainer::UnorderedMultimap,
+        ] {
+            for policy in [
+                UnsafePolicy::AllFunctionsUnsafe,
+                UnsafePolicy::ReferencesWrappedAllFunctionsSafe,
+            ] {
+                assert_eq!(new(int_container(container), None, &policy), Ok(()));
+            }
+            let pool = Withheld::UserAllocator("Pool<int>".into());
+            let allocated = with_facts(container, &|facts| facts.allocator = Err(pool.clone()));
+            assert_eq!(
+                new(allocated, None, &UnsafePolicy::AllFunctionsUnsafe),
+                Err(pool)
+            );
+        }
+        let descending = Withheld::UserFunctor {
+            role: "comparator",
+            functor: "Descending".into(),
+            default: "less",
+        };
+        let ordered = with_facts(StdContainer::Set, &|facts| {
+            facts.key = Some(Err(descending.clone()));
+        });
+        assert_eq!(
+            new(ordered, None, &UnsafePolicy::AllFunctionsUnsafe),
+            Err(descending)
+        );
+        let declared = Api::ForwardDeclaration {
+            name: name("Item"),
+            err: None,
+        };
+        assert!(matches!(
+            new(
+                multimap_of_item(),
+                Some(declared),
+                &UnsafePolicy::AllFunctionsUnsafe
+            ),
+            Err(Withheld::Undestroyable(..))
+        ));
+        let mut incomplete = int_container(StdContainer::List);
+        if let Api::ConcreteType {
+            incomplete_argument,
+            ..
+        } = &mut incomplete
+        {
+            *incomplete_argument = Some(QualifiedName::new_from_cpp_name("Item"));
+        }
+        assert_eq!(
+            new(incomplete, None, &UnsafePolicy::AllFunctionsUnsafe),
+            Err(Withheld::IncompleteArgument("Item".into()))
+        );
     }
 
     #[test]

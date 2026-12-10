@@ -423,6 +423,26 @@ pub fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAna
     apis: &ApiVec<P>,
     config: &IncludeCppConfig,
 ) -> HashSet<QualifiedName> {
+    instantiable_directive_targets(apis, config).0
+}
+
+/// The concrete types an `instantiable!` directive names which it can do
+/// nothing for as it does for other instantiations: identity templates'
+/// instantiations and holders. A standard container among them answers the
+/// directive with its own `new`.
+pub fn inert_instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
+    apis: &ApiVec<P>,
+    config: &IncludeCppConfig,
+) -> HashSet<QualifiedName> {
+    instantiable_directive_targets(apis, config).1
+}
+
+/// [`instantiable_concrete_types`], and the concrete types an `instantiable!`
+/// names which it can do nothing for.
+fn instantiable_directive_targets<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
+    apis: &ApiVec<P>,
+    config: &IncludeCppConfig,
+) -> (HashSet<QualifiedName>, HashSet<QualifiedName>) {
     // Every instantiation autocxx made a concrete type for, with whether an
     // `instantiable!` can do anything for it. A holder - a smart pointer's
     // instantiation, or one which reaches Rust only inside a `UniquePtr` -
@@ -464,7 +484,7 @@ pub fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAna
         })
         .collect();
     if concrete.is_empty() {
-        return HashSet::new();
+        return (HashSet::new(), HashSet::new());
     }
     let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let spellings = |name: &QualifiedName, extra: Option<&str>| -> Vec<String> {
@@ -479,6 +499,7 @@ pub fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAna
     // are now the same Rust type, so a block written against one of them would
     // otherwise be lifted by a permission written against another.
     let mut instantiable: HashSet<QualifiedName> = HashSet::new();
+    let mut inert: HashSet<QualifiedName> = HashSet::new();
     let mut blocked: HashSet<QualifiedName> = HashSet::new();
     let named_by = |spellings: &[String], ask: &dyn Fn(&str) -> bool| {
         // Every spelling is asked about, not just up to the first which
@@ -495,9 +516,12 @@ pub fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAna
     let mut consider = |target: &QualifiedName, spellings: Vec<String>, can_be_instantiable| {
         // Asked whatever will be done with the answer: a holder cannot take an
         // `instantiable!`, and the directive still matched.
-        if named_by(&spellings, &|spelling| config.is_instantiable(spelling)) && can_be_instantiable
-        {
-            instantiable.insert(target.clone());
+        if named_by(&spellings, &|spelling| config.is_instantiable(spelling)) {
+            if can_be_instantiable {
+                instantiable.insert(target.clone());
+            } else {
+                inert.insert(target.clone());
+            }
         }
         if named_by(&spellings, &|spelling| {
             config.is_on_constructor_blocklist(spelling)
@@ -535,7 +559,7 @@ pub fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAna
         }
     }
     instantiable.retain(|name| !blocked.contains(name));
-    instantiable
+    (instantiable, inert)
 }
 
 /// For each template instantiation autocxx made a concrete type for, every

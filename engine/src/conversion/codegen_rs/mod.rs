@@ -20,8 +20,8 @@ mod utils;
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::conversion::iterables::{
-    ContainerLookup, ContainerMutation, ContainerSize, IterableEntry, IterableOrigin, Iterables,
-    KeyedShim, MutatorShims, PairAccessors,
+    ContainerLookup, ContainerMutation, ContainerNew, ContainerSize, IterableEntry, IterableOrigin,
+    Iterables, KeyedShim, MutatorShims, PairAccessors,
 };
 use crate::conversion::std_containers::{Mutator, Operand, Withheld};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
@@ -428,6 +428,9 @@ impl<'a> RsCodeGenerator<'a> {
                 }
                 if let Some(entry) = self.iterables.for_range(&name) {
                     self.generate_iterable(entry, &mut gen);
+                }
+                if let Some(new) = self.iterables.construction_of(&name) {
+                    self.generate_container_new(&name, new, &mut gen);
                 }
                 if let Some(size) = self.iterables.size_of(&name) {
                     self.generate_container_size(&name, size, &mut gen);
@@ -862,6 +865,35 @@ impl<'a> RsCodeGenerator<'a> {
                         #remaining_init
                         range: ::core::marker::PhantomData,
                     }
+                }
+            }
+        });
+    }
+
+    /// `new` of a standard container, beside it in its namespace's mod, as a
+    /// map's.
+    fn generate_container_new(
+        &self,
+        range: &QualifiedName,
+        new: &ContainerNew,
+        result: &mut RsCodegenResult,
+    ) {
+        let id = range.get_final_ident();
+        let bridge_range = self.bridge_type_names.get(range);
+        let shim = make_ident(&new.shim);
+        result.extern_c_mod_items.push(parse_quote! {
+            #[doc(hidden)]
+            fn #shim() -> UniquePtr<#bridge_range>;
+        });
+        let doc = format!(
+            " An empty `{}`, made on the C++ heap; if that allocation fails the process aborts.",
+            new.container.cpp_name()
+        );
+        result.output_mod_items.push(parse_quote! {
+            impl #id {
+                #[doc = #doc]
+                pub fn new() -> ::cxx::UniquePtr<Self> {
+                    cxxbridge::#shim()
                 }
             }
         });
@@ -3206,9 +3238,8 @@ impl<'a> RsCodeGenerator<'a> {
     /// borrow of an element's slot - though it says nothing about what that
     /// address points at, which the vector never spoke for.
     ///
-    /// The mode is read-only. A mutating surface would need a `Pin<&mut>`
-    /// receiver and a way to build a holder from Rust, and neither is needed
-    /// to bind a header which passes these around. See google/autocxx#330.
+    /// Rust reads it and makes an empty one, for C++ to fill through a
+    /// reference; it does not change one. See google/autocxx#330.
     fn generate_vector_surface(
         &self,
         name: &QualifiedName,
@@ -3225,6 +3256,9 @@ impl<'a> RsCodeGenerator<'a> {
         for shim in VectorShim::ALL {
             let shim_id = make_ident(shim.cpp_name(&base));
             result.extern_c_mod_items.push(match shim {
+                VectorShim::New => parse_quote! {
+                    fn #shim_id() -> UniquePtr<#bridge_id>;
+                },
                 VectorShim::Len => parse_quote! {
                     fn #shim_id(self_: &#bridge_id) -> usize;
                 },
@@ -3239,9 +3273,11 @@ impl<'a> RsCodeGenerator<'a> {
                 },
             });
         }
+        let new_id = make_ident(VectorShim::New.cpp_name(&base));
         let len_id = make_ident(VectorShim::Len.cpp_name(&base));
         let get_unchecked_id = make_ident(VectorShim::GetUnchecked.cpp_name(&base));
         let holder_doc = vector_holder_doc();
+        let new_doc = vector_new_doc();
         let len_doc = vector_len_doc();
         let is_empty_doc = vector_is_empty_doc();
         let get_doc = vector_get_doc();
@@ -3250,6 +3286,11 @@ impl<'a> RsCodeGenerator<'a> {
         result.output_mod_items.push(parse_quote! {
             #[doc = #holder_doc]
             impl #holder {
+                #[doc = #new_doc]
+                pub fn new() -> ::cxx::UniquePtr<Self> {
+                    cxxbridge::#new_id()
+                }
+
                 #[doc = #len_doc]
                 pub fn len(&self) -> usize {
                     cxxbridge::#len_id(self)
@@ -5169,8 +5210,8 @@ fn vector_holder_doc() -> String {
      own buffer is invalidated by a reallocation like anything else in there. \
      The pointee's lifetime was never this vector's promise, and it is not this \
      type's either.\n\n\
-     The surface is read-only. There is no way to change the vector from Rust \
-     here; C++ still can, and `len` and `get` ask it afresh every time."
+     Rust may make an empty one with `new`, and has no way to change one; C++ \
+     can, and `len` and `get` ask it afresh every time."
         .to_string()
 }
 
@@ -5699,6 +5740,12 @@ fn map_iter_type_doc(container: MapContainer) -> String {
         "The iterator a C++ `{}`'s `iter` returns. Neither Send nor Sync.",
         container.cpp_name()
     )
+}
+
+fn vector_new_doc() -> String {
+    "An empty `std::vector`, made on the C++ heap, which C++ may fill through \
+     a reference; if that allocation fails the process aborts."
+        .to_string()
 }
 
 fn vector_len_doc() -> String {
