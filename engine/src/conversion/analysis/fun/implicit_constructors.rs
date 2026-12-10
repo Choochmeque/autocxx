@@ -389,8 +389,9 @@ pub(super) struct ItemsFound {
     /// say: C++ declares no `T(const T&&)` of its own accord.
     pub(super) const_move_constructor: Option<SpecialMemberFound>,
 
-    /// Whether anyone may construct one from an rvalue of its own type, as
-    /// `std::is_move_constructible` asks. See [`is_move_constructible`].
+    /// Whether anyone may certainly construct one from an rvalue of its own
+    /// type, as `std::is_move_constructible` asks. See
+    /// [`is_move_constructible`].
     pub(super) move_constructible: bool,
 
     /// Whether the destructor, or the member which moves one - the move
@@ -530,25 +531,19 @@ const fn found_if_user_defined(explicit: Option<&ExplicitFound>) -> SpecialMembe
     }
 }
 
-/// Whether `T(std::move(t))` compiles outside the class.
+/// Whether `T(std::move(t))` certainly compiles outside the class.
 ///
-/// Overload resolution prefers a move constructor; where none takes part, a
-/// `T(const T&)` binds the rvalue. A move constructor declared `= delete`,
-/// or several of them, reads `NotPresent` like an absent one but is still
-/// selected, and so is `selected_though_absent`; one C++ deletes for want of
-/// a base's or field's is excluded from overload resolution and is not.
-/// `T(const volatile T&)` binds no rvalue, hence `copy_is_const_volatile`.
+/// By a move constructor anyone may call. Otherwise a `T(const T&)` binds the
+/// rvalue, but only where the class declares no move constructor in any form,
+/// since a declared one is selected and whether a `= default`ed one is
+/// deleted is not known for certain; and only where `copy_serves` says the
+/// copy constructor is certain to be there.
 const fn is_move_constructible(
     move_constructor: SpecialMemberFound,
-    selected_though_absent: bool,
-    const_copy_constructor: SpecialMemberFound,
-    copy_is_const_volatile: bool,
+    move_declared: bool,
+    copy_serves: bool,
 ) -> bool {
-    move_constructor.callable_any()
-        || (!move_constructor.exists()
-            && !selected_though_absent
-            && !copy_is_const_volatile
-            && const_copy_constructor.callable_any())
+    move_constructor.callable_any() || (!move_declared && copy_serves)
 }
 
 /// Analyzes which constructors are present for each type.
@@ -657,6 +652,25 @@ pub(super) fn find_constructors_present(
                     ty: name.name.clone(),
                     kind,
                 })
+            };
+            // Whether the class's `T(const T&)` is certain to exist and be
+            // callable: written out, public and taking `const T&`; or implicit
+            // in a class declaring no destructor, which leaves C++ deleting it
+            // only for a declared move assignment operator. autocxx never sees
+            // an `operator=` (see `analyze_foreign_fn`), so that is the
+            // assumption it already makes of every implicit move constructor:
+            // here it is made only where that alone is assumed. A
+            // `= default`ed one may be deleted.
+            let copy_serves_a_move = |const_copy_constructor: SpecialMemberFound| {
+                !const_volatile_copy_constructors.contains(&name.name)
+                    && match find_explicit(ExplicitKind::ConstCopyConstructor) {
+                        Some(ExplicitFound::UserDefined(CppVisibility::Public)) => true,
+                        None => {
+                            const_copy_constructor.exists_implicit()
+                                && find_explicit(ExplicitKind::Destructor).is_none()
+                        }
+                        Some(_) => false,
+                    }
             };
             let is_deprecated = |kind: ExplicitKind| {
                 deprecated.contains(&ExplicitType {
@@ -1117,14 +1131,10 @@ pub(super) fn find_constructors_present(
                     const_move_constructor: const_move_constructors
                         .contains(&name.name)
                         .then(|| is_explicit(ExplicitKind::MoveConstructor)),
-                    // A declared move constructor of any kind is selected
-                    // here: whether a `= default`ed one is deleted is not
-                    // known.
                     move_constructible: is_move_constructible(
                         is_explicit(ExplicitKind::MoveConstructor),
                         find_explicit(ExplicitKind::MoveConstructor).is_some(),
-                        is_explicit(ExplicitKind::ConstCopyConstructor),
-                        const_volatile_copy_constructors.contains(&name.name),
+                        copy_serves_a_move(is_explicit(ExplicitKind::ConstCopyConstructor)),
                     ),
                     moves_or_destroys_deprecated: moves_or_destroys_deprecated(is_explicit(
                         ExplicitKind::MoveConstructor,
@@ -1523,12 +1533,8 @@ pub(super) fn find_constructors_present(
                         .then_some(move_constructor),
                     move_constructible: is_move_constructible(
                         move_constructor,
-                        matches!(
-                            find_explicit(ExplicitKind::MoveConstructor),
-                            Some(ExplicitFound::Deleted | ExplicitFound::Multiple)
-                        ),
-                        const_copy_constructor,
-                        const_volatile_copy_constructors.contains(&name.name),
+                        find_explicit(ExplicitKind::MoveConstructor).is_some(),
+                        copy_serves_a_move(const_copy_constructor),
                     ),
                     moves_or_destroys_deprecated: moves_or_destroys_deprecated(move_constructor),
                     destructor_is_trivial,
@@ -1991,8 +1997,7 @@ fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> 
         move_constructible: is_move_constructible(
             move_constructor,
             false,
-            const_copy_constructor,
-            false,
+            const_copy_constructor.callable_any(),
         ),
         moves_or_destroys_deprecated: false,
         destructor_is_trivial: constructor_details.destructor_is_trivial,

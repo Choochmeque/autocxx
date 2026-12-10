@@ -477,9 +477,10 @@ pub struct FnPhase;
 /// Indicates which kinds of public constructors are known to exist for a type.
 #[derive(Debug, Default, Clone)]
 pub struct PublicConstructors {
-    /// Whether anyone outside the class can construct one from an rvalue of
-    /// its own type: with the move constructor, or with `T(const T&)` where no
-    /// move constructor is selected.
+    /// Whether anyone outside the class can certainly construct one from an
+    /// rvalue of its own type: with the move constructor, or with a
+    /// `T(const T&)` certain to exist where the class declares no move
+    /// constructor.
     pub(crate) move_constructible: bool,
     /// Whether the member which moves one, or the destructor, is declared
     /// `[[deprecated]]`.
