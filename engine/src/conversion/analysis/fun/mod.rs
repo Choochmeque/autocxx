@@ -4836,23 +4836,12 @@ impl<'a> FnAnalyzer<'a> {
             ),
         };
 
-        // Whether this is C++'s `operator=`. Three of the ignore reasons below
-        // turn on it, because the reason recorded for an assignment operator is
-        // read back later: `implicit_constructors` counts a class as having one
-        // only if it finds this function ignored for being an assignment
-        // operator or not ignored at all, and treats any other reason as
-        // meaning it cannot tell, which changes which of that class's *other*
-        // special members autocxx believes C++ implicitly defines.
-        //
-        // Nothing reaches any of the three, and the reason is mechanical.
-        // bindgen tags an `operator=` as an assignment operator in the same
-        // block that renames it to something spellable in Rust, and that block
-        // runs after `ParseCallbacks::generated_name_override` - which autocxx
-        // implements for every function. So bindgen sees
-        // `operator=_bindgen_original`, not `operator=`, matches no arm, and
-        // drops the function rather than reporting it. The classification
-        // stays because it is right either way and is what the reader-back
-        // needs the moment such a function does arrive.
+        // Whether this is C++'s `operator=`, which three of the ignore
+        // reasons below turn on. Nothing reaches them: the parse phase hands
+        // every `operator=` to its class's `StructDetails` for the special
+        // member analysis, and makes no function of it, since a function
+        // named for it would meet a member's name and every pass which acts
+        // on functions.
         let is_assignment_operator = matches!(
             fun.special_member,
             Some(SpecialMemberKind::AssignmentOperator)

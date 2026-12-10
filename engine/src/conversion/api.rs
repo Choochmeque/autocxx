@@ -1785,6 +1785,19 @@ pub struct StructDetails {
     /// The size and alignment bindgen laid this struct out to, where bindgen
     /// reported them. Read only by [`crate::conversion::layout_assertions`].
     pub(crate) layout: Option<TypeLayout>,
+    /// Each `operator=` the struct declares, which no `Api` is made for.
+    pub(crate) assignment_operators: Vec<DeclaredAssignmentOperator>,
+}
+
+/// An `operator=` a class declares, as bindgen reported it. Read only by the
+/// special member analysis: nothing is bound for one, and keeping it out of
+/// the `Api`s keeps its name from meeting a member's.
+#[derive(Debug, Clone)]
+pub struct DeclaredAssignmentOperator {
+    /// The receiver, then the parameters, as bindgen wrote them.
+    pub(crate) inputs: Punctuated<FnArg, Comma>,
+    pub(crate) explicitness: Option<Explicitness>,
+    pub(crate) visibility: CppVisibility,
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -1039,6 +1039,35 @@ impl ParseCallbackResults {
             .unwrap_or(Visibility::Public)
     }
 
+    /// What bindgen reported of the `operator=` it declared as `ident` in
+    /// namespace `ns`: whether it is `= delete`d or `= default`ed, and its
+    /// access. `None` where `ident` is no such declaration.
+    pub(crate) fn assignment_operator(
+        &self,
+        ns: &Namespace,
+        ident: &str,
+    ) -> Option<(Option<Explicitness>, Visibility)> {
+        let parent = self.mod_id_by_namespace(ns)?;
+        let id = self.get_item_by_parentage(&NameAndParent {
+            parent,
+            name: assignment_operator_key(ident),
+        })?;
+        matches!(
+            self.results.special_member_kinds.get(&id),
+            Some(SpecialMemberKind::AssignmentOperator)
+        )
+        .then(|| {
+            (
+                self.results.explicitness.get(&id).copied(),
+                self.results
+                    .visibility
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(Visibility::Public),
+            )
+        })
+    }
+
     pub(crate) fn special_member_kind(&self, name: &QualifiedName) -> Option<SpecialMemberKind> {
         self.id_by_name(name)
             .and_then(|id| self.results.special_member_kinds.get(&id).copied())
@@ -1458,6 +1487,12 @@ impl AutocxxParseCallbacks {
     }
 }
 
+/// The name an `operator=` is indexed under: bindgen's, with a character no
+/// Rust or C++ identifier has, so no member's name can be the same.
+fn assignment_operator_key(bindgen_name: &str) -> String {
+    format!("{bindgen_name}=")
+}
+
 impl UnwindSafe for AutocxxParseCallbacks {}
 
 impl ParseCallbacks for AutocxxParseCallbacks {
@@ -1478,6 +1513,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         // if we generate an alternative implementation of a method
         // with a given name.
         match item_info.kind {
+            // bindgen tags `operator=` as an assignment operator only while
+            // it still has that spelling, and the special member analysis
+            // needs the tag. The parse phase makes no function of one.
+            ItemKind::Function if item_info.name == "operator=" => None,
             ItemKind::Function => Some(format!("{}_bindgen_original", item_info.name)),
             _ => None,
         }
@@ -1538,8 +1577,16 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             // lookups meant for a different class and, once bases are reported
             // by name, invent inheritance between the two.
             DiscoveredItem::Function { final_name } => {
-                let final_name = strip_bindgen_original_suffix(&final_name);
-                self.results.borrow_mut().names.insert(id, final_name);
+                let stripped = strip_bindgen_original_suffix(&final_name);
+                // Only `operator=` keeps its name (see
+                // `generated_name_override`), which an ordinary member called
+                // `operator_equals` would then share once stripped.
+                let name = if stripped == final_name {
+                    assignment_operator_key(&final_name)
+                } else {
+                    stripped
+                };
+                self.results.borrow_mut().names.insert(id, name);
             }
             DiscoveredItem::Struct { final_name, .. }
             | DiscoveredItem::Enum { final_name, .. }
@@ -1955,9 +2002,10 @@ mod tests {
     use super::{
         resolve_exception_specification, AutocxxParseCallbacks, ClassKey, ComparisonOperator,
         ComparisonOperatorInfo, DiscoveredItem, DiscoveredItemId, ExceptionSpecification,
-        ExceptionSpecifications, FunctorSpecialization, ParseCallbackResults, ParseCallbacks,
-        RefQualifier, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-        UnindexedParseCallbackResults, VariableLinkage,
+        ExceptionSpecifications, Explicitness, FunctorSpecialization, ParseCallbackResults,
+        ParseCallbacks, RefQualifier, SpecialMemberKind, SpecializedArgument, StandardFunctor,
+        StandardFunctorSpecializationInfo, UnindexedParseCallbackResults, VariableLinkage,
+        Visibility,
     };
     use crate::types::{Namespace, QualifiedName};
     use std::{cell::RefCell, rc::Rc};
@@ -2061,6 +2109,63 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// An `operator=`, the one function bindgen reports unrenamed, is found
+    /// as one and never by name, so a member renamed to the same name once
+    /// stripped answers for itself.
+    #[test]
+    fn assignment_operators_are_kept_apart_from_members_of_their_name() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let callbacks = AutocxxParseCallbacks::new(None, results.clone());
+        let root = DiscoveredItemId::new(0);
+        callbacks.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        let assignment = DiscoveredItemId::new(1);
+        callbacks.new_item_found(
+            assignment,
+            DiscoveredItem::Function {
+                final_name: "A_operator_equals".to_string(),
+            },
+            None,
+        );
+        callbacks.denote_cpp_name(assignment, Some("operator="), Some(root));
+        callbacks.denote_special_member(assignment, SpecialMemberKind::AssignmentOperator);
+        callbacks.denote_explicit(assignment, Explicitness::Defaulted);
+        callbacks.denote_visibility(assignment, Visibility::Protected);
+        let member = DiscoveredItemId::new(2);
+        callbacks.new_item_found(
+            member,
+            DiscoveredItem::Function {
+                final_name: "A_operator_equals_bindgen_original".to_string(),
+            },
+            None,
+        );
+        callbacks.denote_cpp_name(member, Some("operator_equals"), Some(root));
+        drop(callbacks);
+        let results = Rc::try_unwrap(results)
+            .expect("the callbacks are dropped")
+            .into_inner()
+            .index(true);
+        assert!(matches!(
+            results.assignment_operator(&Namespace::new(), "A_operator_equals"),
+            Some((Some(Explicitness::Defaulted), Visibility::Protected))
+        ));
+        assert_eq!(
+            results.special_member_kind(&QualifiedName::new_from_cpp_name("A_operator_equals")),
+            None
+        );
+        assert_eq!(
+            results
+                .get_deleted_or_defaulted(&QualifiedName::new_from_cpp_name("A_operator_equals")),
+            None
+        );
     }
 
     /// A variable's linkage is found by its name and namespace, beside a type

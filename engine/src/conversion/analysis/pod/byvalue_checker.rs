@@ -810,6 +810,7 @@ mod tests {
                 item,
                 has_rvalue_reference_fields: false,
                 layout: None,
+                assignment_operators: Vec::new(),
             }),
             analysis: (),
         }
