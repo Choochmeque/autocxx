@@ -97532,3 +97532,159 @@ fn test_pointer_template_arguments_make_distinct_types() {
         &["cp::Opt"],
     );
 }
+
+/// `Stream<char>` is `Stream<char, Traits<char>>`, and bindgen writes
+/// `Traits<char>` bare, as `Traits` makes no use of its parameter. A header's
+/// typedef of it names the same type as the direct spelling.
+#[test]
+fn test_instantiation_typedef_with_bare_argument() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        namespace sp {
+        template <class C> struct Traits { static int width() { return 1; } };
+        template <class C, class Tr = Traits<C>> class Stream {
+        public:
+            C last = 0;
+            Tr traits;
+            uint32_t count = 0;
+        };
+        typedef Stream<char> stream_t;
+        inline std::unique_ptr<stream_t> make() { return std::unique_ptr<stream_t>(new stream_t()); }
+        inline void put(stream_t& s, uint32_t v) { s.count += v; }
+        inline uint32_t written(const Stream<char>& s) { return s.count; }
+        template <class T> struct Wrap { T inner; };
+        typedef Wrap<Stream<char>> wrapped_t;
+        inline std::unique_ptr<wrapped_t> make_wrapped() { return std::unique_ptr<wrapped_t>(new wrapped_t()); }
+        inline uint32_t wrapped(const Wrap<Stream<char>>& w) { return w.inner.count + 1; }
+        }
+    "};
+    let rs = quote! {
+        let mut s = ffi::sp::make();
+        ffi::sp::put(s.pin_mut(), 3);
+        assert_eq!(ffi::sp::written(&s), 3);
+        assert_eq!(ffi::sp::wrapped(&ffi::sp::make_wrapped()), 1);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! {
+                generate!("sp::make")
+                generate!("sp::put")
+                generate!("sp::written")
+                generate!("sp::make_wrapped")
+                generate!("sp::wrapped")
+            },
+            builder_modifier,
+            Some(make_checks(vec![
+                Box::new(CppLineCount(&["typedef sp::Stream<"], 1)),
+                Box::new(CppLineCount(&["typedef sp::Wrap<"], 1)),
+                Box::new(CppLineCount(
+                    &["typedef sp::Stream<char, sp::Traits<char>> "],
+                    1,
+                )),
+            ])),
+            None,
+        );
+    }
+}
+
+/// An instantiation holding a bare argument whose arguments bindgen cannot
+/// spell, `Traits<wchar_t>`, is refused rather than named without them.
+#[test]
+fn test_instantiation_bare_argument_unspelled_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace sp {
+        template <class C> struct Traits { static int width() { return 1; } };
+        template <class C, class Tr = Traits<C>> class Stream {
+        public:
+            C last = 0;
+            Tr traits;
+            uint32_t count = 0;
+        };
+        typedef Stream<wchar_t> wstream_t;
+        inline void wput(wstream_t& s, uint32_t v) { s.count += v; }
+        inline void wput_direct(Stream<wchar_t>& s, uint32_t v) { s.count += v; }
+        inline uint32_t fine() { return 4; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::sp::fine(), 4);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! { generate_ns!("sp") },
+            builder_modifier,
+            Some(make_checks(vec![
+                make_error_finder("wput"),
+                make_error_finder("wput_direct"),
+            ])),
+            None,
+        );
+    }
+}
+
+/// Functions taking a `std::ostream&` and a `std::ostringstream&`, whose
+/// typedefs a standard library may spell with a bare `char_traits` or
+/// `allocator` among the arguments of the instantiation.
+#[test]
+fn test_standard_stream_reference_parameters() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <ostream>
+        #include <sstream>
+        #include <string>
+        namespace os {
+        inline std::ostringstream& buffer() { static std::ostringstream b; return b; }
+        inline void write_number(std::ostream& out, uint32_t v) { out << v; }
+        inline void write_to_buffer(uint32_t v) { write_number(buffer(), v); }
+        inline std::string written() { return buffer().str(); }
+        inline std::unique_ptr<std::ostringstream> make_stream() {
+            return std::unique_ptr<std::ostringstream>(new std::ostringstream());
+        }
+        inline void write_to(std::ostringstream& out, uint32_t v) { write_number(out, v); }
+        inline std::string contents(const std::ostringstream& out) { return out.str(); }
+        }
+    "};
+    let rs = quote! {
+        ffi::os::write_to_buffer(42);
+        assert_eq!(ffi::os::written().to_str().expect("UTF-8"), "42");
+        let mut stream = ffi::os::make_stream();
+        ffi::os::write_to(stream.pin_mut(), 7);
+        assert_eq!(ffi::os::contents(&stream).to_str().expect("UTF-8"), "7");
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! {
+                generate!("os::write_number")
+                generate!("os::write_to_buffer")
+                generate!("os::written")
+                generate!("os::make_stream")
+                generate!("os::write_to")
+                generate!("os::contents")
+            },
+            builder_modifier,
+            None,
+            None,
+        );
+    }
+}
