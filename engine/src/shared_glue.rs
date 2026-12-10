@@ -20,7 +20,7 @@ use indexmap::map::IndexMap;
 use std::fmt::Write as _;
 use syn::{
     Attribute, Expr, ForeignItem, GenericArgument, Item, ItemMod, ItemType, Lit, Meta,
-    PathArguments, Type,
+    PathArguments, Type, UseTree,
 };
 
 /// The bridge impls whose C++ support cxx names after the C++ type.
@@ -66,6 +66,10 @@ pub fn glue_types(
             }
         }
     }
+    let mut reexported = Vec::new();
+    if let Some((_, items)) = &item_mod.content {
+        bridge_reexports(items, &[], &mut reexported);
+    }
     let mut found = Vec::new();
     for item in bridge {
         let Item::ForeignMod(foreign_mod) = item else {
@@ -87,7 +91,14 @@ pub fn glue_types(
                 cpp_name: concrete.clone().unwrap_or_else(|| symbol_name.clone()),
                 symbol_name,
                 opaque: concrete.is_some() || alias.is_none(),
-                rust_path: alias.unwrap_or(ident),
+                rust_path: alias
+                    .or_else(|| {
+                        reexported
+                            .iter()
+                            .find(|(bridge_id, _)| *bridge_id == ident)
+                            .map(|(_, path)| path.clone())
+                    })
+                    .unwrap_or(ident),
             });
         }
     }
@@ -110,7 +121,15 @@ pub fn shared_glue_warnings(blocks: &[BlockGlue]) -> Vec<String> {
     by_symbol
         .values()
         .filter_map(|owners| warning(owners))
+        .map(|line| single_line(&line))
         .collect()
+}
+
+/// `text` with each line break replaced by a space: a build script's
+/// `cargo:warning=` directive ends at the first one, and the rest would be
+/// read as a directive of its own.
+fn single_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
 }
 
 /// The line for a type whose support `owners` define, if they are several.
@@ -144,6 +163,57 @@ fn warning(owners: &[(&BlockGlue, &GlueType)]) -> Option<String> {
         first_mod = first.mod_name,
         path = glue.rust_path,
     ))
+}
+
+/// Each bridge type the block re-exports from `cxxbridge`, with the path the
+/// re-export gives it inside the block's mod.
+fn bridge_reexports(items: &[Item], mods: &[String], found: &mut Vec<(String, String)>) {
+    for item in items {
+        match item {
+            Item::Use(item_use) => {
+                if let Some((bridge_id, public)) = reexport_of_bridge_item(&item_use.tree) {
+                    let path: Vec<&str> = mods
+                        .iter()
+                        .map(String::as_str)
+                        .chain(std::iter::once(public.as_str()))
+                        .collect();
+                    found.push((bridge_id, path.join("::")));
+                }
+            }
+            Item::Mod(inner) if inner.ident != "cxxbridge" && inner.ident != "bindgen" => {
+                if let Some((_, inner_items)) = &inner.content {
+                    let mut inner_mods = mods.to_vec();
+                    inner_mods.push(inner.ident.to_string());
+                    bridge_reexports(inner_items, &inner_mods, found);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// For `use [super::]*cxxbridge::T [as U];`, the bridge's `T` and the name
+/// the use gives it.
+fn reexport_of_bridge_item(tree: &UseTree) -> Option<(String, String)> {
+    let mut previous = None;
+    let mut tree = tree;
+    loop {
+        match tree {
+            UseTree::Path(path) => {
+                previous = Some(&path.ident);
+                tree = &path.tree;
+            }
+            UseTree::Name(name) => {
+                return (previous? == "cxxbridge")
+                    .then(|| (name.ident.to_string(), name.ident.to_string()));
+            }
+            UseTree::Rename(rename) => {
+                return (previous? == "cxxbridge")
+                    .then(|| (rename.ident.to_string(), rename.rename.to_string()));
+            }
+            UseTree::Glob(_) | UseTree::Group(_) => return None,
+        }
+    }
 }
 
 /// The items of the first `#[cxx::bridge]` mod within `item_mod`.
