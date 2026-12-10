@@ -308,6 +308,15 @@ fn main() -> miette::Result<()> {
         )?;
     }
 
+    // A warning, not an error: some linkers accept the duplicates.
+    for warning in autocxx_engine::shared_glue_warnings(
+        parsed_files
+            .iter()
+            .map(|(input, file)| (input.as_str(), file)),
+    ) {
+        eprintln!("warning: {warning}");
+    }
+
     // Finally start to write the C++ and Rust out.
     let outdir: PathBuf = matches.get_one::<PathBuf>("outdir").unwrap().clone();
 

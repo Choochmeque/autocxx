@@ -473,6 +473,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
                 }
             }))
         };
+        let rs_label = self.rs_file.display().to_string();
         let mut parsed_file = crate::parse_file(self.rs_file, self.auto_allowlist)
             .map_err(BuilderError::ParseError)?;
         parsed_file
@@ -483,6 +484,10 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
                 &codegen_options,
             )
             .map_err(BuilderError::ParseError)?;
+        // A warning, not an error: some linkers accept the duplicates.
+        for warning in crate::shared_glue_warnings([(rs_label.as_str(), &parsed_file)]) {
+            println!("cargo:warning={warning}");
+        }
         let mut counter = 0;
         let mut builder = cc::Build::new();
         builder.cpp(true);

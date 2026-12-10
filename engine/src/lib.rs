@@ -39,6 +39,7 @@ mod output_generators;
 mod parse_callbacks;
 mod parse_file;
 mod rust_pretty_printer;
+mod shared_glue;
 mod types;
 
 #[cfg(any(test, feature = "build"))]
@@ -94,7 +95,7 @@ pub use builder::{
     BuilderSuccess,
 };
 pub use output_generators::{generate_rs_archive, generate_rs_single, RsOutput};
-pub use parse_file::{parse_file, ParseError, ParsedFile};
+pub use parse_file::{parse_file, shared_glue_warnings, ParseError, ParsedFile};
 
 pub use cxx_gen::HEADER;
 
@@ -908,6 +909,24 @@ impl IncludeCppEngine {
                 State::Generated(gen_results) => Some(&gen_results.item_mod),
                 State::ParseOnly => None,
             },
+        }
+    }
+
+    /// The types whose cxx smart-pointer support this block's bridge defines;
+    /// none before generation or for a `parse_only` block.
+    pub(crate) fn glue_types(&self) -> Vec<shared_glue::GlueType> {
+        match &self.state {
+            State::Generated(gen_results) => {
+                shared_glue::glue_types(&gen_results.item_mod, |rust_name| {
+                    self.config
+                        .concretes
+                        .0
+                        .iter()
+                        .find(|(_, id)| *id == rust_name)
+                        .map(|(cpp, _)| cpp.clone())
+                })
+            }
+            State::NotGenerated | State::ParseOnly => Vec::new(),
         }
     }
 
