@@ -11,7 +11,7 @@
 //! defaults.
 
 use indexmap::set::IndexSet as HashSet;
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::TokenStream;
 use quote::ToTokens;
 use syn::{
     parse_quote, visit_mut::VisitMut, BinOp, Block, Expr, ExprCall, ForeignItem, ImplItem,
@@ -195,19 +195,34 @@ fn collect_extern_fn_names(items: &[Item], names: &mut HashSet<String>) {
 /// the `item_name` parse callback gives them, or the slice constructors of its
 /// incomplete array field.
 fn calls_extern(block: &Block, externs: &HashSet<String>) -> bool {
-    fn names_one(tokens: TokenStream, externs: &HashSet<String>) -> bool {
-        tokens.into_iter().any(|token| match token {
-            TokenTree::Ident(ident) => externs.contains(&ident.to_string()),
-            TokenTree::Group(group) => names_one(group.stream(), externs),
-            TokenTree::Punct(_) | TokenTree::Literal(_) => false,
-        })
+    struct Calls<'a> {
+        externs: &'a HashSet<String>,
+        found: bool,
     }
-    let tokens: TokenStream = block.to_token_stream();
-    let text = tokens.to_string();
-    ["_bindgen_original", "from_raw_parts"]
+    impl VisitMut for Calls<'_> {
+        fn visit_expr_call_mut(&mut self, call: &mut ExprCall) {
+            if let Expr::Path(callee) = call.func.as_ref() {
+                if let Some(name) = callee.path.segments.last() {
+                    self.found |= self.externs.contains(&name.ident.to_string());
+                }
+            }
+            syn::visit_mut::visit_expr_call_mut(self, call);
+        }
+    }
+    let text = block.to_token_stream().to_string();
+    if ["_bindgen_original", "from_raw_parts"]
         .iter()
         .any(|call| text.contains(call))
-        || names_one(tokens, externs)
+    {
+        return true;
+    }
+    let mut calls = Calls {
+        externs,
+        found: false,
+    };
+    // Only the mutable visitor of `syn` is enabled, hence the copy.
+    calls.visit_block_mut(&mut block.clone());
+    calls.found
 }
 
 /// Writes bindgen's bitfield storage arithmetic the way clippy asks for:
@@ -998,6 +1013,27 @@ mod tests {
         );
         // No unsafe operation, so no block for `unused_unsafe` to flag.
         assert!(out.contains("{ self . v }"), "{out}");
+    }
+
+    #[test]
+    fn a_field_named_as_an_extern_is_not_a_call() {
+        let mut m: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    unsafe extern "C" {
+                        pub fn A_operator_equals(this: *mut A, arg1: *const A) -> *mut A;
+                    }
+                    impl B {
+                        pub unsafe fn get(&self) -> u32 {
+                            self.A_operator_equals
+                        }
+                    }
+                }
+            }
+        };
+        wrap_unsafe_calls_in_bindgen_fns(&mut m);
+        let out = m.to_token_stream().to_string();
+        assert!(out.contains("{ self . A_operator_equals }"), "{out}");
     }
 
     fn bridge_after_elision(bridge: ItemMod) -> String {
