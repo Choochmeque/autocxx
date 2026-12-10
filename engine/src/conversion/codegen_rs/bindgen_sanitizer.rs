@@ -236,7 +236,7 @@ use crate::types::{make_ident, Namespace, QualifiedName};
 /// public through the re-export.
 pub(super) struct NamedOutside {
     idents: HashSet<String>,
-    reexported: HashSet<String>,
+    reexported: HashSet<Scoped>,
     reexports_everything: bool,
 }
 
@@ -256,7 +256,7 @@ impl NamedOutside {
 
     fn note_reexports(&mut self, item: &Item) {
         match item {
-            Item::Use(item_use) => self.note_reexport_tree(&item_use.tree, false),
+            Item::Use(item_use) => self.note_reexport_tree(&item_use.tree, None),
             Item::Mod(m) => {
                 for item in m.content.iter().flat_map(|(_, items)| items) {
                     self.note_reexports(item);
@@ -266,25 +266,38 @@ impl NamedOutside {
         }
     }
 
-    fn note_reexport_tree(&mut self, tree: &UseTree, from_bindgen: bool) {
+    /// `module` is the path within the bindgen mod the tree has reached, once
+    /// it has entered the mod.
+    fn note_reexport_tree(&mut self, tree: &UseTree, module: Option<&[String]>) {
         match tree {
-            UseTree::Path(path) => self.note_reexport_tree(
-                &path.tree,
-                from_bindgen || path.ident == "bindgen" || path.ident == "root",
-            ),
-            UseTree::Name(name) if from_bindgen => {
-                self.reexported.insert(name.ident.to_string());
+            UseTree::Path(path) => {
+                let segment = path.ident.to_string();
+                let within = match module {
+                    Some(module) => Some([module, &[segment]].concat()),
+                    None if segment == "bindgen" => Some(Vec::new()),
+                    None if segment == "root" => Some(vec![segment]),
+                    None => None,
+                };
+                self.note_reexport_tree(&path.tree, within.as_deref());
             }
-            UseTree::Rename(rename) if from_bindgen => {
-                self.reexported.insert(rename.ident.to_string());
-            }
-            UseTree::Glob(_) if from_bindgen => self.reexports_everything = true,
-            UseTree::Group(group) => {
-                for tree in &group.items {
-                    self.note_reexport_tree(tree, from_bindgen);
+            UseTree::Name(name) => {
+                if let Some(module) = module {
+                    self.reexported
+                        .insert((module.to_vec(), name.ident.to_string()));
                 }
             }
-            UseTree::Name(_) | UseTree::Rename(_) | UseTree::Glob(_) => {}
+            UseTree::Rename(rename) => {
+                if let Some(module) = module {
+                    self.reexported
+                        .insert((module.to_vec(), rename.ident.to_string()));
+                }
+            }
+            UseTree::Glob(_) => self.reexports_everything |= module.is_some(),
+            UseTree::Group(group) => {
+                for tree in &group.items {
+                    self.note_reexport_tree(tree, module);
+                }
+            }
         }
     }
 }
@@ -329,7 +342,7 @@ pub(super) fn remove_unused_functions(bindgen_mod: &mut ItemMod, outside: &Named
             declared: &declared,
             names: &names,
             outside,
-            public: &public_types(bindgen_mod, outside),
+            public: &public_items(bindgen_mod, outside),
         };
         forwarders.remove_from(bindgen_mod, &mut Vec::new());
     }
@@ -364,43 +377,238 @@ fn declarations_in(item_mod: &ItemMod, scope: &mut Vec<String>, found: &mut Hash
     }
 }
 
-/// The types re-exported from the bindgen mod, and those its re-exported
-/// aliases name.
-fn public_types(bindgen_mod: &ItemMod, outside: &NamedOutside) -> HashSet<String> {
-    fn aliases_in(item_mod: &ItemMod, aliases: &mut Vec<(String, String)>) {
-        for item in item_mod.content.iter().flat_map(|(_, items)| items) {
-            match item {
-                Item::Type(alias) => {
-                    if let Some(target) = final_type_ident(&alias.ty) {
-                        aliases.push((alias.ident.to_string(), target));
-                    }
-                }
-                Item::Mod(m) => aliases_in(m, aliases),
-                _ => {}
-            }
+/// The bindgen items user code can reach from what is re-exported: through
+/// aliases, the public fields of structs and unions, the signatures of a
+/// reached type's public methods, and the type of a variable or constant -
+/// and within each type through pointers, references, arrays, tuples,
+/// function pointers and generic arguments, but not the argument of a type
+/// whose fields are all private, such as bindgen's `__bindgen_marker_*`.
+fn public_items(bindgen_mod: &ItemMod, outside: &NamedOutside) -> HashSet<Scoped> {
+    let mut sealed = HashSet::new();
+    let mut open = HashSet::new();
+    structs_by_openness(bindgen_mod, &mut sealed, &mut open);
+    sealed.retain(|name| !open.contains(name));
+    let mut reach = Reach {
+        sealed: &sealed,
+        edges: HashMap::new(),
+    };
+    reach.collect(bindgen_mod, &mut Vec::new());
+    let mut public = HashSet::new();
+    let mut queue: Vec<Scoped> = outside.reexported.iter().cloned().collect();
+    while let Some(item) = queue.pop() {
+        if public.contains(&item) {
+            continue;
         }
+        let Some(next) = reach.edges.get(&item) else {
+            continue;
+        };
+        queue.extend(next.iter().cloned());
+        public.insert(item);
     }
-    let mut aliases = Vec::new();
-    aliases_in(bindgen_mod, &mut aliases);
-    let mut public = outside.reexported.clone();
-    loop {
-        let before = public.len();
-        for (alias, target) in &aliases {
-            if public.contains(alias) {
-                public.insert(target.clone());
+    public
+}
+
+/// Sorts the structs' names by whether a struct of that name has a public
+/// field. A value of one with none hides what its type arguments are. By name,
+/// since bindgen's `__bindgen_marker_*` reach each module by import; a name
+/// in both sets is taken as open.
+fn structs_by_openness(
+    item_mod: &ItemMod,
+    sealed: &mut HashSet<String>,
+    open: &mut HashSet<String>,
+) {
+    for item in item_mod.content.iter().flat_map(|(_, items)| items) {
+        match item {
+            Item::Struct(s) => {
+                let name = s.ident.to_string();
+                if s.fields.iter().any(|field| is_pub(&field.vis)) {
+                    open.insert(name);
+                } else {
+                    sealed.insert(name);
+                }
             }
-        }
-        if public.len() == before {
-            return public;
+            Item::Mod(m) => structs_by_openness(m, sealed, open),
+            _ => {}
         }
     }
 }
 
-fn final_type_ident(ty: &Type) -> Option<String> {
-    match ty {
-        Type::Path(path) => path.path.segments.last().map(|seg| seg.ident.to_string()),
-        _ => None,
+const fn is_pub(vis: &syn::Visibility) -> bool {
+    matches!(vis, syn::Visibility::Public(_))
+}
+
+/// The type a path type names, resolved as bindgen writes paths.
+fn named_type(ty: &Type, scope: &[String]) -> Option<Scoped> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    if path.path.leading_colon.is_some() {
+        return None;
     }
+    let segments: Vec<String> = path
+        .path
+        .segments
+        .iter()
+        .map(|seg| seg.ident.to_string())
+        .collect();
+    resolve(scope, &segments)
+}
+
+/// For each bindgen item, the items a value of it lets user code reach.
+struct Reach<'a> {
+    sealed: &'a HashSet<String>,
+    edges: HashMap<Scoped, Vec<Scoped>>,
+}
+
+impl Reach<'_> {
+    fn collect(&mut self, item_mod: &ItemMod, scope: &mut Vec<String>) {
+        for item in item_mod.content.iter().flat_map(|(_, items)| items) {
+            match item {
+                Item::Type(alias) => self.add(scope, &alias.ident, [&*alias.ty]),
+                Item::Struct(s) => self.add(scope, &s.ident, public_field_types(&s.fields)),
+                Item::Union(u) => self.add(
+                    scope,
+                    &u.ident,
+                    u.fields
+                        .named
+                        .iter()
+                        .filter(|field| is_pub(&field.vis))
+                        .map(|field| &field.ty),
+                ),
+                Item::Const(c) => self.add(scope, &c.ident, [&*c.ty]),
+                Item::ForeignMod(foreign) => {
+                    for foreign_item in &foreign.items {
+                        if let syn::ForeignItem::Static(s) = foreign_item {
+                            self.add(scope, &s.ident, [&*s.ty]);
+                        }
+                    }
+                }
+                Item::Impl(imp) if imp.trait_.is_none() => {
+                    if let Some(owner) = named_type(&imp.self_ty, scope) {
+                        let types = imp.items.iter().flat_map(public_signature_types);
+                        let mut found = Vec::new();
+                        for ty in types {
+                            self.types_in(ty, scope, &mut found);
+                        }
+                        self.edges.entry(owner).or_default().extend(found);
+                    }
+                }
+                Item::Mod(m) => {
+                    scope.push(m.ident.to_string());
+                    self.collect(m, scope);
+                    scope.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn add<'t>(
+        &mut self,
+        scope: &[String],
+        ident: &Ident,
+        types: impl IntoIterator<Item = &'t Type>,
+    ) {
+        let mut found = Vec::new();
+        for ty in types {
+            self.types_in(ty, scope, &mut found);
+        }
+        self.edges
+            .entry((scope.to_vec(), ident.to_string()))
+            .or_default()
+            .extend(found);
+    }
+
+    fn types_in(&self, ty: &Type, scope: &[String], found: &mut Vec<Scoped>) {
+        match ty {
+            Type::Path(path) => {
+                if let Some(qself) = &path.qself {
+                    self.types_in(&qself.ty, scope, found);
+                }
+                found.extend(named_type(ty, scope));
+                let sealed = path
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| self.sealed.contains(&seg.ident.to_string()));
+                if sealed {
+                    return;
+                }
+                for seg in &path.path.segments {
+                    match &seg.arguments {
+                        PathArguments::AngleBracketed(args) => {
+                            for arg in &args.args {
+                                if let GenericArgument::Type(ty) = arg {
+                                    self.types_in(ty, scope, found);
+                                }
+                            }
+                        }
+                        PathArguments::Parenthesized(args) => {
+                            self.signature_types_in(&args.inputs, &args.output, scope, found);
+                        }
+                        PathArguments::None => {}
+                    }
+                }
+            }
+            Type::Ptr(p) => self.types_in(&p.elem, scope, found),
+            Type::Reference(r) => self.types_in(&r.elem, scope, found),
+            Type::Array(a) => self.types_in(&a.elem, scope, found),
+            Type::Slice(s) => self.types_in(&s.elem, scope, found),
+            Type::Paren(p) => self.types_in(&p.elem, scope, found),
+            Type::Group(g) => self.types_in(&g.elem, scope, found),
+            Type::Tuple(t) => {
+                for ty in &t.elems {
+                    self.types_in(ty, scope, found);
+                }
+            }
+            Type::FnPtr(f) => self.signature_types_in(&f.inputs, &f.output, scope, found),
+            _ => {}
+        }
+    }
+
+    fn signature_types_in<'t>(
+        &self,
+        inputs: impl IntoIterator<Item = &'t syn::NamedArg>,
+        output: &ReturnType,
+        scope: &[String],
+        found: &mut Vec<Scoped>,
+    ) {
+        for input in inputs {
+            self.types_in(&input.ty, scope, found);
+        }
+        if let ReturnType::Type(_, ty) = output {
+            self.types_in(ty, scope, found);
+        }
+    }
+}
+
+fn public_field_types(fields: &syn::Fields) -> impl Iterator<Item = &Type> {
+    fields
+        .iter()
+        .filter(|field| is_pub(&field.vis))
+        .map(|field| &field.ty)
+}
+
+fn public_signature_types(member: &ImplItem) -> Vec<&Type> {
+    let ImplItem::Fn(f) = member else {
+        return Vec::new();
+    };
+    if !is_pub(&f.vis) {
+        return Vec::new();
+    }
+    let mut types: Vec<&Type> = f
+        .sig
+        .inputs
+        .iter()
+        .filter_map(|input| match input {
+            FnArg::Typed(pat) => Some(&*pat.ty),
+            FnArg::Receiver(_) => None,
+        })
+        .collect();
+    if let ReturnType::Type(_, ty) = &f.sig.output {
+        types.push(ty);
+    }
+    types
 }
 
 /// Finds the inherent methods bindgen writes to call a declared function.
@@ -408,7 +616,7 @@ struct Forwarders<'a> {
     declared: &'a HashSet<Scoped>,
     names: &'a HashSet<String>,
     outside: &'a NamedOutside,
-    public: &'a HashSet<String>,
+    public: &'a HashSet<Scoped>,
 }
 
 impl Forwarders<'_> {
@@ -417,7 +625,7 @@ impl Forwarders<'_> {
             return;
         };
         items.retain_mut(|item| match item {
-            Item::Impl(imp) if imp.trait_.is_none() && !self.is_public(&imp.self_ty) => {
+            Item::Impl(imp) if imp.trait_.is_none() && !self.is_public(&imp.self_ty, scope) => {
                 let before = imp.items.len();
                 imp.items
                     .retain_mut(|member| !self.only_forwards(member, scope));
@@ -433,8 +641,8 @@ impl Forwarders<'_> {
         });
     }
 
-    fn is_public(&self, self_ty: &Type) -> bool {
-        final_type_ident(self_ty).is_none_or(|name| self.public.contains(&name))
+    fn is_public(&self, self_ty: &Type, scope: &[String]) -> bool {
+        named_type(self_ty, scope).is_none_or(|named| self.public.contains(&named))
     }
 
     fn only_forwards(&self, member: &mut ImplItem, scope: &[String]) -> bool {
@@ -2148,6 +2356,143 @@ mod tests {
         let mut m = declarations_mod(extra, TokenStream::new());
         remove_unused_functions(&mut m, &NamedOutside::of(&outside));
         assert_eq!(declared(&m), vec!["root::a::Cells_data_bindgen_original"]);
+    }
+
+    fn reached(m: &ItemMod, reexports: &[Item]) -> Vec<String> {
+        let mut all: Vec<String> = public_items(m, &NamedOutside::of(reexports))
+            .into_iter()
+            .map(|(scope, name)| format!("{}::{name}", scope.join("::")))
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// A mod whose `root::api` re-exports whatever `extra` declares, with
+    /// `Thing` in `root::impls` reachable only as `extra` makes it so.
+    fn reach_mod(extra: TokenStream) -> ItemMod {
+        parse_quote! {
+            mod bindgen {
+                #[repr(transparent)]
+                pub struct __bindgen_marker_Reference<T: ?Sized>(T);
+                pub mod root {
+                    pub mod impls {
+                        use self::super::super::root;
+                        #[repr(C)]
+                        pub struct Thing {
+                            pub value: u32,
+                        }
+                    }
+                    pub mod api {
+                        use self::super::super::root;
+                        #extra
+                    }
+                }
+            }
+        }
+    }
+
+    fn reaches_thing(extra: TokenStream) -> bool {
+        let reexport: Vec<Item> = vec![parse_quote! {
+            pub use bindgen::root::api::Exported;
+        }];
+        reached(&reach_mod(extra), &reexport).contains(&"root::impls::Thing".to_string())
+    }
+
+    #[test]
+    fn a_type_is_reached_through_a_pointer_alias() {
+        assert!(reaches_thing(
+            quote::quote! { pub type Exported = *mut root::impls::Thing; }
+        ));
+    }
+
+    #[test]
+    fn a_type_is_reached_through_a_reference_an_array_and_a_function_pointer() {
+        assert!(reaches_thing(quote::quote! {
+            pub type Exported = &'static [*const root::impls::Thing; 2];
+        }));
+        assert!(reaches_thing(quote::quote! {
+            pub struct Exported {
+                pub make: Option<unsafe extern "C" fn() -> *mut root::impls::Thing>,
+            }
+        }));
+    }
+
+    #[test]
+    fn a_type_is_reached_through_a_public_field_or_method_only() {
+        assert!(reaches_thing(quote::quote! {
+            pub struct Exported { pub inner: Holder }
+            pub struct Holder { pub thing: *mut root::impls::Thing }
+        }));
+        assert!(!reaches_thing(quote::quote! {
+            pub struct Exported { thing: *mut root::impls::Thing }
+        }));
+        assert!(reaches_thing(quote::quote! {
+            pub struct Exported { pub x: u32 }
+            impl Exported {
+                pub unsafe fn give(&self) -> *mut root::impls::Thing { ::core::ptr::null_mut() }
+            }
+        }));
+    }
+
+    #[test]
+    fn a_type_is_not_reached_through_a_wrapper_with_private_fields() {
+        assert!(!reaches_thing(quote::quote! {
+            pub struct Exported { pub x: u32 }
+            impl Exported {
+                pub unsafe fn give(&self) -> super::super::__bindgen_marker_Reference<*mut root::impls::Thing> {
+                    unimplemented!()
+                }
+            }
+        }));
+    }
+
+    #[test]
+    fn an_alias_reaches_only_its_own_namespace() {
+        let m: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    pub mod api {
+                        use self::super::super::root;
+                        pub type Alias = root::api::Target;
+                        pub struct Target { pub x: u32 }
+                    }
+                    pub mod detail {
+                        use self::super::super::root;
+                        pub type Alias = root::detail::Target;
+                        pub struct Target { pub x: u32 }
+                    }
+                }
+            }
+        };
+        let reexport: Vec<Item> = vec![parse_quote! {
+            pub use super::bindgen::root::api::Alias;
+        }];
+        assert_eq!(
+            reached(&m, &reexport),
+            vec!["root::api::Alias", "root::api::Target"]
+        );
+    }
+
+    #[test]
+    fn a_long_alias_chain_is_followed_to_its_end() {
+        const LINKS: usize = 4096;
+        let mut aliases = TokenStream::new();
+        for link in 1..LINKS {
+            let alias = make_ident(format!("A{link}"));
+            let target = make_ident(format!("A{}", link - 1));
+            aliases.extend(quote::quote! { pub type #alias = root::#target; });
+        }
+        let m: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    pub struct A0 { pub x: u32 }
+                    #aliases
+                }
+            }
+        };
+        let last = make_ident(format!("A{}", LINKS - 1));
+        let reexport: Vec<Item> = vec![parse_quote! { pub use bindgen::root::#last; }];
+        assert_eq!(reached(&m, &reexport).len(), LINKS);
     }
 
     #[test]
