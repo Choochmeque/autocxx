@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-17299fe9.js";
+            window.path_to_searchindex_js = "searchindex-e4f89b6e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -195,6 +195,7 @@
 <p>You can optionally specify:</p>
 <p><code>safety!(unsafe)</code></p>
 <p>within your <code>include_cpp!</code> macro invocation. If you do this, you are promising the Rust compiler that <em>all</em> your C++ function calls are upholding the invariants which <code>rustc</code> expects, and thus each individual function is no longer <code>unsafe</code>.</p>
+<p>Some functions stay <code>unsafe</code> all the same, because what makes them so is a promise only the caller can keep: one which takes a raw pointer (see <a href="references_etc.html#references-and-pointers">references and pointers</a>), and one which returns a reference with nothing to borrow from, such as a singleton accessor (see <a href="references_etc.html#references-returned-with-nothing-to-borrow-from">references returned with nothing to borrow from</a>).</p>
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/macro.safety.html"><code>safety!</code></a> in the documentation for more details.</p>
 <h2 id="examples-with-and-without-safetyunsafe"><a class="header" href="#examples-with-and-without-safetyunsafe">Examples with and without <code>safety!(unsafe)</code></a></h2>
 <p>Without a <code>safety!</code> directive:</p>

@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-17299fe9.js";
+            window.path_to_searchindex_js = "searchindex-e4f89b6e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1860,6 +1860,8 @@ in various ways - see <a href="#c-functions">calling C++ functions</a> for more 
 <li>A C++ pointer becomes a Rust pointer.</li>
 <li>If a reference is returned with an ambiguous lifetime, we don’t generate
 code for the function</li>
+<li>If a reference is returned with nothing to borrow from, the function is
+<code>unsafe</code> and you choose the lifetime (see <a href="#references-returned-with-nothing-to-borrow-from">below</a>)</li>
 <li>Pointers require use of <code>unsafe</code>, references don’t necessarily.</li>
 </ul>
 <p>That last point is key. If your C++ API takes pointers, you’re going
@@ -1987,6 +1989,77 @@ inline void adopt_ptr(Widget* widget) { adopt(std::move(widget)); }
 <a href="#volatile"><code>volatile</code></a>.</p>
 <p>So is a pointer to an array, <code>T (*)[N]</code>: see
 <a href="#stdarray"><code>std::array</code></a>.</p>
+<h2 id="references-returned-with-nothing-to-borrow-from"><a class="header" href="#references-returned-with-nothing-to-borrow-from">References returned with nothing to borrow from</a></h2>
+<p>A singleton accessor returns a reference which no parameter lends:</p>
+<pre><code class="language-cpp">class Registry {
+public:
+    static Registry&amp; instance();
+    void bump();
+};
+</code></pre>
+<p>There is no input for the returned reference to borrow from, so <code>autocxx</code>
+cannot give it a lifetime. Such a function is bound as an <code>unsafe fn</code> whose
+lifetime you choose:</p>
+<pre><code class="language-rust ignore">pub unsafe fn instance&lt;'a&gt;() -&gt; Pin&lt;&amp;'a mut Registry&gt;;</code></pre>
+<p>It is <code>unsafe</code> whatever the <a href="#safety"><code>safety!</code></a> policy says. Calling
+<code>instance()</code> twice gives Rust two <code>&amp;mut</code> to one object, which C++ allows and
+Rust does not, so the call is your promise that the object outlives the
+reference and that no other reference to it is used while this one is alive.
+For a <code>const</code> reference the promise is that nothing modifies the object
+meanwhile. Keep the reference for as long as you need it, and get it again
+rather than holding two:</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+class Registry {
+public:
+    static Registry&amp; instance() {
+        static Registry r;
+        return r;
+    }
+    void bump() { ++count_; }
+    uint32_t count() const { return count_; }
+private:
+    Registry() = default;
+    uint32_t count_ = 0;
+};
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Registry")
+}
+
+fn main() {
+    // SAFETY: the registry lives until the program exits, and this is the
+    // only reference to it.
+    let mut registry = unsafe { ffi::Registry::instance() };
+    registry.as_mut().bump();
+    registry.as_mut().bump();
+    assert_eq!(registry.count(), 2);
+}
+</code></pre>
+<p>A <code>const</code> member function which returns a mutable reference gets the same
+treatment: a <code>&amp;mut</code> cannot borrow from the <code>&amp;self</code> it is called on.</p>
+<p>Such a function in an overload set is named by its place in the set on the
+class which declares it, as any overload is. On a class which inherits the set
+it is numbered after the other overloads, so it can have a different name
+there:</p>
+<pre><code class="language-cpp">struct Base {
+    uint32_t&amp; f() const;          // Base::f, Derived::f1
+    uint32_t f(uint32_t n) const; // Base::f1, Derived::f
+};
+struct Derived : Base {};
+</code></pre>
+<p>Under <code>safety!(unsafe_references_wrapped)</code> the reference comes back as a
+<code>CppMutLtRef</code> or <code>CppLtRef</code>, as any other returned reference does there, and
+the policy decides whether the call is <code>unsafe</code>.</p>
+<p>A function whose reference does borrow from a parameter, but which has none
+<code>autocxx</code> can tell from the declaration, is the case for the directive below.</p>
 <h2 id="saying-which-parameter-a-returned-reference-borrows-from"><a class="header" href="#saying-which-parameter-a-returned-reference-borrows-from">Saying which parameter a returned reference borrows from</a></h2>
 <p>“Ambiguous lifetime” above means: more than one input reference. A returned
 reference borrows from one of the inputs, and where there are several, nothing
@@ -6089,7 +6162,9 @@ if !handler.is_empty() {
 <p>One returned by value arrives in a <code>UniquePtr</code>. One returned by <code>const</code>
 reference arrives as a reference under the rules for any reference C++
 returns: a method’s is borrowed from the object, so it cannot outlive it. A
-function with no reference parameter to borrow from is not generated.</p>
+function with no reference parameter to borrow from is <code>unsafe</code>, with a
+lifetime you choose: see
+<a href="#references-returned-with-nothing-to-borrow-from">references returned with nothing to borrow from</a>.</p>
 <p>The type is one per signature in each <code>include_cpp!</code>. Its name is the first
 of these:</p>
 <ul>
@@ -7101,6 +7176,7 @@ explanation.</p>
 <p>You can optionally specify:</p>
 <p><code>safety!(unsafe)</code></p>
 <p>within your <code>include_cpp!</code> macro invocation. If you do this, you are promising the Rust compiler that <em>all</em> your C++ function calls are upholding the invariants which <code>rustc</code> expects, and thus each individual function is no longer <code>unsafe</code>.</p>
+<p>Some functions stay <code>unsafe</code> all the same, because what makes them so is a promise only the caller can keep: one which takes a raw pointer (see <a href="#references-and-pointers">references and pointers</a>), and one which returns a reference with nothing to borrow from, such as a singleton accessor (see <a href="#references-returned-with-nothing-to-borrow-from">references returned with nothing to borrow from</a>).</p>
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/macro.safety.html"><code>safety!</code></a> in the documentation for more details.</p>
 <h2 id="examples-with-and-without-safetyunsafe"><a class="header" href="#examples-with-and-without-safetyunsafe">Examples with and without <code>safety!(unsafe)</code></a></h2>
 <p>Without a <code>safety!</code> directive:</p>

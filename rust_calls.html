@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-17299fe9.js";
+            window.path_to_searchindex_js = "searchindex-e4f89b6e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -629,7 +629,9 @@ if !handler.is_empty() {
 <p>One returned by value arrives in a <code>UniquePtr</code>. One returned by <code>const</code>
 reference arrives as a reference under the rules for any reference C++
 returns: a method’s is borrowed from the object, so it cannot outlive it. A
-function with no reference parameter to borrow from is not generated.</p>
+function with no reference parameter to borrow from is <code>unsafe</code>, with a
+lifetime you choose: see
+<a href="references_etc.html#references-returned-with-nothing-to-borrow-from">references returned with nothing to borrow from</a>.</p>
 <p>The type is one per signature in each <code>include_cpp!</code>. Its name is the first
 of these:</p>
 <ul>
