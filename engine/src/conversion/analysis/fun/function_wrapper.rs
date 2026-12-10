@@ -1278,6 +1278,19 @@ pub enum CppFunctionBody {
         receiver_mutability: ReceiverMutability,
         signature: Option<Box<MemberSignature>>,
     },
+    /// A call to a member function of a class template instantiation through
+    /// a pointer to member, or to function for a static one, typed with the
+    /// member as the class template declares it. A specialization which
+    /// declares it otherwise - an explicit one, or one a constraint leaves
+    /// with only a sibling of that name - then fails to compile rather than
+    /// converting the value or calling the sibling. `signature` is filled in
+    /// by the analysis of this function; codegen refuses a body without one.
+    InstantiationMemberCall {
+        class: QualifiedName,
+        method: CppEffectiveName,
+        is_static: bool,
+        signature: Option<Box<MemberSignature>>,
+    },
     /// A call to one of several members of the receiver's class which share a
     /// name, through a pointer to member whose type is that member's own as
     /// C++ declares it: neither overload resolution nor default arguments

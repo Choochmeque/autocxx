@@ -627,7 +627,11 @@ and binds the member functions its class template declares, so that an
 `ffi::Boba` can be made and asked to do things. `bindgen` tells `autocxx`
 nothing at all about a specialization, so that directive is you vouching for
 what it generates and your C++ compiler is the arbiter; see its documentation
-for what is claimed and for the members it cannot reach. A class deriving from
+for what is claimed and for the members it cannot reach. Each member is called
+through a pointer typed with the member as the class template declares it, so
+an instantiation which declares one otherwise - an explicit specialization, or
+one where a constraint leaves only another member of that name - fails the
+C++ build rather than converting the value or calling the other member. A class deriving from
 the instantiation gets those members and the constructor too; see
 [inherited member functions](#inherited-member-functions). Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
@@ -728,7 +732,12 @@ which the C++ compiler refuses if destroying the type needs the argument
 complete. An instantiation with a non-type or template template argument, such
 as `concrete!("Buffer<16>", Buf16)`, is generated under the chosen name and
 can be owned, but a signature using it stays unbound: bindgen cannot name such
-an instantiation in a signature.
+an instantiation in a signature. `instantiable!` gives such a type `new()`
+and the member functions of its class template whose signatures do not depend
+on a template parameter, such as `int32_t size() const`; one which does, such
+as `Buffer<N> twice() const`, is left out with a note. bindgen reports no
+member function of a class template with a template template parameter, so an
+instantiation of one gets none, and its documentation says so.
 
 These are refused, each with an error naming the directive:
 
@@ -755,8 +764,11 @@ What other directives take for such a type:
 * `instantiable!` takes the directive's text or the chosen name. Another
   spelling of the type names nothing. On a standard container or a map it
   asks for the container's own `new()`, and is refused where that is left
-  out (see [Changing a container](iteration.md#changing-a-container)). It has
-  no effect on any other instantiation autocxx names by all of its arguments;
+  out (see [Changing a container](iteration.md#changing-a-container)). It is
+  refused, with an error naming the directive, for any other instantiation
+  autocxx names by all of its arguments, which it reaches only by reference:
+  an instantiation of a class template with a type parameter no data member
+  uses, which bindgen drops, is one;
 * `iterable!` takes the C++ spelling or the chosen name;
 * `block!` and `movable!` take C++ names only: `block!` a template's or a
   class's, `movable!` a map's mapped class, which an instantiation is not;
@@ -1314,6 +1326,12 @@ instantiation of a partial specialization or from an explicit specialization
 or instantiation, whose members need not be the ones the template declares.
 Nor is anything bound from a standard library template. The members of a named base beside the instantiation
 are still not bound on `B`.
+
+The instantiation may have a non-type argument, as in `class P : public
+Point<2>` with `concrete!("Point<2>", Point2)`. `autocxx` then knows the
+instantiation only by the directive's text, which has to spell the base as C++
+does once aliases are followed and default arguments filled in, spacing aside:
+`Point< 2 >` names that base, while `Point<1 + 1>` or `Point<>` names none.
 
 `throws!` designates an inherited member under the instantiation's names,
 its typedefs included, and under `B`'s: `throws!("SA::f")` and
