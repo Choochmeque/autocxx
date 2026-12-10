@@ -473,13 +473,13 @@ fn setter(
 }
 
 fn withheld_setter_doc(self_ty: &QualifiedName, clash: &SetterClash) -> Attribute {
-    let class = self_ty.to_cpp_name_for_diagnostics();
+    let class_name = self_ty.to_cpp_name_for_diagnostics();
     let doc = match clash {
         SetterClash::Member { setter } => {
-            format!("autocxx generated no setter: `{class}` already has a member called `{setter}`.")
+            format!("autocxx generated no setter: `{class_name}` already has a member called `{setter}`.")
         }
         SetterClash::NumberedOverload { setter, stem } => format!(
-            "autocxx generated no setter: `{setter}` could be the name of a numbered overload of `{class}::{stem}`."
+            "autocxx generated no setter: `{setter}` could be the name of a numbered overload of `{class_name}::{stem}`."
         ),
     };
     let attr: syn::Attribute = parse_quote! { #[doc = #doc] };
