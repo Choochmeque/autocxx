@@ -67441,9 +67441,10 @@ fn test_instantiation_base_member_ill_formed_for_the_argument() {
 }
 
 /// A base defined by an explicit specialization has members of its own, so
-/// nothing is bound from it. The class says why. One instantiated from a
-/// partial specialization is one bindgen describes nothing of, so it keeps the
-/// note it had.
+/// nothing is bound from it, nor from one instantiated from a partial
+/// specialization, whose members are not the class template's. The class
+/// says why in each case. bindgen writes the second as a blob, so it is
+/// matched to its directive by how C++ spells it.
 #[test]
 fn test_instantiation_base_specializations_are_refused() {
     let hdr = indoc! {"
@@ -67473,9 +67474,7 @@ fn test_instantiation_base_specializations_are_refused() {
                 "are not bound, although an `instantiable!` directive names that \
                  instantiation: it is an explicit specialization or instantiation"
                     .to_string(),
-                "autocxx does not yet bind what a class inherits from a class template \
-                 instantiation."
-                    .to_string(),
+                "it is instantiated from a partial specialization".to_string(),
             ]),
             make_string_absence_finder(vec!["ib_BE_IbPU".to_string(), "ib_BP_IbPA".to_string()]),
         ])),
