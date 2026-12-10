@@ -123,6 +123,15 @@ use super::{
     type_converter::Annotated,
 };
 
+/// A returned Rust reference with no input to borrow from, so with a
+/// lifetime the caller chooses: what the caller has to promise depends on
+/// whether it can mutate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnboundedReferenceReturn {
+    Shared,
+    Mutable,
+}
+
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum ReceiverMutability {
     Const,
@@ -223,6 +232,10 @@ pub struct FnAnalysis {
     /// where nothing does: the references in the signature leave it open, and
     /// no `returns_borrow_from!` directive settled it.
     pub(crate) unsettled_reference_return: Option<ConvertErrorFromCpp>,
+    /// Where the Rust reference this returns has no input to borrow from, so
+    /// its lifetime is the caller's to choose: the function is `unsafe` and
+    /// says what the caller promises.
+    pub(crate) unbounded_reference_return: Option<UnboundedReferenceReturn>,
     /// Whether C++ declared the return type an lvalue reference, `T&` or
     /// `const T&`.
     pub(crate) returns_reference: bool,
@@ -5312,12 +5325,24 @@ impl<'a> FnAnalyzer<'a> {
         // the reason the function is ignored for because a later refusal can
         // replace that, and a subclass override is ruled out by this one
         // whatever else is wrong: see `analyze_foreign_fn_and_subclasses`.
+        //
+        // A reference with no input it could borrow from - a singleton's
+        // `static T& instance()` - is bound instead, as an `unsafe fn` whose
+        // caller picks the lifetime: see `unbounded_reference_return`.
         let mut unsettled_reference_return = None;
+        let mut unbounded_reference_return = false;
         if return_analysis.was_reference && !is_assignment_operator {
             let undirected = undirected_reference_refusal(
                 &param_details,
                 &rust_name,
                 return_analysis.was_mutable_reference,
+            );
+            let has_no_source = matches!(
+                undirected,
+                Some(
+                    ConvertErrorFromCpp::NoInputReference(_)
+                        | ConvertErrorFromCpp::NoMutableInputReference(_)
+                )
             );
             // Told apart from a directive which settles the question and is
             // refused for another reason, which has a diagnostic of its own.
@@ -5328,6 +5353,10 @@ impl<'a> FnAnalyzer<'a> {
                 set_ignore_reason(err);
             };
             match self.borrow_source_by_directive(&kind, &diagnostic_name, &directive_members) {
+                BorrowSourceMatch::None if has_no_source => {
+                    unsettled_reference_return.clone_from(&undirected);
+                    unbounded_reference_return = true;
+                }
                 BorrowSourceMatch::None => {
                     if let Some(err) = undirected.clone() {
                         directive_settles_nothing(err);
@@ -5374,7 +5403,10 @@ impl<'a> FnAnalyzer<'a> {
                                 ConvertErrorFromCpp::BorrowSourceHasNoReceiver { .. }
                             ) && !matches!(kind, FnKind::Function)) =>
                     {
-                        if undirected.is_some() {
+                        if has_no_source {
+                            unsettled_reference_return.clone_from(&undirected);
+                            unbounded_reference_return = true;
+                        } else if undirected.is_some() {
                             directive_settles_nothing(err);
                         }
                     }
@@ -5383,6 +5415,24 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
+        // Under `unsafe_references_wrapped` the reference comes back as a
+        // `CppMutRef` or `CppRef`, which promises nothing about aliasing or
+        // lifetime, so it binds as any other reference return there. A Rust
+        // reference is what needs the caller's word, and calling the function
+        // twice would mint a second `&mut` to one object, so no `safety!`
+        // policy makes it safe.
+        let unbounded_reference_return = (unbounded_reference_return
+            && !self.config.unsafe_policy.requires_cpprefs())
+        .then_some(if return_analysis.was_mutable_reference {
+            UnboundedReferenceReturn::Mutable
+        } else {
+            UnboundedReferenceReturn::Shared
+        });
+        let requires_unsafe = if unbounded_reference_return.is_some() {
+            UnsafetyNeeded::Always
+        } else {
+            requires_unsafe
+        };
         let returns_reference = return_analysis.was_reference;
         let mut ret_type = return_analysis.rt;
         let ret_type_conversion = return_analysis.conversion;
@@ -6102,6 +6152,7 @@ impl<'a> FnAnalyzer<'a> {
             params,
             ret_conversion: ret_type_conversion,
             unsettled_reference_return,
+            unbounded_reference_return,
             returns_reference,
             kind,
             ret_type: ret_type.into(),

@@ -4728,7 +4728,8 @@ fn decide_peer_constructors(
 /// the cxx#1024 answer, and that answer only ever decides whether a lifetime is
 /// written out or elided: a function may return a reference only if it takes
 /// exactly one (see `MultipleInputReferences` and `NoInputReference` in
-/// `analysis::fun`), so elision always reaches the same conclusion.
+/// `analysis::fun`), or none and has the lifetime written out anyway, so
+/// elision always reaches the same conclusion.
 /// `test_concrete_template_reference_return` and
 /// `test_concrete_template_reference_parameter` are the two shapes, one for
 /// each direction the answer flips.
