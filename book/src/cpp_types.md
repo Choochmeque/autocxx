@@ -990,6 +990,12 @@ named in `iterable!`.
 (`std::map` and `std::unordered_map` are different: their typedefs are Rust
 aliases of the one type. See [Maps](maps.md).)
 
+A typedef whose template arguments hold, at any depth, a template bindgen
+writes with none of its arguments is a Rust alias of the type the direct
+spelling gets. With libstdc++, `std::ostream` is one: bindgen writes
+`std::basic_ostream<char, std::char_traits<char>>` with a bare
+`std::char_traits`.
+
 A type autocxx binds its own way keeps that route however it is spelled:
 `std::vector<int, std::allocator<int>>` is a `CxxVector`. In a function's
 parameters and return type `std::basic_string<char>` is `std::string`, a
@@ -1008,6 +1014,9 @@ These are refused, with an error saying why:
   has to be a builtin type, a pointer to a complete type or a complete class
   or enum declared public in a namespace or in a class which is not a
   template;
+* an instantiation holding a template bindgen writes with none of its
+  arguments where autocxx cannot name it by all of them: with libstdc++,
+  `std::wostream`, as no specialization is named by a `wchar_t` argument;
 * a template among the arguments, at any depth, which a use of its own would
   be refused for: one `block!` names, one named by a Rust keyword or
   `std::function`;
