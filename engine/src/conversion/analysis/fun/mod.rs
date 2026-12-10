@@ -65,7 +65,7 @@ use crate::{
     minisyn::{minisynize_punctuated, FnArg},
     parse_callbacks::{
         comparison_operator_cpp_name, CallOperator, ConversionFunction, MemberFunctionTemplate,
-        TemplateMemberFunction, UsingDeclaration, CALL_OPERATOR,
+        TemplateMemberFunction, TemplateMemberOperator, UsingDeclaration, CALL_OPERATOR,
     },
     types::validate_ident_ok_for_rust,
 };
@@ -4008,7 +4008,7 @@ impl<'a> FnAnalyzer<'a> {
                 // analyzed: a refused member never reaches the analysis, and
                 // the note standing in for it is a method of the instantiation
                 // which has to be named as the method would have been.
-                let rust_name = ideal_rust_name(ident.to_string(), Some(&cpp_name));
+                let rust_name = template_member_rust_name(member, ident.to_string(), &cpp_name);
                 members_to_add.push(
                     match template_member_function(&name.name, member, ident, &cpp_name) {
                         Ok(fun) => Member::Bind(api_name, fun, name.name.clone(), rust_name),
@@ -9074,6 +9074,14 @@ fn template_member_function(
         .signature
         .as_ref()
         .ok_or(ConvertErrorFromCpp::TemplateMemberWithDependentSignature)?;
+    let operator = member.operator();
+    if matches!(operator, Some(TemplateMemberOperator::Conversion)) {
+        return Err(ConvertErrorFromCpp::InstantiationMemberInexact(
+            "it is a conversion operator, whose name is its target type, which bindgen does not \
+             report for a class template"
+                .to_string(),
+        ));
+    }
     let is_static = matches!(member.kind, CppMethodKind::Static);
     let mut inputs: Punctuated<syn::FnArg, Comma> = Punctuated::new();
     if !is_static {
@@ -9130,7 +9138,7 @@ fn template_member_function(
         synthetic_cpp: Some((
             CppFunctionBody::InstantiationMemberCall {
                 class: self_ty.clone(),
-                method: cpp_name.to_effective_name(),
+                method: template_member_cpp_name(member, cpp_name),
                 is_static,
                 signature: None,
             },
@@ -9152,8 +9160,11 @@ fn template_member_function(
         is_volatile: member.is_volatile,
         is_final: false,
         conversion_target: None,
-        is_call_operator: false,
-        comparison_operator: None,
+        is_call_operator: matches!(operator, Some(TemplateMemberOperator::Call)),
+        comparison_operator: match operator {
+            Some(TemplateMemberOperator::Comparison(operator)) => Some(operator),
+            _ => None,
+        },
         default_calling_convention: true,
         defaulted_parameters: 0,
         cpp_param_names: Vec::new(),
@@ -9163,6 +9174,38 @@ fn template_member_function(
         // would call whichever the lvalue it holds selects.
         ref_qualifier: member.ref_qualifier.into(),
     }))
+}
+
+/// The name C++ calls a class template's member by, which for an operator is
+/// not the identifier bindgen reported it under.
+fn template_member_cpp_name(
+    member: &TemplateMemberFunction,
+    cpp_name: &CppOriginalName,
+) -> CppEffectiveName {
+    match member.operator() {
+        Some(TemplateMemberOperator::Call) => CppEffectiveName::of_call_operator(),
+        Some(TemplateMemberOperator::Comparison(operator)) => {
+            CppEffectiveName::of_comparison_operator(operator)
+        }
+        Some(TemplateMemberOperator::Conversion) | None => cpp_name.to_effective_name(),
+    }
+}
+
+/// The name a class template's member asks for in Rust before the overload
+/// tracker numbers it, as [`FnAnalyzer::ideal_rust_name_of`] gives it once the
+/// member is analyzed.
+fn template_member_rust_name(
+    member: &TemplateMemberFunction,
+    ident: String,
+    cpp_name: &CppOriginalName,
+) -> String {
+    match member.operator() {
+        Some(TemplateMemberOperator::Call) => CALL_OPERATOR_RUST_NAME.to_string(),
+        Some(TemplateMemberOperator::Comparison(operator)) => {
+            comparison_operator_rust_name(operator).to_string()
+        }
+        Some(TemplateMemberOperator::Conversion) | None => ideal_rust_name(ident, Some(cpp_name)),
+    }
 }
 
 /// Each class by the C++ spelling of its name, which is what a shim's cast to

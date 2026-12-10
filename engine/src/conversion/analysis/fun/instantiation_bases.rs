@@ -26,8 +26,9 @@ use syn::Type;
 
 use super::{
     function_wrapper::{CppFunctionBody, CppFunctionKind},
-    ideal_rust_name, instantiated_template, signature_check, template_member_function, FnAnalysis,
-    FnAnalyzer, FnKind, FnPrePhase1, ReceiverMutability, TypeConversionSophistication,
+    instantiated_template, signature_check, template_member_cpp_name, template_member_function,
+    template_member_rust_name, FnAnalysis, FnAnalyzer, FnKind, FnPrePhase1, ReceiverMutability,
+    TypeConversionSophistication,
 };
 use crate::{
     conversion::{
@@ -211,10 +212,7 @@ impl FnAnalyzer<'_> {
         for member in &members {
             if let Member::Bind(name, fun) = member {
                 if let Some(derived) = &fun.self_ty {
-                    let ideal = ideal_rust_name(
-                        name.name.get_final_item().to_string(),
-                        name.cpp_name_if_present(),
-                    );
+                    let ideal = self.ideal_rust_name_of(name, fun);
                     self.reserve_on(derived, &ideal);
                 }
             }
@@ -576,7 +574,7 @@ impl FnAnalyzer<'_> {
                 suffix += 1;
             }
             let cpp_name = CppOriginalName::from_template_member_function_name(&member.name);
-            let rust_name = ideal_rust_name(ident.clone(), Some(&cpp_name));
+            let rust_name = template_member_rust_name(member, ident.clone(), &cpp_name);
             let withheld = if inheritance.declared.contains(&member.name) {
                 Some(InstantiationMemberWithheld::Hidden)
             } else if !inheritance.unique {
@@ -621,7 +619,7 @@ impl FnAnalyzer<'_> {
                         CppFunctionBody::InheritedOverloadCall {
                             base: base.concrete.clone(),
                             base_cpp_spelling: base.base.clone(),
-                            method: cpp_name.to_effective_name(),
+                            method: template_member_cpp_name(member, &cpp_name),
                             receiver_mutability: if member.is_const {
                                 ReceiverMutability::Const
                             } else {

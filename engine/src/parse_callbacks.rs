@@ -153,7 +153,8 @@ impl CppOriginalName {
     /// constructor is that there is no function under it for the usual
     /// `denote_cpp_name` route to have named. A destructor's reported name is
     /// not a spelling - bindgen trades the `~` for a suffix - and none is
-    /// passed here, the caller binding no destructor.
+    /// passed here, the caller binding no destructor. Nor is an operator's:
+    /// see [`TemplateMemberFunction::operator`].
     pub(crate) fn from_template_member_function_name(name: &str) -> Self {
         Self(name.to_string())
     }
@@ -299,7 +300,8 @@ pub struct DataMember {
 pub struct TemplateMemberFunction {
     /// The name bindgen would have generated the function under: the C++ name
     /// with a destructor's `~` traded for a `_destructor` suffix, and with the
-    /// rename `generated_name_override` asks for taken off again.
+    /// rename `generated_name_override` asks for taken off again. An
+    /// operator's is an identifier of bindgen's own: see [`Self::operator`].
     pub(crate) name: String,
     /// What kind of member function C++ declared.
     pub(crate) kind: MethodKind,
@@ -330,6 +332,37 @@ pub struct TemplateMemberFunction {
     /// anyone outside the template can write for it, because the parameter has
     /// no meaning there and bindgen has no instantiation to substitute.
     pub(crate) signature: Option<TemplateMemberSignature>,
+}
+
+/// An operator among a class template's members, which bindgen reports under
+/// an identifier of its own making because the C++ name is no identifier.
+#[derive(Debug, Clone, Copy)]
+pub enum TemplateMemberOperator {
+    Call,
+    Comparison(ComparisonOperator),
+    Conversion,
+}
+
+impl TemplateMemberFunction {
+    /// Which operator this member is, by the identifier bindgen generates that
+    /// operator under. bindgen reports a template's operators only where the
+    /// template has no type parameter, a non-type parameter not counting, and
+    /// never reports `operator<=>`.
+    #[must_use]
+    pub fn operator(&self) -> Option<TemplateMemberOperator> {
+        let comparison = match self.name.as_str() {
+            "operator_call" => return Some(TemplateMemberOperator::Call),
+            "operator_conversion" => return Some(TemplateMemberOperator::Conversion),
+            "__bindgen_comparison_eq" => ComparisonOperator::Equal,
+            "__bindgen_comparison_ne" => ComparisonOperator::NotEqual,
+            "__bindgen_comparison_lt" => ComparisonOperator::Less,
+            "__bindgen_comparison_gt" => ComparisonOperator::Greater,
+            "__bindgen_comparison_le" => ComparisonOperator::LessEqual,
+            "__bindgen_comparison_ge" => ComparisonOperator::GreaterEqual,
+            _ => return None,
+        };
+        Some(TemplateMemberOperator::Comparison(comparison))
+    }
 }
 
 /// The signature of a class template's member function, as bindgen would have
