@@ -52854,6 +52854,157 @@ fn test_class_declaring_copy_assignment_moves_by_copy() {
     );
 }
 
+/// Members named as bindgen names an `operator=` stay bound beside the
+/// class's assignment operators.
+#[test]
+fn test_members_named_like_assignment_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Named {
+            fx_Named& operator=(const fx_Named&) = default;
+            fx_Named& operator=(uint32_t) { return *this; }
+            uint32_t operator_equals() const { return 7; }
+            uint32_t operator_equals1() const { return 8; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let named = ffi::fx_Named::new().within_unique_ptr();
+            assert_eq!(named.operator_equals(), 7);
+            assert_eq!(named.operator_equals1(), 8);
+            moveit! {
+                let a = ffi::fx_Named::new();
+            }
+            moveit! {
+                let _b = autocxx::moveit::new::copy(a.as_ref());
+            }
+        },
+        &["fx_Named"],
+        &[],
+    );
+}
+
+/// Copy, move and other assignment operators overloaded together, beside a
+/// member named as bindgen names one: the move assignment operator deletes
+/// the implicit copy constructor and withdraws the implicit move constructor.
+#[test]
+fn test_overloaded_assignment_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <vector>
+        struct fx_Overloaded {
+            fx_Overloaded& operator=(const fx_Overloaded&) = default;
+            fx_Overloaded& operator=(fx_Overloaded&&) = default;
+            fx_Overloaded& operator=(uint32_t) { return *this; }
+            uint32_t operator_equals() const { return 7; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let o = ffi::fx_Overloaded::new().within_unique_ptr();
+            assert_eq!(o.operator_equals(), 7);
+        },
+        &["fx_Overloaded"],
+        &[],
+    );
+    run_test_expect_fail_with_error(
+        "",
+        &format!("{hdr}std::vector<fx_Overloaded> fx_overloaded_items();\n"),
+        quote! {},
+        &["fx_Overloaded", "fx_overloaded_items"],
+        &[],
+        "has no move constructor anyone may call",
+    );
+}
+
+/// A virtual `operator=` gets no Rust subclass override, and the subclass
+/// builds and runs.
+#[test]
+fn test_subclass_of_class_with_virtual_assignment_operator() {
+    // gcc's -Woverloaded-virtual, in -Wall, fires on the subject itself: the
+    // subclass's implicit copy assignment operator hides every base one.
+    let hdr = indoc! {"
+        #include <cstdint>
+        class fx_Assignable {
+        public:
+            fx_Assignable() {}
+            virtual ~fx_Assignable() {}
+        #ifdef __GNUC__
+        #pragma GCC diagnostic push
+        #pragma GCC diagnostic ignored \"-Woverloaded-virtual\"
+        #endif
+            virtual void operator=(uint32_t) {}
+        #ifdef __GNUC__
+        #pragma GCC diagnostic pop
+        #endif
+            virtual uint32_t fx_value() const { return 4; }
+        };
+        inline uint32_t fx_value_of(const fx_Assignable& a) { return a.fx_value(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sub = MyAssignable::default_rust_owned();
+            assert_eq!(ffi::fx_value_of(sub.borrow().as_ref()), 4);
+        },
+        quote! {
+            generate!("fx_value_of")
+            subclass!("fx_Assignable", MyAssignable)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MyAssignable;
+            impl ffi::fx_Assignable_methods for MyAssignable {}
+        }),
+    );
+}
+
+/// A class template declaring assignment operators, made through
+/// `instantiable!`.
+#[test]
+fn test_instantiable_class_template_with_assignment_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T>
+        class fx_Box {
+        public:
+            fx_Box& operator=(const fx_Box&) = default;
+            fx_Box& operator=(T v) {
+                t_ = v;
+                return *this;
+            }
+            uint32_t fx_get() { return 6; }
+        private:
+            T t_ = 0;
+        };
+        typedef fx_Box<uint32_t> fx_BoxU32;
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let b = ffi::fx_BoxU32::new();
+            assert!(!b.is_null());
+        },
+        quote! {
+            generate!("fx_BoxU32")
+            instantiable!("fx_BoxU32")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 #[test]
 fn test_uniqueptr_moveit() {
     let hdr = indoc! {"
