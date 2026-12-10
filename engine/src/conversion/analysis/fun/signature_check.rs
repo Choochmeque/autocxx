@@ -185,13 +185,11 @@ pub(super) fn bindgen_consteval_declarations<'a>(
 /// really be called; this is `operator()`, and `operator` and the canonical
 /// target type, instead.
 pub(super) fn member_key(name: &ApiName, fun: &FuncToConvert) -> String {
-    match &fun.conversion_target {
-        Some(target) => format!("operator {}", conversion_names::compact(&target.canonical)),
-        None if fun.is_call_operator => CALL_OPERATOR.to_string(),
-        None => match fun.comparison_operator {
-            Some(operator) => comparison_operator_cpp_name(operator).to_string(),
-            None => name.cpp_name().to_string_for_cpp_generation().to_string(),
-        },
+    match (&fun.conversion_target, fun.comparison_operator) {
+        (Some(target), _) => format!("operator {}", conversion_names::compact(&target.canonical)),
+        (None, _) if fun.is_call_operator => CALL_OPERATOR.to_string(),
+        (None, Some(operator)) => comparison_operator_cpp_name(operator).to_string(),
+        (None, None) => name.cpp_name().to_string_for_cpp_generation().to_string(),
     }
 }
 

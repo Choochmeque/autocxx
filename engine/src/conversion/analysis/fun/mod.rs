@@ -2658,7 +2658,7 @@ impl<'a> FnAnalyzer<'a> {
                     continue;
                 };
                 match (refusal, &signature_refusal) {
-                    (None, None) => {
+                    (Ok(()), None) => {
                         let made = results.iter().count();
                         self.inherited_virtual_overrides
                             .entry(superclass.clone())
@@ -2680,9 +2680,11 @@ impl<'a> FnAnalyzer<'a> {
                             requests.grant(superclass, &cpp_name, items);
                         }
                     }
-                    (None, Some(err)) => requests.leave_to_cpp(superclass, &cpp_name, err.clone()),
-                    (Some(err), _) if !is_pure => requests.refuse(superclass, &cpp_name, err),
-                    (Some(err), _) => {
+                    (Ok(()), Some(err)) => {
+                        requests.leave_to_cpp(superclass, &cpp_name, err.clone());
+                    }
+                    (Err(err), _) if !is_pure => requests.refuse(superclass, &cpp_name, err),
+                    (Err(err), _) => {
                         self.inherited_override_refusals
                             .entry(superclass.clone())
                             .or_default()
@@ -2711,7 +2713,7 @@ impl<'a> FnAnalyzer<'a> {
 
     /// Whether an inherited virtual method `declaration`, which C++ name
     /// lookup in `superclass` came to as `found`, may be overridden there:
-    /// `None` where lookup does not find this declaration, `Some(None)` where
+    /// `None` where lookup does not find this declaration, `Some(Ok(()))` where
     /// it may be overridden and otherwise `Some` of the reason it may not.
     fn inherited_lookup_refusal(
         &self,
@@ -2719,7 +2721,7 @@ impl<'a> FnAnalyzer<'a> {
         found: override_inherited::Found,
         declaration: &override_inherited::Declaration,
         superclass: &QualifiedName,
-    ) -> Option<Option<ConvertErrorFromCpp>> {
+    ) -> Option<Result<(), ConvertErrorFromCpp>> {
         let override_inherited::Declaration {
             base,
             cpp_name,
@@ -2771,7 +2773,7 @@ impl<'a> FnAnalyzer<'a> {
                 })
             }
         };
-        Some(refusal)
+        Some(refusal.map_or(Ok(()), Err))
     }
 
     /// What C++ name lookup in `superclass` finds for `method`, an
@@ -4463,13 +4465,12 @@ impl<'a> FnAnalyzer<'a> {
         // The names a directive naming this member on its class designates it
         // by: its C++ name, which for a conversion or call operator is not the
         // one bindgen reported.
-        let directive_members: Vec<String> = match &fun.conversion_target {
-            Some(target) => conversion_names::conversion_function_names(target),
-            None if fun.is_call_operator => vec![CALL_OPERATOR.to_string()],
-            None => match fun.comparison_operator {
-                Some(operator) => vec![comparison_operator_cpp_name(operator).to_string()],
-                None => vec![diagnostic_name.get_final_item().to_string()],
-            },
+        let directive_members: Vec<String> = match (&fun.conversion_target, fun.comparison_operator)
+        {
+            (Some(target), _) => conversion_names::conversion_function_names(target),
+            (None, _) if fun.is_call_operator => vec![CALL_OPERATOR.to_string()],
+            (None, Some(operator)) => vec![comparison_operator_cpp_name(operator).to_string()],
+            (None, None) => vec![diagnostic_name.get_final_item().to_string()],
         };
 
         // Now let's analyze all the parameters.
@@ -4521,17 +4522,17 @@ impl<'a> FnAnalyzer<'a> {
         // a function autocxx synthesized: that is no declaration and must not
         // shift the count of one.
         let cpp_declared_name: Option<String> =
-            matches!(fun.provenance, Provenance::Bindgen).then(|| match &fun.conversion_target {
-                // bindgen names every conversion function alike.
-                Some(target) => format!("operator {}", target.written),
-                None if fun.is_call_operator => CALL_OPERATOR.to_string(),
-                None => match fun.comparison_operator {
-                    Some(operator) => comparison_operator_cpp_name(operator).to_string(),
-                    None => cpp_original_name.map_or_else(
+            matches!(fun.provenance, Provenance::Bindgen).then(|| {
+                match (&fun.conversion_target, fun.comparison_operator) {
+                    // bindgen names every conversion function alike.
+                    (Some(target), _) => format!("operator {}", target.written),
+                    (None, _) if fun.is_call_operator => CALL_OPERATOR.to_string(),
+                    (None, Some(operator)) => comparison_operator_cpp_name(operator).to_string(),
+                    (None, None) => cpp_original_name.map_or_else(
                         || ideal_rust_name.clone(),
                         |n| n.for_validation().to_string(),
                     ),
-                },
+                }
             });
 
         // Let's spend some time figuring out the kind of this function (i.e. method,
@@ -8315,7 +8316,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut apis = discard_deleted_defaulted_members(apis, &all_items_found);
         // Filled in by the destructor case below, and read by the pass which
         // annotates each struct, so that codegen can assert what we assumed.
-        let mut destructors_omitted_as_trivial: HashSet<QualifiedName> = HashSet::new();
+        let mut omitted_trivial_destructors: HashSet<QualifiedName> = HashSet::new();
         for (self_ty, items_found) in &all_items_found {
             // Asked before `exclude_impls` bows out, so that a
             // `block_constructors!` naming this class counts as matched
@@ -8380,7 +8381,7 @@ impl<'a> FnAnalyzer<'a> {
             let destructor_would_do_nothing =
                 items_found.destructor_is_trivial && pod_types.contains(self_ty);
             if destructor_would_do_nothing {
-                destructors_omitted_as_trivial.insert(self_ty.clone());
+                omitted_trivial_destructors.insert(self_ty.clone());
             } else if items_found.implicit_destructor_needed() {
                 self.synthesize_special_member(
                     items_found,
@@ -8401,7 +8402,7 @@ impl<'a> FnAnalyzer<'a> {
             |name, details, analysis| {
                 let items_found = all_items_found.get(&name.name);
                 let destructor_omitted_as_trivial =
-                    destructors_omitted_as_trivial.contains(&name.name);
+                    omitted_trivial_destructors.contains(&name.name);
                 let undestroyable_member = self.type_converter.undestroyable_member_of(&name.name);
                 Ok(Box::new(std::iter::once(Api::Struct {
                     name,
@@ -9575,18 +9576,16 @@ fn names_given_to(requested: &[String]) -> HashSet<String> {
 /// `operator_conversion`, and a using-declaration spells either by its C++
 /// name.
 fn using_declaration_names(declared: &str, name: &ApiName, fun: &FuncToConvert) -> bool {
-    match &fun.conversion_target {
-        Some(target) => {
+    match (&fun.conversion_target, fun.comparison_operator) {
+        (Some(target), _) => {
             let declared = conversion_names::compact(declared);
             conversion_names::conversion_function_names(target)
                 .iter()
                 .any(|own| conversion_names::compact(own) == declared)
         }
-        None if fun.is_call_operator => declared == CALL_OPERATOR,
-        None => match fun.comparison_operator {
-            Some(operator) => declared == comparison_operator_cpp_name(operator),
-            None => declared == name.cpp_name().to_string_for_cpp_generation(),
-        },
+        (None, _) if fun.is_call_operator => declared == CALL_OPERATOR,
+        (None, Some(operator)) => declared == comparison_operator_cpp_name(operator),
+        (None, None) => declared == name.cpp_name().to_string_for_cpp_generation(),
     }
 }
 

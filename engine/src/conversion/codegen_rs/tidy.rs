@@ -14,8 +14,8 @@ use indexmap::set::IndexSet as HashSet;
 use proc_macro2::TokenStream;
 use quote::ToTokens;
 use syn::{
-    parse_quote, visit_mut::VisitMut, BinOp, Block, Expr, ExprCall, ImplItem, ImplItemFn, Item,
-    ItemFn, ItemMod, ReturnType, Stmt,
+    parse_quote, visit_mut::VisitMut, BinOp, Block, Expr, ExprCall, ForeignItem, ImplItem,
+    ImplItemFn, Item, ItemFn, ItemMod, ReturnType, Stmt,
 };
 
 /// Ends each unit-valued call, assignment or macro at the tail of a function
@@ -147,35 +147,82 @@ const fn is_compound_assignment(op: &BinOp) -> bool {
 /// once `unsafe_op_in_unsafe_fn` applies. The call is what makes the body
 /// unsafe, so the block always has an unsafe operation to cover.
 pub(super) fn wrap_unsafe_calls_in_bindgen_fns(bindgen_mod: &mut ItemMod) {
-    struct Wrap;
+    struct Wrap {
+        externs: HashSet<String>,
+    }
     impl VisitMut for Wrap {
         fn visit_impl_item_fn_mut(&mut self, f: &mut ImplItemFn) {
             if matches!(f.sig.safety, syn::Safety::Unsafe(_))
                 && !is_one_unsafe_block(&f.block)
-                && calls_extern(&f.block)
+                && calls_extern(&f.block, &self.externs)
             {
                 let stmts = std::mem::take(&mut f.block.stmts);
                 f.block.stmts = vec![Stmt::Expr(parse_quote! { unsafe { #(#stmts)* } }, None)];
             }
         }
     }
-    Wrap.visit_item_mod_mut(bindgen_mod);
+    let mut externs = HashSet::new();
+    if let Some((_, items)) = &bindgen_mod.content {
+        collect_extern_fn_names(items, &mut externs);
+    }
+    Wrap { externs }.visit_item_mod_mut(bindgen_mod);
 }
 
 const fn is_one_unsafe_block(block: &Block) -> bool {
     matches!(block.stmts.as_slice(), [Stmt::Expr(Expr::Unsafe(_), None)])
 }
 
+fn collect_extern_fn_names(items: &[Item], names: &mut HashSet<String>) {
+    for item in items {
+        match item {
+            Item::ForeignMod(foreign) => {
+                names.extend(foreign.items.iter().filter_map(|item| match item {
+                    ForeignItem::Fn(f) => Some(f.sig.ident.to_string()),
+                    _ => None,
+                }));
+            }
+            Item::Mod(ItemMod {
+                content: Some((_, items)),
+                ..
+            }) => collect_extern_fn_names(items, names),
+            _ => {}
+        }
+    }
+}
+
 /// Whether the body makes one of the unsafe calls bindgen's helpers make: one
-/// of its extern functions, all of which carry the suffix the `item_name`
-/// parse callback gives them, or the slice constructors of its incomplete
-/// array field.
-fn calls_extern(block: &Block) -> bool {
-    let tokens: TokenStream = block.to_token_stream();
-    let text = tokens.to_string();
-    ["_bindgen_original", "from_raw_parts"]
+/// of its extern functions, all of which but `operator=`'s carry the suffix
+/// the `item_name` parse callback gives them, or the slice constructors of its
+/// incomplete array field.
+fn calls_extern(block: &Block, externs: &HashSet<String>) -> bool {
+    struct Calls<'a> {
+        externs: &'a HashSet<String>,
+        found: bool,
+    }
+    impl VisitMut for Calls<'_> {
+        fn visit_expr_call_mut(&mut self, call: &mut ExprCall) {
+            if let Expr::Path(callee) = call.func.as_ref() {
+                if let Some(name) = callee.path.segments.last() {
+                    self.found |= self.externs.contains(&name.ident.to_string());
+                }
+            }
+            syn::visit_mut::visit_expr_call_mut(self, call);
+        }
+    }
+    let text = block.to_token_stream().to_string();
+    if ["_bindgen_original", "from_raw_parts"]
         .iter()
         .any(|call| text.contains(call))
+    {
+        return true;
+    }
+    let mut calls = Calls {
+        externs,
+        found: false,
+    };
+    // Only the mutable visitor of `syn` is enabled, hence the copy.
+    calls.visit_block_mut(&mut block.clone());
+    calls.found
 }
 
 /// Writes bindgen's bitfield storage arithmetic the way clippy asks for:
@@ -934,9 +981,60 @@ fn prune_tree(tree: &mut syn::UseTree, uses: &Uses) -> Kept {
 mod tests {
     use super::{
         document_unsafe_fns, elide_single_lifetimes, prune_unused_imports, tidy_bitfield_unit,
+        wrap_unsafe_calls_in_bindgen_fns,
     };
     use quote::ToTokens;
     use syn::{parse_quote, Item, ItemMod};
+
+    #[test]
+    fn a_call_to_an_extern_without_the_suffix_is_wrapped() {
+        let mut m: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    unsafe extern "C" {
+                        pub fn A_operator_equals(this: *mut A, arg1: *const A) -> *mut A;
+                    }
+                    impl A {
+                        pub unsafe fn operator_equals_bindgen_original(&mut self, arg1: *const A) -> *mut A {
+                            A_operator_equals(self, arg1)
+                        }
+                        pub unsafe fn get(&self) -> u32 {
+                            self.v
+                        }
+                    }
+                }
+            }
+        };
+        wrap_unsafe_calls_in_bindgen_fns(&mut m);
+        let out = m.to_token_stream().to_string();
+        assert!(
+            out.contains("{ unsafe { A_operator_equals (self , arg1) } }"),
+            "{out}"
+        );
+        // No unsafe operation, so no block for `unused_unsafe` to flag.
+        assert!(out.contains("{ self . v }"), "{out}");
+    }
+
+    #[test]
+    fn a_field_named_as_an_extern_is_not_a_call() {
+        let mut m: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    unsafe extern "C" {
+                        pub fn A_operator_equals(this: *mut A, arg1: *const A) -> *mut A;
+                    }
+                    impl B {
+                        pub unsafe fn get(&self) -> u32 {
+                            self.A_operator_equals
+                        }
+                    }
+                }
+            }
+        };
+        wrap_unsafe_calls_in_bindgen_fns(&mut m);
+        let out = m.to_token_stream().to_string();
+        assert!(out.contains("{ self . A_operator_equals }"), "{out}");
+    }
 
     fn bridge_after_elision(bridge: ItemMod) -> String {
         let mut items = vec![Item::Mod(bridge)];

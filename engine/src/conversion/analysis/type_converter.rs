@@ -4263,6 +4263,6 @@ mod tests {
 
     #[test]
     fn a_name_outside_any_class_has_no_enclosing_scope() {
-        assert!(scopes("ns", "pointer").is_empty());
+        assert_eq!(scopes("ns", "pointer"), [] as [&str; 0]);
     }
 }
