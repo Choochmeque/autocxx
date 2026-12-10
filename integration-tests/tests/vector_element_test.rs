@@ -9,7 +9,9 @@
 //! A `std::vector` of a class, and what `cxx`'s `CxxVector` support asks of
 //! the class: its C++ moves elements and destroys them.
 
-use autocxx_integration_tests::{run_test, run_test_ex, run_test_expect_fail_with_error};
+use autocxx_integration_tests::{
+    run_test, run_test_ex, run_test_expect_fail_with_error, run_test_expect_fail_with_error_ex,
+};
 use indoc::indoc;
 use quote::quote;
 
@@ -360,5 +362,84 @@ fn test_subclass_virtual_returning_vector_of_unmovable_class() {
             pub struct MySource;
             impl ffi::fx_Source_methods for MySource {}
         }),
+    );
+}
+
+const GUARDED: &str = indoc! {"
+    #include <vector>
+    struct fx_Part {
+        fx_Part() {}
+        fx_Part(const fx_Part&) {}
+    };
+    class fx_Guarded {
+    public:
+        fx_Guarded() {}
+        fx_Guarded(const fx_Guarded& o) : part(o.part) {}
+    private:
+        fx_Guarded(fx_Guarded&&) = default;
+        fx_Part part;
+    };
+"};
+
+/// A private `= default`ed move constructor is what `std::move` selects, so
+/// the public copy constructor does not stand in for it and the class gets
+/// no `CxxVector` support, whose C++ would not compile.
+#[test]
+fn test_class_with_private_defaulted_move_constructor() {
+    run_test(
+        "",
+        GUARDED,
+        quote! {
+            let _g = ffi::fx_Guarded::new().within_unique_ptr();
+        },
+        &["fx_Part", "fx_Guarded"],
+        &[],
+    );
+    run_test_expect_fail_with_error(
+        "",
+        &format!("{GUARDED}std::vector<fx_Guarded> fx_guarded_items();\n"),
+        quote! {},
+        &["fx_Part", "fx_Guarded", "fx_guarded_items"],
+        &[],
+        "has no move constructor anyone may call",
+    );
+}
+
+const ASSIGNED: &str = indoc! {"
+    #include <vector>
+    struct fx_Assigned {
+        ~fx_Assigned() {}
+        fx_Assigned& operator=(fx_Assigned&&) = default;
+    };
+"};
+
+/// The destructor keeps C++ from declaring a move constructor, and the
+/// declared move assignment operator, which autocxx does not see, deletes
+/// the implicit copy constructor. So the implicit copy constructor of a class
+/// declaring a destructor does not stand in for a move.
+#[test]
+fn test_class_with_move_assignment_and_destructor() {
+    run_test_ex(
+        "",
+        ASSIGNED,
+        quote! {},
+        quote! {
+            generate!("fx_Assigned")
+            block_constructors!("fx_Assigned")
+        },
+        None,
+        None,
+        None,
+    );
+    run_test_expect_fail_with_error_ex(
+        "",
+        &format!("{ASSIGNED}std::vector<fx_Assigned> fx_assigned_items();\n"),
+        quote! {},
+        quote! {
+            generate!("fx_Assigned")
+            generate!("fx_assigned_items")
+            block_constructors!("fx_Assigned")
+        },
+        "has no move constructor anyone may call",
     );
 }
