@@ -1220,3 +1220,86 @@ fn test_omit_default_arguments_callback_directive_obeyed_by_no_form() {
         "The 'callback' directive for 'f' reaches f, which autocxx did not bind",
     );
 }
+
+/// A C variadic declaration takes the arguments past its fixed parameters
+/// through its ellipsis, which loses to any parameter, so a form passing
+/// more arguments than it has fixed parameters is bound. A `void*`
+/// parameter is a type autocxx cannot tell from `std::nullptr_t`, so a form
+/// stopping at one beside another declaration taking a pointer there is
+/// withheld.
+#[test]
+fn test_omit_default_arguments_beside_variadic_and_untyped_overloads() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t vary(int32_t a, ...) { return 2000 + a; }
+        inline int32_t vary(int32_t a, int32_t b, int32_t c = 5) { return a + b + c; }
+        inline int32_t point(void* p, int32_t step = 0) { return p ? 1 + step : 2 + step; }
+        inline int32_t point(int32_t* p, double step = 0.0) { return (p ? 3 : 4) + static_cast<int32_t>(step); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::vary1_omit1(1, 2), 8);
+        let mut value = 1;
+        assert_eq!(unsafe { ffi::point1(&mut value, 1.0) }, 4);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["vary", "point"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("point_omit1"),
+            make_error_finder("point1_omit1"),
+        ])),
+        None,
+    );
+}
+
+/// A `callback!` directive naming its parameters by position, with a
+/// destroy function, on a function refused for a parameter it has a default
+/// for: the form keeping all three takes the closure, the form leaving out
+/// all three is bound without it, and one keeping only some is withheld.
+#[test]
+fn test_omit_default_arguments_notified_callback_on_a_refused_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*sink_t)(void*, int32_t);
+        typedef void (*drop_t)(void*);
+        inline int32_t notify(int32_t v, sink_t cb = nullptr, void* data = nullptr, drop_t done = nullptr, long double extra = 0.0L) {
+            if (cb) {
+                cb(data, v);
+            }
+            if (done) {
+                done(data);
+            }
+            return v + static_cast<int32_t>(extra);
+        }
+    "};
+    let rs = quote! {
+        static SEEN: ::std::sync::atomic::AtomicI32 = ::std::sync::atomic::AtomicI32::new(0);
+        assert_eq!(
+            ffi::notify_omit1(7, |v| {
+                SEEN.fetch_add(v, ::std::sync::atomic::Ordering::SeqCst);
+            }),
+            7
+        );
+        assert_eq!(SEEN.load(::std::sync::atomic::Ordering::SeqCst), 7);
+        assert_eq!(ffi::notify_omit4(8), 8);
+        assert_eq!(SEEN.load(::std::sync::atomic::Ordering::SeqCst), 7);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("notify")
+            callback!("notify", scope = notified, callback = "#1", context = "#2", destroy = "done")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("notify_omit2"),
+            make_error_finder("notify_omit3"),
+        ])),
+        None,
+    );
+}
