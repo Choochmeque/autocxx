@@ -74811,6 +74811,488 @@ fn test_bitfield_base_tail_padding_matches_cpp() {
     );
 }
 
+/// An empty base takes no room in the class deriving from it, on every ABI
+/// when it is the only base, and `opaque!` on it does not change that: the
+/// first member still starts where the base does. Before, the opaque base got
+/// a one-byte field of its own and every member after it moved along.
+#[test]
+fn test_opaque_empty_base_takes_no_room() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        struct fx_EbEmpty {
+            uint32_t seven() const { return 7; }
+        };
+        struct fx_EbFacet : public fx_EbEmpty {
+            fx_EbFacet() : n(5) {}
+            uint32_t get_n() const { return n; }
+            uint32_t n;
+        };
+        inline size_t fx_eb_facet_sizeof() { return sizeof(fx_EbFacet); }
+        inline size_t fx_eb_facet_alignof() { return alignof(fx_EbFacet); }
+    "};
+    let rs = quote! {
+        let f = ffi::fx_EbFacet::new().within_unique_ptr();
+        let f = f.as_ref().expect("new() returns an object");
+        assert_eq!(f.get_n(), 5);
+        let base: &ffi::fx_EbEmpty = f.as_ref();
+        assert_eq!(base.seven(), 7);
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_EbFacet>(),
+            ffi::fx_eb_facet_sizeof()
+        );
+        assert_eq!(
+            std::mem::align_of::<ffi::fx_EbFacet>(),
+            ffi::fx_eb_facet_alignof()
+        );
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            opaque!("fx_EbEmpty")
+            generate!("fx_EbEmpty")
+            generate!("fx_EbFacet")
+            generate!("fx_eb_facet_sizeof")
+            generate!("fx_eb_facet_alignof")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Two empty bases. Whether the second one shares the first one's offset is
+/// the ABI's choice - MSVC gives it a byte of its own unless the class says
+/// `__declspec(empty_bases)` - so the sizes are compared with what the
+/// compiler reports rather than with a number.
+#[test]
+fn test_two_opaque_empty_bases_match_cpp() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        struct fx_EbLeft {
+            uint32_t left() const { return 1; }
+        };
+        struct fx_EbRight {
+            uint32_t right() const { return 2; }
+        };
+        struct fx_EbBoth : public fx_EbLeft, public fx_EbRight {
+            fx_EbBoth() : n(9) {}
+            uint32_t get_n() const { return n; }
+            uint32_t n;
+        };
+        inline size_t fx_eb_both_sizeof() { return sizeof(fx_EbBoth); }
+        inline size_t fx_eb_both_alignof() { return alignof(fx_EbBoth); }
+    "};
+    let rs = quote! {
+        let b = ffi::fx_EbBoth::new().within_unique_ptr();
+        let b = b.as_ref().expect("new() returns an object");
+        assert_eq!(b.get_n(), 9);
+        let left: &ffi::fx_EbLeft = b.as_ref();
+        assert_eq!(left.left(), 1);
+        let right: &ffi::fx_EbRight = b.as_ref();
+        assert_eq!(right.right(), 2);
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_EbBoth>(),
+            ffi::fx_eb_both_sizeof()
+        );
+        assert_eq!(
+            std::mem::align_of::<ffi::fx_EbBoth>(),
+            ffi::fx_eb_both_alignof()
+        );
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            opaque!("fx_EbLeft")
+            opaque!("fx_EbRight")
+            generate!("fx_EbLeft")
+            generate!("fx_EbRight")
+            generate!("fx_EbBoth")
+            generate!("fx_eb_both_sizeof")
+            generate!("fx_eb_both_alignof")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An opaque class whose only base is empty is empty too, and so is a class
+/// deriving from an opaque empty class with nothing of its own.
+#[test]
+fn test_opaque_empty_base_of_an_empty_base_takes_no_room() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        struct fx_EbRootA {};
+        struct fx_EbMiddleA : public fx_EbRootA {
+            uint32_t three() const { return 3; }
+        };
+        struct fx_EbLeafA : public fx_EbMiddleA {
+            fx_EbLeafA() : n(11) {}
+            uint32_t get_n() const { return n; }
+            uint32_t n;
+        };
+        struct fx_EbRootB {
+            uint32_t four() const { return 4; }
+        };
+        struct fx_EbMiddleB : public fx_EbRootB {};
+        struct fx_EbLeafB : public fx_EbMiddleB {
+            fx_EbLeafB() : n(12) {}
+            uint32_t get_n() const { return n; }
+            uint32_t n;
+        };
+        inline size_t fx_eb_leaf_a_sizeof() { return sizeof(fx_EbLeafA); }
+        inline size_t fx_eb_leaf_b_sizeof() { return sizeof(fx_EbLeafB); }
+        inline size_t fx_eb_middle_b_sizeof() { return sizeof(fx_EbMiddleB); }
+    "};
+    let rs = quote! {
+        let a = ffi::fx_EbLeafA::new().within_unique_ptr();
+        let a = a.as_ref().expect("new() returns an object");
+        assert_eq!(a.get_n(), 11);
+        let middle: &ffi::fx_EbMiddleA = a.as_ref();
+        assert_eq!(middle.three(), 3);
+        let b = ffi::fx_EbLeafB::new().within_unique_ptr();
+        let b = b.as_ref().expect("new() returns an object");
+        assert_eq!(b.get_n(), 12);
+        let middle: &ffi::fx_EbMiddleB = b.as_ref();
+        let root: &ffi::fx_EbRootB = middle.as_ref();
+        assert_eq!(root.four(), 4);
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_EbLeafA>(),
+            ffi::fx_eb_leaf_a_sizeof()
+        );
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_EbLeafB>(),
+            ffi::fx_eb_leaf_b_sizeof()
+        );
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_EbMiddleB>(),
+            ffi::fx_eb_middle_b_sizeof()
+        );
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            opaque!("fx_EbMiddleA")
+            opaque!("fx_EbRootB")
+            generate!("fx_EbMiddleA")
+            generate!("fx_EbLeafA")
+            generate!("fx_EbRootB")
+            generate!("fx_EbMiddleB")
+            generate!("fx_EbLeafB")
+            generate!("fx_eb_leaf_a_sizeof")
+            generate!("fx_eb_leaf_b_sizeof")
+            generate!("fx_eb_middle_b_sizeof")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The same with a vtable pointer in front of the base. A class with a member
+/// came out the right size before, by padding, but with its member four bytes
+/// late; one with nothing but the vtable pointer came out eight bytes too wide.
+#[test]
+fn test_opaque_empty_base_after_a_vtable_pointer_takes_no_room() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        struct fx_EbQuiet {
+            uint32_t seven() const { return 7; }
+        };
+        struct fx_EbVirtual : public fx_EbQuiet {
+            fx_EbVirtual() : n(4) {}
+            virtual ~fx_EbVirtual() {}
+            virtual uint32_t twice() const { return 2 * n; }
+            uint32_t n;
+        };
+        struct fx_EbVirtualBare : public fx_EbQuiet {
+            fx_EbVirtualBare() {}
+            virtual ~fx_EbVirtualBare() {}
+            virtual uint32_t one() const { return 1; }
+        };
+        inline size_t fx_eb_virtual_sizeof() { return sizeof(fx_EbVirtual); }
+        inline size_t fx_eb_virtual_alignof() { return alignof(fx_EbVirtual); }
+        inline size_t fx_eb_virtual_bare_sizeof() { return sizeof(fx_EbVirtualBare); }
+    "};
+    let rs = quote! {
+        let v = ffi::fx_EbVirtual::new().within_unique_ptr();
+        let v = v.as_ref().expect("new() returns an object");
+        assert_eq!(v.twice(), 8);
+        let base: &ffi::fx_EbQuiet = v.as_ref();
+        assert_eq!(base.seven(), 7);
+        let bare = ffi::fx_EbVirtualBare::new().within_unique_ptr();
+        let bare = bare.as_ref().expect("new() returns an object");
+        assert_eq!(bare.one(), 1);
+        let base: &ffi::fx_EbQuiet = bare.as_ref();
+        assert_eq!(base.seven(), 7);
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_EbVirtual>(),
+            ffi::fx_eb_virtual_sizeof()
+        );
+        assert_eq!(
+            std::mem::align_of::<ffi::fx_EbVirtual>(),
+            ffi::fx_eb_virtual_alignof()
+        );
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_EbVirtualBare>(),
+            ffi::fx_eb_virtual_bare_sizeof()
+        );
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            opaque!("fx_EbQuiet")
+            generate!("fx_EbQuiet")
+            generate!("fx_EbVirtual")
+            generate!("fx_EbVirtualBare")
+            generate!("fx_eb_virtual_sizeof")
+            generate!("fx_eb_virtual_alignof")
+            generate!("fx_eb_virtual_bare_sizeof")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `std::true_type` and the other `std::integral_constant`s are empty, and
+/// bindgen knows them only by their layout: a non-type template argument is
+/// one it cannot write. A class deriving from one, as type traits and tag
+/// types do, needs no directive to reach this.
+#[test]
+fn test_integral_constant_base_takes_no_room() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <type_traits>
+        struct fx_EbTrue : public std::true_type {
+            fx_EbTrue() : n(6) {}
+            int get_n() const { return n; }
+            int n;
+        };
+        struct fx_EbThree : public std::integral_constant<int, 3> {
+            fx_EbThree() : n(8) {}
+            int get_n() const { return n; }
+            int n;
+        };
+        inline size_t fx_eb_true_sizeof() { return sizeof(fx_EbTrue); }
+        inline size_t fx_eb_three_sizeof() { return sizeof(fx_EbThree); }
+    "};
+    let rs = quote! {
+        let t = ffi::fx_EbTrue::new().within_unique_ptr();
+        assert_eq!(t.as_ref().expect("new() returns an object").get_n(), autocxx::c_int(6));
+        let three = ffi::fx_EbThree::new().within_unique_ptr();
+        assert_eq!(three.as_ref().expect("new() returns an object").get_n(), autocxx::c_int(8));
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_EbTrue>(),
+            ffi::fx_eb_true_sizeof()
+        );
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_EbThree>(),
+            ffi::fx_eb_three_sizeof()
+        );
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_EbTrue",
+            "fx_EbThree",
+            "fx_eb_true_sizeof",
+            "fx_eb_three_sizeof",
+        ],
+        &[],
+    );
+}
+
+/// An empty base which is a specialization of an opaque class template is
+/// known to bindgen only by its layout too. The class deriving from it still
+/// gets the member functions `instantiable!` lends it from the template.
+#[test]
+fn test_opaque_empty_instantiation_base_takes_no_room() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <memory>
+        template <typename T> struct fx_EbMixin {
+            uint32_t mixed() const { return 7; }
+        };
+        struct fx_EbArg {};
+        struct fx_EbMixed : public fx_EbMixin<fx_EbArg> {
+            fx_EbMixed() : n(2) {}
+            uint32_t get_n() const { return n; }
+            uint32_t n;
+        };
+        inline std::unique_ptr<fx_EbMixed> fx_eb_make_mixed() {
+            return std::unique_ptr<fx_EbMixed>(new fx_EbMixed());
+        }
+        inline size_t fx_eb_mixed_sizeof() { return sizeof(fx_EbMixed); }
+    "};
+    let rs = quote! {
+        let m = ffi::fx_eb_make_mixed();
+        assert_eq!(m.get_n(), 2);
+        assert_eq!(m.mixed(), 7);
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_EbMixed>(),
+            ffi::fx_eb_mixed_sizeof()
+        );
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            opaque!("fx_EbMixin")
+            generate!("fx_EbMixed")
+            generate!("fx_eb_make_mixed")
+            generate!("fx_eb_mixed_sizeof")
+            concrete!("fx_EbMixin<fx_EbArg>", EbMixinArg)
+            instantiable!("EbMixinArg")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The shapes next to the empty-base one which already had the layout C++
+/// gives them: an opaque empty base after a base with data in it, an opaque
+/// base with data in it, an opaque empty class held as a member rather than
+/// derived from, a class deriving from one and declaring nothing, and a
+/// one-byte base with data in it, which the member after it cannot share an
+/// offset with.
+#[test]
+fn test_opaque_bases_beside_the_empty_one_keep_their_layout() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        struct fx_GdEmpty {};
+        struct fx_GdOther { uint32_t x; };
+        struct fx_GdSecond : public fx_GdOther, public fx_GdEmpty { uint32_t n; };
+        struct fx_GdFull { uint32_t a; };
+        struct fx_GdOverFull : public fx_GdFull { uint32_t n; };
+        struct fx_GdHolder { fx_GdEmpty e; uint32_t n; };
+        struct fx_GdBare : public fx_GdEmpty {};
+        template <int N> struct fx_GdByte { char c; };
+        struct fx_GdOverByte : public fx_GdByte<1> { uint32_t n; };
+        inline size_t fx_gd_second_sizeof() { return sizeof(fx_GdSecond); }
+        inline size_t fx_gd_over_full_sizeof() { return sizeof(fx_GdOverFull); }
+        inline size_t fx_gd_holder_sizeof() { return sizeof(fx_GdHolder); }
+        inline size_t fx_gd_bare_sizeof() { return sizeof(fx_GdBare); }
+        inline size_t fx_gd_over_byte_sizeof() { return sizeof(fx_GdOverByte); }
+    "};
+    let rs = quote! {
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_GdSecond>(),
+            ffi::fx_gd_second_sizeof()
+        );
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_GdOverFull>(),
+            ffi::fx_gd_over_full_sizeof()
+        );
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_GdHolder>(),
+            ffi::fx_gd_holder_sizeof()
+        );
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_GdBare>(),
+            ffi::fx_gd_bare_sizeof()
+        );
+        assert_eq!(
+            std::mem::size_of::<ffi::fx_GdOverByte>(),
+            ffi::fx_gd_over_byte_sizeof()
+        );
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            opaque!("fx_GdEmpty")
+            opaque!("fx_GdFull")
+            generate!("fx_GdSecond")
+            generate!("fx_GdOverFull")
+            generate!("fx_GdHolder")
+            generate!("fx_GdBare")
+            generate!("fx_GdOverByte")
+            generate!("fx_gd_second_sizeof")
+            generate!("fx_gd_over_full_sizeof")
+            generate!("fx_gd_holder_sizeof")
+            generate!("fx_gd_bare_sizeof")
+            generate!("fx_gd_over_byte_sizeof")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Standard library bases which already had the layout C++ gives them: empty
+/// ones bindgen writes as classes, and ones with data in them, some of which
+/// autocxx stands a type of its own in for.
+#[test]
+fn test_standard_library_bases_keep_their_layout() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <functional>
+        #include <locale>
+        #include <memory>
+        #include <vector>
+        struct fx_SbAlloc : public std::allocator<int> { int n; };
+        struct fx_SbLess : public std::less<int> { int n; };
+        struct fx_SbHash : public std::hash<int> { int n; };
+        struct fx_SbPtr : public std::unique_ptr<int> { int n; };
+        struct fx_SbVec : public std::vector<int> { int n; };
+        struct fx_SbCtype : public std::ctype<char> { int n; };
+        inline size_t fx_sb_alloc_sizeof() { return sizeof(fx_SbAlloc); }
+        inline size_t fx_sb_less_sizeof() { return sizeof(fx_SbLess); }
+        inline size_t fx_sb_hash_sizeof() { return sizeof(fx_SbHash); }
+        inline size_t fx_sb_ptr_sizeof() { return sizeof(fx_SbPtr); }
+        inline size_t fx_sb_vec_sizeof() { return sizeof(fx_SbVec); }
+        inline size_t fx_sb_ctype_sizeof() { return sizeof(fx_SbCtype); }
+    "};
+    let rs = quote! {
+        assert_eq!(std::mem::size_of::<ffi::fx_SbAlloc>(), ffi::fx_sb_alloc_sizeof());
+        assert_eq!(std::mem::size_of::<ffi::fx_SbLess>(), ffi::fx_sb_less_sizeof());
+        assert_eq!(std::mem::size_of::<ffi::fx_SbHash>(), ffi::fx_sb_hash_sizeof());
+        assert_eq!(std::mem::size_of::<ffi::fx_SbPtr>(), ffi::fx_sb_ptr_sizeof());
+        assert_eq!(std::mem::size_of::<ffi::fx_SbVec>(), ffi::fx_sb_vec_sizeof());
+        assert_eq!(std::mem::size_of::<ffi::fx_SbCtype>(), ffi::fx_sb_ctype_sizeof());
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_SbAlloc",
+            "fx_SbLess",
+            "fx_SbHash",
+            "fx_SbPtr",
+            "fx_SbVec",
+            "fx_SbCtype",
+            "fx_sb_alloc_sizeof",
+            "fx_sb_less_sizeof",
+            "fx_sb_hash_sizeof",
+            "fx_sb_ptr_sizeof",
+            "fx_sb_vec_sizeof",
+            "fx_sb_ctype_sizeof",
+        ],
+        &[],
+    );
+}
+
 /// What a class whose bases were left less room than their own types costs.
 /// The bases have no Rust type - they are the bytes the target gave them - so
 /// no field of the class can be read from Rust and `pod!` has to be refused.
