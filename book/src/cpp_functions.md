@@ -632,7 +632,7 @@ generic lambda has) and a call operator of a class template are neither bound
 nor noted, nor is the call operator of a lambda; a pure virtual private or
 protected one still makes its class abstract. A Rust subclass cannot
 override a virtual call operator. On an [`instantiable!`](cpp_types.md#generic-templated-types) instantiation of a class
-template with no type parameter, a call operator is bound as `call`.
+template with no type parameter, a call operator is bound as on a class.
 
 ## Comparison operators
 
