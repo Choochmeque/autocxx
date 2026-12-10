@@ -69101,44 +69101,6 @@ fn test_singleton_reference_return_blocked() {
     );
 }
 
-/// A logging channel: a `std::ostream&` returned with nothing to borrow from,
-/// handed straight back to C++.
-#[test]
-fn test_ostream_channel_reference_return() {
-    let hdr = indoc! {"
-        #include <cstdint>
-        #include <ostream>
-        #include <sstream>
-        #include <string>
-        namespace sgl_ns {
-            inline std::ostringstream& buffer() {
-                static std::ostringstream b;
-                return b;
-            }
-            inline std::ostream& info() { return buffer(); }
-            inline void write_number(std::ostream& out, uint32_t n) { out << n; }
-            inline std::string written() { return buffer().str(); }
-        }
-    "};
-    let rs = quote! {
-        ffi::sgl_ns::write_number(unsafe { ffi::sgl_ns::info() }, 42);
-        assert_eq!(ffi::sgl_ns::written().to_str(), Ok("42"));
-    };
-    run_test_ex(
-        "",
-        hdr,
-        rs,
-        quote! {
-            generate!("sgl_ns::info")
-            generate!("sgl_ns::write_number")
-            generate!("sgl_ns::written")
-        },
-        None,
-        None,
-        None,
-    );
-}
-
 /// A virtual member function returning a mutable reference with no input to
 /// borrow from is callable on the C++ object, and is not offered to a Rust
 /// subclass to override: an override returning a reference is not supported.

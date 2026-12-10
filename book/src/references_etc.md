@@ -188,7 +188,6 @@ public:
     static Registry& instance();
     void bump();
 };
-std::ostream& info();
 ```
 
 There is no input for the returned reference to borrow from, so `autocxx`
