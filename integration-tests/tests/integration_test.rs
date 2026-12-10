@@ -69155,6 +69155,102 @@ fn test_singleton_style_virtual_on_subclassed_class() {
     );
 }
 
+/// A class declaring an overload which returns a reference with nothing to
+/// borrow from, and a class inheriting it. See
+/// [`test_reference_return_without_source_keeps_inherited_names`].
+const SGL_INHERITED: &str = "
+    #include <cstdint>
+    namespace sgl_ns {
+        struct Base {
+            uint32_t& f() const {
+                static uint32_t v = 0;
+                return v;
+            }
+            uint32_t f(uint32_t n) const { return n; }
+        };
+        struct Derived : Base {};
+    }
+";
+
+/// The same through a base which is an instantiation `instantiable!` names.
+const SGL_INSTANTIATION_BASE: &str = "
+    #include <cstdint>
+    #include <memory>
+    template <typename T> struct sgl_S {
+        uint32_t& pick() const {
+            static uint32_t v = 0;
+            return v;
+        }
+        uint32_t pick(uint32_t n) const { return n; }
+        T* t = nullptr;
+    };
+    struct sgl_A {};
+    class sgl_B : public sgl_S<sgl_A> {};
+    inline std::unique_ptr<sgl_B> sgl_make_b() { return std::unique_ptr<sgl_B>(new sgl_B()); }
+";
+
+fn sgl_inherited_directives() -> TokenStream {
+    quote! {
+        generate!("sgl_ns::Base")
+        generate!("sgl_ns::Derived")
+        generate!("sgl_B")
+        generate!("sgl_make_b")
+        concrete!("sgl_S<sgl_A>", SglSA)
+        instantiable!("SglSA")
+    }
+}
+
+/// The names the overloads which were bound before already had keep them, on
+/// the declaring class and on the classes inheriting the overload set: an
+/// overload returning a reference with nothing to borrow from was refused
+/// there, and on a derived class a refused overload takes no name, so the
+/// binding it now gets is numbered after the others.
+#[test]
+fn test_reference_return_without_source_keeps_inherited_names() {
+    let rs = quote! {
+        let base = ffi::sgl_ns::Base::new().within_unique_ptr();
+        assert_eq!(base.f1(7), 7);
+        let derived = ffi::sgl_ns::Derived::new().within_unique_ptr();
+        assert_eq!(derived.f(7), 7);
+        let b = ffi::sgl_make_b();
+        assert_eq!(b.pick(7), 7);
+    };
+    run_test_ex(
+        "",
+        &format!("{SGL_INHERITED}{SGL_INSTANTIATION_BASE}"),
+        rs,
+        sgl_inherited_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// Where the overload returning a reference with nothing to borrow from is
+/// reached: as `f` on the declaring class, which names its overloads in
+/// declaration order, and as `f1` and `pick1` on the derived classes.
+#[test]
+fn test_reference_return_without_source_inherited_overload_reachable() {
+    let rs = quote! {
+        let base = ffi::sgl_ns::Base::new().within_unique_ptr();
+        *unsafe { base.f() } = 3;
+        let derived = ffi::sgl_ns::Derived::new().within_unique_ptr();
+        assert_eq!(*unsafe { derived.f1() }, 3);
+        let b = ffi::sgl_make_b();
+        *unsafe { b.pick1() } = 4;
+        assert_eq!(*unsafe { b.pick1() }, 4);
+    };
+    run_test_ex(
+        "",
+        &format!("{SGL_INHERITED}{SGL_INSTANTIATION_BASE}"),
+        rs,
+        sgl_inherited_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
 /// A struct holding a C function pointer is trivially copyable, so it can be
 /// held by value in Rust. bindgen renders the field as
 /// `Option<unsafe extern "C" fn()>`. See google/autocxx#1494.
