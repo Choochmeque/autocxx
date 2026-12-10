@@ -92231,6 +92231,58 @@ fn test_instantiable_non_type_instantiation_binds_members() {
     );
 }
 
+/// A class deriving from an instantiation of a class template with a non-type
+/// parameter gets the members bound on the instantiation once
+/// `instantiable!` names it, however the directive spaces its text and
+/// whether or not the base is written with its default argument.
+#[test]
+fn test_non_type_instantiation_base_gives_derived_class_its_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N = 2> class nti_KP {
+        protected:
+            double nti_p[N] = {0};
+        public:
+            double nti_at(int32_t i) const { return nti_p[i]; }
+            void nti_put(int32_t i, double v) { nti_p[i] = v; }
+            nti_KP<N> nti_same() const { return *this; }
+        };
+        class nti_Q2 : public nti_KP<2> {
+        public:
+            nti_Q2() {}
+            double nti_y() const { return nti_p[1]; }
+        };
+        class nti_Q2d : public nti_KP<> {
+        public:
+            nti_Q2d() {}
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut q = ffi::nti_Q2::new().within_unique_ptr();
+            q.pin_mut().nti_put(1, 4.5);
+            assert_eq!(q.nti_at(1), 4.5);
+            assert_eq!(q.nti_y(), 4.5);
+            let mut d = ffi::nti_Q2d::new().within_unique_ptr();
+            d.pin_mut().nti_put(0, 1.5);
+            assert_eq!(d.nti_at(0), 1.5);
+        },
+        quote! {
+            generate!("nti_Q2")
+            generate!("nti_Q2d")
+            concrete!("nti_KP< 2 >", NtiKP2)
+            instantiable!("NtiKP2")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "does not yet bind what a class inherits".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// Each member bound on an instantiation calls that very member: two of one
 /// name with different parameter types return different values, for a
 /// template with a type parameter and one with a non-type parameter.
@@ -92381,6 +92433,39 @@ fn test_instantiable_consteval_member_is_refused() {
         make_cpp20_adder(),
         Some(make_string_finder(vec![
             "only through a pointer typed with the member".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A base whose class template's parameter is `auto` is not matched by its
+/// value alone: `nti_AK<2L>` is not `nti_AK<2>`. The class keeps the note it
+/// had and builds.
+#[test]
+fn test_deduced_non_type_base_is_not_matched_by_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <auto N> struct nti_AK {
+            int32_t nti_v = 0;
+            int32_t nti_get() const { return nti_v; }
+        };
+        struct nti_AD : nti_AK<2L> { nti_AD() {} int32_t nti_own() const { return 1; } };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::nti_AD::new().within_unique_ptr();
+            assert_eq!(d.nti_own(), 1);
+        },
+        quote! {
+            generate!("nti_AD")
+            concrete!("nti_AK<2>", NtiAK2)
+            instantiable!("NtiAK2")
+        },
+        make_cpp17_adder(),
+        Some(make_string_finder(vec![
+            "does not yet bind what a class inherits".to_string(),
         ])),
         None,
     );
