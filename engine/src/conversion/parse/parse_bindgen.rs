@@ -40,6 +40,7 @@ use crate::{
 use autocxx_parser::{IncludeCppConfig, RustPath};
 use syn::{parse_quote, Fields, Ident, ImplItem, Item, Type, TypePath, UseTree};
 
+use super::opaque_constants::OpaqueTypedConstants;
 use super::parse_foreign_mod::ParseForeignMod;
 
 /// Parses a bindgen mod in order to understand the APIs within it.
@@ -47,6 +48,8 @@ pub struct ParseBindgen<'a> {
     config: &'a IncludeCppConfig,
     apis: ApiVec<NullPhase>,
     parse_callback_results: &'a ParseCallbackResults,
+    /// The constants taken out of the bindgen mod for having an opaque type.
+    opaque_constants: &'a OpaqueTypedConstants,
     blocked_enums: HashSet<QualifiedName>,
     newtype_enums: HashMap<QualifiedName, EnumUnderlying>,
     assignment_operators: HashMap<QualifiedName, Vec<DeclaredAssignmentOperator>>,
@@ -93,11 +96,13 @@ impl<'a> ParseBindgen<'a> {
     pub(crate) fn new(
         config: &'a IncludeCppConfig,
         parse_callback_results: &'a ParseCallbackResults,
+        opaque_constants: &'a OpaqueTypedConstants,
     ) -> Self {
-        ParseBindgen {
+        Self {
             config,
             apis: ApiVec::new(),
             parse_callback_results,
+            opaque_constants,
             blocked_enums: HashSet::new(),
             newtype_enums: HashMap::new(),
             assignment_operators: HashMap::new(),
@@ -657,6 +662,12 @@ impl<'a> ParseBindgen<'a> {
                     }
                 }
                 let name = api_name(ns, const_item.ident.clone(), self.parse_callback_results);
+                if self.opaque_constants.contains(&name.name) {
+                    return Err(ConvertErrorWithContext(
+                        ConvertErrorFromCpp::ConstantOfOpaqueType,
+                        Some(ErrorContext::new_for_item(const_item.ident.clone().into())),
+                    ));
+                }
                 if enum_type_name_valid {
                     self.apis.push(UnanalyzedApi::Const {
                         name,
