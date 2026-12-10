@@ -505,6 +505,12 @@ pub enum ConvertErrorFromCpp {
         part: String,
         returned: bool,
     },
+    #[error("This function {} a std::vector<{element}> which Rust would hold in a cxx::UniquePtr. cxx supports that only for an element its C++ can move and destroy, and {element} {reason}.", if *.returned { "returns" } else { "takes" })]
+    VectorOfUnsupportedElement {
+        element: String,
+        reason: &'static str,
+        returned: bool,
+    },
     #[error("autocxx does not know how to generate bindings to operator=")]
     AssignmentOperator,
     #[error("This function was marked =delete")]

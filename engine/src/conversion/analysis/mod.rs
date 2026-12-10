@@ -27,6 +27,7 @@ mod replace_hopeless_typedef_targets;
 pub mod statics;
 pub mod tdef;
 pub mod type_converter;
+pub mod vector_elements;
 
 pub use name_check::{check_names, refuse_items_in_ambiguous_namespaces};
 pub use replace_hopeless_typedef_targets::replace_hopeless_typedef_targets;

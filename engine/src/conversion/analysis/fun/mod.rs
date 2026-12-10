@@ -477,7 +477,14 @@ pub struct FnPhase;
 /// Indicates which kinds of public constructors are known to exist for a type.
 #[derive(Debug, Default, Clone)]
 pub struct PublicConstructors {
-    pub(crate) move_constructor: bool,
+    /// Whether anyone outside the class can certainly construct one from an
+    /// rvalue of its own type: with the move constructor, or with a
+    /// `T(const T&)` certain to exist where the class declares no move
+    /// constructor.
+    pub(crate) move_constructible: bool,
+    /// Whether the member which moves one, or the destructor, is declared
+    /// `[[deprecated]]`.
+    pub(crate) moves_or_destroys_deprecated: bool,
     /// Whether anyone outside the class can destroy one of these.
     /// Beware: `false` also arises for the many types we never analyzed at
     /// all (generics, opaque types, types in anonymous namespaces, ...), so
@@ -537,7 +544,8 @@ impl PublicConstructors {
         undestroyable_member: Option<UndestroyableMember>,
     ) -> Self {
         Self {
-            move_constructor: items_found.move_constructor.callable_any(),
+            move_constructible: items_found.move_constructible,
+            moves_or_destroys_deprecated: items_found.moves_or_destroys_deprecated,
             destructor: items_found.destructor.callable_any(),
             destructor_inaccessible: !items_found.destructor.callable_any(),
             destructor_deleted: items_found.destructor.is_deleted(),
@@ -546,6 +554,20 @@ impl PublicConstructors {
             abstract_without_virtual_destructor: false,
             undestroyable_member,
         }
+    }
+
+    /// Whether cxx's `CxxVector` support compiles for a class of kind `kind`
+    /// with these members. Its C++ moves elements into and out of the
+    /// vector, by `std::move` so that a `T(const T&)` serves too, and destroys
+    /// them, warning where either is deprecated. No element of an abstract
+    /// class exists.
+    pub(crate) fn vector_element(&self, kind: TypeKind) -> bool {
+        self.move_constructible
+            && !self.moves_or_destroys_deprecated
+            && self.destructor
+            && !self.abstract_without_virtual_destructor
+            && self.undestroyable_member.is_none()
+            && kind != TypeKind::Abstract
     }
 }
 

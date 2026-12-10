@@ -235,7 +235,7 @@ pub fn remove_ownership_of_non_destructible_types(
 
 /// Where the note on a function turned down after analysis goes: beside its
 /// class's other methods, or on its own.
-fn function_error_context(analysis: &FnAnalysis) -> ErrorContext {
+pub fn function_error_context(analysis: &FnAnalysis) -> ErrorContext {
     match &analysis.kind {
         FnKind::Method { impl_for, .. } => ErrorContext::new_for_method(
             impl_for.get_final_ident(),
