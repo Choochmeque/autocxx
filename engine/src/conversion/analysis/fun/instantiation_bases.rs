@@ -25,9 +25,10 @@ use indexmap::set::IndexSet as HashSet;
 use syn::Type;
 
 use super::{
+    conversion_names,
     function_wrapper::{CppFunctionBody, CppFunctionKind},
-    instantiated_template, signature_check, template_member_cpp_name, template_member_function,
-    template_member_rust_name, FnAnalysis, FnAnalyzer, FnKind, FnPrePhase1, ReceiverMutability,
+    ideal_rust_name, instantiated_template, signature_check, template_member_cpp_name,
+    template_member_function, FnAnalysis, FnAnalyzer, FnKind, FnPrePhase1, ReceiverMutability,
     TypeConversionSophistication,
 };
 use crate::{
@@ -41,7 +42,10 @@ use crate::{
         ConvertErrorFromCpp, CppOriginalName,
     },
     known_types::known_types,
-    parse_callbacks::{InstantiationBase, TemplateMemberFunction},
+    parse_callbacks::{
+        comparison_operator_cpp_name, InstantiationBase, TemplateMemberFunction,
+        TemplateMemberOperator, CALL_OPERATOR,
+    },
     types::{make_ident, QualifiedName},
     vendored_bindgen::callbacks::{
         Explicitness, InstantiationKind, MethodKind as CppMethodKind, Visibility as CppVisibility,
@@ -58,7 +62,8 @@ struct Instantiable<'a> {
 
 /// One member a class inherits from an instantiation.
 enum Member {
-    Bind(ApiName, Box<FuncToConvert>),
+    /// With the Rust name of an operator, which is the instantiation's.
+    Bind(ApiName, Box<FuncToConvert>, Option<String>),
     /// The class, the member's identifier, its C++ name and why.
     Withhold(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp),
 }
@@ -210,7 +215,11 @@ impl FnAnalyzer<'_> {
         // overload set of the template is one name, which the check found
         // free.
         for member in &members {
-            if let Member::Bind(name, fun) = member {
+            if let Member::Bind(name, fun, operator_name) = member {
+                if let Some(operator_name) = operator_name {
+                    self.operator_rust_names
+                        .insert(name.name.clone(), operator_name.clone());
+                }
                 if let Some(derived) = &fun.self_ty {
                     let ideal = self.ideal_rust_name_of(name, fun);
                     self.reserve_on(derived, &ideal);
@@ -221,7 +230,7 @@ impl FnAnalyzer<'_> {
         let mut notes = Vec::new();
         for member in members {
             match member {
-                Member::Bind(name, fun) => {
+                Member::Bind(name, fun, _) => {
                     self.analyze_and_add(
                         &name,
                         fun,
@@ -459,7 +468,7 @@ impl FnAnalyzer<'_> {
                         .template_member_functions(template)
                         .iter()
                         .filter(|member| !is_special_member(member))
-                        .map(|member| member.name.clone())
+                        .map(template_member_lookup_name)
                         .collect()
                 });
             subobjects.names.entry(key).or_default().extend(declared);
@@ -574,14 +583,27 @@ impl FnAnalyzer<'_> {
                 suffix += 1;
             }
             let cpp_name = CppOriginalName::from_template_member_function_name(&member.name);
-            let rust_name = template_member_rust_name(member, ident.clone(), &cpp_name);
-            let withheld = if inheritance.declared.contains(&member.name) {
+            // An operator is named as it is on the instantiation, where the
+            // ordinary members of its class template have kept their names.
+            let rust_name = if member.operator.is_some() {
+                self.operator_rust_names
+                    .get(&QualifiedName::new(
+                        base.concrete.get_namespace(),
+                        make_ident(&concrete_ident),
+                    ))
+                    .cloned()
+            } else {
+                None
+            }
+            .unwrap_or_else(|| ideal_rust_name(ident.clone(), Some(&cpp_name)));
+            let lookup_name = template_member_lookup_name(member);
+            let withheld = if inheritance.declared.contains(&lookup_name) {
                 Some(InstantiationMemberWithheld::Hidden)
             } else if !inheritance.unique {
                 Some(InstantiationMemberWithheld::AmbiguousSubobject)
-            } else if inheritance.ambiguous_names.contains(&member.name) {
+            } else if inheritance.ambiguous_names.contains(&lookup_name) {
                 Some(InstantiationMemberWithheld::AmbiguousName)
-            } else if inheritance.class_names.contains(&member.name) {
+            } else if inheritance.class_names.contains(&lookup_name) {
                 Some(InstantiationMemberWithheld::AmbiguousNameWithClass)
             } else if self.is_method_name_taken(derived, &rust_name) {
                 Some(InstantiationMemberWithheld::NameTaken)
@@ -636,6 +658,7 @@ impl FnAnalyzer<'_> {
                             Some(cpp_name),
                         ),
                         fun,
+                        member.operator.is_some().then_some(rust_name),
                     );
                     if numbered_after_the_rest == Some(true) {
                         numbered_last.push(bind);
@@ -657,6 +680,25 @@ impl FnAnalyzer<'_> {
         self.overload_trackers_by_mod
             .get(class.get_namespace())
             .is_some_and(|tracker| tracker.is_method_name_taken(class.get_final_item(), name))
+    }
+}
+
+/// The name C++ looks `member` up by, as [`signature_check::member_key`] keys
+/// a declaration: an operator's is not the identifier bindgen reported it
+/// under.
+fn template_member_lookup_name(member: &TemplateMemberFunction) -> String {
+    match &member.operator {
+        Some(TemplateMemberOperator::Call) => CALL_OPERATOR.to_string(),
+        Some(TemplateMemberOperator::Comparison(operator)) => {
+            comparison_operator_cpp_name(*operator).to_string()
+        }
+        Some(TemplateMemberOperator::Conversion {
+            canonical_target_type: Some(target),
+        }) => format!("operator {}", conversion_names::compact(target)),
+        Some(TemplateMemberOperator::Conversion {
+            canonical_target_type: None,
+        })
+        | None => member.name.clone(),
     }
 }
 
