@@ -97779,14 +97779,23 @@ fn parameters_named_like_constants(builder_modifier: Option<BuilderModifier>) {
 }
 
 /// C++ parameters named like a constant of their namespace.
+///
+/// Not built with MSVC: it warns that such a parameter hides the constant
+/// (C4459), in the header itself, and the suite treats warnings as errors.
 #[test]
 fn test_parameters_named_like_constants() {
+    if cfg!(target_env = "msvc") {
+        return;
+    }
     parameters_named_like_constants(None);
 }
 
 /// The same with every call wrapped.
 #[test]
 fn test_parameters_named_like_constants_forced() {
+    if cfg!(target_env = "msvc") {
+        return;
+    }
     parameters_named_like_constants(Some(Box::new(ForceWrapperGeneration)));
 }
 
