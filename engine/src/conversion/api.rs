@@ -1737,14 +1737,18 @@ impl WeakPtrShim {
 /// One of the C++ helper functions autocxx generates beside the opaque holder
 /// it lowers a `std::vector<T*>` to.
 ///
-/// Only these two are shims, and neither can be misused: they are the C++
-/// container's own `size` and `operator[]`, and the second is reached from
-/// Rust only through an `unsafe fn` which states the bound it needs. The rest
+/// Only these are shims, and none can be misused: they are the C++
+/// container's own default constructor, `size` and `operator[]`, and the
+/// last is reached from Rust only through an `unsafe fn` which states the
+/// bound it needs. The rest
 /// of the surface - `get`, `is_empty`, `iter` - is written in Rust in terms of
 /// them, because a bounds check costs nothing there and an extra shim would.
 /// See google/autocxx#330.
 #[derive(Copy, Clone)]
 pub enum VectorShim {
+    /// An empty vector on the heap. Its elements are pointers, which
+    /// destroying it leaves alone, and its allocator `std::allocator`.
+    New,
     /// `std::vector::size`, as a `size_t`.
     Len,
     /// `std::vector::operator[]`, which is undefined out of range, so the
@@ -1755,12 +1759,13 @@ pub enum VectorShim {
 }
 
 impl VectorShim {
-    pub(crate) const ALL: [Self; 2] = [Self::Len, Self::GetUnchecked];
+    pub(crate) const ALL: [Self; 3] = [Self::New, Self::Len, Self::GetUnchecked];
 
     /// What the method is called on the Rust side, and the tail of what the
     /// C++ function is called.
     pub(crate) const fn rust_name(self) -> &'static str {
         match self {
+            Self::New => "new",
             Self::Len => "len",
             Self::GetUnchecked => "get_unchecked",
         }

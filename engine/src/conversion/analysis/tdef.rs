@@ -30,6 +30,7 @@ use crate::{
         concrete_probe::ConcreteNames,
         convert_error::{ConvertErrorWithContext, ErrorContext},
         error_reporter::convert_apis,
+        std_containers::StdContainer,
         type_helpers::unwrap_function_pointer,
         ConvertErrorFromCpp,
     },
@@ -383,7 +384,9 @@ fn instantiates_smart_pointer(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Applies {
     Yes,
-    /// Nothing, by design: a holder's surface is its accessor alone.
+    /// Not as for other instantiations. A holder's surface is its accessor
+    /// alone, and a standard container or map answers with its own `new`:
+    /// see `iterables::settle`.
     Inert,
     /// Nothing, and the directive is refused: autocxx reaches this
     /// instantiation only by reference or through a holder.
@@ -403,6 +406,8 @@ struct ConcreteInstantiation<'a> {
 #[derive(Default)]
 struct InstantiableVerdicts {
     instantiable: HashSet<QualifiedName>,
+    /// Each instantiation a directive named which is [`Applies::Inert`].
+    inert: HashSet<QualifiedName>,
     /// Each instantiation a directive named which it cannot apply to, with
     /// the spelling the directive used.
     refused: Vec<(String, String)>,
@@ -444,8 +449,18 @@ pub fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAna
     instantiable_verdicts(apis, config).instantiable
 }
 
+/// The concrete types an `instantiable!` directive names which it can do
+/// nothing for as it does for other instantiations: holders, and standard
+/// containers and maps, which answer the directive with their own `new`.
+pub fn inert_instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
+    apis: &ApiVec<P>,
+    config: &IncludeCppConfig,
+) -> HashSet<QualifiedName> {
+    instantiable_verdicts(apis, config).inert
+}
+
 /// Refuse an `instantiable!` directive naming an instantiation it can do
-/// nothing for, other than a holder, where being inert is the design.
+/// nothing for, other than one [`Applies::Inert`] by design.
 ///
 /// # Errors
 ///
@@ -495,12 +510,16 @@ fn instantiable_verdicts<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
                 cpp_definition,
                 holder_surface,
                 provenance,
+                std_container,
                 ..
             } => Some((
                 name.name.clone(),
                 ConcreteInstantiation {
                     cpp_definition,
                     applies: if holder_surface.is_some()
+                        || std_container
+                            .as_ref()
+                            .is_some_and(|facts| facts.container != StdContainer::Pair)
                         || instantiates_smart_pointer(
                             config,
                             rs_definition.as_deref(),
@@ -559,7 +578,9 @@ fn instantiable_verdicts<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
                 Applies::Yes => {
                     verdicts.instantiable.insert(target.clone());
                 }
-                Applies::Inert => {}
+                Applies::Inert => {
+                    verdicts.inert.insert(target.clone());
+                }
                 Applies::Refused => verdicts
                     .refused
                     .push((request, instantiation.cpp_definition.to_string())),

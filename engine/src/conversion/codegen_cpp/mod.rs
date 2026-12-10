@@ -717,7 +717,10 @@ impl<'a> CppCodeGenerator<'a> {
         Ok(())
     }
 
-    /// `len` and `is_empty` of each standard container given them: `size()`,
+    /// `new` of each standard container given it, value-initializing one on
+    /// the heap, as a map's `new` does, with the allocation failing
+    /// terminating the process. `len` and `is_empty` of each standard
+    /// container given them: `size()`,
     /// converted to `std::size_t` by [`size_helpers`], and `empty()`. And the
     /// methods of each keyed container taking a key, over `find`, `count`,
     /// converted alike, and `equal_range`, whose ends start a walk with the
@@ -754,6 +757,13 @@ impl<'a> CppCodeGenerator<'a> {
     fn generate_container_sizes(&mut self) {
         let helpers = generated_names::size_helpers(self.config);
         let mut lines = Vec::new();
+        for (range, new) in self.iterables.constructions() {
+            let range = format!("::{}", self.original_name_map.map(range));
+            let shim = &new.shim;
+            lines.push(format!(
+                "inline ::std::unique_ptr<{range}> {shim}() noexcept {{ return ::std::unique_ptr<{range}>(new {range}()); }}"
+            ));
+        }
         for (range, size) in self.iterables.sizes() {
             let range = format!("::{}", self.original_name_map.map(range));
             if let Some(len) = &size.len {
@@ -966,6 +976,7 @@ impl<'a> CppCodeGenerator<'a> {
             .iterables
             .lookups()
             .any(|(_, lookup)| lookup.get_all.is_some())
+            || self.iterables.constructions().next().is_some()
         {
             headers.push(Header::System("memory"));
         }
@@ -2808,6 +2819,9 @@ impl<'a> CppCodeGenerator<'a> {
             .map(|shim| {
                 let name = shim.cpp_name(&base);
                 match shim {
+                    VectorShim::New => format!(
+                        "inline ::std::unique_ptr<{holder}> {name}() {{ return ::std::unique_ptr<{holder}>(new {holder}()); }}"
+                    ),
                     VectorShim::Len => format!(
                         "inline ::std::size_t {name}(const {holder}& self) {{ return self.size(); }}"
                     ),
@@ -2824,7 +2838,11 @@ impl<'a> CppCodeGenerator<'a> {
             .join("\n");
         self.additional_functions.push(ExtraCpp {
             declaration: Some(declaration),
-            headers: vec![Header::System("vector"), Header::System("cstddef")],
+            headers: vec![
+                Header::System("vector"),
+                Header::System("cstddef"),
+                Header::System("memory"),
+            ],
             ..Default::default()
         });
     }
