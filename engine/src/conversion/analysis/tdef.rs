@@ -30,6 +30,7 @@ use crate::{
         concrete_probe::ConcreteNames,
         convert_error::{ConvertErrorWithContext, ErrorContext},
         error_reporter::convert_apis,
+        std_containers::StdContainer,
         type_helpers::unwrap_function_pointer,
         ConvertErrorFromCpp,
     },
@@ -368,6 +369,50 @@ pub fn typedef_targets<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
         .collect()
 }
 
+/// Whether a concrete type instantiates a class template a `smart_pointer!`
+/// directive named.
+fn instantiates_smart_pointer(
+    config: &IncludeCppConfig,
+    rs_definition: Option<&crate::minisyn::Type>,
+    cpp_definition: &str,
+) -> bool {
+    instantiated_template(rs_definition, cpp_definition)
+        .is_some_and(|template| config.is_smart_pointer_template(&template.to_cpp_name()))
+}
+
+/// What an `instantiable!` directive naming one instantiation can do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Applies {
+    Yes,
+    /// Not as for other instantiations. A holder's surface is its accessor
+    /// alone, and a standard container or map answers with its own `new`:
+    /// see `iterables::settle`.
+    Inert,
+    /// Nothing, and the directive is refused: autocxx reaches this
+    /// instantiation only by reference or through a holder.
+    Refused,
+}
+
+/// One template instantiation autocxx made a concrete type for, as
+/// [`instantiable_concrete_types`] needs to see it.
+struct ConcreteInstantiation<'a> {
+    /// The C++ expression the instantiation was built from, which is one of
+    /// the names a directive may use for it.
+    cpp_definition: &'a str,
+    applies: Applies,
+}
+
+/// What the `instantiable!` directives made of the concrete types they name.
+#[derive(Default)]
+struct InstantiableVerdicts {
+    instantiable: HashSet<QualifiedName>,
+    /// Each instantiation a directive named which is [`Applies::Inert`].
+    inert: HashSet<QualifiedName>,
+    /// Each instantiation a directive named which it cannot apply to, with
+    /// the spelling the directive used.
+    refused: Vec<(String, String)>,
+}
+
 /// The concrete template instantiations an `instantiable!` directive says
 /// Rust may own: those it names outright, and those a typedef it names
 /// resolves to.
@@ -397,52 +442,54 @@ pub fn typedef_targets<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
 /// directive rather than by its holder surface, which is attached later than
 /// this runs: the accessor autocxx puts on such a type is called `get`, and so
 /// is the member of the template which `instantiable!` would bind beside it.
-/// Whether a concrete type instantiates a class template a `smart_pointer!`
-/// directive named.
-fn instantiates_smart_pointer(
-    config: &IncludeCppConfig,
-    rs_definition: Option<&crate::minisyn::Type>,
-    cpp_definition: &str,
-) -> bool {
-    instantiated_template(rs_definition, cpp_definition)
-        .is_some_and(|template| config.is_smart_pointer_template(&template.to_cpp_name()))
-}
-
-/// One template instantiation autocxx made a concrete type for, as
-/// [`instantiable_concrete_types`] needs to see it.
-struct ConcreteInstantiation<'a> {
-    /// The C++ expression the instantiation was built from, which is one of
-    /// the names a directive may use for it.
-    cpp_definition: &'a str,
-    /// Whether an `instantiable!` naming this can do anything. False for a
-    /// holder, whose surface is its accessor alone.
-    can_be_instantiable: bool,
-}
-
 pub fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
     apis: &ApiVec<P>,
     config: &IncludeCppConfig,
 ) -> HashSet<QualifiedName> {
-    instantiable_directive_targets(apis, config).0
+    instantiable_verdicts(apis, config).instantiable
 }
 
 /// The concrete types an `instantiable!` directive names which it can do
-/// nothing for as it does for other instantiations: identity templates'
-/// instantiations and holders. A standard container among them answers the
-/// directive with its own `new`.
+/// nothing for as it does for other instantiations: holders, and standard
+/// containers and maps, which answer the directive with their own `new`.
 pub fn inert_instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
     apis: &ApiVec<P>,
     config: &IncludeCppConfig,
 ) -> HashSet<QualifiedName> {
-    instantiable_directive_targets(apis, config).1
+    instantiable_verdicts(apis, config).inert
 }
 
-/// [`instantiable_concrete_types`], and the concrete types an `instantiable!`
-/// names which it can do nothing for.
-fn instantiable_directive_targets<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
+/// Refuse an `instantiable!` directive naming an instantiation it can do
+/// nothing for, other than one [`Applies::Inert`] by design.
+///
+/// # Errors
+///
+/// The first directive naming such an instantiation.
+pub fn confirm_instantiable_directives_apply<
+    P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>,
+>(
     apis: &ApiVec<P>,
     config: &IncludeCppConfig,
-) -> (HashSet<QualifiedName>, HashSet<QualifiedName>) {
+) -> Result<(), ConvertErrorFromCpp> {
+    match instantiable_verdicts(apis, config)
+        .refused
+        .into_iter()
+        .next()
+    {
+        Some((request, cpp_definition)) => Err(
+            ConvertErrorFromCpp::InstantiableDirectiveOnCompletedSpecialization {
+                request,
+                cpp_definition,
+            },
+        ),
+        None => Ok(()),
+    }
+}
+
+fn instantiable_verdicts<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
+    apis: &ApiVec<P>,
+    config: &IncludeCppConfig,
+) -> InstantiableVerdicts {
     // Every instantiation autocxx made a concrete type for, with whether an
     // `instantiable!` can do anything for it. A holder - a smart pointer's
     // instantiation, or one which reaches Rust only inside a `UniquePtr` -
@@ -463,28 +510,36 @@ fn instantiable_directive_targets<P: AnalysisPhase<TypedefAnalysis = TypedefAnal
                 cpp_definition,
                 holder_surface,
                 provenance,
+                std_container,
                 ..
             } => Some((
                 name.name.clone(),
                 ConcreteInstantiation {
                     cpp_definition,
-                    // An identity template's instantiation is reached by
-                    // reference or through a holder, never made or kept by
-                    // value from Rust.
-                    can_be_instantiable: holder_surface.is_none()
-                        && *provenance != ConcreteProvenance::CanonicalSpecialization
-                        && !instantiates_smart_pointer(
+                    applies: if holder_surface.is_some()
+                        || std_container
+                            .as_ref()
+                            .is_some_and(|facts| facts.container != StdContainer::Pair)
+                        || instantiates_smart_pointer(
                             config,
                             rs_definition.as_deref(),
                             cpp_definition,
-                        ),
+                        ) {
+                        Applies::Inert
+                    } else if *provenance == ConcreteProvenance::CanonicalSpecialization {
+                        // Reached by reference or through a holder, never
+                        // made or kept by value from Rust.
+                        Applies::Refused
+                    } else {
+                        Applies::Yes
+                    },
                 },
             )),
             _ => None,
         })
         .collect();
     if concrete.is_empty() {
-        return (HashSet::new(), HashSet::new());
+        return InstantiableVerdicts::default();
     }
     let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let spellings = |name: &QualifiedName, extra: Option<&str>| -> Vec<String> {
@@ -498,34 +553,44 @@ fn instantiable_directive_targets<P: AnalysisPhase<TypedefAnalysis = TypedefAnal
     // other: an instantiation may be named by several aliases, all of which
     // are now the same Rust type, so a block written against one of them would
     // otherwise be lifted by a permission written against another.
-    let mut instantiable: HashSet<QualifiedName> = HashSet::new();
-    let mut inert: HashSet<QualifiedName> = HashSet::new();
+    let mut verdicts = InstantiableVerdicts::default();
     let mut blocked: HashSet<QualifiedName> = HashSet::new();
+    // Every spelling is asked about, not just up to the first which answers,
+    // so that two directives naming one instantiation through two different
+    // aliases are both recorded as having matched. The first which answered
+    // is the one a refusal quotes.
     let named_by = |spellings: &[String], ask: &dyn Fn(&str) -> bool| {
-        // Every spelling is asked about, not just up to the first which
-        // answers, so that two directives naming one instantiation through two
-        // different aliases are both recorded as having matched.
-        let mut named = false;
+        let mut named = None;
         for spelling in spellings {
-            if ask(spelling) {
-                named = true;
+            if ask(spelling) && named.is_none() {
+                named = Some(spelling.clone());
             }
         }
         named
     };
-    let mut consider = |target: &QualifiedName, spellings: Vec<String>, can_be_instantiable| {
-        // Asked whatever will be done with the answer: a holder cannot take an
-        // `instantiable!`, and the directive still matched.
-        if named_by(&spellings, &|spelling| config.is_instantiable(spelling)) {
-            if can_be_instantiable {
-                instantiable.insert(target.clone());
-            } else {
-                inert.insert(target.clone());
+    let mut consider = |target: &QualifiedName,
+                        spellings: Vec<String>,
+                        instantiation: &ConcreteInstantiation| {
+        // Asked whatever will be done with the answer: a holder cannot
+        // take an `instantiable!`, and the directive still matched.
+        if let Some(request) = named_by(&spellings, &|spelling| config.is_instantiable(spelling)) {
+            match instantiation.applies {
+                Applies::Yes => {
+                    verdicts.instantiable.insert(target.clone());
+                }
+                Applies::Inert => {
+                    verdicts.inert.insert(target.clone());
+                }
+                Applies::Refused => verdicts
+                    .refused
+                    .push((request, instantiation.cpp_definition.to_string())),
             }
         }
         if named_by(&spellings, &|spelling| {
             config.is_on_constructor_blocklist(spelling)
-        }) {
+        })
+        .is_some()
+        {
             blocked.insert(target.clone());
         }
     };
@@ -543,23 +608,54 @@ fn instantiable_directive_targets<P: AnalysisPhase<TypedefAnalysis = TypedefAnal
                 })
                 .map(|(text, _)| text.clone()),
         );
-        consider(name, all, instantiation.can_be_instantiable);
+        consider(name, all, instantiation);
     }
     let targets = typedef_targets(apis);
     for api in apis.iter() {
         if let Api::Typedef { name, .. } = api {
             let target = resolve_typedefs(&targets, &name.name);
             if let Some(instantiation) = concrete.get(&target) {
-                consider(
-                    &target,
-                    spellings(&name.name, None),
-                    instantiation.can_be_instantiable,
-                );
+                consider(&target, spellings(&name.name, None), instantiation);
             }
         }
     }
-    instantiable.retain(|name| !blocked.contains(name));
-    (instantiable, inert)
+    verdicts.instantiable.retain(|name| !blocked.contains(name));
+    verdicts
+}
+
+/// Each `instantiable!` concrete type which a `concrete!` directive named by
+/// its text alone and whose class template bindgen reported no member function
+/// of, so that the directive gave it nothing beyond its special members: one
+/// which declares none, or one with a template template parameter, which
+/// bindgen writes as a class rather than a template.
+///
+/// bindgen writes such an instantiation as a blob, so it is a directive's
+/// alone; one bindgen writes out arrives with the members its template has.
+pub fn memberless_instantiations<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
+    apis: &ApiVec<P>,
+    config: &IncludeCppConfig,
+    parse_callback_results: &ParseCallbackResults,
+) -> HashMap<QualifiedName, QualifiedName> {
+    let instantiable = instantiable_concrete_types(apis, config);
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                name,
+                rs_definition: None,
+                cpp_definition,
+                holder_surface: None,
+                provenance: ConcreteProvenance::Directive,
+                ..
+            } if instantiable.contains(&name.name) => {
+                let template = instantiated_template(None, cpp_definition)?;
+                parse_callback_results
+                    .template_member_functions(&template)
+                    .is_empty()
+                    .then(|| (name.name.clone(), template))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// For each template instantiation autocxx made a concrete type for, every

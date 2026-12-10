@@ -331,6 +331,8 @@ pub struct RsCodeGenerator<'a> {
     derive_requests: &'a DeriveRequests,
     exception_classes: &'a ExceptionClasses,
     iterables: &'a Iterables,
+    /// See [`crate::conversion::RsCodegenInputs::memberless_instantiations`].
+    memberless_instantiations: &'a HashMap<QualifiedName, QualifiedName>,
     /// See [`named_per_bridge`].
     named_per_bridge: HashSet<QualifiedName>,
     /// See [`function_value_types`].
@@ -369,6 +371,7 @@ impl<'a> RsCodeGenerator<'a> {
             derive_requests: inputs.derive_requests,
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
+            memberless_instantiations: inputs.memberless_instantiations,
             named_per_bridge,
             function_value_types: function_value_types(&all_apis).into_keys().collect(),
             constructed_into_rust_storage: constructed_into_rust_storage(&all_apis),
@@ -1887,14 +1890,15 @@ impl<'a> RsCodeGenerator<'a> {
                     )));
                 }
                 // `destroyable` is the smart-pointer trio and `movable` the
-                // vector; the note above says why both go.
+                // vector; the note above says why both go. Where the vector
+                // is withheld, `vector_elements` refuses what needs it.
                 let deletable = !constructors.abstract_without_virtual_destructor
                     && constructors.undestroyable_member.is_none();
                 self.generate_type(
                     &name,
                     &bridge_id,
                     kind,
-                    constructors.move_constructor && deletable,
+                    constructors.vector_element(kind),
                     constructors.destructor && deletable,
                     || Some(Item::Struct(details.item.into())),
                     &doc_attrs,
@@ -1940,6 +1944,15 @@ impl<'a> RsCodeGenerator<'a> {
                         "The C++ type `{cpp_definition}`, named by a hash of that spelling \
                          because a name spelling it out would be too long for some C++ \
                          compilers."
+                    )));
+                }
+                if let Some(template) = self.memberless_instantiations.get(&name) {
+                    doc_attrs.extend(make_doc_attrs(&format!(
+                        "autocxx has given this type no member function of the class template \
+                         `{}`: bindgen reported none, which it does for a class template which \
+                         declares none and for one with a template template parameter. A C++ \
+                         function taking `{cpp_definition}` can reach one for Rust.",
+                        template.to_cpp_name()
                     )));
                 }
                 if let Some(argument) = &incomplete_argument {
@@ -6044,6 +6057,7 @@ mod map_surface_tests {
             derive_requests: &derive_requests,
             exception_classes: &ExceptionClasses::default(),
             iterables: &Iterables::default(),
+            memberless_instantiations: &indexmap::IndexMap::new(),
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
@@ -6179,6 +6193,7 @@ mod map_surface_tests {
         let newtype_enums = indexmap::IndexMap::new();
         let policy = UnsafePolicy::AllFunctionsUnsafe;
         let no_iterables = Iterables::default();
+        let memberless = indexmap::IndexMap::new();
         let generator = |exception_classes| RsCodeGenerator {
             unsafe_policy: &policy,
             include_list: &[],
@@ -6192,6 +6207,7 @@ mod map_surface_tests {
             derive_requests: &derive_requests,
             exception_classes,
             iterables: &no_iterables,
+            memberless_instantiations: &memberless,
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
@@ -6290,6 +6306,7 @@ mod map_surface_tests {
             derive_requests: &derive_requests,
             exception_classes: &entries,
             iterables: &Iterables::default(),
+            memberless_instantiations: &indexmap::IndexMap::new(),
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),

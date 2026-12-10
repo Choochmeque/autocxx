@@ -441,6 +441,8 @@ pub struct InstantiationBase {
     /// The base's type as bindgen writes it, specialization marker included,
     /// where bindgen writes a field of that type for the base.
     pub(crate) rendered: Option<String>,
+    /// The base as clang spells its canonical type, `Point<2>`.
+    pub(crate) spelling: Option<String>,
     /// The primary template, where bindgen named it.
     pub(crate) template: Option<QualifiedName>,
     pub(crate) kind: InstantiationKind,
@@ -543,6 +545,7 @@ struct ReportedBase {
 #[derive(Debug, Clone)]
 struct ReportedInstantiation {
     rendered: Option<String>,
+    spelling: Option<String>,
     template: Option<DiscoveredItemId>,
     kind: InstantiationKind,
 }
@@ -738,6 +741,7 @@ impl UnindexedParseCallbackResults {
                                 Some(instantiation) => {
                                     bases.instantiations.push(InstantiationBase {
                                         rendered: instantiation.rendered.clone(),
+                                        spelling: instantiation.spelling.clone(),
                                         template: instantiation
                                             .template
                                             .and_then(|template| self.qualified_name(template)),
@@ -1748,6 +1752,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                     .instantiation
                     .map(|instantiation| ReportedInstantiation {
                         rendered: instantiation.rendered.map(str::to_owned),
+                        spelling: instantiation.spelling.map(str::to_owned),
                         template: instantiation.template,
                         kind: instantiation.kind,
                     }),

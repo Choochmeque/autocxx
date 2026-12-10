@@ -1,0 +1,108 @@
+Subject: Report the member functions of a class template with a non-type parameter
+
+`--report-template-member-functions` reports the members of a class
+template from `CompInfo::codegen`, which returns early for a class with a
+non-type template parameter, so `template <int N> struct Buffer` has its
+members reported to no one. They are in the IR all the same, and a
+consumer writing C++ for one instantiation, `Buffer<16>`, can call them.
+
+They are now reported before that return, where the option is given,
+after the class's C++ name, which is what places it for a consumer.
+
+A non-type parameter is not a template parameter in the IR, so the check
+deciding whether a signature can be written outside the template sees
+nothing in `int32_t at(int32_t i)` or in `Buffer<N> twice()` alike. clang
+does: it gives a type which depends on a template parameter no layout. A
+member of such a class whose function type has none is reported without
+a signature, as a member naming a type parameter is.
+
+The generated code is unchanged.
+
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 7e33c90..d6bd301 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3382,6 +3382,17 @@ impl CodeGenerator for CompInfo {
+         // Don't output classes with template parameters that aren't types, and
+         // also don't output template specializations, neither total or partial.
+         if self.has_non_type_template_params() {
++            // Their members are reported all the same: the IR has them, and
++            // a consumer writing C++ for one instantiation can call them. The
++            // name goes first, which is what places the class for a consumer.
++            if ctx.options().report_template_member_functions {
++                utils::callback_with_cpp_name(
++                    ctx,
++                    item,
++                    item.original_name(ctx).as_deref(),
++                );
++                utils::report_template_member_functions(ctx, item, self);
++            }
+             return;
+         }
+ 
+@@ -9014,7 +9025,7 @@ pub(crate) mod utils {
+                 .argument_types()
+                 .iter()
+                 .skip(usize::from(!method.is_static()));
+-            let writable =
++            let writable = !comp.has_dependent_signature(method.signature()) &&
+                 !names_template_parameter(ctx, signature.return_type()) &&
+                     arguments.clone().all(|(_, ty)| {
+                         !names_template_parameter(ctx, *ty)
+diff --git a/ir/comp.rs b/ir/comp.rs
+index 30ee25e..15a7ee5 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1546,6 +1546,11 @@ pub(crate) struct CompInfo {
+     /// `size_t`)
+     has_non_type_template_params: bool,
+ 
++    /// The member functions of a class with a non-type template parameter
++    /// whose signature depends on a template parameter. Kept only for
++    /// `--report-template-member-functions`.
++    dependent_signature_members: Vec<FunctionId>,
++
+     /// Whether this type has a bit field member whose width couldn't be
+     /// evaluated (e.g. if it depends on a template parameter). We generate an
+     /// opaque type in this case.
+@@ -1608,6 +1613,7 @@ impl CompInfo {
+             has_destructor: false,
+             has_nonempty_base: false,
+             has_non_type_template_params: false,
++            dependent_signature_members: vec![],
+             has_unevaluable_bit_field_width: false,
+             is_out_of_line_template_member: false,
+             packed_attr: false,
+@@ -1748,6 +1754,12 @@ impl CompInfo {
+         self.has_non_type_template_params
+     }
+ 
++    /// Whether the signature of this member function depends on a template
++    /// parameter, as far as `dependent_signature_members` records it.
++    pub(crate) fn has_dependent_signature(&self, member: FunctionId) -> bool {
++        self.dependent_signature_members.contains(&member)
++    }
++
+     /// Do we see a virtual function during parsing?
+     /// Get the `has_own_virtual_method` boolean.
+     pub(crate) fn has_own_virtual_method(&self) -> bool {
+@@ -2268,6 +2280,19 @@ impl CompInfo {
+                     let signature = signature.expect_function_id(ctx);
+                     report_call_operator(&mut ci, ctx, Some(signature));
+ 
++                    // A non-type template parameter is not a template
++                    // parameter in the IR, so no type in the signature says
++                    // whether it uses one. clang lays out no dependent type.
++                    if ci.has_non_type_template_params &&
++                        ctx.options().report_template_member_functions &&
++                        matches!(
++                            cur.cur_type().fallible_size(ctx),
++                            Err(clang::LayoutError::Dependent)
++                        )
++                    {
++                        ci.dependent_signature_members.push(signature);
++                    }
++
+                     match cur.kind() {
+                         CXCursor_Constructor => {
+                             ci.constructors.push(signature);

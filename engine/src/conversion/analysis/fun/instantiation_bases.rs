@@ -483,16 +483,31 @@ impl FnAnalyzer<'_> {
     ) -> Option<&'i Instantiable<'i>> {
         // Tokens bindgen wrote. Unparseable ones, or none, name nothing,
         // which leaves the class as it was without the directive.
-        let ty = syn::parse_str::<Type>(base.rendered.as_deref()?).ok()?;
-        let found = self.type_converter.concrete_type_for(
-            &ty,
-            instantiables
+        let rendered = base
+            .rendered
+            .as_deref()
+            .and_then(|rendered| syn::parse_str::<Type>(rendered).ok());
+        let found = rendered.and_then(|ty| {
+            self.type_converter.concrete_type_for(
+                &ty,
+                instantiables
+                    .iter()
+                    .map(|instantiable| (instantiable.name, instantiable.definition)),
+            )
+        });
+        if let Some(found) = found {
+            return instantiables
                 .iter()
-                .map(|instantiable| (instantiable.name, instantiable.definition)),
-        )?;
-        instantiables
-            .iter()
-            .find(|instantiable| *instantiable.name == found)
+                .find(|instantiable| *instantiable.name == found);
+        }
+        // An instantiation bindgen cannot write - one with a non-type
+        // argument - is a `concrete!` directive's text, which is what the
+        // directive names it by: matched against how clang spells the base.
+        let spelling = base.spelling.as_deref()?;
+        instantiables.iter().find(|instantiable| {
+            instantiable.definition.is_none()
+                && same_spelling(instantiable.cpp_definition, spelling)
+        })
     }
 
     /// Whether a method may be added to `class`, as for the members it
@@ -675,6 +690,19 @@ pub(super) fn instantiation_member_idents(
         .collect()
 }
 
+/// Whether two C++ spellings of a type are one spelling, apart from
+/// whitespace and a leading `::`.
+fn same_spelling(a: &str, b: &str) -> bool {
+    let tokens = |text: &str| {
+        text.trim_start()
+            .trim_start_matches("::")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    tokens(a) == tokens(b)
+}
+
 /// Each member of an instantiation which was bound on it, by its concrete
 /// type and identifier.
 fn bound_instantiation_members(apis: &ApiVec<FnPrePhase1>) -> HashSet<(QualifiedName, String)> {
@@ -788,6 +816,7 @@ mod tests {
     fn base(template: &str, kind: InstantiationKind, is_public: bool) -> InstantiationBase {
         InstantiationBase {
             rendered: None,
+            spelling: None,
             template: Some(QualifiedName::new_from_cpp_name(template)),
             kind,
             is_public,
@@ -828,5 +857,14 @@ mod tests {
         for (base, expected) in cases {
             assert_eq!(members_of(&base, &instantiable), expected);
         }
+    }
+
+    #[test]
+    fn spellings_differing_in_whitespace_are_one() {
+        assert!(super::same_spelling("Point< 2 >", "Point<2>"));
+        assert!(super::same_spelling("::ns::Point<2>", "ns::Point<2>"));
+        assert!(super::same_spelling("A<B<1> >", "A<B<1>>"));
+        assert!(!super::same_spelling("Point<3>", "Point<2>"));
+        assert!(!super::same_spelling("Point<1 + 1>", "Point<2>"));
     }
 }

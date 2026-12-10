@@ -477,7 +477,14 @@ pub struct FnPhase;
 /// Indicates which kinds of public constructors are known to exist for a type.
 #[derive(Debug, Default, Clone)]
 pub struct PublicConstructors {
-    pub(crate) move_constructor: bool,
+    /// Whether anyone outside the class can certainly construct one from an
+    /// rvalue of its own type: with the move constructor, or with a
+    /// `T(const T&)` certain to exist where the class declares no move
+    /// constructor.
+    pub(crate) move_constructible: bool,
+    /// Whether the member which moves one, or the destructor, is declared
+    /// `[[deprecated]]`.
+    pub(crate) moves_or_destroys_deprecated: bool,
     /// Whether anyone outside the class can destroy one of these.
     /// Beware: `false` also arises for the many types we never analyzed at
     /// all (generics, opaque types, types in anonymous namespaces, ...), so
@@ -537,7 +544,8 @@ impl PublicConstructors {
         undestroyable_member: Option<UndestroyableMember>,
     ) -> Self {
         Self {
-            move_constructor: items_found.move_constructor.callable_any(),
+            move_constructible: items_found.move_constructible,
+            moves_or_destroys_deprecated: items_found.moves_or_destroys_deprecated,
             destructor: items_found.destructor.callable_any(),
             destructor_inaccessible: !items_found.destructor.callable_any(),
             destructor_deleted: items_found.destructor.is_deleted(),
@@ -546,6 +554,20 @@ impl PublicConstructors {
             abstract_without_virtual_destructor: false,
             undestroyable_member,
         }
+    }
+
+    /// Whether cxx's `CxxVector` support compiles for a class of kind `kind`
+    /// with these members. Its C++ moves elements into and out of the
+    /// vector, by `std::move` so that a `T(const T&)` serves too, and destroys
+    /// them, warning where either is deprecated. No element of an abstract
+    /// class exists.
+    pub(crate) fn vector_element(&self, kind: TypeKind) -> bool {
+        self.move_constructible
+            && !self.moves_or_destroys_deprecated
+            && self.destructor
+            && !self.abstract_without_virtual_destructor
+            && self.undestroyable_member.is_none()
+            && kind != TypeKind::Abstract
     }
 }
 
@@ -5741,6 +5763,30 @@ impl<'a> FnAnalyzer<'a> {
         // operator is always called so: overload resolution among a class's
         // own may be ambiguous, between `operator==(int)` and
         // `operator==(const int&)`.
+        let instantiation_member_signature = match &fun.synthetic_cpp {
+            // Refused already, with a reason of their own.
+            Some((CppFunctionBody::InstantiationMemberCall { .. }, _))
+                if fun.explicit_object || fun.is_volatile =>
+            {
+                None
+            }
+            Some((CppFunctionBody::InstantiationMemberCall { is_static, .. }, _)) => {
+                Some(if fun.is_consteval {
+                    Err("it is `consteval`, so its address may not be taken".to_string())
+                } else if !fun.default_calling_convention {
+                    Err("it is declared with a calling convention of its own".to_string())
+                } else if *is_static {
+                    receiverless_signature
+                        .clone()
+                        .ok_or_else(|| "autocxx could not convert its return type".to_string())
+                } else {
+                    member_signature
+                        .clone()
+                        .map_err(|inexact| inexact.to_string())
+                })
+            }
+            _ => None,
+        };
         let exact_overload_call = if !(overloaded || fun.comparison_operator.is_some())
             || fun.is_call_operator
             || fun.conversion_target.is_some()
@@ -5917,6 +5963,22 @@ impl<'a> FnAnalyzer<'a> {
                     Err(inexact) => set_ignore_reason(
                         ConvertErrorFromCpp::InheritedOverloadInexact(inexact.to_string()),
                     ),
+                }
+            }
+            if let Some((
+                CppFunctionBody::InstantiationMemberCall {
+                    signature: signature @ None,
+                    ..
+                },
+                _,
+            )) = &mut synthetic_cpp
+            {
+                match instantiation_member_signature {
+                    Some(Ok(exact)) => *signature = Some(Box::new(exact)),
+                    Some(Err(inexact)) => {
+                        set_ignore_reason(ConvertErrorFromCpp::InstantiationMemberInexact(inexact));
+                    }
+                    None => {}
                 }
             }
             let (payload, cpp_function_kind) = match synthetic_cpp {
@@ -8999,24 +9061,22 @@ fn template_member_function(
         self_ty: Some(self_ty.clone()),
         synthesized_this_type: None,
         add_to_trait: None,
-        // The receiver is the class which declares the member, so the shim
-        // calls it by name on the receiver. A static member is named through
-        // the class instead, which is what the `StaticMethodCall` body writes.
-        synthetic_cpp: Some(if is_static {
-            (
-                CppFunctionBody::StaticMethodCall(
-                    self_ty.get_namespace().clone(),
-                    self_ty.get_final_ident(),
-                    cpp_name.to_effective_name(),
-                ),
-                CppFunctionKind::Function,
-            )
-        } else {
-            (
-                CppFunctionBody::FunctionCall(Namespace::new(), cpp_name.to_effective_name()),
-                CppFunctionKind::Method,
-            )
-        }),
+        // Through a pointer typed with the declaration the class template
+        // makes, so that a specialization declaring the member otherwise
+        // fails to compile: a call by name would convert.
+        synthetic_cpp: Some((
+            CppFunctionBody::InstantiationMemberCall {
+                class: self_ty.clone(),
+                method: cpp_name.to_effective_name(),
+                is_static,
+                signature: None,
+            },
+            if is_static {
+                CppFunctionKind::Function
+            } else {
+                CppFunctionKind::Method
+            },
+        )),
         is_deleted: member.explicitness,
         deprecation: member.deprecation.clone(),
         // bindgen reports a class template's members through a callback of its

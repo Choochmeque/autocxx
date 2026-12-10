@@ -28,7 +28,10 @@
 //! canonical arguments at any depth - is completed too, unless it is a type
 //! autocxx knows or a directive gave the template a route of its own; not in
 //! the target of an alias the header declares, which keeps the identity it
-//! always had. Every other marker is written back, so nothing else changes:
+//! always had, unless an argument there is a template written with none of
+//! its arguments, which C++ has no spelling for: libstdc++'s `std::ostream`
+//! is `basic_ostream<char, char_traits>` as written. Every other marker is
+//! written back, so nothing else changes:
 //! a field, base or variable is layout, which `Written` describes; an
 //! identity template's instantiation as another template's argument is named
 //! in C++ by that template's arguments, which are as bindgen wrote them; and
@@ -336,9 +339,11 @@ fn resolve(ty: &mut Type, cx: Cx) {
 /// [`written_form_drops_a_parameter`] - written as bindgen writes it spelled
 /// directly if it is `differ`ently written or holds such an argument, else
 /// `None`. Every argument has to be a `__bindgen_marker_CppName`, so a kind
-/// of argument the marker does not spell leaves it alone.
+/// of argument the marker does not spell leaves it alone. Where
+/// [`Cx::any_template`] does not allow, only one holding an argument written
+/// as a bare template is completed: see [`argument_written_bare`].
 fn complete_any(written: &Type, arguments: &Type, differ: bool, cx: Cx) -> Option<Type> {
-    if !cx.any_template {
+    if !cx.any_template && !argument_written_bare(written, cx.facts) {
         return None;
     }
     let Type::Path(written_path) = written else {
@@ -540,6 +545,54 @@ fn written_form_drops_a_parameter(written: &Type, facts: &TemplateFacts) -> bool
         found: false,
     };
     find.visit_type_mut(&mut written.clone());
+    find.found
+}
+
+/// Whether an argument of the instantiation `written`, at any depth, is a
+/// template which drops every parameter, written bare: C++ is spelled from
+/// the written form, and a bare template names no type. Types autocxx knows,
+/// their templates and identity templates are left to their own routes. A
+/// marker within it is read as its own `Written`.
+fn argument_written_bare(written: &Type, facts: &TemplateFacts) -> bool {
+    struct Find<'a> {
+        facts: &'a TemplateFacts<'a>,
+        found: bool,
+    }
+    impl VisitMut for Find<'_> {
+        fn visit_type_path_mut(&mut self, typ: &mut TypePath) {
+            if let Some((written, _)) = marker_parts(typ) {
+                self.visit_type_mut(&mut written.clone());
+                return;
+            }
+            if let Some(template) = template_in_bindgen_mod(typ) {
+                if typ.path.segments.iter().all(|s| s.arguments.is_empty())
+                    && !is_template_of_a_known_type(&template)
+                    && !known_types().is_known_type(&template)
+                    && !TypeDatabase::is_identity_template(&template)
+                    && (self.facts.drops_parameter)(&template)
+                {
+                    self.found = true;
+                }
+            }
+            visit_mut::visit_type_path_mut(self, typ);
+        }
+    }
+    let Type::Path(written) = written else {
+        return false;
+    };
+    let mut find = Find {
+        facts,
+        found: false,
+    };
+    for segment in &written.path.segments {
+        if let PathArguments::AngleBracketed(args) = &segment.arguments {
+            for arg in &args.args {
+                if let GenericArgument::Type(arg) = arg {
+                    find.visit_type_mut(&mut arg.clone());
+                }
+            }
+        }
+    }
     find.found
 }
 
@@ -1764,6 +1817,55 @@ mod tests {
             },
         );
         assert!(generated.contains(COMPLETED_SET), "{generated}");
+    }
+
+    /// A header's alias of an instantiation holding a bare argument is
+    /// completed: C++ has no spelling for the written form. One whose own
+    /// template drops a parameter keeps it.
+    #[test]
+    fn header_alias_with_bare_argument_is_completed() {
+        let traits: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::Traits, (
+                __bindgen_marker_CppName<::std::os::raw::c_char, "char">,
+            )>
+        };
+        let stream: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::Stream<::std::os::raw::c_char, #traits>, (
+                __bindgen_marker_CppName<::std::os::raw::c_char, "char">,
+                __bindgen_marker_CppName<#traits, "Traits<char>">,
+            )>
+        };
+        let drops_traits = |name: &QualifiedName| name.to_cpp_name() == "Traits";
+        let alias: Item = parse_quote! { pub type stream_t = #stream; };
+        let text = analysed_with_facts(
+            alias,
+            &TemplateFacts {
+                drops_parameter: &drops_traits,
+                ..facts(&|_| None)
+            },
+        );
+        assert!(
+            text.contains("root :: Traits < __bindgen_marker_CppName"),
+            "{text}"
+        );
+        let narrowed: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::Stream<::std::os::raw::c_char>, (
+                __bindgen_marker_CppName<::std::os::raw::c_char, "char">,
+                __bindgen_marker_CppName<#traits, "Traits<char>">,
+            )>
+        };
+        let alias: Item = parse_quote! { pub type stream_t = #narrowed; };
+        let text = analysed_with_facts(
+            alias,
+            &TemplateFacts {
+                drops_parameter: &|name| name.to_cpp_name() == "Stream",
+                ..facts(&|_| None)
+            },
+        );
+        assert!(
+            text.contains("= root :: Stream < :: std :: os :: raw :: c_char > ;"),
+            "{text}"
+        );
     }
 
     /// A template a directive routes, and one autocxx knows, are written

@@ -2156,6 +2156,44 @@ impl<'a> CppCodeGenerator<'a> {
                     false,
                 )
             }
+            CppFunctionBody::InstantiationMemberCall {
+                class,
+                method,
+                is_static,
+                signature,
+            } => {
+                let signature =
+                    signature
+                        .as_ref()
+                        .ok_or(ConvertErrorFromCpp::InstantiationMemberInexact(
+                            "its signature was not analyzed".to_string(),
+                        ))?;
+                let class = self.namespaced_name(class);
+                if *is_static {
+                    callee_declaration = self.typed_function_pointer(
+                        &format!("{class}::{}", method.to_string_for_cpp_generation()),
+                        signature,
+                        ConvertErrorFromCpp::InstantiationMemberInexact,
+                    )?;
+                    (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
+                } else {
+                    callee_declaration = self.typed_member_pointer(
+                        &class,
+                        method,
+                        signature,
+                        ConvertErrorFromCpp::InstantiationMemberInexact,
+                    )?;
+                    let receiver =
+                        receiver.ok_or(ConvertErrorFromCpp::InstantiationMemberInexact(
+                            "it has no receiver".to_string(),
+                        ))?;
+                    (
+                        format!("(({receiver}).*{TYPED_CALLEE})({arg_list})"),
+                        String::new(),
+                        false,
+                    )
+                }
+            }
             CppFunctionBody::ExactMemberCall {
                 class,
                 method,
