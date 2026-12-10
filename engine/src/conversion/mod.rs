@@ -74,6 +74,7 @@ use self::{
         statics::{expose_statics, function_pointer_variables},
         tdef::convert_typedef_targets,
         type_converter::{enclosing_scopes, find_class_templates},
+        vector_elements::refuse_vectors_of_unsupported_elements,
     },
     api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
@@ -366,6 +367,8 @@ impl<'a> BridgeConverter<'a> {
                 // settled before anything is made of what was analyzed.
                 confirm_no_borrow_source_on_subclassed_pure_virtual(&analyzed_apis)
                     .map_err(ConvertError::Cpp)?;
+                analysis::tdef::confirm_instantiable_directives_apply(&analyzed_apis, self.config)
+                    .map_err(ConvertError::Cpp)?;
                 // Taken before refused functions are discarded, so that a
                 // `callback!` naming one can say why it was refused.
                 let callback_outcomes = callback_outcomes(&analyzed_apis);
@@ -384,6 +387,9 @@ impl<'a> BridgeConverter<'a> {
                     "removing ownership of non-destructible types",
                     &analyzed_apis,
                 );
+                // A `std::vector` Rust would own needs cxx's support for its
+                // element, which codegen withholds from some classes.
+                let analyzed_apis = refuse_vectors_of_unsupported_elements(analyzed_apis);
                 // Annotate structs with a note of any copy/move constructors which
                 // we may want to retain to avoid garbage collecting them later.
                 let analyzed_apis = decorate_types_with_constructor_deps(analyzed_apis);
@@ -503,6 +509,11 @@ impl<'a> BridgeConverter<'a> {
                     .cpp_codegen_options
                     .cxxgen_header_namer
                     .name_header();
+                let memberless_instantiations = analysis::tdef::memberless_instantiations(
+                    &analyzed_apis,
+                    self.config,
+                    parse_callback_results,
+                );
                 let cpp = CppCodeGenerator::generate_cpp_code(
                     inclusions,
                     &analyzed_apis,
@@ -534,6 +545,7 @@ impl<'a> BridgeConverter<'a> {
                         derive_requests: &derive_requests,
                         exception_classes: &exception_classes,
                         iterables: &iterables,
+                        memberless_instantiations: &memberless_instantiations,
                     },
                 );
                 Ok(CodegenResults {
@@ -605,6 +617,8 @@ pub struct RsCodegenInputs<'a> {
     pub(crate) exception_classes: &'a ExceptionClasses,
     /// See [`iterables::Iterables`].
     pub(crate) iterables: &'a iterables::Iterables,
+    /// See [`analysis::tdef::memberless_instantiations`].
+    pub(crate) memberless_instantiations: &'a HashMap<QualifiedName, QualifiedName>,
 }
 
 /// The C++ name of each item in `apis` which C++ resolves from the global

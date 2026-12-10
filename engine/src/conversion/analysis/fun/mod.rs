@@ -123,6 +123,15 @@ use super::{
     type_converter::Annotated,
 };
 
+/// A returned Rust reference with no input to borrow from, so with a
+/// lifetime the caller chooses: what the caller has to promise depends on
+/// whether it can mutate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnboundedReferenceReturn {
+    Shared,
+    Mutable,
+}
+
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum ReceiverMutability {
     Const,
@@ -223,6 +232,10 @@ pub struct FnAnalysis {
     /// where nothing does: the references in the signature leave it open, and
     /// no `returns_borrow_from!` directive settled it.
     pub(crate) unsettled_reference_return: Option<ConvertErrorFromCpp>,
+    /// Where the Rust reference this returns has no input to borrow from, so
+    /// its lifetime is the caller's to choose: the function is `unsafe` and
+    /// says what the caller promises.
+    pub(crate) unbounded_reference_return: Option<UnboundedReferenceReturn>,
     /// Whether C++ declared the return type an lvalue reference, `T&` or
     /// `const T&`.
     pub(crate) returns_reference: bool,
@@ -477,7 +490,14 @@ pub struct FnPhase;
 /// Indicates which kinds of public constructors are known to exist for a type.
 #[derive(Debug, Default, Clone)]
 pub struct PublicConstructors {
-    pub(crate) move_constructor: bool,
+    /// Whether anyone outside the class can certainly construct one from an
+    /// rvalue of its own type: with the move constructor, or with a
+    /// `T(const T&)` certain to exist where the class declares no move
+    /// constructor.
+    pub(crate) move_constructible: bool,
+    /// Whether the member which moves one, or the destructor, is declared
+    /// `[[deprecated]]`.
+    pub(crate) moves_or_destroys_deprecated: bool,
     /// Whether anyone outside the class can destroy one of these.
     /// Beware: `false` also arises for the many types we never analyzed at
     /// all (generics, opaque types, types in anonymous namespaces, ...), so
@@ -537,7 +557,8 @@ impl PublicConstructors {
         undestroyable_member: Option<UndestroyableMember>,
     ) -> Self {
         Self {
-            move_constructor: items_found.move_constructor.callable_any(),
+            move_constructible: items_found.move_constructible,
+            moves_or_destroys_deprecated: items_found.moves_or_destroys_deprecated,
             destructor: items_found.destructor.callable_any(),
             destructor_inaccessible: !items_found.destructor.callable_any(),
             destructor_deleted: items_found.destructor.is_deleted(),
@@ -546,6 +567,20 @@ impl PublicConstructors {
             abstract_without_virtual_destructor: false,
             undestroyable_member,
         }
+    }
+
+    /// Whether cxx's `CxxVector` support compiles for a class of kind `kind`
+    /// with these members. Its C++ moves elements into and out of the
+    /// vector, by `std::move` so that a `T(const T&)` serves too, and destroys
+    /// them, warning where either is deprecated. No element of an abstract
+    /// class exists.
+    pub(crate) fn vector_element(&self, kind: TypeKind) -> bool {
+        self.move_constructible
+            && !self.moves_or_destroys_deprecated
+            && self.destructor
+            && !self.abstract_without_virtual_destructor
+            && self.undestroyable_member.is_none()
+            && kind != TypeKind::Abstract
     }
 }
 
@@ -726,6 +761,10 @@ pub struct FnAnalyzer<'a> {
     /// under it already holds, by the function's API name: see
     /// [`Self::build_operator_rust_names`].
     withheld_comparison_operators: HashSet<QualifiedName>,
+    /// Set while analysing a form leaving out default arguments which leaves
+    /// out every parameter a `callback!` directive pairs, which the directive
+    /// is not applied to.
+    analysing_form_without_callback: bool,
 }
 
 /// What one class's declaration says about where its members come from.
@@ -925,6 +964,7 @@ impl<'a> FnAnalyzer<'a> {
             parse_callback_results,
             operator_rust_names: HashMap::new(),
             withheld_comparison_operators: HashSet::new(),
+            analysing_form_without_callback: false,
             bindgen_declarations: signature_check::bindgen_declaration_counts(
                 apis.iter().filter_map(|api| match api {
                     Api::Function { name, fun, .. } => Some((name, fun.as_ref())),
@@ -939,7 +979,6 @@ impl<'a> FnAnalyzer<'a> {
             ),
         };
         me.reserve_ideal_names(&apis);
-        let declared_arities = default_arguments::DeclaredArities::new(&apis);
         me.read_named_function_types(function_type_directives);
         let apis = me.check_pod_function_pointer_fields(apis, pod_function_pointer_fields);
         let mut results = ApiVec::new();
@@ -973,7 +1012,7 @@ impl<'a> FnAnalyzer<'a> {
         let results = me.add_function_value_members(results);
         let results = me.add_constructors_present(results);
         let results = me.add_subclass_constructors(results);
-        let mut results = me.add_omitted_argument_forms(results, &declared_arities);
+        let mut results = me.add_omitted_argument_forms(results);
         results.extend(
             std::mem::take(&mut me.extra_apis)
                 .into_iter()
@@ -3234,6 +3273,7 @@ impl<'a> FnAnalyzer<'a> {
         let nameable_classes = cpp_spellings_of_classes(&apis);
         let families = self.overload_families(&apis, &member_functions, &nameable_classes);
         let mut imports = Vec::new();
+        let mut numbered_last = Vec::new();
         // The deriving class, the base member's bindgen identifier, its C++
         // name and why the family was declined - one entry per family which
         // was not imported, for the note left in its place. The reason carries
@@ -3281,6 +3321,7 @@ impl<'a> FnAnalyzer<'a> {
                         ignore_reason,
                         param_details,
                         rust_name,
+                        unbounded_reference_return,
                         ..
                     },
             } = api
@@ -3290,6 +3331,14 @@ impl<'a> FnAnalyzer<'a> {
             if !matches!(fun.cpp_vis, CppVisibility::Public) {
                 continue;
             }
+            // A member returning a reference with nothing to borrow from was
+            // once refused, and a refused member takes no name here, so it is
+            // numbered after the rest: no name one of them had moves.
+            let imports = if unbounded_reference_return.is_some() {
+                &mut numbered_last
+            } else {
+                &mut imports
+            };
             // Only a member C++ declared. The shim calls the member by name on
             // the base, and a method autocxx synthesized has no member of that
             // name for it to call: a field accessor is named after a *data*
@@ -3439,6 +3488,8 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
         }
+
+        imports.extend(numbered_last);
 
         // Before any import is numbered, every name its class will hold from
         // C++ is reserved there: each import's own, and each member and data
@@ -4968,15 +5019,19 @@ impl<'a> FnAnalyzer<'a> {
         {
             set_ignore_reason(ConvertErrorFromCpp::ConstevalFunction);
         }
-        let (callback_requests, callback_applied) = self.apply_callback_directive(
-            fun,
-            &kind,
-            &diagnostic_name,
-            &directive_members,
-            bads.is_empty(),
-            &params,
-            &mut param_details,
-        );
+        let (callback_requests, callback_applied) = if self.analysing_form_without_callback {
+            (Vec::new(), Ok(()))
+        } else {
+            self.apply_callback_directive(
+                fun,
+                &kind,
+                &diagnostic_name,
+                &directive_members,
+                bads.is_empty(),
+                &params,
+                &mut param_details,
+            )
+        };
         callback_applied.unwrap_or_else(&mut set_ignore_reason);
         if let Some(problem) = bads.into_iter().next() {
             match problem {
@@ -5312,12 +5367,24 @@ impl<'a> FnAnalyzer<'a> {
         // the reason the function is ignored for because a later refusal can
         // replace that, and a subclass override is ruled out by this one
         // whatever else is wrong: see `analyze_foreign_fn_and_subclasses`.
+        //
+        // A reference with no input it could borrow from - a singleton's
+        // `static T& instance()` - is bound instead, as an `unsafe fn` whose
+        // caller picks the lifetime: see `unbounded_reference_return`.
         let mut unsettled_reference_return = None;
+        let mut unbounded_reference_return = false;
         if return_analysis.was_reference && !is_assignment_operator {
             let undirected = undirected_reference_refusal(
                 &param_details,
                 &rust_name,
                 return_analysis.was_mutable_reference,
+            );
+            let has_no_source = matches!(
+                undirected,
+                Some(
+                    ConvertErrorFromCpp::NoInputReference(_)
+                        | ConvertErrorFromCpp::NoMutableInputReference(_)
+                )
             );
             // Told apart from a directive which settles the question and is
             // refused for another reason, which has a diagnostic of its own.
@@ -5328,6 +5395,10 @@ impl<'a> FnAnalyzer<'a> {
                 set_ignore_reason(err);
             };
             match self.borrow_source_by_directive(&kind, &diagnostic_name, &directive_members) {
+                BorrowSourceMatch::None if has_no_source => {
+                    unsettled_reference_return.clone_from(&undirected);
+                    unbounded_reference_return = true;
+                }
                 BorrowSourceMatch::None => {
                     if let Some(err) = undirected.clone() {
                         directive_settles_nothing(err);
@@ -5374,7 +5445,10 @@ impl<'a> FnAnalyzer<'a> {
                                 ConvertErrorFromCpp::BorrowSourceHasNoReceiver { .. }
                             ) && !matches!(kind, FnKind::Function)) =>
                     {
-                        if undirected.is_some() {
+                        if has_no_source {
+                            unsettled_reference_return.clone_from(&undirected);
+                            unbounded_reference_return = true;
+                        } else if undirected.is_some() {
                             directive_settles_nothing(err);
                         }
                     }
@@ -5383,6 +5457,24 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
+        // Under `unsafe_references_wrapped` the reference comes back as a
+        // `CppMutRef` or `CppRef`, which promises nothing about aliasing or
+        // lifetime, so it binds as any other reference return there. A Rust
+        // reference is what needs the caller's word, and calling the function
+        // twice would mint a second `&mut` to one object, so no `safety!`
+        // policy makes it safe.
+        let unbounded_reference_return = (unbounded_reference_return
+            && !self.config.unsafe_policy.requires_cpprefs())
+        .then_some(if return_analysis.was_mutable_reference {
+            UnboundedReferenceReturn::Mutable
+        } else {
+            UnboundedReferenceReturn::Shared
+        });
+        let requires_unsafe = if unbounded_reference_return.is_some() {
+            UnsafetyNeeded::Always
+        } else {
+            requires_unsafe
+        };
         let returns_reference = return_analysis.was_reference;
         let mut ret_type = return_analysis.rt;
         let ret_type_conversion = return_analysis.conversion;
@@ -5733,6 +5825,30 @@ impl<'a> FnAnalyzer<'a> {
         // operator is always called so: overload resolution among a class's
         // own may be ambiguous, between `operator==(int)` and
         // `operator==(const int&)`.
+        let instantiation_member_signature = match &fun.synthetic_cpp {
+            // Refused already, with a reason of their own.
+            Some((CppFunctionBody::InstantiationMemberCall { .. }, _))
+                if fun.explicit_object || fun.is_volatile =>
+            {
+                None
+            }
+            Some((CppFunctionBody::InstantiationMemberCall { is_static, .. }, _)) => {
+                Some(if fun.is_consteval {
+                    Err("it is `consteval`, so its address may not be taken".to_string())
+                } else if !fun.default_calling_convention {
+                    Err("it is declared with a calling convention of its own".to_string())
+                } else if *is_static {
+                    receiverless_signature
+                        .clone()
+                        .ok_or_else(|| "autocxx could not convert its return type".to_string())
+                } else {
+                    member_signature
+                        .clone()
+                        .map_err(|inexact| inexact.to_string())
+                })
+            }
+            _ => None,
+        };
         let exact_overload_call = if !(overloaded || fun.comparison_operator.is_some())
             || fun.is_call_operator
             || fun.conversion_target.is_some()
@@ -5909,6 +6025,22 @@ impl<'a> FnAnalyzer<'a> {
                     Err(inexact) => set_ignore_reason(
                         ConvertErrorFromCpp::InheritedOverloadInexact(inexact.to_string()),
                     ),
+                }
+            }
+            if let Some((
+                CppFunctionBody::InstantiationMemberCall {
+                    signature: signature @ None,
+                    ..
+                },
+                _,
+            )) = &mut synthetic_cpp
+            {
+                match instantiation_member_signature {
+                    Some(Ok(exact)) => *signature = Some(Box::new(exact)),
+                    Some(Err(inexact)) => {
+                        set_ignore_reason(ConvertErrorFromCpp::InstantiationMemberInexact(inexact));
+                    }
+                    None => {}
                 }
             }
             let (payload, cpp_function_kind) = match synthetic_cpp {
@@ -6102,6 +6234,7 @@ impl<'a> FnAnalyzer<'a> {
             params,
             ret_conversion: ret_type_conversion,
             unsettled_reference_return,
+            unbounded_reference_return,
             returns_reference,
             kind,
             ret_type: ret_type.into(),
@@ -8991,24 +9124,22 @@ fn template_member_function(
         self_ty: Some(self_ty.clone()),
         synthesized_this_type: None,
         add_to_trait: None,
-        // The receiver is the class which declares the member, so the shim
-        // calls it by name on the receiver. A static member is named through
-        // the class instead, which is what the `StaticMethodCall` body writes.
-        synthetic_cpp: Some(if is_static {
-            (
-                CppFunctionBody::StaticMethodCall(
-                    self_ty.get_namespace().clone(),
-                    self_ty.get_final_ident(),
-                    cpp_name.to_effective_name(),
-                ),
-                CppFunctionKind::Function,
-            )
-        } else {
-            (
-                CppFunctionBody::FunctionCall(Namespace::new(), cpp_name.to_effective_name()),
-                CppFunctionKind::Method,
-            )
-        }),
+        // Through a pointer typed with the declaration the class template
+        // makes, so that a specialization declaring the member otherwise
+        // fails to compile: a call by name would convert.
+        synthetic_cpp: Some((
+            CppFunctionBody::InstantiationMemberCall {
+                class: self_ty.clone(),
+                method: cpp_name.to_effective_name(),
+                is_static,
+                signature: None,
+            },
+            if is_static {
+                CppFunctionKind::Function
+            } else {
+                CppFunctionKind::Method
+            },
+        )),
         is_deleted: member.explicitness,
         deprecation: member.deprecation.clone(),
         // bindgen reports a class template's members through a callback of its

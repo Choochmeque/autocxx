@@ -337,6 +337,13 @@ pub enum ConvertErrorFromCpp {
     DeriveDirectiveMatchedNothing(String),
     #[error("The 'smart_pointer' directive for '{0}' matched no template instantiation. Name the class template - 'smart_pointer!(\"MyPtr\")', not 'MyPtr<Widget>' - and check that something autocxx generates uses an instantiation of it; a directive which matches nothing would leave you without the accessor you asked for.")]
     SmartPointerDirectiveMatchedNothing(String),
+    #[error("The 'instantiable' directive for '{request}' names {cpp_definition}, which autocxx reaches only by reference or through a smart pointer, so it can give it neither a constructor nor the class template's members. bindgen did not write this instantiation out: it drops a type parameter nothing in the class template's data members uses, and autocxx knows a few standard templates by their arguments alone. Remove the directive and make one in C++, handing it to Rust in a std::unique_ptr, or give the parameter a use in a data member - a pointer to it is enough.")]
+    InstantiableDirectiveOnCompletedSpecialization {
+        /// The spelling the directive named the instantiation by.
+        request: String,
+        /// The instantiation as C++ spells it.
+        cpp_definition: String,
+    },
     #[error("The 'returns_borrow_from' directive for '{0}' reached no function which returns a reference, so it promised nothing about anything. Perhaps it was mis-spelled, or written without the namespace or the class which declares the function, or names something no 'generate' directive brings in - or names a function which returns something other than a reference, which has no lifetime for a directive to be about.")]
     BorrowSourceDirectiveMatchedNothing(String),
     #[error("The 'movable' directive for '{0}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, the element of a std::list, std::deque or std::forward_list or the mapped type of a std::multimap or std::unordered_multimap, so it permitted nothing. Name the class in full as C++ spells it, with any enclosing class: 'ns::Outer::Value'.")]
@@ -435,7 +442,7 @@ pub enum ConvertErrorFromCpp {
     ClosureUnderWrappedReferences,
     #[error("This std::function has a signature autocxx cannot call from Rust: {0}. {advice}", advice = STD_FUNCTION_ADVICE)]
     UnsupportedFunctionValueSignature(String),
-    #[error("bindgen could not name this C++ type, and replaced it with an opaque blob of bytes ({0}) of the same size and alignment. autocxx will not put that blob into the bindings in place of the type, because the result would compile and be the wrong signature. The usual two causes are a type C++ only reaches through a `using` declaration bindgen could not follow - it follows one written at namespace scope for a type C++ declared, so what is left is one written in a class, one whose target is not a declared type such as an alias for a pointer, or a name several of them answer to - for which the way out is for the header to spell the type through the namespace which declares it, and std::function; any other type bindgen could not name arrives the same way. {advice}", advice = STD_FUNCTION_ADVICE)]
+    #[error("bindgen could not name this C++ type, and replaced it with an opaque blob of bytes ({0}) of the same size and alignment. autocxx will not put that blob into the bindings in place of the type, because the result would compile and be the wrong signature. bindgen names none of these: an instantiation of a class template with a non-type parameter, such as `Buffer<16>`, which no signature reaches even where `concrete!` names it - `concrete!` binds the type itself, `instantiable!` beside it the member functions whose signatures do not depend on a template parameter, and a C++ function can do what the signature would have; a type C++ only reaches through a `using` declaration bindgen could not follow - it follows one written at namespace scope for a type C++ declared, so what is left is one written in a class, one whose target is not a declared type such as an alias for a pointer, or a name several of them answer to - for which the way out is for the header to spell the type through the namespace which declares it; and std::function. {advice}", advice = STD_FUNCTION_ADVICE)]
     BindgenOpaqueBlob(String),
     #[error("This item relies on a type not known to autocxx ({})", .0.to_cpp_name_for_diagnostics())]
     UnknownDependentType(QualifiedName),
@@ -498,6 +505,12 @@ pub enum ConvertErrorFromCpp {
         part: String,
         returned: bool,
     },
+    #[error("This function {} a std::vector<{element}> which Rust would hold in a cxx::UniquePtr. cxx supports that only for an element its C++ can move and destroy, and {element} {reason}.", if *.returned { "returns" } else { "takes" })]
+    VectorOfUnsupportedElement {
+        element: String,
+        reason: &'static str,
+        returned: bool,
+    },
     #[error("autocxx does not know how to generate bindings to operator=")]
     AssignmentOperator,
     #[error("This function was marked =delete")]
@@ -534,16 +547,26 @@ pub enum ConvertErrorFromCpp {
     AmbiguousConstructorDefaultArguments { other: String, defaulted: usize },
     #[error("Another overload of this name, bound as {other}, takes the same parameters followed by {defaulted} with default arguments, so a call passing these arguments matches both and C++ overload resolution cannot choose between them. The C++ wrapper autocxx generates for this overload calls it by name, which would not compile. Bind a C++ function of your own which calls the overload you want through a cast to its exact function pointer type.")]
     AmbiguousCallDefaultArguments { other: String, defaulted: usize },
-    #[error("C++ declares another function of this name which accepts {accepted}, so a call by name leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
+    #[error("C++ declares another function of this name{other}, of types autocxx cannot tell apart from those of {full}{signature} or which it could bind better, so a call by name leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
     OmittedArgumentsReachAnotherOverload {
         full: String,
-        /// `1 argument`, `2 arguments`.
-        accepted: String,
+        /// ` (`f(int32_t, bool)`)`, or empty where a parameter has no spelling.
+        signature: String,
+        /// `, `f(const Name&, bool)`, which accepts 1 argument`, `, bound as
+        /// f1, which accepts 1 argument`, or without the other declaration
+        /// where the declarations' types are not all known.
+        other: String,
         /// `last argument`, `last 2 arguments`.
         left_out: String,
     },
     #[error("A call to this name may also reach a declaration autocxx knows too little about to rule out - a template, a using-declaration or one bindgen did not report - so a call leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
     OmittedArgumentsReachHiddenDeclarations { full: String, left_out: String },
+    #[error("The callback! directive for {full} pairs the parameter {parameter}, which a call leaving out the {left_out} does not pass, with one that call passes. autocxx generates no such form; pass every argument to {full}.")]
+    OmittedArgumentIsPairedByCallback {
+        full: String,
+        parameter: String,
+        left_out: String,
+    },
     #[error("The returns_borrow_from! directive for {full} names the parameter {parameter}, which a call leaving out the {left_out} does not pass. autocxx generates no such form; pass every argument to {full}.")]
     OmittedArgumentIsBorrowSource {
         full: String,
@@ -566,6 +589,8 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("This member of an overload set a base class declares is not inherited onto this class: {0}. autocxx calls an inherited member of an overload set only through a pointer to member typed with its exact C++ signature.")]
     InheritedOverloadInexact(String),
+    #[error("autocxx calls a member function of a class template instantiation only through a pointer typed with the member as the class template declares it, so that a specialization declaring it otherwise fails to compile rather than converting a value. It cannot write that type exactly: {0}.")]
+    InstantiationMemberInexact(String),
     #[error("This call operator shares its class with others, so autocxx calls it through a pointer typed with its own declaration, which a call by name could confuse with another through a default argument; and it cannot write that type exactly: {0}.")]
     OverloadedCallOperatorInexact(String),
     #[error("This function shares its name with others, so autocxx calls it through a pointer typed with its own declaration, which a call by name could confuse with another through a default argument; and it cannot write that type exactly: {0}.")]

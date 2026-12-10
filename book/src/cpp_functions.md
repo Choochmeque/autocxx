@@ -191,7 +191,33 @@ Constructors get `new_omit1` and so on, which construct the object however
 `new` would: `.within_unique_ptr()`, `.within_box()` or `moveit!`. An overload
 named `foo1` gives `foo1_omit1`. A doc comment on each form says which
 arguments it leaves out. The forms inherit everything else from the full
-function, `throws!` included.
+function. The directives which name it apply to each form as they apply to
+the function:
+
+- `throws!`: every form throws as the function does;
+- `returns_borrow_from!`: a form keeping the parameter it names returns a
+  borrow from that parameter, and a form leaving it out is not generated;
+- `callback!`: a form keeping the callback and its context takes one closure
+  for them, as the function does. A form leaving out both is generated
+  without the directive, there being nothing for it to apply to: C++
+  supplies the defaults for both. A form leaving out one but not the other is
+  not generated;
+- `block_functions!`: blocks the function and every form of it.
+
+A form is `unsafe` for what it takes, as any function is: `peek_omit1()` for
+`int peek(const int* p = nullptr)` is safe, since the pointer it leaves out
+is one C++ supplies. Without a `safety!` directive every form is `unsafe`.
+
+A function `autocxx` cannot bind because of a parameter with a default
+argument still gets the forms which leave that parameter out: for
+`Ring(hash_fn hash = &md5)`, where `hash_fn` has no binding, there is no
+`Ring::new` but there is `Ring::new_omit1()`. The note on the full function
+says why it was refused. A form keeping such a parameter is not generated,
+nor is a form returning a reference, since which argument it borrows from
+cannot be checked against the full function. A `callback!` directive naming
+such a function is obeyed by the forms which leave out what it was refused
+for and keep the callback and its context; where there is none, the
+directive is a build error, as for any function `autocxx` refuses.
 
 For a virtual function the defaults are the ones the class you call it on
 declares, as in C++: calling `scaled_omit1` on a `Shape` uses `Shape`'s
@@ -200,14 +226,24 @@ default even where the object is a `Square` whose override declares another.
 A form is left out, with a note in its place, where a C++ call leaving out
 those arguments might not reach the function:
 
-- another declaration of the same name accepts that many arguments, as
-  `f(uint32_t)` does beside `f(uint32_t, uint32_t = 2)`, so the call could
-  select it or be ambiguous. A class's copy and move constructors do not count
-  against its other constructors, since an argument of another type reaches
-  them only through a conversion;
+- another declaration of the same name accepts that many arguments of types
+  which may be the same, references and `const` aside, as `f(uint32_t)` does
+  beside `f(uint32_t, uint32_t = 2)`, so the call could select it or be
+  ambiguous. The form passes arguments of exactly the types the function
+  declares, so a declaration taking other types there loses to it, as it
+  would to a call written in C++: `Tok(char, bool = false)` and
+  `Tok(const std::string&, bool = false)` get `new_omit1` and `new1_omit1`,
+  each constructing through its own declaration. Integer types
+  count as one type, since two spellings may name the same type on some
+  platform. A declaration whose parameter types `autocxx` could not convert
+  counts as taking any type, and one which binds by reference an argument
+  whose type may be the same could make the call ambiguous, so both withhold
+  the form too. The note names both C++ declarations;
 - the name also belongs to a function template, a using-declaration or a
   declaration `autocxx` was not told about, whose parameters it cannot see;
-- a `returns_borrow_from!` directive names a parameter the form leaves out.
+- a `returns_borrow_from!` directive names a parameter the form leaves out;
+- a `callback!` directive pairs a parameter the form leaves out with one it
+  keeps.
 
 A C++ function which already has a form's name keeps it, and the full
 function's doc comment says that form was not generated.

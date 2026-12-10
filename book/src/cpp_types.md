@@ -627,7 +627,11 @@ and binds the member functions its class template declares, so that an
 `ffi::Boba` can be made and asked to do things. `bindgen` tells `autocxx`
 nothing at all about a specialization, so that directive is you vouching for
 what it generates and your C++ compiler is the arbiter; see its documentation
-for what is claimed and for the members it cannot reach. A class deriving from
+for what is claimed and for the members it cannot reach. Each member is called
+through a pointer typed with the member as the class template declares it, so
+an instantiation which declares one otherwise - an explicit specialization, or
+one where a constraint leaves only another member of that name - fails the
+C++ build rather than converting the value or calling the other member. A class deriving from
 the instantiation gets those members and the constructor too; see
 [inherited member functions](#inherited-member-functions). Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
@@ -728,7 +732,12 @@ which the C++ compiler refuses if destroying the type needs the argument
 complete. An instantiation with a non-type or template template argument, such
 as `concrete!("Buffer<16>", Buf16)`, is generated under the chosen name and
 can be owned, but a signature using it stays unbound: bindgen cannot name such
-an instantiation in a signature.
+an instantiation in a signature. `instantiable!` gives such a type `new()`
+and the member functions of its class template whose signatures do not depend
+on a template parameter, such as `int32_t size() const`; one which does, such
+as `Buffer<N> twice() const`, is left out with a note. bindgen reports no
+member function of a class template with a template template parameter, so an
+instantiation of one gets none, and its documentation says so.
 
 These are refused, each with an error naming the directive:
 
@@ -755,8 +764,11 @@ What other directives take for such a type:
 * `instantiable!` takes the directive's text or the chosen name. Another
   spelling of the type names nothing. On a standard container or a map it
   asks for the container's own `new()`, and is refused where that is left
-  out (see [Changing a container](iteration.md#changing-a-container)). It has
-  no effect on any other instantiation autocxx names by all of its arguments;
+  out (see [Changing a container](iteration.md#changing-a-container)). It is
+  refused, with an error naming the directive, for any other instantiation
+  autocxx names by all of its arguments, which it reaches only by reference:
+  an instantiation of a class template with a type parameter no data member
+  uses, which bindgen drops, is one;
 * `iterable!` takes the C++ spelling or the chosen name;
 * `block!` and `movable!` take C++ names only: `block!` a template's or a
   class's, `movable!` a map's mapped class, which an instantiation is not;
@@ -978,6 +990,12 @@ named in `iterable!`.
 (`std::map` and `std::unordered_map` are different: their typedefs are Rust
 aliases of the one type. See [Maps](maps.md).)
 
+A typedef whose template arguments hold, at any depth, a template bindgen
+writes with none of its arguments is a Rust alias of the type the direct
+spelling gets. With libstdc++, `std::ostream` is one: bindgen writes
+`std::basic_ostream<char, std::char_traits<char>>` with a bare
+`std::char_traits`.
+
 A type autocxx binds its own way keeps that route however it is spelled:
 `std::vector<int, std::allocator<int>>` is a `CxxVector`. In a function's
 parameters and return type `std::basic_string<char>` is `std::string`, a
@@ -996,6 +1014,9 @@ These are refused, with an error saying why:
   has to be a builtin type, a pointer to a complete type or a complete class
   or enum declared public in a namespace or in a class which is not a
   template;
+* an instantiation holding a template bindgen writes with none of its
+  arguments where autocxx cannot name it by all of them: with libstdc++,
+  `std::wostream`, as no specialization is named by a `wchar_t` argument;
 * a template among the arguments, at any depth, which a use of its own would
   be refused for: one `block!` names, one named by a Rust keyword or
   `std::function`;
@@ -1169,6 +1190,19 @@ deleted is left out the same way where it is passed or returned by value; one
 whose destructor is only private may be destroyed by a container it befriends,
 so that is left to the C++ build.
 
+A `std::vector<T>` Rust owns, which is what a function returning one by value
+or a `std::unique_ptr<std::vector<T>>` hands over, needs `cxx`'s `CxxVector`
+support for `T`. The C++ behind it moves elements into and out of the vector
+and destroys them, so `autocxx` adds it for a class anyone may move and
+destroy without calling a `[[deprecated]]` member. A class which declares no
+move constructor counts as movable, as it does in C++, where its copy
+constructor is a public `T(const T&)` written out, or one C++ declares
+implicitly in a class which declares no destructor. For any other class
+such a function is left out with a note saying why. An abstract class is the
+exception: `cxx` gives it support of its own, which never moves an element.
+Taking or returning the vector by reference asks nothing of `T` and is still
+bound.
+
 Many of the special members may be overloaded in C++. This generally means
 adding `const` or `volatile` qualifiers or extra arguments with defaults.
 `autocxx` avoids using any overloaded special members because choosing which
@@ -1305,6 +1339,12 @@ instantiation of a partial specialization or from an explicit specialization
 or instantiation, whose members need not be the ones the template declares.
 Nor is anything bound from a standard library template. The members of a named base beside the instantiation
 are still not bound on `B`.
+
+The instantiation may have a non-type argument, as in `class P : public
+Point<2>` with `concrete!("Point<2>", Point2)`. `autocxx` then knows the
+instantiation only by the directive's text, which has to spell the base as C++
+does once aliases are followed and default arguments filled in, spacing aside:
+`Point< 2 >` names that base, while `Point<1 + 1>` or `Point<>` names none.
 
 `throws!` designates an inherited member under the instantiation's names,
 its typedefs included, and under `B`'s: `throws!("SA::f")` and
