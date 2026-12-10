@@ -92232,6 +92232,161 @@ fn test_instantiable_non_type_instantiation_binds_members() {
     );
 }
 
+/// Each member bound on an instantiation calls that very member: two of one
+/// name with different parameter types return different values, for a
+/// template with a type parameter and one with a non-type parameter.
+#[test]
+fn test_instantiation_members_call_the_declared_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct nti_TT {
+            T nti_t{};
+            int32_t nti_get(int32_t) const { return 1; }
+            double nti_get(double) const { return 2.5; }
+            static int32_t nti_stat(int32_t) { return 3; }
+        };
+        template <int N> struct nti_NT {
+            int32_t nti_v[N] = {0};
+            int32_t nti_get(int32_t) const { return 4; }
+            double nti_get(double) const { return 5.5; }
+            static int32_t nti_stat(int32_t) { return 6; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let t: cxx::UniquePtr<ffi::NtiTTInt> = ffi::NtiTTInt::new();
+            assert_eq!(t.nti_get(0), 1);
+            assert_eq!(t.nti_get1(0.0), 2.5);
+            assert_eq!(ffi::NtiTTInt::nti_stat(0), 3);
+            let n: cxx::UniquePtr<ffi::NtiNT2> = ffi::NtiNT2::new();
+            assert_eq!(n.nti_get(0), 4);
+            assert_eq!(n.nti_get1(0.0), 5.5);
+            assert_eq!(ffi::NtiNT2::nti_stat(0), 6);
+        },
+        quote! {
+            concrete!("nti_TT<int32_t>", NtiTTInt)
+            instantiable!("NtiTTInt")
+            concrete!("nti_NT<2>", NtiNT2)
+            instantiable!("NtiNT2")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An explicit specialization declares members of its own. One whose type
+/// differs from the primary template's is not bound with the primary's type:
+/// the C++ build fails rather than converting the value. A non-type
+/// parameter here.
+#[test]
+fn test_instantiable_explicit_specialization_of_non_type_template_does_not_convert() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> struct nti_ES { int32_t nti_value() const { return N; } };
+        template <> struct nti_ES<2> { double nti_value() const { return 2.75; } };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {
+            let e: cxx::UniquePtr<ffi::NtiES2> = ffi::NtiES2::new();
+            assert_eq!(e.nti_value(), 2);
+        },
+        quote! {
+            concrete!("nti_ES<2>", NtiES2)
+            instantiable!("NtiES2")
+        },
+        None,
+        &["CppBuild", "nti_value"],
+    );
+}
+
+/// As above, for a type parameter.
+#[test]
+fn test_instantiable_explicit_specialization_of_type_template_does_not_convert() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct nti_ET { T nti_t{}; int32_t nti_value() const { return 1; } };
+        template <> struct nti_ET<int32_t> { int32_t nti_t{}; double nti_value() const { return 2.75; } };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {
+            let e: cxx::UniquePtr<ffi::NtiETInt> = ffi::NtiETInt::new();
+            assert_eq!(e.nti_value(), 2);
+        },
+        quote! {
+            concrete!("nti_ET<int32_t>", NtiETInt)
+            instantiable!("NtiETInt")
+        },
+        None,
+        &["CppBuild", "nti_value"],
+    );
+}
+
+/// A member a constraint removes for this instantiation is not called as a
+/// sibling of the same name which remains: the C++ build fails.
+#[test]
+fn test_instantiable_constrained_member_does_not_reach_a_sibling() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> struct nti_CK {
+            int32_t nti_v[N] = {0};
+            int32_t nti_value(int32_t x) const requires (N > 2) { return x; }
+            double nti_value(double x) const { return x + 0.75; }
+        };
+    "};
+    run_test_expect_fail_with_error_modified(
+        "",
+        hdr,
+        quote! {
+            let c: cxx::UniquePtr<ffi::NtiCK2> = ffi::NtiCK2::new();
+            assert_eq!(c.nti_value(1), 1);
+        },
+        quote! {
+            concrete!("nti_CK<2>", NtiCK2)
+            instantiable!("NtiCK2")
+        },
+        make_cpp20_adder(),
+        "CppBuild",
+    );
+}
+
+/// An immediate member of an instantiation has no address to type a pointer
+/// with, so it is left out with a note; the rest of the instantiation binds.
+#[test]
+fn test_instantiable_consteval_member_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> struct nti_CE {
+            int32_t nti_v[N] = {0};
+            consteval int32_t nti_imm() const { return N; }
+            int32_t nti_run() const { return N + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c: cxx::UniquePtr<ffi::NtiCE2> = ffi::NtiCE2::new();
+            assert_eq!(c.nti_run(), 3);
+        },
+        quote! {
+            concrete!("nti_CE<2>", NtiCE2)
+            instantiable!("NtiCE2")
+        },
+        make_cpp20_adder(),
+        Some(make_string_finder(vec![
+            "only through a pointer typed with the member".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// `instantiable!` naming an instantiation which autocxx reaches only by
 /// reference - here because bindgen drops a type parameter no data member
 /// uses - is refused rather than accepted and dropped.
