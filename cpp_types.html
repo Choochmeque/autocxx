@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5665d43d.js";
+            window.path_to_searchindex_js = "searchindex-4debc598.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1069,6 +1069,11 @@ directly spelled container iterates with no directive; the typedef only once
 named in <code>iterable!</code>.
 (<code>std::map</code> and <code>std::unordered_map</code> are different: their typedefs are Rust
 aliases of the one type. See <a href="maps.html">Maps</a>.)</p>
+<p>A typedef whose template arguments hold, at any depth, a template bindgen
+writes with none of its arguments is a Rust alias of the type the direct
+spelling gets. With libstdc++, <code>std::ostream</code> is one: bindgen writes
+<code>std::basic_ostream&lt;char, std::char_traits&lt;char&gt;&gt;</code> with a bare
+<code>std::char_traits</code>.</p>
 <p>A type autocxx binds its own way keeps that route however it is spelled:
 <code>std::vector&lt;int, std::allocator&lt;int&gt;&gt;</code> is a <code>CxxVector</code>. In a function’s
 parameters and return type <code>std::basic_string&lt;char&gt;</code> is <code>std::string</code>, a
@@ -1086,6 +1091,9 @@ incomplete class, a non-type argument or a function type. Every argument
 has to be a builtin type, a pointer to a complete type or a complete class
 or enum declared public in a namespace or in a class which is not a
 template;</li>
+<li>an instantiation holding a template bindgen writes with none of its
+arguments where autocxx cannot name it by all of them: with libstdc++,
+<code>std::wostream</code>, as no specialization is named by a <code>wchar_t</code> argument;</li>
 <li>a template among the arguments, at any depth, which a use of its own would
 be refused for: one <code>block!</code> names, one named by a Rust keyword or
 <code>std::function</code>;</li>
