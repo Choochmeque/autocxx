@@ -77790,8 +77790,8 @@ fn test_noexcept_virtual_method_call_unaffected() {
 /// shape brings different generated code: a POD passed and returned by value, a
 /// non-POD with a constructor and methods behind `UniquePtr`, a `std::string`
 /// crossing in both directions, a `subclass!` with its peer and its
-/// `_methods` trait, a method taking a `std::ostream&`, which bindgen cannot
-/// lay out, and a base which is a class template instantiation with overloaded
+/// `_methods` trait, a method taking a class template with a virtual base,
+/// which bindgen cannot lay out, and a base which is a class template instantiation with overloaded
 /// members, which have no symbol, twice under one name in two namespaces.
 ///
 /// MAINTENANCE CONTRACT. A crate-level attribute holds the Rust written here to
@@ -77850,7 +77850,6 @@ fn test_generated_imports_survive_deny_unused_imports() {
 fn test_generated_code_is_warning_free() {
     let hdr = indoc! {"
         #include <cstdint>
-        #include <ostream>
         #include <string>
 
         struct Point {
@@ -77876,10 +77875,20 @@ fn test_generated_code_is_warning_free() {
         };
         inline uint32_t ask(const Observer& o) { return o.value(); }
 
+        template <typename T> class Sink {
+        public:
+            virtual ~Sink() {}
+            T last_;
+        };
+        template <typename T> class Stream : public virtual Sink<T> {
+        public:
+            void put(T value) { this->last_ = value; }
+        };
+        typedef Stream<char> CharStream;
         class Writer {
         public:
             Writer() {}
-            void write(std::ostream& out) const { out << 'w'; }
+            void write(CharStream& out) const { out.put('w'); }
         };
 
         template <int N> class Cells {
@@ -77976,13 +77985,12 @@ fn test_generated_code_carries_what_default_clippy_asks_for() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <memory>
-        #include <stdexcept>
         class Hidden;
         class Gauge {
         public:
             explicit Gauge(std::unique_ptr<Hidden> hidden);
             Gauge(uint32_t a, uint32_t b) : v_(a + b) {}
-            void reset() { if (v_ > 100) { throw std::runtime_error(\"too high\"); } v_ = 0; }
+            void reset() { if (v_ > 100) { throw v_; } v_ = 0; }
             void load(const uint32_t* from) { v_ = *from; }
             uint32_t value() const { return v_; }
         private:
