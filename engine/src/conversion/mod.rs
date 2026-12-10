@@ -221,6 +221,7 @@ impl<'a> BridgeConverter<'a> {
             }
         };
         strip_specialization_markers(&mut bindgen_mod);
+        let opaque_constants = parse::OpaqueTypedConstants::take_from(&mut bindgen_mod);
         iterable_probe::strip_from_bindgen_mod(&mut bindgen_mod, &iterable_probe_names);
         concrete_probes.strip_from_bindgen_mod(&mut bindgen_mod);
         let mut directive_names = concrete_probes
@@ -245,7 +246,8 @@ impl<'a> BridgeConverter<'a> {
                 // happen before parsing, which discards the hiding declaration.
                 let shadowed_types = find_shadowed_types(items);
                 // Parse the bindgen mod.
-                let parser = ParseBindgen::new(self.config, parse_callback_results);
+                let parser =
+                    ParseBindgen::new(self.config, parse_callback_results, &opaque_constants);
                 let parse::ParsedItems {
                     apis,
                     blocked_enums,

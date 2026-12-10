@@ -99623,14 +99623,8 @@ fn test_instantiation_bare_argument_unspelled_is_refused() {
 /// Functions taking a `std::ostream&` and a `std::ostringstream&`, whose
 /// typedefs a standard library may spell with a bare `char_traits` or
 /// `allocator` among the arguments of the instantiation.
-///
-/// Not run with the MSVC standard library: how it spells these typedefs for
-/// bindgen has not been established.
 #[test]
 fn test_standard_stream_reference_parameters() {
-    if cfg!(target_env = "msvc") {
-        return;
-    }
     let hdr = indoc! {"
         #include <cstdint>
         #include <memory>
@@ -99680,4 +99674,89 @@ fn test_standard_stream_reference_parameters() {
             None,
         );
     }
+}
+
+const OPAQUE_ALIAS_CONSTANTS: &str = indoc! {"
+    #include <cstdint>
+    struct oc_Flags {
+        using mask = short;
+        static constexpr mask alnum = 263;
+        static constexpr short plain = 7;
+        uint32_t x = 0;
+    };
+    inline uint32_t oc_value() { return 4; }
+"};
+
+/// A constant typed by an alias `opaque!` makes opaque has no value Rust can
+/// write: it is left out of its class's bindings, and its neighbour typed by
+/// the builtin still binds.
+#[test]
+fn test_constant_typed_by_an_opaque_alias_is_left_out() {
+    let rs = quote! {
+        assert_eq!(ffi::oc_Flags_plain, 7);
+        assert_eq!(ffi::oc_value(), 4);
+    };
+    run_test_ex(
+        "",
+        OPAQUE_ALIAS_CONSTANTS,
+        rs,
+        quote! {
+            opaque!("oc_Flags.*")
+            generate!("oc_Flags")
+            generate!("oc_Flags_plain")
+            generate!("oc_value")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The same constant asked for by name is refused.
+#[test]
+fn test_constant_typed_by_an_opaque_alias_is_refused_by_name() {
+    run_test_expect_fail_with_error_ex(
+        "",
+        OPAQUE_ALIAS_CONSTANTS,
+        quote! {},
+        quote! {
+            opaque!("oc_Flags.*")
+            generate!("oc_Flags_alnum")
+        },
+        "DidNotGenerateAnythingUsable(\"oc_Flags_alnum\", ConstantOfOpaqueType)",
+    );
+}
+
+/// The shape of MSVC's `std::_Ctype_constants_base`, which `std::ostream`
+/// reaches: a standard library detail autocxx makes opaque, holding constants
+/// typed by its own alias. Those constants are internal and left out; the
+/// enum-typed ones beside them are variables and unaffected. Declared in
+/// `std` because only a reserved name there meets autocxx's own opacity.
+#[test]
+fn test_constants_typed_by_a_standard_library_detail_alias() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace oc { enum class Kind : short { A = 1, B = 2 }; }
+        namespace std {
+        struct _Oc_constants_base {
+            using mask = short;
+            enum Shape : short { Round = 3, Square = 5 };
+            using kind = oc::Kind;
+            static constexpr mask alnum = 263;
+            static constexpr mask alpha = 259;
+            static constexpr Shape square = Square;
+            static constexpr kind b = oc::Kind::B;
+        };
+        }
+        namespace oc {
+        struct Refs { virtual ~Refs() {} uint32_t refs = 0; };
+        struct Facet : Refs, std::_Oc_constants_base { uint32_t n = 0; };
+        inline void put(Facet& f, uint32_t v) { f.n += v; }
+        inline uint32_t value() { return 4; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::oc::value(), 4);
+    };
+    run_test("", hdr, rs, &["oc::put", "oc::value"], &[]);
 }
