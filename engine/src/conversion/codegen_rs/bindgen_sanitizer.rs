@@ -234,84 +234,219 @@ use crate::types::{make_ident, Namespace, QualifiedName};
 /// Removes the declarations bindgen writes for functions with no symbol,
 /// such as the members of a class template: having no mangled name, each is
 /// given its own name, suffixed by the `generated_name_override` callback, as
-/// its `#[link_name]`. Overloads share that name, so the declarations say one
-/// symbol has several signatures (`clashing_extern_declarations`), and none of
-/// them names a symbol which exists. One which other bindgen output calls is
-/// kept.
+/// its `#[link_name]`. Overloads share that name, and so do like-named
+/// members in another namespace, so the declarations say one symbol has
+/// several signatures (`clashing_extern_declarations`), and none of them
+/// names a symbol which exists. One which other bindgen output names - by
+/// path from its own module or another, by import, or in a macro - is kept.
 pub(super) fn remove_placeholder_declarations(bindgen_mod: &mut ItemMod) {
-    fn is_placeholder(f: &syn::ForeignItemFn) -> bool {
-        f.attrs.iter().any(|attr| match &attr.meta {
-            syn::Meta::NameValue(syn::MetaNameValue {
-                path,
-                value:
-                    Expr::Lit(syn::ExprLit {
-                        lit: syn::Lit::Str(link_name),
-                        ..
-                    }),
-                ..
-            }) => {
-                path.is_ident("link_name")
-                    && link_name
-                        .value()
-                        .trim_start_matches('\u{1}')
-                        .ends_with("_bindgen_original")
-            }
-            _ => false,
-        })
+    let mut declared = HashSet::new();
+    placeholders_in(bindgen_mod, &mut Vec::new(), &mut declared);
+    if declared.is_empty() {
+        return;
     }
-    fn placeholders(item_mod: &ItemMod, found: &mut HashSet<String>) {
-        let Some((_, items)) = &item_mod.content else {
-            return;
-        };
-        for item in items {
-            match item {
-                Item::ForeignMod(foreign) => {
-                    for foreign_item in &foreign.items {
-                        if let syn::ForeignItem::Fn(f) = foreign_item {
-                            if is_placeholder(f) {
-                                found.insert(f.sig.ident.to_string());
-                            }
+    let names: HashSet<String> = declared.iter().map(|(_, name)| name.clone()).collect();
+    let mut used = HashSet::new();
+    uses_in(bindgen_mod, &mut Vec::new(), &names, &mut used);
+    remove_unused_placeholders(bindgen_mod, &mut Vec::new(), &used);
+}
+
+/// A function in a module, by the module's path within the bindgen module.
+type Scoped = (Vec<String>, String);
+
+fn is_placeholder(f: &syn::ForeignItemFn) -> bool {
+    f.attrs.iter().any(|attr| match &attr.meta {
+        syn::Meta::NameValue(syn::MetaNameValue {
+            path,
+            value:
+                Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(link_name),
+                    ..
+                }),
+            ..
+        }) => {
+            path.is_ident("link_name")
+                && link_name
+                    .value()
+                    .trim_start_matches('\u{1}')
+                    .ends_with("_bindgen_original")
+        }
+        _ => false,
+    })
+}
+
+fn placeholders_in(item_mod: &ItemMod, scope: &mut Vec<String>, found: &mut HashSet<Scoped>) {
+    let Some((_, items)) = &item_mod.content else {
+        return;
+    };
+    for item in items {
+        match item {
+            Item::ForeignMod(foreign) => {
+                for foreign_item in &foreign.items {
+                    if let syn::ForeignItem::Fn(f) = foreign_item {
+                        if is_placeholder(f) {
+                            found.insert((scope.clone(), f.sig.ident.to_string()));
                         }
                     }
                 }
-                Item::Mod(m) => placeholders(m, found),
-                _ => {}
+            }
+            Item::Mod(m) => {
+                scope.push(m.ident.to_string());
+                placeholders_in(m, scope, found);
+                scope.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The function a path written in `scope` names, as bindgen writes paths:
+/// relative to the module, through `self` and `super`, or from the `root`
+/// module every one of its modules imports.
+fn resolve(scope: &[String], segments: &[String]) -> Option<Scoped> {
+    let (name, modules) = segments.split_last()?;
+    let mut module = scope.to_vec();
+    for (i, segment) in modules.iter().enumerate() {
+        match segment.as_str() {
+            "self" => {}
+            "super" => {
+                module.pop()?;
+            }
+            "crate" | "" => return None,
+            "root" if i == 0 => module = vec![segment.clone()],
+            _ => module.push(segment.clone()),
+        }
+    }
+    Some((module, name.clone()))
+}
+
+fn uses_in(
+    item_mod: &mut ItemMod,
+    scope: &mut Vec<String>,
+    names: &HashSet<String>,
+    used: &mut HashSet<Scoped>,
+) {
+    struct Uses<'a> {
+        scope: &'a [String],
+        names: &'a HashSet<String>,
+        used: &'a mut HashSet<Scoped>,
+    }
+    impl Uses<'_> {
+        fn note(&mut self, segments: &[String]) {
+            let named = segments
+                .last()
+                .is_some_and(|last| self.names.contains(last));
+            if let Some(found) = resolve(self.scope, segments).filter(|_| named) {
+                self.used.insert(found);
+            }
+        }
+        fn note_tree(&mut self, prefix: &mut Vec<String>, tree: &UseTree) {
+            match tree {
+                UseTree::Path(path) => {
+                    prefix.push(path.ident.to_string());
+                    self.note_tree(prefix, &path.tree);
+                    prefix.pop();
+                }
+                UseTree::Name(name) => {
+                    prefix.push(name.ident.to_string());
+                    self.note(prefix);
+                    prefix.pop();
+                }
+                UseTree::Rename(rename) => {
+                    prefix.push(rename.ident.to_string());
+                    self.note(prefix);
+                    prefix.pop();
+                }
+                // Everything the module holds may be reached through the glob.
+                UseTree::Glob(_) => {
+                    for name in self.names {
+                        prefix.push(name.clone());
+                        let found = resolve(self.scope, prefix);
+                        prefix.pop();
+                        if let Some(found) = found {
+                            self.used.insert(found);
+                        }
+                    }
+                }
+                UseTree::Group(group) => {
+                    for tree in &group.items {
+                        self.note_tree(prefix, tree);
+                    }
+                }
+            }
+        }
+        fn note_tokens(&mut self, tokens: TokenStream) {
+            for tree in tokens {
+                match tree {
+                    TokenTree::Ident(ident) if self.names.contains(&ident.to_string()) => {
+                        self.used.insert((self.scope.to_vec(), ident.to_string()));
+                    }
+                    TokenTree::Group(group) => self.note_tokens(group.stream()),
+                    _ => {}
+                }
             }
         }
     }
-    fn remove(item_mod: &mut ItemMod, unused: &HashSet<String>) {
-        let Some((_, items)) = &mut item_mod.content else {
-            return;
-        };
-        for item in items {
-            match item {
-                Item::ForeignMod(foreign) => foreign.items.retain(|foreign_item| {
-                    !matches!(foreign_item, syn::ForeignItem::Fn(f)
-                        if is_placeholder(f) && unused.contains(&f.sig.ident.to_string()))
-                }),
-                Item::Mod(m) => remove(m, unused),
-                _ => {}
-            }
+    impl syn::visit_mut::VisitMut for Uses<'_> {
+        fn visit_path_mut(&mut self, path: &mut Path) {
+            let segments: Vec<String> = path
+                .segments
+                .iter()
+                .map(|seg| seg.ident.to_string())
+                .collect();
+            self.note(&segments);
+            syn::visit_mut::visit_path_mut(self, path);
         }
+        fn visit_item_use_mut(&mut self, item: &mut syn::ItemUse) {
+            self.note_tree(&mut Vec::new(), &item.tree);
+        }
+        fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+            self.note_tokens(mac.tokens.clone());
+            syn::visit_mut::visit_macro_mut(self, mac);
+        }
+        // Declarations are not uses, and each module is its own scope.
+        fn visit_item_foreign_mod_mut(&mut self, _: &mut syn::ItemForeignMod) {}
+        fn visit_item_mod_mut(&mut self, _: &mut ItemMod) {}
     }
 
-    let mut found = HashSet::new();
-    placeholders(bindgen_mod, &mut found);
-    if found.is_empty() {
+    let Some((_, items)) = &mut item_mod.content else {
         return;
-    }
-    // Each is named once by its own declaration; any further mention is a use.
-    let mut mentions: HashMap<String, usize> = HashMap::new();
-    for word in bindgen_mod.to_token_stream().to_string().split_whitespace() {
-        if found.contains(word) {
-            *mentions.entry(word.to_string()).or_default() += 1;
+    };
+    for item in items {
+        if let Item::Mod(m) = item {
+            scope.push(m.ident.to_string());
+            uses_in(m, scope, names, used);
+            scope.pop();
+        } else {
+            syn::visit_mut::VisitMut::visit_item_mut(&mut Uses { scope, names, used }, item);
         }
     }
-    let unused: HashSet<String> = found
-        .into_iter()
-        .filter(|name| mentions.get(name).is_none_or(|&count| count <= 1))
-        .collect();
-    remove(bindgen_mod, &unused);
+}
+
+fn remove_unused_placeholders(
+    item_mod: &mut ItemMod,
+    scope: &mut Vec<String>,
+    used: &HashSet<Scoped>,
+) {
+    let Some((_, items)) = &mut item_mod.content else {
+        return;
+    };
+    for item in items {
+        match item {
+            Item::ForeignMod(foreign) => foreign.items.retain(|foreign_item| match foreign_item {
+                syn::ForeignItem::Fn(f) if is_placeholder(f) => {
+                    used.contains(&(scope.clone(), f.sig.ident.to_string()))
+                }
+                _ => true,
+            }),
+            Item::Mod(m) => {
+                scope.push(m.ident.to_string());
+                remove_unused_placeholders(m, scope, used);
+                scope.pop();
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Remove type aliases in the bindgen mod (recursively) which refer
@@ -1729,12 +1864,12 @@ mod tests {
         count
     }
 
-    #[test]
-    fn declarations_of_functions_with_no_symbol_are_removed_unless_called() {
-        let mut m: ItemMod = parse_quote! {
+    fn placeholder_mod(extra_a: TokenStream, extra_b: TokenStream) -> ItemMod {
+        parse_quote! {
             mod bindgen {
                 pub mod root {
-                    pub mod n {
+                    pub mod a {
+                        use self::super::super::root;
                         unsafe extern "C" {
                             #[link_name = "\u{1}data_bindgen_original"]
                             pub fn Cells_data_bindgen_original(this: *mut u8) -> *mut u32;
@@ -1744,27 +1879,90 @@ mod tests {
                             pub fn Cells_data_bindgen_original1(this: *const u8) -> *const u32;
                         }
                         unsafe extern "C" {
-                            #[link_name = "\u{1}size_bindgen_original"]
-                            pub fn Cells_size_bindgen_original(this: *const u8) -> u32;
-                        }
-                        unsafe extern "C" {
-                            #[link_name = "\u{1}_ZN1n4Pair5firstEv"]
+                            #[link_name = "\u{1}_ZN1a4Pair5firstEv"]
                             pub fn Pair_first_bindgen_original(this: *const u8) -> u32;
                         }
-                        impl Cells {
-                            pub unsafe fn size(&self) -> u32 {
-                                Cells_size_bindgen_original(self)
-                            }
+                        #extra_a
+                    }
+                    pub mod b {
+                        use self::super::super::root;
+                        unsafe extern "C" {
+                            #[link_name = "\u{1}data_bindgen_original"]
+                            pub fn Cells_data_bindgen_original(this: *mut u16) -> *mut u64;
                         }
+                        unsafe extern "C" {
+                            #[link_name = "\u{1}data_bindgen_original"]
+                            pub fn Cells_data_bindgen_original1(this: *const u16) -> *const u64;
+                        }
+                        #extra_b
                     }
                 }
             }
-        };
+        }
+    }
+
+    fn declared(m: &ItemMod) -> Vec<String> {
+        let mut found = HashSet::new();
+        let mut all = Vec::new();
+        placeholders_in(m, &mut Vec::new(), &mut found);
+        for (scope, name) in found {
+            all.push(format!("{}::{name}", scope.join("::")));
+        }
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn declarations_of_functions_with_no_symbol_are_removed_in_every_namespace() {
+        let mut m = placeholder_mod(TokenStream::new(), TokenStream::new());
         remove_placeholder_declarations(&mut m);
-        let out = m.to_token_stream().to_string();
-        assert!(!out.contains("fn Cells_data_bindgen_original"), "{out}");
-        assert!(out.contains("fn Cells_size_bindgen_original"), "{out}");
-        assert!(out.contains("fn Pair_first_bindgen_original"), "{out}");
+        assert!(declared(&m).is_empty(), "{:?}", declared(&m));
+        // A declaration with a real symbol stays.
+        assert!(m
+            .to_token_stream()
+            .to_string()
+            .contains("fn Pair_first_bindgen_original"));
+    }
+
+    #[test]
+    fn a_called_declaration_with_no_symbol_is_kept_in_its_own_namespace_only() {
+        let mut m = placeholder_mod(
+            quote::quote! {
+                impl Cells {
+                    pub unsafe fn data(&mut self) -> *mut u32 {
+                        Cells_data_bindgen_original(self)
+                    }
+                }
+            },
+            TokenStream::new(),
+        );
+        remove_placeholder_declarations(&mut m);
+        assert_eq!(declared(&m), vec!["root::a::Cells_data_bindgen_original"]);
+    }
+
+    #[test]
+    fn a_declaration_with_no_symbol_named_by_path_import_or_macro_is_kept() {
+        let mut m = placeholder_mod(
+            quote::quote! {
+                pub fn by_path() {
+                    unsafe { root::b::Cells_data_bindgen_original1(core::ptr::null()) };
+                }
+                pub use super::b::Cells_data_bindgen_original as Imported;
+            },
+            quote::quote! {
+                pub fn in_macro() {
+                    call!(Cells_data_bindgen_original1);
+                }
+            },
+        );
+        remove_placeholder_declarations(&mut m);
+        assert_eq!(
+            declared(&m),
+            vec![
+                "root::b::Cells_data_bindgen_original",
+                "root::b::Cells_data_bindgen_original1"
+            ]
+        );
     }
 
     #[test]
