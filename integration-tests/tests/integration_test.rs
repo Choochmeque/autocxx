@@ -78015,8 +78015,8 @@ fn test_generated_code_carries_what_default_clippy_asks_for() {
             ]),
             make_string_finder(vec![
                 "# [allow (clippy :: new_ret_no_self)] # [doc =".to_string(),
-                "\" # Safety\"".to_string(),
-                "`from` must be valid for every access made through it.".to_string(),
+                " # Safety\\n\\n Rust cannot check this function's requirements".to_string(),
+                "(raw pointer `from` included); the caller must meet them.".to_string(),
             ]),
             make_string_absence_finder(vec!["Result :: Ok (unsafe".to_string()]),
         ])),
