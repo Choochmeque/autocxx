@@ -78246,8 +78246,10 @@ fn test_noexcept_virtual_method_call_unaffected() {
 /// The header is a representative slice rather than a minimal one, because each
 /// shape brings different generated code: a POD passed and returned by value, a
 /// non-POD with a constructor and methods behind `UniquePtr`, a `std::string`
-/// crossing in both directions, and a `subclass!` with its peer and its
-/// `_methods` trait.
+/// crossing in both directions, a `subclass!` with its peer and its
+/// `_methods` trait, a method taking a class template with a virtual base,
+/// which bindgen cannot lay out, and a base which is a class template instantiation with overloaded
+/// members, which have no symbol, twice under one name in two namespaces.
 ///
 /// MAINTENANCE CONTRACT. A crate-level attribute holds the Rust written here to
 /// the same standard as the Rust autocxx generates, so when this fails, read
@@ -78329,11 +78331,66 @@ fn test_generated_code_is_warning_free() {
             virtual ~Observer() {}
         };
         inline uint32_t ask(const Observer& o) { return o.value(); }
+
+        template <typename T> class Sink {
+        public:
+            virtual ~Sink() {}
+            T last_;
+        };
+        template <typename T> class Stream : public virtual Sink<T> {
+        public:
+            void put(T value) { this->last_ = value; }
+        };
+        typedef Stream<char> CharStream;
+        class Writer {
+        public:
+            Writer() {}
+            void write(CharStream& out) const { out.put('w'); }
+        };
+
+        template <int N> class Cells {
+        public:
+            Cells() { for (int i = 0; i < N; ++i) { cells_[i] = 0; } }
+            uint32_t* data() { return cells_; }
+            const uint32_t* data() const { return cells_; }
+            void clear() { cells_[0] = 0; }
+            void clear(uint32_t value) { cells_[0] = value; }
+        private:
+            uint32_t cells_[N];
+        };
+        class Pair : public Cells<2> {
+        public:
+            Pair() {}
+            uint32_t first() const { return data()[0]; }
+        };
+
+        namespace other {
+        template <int N> class Cells {
+        public:
+            Cells() { for (int i = 0; i < N; ++i) { cells_[i] = 1; } }
+            uint32_t* data() { return cells_; }
+            const uint32_t* data() const { return cells_; }
+            void clear() { cells_[0] = 1; }
+            void clear(uint32_t value) { cells_[0] = value; }
+        private:
+            uint32_t cells_[N];
+        };
+        class Pair : public Cells<3> {
+        public:
+            Pair() {}
+            uint32_t first() const { return data()[0]; }
+        };
+        }
     "};
     do_run_test(
         "",
         hdr,
         quote! {
+            let pair = ffi::Pair::new().within_unique_ptr();
+            assert_eq!(pair.first(), 0);
+            let other = ffi::other::Pair::new().within_unique_ptr();
+            assert_eq!(other.first(), 1);
+            let _writer = ffi::Writer::new().within_unique_ptr();
             let p = ffi::shift(ffi::Point { x: 1, y: 2 });
             assert_eq!(p.x, 2);
             let g = ffi::Greeter::new(3).within_unique_ptr();
@@ -78348,6 +78405,9 @@ fn test_generated_code_is_warning_free() {
             generate!("shift")
             generate!("Greeter")
             generate!("ask")
+            generate!("Writer")
+            generate!("Pair")
+            generate!("other::Pair")
             subclass!("Observer", MyObserver)
         },
         None,
@@ -78370,6 +78430,63 @@ fn test_generated_code_is_warning_free() {
         }),
     )
     .unwrap();
+}
+
+/// What clippy's default lints ask of generated code, which the suite builds
+/// with rustc alone: a throwing function returning `()` ends in `Ok(())`
+/// rather than passing the call's `()` to `Ok`, the stub left for a refused
+/// constructor allows the name `new`, a function taking a raw pointer has a
+/// `# Safety` section, and the module allows the lints C++ names trip.
+#[test]
+fn test_generated_code_carries_what_default_clippy_asks_for() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        class Hidden;
+        class Gauge {
+        public:
+            explicit Gauge(std::unique_ptr<Hidden> hidden);
+            Gauge(uint32_t a, uint32_t b) : v_(a + b) {}
+            void reset() { if (v_ > 100) { throw v_; } v_ = 0; }
+            void load(const uint32_t* from) { v_ = *from; }
+            uint32_t value() const { return v_; }
+        private:
+            uint32_t v_;
+        };
+    "};
+    let rs = quote! {
+        let mut g = ffi::Gauge::new1(2, 3).within_box();
+        assert_eq!(g.value(), 5);
+        assert!(g.as_mut().reset().is_ok());
+        assert_eq!(g.value(), 0);
+        let from = 7u32;
+        unsafe { g.as_mut().load(&from) };
+        assert_eq!(g.value(), 7);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("Gauge")
+            throws!("Gauge::reset")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![
+                quote! { ; ::core::result::Result::Ok(()) },
+                quote! { #[allow(clippy::should_implement_trait)] },
+                quote! { #[allow(clippy::upper_case_acronyms)] },
+            ]),
+            make_string_finder(vec![
+                "# [allow (clippy :: new_ret_no_self)] # [doc =".to_string(),
+                " # Safety\\n\\n Rust cannot check this function's requirements".to_string(),
+                "(raw pointer `from` included); the caller must meet them.".to_string(),
+            ]),
+            make_string_absence_finder(vec!["Result :: Ok (unsafe".to_string()]),
+        ])),
+        None,
+    );
 }
 
 /// The block a `UniquePtr` gives up when the caller moves out of it goes back

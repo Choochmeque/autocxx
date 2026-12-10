@@ -663,8 +663,15 @@ impl<'a> FnGenerator<'a> {
         // before it was attempted.
         let (call_body, ret_type) = if self.may_throw && !is_placement_return {
             // Qualified: the wrapper's module may hold a C++ function named `Ok`.
-            // A block where statements come before the call.
-            let wrapped_body = if has_statements {
+            // A block where statements come before the call. A call returning
+            // `()` is a statement, since `Ok(..)` around it passes a unit
+            // value (`clippy::unit_arg`).
+            let wrapped_body = if matches!(ret_type.as_ref(), ReturnType::Default) {
+                quote! {
+                    #call_body;
+                    ::core::result::Result::Ok(())
+                }
+            } else if has_statements {
                 quote! { ::core::result::Result::Ok({ #call_body }) }
             } else {
                 quote! { ::core::result::Result::Ok(#call_body) }
