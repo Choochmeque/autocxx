@@ -393,6 +393,8 @@ impl TakenNames {
 /// A form to analyse, with what deciding on it needs of the full function.
 struct Candidate {
     name: ApiName,
+    /// Whether the form leaves out everything a `callback!` directive pairs.
+    without_callback: bool,
     form: Box<FuncToConvert>,
     rust_name: String,
     /// The full function's name and kind, which a note is filed under.
@@ -464,12 +466,11 @@ impl FnAnalyzer<'_> {
                         self.omission_refusal(name, fun, analysis, kept, omitted, arities);
                     let (form_name, form) =
                         shortened(name, fun, analysis, &call, keep, omitted, &rust_name);
-                    if matches!(callback_parts(analysis, keep), CallbackParts::LeftOut) {
-                        self.forms_leaving_out_callbacks
-                            .insert(form_name.name.clone());
-                    }
+                    let without_callback =
+                        matches!(callback_parts(analysis, keep), CallbackParts::LeftOut);
                     candidates.push(Candidate {
                         name: form_name,
+                        without_callback,
                         form: Box::new(form),
                         rust_name,
                         full: (name.clone(), analysis.kind.clone()),
@@ -504,6 +505,7 @@ impl FnAnalyzer<'_> {
                 full_refused,
                 refusal,
                 overloads: question,
+                without_callback,
             } = candidate;
             if !full_refused {
                 if let Some(err) = refusal {
@@ -511,12 +513,14 @@ impl FnAnalyzer<'_> {
                     continue;
                 }
             }
+            self.analysing_form_without_callback = without_callback;
             let (analysis, name) = self.analyze_foreign_fn(
                 &name,
                 &form,
                 TypeConversionSophistication::Regular,
                 Some(rust_name.clone()),
             );
+            self.analysing_form_without_callback = false;
             // The full function's refusal stands for every form which keeps
             // what it was refused for. A reference it returns may borrow from
             // a parameter left out, which no directive could be checked

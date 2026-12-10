@@ -726,9 +726,10 @@ pub struct FnAnalyzer<'a> {
     /// under it already holds, by the function's API name: see
     /// [`Self::build_operator_rust_names`].
     withheld_comparison_operators: HashSet<QualifiedName>,
-    /// The forms leaving out default arguments which leave out every
-    /// parameter a `callback!` directive pairs, which it is not applied to.
-    forms_leaving_out_callbacks: HashSet<QualifiedName>,
+    /// Set while analysing a form leaving out default arguments which leaves
+    /// out every parameter a `callback!` directive pairs, which the directive
+    /// is not applied to.
+    analysing_form_without_callback: bool,
 }
 
 /// What one class's declaration says about where its members come from.
@@ -928,7 +929,7 @@ impl<'a> FnAnalyzer<'a> {
             parse_callback_results,
             operator_rust_names: HashMap::new(),
             withheld_comparison_operators: HashSet::new(),
-            forms_leaving_out_callbacks: HashSet::new(),
+            analysing_form_without_callback: false,
             bindgen_declarations: signature_check::bindgen_declaration_counts(
                 apis.iter().filter_map(|api| match api {
                     Api::Function { name, fun, .. } => Some((name, fun.as_ref())),
@@ -4972,20 +4973,19 @@ impl<'a> FnAnalyzer<'a> {
         {
             set_ignore_reason(ConvertErrorFromCpp::ConstevalFunction);
         }
-        let (callback_requests, callback_applied) =
-            if self.forms_leaving_out_callbacks.contains(&name.name) {
-                (Vec::new(), Ok(()))
-            } else {
-                self.apply_callback_directive(
-                    fun,
-                    &kind,
-                    &diagnostic_name,
-                    &directive_members,
-                    bads.is_empty(),
-                    &params,
-                    &mut param_details,
-                )
-            };
+        let (callback_requests, callback_applied) = if self.analysing_form_without_callback {
+            (Vec::new(), Ok(()))
+        } else {
+            self.apply_callback_directive(
+                fun,
+                &kind,
+                &diagnostic_name,
+                &directive_members,
+                bads.is_empty(),
+                &params,
+                &mut param_details,
+            )
+        };
         callback_applied.unwrap_or_else(&mut set_ignore_reason);
         if let Some(problem) = bads.into_iter().next() {
             match problem {
