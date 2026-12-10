@@ -67482,9 +67482,10 @@ fn test_instantiation_base_member_ill_formed_for_the_argument() {
 }
 
 /// A base defined by an explicit specialization has members of its own, so
-/// nothing is bound from it. The class says why. One instantiated from a
-/// partial specialization is one bindgen describes nothing of, so it keeps the
-/// note it had.
+/// nothing is bound from it, nor from one instantiated from a partial
+/// specialization, whose members are not the class template's. The class
+/// says why in each case. bindgen writes the second as a blob, so it is
+/// matched to its directive by how C++ spells it.
 #[test]
 fn test_instantiation_base_specializations_are_refused() {
     let hdr = indoc! {"
@@ -67514,9 +67515,7 @@ fn test_instantiation_base_specializations_are_refused() {
                 "are not bound, although an `instantiable!` directive names that \
                  instantiation: it is an explicit specialization or instantiation"
                     .to_string(),
-                "autocxx does not yet bind what a class inherits from a class template \
-                 instantiation."
-                    .to_string(),
+                "it is instantiated from a partial specialization".to_string(),
             ]),
             make_string_absence_finder(vec!["ib_BE_IbPU".to_string(), "ib_BP_IbPA".to_string()]),
         ])),
@@ -92476,6 +92475,385 @@ fn test_concrete_directive_with_non_type_arguments_leaves_signatures_unbound() {
     }
 }
 
+/// `instantiable!` on an instantiation of a class template with a template
+/// template parameter gives it a constructor, and says what it does not give
+/// it: bindgen reports none of that template's members.
+#[test]
+fn test_instantiable_template_template_instantiation_notes_missing_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct nti_Arg {};
+        template <template <class> class C> struct nti_Hold {
+            int32_t nti_v = 4;
+            int32_t nti_get() const { return nti_v; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h: cxx::UniquePtr<ffi::NtiHold> = ffi::NtiHold::new();
+            assert!(!h.is_null());
+        },
+        quote! {
+            concrete!("nti_Hold<nti_Arg>", NtiHold)
+            instantiable!("NtiHold")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "no member function of the class template".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// `instantiable!` on an instantiation of a class template with a non-type
+/// parameter binds the members whose signatures do not depend on a template
+/// parameter, of each kind, and leaves a note for each which does.
+#[test]
+fn test_instantiable_non_type_instantiation_binds_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> class nti_Pt {
+            double nti_x_[N] = {0};
+        public:
+            nti_Pt() {}
+            explicit nti_Pt(double v) { for (int i = 0; i < N; i++) { nti_x_[i] = v; } }
+            double nti_x(int32_t axis) const { return nti_x_[axis]; }
+            void nti_set(int32_t axis, double v) { nti_x_[axis] = v; }
+            static int32_t nti_dims() { return N; }
+            nti_Pt<N> nti_twice() const { nti_Pt<N> r; for (int i = 0; i < N; i++) { r.nti_x_[i] = 2 * nti_x_[i]; } return r; }
+            const double (&nti_raw() const)[N] { return nti_x_; }
+            void nti_fill(const double (&v)[N]) { for (int i = 0; i < N; i++) { nti_x_[i] = v[i]; } }
+            bool nti_same(const nti_Pt& other) const { return nti_x_[0] == other.nti_x_[0]; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut p: cxx::UniquePtr<ffi::NtiPt2> = ffi::NtiPt2::new();
+            p.pin_mut().nti_set(1, 2.5);
+            assert_eq!(p.nti_x(1), 2.5);
+            assert_eq!(ffi::NtiPt2::nti_dims(), 2);
+        },
+        quote! {
+            concrete!("nti_Pt<2>", NtiPt2)
+            instantiable!("NtiPt2")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "has a signature which mentions a template parameter".to_string()
+            ]),
+            make_string_absence_finder(
+                vec!["no member function of the class template".to_string()],
+            ),
+        ])),
+        None,
+    );
+}
+
+/// A class deriving from an instantiation of a class template with a non-type
+/// parameter gets the members bound on the instantiation once
+/// `instantiable!` names it, however the directive spaces its text and
+/// whether or not the base is written with its default argument.
+#[test]
+fn test_non_type_instantiation_base_gives_derived_class_its_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N = 2> class nti_KP {
+        protected:
+            double nti_p[N] = {0};
+        public:
+            double nti_at(int32_t i) const { return nti_p[i]; }
+            void nti_put(int32_t i, double v) { nti_p[i] = v; }
+            nti_KP<N> nti_same() const { return *this; }
+        };
+        class nti_Q2 : public nti_KP<2> {
+        public:
+            nti_Q2() {}
+            double nti_y() const { return nti_p[1]; }
+        };
+        class nti_Q2d : public nti_KP<> {
+        public:
+            nti_Q2d() {}
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut q = ffi::nti_Q2::new().within_unique_ptr();
+            q.pin_mut().nti_put(1, 4.5);
+            assert_eq!(q.nti_at(1), 4.5);
+            assert_eq!(q.nti_y(), 4.5);
+            let mut d = ffi::nti_Q2d::new().within_unique_ptr();
+            d.pin_mut().nti_put(0, 1.5);
+            assert_eq!(d.nti_at(0), 1.5);
+        },
+        quote! {
+            generate!("nti_Q2")
+            generate!("nti_Q2d")
+            concrete!("nti_KP< 2 >", NtiKP2)
+            instantiable!("NtiKP2")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "does not yet bind what a class inherits".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// Each member bound on an instantiation calls that very member: two of one
+/// name with different parameter types return different values, for a
+/// template with a type parameter and one with a non-type parameter.
+#[test]
+fn test_instantiation_members_call_the_declared_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct nti_TT {
+            T nti_t{};
+            int32_t nti_get(int32_t) const { return 1; }
+            double nti_get(double) const { return 2.5; }
+            static int32_t nti_stat(int32_t) { return 3; }
+        };
+        template <int N> struct nti_NT {
+            int32_t nti_v[N] = {0};
+            int32_t nti_get(int32_t) const { return 4; }
+            double nti_get(double) const { return 5.5; }
+            static int32_t nti_stat(int32_t) { return 6; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let t: cxx::UniquePtr<ffi::NtiTTInt> = ffi::NtiTTInt::new();
+            assert_eq!(t.nti_get(0), 1);
+            assert_eq!(t.nti_get1(0.0), 2.5);
+            assert_eq!(ffi::NtiTTInt::nti_stat(0), 3);
+            let n: cxx::UniquePtr<ffi::NtiNT2> = ffi::NtiNT2::new();
+            assert_eq!(n.nti_get(0), 4);
+            assert_eq!(n.nti_get1(0.0), 5.5);
+            assert_eq!(ffi::NtiNT2::nti_stat(0), 6);
+        },
+        quote! {
+            concrete!("nti_TT<int32_t>", NtiTTInt)
+            instantiable!("NtiTTInt")
+            concrete!("nti_NT<2>", NtiNT2)
+            instantiable!("NtiNT2")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An explicit specialization declares members of its own. One whose type
+/// differs from the primary template's is not bound with the primary's type:
+/// the C++ build fails rather than converting the value. A non-type
+/// parameter here.
+#[test]
+fn test_instantiable_explicit_specialization_of_non_type_template_does_not_convert() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> struct nti_ES { int32_t nti_value() const { return N; } };
+        template <> struct nti_ES<2> { double nti_value() const { return 2.75; } };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {
+            let e: cxx::UniquePtr<ffi::NtiES2> = ffi::NtiES2::new();
+            assert_eq!(e.nti_value(), 2);
+        },
+        quote! {
+            concrete!("nti_ES<2>", NtiES2)
+            instantiable!("NtiES2")
+        },
+        None,
+        &["CppBuild"],
+    );
+}
+
+/// As above, for a type parameter.
+#[test]
+fn test_instantiable_explicit_specialization_of_type_template_does_not_convert() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct nti_ET { T nti_t{}; int32_t nti_value() const { return 1; } };
+        template <> struct nti_ET<int32_t> { int32_t nti_t{}; double nti_value() const { return 2.75; } };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {
+            let e: cxx::UniquePtr<ffi::NtiETInt> = ffi::NtiETInt::new();
+            assert_eq!(e.nti_value(), 2);
+        },
+        quote! {
+            concrete!("nti_ET<int32_t>", NtiETInt)
+            instantiable!("NtiETInt")
+        },
+        None,
+        &["CppBuild"],
+    );
+}
+
+/// A member a constraint removes for this instantiation is not called as a
+/// sibling of the same name which remains: the C++ build fails.
+#[test]
+fn test_instantiable_constrained_member_does_not_reach_a_sibling() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> struct nti_CK {
+            int32_t nti_v[N] = {0};
+            int32_t nti_value(int32_t x) const requires (N > 2) { return x; }
+            double nti_value(double x) const { return x + 0.75; }
+        };
+    "};
+    run_test_expect_fail_with_error_modified(
+        "",
+        hdr,
+        quote! {
+            let c: cxx::UniquePtr<ffi::NtiCK2> = ffi::NtiCK2::new();
+            assert_eq!(c.nti_value(1), 1);
+        },
+        quote! {
+            concrete!("nti_CK<2>", NtiCK2)
+            instantiable!("NtiCK2")
+        },
+        make_cpp20_adder(),
+        "CppBuild",
+    );
+}
+
+/// An immediate member of an instantiation has no address to type a pointer
+/// with, so it is left out with a note; the rest of the instantiation binds.
+#[test]
+fn test_instantiable_consteval_member_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> struct nti_CE {
+            int32_t nti_v[N] = {0};
+            consteval int32_t nti_imm() const { return N; }
+            int32_t nti_run() const { return N + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c: cxx::UniquePtr<ffi::NtiCE2> = ffi::NtiCE2::new();
+            assert_eq!(c.nti_run(), 3);
+        },
+        quote! {
+            concrete!("nti_CE<2>", NtiCE2)
+            instantiable!("NtiCE2")
+        },
+        make_cpp20_adder(),
+        Some(make_string_finder(vec![
+            "only through a pointer typed with the member".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A base whose class template's parameter is `auto` is not matched by its
+/// value alone: `nti_AK<2L>` is not `nti_AK<2>`. The class keeps the note it
+/// had and builds.
+#[test]
+fn test_deduced_non_type_base_is_not_matched_by_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <auto N> struct nti_AK {
+            int32_t nti_v = 0;
+            int32_t nti_get() const { return nti_v; }
+        };
+        struct nti_AD : nti_AK<2L> { nti_AD() {} int32_t nti_own() const { return 1; } };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::nti_AD::new().within_unique_ptr();
+            assert_eq!(d.nti_own(), 1);
+        },
+        quote! {
+            generate!("nti_AD")
+            concrete!("nti_AK<2>", NtiAK2)
+            instantiable!("NtiAK2")
+        },
+        make_cpp17_adder(),
+        Some(make_string_finder(vec![
+            "does not yet bind what a class inherits".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// `instantiable!` naming an instantiation which autocxx reaches only by
+/// reference - here because bindgen drops a type parameter no data member
+/// uses - is refused rather than accepted and dropped.
+#[test]
+fn test_instantiable_on_completed_specialization_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> class nti_Unused {
+            int32_t nti_v = 3;
+        public:
+            int32_t nti_get() const { return nti_v; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            concrete!("nti_Unused<int>", NtiUnusedInt)
+            instantiable!("NtiUnusedInt")
+        },
+        None,
+        &["The 'instantiable' directive for 'NtiUnusedInt'"],
+    );
+}
+
+/// A signature naming a non-type instantiation through an alias in a class
+/// is refused with the cause that applies to it.
+#[test]
+fn test_non_type_instantiation_blob_names_its_cause() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> class nti_Vec { public: double nti_v[N] = {0}; };
+        class nti_P2 : public nti_Vec<2> {
+            using Base = nti_Vec<2>;
+        public:
+            nti_P2() {}
+            nti_P2(const Base& b) : Base(b) {}
+            double nti_first() const { return nti_v[0]; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let p = ffi::nti_P2::new().within_unique_ptr();
+            assert_eq!(p.nti_first(), 0.0);
+        },
+        quote! {
+            generate!("nti_P2")
+            concrete!("nti_Vec<2>", NtiVec2)
+        },
+        None,
+        Some(make_string_finder(vec![
+            "an instantiation of a class template with a non-type parameter".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// A directive naming an instantiation through an alias template which
 /// bindgen sees through names the type the alias template stands for.
 #[test]
@@ -97531,4 +97909,169 @@ fn test_pointer_template_arguments_make_distinct_types() {
         ],
         &["cp::Opt"],
     );
+}
+
+/// `Stream<char>` is `Stream<char, Traits<char>>`, and bindgen writes
+/// `Traits<char>` bare, as `Traits` makes no use of its parameter. A header's
+/// typedef of it names the same type as the direct spelling.
+#[test]
+fn test_instantiation_typedef_with_bare_argument() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        namespace sp {
+        template <class C> struct Traits { static int width() { return 1; } };
+        template <class C, class Tr = Traits<C>> class Stream {
+        public:
+            C last = 0;
+            Tr traits;
+            uint32_t count = 0;
+        };
+        typedef Stream<char> stream_t;
+        inline std::unique_ptr<stream_t> make() { return std::unique_ptr<stream_t>(new stream_t()); }
+        inline void put(stream_t& s, uint32_t v) { s.count += v; }
+        inline uint32_t written(const Stream<char>& s) { return s.count; }
+        template <class T> struct Wrap { T inner; };
+        typedef Wrap<Stream<char>> wrapped_t;
+        inline std::unique_ptr<wrapped_t> make_wrapped() { return std::unique_ptr<wrapped_t>(new wrapped_t()); }
+        inline uint32_t wrapped(const Wrap<Stream<char>>& w) { return w.inner.count + 1; }
+        }
+    "};
+    let rs = quote! {
+        let mut s = ffi::sp::make();
+        ffi::sp::put(s.pin_mut(), 3);
+        assert_eq!(ffi::sp::written(&s), 3);
+        assert_eq!(ffi::sp::wrapped(&ffi::sp::make_wrapped()), 1);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! {
+                generate!("sp::make")
+                generate!("sp::put")
+                generate!("sp::written")
+                generate!("sp::make_wrapped")
+                generate!("sp::wrapped")
+            },
+            builder_modifier,
+            Some(make_checks(vec![
+                Box::new(CppLineCount(&["typedef sp::Stream<"], 1)),
+                Box::new(CppLineCount(&["typedef sp::Wrap<"], 1)),
+                Box::new(CppLineCount(
+                    &["typedef sp::Stream<char, sp::Traits<char>> "],
+                    1,
+                )),
+            ])),
+            None,
+        );
+    }
+}
+
+/// An instantiation holding a bare argument whose arguments bindgen cannot
+/// spell, `Traits<wchar_t>`, is refused rather than named without them.
+#[test]
+fn test_instantiation_bare_argument_unspelled_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace sp {
+        template <class C> struct Traits { static int width() { return 1; } };
+        template <class C, class Tr = Traits<C>> class Stream {
+        public:
+            C last = 0;
+            Tr traits;
+            uint32_t count = 0;
+        };
+        typedef Stream<wchar_t> wstream_t;
+        inline void wput(wstream_t& s, uint32_t v) { s.count += v; }
+        inline void wput_direct(Stream<wchar_t>& s, uint32_t v) { s.count += v; }
+        inline uint32_t fine() { return 4; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::sp::fine(), 4);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! { generate_ns!("sp") },
+            builder_modifier,
+            Some(make_checks(vec![
+                make_error_finder("wput"),
+                make_error_finder("wput_direct"),
+            ])),
+            None,
+        );
+    }
+}
+
+/// Functions taking a `std::ostream&` and a `std::ostringstream&`, whose
+/// typedefs a standard library may spell with a bare `char_traits` or
+/// `allocator` among the arguments of the instantiation.
+///
+/// Not run with the MSVC standard library: how it spells these typedefs for
+/// bindgen has not been established.
+#[test]
+fn test_standard_stream_reference_parameters() {
+    if cfg!(target_env = "msvc") {
+        return;
+    }
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <ostream>
+        #include <sstream>
+        #include <string>
+        namespace os {
+        inline std::ostringstream& buffer() { static std::ostringstream b; return b; }
+        inline void write_number(std::ostream& out, uint32_t v) { out << v; }
+        inline void write_to_buffer(uint32_t v) { write_number(buffer(), v); }
+        inline std::string written() { return buffer().str(); }
+        inline std::unique_ptr<std::ostringstream> make_stream() {
+            return std::unique_ptr<std::ostringstream>(new std::ostringstream());
+        }
+        inline void write_to(std::ostringstream& out, uint32_t v) { write_number(out, v); }
+        inline std::string contents(const std::ostringstream& out) { return out.str(); }
+        inline std::ostream& as_ostream(std::ostringstream& out) { return out; }
+        }
+    "};
+    let rs = quote! {
+        ffi::os::write_to_buffer(42);
+        assert_eq!(ffi::os::written().to_str().expect("UTF-8"), "42");
+        let mut stream = ffi::os::make_stream();
+        ffi::os::write_to(stream.pin_mut(), 7);
+        ffi::os::write_number(ffi::os::as_ostream(stream.pin_mut()), 9);
+        assert_eq!(ffi::os::contents(&stream).to_str().expect("UTF-8"), "79");
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! {
+                generate!("os::write_number")
+                generate!("os::write_to_buffer")
+                generate!("os::written")
+                generate!("os::make_stream")
+                generate!("os::write_to")
+                generate!("os::contents")
+                generate!("os::as_ostream")
+            },
+            builder_modifier,
+            None,
+            None,
+        );
+    }
 }

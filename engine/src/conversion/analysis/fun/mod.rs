@@ -5755,6 +5755,30 @@ impl<'a> FnAnalyzer<'a> {
         // operator is always called so: overload resolution among a class's
         // own may be ambiguous, between `operator==(int)` and
         // `operator==(const int&)`.
+        let instantiation_member_signature = match &fun.synthetic_cpp {
+            // Refused already, with a reason of their own.
+            Some((CppFunctionBody::InstantiationMemberCall { .. }, _))
+                if fun.explicit_object || fun.is_volatile =>
+            {
+                None
+            }
+            Some((CppFunctionBody::InstantiationMemberCall { is_static, .. }, _)) => {
+                Some(if fun.is_consteval {
+                    Err("it is `consteval`, so its address may not be taken".to_string())
+                } else if !fun.default_calling_convention {
+                    Err("it is declared with a calling convention of its own".to_string())
+                } else if *is_static {
+                    receiverless_signature
+                        .clone()
+                        .ok_or_else(|| "autocxx could not convert its return type".to_string())
+                } else {
+                    member_signature
+                        .clone()
+                        .map_err(|inexact| inexact.to_string())
+                })
+            }
+            _ => None,
+        };
         let exact_overload_call = if !(overloaded || fun.comparison_operator.is_some())
             || fun.is_call_operator
             || fun.conversion_target.is_some()
@@ -5931,6 +5955,22 @@ impl<'a> FnAnalyzer<'a> {
                     Err(inexact) => set_ignore_reason(
                         ConvertErrorFromCpp::InheritedOverloadInexact(inexact.to_string()),
                     ),
+                }
+            }
+            if let Some((
+                CppFunctionBody::InstantiationMemberCall {
+                    signature: signature @ None,
+                    ..
+                },
+                _,
+            )) = &mut synthetic_cpp
+            {
+                match instantiation_member_signature {
+                    Some(Ok(exact)) => *signature = Some(Box::new(exact)),
+                    Some(Err(inexact)) => {
+                        set_ignore_reason(ConvertErrorFromCpp::InstantiationMemberInexact(inexact));
+                    }
+                    None => {}
                 }
             }
             let (payload, cpp_function_kind) = match synthetic_cpp {
@@ -9013,24 +9053,22 @@ fn template_member_function(
         self_ty: Some(self_ty.clone()),
         synthesized_this_type: None,
         add_to_trait: None,
-        // The receiver is the class which declares the member, so the shim
-        // calls it by name on the receiver. A static member is named through
-        // the class instead, which is what the `StaticMethodCall` body writes.
-        synthetic_cpp: Some(if is_static {
-            (
-                CppFunctionBody::StaticMethodCall(
-                    self_ty.get_namespace().clone(),
-                    self_ty.get_final_ident(),
-                    cpp_name.to_effective_name(),
-                ),
-                CppFunctionKind::Function,
-            )
-        } else {
-            (
-                CppFunctionBody::FunctionCall(Namespace::new(), cpp_name.to_effective_name()),
-                CppFunctionKind::Method,
-            )
-        }),
+        // Through a pointer typed with the declaration the class template
+        // makes, so that a specialization declaring the member otherwise
+        // fails to compile: a call by name would convert.
+        synthetic_cpp: Some((
+            CppFunctionBody::InstantiationMemberCall {
+                class: self_ty.clone(),
+                method: cpp_name.to_effective_name(),
+                is_static,
+                signature: None,
+            },
+            if is_static {
+                CppFunctionKind::Function
+            } else {
+                CppFunctionKind::Method
+            },
+        )),
         is_deleted: member.explicitness,
         deprecation: member.deprecation.clone(),
         // bindgen reports a class template's members through a callback of its

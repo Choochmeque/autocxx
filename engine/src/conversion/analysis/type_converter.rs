@@ -1695,6 +1695,16 @@ impl<'a> TypeConverter<'a> {
         Ok(())
     }
 
+    /// A template among the arguments of `typ`, at any depth, which bindgen
+    /// dropped every parameter of and so wrote bare, naming no type in C++.
+    fn bare_dropping_template_within(&self, typ: &TypePath) -> Option<QualifiedName> {
+        nested_bindgen_paths(typ)
+            .into_iter()
+            .filter(|path| path.path.segments.iter().all(|s| s.arguments.is_empty()))
+            .map(|path| QualifiedName::from_type_path(&path))
+            .find(|qn| !known_types().is_known_type(qn) && self.dropping_templates.contains_key(qn))
+    }
+
     /// Whether C++ has no spelling for `name`, written as a template argument:
     /// bindgen defined the name twice or wrote it with a template parameter
     /// it does not declare, or a class template encloses it.
@@ -2077,6 +2087,17 @@ impl<'a> TypeConverter<'a> {
                         name: argument,
                         reason: Box::new(ConvertErrorFromCpp::UnusedTemplateParam),
                     });
+                }
+                // So is any template bindgen dropped every parameter of:
+                // libstdc++'s `std::ostream` is written
+                // `basic_ostream<char, char_traits>`.
+                if !completed {
+                    if let Some(argument) = self.bare_dropping_template_within(&typ) {
+                        return Err(ConvertErrorFromCpp::ConcreteVersionOfIgnoredTemplate {
+                            name: argument,
+                            reason: Box::new(ConvertErrorFromCpp::UnusedTemplateParam),
+                        });
+                    }
                 }
                 // A map's arguments are checked where it is completed.
                 if !map {
