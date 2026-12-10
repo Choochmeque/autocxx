@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-7ee8120f.js";
+            window.path_to_searchindex_js = "searchindex-e28ecf2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1658,7 +1658,10 @@ and destroys them, so <code>autocxx</code> adds it for a class anyone may move a
 destroy without calling a <code>[[deprecated]]</code> member. A class which declares no
 move constructor counts as movable, as it does in C++, where its copy
 constructor is a public <code>T(const T&amp;)</code> written out, or one C++ declares
-implicitly in a class which declares no destructor. For any other class
+implicitly, which it deletes in a class declaring a move assignment operator.
+So a class declaring a destructor or a copy assignment operator and no other
+special member is movable where its bases and members can be copied. For any
+other class
 such a function is left out with a note saying why. An abstract class is the
 exception: <code>cxx</code> gives it support of its own, which never moves an element.
 Taking or returning the vector by reference asks nothing of <code>T</code> and is still
