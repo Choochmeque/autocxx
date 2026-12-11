@@ -32,9 +32,13 @@ for it. For those the answer comes from the first member. Two subobjects share
 an address only where one of them takes no room, which only an empty class
 subobject can, so a first member which cannot be one leaves no byte where the
 bases start for a base to hold data in. A member of arithmetic, enumeration,
-pointer, reference or non-empty array type qualifies; one of class type
-qualifies only where its own definition has data; one bindgen knows only by
-its layout does not. Nor does a bitfield, because the offset taken for its allocation unit is
+pointer, reference or non-empty array type qualifies. One of class type
+qualifies only where its definition shows data in it: a vtable pointer, a
+bitfield of non-zero width, a member or a base which qualifies itself. A
+member of empty type does not, since a `[[no_unique_address]]` one takes no
+room in the class holding it. Nor does a union, which an empty one can sit on
+top of a base's data as, nor a type bindgen knows only by its layout. Nor does
+a bitfield, because the offset taken for its allocation unit is
 its first bit rounded down to the unit's alignment: after `struct B { char c;
 }` a bitfield starts at bit 8 and its unit at 0, which would read as a base
 with no room. Where the evidence is missing the bases are left as they were.
@@ -100,10 +104,10 @@ index 62707e2..3e25430 100644
                  if !base.requires_storage(ctx) {
                      continue;
 diff --git a/codegen/mod.rs b/codegen/mod.rs
-index 47f74e5..3a00507 100644
+index 47f74e5..8b50788 100644
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -1701,6 +1701,125 @@ fn wrap_union_field_if_needed(
+@@ -1701,6 +1701,169 @@ fn wrap_union_field_if_needed(
      }
  }
  
@@ -155,32 +159,72 @@ index 47f74e5..3a00507 100644
 +}
 +
 +/// Whether a member of type `ty` is one which no other subobject can share an
-+/// address with. Only a class type can be a potentially-overlapping subobject
-+/// - a `[[no_unique_address]]` member - and only an empty one takes no room,
-+/// so anything but a class which could be empty qualifies.
-+fn cannot_share_its_address(ctx: &BindgenContext, ty: TypeId) -> bool {
++/// address with: one which holds data. Only a class type can be a
++/// potentially-overlapping subobject - a `[[no_unique_address]]` member - and
++/// only an empty one takes no room, so a class or union qualifies only where it
++/// is known to hold data.
++fn cannot_share_its_address(
++    ctx: &BindgenContext,
++    ty: TypeId,
++    visiting: &mut HashSet<ItemId>,
++) -> bool {
 +    let item = ty
 +        .into_resolver()
 +        .through_type_refs()
 +        .through_type_aliases()
 +        .resolve(ctx);
-+    match item.as_type().map(Type::kind) {
-+        Some(
-+            TypeKind::Int(..) |
-+            TypeKind::Float(..) |
-+            TypeKind::Complex(..) |
-+            TypeKind::Enum(..) |
-+            TypeKind::Pointer(..) |
-+            TypeKind::Reference(..) |
-+            TypeKind::NullPtr |
-+            TypeKind::Vector(..),
-+        ) => true,
-+        Some(TypeKind::Array(_, len)) => *len > 0,
-+        Some(TypeKind::Comp(..)) => {
-+            is_empty_class(ctx, ty, &mut HashSet::default()) == Some(false)
++    let Some(ty) = item.as_type() else {
++        return false;
++    };
++    match ty.kind() {
++        TypeKind::Int(..) |
++        TypeKind::Float(..) |
++        TypeKind::Complex(..) |
++        TypeKind::Enum(..) |
++        TypeKind::Pointer(..) |
++        TypeKind::Reference(..) |
++        TypeKind::NullPtr |
++        TypeKind::Vector(..) => true,
++        TypeKind::Array(_, len) => *len > 0,
++        TypeKind::Comp(info) => {
++            class_holds_data(ctx, item.id(), ty, info, visiting)
 +        }
 +        _ => false,
 +    }
++}
++
++/// Whether the class `info` is known to hold data: a vtable pointer, a bitfield
++/// of non-zero width, or a member or base which holds data itself. Not a
++/// member of a type which may be empty, which a `[[no_unique_address]]` member
++/// takes no room for, and not a union, whose members all start at its start.
++fn class_holds_data(
++    ctx: &BindgenContext,
++    id: ItemId,
++    ty: &Type,
++    info: &CompInfo,
++    visiting: &mut HashSet<ItemId>,
++) -> bool {
++    if info.kind() == CompKind::Union ||
++        info.is_forward_declaration() ||
++        info.is_opaque(ctx, &ty.layout(ctx)) ||
++        !visiting.insert(id)
++    {
++        return false;
++    }
++    let holds = info.has_own_virtual_method() ||
++        info.fields().iter().any(|field| match field {
++            Field::DataMember(data) => {
++                cannot_share_its_address(ctx, data.ty(), visiting)
++            }
++            Field::Bitfields(unit) => {
++                unit.bitfields().iter().any(|bitfield| bitfield.width() > 0)
++            }
++        }) ||
++        info.base_members()
++            .iter()
++            .any(|base| cannot_share_its_address(ctx, base.ty, visiting));
++    visiting.remove(&id);
++    holds
 +}
 +
 +/// Whether the bases of `comp` which would get a field hold no data at all,
@@ -202,7 +246,11 @@ index 47f74e5..3a00507 100644
 +    let first_member_takes_room = match comp.fields().first() {
 +        Some(Field::DataMember(data)) => {
 +            data.offset() == Some(bases_start * 8) &&
-+                cannot_share_its_address(ctx, data.ty())
++                cannot_share_its_address(
++                    ctx,
++                    data.ty(),
++                    &mut HashSet::default(),
++                )
 +        }
 +        Some(Field::Bitfields(..)) | None => false,
 +    };
@@ -229,7 +277,7 @@ index 47f74e5..3a00507 100644
  /// The item whose layout the Rust type written for a field actually has.
  ///
  /// Usually that is the type the field was declared with, but not when a
-@@ -3503,6 +3622,8 @@ impl CodeGenerator for CompInfo {
+@@ -3503,6 +3666,8 @@ impl CodeGenerator for CompInfo {
          // How many bytes the base classes occupy, where they had to become one
          // opaque field rather than a field each; see below.
          let mut opaque_bases = None;
@@ -238,7 +286,7 @@ index 47f74e5..3a00507 100644
  
          if !is_opaque {
              if item.has_vtable_ptr(ctx) {
-@@ -3613,6 +3734,19 @@ impl CodeGenerator for CompInfo {
+@@ -3613,6 +3778,19 @@ impl CodeGenerator for CompInfo {
                              );
                              Some(bytes)
                          }
@@ -258,7 +306,7 @@ index 47f74e5..3a00507 100644
                          None => {
                              warn!(
                                  "The target overlaps a member of \
-@@ -3640,6 +3774,7 @@ impl CodeGenerator for CompInfo {
+@@ -3640,6 +3818,7 @@ impl CodeGenerator for CompInfo {
              // nothing there either, its emitted fields being laid out at
              // offsets this tracker does not model.
              let bases_padding = if opaque_bases.is_none() &&
@@ -266,7 +314,7 @@ index 47f74e5..3a00507 100644
                  bases_end < declared_bases_end
              {
                  members_start
-@@ -3650,8 +3785,9 @@ impl CodeGenerator for CompInfo {
+@@ -3650,8 +3829,9 @@ impl CodeGenerator for CompInfo {
              };
  
              for base in self.base_members() {
@@ -278,7 +326,7 @@ index 47f74e5..3a00507 100644
                  // Reported before the skip below, which is the only mention a
                  // base with no storage would otherwise get anywhere.
                  // `through_type_refs` so that the id names what the field
-@@ -4560,7 +4696,13 @@ impl CodeGenerator for CompInfo {
+@@ -4560,7 +4740,13 @@ impl CodeGenerator for CompInfo {
                  self,
                  item,
                  &ty_for_impl,
