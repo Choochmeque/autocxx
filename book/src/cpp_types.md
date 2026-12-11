@@ -890,8 +890,10 @@ alike and collide; that can only happen in two modules or two crates.
 Write a `concrete!` directive in one block only: the same `concrete!` in two
 blocks defines the type's support twice, which GNU ld, lld and the MSVC linker
 reject. A class is the same: generate it in one block and import it into the
-others with `extern_cpp_type!`. [Maps](maps.md#two-include_cpp-blocks) says
-what a map over an imported class keeps.
+others with `extern_cpp_type!`. When blocks of one file, or of the files one
+`autocxx-gen` run reads, both generate a type, the build warns, naming the type,
+the blocks and the import. [Maps](maps.md#two-include_cpp-blocks) says what a
+map over an imported class keeps.
 
 A `#[cxx::bridge]` of your own names a `concrete!` type the same way:
 `type Boba = crate::ffi::Boba;`.
