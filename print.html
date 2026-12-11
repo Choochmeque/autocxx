@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e28ecf2e.js";
+            window.path_to_searchindex_js = "searchindex-37ec9e0d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1384,8 +1384,10 @@ alike and collide; that can only happen in two modules or two crates.</p>
 <p>Write a <code>concrete!</code> directive in one block only: the same <code>concrete!</code> in two
 blocks defines the type’s support twice, which GNU ld, lld and the MSVC linker
 reject. A class is the same: generate it in one block and import it into the
-others with <code>extern_cpp_type!</code>. <a href="#two-include_cpp-blocks">Maps</a> says
-what a map over an imported class keeps.</p>
+others with <code>extern_cpp_type!</code>. When blocks of one file, or of the files one
+<code>autocxx-gen</code> run reads, both generate a type, the build warns, naming the type,
+the blocks and the import. <a href="#two-include_cpp-blocks">Maps</a> says what a
+map over an imported class keeps.</p>
 <p>A <code>#[cxx::bridge]</code> of your own names a <code>concrete!</code> type the same way:
 <code>type Boba = crate::ffi::Boba;</code>.</p>
 <h3 id="templates-bindgen-writes-without-some-of-their-parameters"><a class="header" href="#templates-bindgen-writes-without-some-of-their-parameters">Templates bindgen writes without some of their parameters</a></h3>
