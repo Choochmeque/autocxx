@@ -1,6 +1,6 @@
-# autocxx — automatic safe interop between Rust and C++
+<p align="center"><img src="logo.svg" alt="The autocxx logo: a hexagon marked ++ as the hub of a gear" width="140" height="140"></p>
 
-<p align="center"><img src="logo.svg" alt="The autocxx logo: a hexagon marked ++ as the hub of a gear" width="120" height="120"></p>
+# autocxx: automatic safe interop between Rust and C++
 
 Welcome to `autocxx` and thank you for reading!
 
