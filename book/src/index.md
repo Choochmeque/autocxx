@@ -1,5 +1,7 @@
 # autocxx — automatic safe interop between Rust and C++
 
+<p align="center"><img src="logo.svg" alt="The autocxx logo: a hexagon marked ++ as the hub of a gear" width="120" height="120"></p>
+
 Welcome to `autocxx` and thank you for reading!
 
 Use `autocxx` if you have a large existing C++ codebase and you want to use its types and functions from Rust with maximal safety and minimal fuss.

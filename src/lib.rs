@@ -1,4 +1,5 @@
 #![doc = include_str!("../README.md")]
+#![doc(html_favicon_url = "https://autocxx.dev/apple-touch-icon.png")]
 #![cfg_attr(nightly, feature(unsize))]
 #![cfg_attr(nightly, feature(dispatch_from_dyn))]
 #![cfg_attr(nightly, feature(arbitrary_self_types))]

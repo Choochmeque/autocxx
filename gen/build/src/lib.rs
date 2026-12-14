@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+#![doc(html_favicon_url = "https://autocxx.dev/apple-touch-icon.png")]
 #![forbid(unsafe_code)]
 
 use autocxx_engine::{BuilderContext, RebuildDependencyRecorder};

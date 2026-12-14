@@ -13,6 +13,7 @@
 // `deny` rather than `forbid` so that `vendored_bindgen` can allow it back:
 // bindgen calls libclang and is full of `unsafe`. Nothing autocxx writes may
 // use it, which is what this is for, and `forbid` cannot be lifted per module.
+#![doc(html_favicon_url = "https://autocxx.dev/apple-touch-icon.png")]
 #![deny(unsafe_code)]
 #![cfg_attr(feature = "nightly", feature(doc_cfg))]
 
