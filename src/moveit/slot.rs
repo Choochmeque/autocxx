@@ -125,18 +125,35 @@ impl<'frame, T> Slot<'frame, T> {
     }
 
     /// Try to emplace `new` into this slot, returning a new, pinned [`MoveRef`].
+    ///
+    /// If `new` fails, [`TryNew`] guarantees it left nothing constructed: the
+    /// error is returned and the slot is left empty. If `new` panics, the
+    /// process aborts when the slot's storage goes out of scope, as it does
+    /// for any slot whose value was not destroyed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error `new` failed with.
     pub fn try_emplace<N: TryNew<Output = T>>(
         self,
         new: N,
     ) -> Result<Pin<MoveRef<'frame, T>>, N::Error> {
-        unsafe {
-            self.drop_flag.inc();
-            new.try_new(Pin::new_unchecked(self.ptr))?;
-            Ok(MoveRef::into_pin(MoveRef::new_unchecked(
-                self.ptr.assume_init_mut(),
-                self.drop_flag,
-            )))
+        // Raised before construction so that a panic inside `new` leaves it
+        // raised.
+        self.drop_flag.inc();
+        // SAFETY: the slot's storage is fresh and is never moved.
+        if let Err(e) = unsafe { new.try_new(Pin::new_unchecked(&mut *self.ptr)) } {
+            // `TryNew` leaves nothing constructed on `Err`, so there is
+            // nothing for a `MoveRef` to destroy and the flag goes back to
+            // dead.
+            self.drop_flag.dec_and_check_if_died();
+            return Err(e);
         }
+        // SAFETY: `try_new` returned `Ok`, so the storage is initialized, and
+        // the raised flag is handed to the `MoveRef` which will lower it.
+        Ok(MoveRef::into_pin(unsafe {
+            MoveRef::new_unchecked(self.ptr.assume_init_mut(), self.drop_flag)
+        }))
     }
 
     /// Converts this into a slot for a pinned `T`.
@@ -394,4 +411,46 @@ macro_rules! __moveit_slot {
   )*};
   (@tyof) => {_};
   (@tyof $ty:ty) => {$ty};
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use crate::moveit::new;
+    use crate::moveit::slot;
+
+    /// Counts how often a value is dropped.
+    struct CountsDrops<'a>(&'a Cell<usize>);
+
+    impl Drop for CountsDrops<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    #[test]
+    fn a_failed_try_emplace_returns_its_error_and_constructs_nothing() {
+        let drops = Cell::new(0);
+        {
+            slot!(storage: CountsDrops<'_>);
+            let outcome = storage.try_emplace(new::try_by(|| Err::<CountsDrops<'_>, _>("no")));
+            assert_eq!(outcome.err(), Some("no"));
+        }
+        assert_eq!(drops.get(), 0);
+    }
+
+    #[test]
+    fn a_successful_try_emplace_destroys_the_value_once() {
+        let drops = Cell::new(0);
+        {
+            slot!(storage);
+            let value = storage
+                .try_emplace(new::try_by(|| Ok::<_, &str>(CountsDrops(&drops))))
+                .expect("this constructor succeeds");
+            assert_eq!(drops.get(), 0);
+            drop(value);
+        }
+        assert_eq!(drops.get(), 1);
+    }
 }
