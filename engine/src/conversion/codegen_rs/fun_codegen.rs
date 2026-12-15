@@ -326,7 +326,7 @@ fn must_use_attr_if_impl_new(ret_type: &ReturnType) -> Option<Attribute> {
             #[must_use = "this is a recipe for constructing a C++ object, and constructs nothing until it is stored somewhere: finish it with .within_unique_ptr(), .within_box(), or the moveit! macro"]
         }),
         Some(Fallibility::Fallible) => Some(parse_quote! {
-            #[must_use = "this is a recipe for constructing a C++ object, and constructs nothing until it is stored somewhere: finish it with .try_within_unique_ptr(), .try_within_box(), or a stack_slot! and .try_emplace()"]
+            #[must_use = "this is a recipe for constructing a C++ object, and constructs nothing until it is stored somewhere: finish it with .try_within_unique_ptr(), .try_within_box(), or autocxx::moveit::slot! and .try_emplace()"]
         }),
     }
 }
@@ -763,7 +763,7 @@ impl<'a> FnGenerator<'a> {
     /// `size_unknown_in_rust` types are the exception, and hand back a
     /// [`cxx::UniquePtr`] instead of a recipe. A `New` recipe lets its holder
     /// choose the storage - `within_box`, `within_cpp_pin`, `moveit!`,
-    /// `stack_slot!` and `Box`/`Rc`/`Arc`'s own `emplace` all place the C++
+    /// `slot!` and `Box`/`Rc`/`Arc`'s own `emplace` all place the C++
     /// object in Rust storage - and that is only sound where the Rust type is
     /// the size of the C++ one. A concrete template instantiation and a
     /// subclass's C++ peer are both declared to cxx as a plain opaque type,
@@ -775,7 +775,7 @@ impl<'a> FnGenerator<'a> {
     ///
     /// Bounding autocxx's own helpers would not have done: `moveit` implements
     /// `Emplace` for `Box`, `Rc` and `Arc` itself, and `moveit!` and
-    /// `stack_slot!` are macros over `MaybeUninit`, so anything handing out a
+    /// `slot!` are macros over `MaybeUninit`, so anything handing out a
     /// `New` over a zero-sized type reaches all of those without passing
     /// through autocxx at all.
     fn generate_constructor_impl(

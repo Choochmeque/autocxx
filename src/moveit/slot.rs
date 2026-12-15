@@ -131,6 +131,19 @@ impl<'frame, T> Slot<'frame, T> {
     /// process aborts when the slot's storage goes out of scope, as it does
     /// for any slot whose value was not destroyed.
     ///
+    /// This is how a constructor which can fail - a `throws!` one in autocxx -
+    /// is run on the stack:
+    /// ```
+    /// use autocxx::moveit::{new, slot};
+    ///
+    /// fn make_one() -> Result<i32, std::num::TryFromIntError> {
+    ///     slot!(storage);
+    ///     let n = storage.try_emplace(new::try_from::<i32, i64>(42))?;
+    ///     Ok(*n)
+    /// }
+    /// # assert_eq!(make_one(), Ok(42));
+    /// ```
+    ///
     /// # Errors
     ///
     /// Returns the error `new` failed with.

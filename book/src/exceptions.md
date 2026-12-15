@@ -384,7 +384,7 @@ a fallible counterpart:
 | `.within_unique_ptr()` | `.try_within_unique_ptr()` | `Result<UniquePtr<T>, autocxx::Exception>` |
 | `.within_box()` | `.try_within_box()` | `Result<Pin<Box<T>>, autocxx::Exception>` |
 | `.within_cpp_pin()` | `.try_within_cpp_pin()` | `Result<CppPin<T>, autocxx::Exception>` |
-| `moveit! { let x = ...; }` | `stack_slot!(storage);` then `storage.try_emplace(...)` | `Result<Pin<MoveRef<T>>, autocxx::Exception>` |
+| `moveit! { let x = ...; }` | `autocxx::moveit::slot!(storage);` then `storage.try_emplace(...)` | `Result<Pin<MoveRef<T>>, autocxx::Exception>` |
 
 There is deliberately no `Result<impl New, _>`: that would decide whether
 construction failed before the constructor had run, whereas a C++ constructor
@@ -396,8 +396,9 @@ names differ rather than just the return types.
 
 `moveit!` reserves stack storage and constructs into it in a single `let`,
 which leaves nowhere for a failure to go. So the two halves are written
-separately, and the half which can fail is an ordinary expression which takes
-`?`:
+separately: `autocxx::moveit::slot!` reserves the storage, and its
+`try_emplace` constructs into it. That half is an ordinary expression which
+takes `?`:
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -427,7 +428,7 @@ include_cpp! {
 }
 
 fn graze() -> Result<u32, autocxx::Exception> {
-    autocxx::stack_slot!(storage);
+    autocxx::moveit::slot!(storage);
     let goat = storage.try_emplace(ffi::Goat::new(1))?;
     Ok(goat.horns())
 }
@@ -748,7 +749,7 @@ fn main() {
 
 A `throws!` constructor or a function returning a class by value works the
 same way. The `Err` of `try_within_unique_ptr()`, `try_within_box()`,
-`try_within_cpp_pin()` and a `stack_slot!`'s `try_emplace()` holds the copies.
+`try_within_cpp_pin()` and a stack slot's `try_emplace()` holds the copies.
 So does the `Err` of a subclass's `try_make_peer` and its `try_new_*`
 constructors, when the superclass constructor throws a registered class:
 
@@ -1037,7 +1038,7 @@ fn run() -> Result<u32, autocxx::Exception> {
   `throws!` constructor cannot be handed straight to a C++ function which takes
   its argument by value - the call would have nowhere to report a failure that
   happened while assembling its arguments. Construct the object first, with
-  `try_within_unique_ptr()` or a `stack_slot!`, and pass what you get with
+  `try_within_unique_ptr()` or a stack slot, and pass what you get with
   `as_mov` or `as_copy`.
 
 * **Performance**: Exception handling adds minimal runtime overhead - the
