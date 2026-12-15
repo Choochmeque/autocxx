@@ -188,8 +188,8 @@ fn write_minimal_rs_code(header: &str, demo_code_dir: &Path) {
 /// --workspace` gives no sign of which test it is sitting in, so on any machine
 /// that happens to have creduce installed the two reductions below added a
 /// minute and a half of apparent hang to every workspace run, and the
-/// `#[ignore]`d ones would add far more. They are opt-in instead. CI sets this
-/// in the same step that installs creduce, so the coverage is unchanged there.
+/// `#[ignore]`d ones would add far more. They are opt-in instead. CI's nightly
+/// and manually started runs set this in the step that installs creduce.
 const RUN_REDUCTIONS: &str = "AUTOCXX_RUN_REDUCTION_TESTS";
 
 /// Runs a reduction end to end. `label` names the test, and prefixes every
