@@ -10,6 +10,7 @@
 name = "autocxx-patch-check"
 version = "0.33.0"
 authors = ["Vladimir Pankratov <sollex.uz@gmail.com>"]
+license = "MIT OR Apache-2.0"
 edition = "2021"
 # CI plumbing for this repository, not something to release.
 publish = false

@@ -1,0 +1,55 @@
+# Licences, duplicate and wildcard dependencies, and where crates come from,
+# by cargo-deny against deny.toml. Known vulnerabilities are not checked here:
+# the audit workflow answers for the whole lockfile every night, and the
+# dependency review for what each pull request adds.
+name: Deny
+
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock, "**/Cargo.toml", deny.toml, .github/workflows/deny.yml]
+  # Keep this out of the required checks while the filter is here: a required
+  # check which a path filter skips stays pending for good.
+  pull_request:
+    paths: [Cargo.lock, "**/Cargo.toml", deny.toml, .github/workflows/deny.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  deny:
+    name: Deny
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      # Reads manifests and the lockfile only: no submodules, no build.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-deny@0.20.2
+          fallback: none
+      # `--workspace` because the root manifest is a package too: without it
+      # only that package's dependencies are walked.
+      - run: cargo deny --workspace check licenses bans sources
+
+  # Opens an issue while scheduled or main runs are red and closes it on the
+  # next green one. Manual and pull request runs are watched by whoever
+  # started them.
+  red-alarm:
+    needs: [deny]
+    if: always() && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/red-alarm.yml
+    with:
+      workflow-name: ${{ github.workflow }}
+      result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'skipped') && 'skipped' || 'success' }}

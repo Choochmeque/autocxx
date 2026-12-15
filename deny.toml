@@ -1,0 +1,53 @@
+# Copyright 2026 Vladimir Pankratov
+#
+# Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+# https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+# <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+# option. This file may not be copied, modified, or distributed
+# except according to those terms.
+
+# Policy for `cargo deny check licenses bans sources`, over the root
+# workspace's lockfile. Advisories are cargo-audit's, with its policy in
+# .cargo/audit.toml.
+
+[graph]
+# Optional dependencies ship to users who turn the features on.
+all-features = true
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+# Dev-dependencies too, here and for duplicates: they are in the lockfile.
+include-dev = true
+# The book's preprocessor only, which is never published.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "mdbook-core" },
+    { allow = ["MPL-2.0"], crate = "mdbook-preprocessor" },
+]
+
+[licenses.private]
+# Unpublished members are checked like the rest.
+ignore = false
+
+[bans]
+# Several majors of syn and others arrive through different dependents; each
+# goes away only when those move.
+multiple-versions = "warn"
+multiple-versions-include-dev = true
+wildcards = "deny"
+# Path dependencies between members carry no version where they are not
+# published.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
