@@ -65,6 +65,8 @@ pub enum ParseError {
     MultipleModsForDynamicDiscovery,
     #[error("a problem occurred while discovering C++ APIs used within the Rust: {0}")]
     Discovery(DiscoveryErr),
+    #[error("the subclass {0} is declared sync in one place and not in another: the subclass! directive and the #[subclass] attribute have to agree on sync")]
+    SubclassSyncMismatch(String),
 }
 
 /// Parse a Rust file, and spot any `include_cpp` macros within it.
@@ -100,6 +102,11 @@ fn parse_file_contents(
         auto_allowlist: bool,
         results: Vec<Segment>,
         extra_superclasses: Vec<Subclass>,
+        /// The `mod` path being walked, as `all_blocks_with_scopes` spells it.
+        scope: String,
+        /// Each `#[subclass]` attribute's scope and subclass, and whether it
+        /// says `sync`.
+        subclass_attr_modes: Vec<(String, syn::Ident, bool)>,
         discoveries: Discoveries,
     }
 
@@ -133,8 +140,14 @@ fn parse_file_contents(
                 }
                 Item::Mod(itm) => {
                     if let Some((_, items)) = itm.content {
+                        let scope = if self.scope.is_empty() {
+                            itm.ident.to_string()
+                        } else {
+                            format!("{}::{}", self.scope, itm.ident)
+                        };
                         let mut mod_state = Self {
                             auto_allowlist: self.auto_allowlist,
+                            scope,
                             ..Default::default()
                         };
                         let mod_path = match &mod_path {
@@ -149,6 +162,8 @@ fn parse_file_contents(
                             )?;
                         }
                         self.extra_superclasses.extend(mod_state.extra_superclasses);
+                        self.subclass_attr_modes
+                            .extend(mod_state.subclass_attr_modes);
                         self.discoveries.extend(mod_state.discoveries);
                         Segment::Mod(itm.ident, mod_state.results)
                     } else {
@@ -164,7 +179,13 @@ fn parse_file_contents(
                             .is_some_and(|seg| seg.ident == "is_subclass" || seg.ident == SUBCLASS)
                     });
                     if let Some(is_superclass_attr) = is_superclass_attr {
-                        if is_superclass_attr.meta.require_path_only().is_err() {
+                        if is_superclass_attr.meta.require_path_only().is_ok() {
+                            self.subclass_attr_modes.push((
+                                self.scope.clone(),
+                                its.ident.clone(),
+                                false,
+                            ));
+                        } else {
                             let subclass = its.ident.clone();
                             let args: SubclassAttrs =
                                 is_superclass_attr.parse_args().map_err(|e| {
@@ -173,6 +194,11 @@ fn parse_file_contents(
                                         &file_contents,
                                     ))
                                 })?;
+                            self.subclass_attr_modes.push((
+                                self.scope.clone(),
+                                subclass.clone(),
+                                args.sync,
+                            ));
                             if let Some(superclass) = args.superclass {
                                 if !self.auto_allowlist {
                                     return Err(
@@ -185,6 +211,7 @@ fn parse_file_contents(
                                 self.extra_superclasses.push(Subclass {
                                     superclass,
                                     subclass,
+                                    sync: args.sync,
                                 });
                             }
                         }
@@ -216,8 +243,10 @@ fn parse_file_contents(
     }
     let State {
         auto_allowlist,
+        scope: _,
         mut results,
         mut extra_superclasses,
+        subclass_attr_modes,
         mut discoveries,
     } = state;
 
@@ -282,10 +311,44 @@ fn parse_file_contents(
                 .append(&mut discoveries.extern_rust_types);
         }
     }
+    let mut scoped_blocks = Vec::new();
+    all_blocks_with_scopes(&results, "", &mut scoped_blocks);
+    for (scope, block) in scoped_blocks {
+        // A directive names the struct in the `mod` holding its block.
+        let attr_modes = subclass_attr_modes
+            .iter()
+            .filter(|(attr_scope, _, _)| *attr_scope == scope)
+            .map(|(_, id, sync)| (id, *sync));
+        check_sync_agreement(&block.get_config().subclasses, attr_modes)?;
+    }
     for block in all_blocks_mut(&mut results) {
         block.config.confirm_complete();
     }
     Ok(ParsedFile(results))
+}
+
+/// Refuses a subclass which the block's directives, or its `#[subclass]`
+/// attribute, declare `sync` in one place and not in another: the attribute
+/// decides the Rust half and the block the generated half, and the two
+/// cannot meet.
+fn check_sync_agreement<'a>(
+    subclasses: &'a [Subclass],
+    attr_modes: impl Iterator<Item = (&'a syn::Ident, bool)>,
+) -> Result<(), ParseError> {
+    let modes = subclasses
+        .iter()
+        .map(|sc| (&sc.subclass, sc.sync))
+        .chain(attr_modes);
+    let mut seen: HashMap<&syn::Ident, bool> = HashMap::new();
+    for (id, sync) in modes {
+        // An attribute on a struct no directive here names is about another
+        // block, or none.
+        let named_here = subclasses.iter().any(|sc| &sc.subclass == id);
+        if named_here && *seen.entry(id).or_insert(sync) != sync {
+            return Err(ParseError::SubclassSyncMismatch(id.to_string()));
+        }
+    }
+    Ok(())
 }
 
 /// A Rust file parsed by autocxx.
@@ -952,6 +1015,114 @@ mod tests {
 
     /// A `#[subclass]` struct is discovered wherever it sits, and reaches a
     /// block written inside a mod.
+    #[test]
+    fn sync_attribute_reaches_the_block() {
+        let src = r#"
+            autocxx::include_cpp! {
+                #include "a.h"
+                generate_all!()
+            }
+
+            #[autocxx::subclass::subclass(superclass("Observer"), sync)]
+            pub struct MyObserver;
+        "#;
+        let parsed = parse_file_contents(syn::parse_file(src).expect("syntax"), true, src)
+            .expect("sync subclass refused");
+        let config = parsed
+            .get_autocxxes()
+            .next()
+            .expect("no include_cpp! found")
+            .get_config();
+        assert!(config.is_sync_subclass("MyObserver"));
+    }
+
+    #[test]
+    fn sync_attribute_with_a_plain_directive_is_refused() {
+        let err = parse_err(
+            r#"
+            autocxx::include_cpp! {
+                #include "a.h"
+                subclass!("Observer", MyObserver)
+            }
+
+            #[autocxx::subclass::subclass(sync)]
+            pub struct MyObserver;
+        "#,
+        );
+        assert!(
+            matches!(&err, ParseError::SubclassSyncMismatch(name) if name == "MyObserver"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn plain_attribute_with_a_sync_directive_is_refused() {
+        for attr in ["#[autocxx::subclass::subclass]", "#[subclass(self_owned)]"] {
+            let src = format!(
+                r#"
+                autocxx::include_cpp! {{
+                    #include "a.h"
+                    subclass!("Observer", MyObserver, sync)
+                }}
+
+                {attr}
+                pub struct MyObserver;
+            "#
+            );
+            let err = parse_err(&src);
+            assert!(
+                matches!(&err, ParseError::SubclassSyncMismatch(name) if name == "MyObserver"),
+                "{attr}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_named_struct_in_another_mod_is_not_a_mismatch() {
+        let src = r#"
+            autocxx::include_cpp! {
+                #include "a.h"
+                subclass!("Observer", MyObserver, sync)
+            }
+
+            #[autocxx::subclass::subclass(sync)]
+            pub struct MyObserver;
+
+            mod other {
+                #[autocxx::subclass::subclass]
+                pub struct MyObserver;
+            }
+        "#;
+        parse_file_contents(syn::parse_file(src).expect("syntax"), false, src)
+            .expect("a struct in another mod was taken for the subclass");
+    }
+
+    #[test]
+    fn agreeing_sync_attribute_and_directive_are_accepted() {
+        let parsed = parse(
+            r#"
+            autocxx::include_cpp! {
+                #include "a.h"
+                subclass!("Observer", MyObserver, sync)
+                subclass!("Observer", Other)
+            }
+
+            #[autocxx::subclass::subclass(sync, self_owned)]
+            pub struct MyObserver;
+
+            #[autocxx::subclass::subclass]
+            pub struct Other;
+        "#,
+        );
+        let config = parsed
+            .get_autocxxes()
+            .next()
+            .expect("no include_cpp! found")
+            .get_config();
+        assert!(config.is_sync_subclass("MyObserver"));
+        assert!(!config.is_sync_subclass("Other"));
+    }
+
     #[test]
     fn subclass_beside_a_nested_block_is_accepted() {
         let src = r#"

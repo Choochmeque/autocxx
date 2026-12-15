@@ -706,10 +706,25 @@ impl Default for Allowlist {
     }
 }
 
-#[derive(Debug, Hash)]
+#[derive(Debug)]
 pub struct Subclass {
     pub superclass: String,
     pub subclass: Ident,
+    /// Whether the subclass may be shared between threads: `sync` in the
+    /// `subclass!` directive or the `#[subclass]` attribute.
+    pub sync: bool,
+}
+
+/// `sync` is hashed only when set, so a block with no `sync` subclass keeps
+/// the key it had before the flag existed.
+impl std::hash::Hash for Subclass {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.superclass.hash(state);
+        self.subclass.hash(state);
+        if self.sync {
+            self.sync.hash(state);
+        }
+    }
 }
 
 #[derive(Clone, Hash)]
@@ -1282,6 +1297,15 @@ impl IncludeCppConfig {
         uniquified.into_iter()
     }
 
+    /// Whether a `subclass!` directive or `#[subclass]` attribute marks the
+    /// subclass `id` as `sync`.
+    #[must_use]
+    pub fn is_sync_subclass(&self, id: &str) -> bool {
+        self.subclasses
+            .iter()
+            .any(|sc| sc.sync && sc.subclass == id)
+    }
+
     #[must_use]
     pub fn is_subclass_holder(&self, id: &str) -> bool {
         self.subclasses
@@ -1532,6 +1556,48 @@ mod parse_tests {
             quote::ToTokens::to_token_stream(&reparsed.rust_types[0]).to_string(),
             "super :: UsedFromCpp"
         );
+    }
+
+    #[test]
+    fn test_subclass_sync_argument() {
+        let config: IncludeCppConfig = parse_quote! {
+            subclass!("Listener", Plain)
+            subclass!("Listener", Shared, sync)
+        };
+        assert!(!config.subclasses[0].sync);
+        assert!(config.subclasses[1].sync);
+        assert!(!config.is_sync_subclass("Plain"));
+        assert!(config.is_sync_subclass("Shared"));
+        assert!(!config.is_sync_subclass("Unmentioned"));
+        let plain: IncludeCppConfig = parse_quote! {
+            subclass!("Listener", Plain)
+            subclass!("Listener", Shared)
+        };
+        assert_ne!(config.get_hash(), plain.get_hash());
+    }
+
+    #[test]
+    fn test_subclass_unknown_third_argument_rejected() {
+        let err = syn::parse2::<IncludeCppConfig>(quote::quote! {
+            subclass!("Listener", Shared, send)
+        })
+        .expect_err("a third argument other than sync was accepted")
+        .to_string();
+        assert!(err.contains("can only be sync"), "unhelpful error: {err}");
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn test_subclass_sync_reproduction_case_round_trips() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            subclass!("Listener", Plain)
+            subclass!("Listener", Shared, sync)
+        };
+        let reparsed: IncludeCppConfig =
+            syn::parse2(quote::ToTokens::to_token_stream(&config)).expect("reparse");
+        assert!(!reparsed.is_sync_subclass("Plain"));
+        assert!(reparsed.is_sync_subclass("Shared"));
     }
 
     /// Only `super` leads a path, and only at the front of one.

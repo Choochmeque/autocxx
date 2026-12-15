@@ -18,6 +18,9 @@ use syn::{
 pub struct SubclassAttrs {
     pub self_owned: bool,
     pub superclass: Option<String>,
+    /// Whether the subclass may be shared between threads: see
+    /// `autocxx::subclass::CppSubclassSync`.
+    pub sync: bool,
 }
 
 impl Parse for SubclassAttrs {
@@ -27,6 +30,7 @@ impl Parse for SubclassAttrs {
         while id.is_some() {
             match id {
                 Some(id) if id == "self_owned" => me.self_owned = true,
+                Some(id) if id == "sync" => me.sync = true,
                 Some(id) if id == "superclass" => {
                     let args;
                     syn::parenthesized!(args in input);
@@ -42,7 +46,7 @@ impl Parse for SubclassAttrs {
                 Some(id) => {
                     return Err(syn::Error::new_spanned(
                         id.into_token_stream(),
-                        "Expected self_owned or superclass",
+                        "Expected self_owned, superclass or sync",
                     ))
                 }
                 None => {}
@@ -54,5 +58,38 @@ impl Parse for SubclassAttrs {
             id = input.parse::<Option<Ident>>()?;
         }
         Ok(me)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SubclassAttrs;
+
+    fn parse(attrs: proc_macro2::TokenStream) -> syn::Result<SubclassAttrs> {
+        syn::parse2(attrs)
+    }
+
+    #[test]
+    fn sync_is_read_alongside_the_others() {
+        let attrs = parse(quote::quote! { superclass("Listener"), sync, self_owned })
+            .expect("attributes refused");
+        assert!(attrs.sync);
+        assert!(attrs.self_owned);
+        assert_eq!(attrs.superclass.as_deref(), Some("Listener"));
+    }
+
+    #[test]
+    fn sync_is_off_unless_named() {
+        let attrs = parse(quote::quote! { superclass("Listener") }).expect("attributes refused");
+        assert!(!attrs.sync);
+    }
+
+    #[test]
+    fn an_unknown_argument_names_the_known_ones() {
+        let err = parse(quote::quote! { send }).err().map(|e| e.to_string());
+        assert_eq!(
+            err.as_deref(),
+            Some("Expected self_owned, superclass or sync")
+        );
     }
 }

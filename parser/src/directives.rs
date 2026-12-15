@@ -707,9 +707,22 @@ impl Directive for Subclass {
         let superclass: syn::LitStr = args.parse()?;
         args.parse::<syn::token::Comma>()?;
         let subclass: syn::Ident = args.parse()?;
+        let sync = if args.parse::<Option<syn::token::Comma>>()?.is_some() {
+            let mode: syn::Ident = args.parse()?;
+            if mode != "sync" {
+                return Err(syn::Error::new(
+                    mode.span(),
+                    "the third argument of subclass! can only be sync",
+                ));
+            }
+            true
+        } else {
+            false
+        };
         config.subclasses.push(crate::config::Subclass {
             superclass: superclass.value(),
             subclass,
+            sync,
         });
         Ok(())
     }
@@ -722,8 +735,9 @@ impl Directive for Subclass {
         Box::new(config.subclasses.iter().map(|sc| {
             let superclass = &sc.superclass;
             let subclass = &sc.subclass;
+            let sync = sc.sync.then(|| quote! { , sync });
             quote! {
-                #superclass,#subclass
+                #superclass,#subclass #sync
             }
         }))
     }

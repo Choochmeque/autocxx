@@ -33,6 +33,7 @@ iterable="iterable!(\""
 # type path.
 concrete="concrete!(\""
 subclass="subclass!(\""
+subclass_sync=", sync)"
 extern_cpp_type="extern_cpp_type!(\""
 extern_cpp_opaque_type="extern_cpp_opaque_type!(\""
 
