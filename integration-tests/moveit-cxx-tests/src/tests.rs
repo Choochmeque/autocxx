@@ -54,6 +54,7 @@ mod ffi {
 
         fn ResetStatus();
         fn GetStatus() -> Status;
+        fn GetFooAllocationSize() -> usize;
     }
     // Ensures that cxx creates bindings for UniquePtr<Foo>
     // even though that isn't used in any of the above APIs.
@@ -302,4 +303,16 @@ fn test_move_from_up_complex() {
     assert!(foo2.GetA());
     drop(foo2);
     status_checker.assert_status(ffi::Status::Destructed);
+}
+
+#[test]
+fn test_unique_ptr_storage_is_the_size_of_the_type() {
+    let status_checker = StatusChecker::new();
+    let foo = UniquePtr::emplace(bindgenish::Foo::new());
+    status_checker.assert_status(ffi::Status::Initialized);
+    assert_eq!(
+        ffi::GetFooAllocationSize(),
+        std::mem::size_of::<bindgenish::Foo>()
+    );
+    drop(foo);
 }

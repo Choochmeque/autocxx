@@ -17,3 +17,4 @@
 #include "cxx_support_test_cpp.h"
 
 Status status = Status::Unallocated;
+size_t foo_allocation_size = 0;
