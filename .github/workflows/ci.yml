@@ -463,6 +463,29 @@ jobs:
           RUST_BACKTRACE: "1"
         run: bash .github/ci/test-shard.sh ${{matrix.shard}} ${{matrix.shards}} cargo -Z build-std test --target x86_64-unknown-linux-gnu -- --exclude autocxx-macro
 
+  # The autocxx crate's unit tests, which include autocxx::moveit's, and
+  # moveit's doctests, under Miri, which reports undefined behaviour in the
+  # unsafe code they run. Miri interprets Rust only, so the few tests which
+  # call into C++ are ignored under it (`cfg_attr(miri, ignore)`), and the
+  # crate is built without the C++ glue of its default feature.
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly
+          components: miri,rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo miri setup
+      - name: Unit tests under Miri
+        run: cargo miri test -p autocxx --no-default-features --lib
+      - name: moveit doctests under Miri
+        run: cargo miri test -p autocxx --no-default-features --doc -- moveit
+
   force-wrapper-generation:
     name: Test forcing wrapper generation (${{matrix.shard}}/${{matrix.shards}})
     needs: [plan]
@@ -666,6 +689,7 @@ jobs:
       - test-libclang
       - examples
       - sanitizer
+      - miri
       - force-wrapper-generation
       - clippy
       - outdated
