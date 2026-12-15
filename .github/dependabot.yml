@@ -13,6 +13,13 @@ updates:
     # Twice the default: the workspace has enough direct dependencies that
     # a cap of 5 left updates queued behind long-lived major-bump PRs.
     open-pull-requests-limit: 10
+    groups:
+      # Released together, and the build refuses a lockfile where they
+      # differ: one PR for both.
+      cxx:
+        patterns:
+          - 'cxx'
+          - 'cxx-gen'
 
   # Detached from the root workspace, with its own committed Cargo.lock.
   #
