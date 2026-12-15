@@ -70,6 +70,8 @@ autocxx-build = "0.31.0"
 miette = { version = "7", features = ["fancy"] }
 ```
 
+`miette` prints autocxx's build errors with the source they point at. It is optional: without it, return another error type such as `Box<dyn std::error::Error>` from `build.rs`.
+
 `build.rs`, which generates the bindings and compiles the C++ side:
 
 ```rust,ignore
