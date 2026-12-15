@@ -144,6 +144,9 @@ struct SuperclassTraitContents {
     /// superclass inherits which are no items of the traits, because no
     /// `override_inherited!` directive names them.
     inherited_left_out: Vec<String>,
+    /// Whether some Rust subclass of it is `sync`, which takes the
+    /// `_sync_methods` and `_sync_supers` traits as well.
+    has_sync_subclass: bool,
 }
 
 /// The Rust names of the methods which codegen will really emit, grouped by
@@ -1564,11 +1567,13 @@ impl<'a> RsCodeGenerator<'a> {
                     }
                 }
                 Api::Subclass {
+                    name,
                     superclass,
                     analysis,
-                    ..
                 } => {
                     if let Some(contents) = results.get_mut(superclass) {
+                        contents.has_sync_subclass |=
+                            self.config.is_sync_subclass(&name.id().to_string());
                         for method in &analysis.inherited_virtuals_left_out {
                             if !contents.inherited_left_out.contains(method) {
                                 contents.inherited_left_out.push(method.clone());
@@ -2225,9 +2230,33 @@ impl<'a> RsCodeGenerator<'a> {
         let cpp_id = full_cpp.get_final_ident();
         let mut global_items = Vec::new();
         let relinquish_ownership_call = sub.cpp_remove_ownership();
+        let sync = self.config.is_sync_subclass(&id.to_string());
+        let (subclass_trait, rust_peer_holder, peer_constructor_trait) = if sync {
+            (
+                make_ident("CppSubclassSync"),
+                make_ident("CppSubclassRustPeerHolderSync"),
+                make_ident("CppPeerConstructorSync"),
+            )
+        } else {
+            (
+                make_ident("CppSubclass"),
+                make_ident("CppSubclassRustPeerHolder"),
+                make_ident("CppPeerConstructor"),
+            )
+        };
         // Said about the peer type, because it is the peer's constructor which
         // the impl would have had to call.
         let peer_type_docs: Vec<Attribute> = match peer_constructor {
+            PeerConstructorImpl::LeftToAuthorBecauseFallible if sync => {
+                let note = format!(
+                    "autocxx has not written a `CppPeerConstructorSync` implementation for this \
+                     subclass, because a `throws!` directive names `{cpp_id}`'s constructor: it \
+                     hands back a `Result`, which is not what `make_peer` returns. Write the \
+                     `unsafe impl`, with `try_make_peer` calling `{cpp_id}::new` and `make_peer` \
+                     deciding what to do about an exception."
+                );
+                vec![parse_quote! { #[doc = #note] }]
+            }
             PeerConstructorImpl::LeftToAuthorBecauseFallible => {
                 let note = format!(
                     "autocxx has not written a `CppPeerConstructor` implementation for this \
@@ -2246,7 +2275,7 @@ impl<'a> RsCodeGenerator<'a> {
                 pub use cxxbridge::#cpp_id;
             },
             parse_quote! {
-                pub struct #holder(pub autocxx::subclass::CppSubclassRustPeerHolder<super::#id>);
+                pub struct #holder(pub autocxx::subclass::#rust_peer_holder<super::#id>);
             },
             parse_quote! {
                 impl autocxx::subclass::CppSubclassCppPeer for #cpp_id {
@@ -2262,8 +2291,17 @@ impl<'a> RsCodeGenerator<'a> {
                 fn #relinquish_ownership_call(self: &#cpp_id);
             },
         ];
+        if sync {
+            // SAFETY: the subclass is declared `sync`, which asserts that the
+            // superclass tolerates being used and destroyed on any thread.
+            output_mod_items.push(parse_quote! {
+                unsafe impl autocxx::subclass::CppSubclassCppPeerSync for #cpp_id {
+                    type Subclass = super::#id;
+                }
+            });
+        }
         if let Some(methods) = methods {
-            let supers = SubclassName::get_supers_trait_name(superclass).to_type_path();
+            let supers = SubclassName::supers_trait_name(superclass, sync).to_type_path();
             let methods_impls: Vec<ImplItem> = methods
                 .iter()
                 .zip(super_fn_names(methods))
@@ -2276,7 +2314,8 @@ impl<'a> RsCodeGenerator<'a> {
                     // that whatever the trait says a parameter is, the peer's
                     // own `_super` method is handed exactly that - and
                     // whatever the trait says the result is, this produces.
-                    let (params, param_names, ret) = Self::superclass_trait_method_signature(m);
+                    let (params, param_names, ret) =
+                        Self::superclass_trait_method_signature(m, sync);
                     let peer_fn = make_ident(match m.receiver_mutability {
                         ReceiverMutability::Const => "peer",
                         ReceiverMutability::Mutable => "peer_mut",
@@ -2289,22 +2328,26 @@ impl<'a> RsCodeGenerator<'a> {
                     // SAFETY: `Pin::into_inner_unchecked` asks that the peer not
                     // be moved out of. It isn't: the pointer goes straight to
                     // C++, which holds the peer as `*this`.
-                    let receiver: Expr = match (self.unsafe_policy, m.receiver_mutability) {
-                        (
-                            UnsafePolicy::ReferencesWrappedAllFunctionsSafe,
-                            ReceiverMutability::Const,
-                        ) => {
-                            parse_quote!(autocxx::CppRef::from_ptr(self.#peer_fn()))
-                        }
-                        (
-                            UnsafePolicy::ReferencesWrappedAllFunctionsSafe,
-                            ReceiverMutability::Mutable,
-                        ) => {
-                            parse_quote!(autocxx::CppMutRef::from_ptr(unsafe {
+                    let receiver: Expr = if sync {
+                        Self::sync_super_receiver(self.unsafe_policy, m.receiver_mutability)
+                    } else {
+                        match (self.unsafe_policy, m.receiver_mutability) {
+                            (
+                                UnsafePolicy::ReferencesWrappedAllFunctionsSafe,
+                                ReceiverMutability::Const,
+                            ) => {
+                                parse_quote!(autocxx::CppRef::from_ptr(self.#peer_fn()))
+                            }
+                            (
+                                UnsafePolicy::ReferencesWrappedAllFunctionsSafe,
+                                ReceiverMutability::Mutable,
+                            ) => {
+                                parse_quote!(autocxx::CppMutRef::from_ptr(unsafe {
                                 ::core::pin::Pin::into_inner_unchecked(self.#peer_fn())
                             } as *mut #cpp_path))
+                            }
+                            _ => parse_quote!(self.#peer_fn()),
                         }
-                        _ => parse_quote!(self.#peer_fn()),
                     };
                     let call = Self::binding_call_as_trait_return(
                         m,
@@ -2312,7 +2355,7 @@ impl<'a> RsCodeGenerator<'a> {
                     );
                     parse_quote! {
                         #unsafe_token fn #trait_super_method_name(#params) #ret {
-                            use autocxx::subclass::CppSubclass;
+                            use autocxx::subclass::#subclass_trait;
                             #call
                         }
                     }
@@ -2330,9 +2373,12 @@ impl<'a> RsCodeGenerator<'a> {
         if matches!(peer_constructor, PeerConstructorImpl::Generated) {
             // The peer's `new` allocates in C++ and hands back the pointer, so
             // this is the whole body - see `find_types_with_no_rust_storage`.
+            // The `sync` trait is unsafe: it returns the peer made with the
+            // holder it is given, as this does.
+            let unsafe_token: Option<syn::Token![unsafe]> = sync.then(|| parse_quote!(unsafe));
             output_mod_items.push(parse_quote! {
-                impl autocxx::subclass::CppPeerConstructor<#cpp_id> for super::#id {
-                    fn make_peer(&mut self, peer_holder: autocxx::subclass::CppSubclassRustPeerHolder<Self>) -> cxx::UniquePtr<#cpp_path> {
+                #unsafe_token impl autocxx::subclass::#peer_constructor_trait<#cpp_id> for super::#id {
+                    fn make_peer(&mut self, peer_holder: autocxx::subclass::#rust_peer_holder<Self>) -> cxx::UniquePtr<#cpp_path> {
                         #cpp_id :: new(peer_holder)
                     }
                 }
@@ -2351,7 +2397,7 @@ impl<'a> RsCodeGenerator<'a> {
         output_mod_items.push(parse_quote! {
             impl AsRef<#super_path> for super::#id {
                 fn as_ref(&self) -> &cxxbridge::#super_cxxxbridge_id {
-                    use autocxx::subclass::CppSubclass;
+                    use autocxx::subclass::#subclass_trait;
                     self.peer().#as_id()
                 }
             }
@@ -2360,7 +2406,7 @@ impl<'a> RsCodeGenerator<'a> {
         output_mod_items.push(parse_quote! {
             impl super::#id {
                 pub fn pin_mut(&mut self) -> ::core::pin::Pin<&mut cxxbridge::#super_cxxxbridge_id> {
-                    use autocxx::subclass::CppSubclass;
+                    use autocxx::subclass::#subclass_trait;
                     self.peer_mut().#as_mut_id()
                 }
             }
@@ -2399,10 +2445,24 @@ impl<'a> RsCodeGenerator<'a> {
         // reference - for the duration: releasing that reference runs Rust
         // destructors, and the peer must not be mid-exchange when they run.
         // `CppSubclassRustPeerHolder::unowned` states the whole invariant.
+        // A `sync` subclass's holder is never replaced: what is returned
+        // carries the strong reference away, and C++ drops it last. See
+        // `CppSubclassRustPeerHolderSync::release_ownership`.
+        // Unsafe for a `sync` subclass, whose contract it carries.
+        let (remaining, unsafe_token): (Expr, Option<syn::Token![unsafe]>) = if sync {
+            (
+                // SAFETY: only the peer calls this, giving up its ownership,
+                // and it drops the result last.
+                parse_quote!(unsafe { me.0.release_ownership() }),
+                Some(parse_quote!(unsafe)),
+            )
+        } else {
+            (parse_quote!(me.0.unowned()), None)
+        };
         global_items.push(parse_quote! {
             #[allow(non_snake_case)]
-            pub fn #remove_ownership(me: &#holder) -> Box<#holder> {
-                Box::new(#holder(me.0.unowned()))
+            pub #unsafe_token fn #remove_ownership(me: &#holder) -> Box<#holder> {
+                Box::new(#holder(#remaining))
             }
         });
         RsCodegenResult {
@@ -2418,10 +2478,41 @@ impl<'a> RsCodeGenerator<'a> {
                     pub type #holder;
                 },
                 parse_quote! {
-                    fn #remove_ownership(me: &#holder) -> Box<#holder>;
+                    #unsafe_token fn #remove_ownership(me: &#holder) -> Box<#holder>;
                 },
             ],
             ..Default::default()
+        }
+    }
+
+    /// The receiver through which a `sync` subclass's `_super` helper calls
+    /// its peer, from the `&self` every item of its traits takes.
+    fn sync_super_receiver(
+        unsafe_policy: &UnsafePolicy,
+        receiver_mutability: ReceiverMutability,
+    ) -> Expr {
+        match (unsafe_policy, receiver_mutability) {
+            (UnsafePolicy::ReferencesWrappedAllFunctionsSafe, ReceiverMutability::Const) => {
+                parse_quote!(autocxx::CppRef::from_ptr(CppSubclassSync::peer(self)))
+            }
+            (UnsafePolicy::ReferencesWrappedAllFunctionsSafe, ReceiverMutability::Mutable) => {
+                parse_quote!(autocxx::CppMutRef::from_ptr(
+                    CppSubclassSync::peer_holder(self).as_mut_ptr()
+                ))
+            }
+            (_, ReceiverMutability::Const) => parse_quote!(CppSubclassSync::peer(self)),
+            // SAFETY: the pinned reference lasts for the call alone, while
+            // other threads may hold references to the same peer. The peer is
+            // a cxx opaque type, zero-sized and `!Unpin`, so the reference
+            // covers no bytes, and C++ never moves the peer; what the method
+            // does to it concurrently is the thread safety declaring the
+            // subclass `sync` asserts. See
+            // `CppSubclassCppPeerHolderSync::as_mut_ptr`.
+            (_, ReceiverMutability::Mutable) => parse_quote!(unsafe {
+                ::core::pin::Pin::new_unchecked(
+                    &mut *CppSubclassSync::peer_holder(self).as_mut_ptr(),
+                )
+            }),
         }
     }
 
@@ -2476,7 +2567,8 @@ impl<'a> RsCodeGenerator<'a> {
             .and_then(TypeConversionPolicy::inverse_rust_return_conversion)
             .map(|(_, unwrap)| unwrap);
         let superclass_id = details.superclass.get_final_ident();
-        let methods_trait = SubclassName::get_methods_trait_name(&details.superclass);
+        let sync = self.config.is_sync_subclass(&subclass.id().to_string());
+        let methods_trait = SubclassName::methods_trait_name(&details.superclass, sync);
         let methods_trait = methods_trait.to_type_path();
         let (deref_ty, deref_call, borrow, mut_token) = match details.receiver_mutability {
             ReceiverMutability::Const => ("Deref", "deref", "try_borrow", None),
@@ -2505,18 +2597,34 @@ impl<'a> RsCodeGenerator<'a> {
         // whatever names C++ gave them: a parameter called the same as a
         // local here would be shadowed by it, and the local passed on in its
         // place.
-        let call: Expr = parse_quote! {
-            #methods_trait :: #method_name (
-                ::core::ops::#deref_ty::#deref_call(
-                    & #mut_token #holder.0
-                        .get()
-                        .expect(#destroy_panic_msg)
-                        .as_ref()
-                        .#borrow()
-                        .expect(#reentrancy_panic_msg)
-                ),
-                #args
-            )
+        let call: Expr = if sync {
+            // SAFETY: C++ passes its peer's `obs` field, which lives at least
+            // until the peer is destroyed, and does not destroy the peer
+            // during the call. The reference made from it ends once the weak
+            // reference is upgraded; the `Arc` this yields keeps the object
+            // alive for the call, and dropping it at the end may destroy the
+            // object, the peer and the holder in turn.
+            parse_quote! {
+                #methods_trait :: #method_name (
+                    &*unsafe { (*#holder).0.get() }
+                        .expect(#destroy_panic_msg),
+                    #args
+                )
+            }
+        } else {
+            parse_quote! {
+                #methods_trait :: #method_name (
+                    ::core::ops::#deref_ty::#deref_call(
+                        & #mut_token #holder.0
+                            .get()
+                            .expect(#destroy_panic_msg)
+                            .as_ref()
+                            .#borrow()
+                            .expect(#reentrancy_panic_msg)
+                    ),
+                    #args
+                )
+            }
         };
         let call: Expr = match return_unwrap {
             Some(unwrap) => parse_quote!( #call.#unwrap() ),
@@ -4170,79 +4278,109 @@ impl<'a> RsCodeGenerator<'a> {
         unsafe_policy: &UnsafePolicy,
     ) {
         if let Some(contents) = contents {
-            let methods = &contents.methods;
-            let supers_name = SubclassName::get_supers_trait_name(name).get_final_ident();
-            let (supers, mains): (Vec<_>, Vec<_>) = methods
-                .iter()
-                .zip(super_fn_names(methods))
-                .map(|(method, super_id)| {
-                    let id = &method.name;
-                    let (params, param_names, ret_type) =
-                        Self::superclass_trait_method_signature(method);
-                    let unsafe_token = method.requires_unsafe.wrapper_token();
-                    if method.has_super_helper {
-                        let a: Option<TraitItem> = Some(parse_quote!(
-                            #unsafe_token fn #super_id(#params) #ret_type;
-                        ));
-                        // Spell out which trait's item this is. The `_methods`
-                        // trait inherits from the `_supers` one, so if the
-                        // superclass happens to have a method of its own by
-                        // this name, both would be in scope on `self` here.
-                        let b: TraitItem = parse_quote!(
-                            #unsafe_token fn #id(#params) #ret_type {
-                                #supers_name::#super_id(self, #param_names)
-                            }
-                        );
-                        (a, b)
-                    } else {
-                        // No superclass implementation this subclass could
-                        // call, so no default body: every Rust subclass has
-                        // to provide one.
-                        (
-                            None,
-                            parse_quote!(
-                                #unsafe_token fn #id(#params) #ret_type;
-                            ),
-                        )
-                    }
-                })
-                .unzip();
-            let supers: Vec<_> = supers.into_iter().flatten().collect();
-            let methods_name = SubclassName::get_methods_trait_name(name).get_final_ident();
-            let docs = Self::inherited_left_out_docs(name, &contents.inherited_left_out);
-            if supers.is_empty() {
-                output_mod_items.push(parse_quote! {
-                    #(#docs)*
-                    #[allow(non_snake_case)]
-                    pub trait #methods_name {
-                        #(#mains)*
-                    }
-                });
-            } else {
-                output_mod_items.push(parse_quote! {
-                    #[allow(non_snake_case)]
-                    pub trait #supers_name {
-                        #(#supers)*
-                    }
-                });
-                output_mod_items.push(parse_quote! {
-                    #(#docs)*
-                    #[allow(non_snake_case)]
-                    pub trait #methods_name : #supers_name {
-                        #(#mains)*
-                    }
-                });
-            }
+            let has_supers_trait =
+                Self::add_superclass_traits(name, output_mod_items, contents, false);
             if contents.superclass_implements_traits {
                 Self::implement_superclass_traits_for_superclass(
                     name,
                     output_mod_items,
-                    methods,
-                    !supers.is_empty(),
+                    &contents.methods,
+                    has_supers_trait,
                     unsafe_policy,
+                    false,
                 );
             }
+            // A separate pair, because every item takes `&self`: a `sync` and
+            // a plain subclass of one superclass cannot share a trait.
+            if contents.has_sync_subclass {
+                let has_supers_trait =
+                    Self::add_superclass_traits(name, output_mod_items, contents, true);
+                if contents.superclass_implements_traits {
+                    Self::implement_superclass_traits_for_superclass(
+                        name,
+                        output_mod_items,
+                        &contents.methods,
+                        has_supers_trait,
+                        unsafe_policy,
+                        true,
+                    );
+                }
+            }
         }
+    }
+
+    /// Adds the `_methods` and `_supers` traits of a superclass, or their
+    /// `sync` counterparts, and says whether there is a `_supers` trait.
+    fn add_superclass_traits(
+        name: &QualifiedName,
+        output_mod_items: &mut Vec<Item>,
+        contents: &SuperclassTraitContents,
+        sync: bool,
+    ) -> bool {
+        let methods = &contents.methods;
+        let supers_name = SubclassName::supers_trait_name(name, sync).get_final_ident();
+        let (supers, mains): (Vec<_>, Vec<_>) = methods
+            .iter()
+            .zip(super_fn_names(methods))
+            .map(|(method, super_id)| {
+                let id = &method.name;
+                let (params, param_names, ret_type) =
+                    Self::superclass_trait_method_signature(method, sync);
+                let unsafe_token = method.requires_unsafe.wrapper_token();
+                if method.has_super_helper {
+                    let a: Option<TraitItem> = Some(parse_quote!(
+                        #unsafe_token fn #super_id(#params) #ret_type;
+                    ));
+                    // Spell out which trait's item this is. The `_methods`
+                    // trait inherits from the `_supers` one, so if the
+                    // superclass happens to have a method of its own by
+                    // this name, both would be in scope on `self` here.
+                    let b: TraitItem = parse_quote!(
+                        #unsafe_token fn #id(#params) #ret_type {
+                            #supers_name::#super_id(self, #param_names)
+                        }
+                    );
+                    (a, b)
+                } else {
+                    // No superclass implementation this subclass could
+                    // call, so no default body: every Rust subclass has
+                    // to provide one.
+                    (
+                        None,
+                        parse_quote!(
+                            #unsafe_token fn #id(#params) #ret_type;
+                        ),
+                    )
+                }
+            })
+            .unzip();
+        let supers: Vec<_> = supers.into_iter().flatten().collect();
+        let methods_name = SubclassName::methods_trait_name(name, sync).get_final_ident();
+        let docs = Self::inherited_left_out_docs(name, &contents.inherited_left_out);
+        if supers.is_empty() {
+            output_mod_items.push(parse_quote! {
+                #(#docs)*
+                #[allow(non_snake_case)]
+                pub trait #methods_name {
+                    #(#mains)*
+                }
+            });
+        } else {
+            output_mod_items.push(parse_quote! {
+                #[allow(non_snake_case)]
+                pub trait #supers_name {
+                    #(#supers)*
+                }
+            });
+            output_mod_items.push(parse_quote! {
+                #(#docs)*
+                #[allow(non_snake_case)]
+                pub trait #methods_name : #supers_name {
+                    #(#mains)*
+                }
+            });
+        }
+        !supers.is_empty()
     }
 
     /// The documentation of a superclass's `_methods` trait naming the
@@ -4276,6 +4414,7 @@ impl<'a> RsCodeGenerator<'a> {
     /// will receive.
     fn superclass_trait_method_signature(
         method: &SuperclassMethod,
+        sync: bool,
     ) -> (
         Punctuated<crate::minisyn::FnArg, Comma>,
         Punctuated<Expr, Comma>,
@@ -4303,8 +4442,9 @@ impl<'a> RsCodeGenerator<'a> {
             .iter_mut()
             .next()
             .expect("Superclass method had no receiver")) = match method.receiver_mutability {
-            ReceiverMutability::Const => parse_quote!(&self),
-            ReceiverMutability::Mutable => parse_quote!(&mut self),
+            // A `sync` subclass is shared, so everything takes `&self`.
+            ReceiverMutability::Mutable if !sync => parse_quote!(&mut self),
+            ReceiverMutability::Const | ReceiverMutability::Mutable => parse_quote!(&self),
         };
         (params, param_names, ret_type)
     }
@@ -4345,9 +4485,10 @@ impl<'a> RsCodeGenerator<'a> {
         }
     }
 
-    /// Implements a superclass's own `_methods` (and `_supers`) trait for the
-    /// superclass itself, so that code generic over the trait accepts the C++
-    /// type as readily as any of its Rust subclasses.
+    /// Implements a superclass's own `_methods` (and `_supers`) trait, or
+    /// their `sync` counterparts, for the superclass itself, so that code
+    /// generic over the trait accepts the C++ type as readily as any of its
+    /// Rust subclasses.
     /// See <https://github.com/google/autocxx/issues/609>.
     ///
     /// Each method simply calls the superclass's own binding for it, so only
@@ -4360,6 +4501,7 @@ impl<'a> RsCodeGenerator<'a> {
         methods: &[SuperclassMethod],
         has_supers_trait: bool,
         unsafe_policy: &UnsafePolicy,
+        sync: bool,
     ) {
         let ty = name.get_final_ident();
         let (supers, mains): (Vec<_>, Vec<_>) = methods
@@ -4368,7 +4510,7 @@ impl<'a> RsCodeGenerator<'a> {
             .map(|(method, super_id)| {
                 let id = &method.name;
                 let (params, param_names, ret_type) =
-                    Self::superclass_trait_method_signature(method);
+                    Self::superclass_trait_method_signature(method, sync);
                 let unsafe_token = method.requires_unsafe.wrapper_token();
                 let wraps_references = matches!(
                     unsafe_policy,
@@ -4383,10 +4525,33 @@ impl<'a> RsCodeGenerator<'a> {
                     ReceiverMutability::Const if wraps_references => {
                         parse_quote!(autocxx::CppRef::from_ptr(self))
                     }
+                    ReceiverMutability::Mutable if wraps_references && sync => {
+                        parse_quote!(autocxx::CppMutRef::from_ptr(
+                            ::core::ptr::from_ref(self).cast_mut()
+                        ))
+                    }
                     ReceiverMutability::Mutable if wraps_references => {
                         parse_quote!(autocxx::CppMutRef::from_ptr(self))
                     }
                     ReceiverMutability::Const => parse_quote!(self),
+                    // The `sync` trait's mutable methods take `&self`.
+                    //
+                    // SAFETY: the pinned reference lasts for the call alone
+                    // and is only turned back into the pointer C++ gets. Other
+                    // references to the object may exist meanwhile, on other
+                    // threads or re-entrantly on this one. The C++ type is
+                    // zero-sized, or keeps its bytes in an `UnsafeCell` which
+                    // Rust neither reads nor writes, and it is `!Unpin`, so
+                    // rustc gives the reference no `noalias` and Miri's
+                    // borrow models no uniqueness: it is a pointer the cxx
+                    // shim hands on. What the method does to the object
+                    // concurrently is the thread safety declaring a subclass
+                    // `sync` asserts.
+                    ReceiverMutability::Mutable if sync => parse_quote!(unsafe {
+                        ::core::pin::Pin::new_unchecked(
+                            &mut *::core::ptr::from_ref(self).cast_mut(),
+                        )
+                    }),
                     // The trait's mutable methods take `&mut self` - that's
                     // what a Rust subclass wants - whereas the superclass's own
                     // binding takes the `Pin<&mut Self>` every C++ object is
@@ -4442,7 +4607,7 @@ impl<'a> RsCodeGenerator<'a> {
         let supers: Vec<_> = supers.into_iter().flatten().collect();
         let mains: Vec<_> = mains.into_iter().flatten().collect();
         if has_supers_trait {
-            let supers_name = SubclassName::get_supers_trait_name(name).get_final_ident();
+            let supers_name = SubclassName::supers_trait_name(name, sync).get_final_ident();
             output_mod_items.push(parse_quote! {
                 #[allow(non_snake_case)]
                 impl #supers_name for #ty {
@@ -4450,7 +4615,7 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             });
         }
-        let methods_name = SubclassName::get_methods_trait_name(name).get_final_ident();
+        let methods_name = SubclassName::methods_trait_name(name, sync).get_final_ident();
         output_mod_items.push(parse_quote! {
             #[allow(non_snake_case)]
             impl #methods_name for #ty {

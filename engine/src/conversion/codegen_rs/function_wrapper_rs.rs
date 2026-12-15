@@ -249,13 +249,19 @@ impl TypeConversionPolicy {
                 conversion_requires_unsafe: false,
             },
             Self::Whole {
-                rust: WholeRustConversion::ToBoxedUpHolder(sub),
+                rust: WholeRustConversion::ToBoxedUpHolder(sub, sync),
                 ..
             } => {
                 let holder_type = sub.holder();
                 let id = sub.id();
-                let ty = parse_quote! { autocxx::subclass::CppSubclassRustPeerHolder<
-                    super:: #id>
+                let ty = if *sync {
+                    parse_quote! { autocxx::subclass::CppSubclassRustPeerHolderSync<
+                        super:: #id>
+                    }
+                } else {
+                    parse_quote! { autocxx::subclass::CppSubclassRustPeerHolder<
+                        super:: #id>
+                    }
                 };
                 RustParamConversion::Param {
                     ty,

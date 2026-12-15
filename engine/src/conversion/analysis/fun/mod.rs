@@ -90,7 +90,7 @@ use autocxx_parser::{
 use function_wrapper::{
     ClosureGlue, ContextGlue, CppExceptionSpecification, CppFunction, CppFunctionBody, CppVariable,
     DeclaredCppType, InexactSignature, MemberSignature, NonMemberComparisonCall,
-    NonMemberComparisonRefusal, OperatorCall, OperatorReceiver, TypeConversionPolicy,
+    NonMemberComparisonRefusal, OperatorCall, OperatorReceiver, PassObsField, TypeConversionPolicy,
     RECEIVER_ARG_NAME,
 };
 use itertools::Itertools;
@@ -2689,6 +2689,7 @@ impl<'a> FnAnalyzer<'a> {
                     .as_ref()
                     .map(QualifiedName::get_final_ident),
                 fun.deprecation.is_some(),
+                self.config.is_sync_subclass(&sub.id().to_string()),
             );
             if is_pure_virtual {
                 self.pure_virtual_overrides
@@ -6583,7 +6584,7 @@ impl<'a> FnAnalyzer<'a> {
                 return_conversion: ret_type_conversion.clone(),
                 argument_conversion: param_details.iter().map(|d| d.conversion.clone()).collect(),
                 kind: cpp_function_kind,
-                pass_obs_field: false,
+                pass_obs_field: PassObsField::No,
                 qualification: None,
                 // Our wrapper is a free function which calls the method on an
                 // lvalue, so it never needs a ref-qualifier of its own - nor an
@@ -8261,6 +8262,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         if let Some(holder_id) = is_subclass_holder {
             let subclass = SubclassName::from_holder_name(holder_id);
+            let sync = self.config.is_sync_subclass(&subclass.id().to_string());
             return Ok({
                 let ty = parse_quote! {
                     rust::Box<#holder_id>
@@ -8268,7 +8270,7 @@ impl<'a> FnAnalyzer<'a> {
                 TypeConversionPolicy::whole(
                     ty,
                     WholeCppConversion::Move,
-                    WholeRustConversion::ToBoxedUpHolder(subclass),
+                    WholeRustConversion::ToBoxedUpHolder(subclass, sync),
                 )
             });
         } else if matches!(

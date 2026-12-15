@@ -516,7 +516,9 @@ pub enum WholeRustConversion {
     /// C++ string - to the `std::string_view` the C++ wrapper builds. Pairs
     /// with [`WholeCppConversion::FromRustBytesToStringView`].
     FromBytes,
-    ToBoxedUpHolder(SubclassName),
+    /// Box up a subclass's holder; the flag says whether the subclass is
+    /// `sync`, which decides the holder's type.
+    ToBoxedUpHolder(SubclassName, bool),
     FromValueParamToPtr,
     FromRValueParamToPtr,
     /// Take an `impl Fn(..) + Send + Sync + 'static` and box it into the
@@ -1515,6 +1517,20 @@ pub enum CppExceptionSpecification {
     Noexcept,
 }
 
+/// Whether, and how, a subclass peer's method passes its `obs` field - the
+/// holder of the Rust object - first to the function it calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassObsField {
+    No,
+    /// As a reference, for the Rust trampoline of a subclass which is not
+    /// `sync`.
+    ByReference,
+    /// As a pointer, for the Rust trampoline of a `sync` subclass: the call
+    /// may destroy the peer, and the holder with it, which a reference
+    /// argument would have to outlive.
+    ByPointer,
+}
+
 #[derive(Clone, Debug)]
 pub struct CppFunction {
     pub(crate) payload: CppFunctionBody,
@@ -1527,7 +1543,7 @@ pub struct CppFunction {
     pub(crate) return_conversion: Option<TypeConversionPolicy>,
     pub(crate) argument_conversion: Vec<TypeConversionPolicy>,
     pub(crate) kind: CppFunctionKind,
-    pub(crate) pass_obs_field: bool,
+    pub(crate) pass_obs_field: PassObsField,
     pub(crate) qualification: Option<QualifiedName>,
     /// If this C++ function is overriding a ref-qualified virtual method, it
     /// must repeat the ref-qualifier, or it doesn't override anything and
@@ -1704,7 +1720,7 @@ mod tests {
             TypeConversionPolicy::whole(
                 ty("rust::Box<BobHolder>"),
                 WholeCppConversion::Move,
-                WholeRustConversion::ToBoxedUpHolder(subclass),
+                WholeRustConversion::ToBoxedUpHolder(subclass, false),
             ),
             // A POD-safe type with no copy constructor, by value.
             TypeConversionPolicy::whole(
