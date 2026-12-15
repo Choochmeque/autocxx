@@ -13,6 +13,7 @@
 #include <ctime>
 #include <iostream>
 #include <sstream>
+#include <thread>
 #include <vector>
 #include <functional>
  
@@ -68,3 +69,22 @@ void run_demo() {
     }
 }
 
+void count_on_threads(const MessageCounter& counter, uint32_t threads) {
+    static const char* const messages[] = {
+        "All the world's a stage",
+        "And all the men and women merely players",
+        "They have their exits and their entrances",
+    };
+    MessageCounter& target = const_cast<MessageCounter&>(counter);
+    std::vector<std::thread> workers;
+    for (uint32_t t = 0; t < threads; ++t) {
+        workers.emplace_back([&target]() {
+            for (const char* message : messages) {
+                target.count_message(message);
+            }
+        });
+    }
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+}

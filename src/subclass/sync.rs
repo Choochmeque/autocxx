@@ -315,6 +315,25 @@ fn infallible<T>(result: Result<T, Infallible>) -> T {
 ///   threads or re-entrantly on one.
 /// * A superclass method which is not `const` is reached through its `_super`
 ///   helper in `<Superclass>_sync_supers`, which also takes `&self`.
+/// * The superclass implements `<Superclass>_sync_methods` too, so code
+///   generic over that trait takes the C++ type as well, where it implements
+///   the plain `<Superclass>_methods`: every virtual method needs a binding of
+///   the superclass's own.
+///
+/// Writing `sync` states that the C++ superclass is safe to call from several
+/// threads. autocxx checks nothing about the C++ class, and the statement
+/// stands the same under every `safety!` policy, and with none.
+///
+/// # Handing the object to C++
+///
+/// * A C++ function taking `const Superclass&` takes `(*obj).as_ref()`, and
+///   one taking `const Superclass*` takes that reference as a pointer.
+/// * A C++ function taking a `Superclass&` which is not `const` can't take an
+///   object in an [`Arc`], which other threads may share. Make it C++-owned:
+///   the generated `as_<Superclass>_unique_ptr` turns what
+///   [`Self::new_cpp_owned`] returns into a `UniquePtr<Superclass>`, whose
+///   `pin_mut()` that function takes. That conversion exists when the
+///   superclass's destructor is public and virtual.
 ///
 /// The three ownership modes are those of [`CppSubclass`](super::CppSubclass):
 /// [`Self::new_rust_owned`], [`Self::new_cpp_owned`] and

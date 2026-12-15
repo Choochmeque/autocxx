@@ -16,6 +16,7 @@ use autocxx::subclass::prelude::*;
 use cxx::CxxString;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 include_cpp! {
     #include "messages.h"
@@ -127,6 +128,26 @@ impl ffi::MessageDisplayer_methods for BoxDisplayer {
     }
 }
 
+// A subclass C++ may call from any thread. With `sync` it lives in an `Arc`
+// rather than an `Rc<RefCell<..>>`, has to be `Send + Sync`, and every method
+// takes `&self` - `count_message` is not `const` in C++ - so its state is in
+// atomics. Its trait is `MessageCounter_sync_methods`.
+
+#[subclass(superclass("MessageCounter"), sync)]
+#[derive(Default)]
+pub struct WordCounter {
+    messages: AtomicUsize,
+    words: AtomicUsize,
+}
+
+impl ffi::MessageCounter_sync_methods for WordCounter {
+    fn count_message(&self, msg: &CxxString) {
+        let words = msg.to_string_lossy().split_whitespace().count();
+        self.messages.fetch_add(1, Ordering::Relaxed);
+        self.words.fetch_add(words, Ordering::Relaxed);
+    }
+}
+
 fn main() {
     ffi::register_cpp_thingies();
     // Construct a Rust-owned UwuDisplayer. We can also construct
@@ -142,4 +163,13 @@ fn main() {
     ffi::register_producer(shakespeare.as_ref().borrow().as_ref());
     ffi::run_demo();
     ffi::run_demo();
+
+    // `counter` is an `Arc<WordCounter>`, which C++ calls from four threads.
+    let counter = WordCounter::default_rust_owned();
+    ffi::count_on_threads((*counter).as_ref(), 4);
+    println!(
+        "Counted {} words in {} messages from 4 threads.",
+        counter.words.load(Ordering::Relaxed),
+        counter.messages.load(Ordering::Relaxed)
+    );
 }
