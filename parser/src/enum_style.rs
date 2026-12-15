@@ -35,9 +35,10 @@ pub enum EnumStyle {
     /// An integer newtype whose variants are associated constants, plus
     /// bitwise `&`, `|`, `^` and `!` operators. Good for flag enums.
     BitfieldEnum,
-    /// An integer newtype whose variants are associated constants.
+    /// An integer newtype whose variants are associated constants. This is
+    /// `autocxx`'s default.
     NewtypeEnum,
-    /// A native Rust `enum`. This is `autocxx`'s default.
+    /// A native Rust `enum`.
     RustifiedEnum,
     /// A native Rust `enum` annotated `#[non_exhaustive]`.
     RustifiedNonExhaustiveEnum,
@@ -68,12 +69,7 @@ impl EnumStyle {
     }
 
     /// Whether an enum rendered in this style reaches Rust as a `struct`
-    /// rather than an `enum`.
-    ///
-    /// That distinction matters a great deal to `autocxx`: a `struct` is only
-    /// re-exported with its associated constants intact if it is POD, so these
-    /// styles require `generate_pod!` rather than `generate!`. See the
-    /// `enum_style!` documentation.
+    /// rather than an `enum`. `generate!` binds either kind.
     #[must_use]
     pub const fn is_newtype(&self) -> bool {
         match self {
@@ -115,7 +111,7 @@ impl ToTokens for EnumStyle {
 }
 
 /// The style requested for each named C++ enum. Enums absent from the map get
-/// `autocxx`'s default, which is [`EnumStyle::RustifiedEnum`].
+/// `autocxx`'s default, which is [`EnumStyle::NewtypeEnum`].
 ///
 /// Keyed by enum name rather than by style so that asking for one enum in two
 /// different styles is a parse error rather than a silent race between two
