@@ -523,7 +523,8 @@ mod tests {
         );
         assert!(functions_only.is_empty(), "{functions_only:?}");
         let no_bridge: ItemMod = parse_quote! { mod ffi { mod inner {} } };
-        assert!(glue_types(&no_bridge, no_concretes).is_empty());
+        let no_bridge_types = glue_types(&no_bridge, no_concretes);
+        assert!(no_bridge_types.is_empty(), "{no_bridge_types:?}");
     }
 
     /// Abstract classes, declared `type T;` in the bridge: the path is the one
