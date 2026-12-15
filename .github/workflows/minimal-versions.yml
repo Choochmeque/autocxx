@@ -1,0 +1,65 @@
+# Checks the workspace builds with every direct dependency at the lowest
+# version its manifest allows. Those floors are written by hand and nothing
+# else exercises them: Cargo.lock and every other job use the newest versions.
+# Indirect dependencies resolve as usual, so a floor is tested against what the
+# rest of the graph requires of it. The detached crates (examples/*,
+# parser/fuzz, tools/stress-test) are not covered.
+name: Minimal versions
+
+on:
+  # Weekly, offset from the other crons. Floors only go stale as code starts
+  # using newer APIs, which is slow, and the lockfile here is thrown away.
+  schedule: [cron: "30 4 * * 2"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Compile only - see the note on RUSTFLAGS in ci.yml.
+  RUSTFLAGS: -Cdebuginfo=0
+
+jobs:
+  minimal-versions:
+    name: Minimal versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The engine's build script needs the bindgen sources; the other two
+      # submodules are the examples' C++ dependencies.
+      - run: git submodule update --init engine/third_party/rust-bindgen
+      # Stable compiles, as users do; nightly only resolves, because
+      # `-Z direct-minimal-versions` is unstable. The last one installed is
+      # the default, so both are named where they are used.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly
+      - name: Resolve direct dependencies to their floors
+        run: cargo +nightly update -Z direct-minimal-versions
+      - name: Check
+        run: cargo +stable check --workspace --all-targets --locked
+
+  # Opens an issue while scheduled or main runs are red and closes it on the
+  # next green one. Manual and pull request runs are watched by whoever
+  # started them.
+  red-alarm:
+    needs: [minimal-versions]
+    if: always() && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/red-alarm.yml
+    with:
+      workflow-name: ${{ github.workflow }}
+      result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'skipped') && 'skipped' || 'success' }}
