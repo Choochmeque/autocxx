@@ -256,6 +256,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "autocxx-moveit-cxx-tests"
+version = "0.0.0"
+dependencies = [
+ "autocxx",
+ "cxx",
+ "cxx-build",
+]
+
+[[package]]
 name = "autocxx-parser"
 version = "0.33.0"
 dependencies = [
