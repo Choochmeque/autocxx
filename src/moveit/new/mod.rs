@@ -19,9 +19,11 @@
 //! `use autocxx::moveit::new;` and refer to these helpers with a `new::` prefix.
 
 use core::convert::Infallible;
+use core::mem;
 use core::mem::MaybeUninit;
 use core::ops::Deref;
 use core::pin::Pin;
+use core::ptr;
 
 #[cfg(doc)]
 use {crate::moveit::new, core::ops::DerefMut};
@@ -43,7 +45,9 @@ pub use move_new::*;
 /// # Safety
 ///
 /// [`New::new()`] must leave its destination argument in a valid, initialized
-/// state.
+/// state when it returns. If it unwinds instead, it must leave the destination
+/// uninitialized, having destroyed anything it constructed there: the storage
+/// may then be released without running a destructor.
 #[must_use = "`New`s do nothing until emplaced into storage"]
 pub unsafe trait New: Sized {
     /// The type to construct.
@@ -101,7 +105,10 @@ pub unsafe trait New: Sized {
 /// # Safety
 ///
 /// [`TryNew::try_new()`] must leave its destination argument in a valid,
-/// initialized state when it returns `Ok`.
+/// initialized state when it returns `Ok`. When it returns `Err` or unwinds, it
+/// must leave the destination uninitialized, having destroyed anything it
+/// constructed there: the storage may then be released without running a
+/// destructor.
 #[must_use = "`New`s do nothing until emplaced into storage"]
 pub unsafe trait TryNew: Sized {
     /// The type to construct.
@@ -211,6 +218,17 @@ impl<T> Emplace<T> for Arc<T> {
     }
 }
 
+/// Destroys the value it points at when dropped, unless forgotten first.
+struct DropOnUnwind<T>(*mut T);
+
+impl<T> Drop for DropOnUnwind<T> {
+    fn drop(&mut self) {
+        // SAFETY: the guard is created over an initialized value and is
+        // forgotten once that value is to be kept.
+        unsafe { ptr::drop_in_place(self.0) };
+    }
+}
+
 #[doc(hidden)]
 pub struct With<N, F>(N, F);
 
@@ -223,10 +241,13 @@ where
     unsafe fn new(self, mut this: Pin<&mut MaybeUninit<Self::Output>>) {
         // SAFETY: the caller's contract on `this` is passed on unchanged.
         unsafe { self.0.new(this.as_mut()) };
-        // SAFETY: `new()` has returned, so `this` is initialized; the
-        // projection does not move it.
-        let this = unsafe { this.map_unchecked_mut(|x| x.assume_init_mut()) };
-        (self.1)(this)
+        // SAFETY: the pointer is only used in place, never to move the value.
+        let value = unsafe { this.get_unchecked_mut() }.as_mut_ptr();
+        let guard = DropOnUnwind(value);
+        // SAFETY: `new()` has returned, so the value is initialized, and it
+        // stays where it is.
+        (self.1)(unsafe { Pin::new_unchecked(&mut *value) });
+        mem::forget(guard);
     }
 }
 
@@ -246,10 +267,16 @@ where
     ) -> Result<(), Self::Error> {
         // SAFETY: the caller's contract on `this` is passed on unchanged.
         unsafe { self.0.try_new(this.as_mut()) }?;
-        // SAFETY: `try_new()` returned `Ok`, so `this` is initialized; the
-        // projection does not move it.
-        let this = unsafe { this.map_unchecked_mut(|x| x.assume_init_mut()) };
-        (self.1)(this)
+        // SAFETY: the pointer is only used in place, never to move the value.
+        let value = unsafe { this.get_unchecked_mut() }.as_mut_ptr();
+        let guard = DropOnUnwind(value);
+        // SAFETY: `try_new()` returned `Ok`, so the value is initialized, and
+        // it stays where it is.
+        let outcome = (self.1)(unsafe { Pin::new_unchecked(&mut *value) });
+        if outcome.is_ok() {
+            mem::forget(guard);
+        }
+        outcome
     }
 }
 
@@ -263,4 +290,145 @@ where
 pub trait Swap<Rhs = Self> {
     /// Swaps the contents of `self` and `src` without running any destructors.
     fn swap_with(self: Pin<&mut Self>, src: Pin<&mut Rhs>);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use std::pin::Pin;
+
+    use super::{Emplace, New, TryNew};
+    use crate::moveit::new;
+
+    /// Counts how often a value is dropped.
+    struct CountsDrops<'a>(&'a Cell<usize>);
+
+    impl Drop for CountsDrops<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    #[test]
+    fn a_failing_try_with_step_destroys_the_value() {
+        let drops = Cell::new(0);
+        let built = new::try_by(|| Ok::<_, &str>(CountsDrops(&drops)));
+        let outcome = Box::try_emplace(TryNew::with(built, |_: Pin<&mut CountsDrops<'_>>| {
+            Err("no")
+        }));
+        assert!(outcome.is_err());
+        assert_eq!(drops.get(), 1);
+    }
+
+    #[test]
+    fn a_panicking_with_step_destroys_the_value() {
+        let drops = Cell::new(0);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            Box::emplace(New::with(new::of(CountsDrops(&drops)), |_| panic!("no")))
+        }));
+        assert!(outcome.is_err());
+        assert_eq!(drops.get(), 1);
+    }
+
+    /// A pointer whose destructor panics after the copy has been made.
+    struct PanicsOnDrop<'a>(CountsDrops<'a>);
+
+    impl<'a> core::ops::Deref for PanicsOnDrop<'a> {
+        type Target = CountsDrops<'a>;
+        fn deref(&self) -> &CountsDrops<'a> {
+            &self.0
+        }
+    }
+
+    impl Drop for PanicsOnDrop<'_> {
+        fn drop(&mut self) {
+            panic!("the source pointer panicked");
+        }
+    }
+
+    // SAFETY: `copy_new` initializes `this` and cannot unwind.
+    unsafe impl super::CopyNew for CountsDrops<'_> {
+        unsafe fn copy_new(src: &Self, this: Pin<&mut core::mem::MaybeUninit<Self>>) {
+            // SAFETY: the value is written in place, never moved.
+            unsafe { this.get_unchecked_mut() }.write(CountsDrops(src.0));
+        }
+    }
+
+    #[test]
+    fn a_copy_whose_source_panics_on_drop_destroys_the_copy() {
+        let drops = Cell::new(0);
+        let source = PanicsOnDrop(CountsDrops(&drops));
+        let outcome = catch_unwind(AssertUnwindSafe(|| Box::emplace(new::copy(source))));
+        assert!(outcome.is_err());
+        assert_eq!(drops.get(), 2, "the source's value and the copy");
+    }
+
+    // SAFETY: the value is moved bitwise into `this`, and `src` is consumed.
+    unsafe impl super::MoveNew for CountsDrops<'_> {
+        unsafe fn move_new(
+            src: Pin<crate::moveit::MoveRef<Self>>,
+            this: Pin<&mut core::mem::MaybeUninit<Self>>,
+        ) {
+            // SAFETY: the source is consumed whole and the destination is
+            // written in place.
+            let src = unsafe { Pin::into_inner_unchecked(src) };
+            // SAFETY: as above.
+            unsafe { this.get_unchecked_mut() }.write(crate::moveit::MoveRef::into_inner(src));
+        }
+    }
+
+    /// An owning pointer whose storage panics when it is released.
+    struct PanickyBox<'a>(Box<CountsDrops<'a>>);
+
+    impl<'a> core::ops::Deref for PanickyBox<'a> {
+        type Target = CountsDrops<'a>;
+        fn deref(&self) -> &CountsDrops<'a> {
+            &self.0
+        }
+    }
+
+    struct PanickyStorage<'a>(Box<core::mem::MaybeUninit<CountsDrops<'a>>>);
+
+    impl Drop for PanickyStorage<'_> {
+        fn drop(&mut self) {
+            panic!("the source's storage panicked");
+        }
+    }
+
+    impl<'a> crate::moveit::AsMove for PanickyBox<'a> {
+        type Storage = PanickyStorage<'a>;
+
+        fn as_move<'frame>(
+            self,
+            storage: crate::moveit::slot::DroppingSlot<'frame, Self::Storage>,
+        ) -> Pin<crate::moveit::MoveRef<'frame, CountsDrops<'a>>>
+        where
+            Self: 'frame,
+        {
+            // SAFETY: the same allocation, viewed as not yet initialized so
+            // that releasing the storage does not drop the value.
+            let cast = unsafe {
+                Box::from_raw(
+                    Box::into_raw(self.0).cast::<core::mem::MaybeUninit<CountsDrops<'a>>>(),
+                )
+            };
+            let (storage, flag) = storage.put(PanickyStorage(cast));
+            // SAFETY: the box holds the value, which the `MoveRef` now owns;
+            // the slot releases the storage once the flag is lowered.
+            crate::moveit::MoveRef::into_pin(unsafe {
+                crate::moveit::MoveRef::new_unchecked(storage.0.assume_init_mut(), flag)
+            })
+        }
+    }
+
+    #[test]
+    fn a_move_whose_source_storage_panics_destroys_the_moved_value() {
+        let drops = Cell::new(0);
+        let source = PanickyBox(Box::new(CountsDrops(&drops)));
+        let outcome = catch_unwind(AssertUnwindSafe(|| Box::emplace(new::mov(source))));
+        assert!(outcome.is_err());
+        assert_eq!(drops.get(), 1);
+    }
 }

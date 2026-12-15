@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use core::mem;
 use core::mem::MaybeUninit;
 use core::pin::Pin;
 
 use crate::moveit::move_ref::AsMove;
 use crate::moveit::move_ref::MoveRef;
 use crate::moveit::new;
+use crate::moveit::new::DropOnUnwind;
 use crate::moveit::new::New;
 use crate::moveit::slot;
 
@@ -29,6 +31,8 @@ use crate::moveit::slot;
 /// After [`MoveNew::move_new()`] is called:
 /// - `src` should be treated as having been destroyed.
 /// - `this` must have been initialized.
+///
+/// If [`MoveNew::move_new()`] unwinds, it must leave `this` uninitialized.
 pub unsafe trait MoveNew: Sized {
     /// Move-construct `src` into `this`, effectively re-pinning it at a new
     /// location.
@@ -57,9 +61,21 @@ where
     P: AsMove,
     P::Target: MoveNew,
 {
+    // SAFETY: `move_new` initializes the place, and if releasing the
+    // source's storage then unwinds, the guard destroys the moved value again.
     unsafe {
         new::by_raw(move |this| {
-            MoveNew::move_new(ptr.as_move(slot!(#[dropping])), this);
+            let place: *mut MaybeUninit<P::Target> = this.get_unchecked_mut();
+            let guard;
+            {
+                slot!(
+                    #[dropping]
+                    storage
+                );
+                MoveNew::move_new(ptr.as_move(storage), Pin::new_unchecked(&mut *place));
+                guard = DropOnUnwind(place.cast::<P::Target>());
+            }
+            mem::forget(guard);
         })
     }
 }

@@ -631,6 +631,10 @@ impl<'a> FnGenerator<'a> {
             (call_body, ret_type)
         };
         let call_stmts = if let Some(ptr_arg_name) = ptr_arg_name {
+            // The argument handlers in `local_variables` are dropped after the
+            // C++ call has constructed into `ptr_arg_name`. One whose cleanup
+            // unwinds - a by-value argument with a panicking Rust destructor -
+            // leaves that object constructed, which `New` forbids.
             let mut closure_stmts = local_variables;
             closure_stmts.push(MaybeUnsafeStmt::binary(
                 quote! { let #ptr_arg_name = unsafe { #ptr_arg_name.get_unchecked_mut().as_mut_ptr() };},
