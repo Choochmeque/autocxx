@@ -289,7 +289,8 @@ impl<'frame, T> DroppingSlot<'frame, T> {
         self,
         new: N,
     ) -> Result<(Pin<&'frame mut T>, DropFlag<'frame>), N::Error> {
-        self.drop_flag.inc();
+        // `new_unchecked` already raised the flag, which leaves it one
+        // decrement from dead, as `put` does.
         // SAFETY: the slot's storage is fresh and is never moved.
         unsafe { new.try_new(Pin::new_unchecked(self.ptr)) }?;
         Ok((
@@ -452,5 +453,36 @@ mod tests {
             drop(value);
         }
         assert_eq!(drops.get(), 1);
+    }
+
+    /// The flag `DroppingSlot::emplace` hands back is one decrement from dead,
+    /// as `put`'s is, so lowering it once lets the slot destroy its contents.
+    #[test]
+    fn an_emplaced_dropping_slot_destroys_its_contents_once_the_flag_is_lowered() {
+        let drops = Cell::new(0);
+        {
+            slot!(
+                #[dropping]
+                storage
+            );
+            // SAFETY: the flag is lowered below, which hands destruction of
+            // the value to the slot.
+            let (_, flag) = unsafe { storage.emplace(new::of(CountsDrops(&drops))) };
+            assert!(flag.dec_and_check_if_died());
+        }
+        assert_eq!(drops.get(), 1);
+    }
+
+    #[test]
+    fn a_failed_dropping_slot_try_emplace_destroys_nothing() {
+        let drops = Cell::new(0);
+        {
+            slot!(#[dropping] storage: CountsDrops<'_>);
+            // SAFETY: nothing is constructed, so nothing needs destroying.
+            let outcome =
+                unsafe { storage.try_emplace(new::try_by(|| Err::<CountsDrops<'_>, _>("no"))) };
+            assert_eq!(outcome.err(), Some("no"));
+        }
+        assert_eq!(drops.get(), 0);
     }
 }
