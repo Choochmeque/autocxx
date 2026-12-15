@@ -41,6 +41,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: bash .github/ci/test-shard-selftest.sh
       - run: bash .github/ci/gate-selftest.sh
       - run: bash .github/ci/red-alarm-selftest.sh
@@ -135,13 +137,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{matrix.rust}}
           components: rustfmt
       # The `{ shared-key: ... }` allows different jobs to share the cache.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { shared-key: fullBuild }
       # For operating systems that have it packaged, install creduce.
       # AUTOCXX_RUN_REDUCTION_TESTS is what makes autocxx-reduce's end-to-end
@@ -165,6 +168,7 @@ jobs:
         # MSVC 14.52's STL rejects clang older than 22; the runner image ships LLVM 20.
         if: matrix.os == 'windows'
         # choco exits 0 when its feed is unreachable, so check what is installed.
+        shell: pwsh
         run: |
           choco upgrade llvm -y --no-progress
           $major = [int]((clang --version | Select-String 'version (\d+)').Matches[0].Groups[1].Value)
@@ -173,6 +177,7 @@ jobs:
         # Windows github action doesn't set the path for clang, so set it
         # See https://github.com/rust-lang/rust-bindgen/issues/1797
         if: matrix.os == 'windows'
+        shell: pwsh
         run: echo "LIBCLANG_PATH=$((gcm clang).source -replace "clang.exe")" >> $env:GITHUB_ENV
       - name: Drop -Dwarnings for the suite
         # This deliberately drops -Dwarnings from the job-level RUSTFLAGS for
@@ -182,7 +187,7 @@ jobs:
         # integration-tests composes itself (fixture_rustflags), which replace
         # the run's RUSTFLAGS and do not carry -Dwarnings. What is left under
         # these is the workspace's own build and test targets.
-        run: echo RUSTFLAGS=$RUSTFLAGS >> $GITHUB_ENV
+        run: echo "RUSTFLAGS=$RUSTFLAGS" >> "$GITHUB_ENV"
         env:
           RUSTFLAGS: "-Cdebuginfo=1"
         shell: bash
@@ -241,7 +246,7 @@ jobs:
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
       - if: steps.upload.outcome == 'failure'
-        run: echo "::warning title=Coverage (${{ env.COVERAGE_FLAG }})::The upload to Codecov failed."
+        run: echo "::warning title=Coverage ($COVERAGE_FLAG)::The upload to Codecov failed."
 
   # Every other job runs on nightly, beta or stable, so nothing checks that we
   # still build on the version `rust-version` in Cargo.toml promises. Compile
@@ -253,14 +258,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           # Keep in step with `rust-version` in the top-level Cargo.toml.
           toolchain: "1.88"
       # Its own cache: artifacts built by this toolchain are no use to the
       # jobs sharing `fullBuild`, and vice versa.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { shared-key: msrv }
       # `--locked` so that this tests the dependency versions we ship, rather
       # than whatever the resolver picks on the day.
@@ -290,9 +296,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { shared-key: libclang-matrix }
       - name: Install LLVM ${{matrix.libclang}}
         run: |
@@ -347,17 +356,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{matrix.rust}}
           components: rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { shared-key: fullBuild }
       - name: Upgrade LLVM (Windows)
         # MSVC 14.52's STL rejects clang older than 22; the runner image ships LLVM 20.
         if: matrix.os == 'windows'
         # choco exits 0 when its feed is unreachable, so check what is installed.
+        shell: pwsh
         run: |
           choco upgrade llvm -y --no-progress
           $major = [int]((clang --version | Select-String 'version (\d+)').Matches[0].Groups[1].Value)
@@ -366,6 +377,7 @@ jobs:
         # Windows github action doesn't set the path for clang, so set it
         # See https://github.com/rust-lang/rust-bindgen/issues/1797
         if: matrix.os == 'windows'
+        shell: pwsh
         run: echo "LIBCLANG_PATH=$((gcm clang).source -replace "clang.exe")" >> $env:GITHUB_ENV
       - name: Build s2 example
         working-directory: ./examples/s2
@@ -439,17 +451,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           submodules: recursive
       # Nightly for `-Z build-std`, which rebuilds std from rust-src with
       # the sanitizer enabled. rustfmt because the integration harness logs
       # at info, and the engine formats bindgen's output whenever it does
       # (engine/src/lib.rs); without rustfmt on PATH every generated binding
       # prints "Failed to run rustfmt ... (non-fatal, continuing)".
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: nightly
           components: rust-src,rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Tests with asan
         env:
           AUTOCXX_ASAN: 1
@@ -504,8 +517,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           submodules: recursive
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Tests generating all possible shims
         if: ${{ !env.COVERAGE_FLAG }}
         shell: bash
@@ -556,7 +570,7 @@ jobs:
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
       - if: steps.upload.outcome == 'failure'
-        run: echo "::warning title=Coverage (${{ env.COVERAGE_FLAG }})::The upload to Codecov failed."
+        run: echo "::warning title=Coverage ($COVERAGE_FLAG)::The upload to Codecov failed."
 
   # Clippy check
   clippy:
@@ -567,11 +581,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --tests -- -Dclippy::all
 
   # Mention outdated dependencies
@@ -582,7 +598,9 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/install@cargo-outdated
+        with:
+          persist-credentials: false
+      - uses: dtolnay/install@f0761f7aa894742cde7dec05963ea54ae2dfc4b5 # cargo-outdated
       - run: cargo outdated -R -w
 
   # Check rustfmt is good
@@ -591,8 +609,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
           components: rustfmt
       - run: cargo fmt --all -- --check
 
@@ -617,10 +638,14 @@ jobs:
       RUSTFLAGS: -Cdebuginfo=0
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # Only the submodule the patches are against. The other two are the
       # examples' C++ dependencies, and are large.
       - run: git submodule update --init engine/third_party/rust-bindgen
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - run: cargo run -p autocxx-patch-check
 
   # Compares the public API of the published library crates with their latest
@@ -639,6 +664,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           submodules: recursive
       # The action is pinned to a commit and the tool to a release, so neither
       # changes without a pull request here; dependabot proposes the updates.
@@ -664,9 +690,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { shared-key: fullBuild }
       - run: |
           for package in $(cargo metadata --no-deps --format-version=1 | jq -r '.packages[] | .name'); do
