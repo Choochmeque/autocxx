@@ -227,7 +227,8 @@ pub trait CppPeerConstructor<CppPeer: CppSubclassCppPeer>: Sized {
     ///
     /// A peer's `new` hands back the [`UniquePtr`] itself, unlike most
     /// constructors autocxx generates, which hand back a
-    /// [`moveit::new::New`] for the caller to place where it likes. Only C++
+    /// [`moveit::new::New`][crate::moveit::new::New] for the caller to place
+    /// where it likes. Only C++
     /// can allocate a peer: the peer class is one autocxx writes for itself
     /// after `bindgen` has run, so nothing ever measured it, and its Rust side
     /// is `cxx`'s zero-sized opaque type. So the body is just the call.

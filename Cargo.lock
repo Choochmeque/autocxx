@@ -113,7 +113,6 @@ dependencies = [
  "autocxx-macro",
  "cxx",
  "cxx-build",
- "moveit",
 ]
 
 [[package]]
@@ -177,7 +176,6 @@ dependencies = [
  "autocxx",
  "cxx",
  "link-cplusplus",
- "moveit",
  "once_cell",
  "quote",
  "static_assertions",
@@ -215,7 +213,6 @@ dependencies = [
  "itertools",
  "link-cplusplus",
  "log",
- "moveit",
  "once_cell",
  "proc-macro2",
  "quote",
@@ -1002,15 +999,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e3e04debbb59698c15bacbb6d93584a8c0ca9cc3213cb423d31f760d8843ce5"
 dependencies = [
  "adler2",
-]
-
-[[package]]
-name = "moveit"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87d7335204cb6ef7bd647fa6db0be3e4d7aa25b5823a7aa030027ddf512cefba"
-dependencies = [
- "cxx",
 ]
 
 [[package]]

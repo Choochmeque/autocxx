@@ -19,6 +19,7 @@
 use std::mem::MaybeUninit;
 use std::pin::Pin;
 
+use crate::moveit;
 use cxx::memory::UniquePtrTarget;
 use cxx::UniquePtr;
 use moveit::drop_flag::{DropFlag, TrappedFlag};
@@ -267,7 +268,7 @@ macro_rules! stack_slot {
 #[cfg(test)]
 mod tests {
     use super::TryWithinBox;
-    use moveit::new;
+    use crate::moveit::new;
     use std::cell::Cell;
 
     thread_local! {
@@ -289,7 +290,7 @@ mod tests {
     /// A constructor which fails part-way, as a throwing C++ one does. The
     /// place is left untouched, which is what [`moveit::new::TryNew`] requires
     /// of an `Err` return.
-    fn refuses<T>() -> impl moveit::new::TryNew<Output = T, Error = &'static str> {
+    fn refuses<T>() -> impl crate::moveit::new::TryNew<Output = T, Error = &'static str> {
         // SAFETY: the closure never writes to `this`, and returns `Err`, which
         // is exactly the case in which `TryNew` permits the place to be left
         // uninitialized.
