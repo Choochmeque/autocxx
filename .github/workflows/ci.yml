@@ -332,10 +332,10 @@ jobs:
             flags: /EHsc
     env:
       CXXFLAGS: ${{matrix.flags}}
-      # Build-only job, so =0 is nearly free: no test ever runs here. Build
-      # scripts and proc macros do run and compile under this flag too, but
-      # a build.rs panic reports its own file:line without debuginfo, and
-      # losing frames beyond that is an accepted tradeoff.
+      # No test runs here, so =0 is nearly free. Build scripts, proc macros
+      # and the examples which are run do compile under this flag too, but a
+      # panic reports its own file:line without debuginfo, and losing frames
+      # beyond that is an accepted tradeoff.
       #
       # No Rust code in this repository reads `deny_warnings`: cxx's build
       # script does, as `warnings_into_errors(cfg!(deny_warnings))`, and
@@ -394,6 +394,18 @@ jobs:
       - name: Build cpp_calling_rust example
         working-directory: ./examples/cpp_calling_rust
         run: cargo build
+      - name: Run containers example
+        working-directory: ./examples/containers
+        run: cargo run
+      - name: Run exceptions example
+        working-directory: ./examples/exceptions
+        run: cargo run
+      - name: Run callbacks example
+        working-directory: ./examples/callbacks
+        run: cargo run
+      - name: Run enums-and-defaults example
+        working-directory: ./examples/enums-and-defaults
+        run: cargo run
       # Ubuntu only: the distro's unversioned llvm-dev tracks ubuntu-latest,
       # build.rs finds it through llvm-config (loudly, if it can't), and one
       # platform is enough for a does-autocxx-still-digest-LLVM's-headers
