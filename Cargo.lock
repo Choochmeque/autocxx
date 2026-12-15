@@ -499,9 +499,9 @@ dependencies = [
 
 [[package]]
 name = "cxx-gen"
-version = "0.7.205"
+version = "0.7.206"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "157db3fc21feec4fc9917861635d04fd7a3c4ae9ee3957bb0dc2a96b678e7b87"
+checksum = "9a659d573b1c5936b5e2c593b37c02b6d7ec6a94bc24b8035ccb8f412bd43b47"
 dependencies = [
  "codespan-reporting",
  "indexmap",
