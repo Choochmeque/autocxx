@@ -316,3 +316,19 @@ fn test_unique_ptr_storage_is_the_size_of_the_type() {
     );
     drop(foo);
 }
+
+#[test]
+fn test_unique_ptr_emplacement_frees_storage_when_construction_panics() {
+    let status_checker = StatusChecker::new();
+    status_checker.assert_status(ffi::Status::Unallocated);
+    let outcome = std::panic::catch_unwind(|| {
+        // SAFETY: the closure panics rather than returning, so it never
+        // hands back storage it left uninitialized.
+        let new = unsafe {
+            moveit::new::by_raw::<bindgenish::Bar, _>(|_| panic!("the constructor panicked"))
+        };
+        UniquePtr::emplace(new)
+    });
+    assert!(outcome.is_err());
+    status_checker.assert_status(ffi::Status::DeallocatedUninitialized);
+}
