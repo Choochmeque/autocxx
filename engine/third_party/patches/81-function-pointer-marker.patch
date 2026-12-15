@@ -45,7 +45,7 @@ diff --git a/codegen/mod.rs b/codegen/mod.rs
 index fb8ef5e..39a2d9a 100644
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -6077,6 +6077,10 @@ impl TryToOpaque for Item {
+@@ -6059,6 +6059,10 @@
              Some(TypeKind::TemplateInstantiation(inst)) => inst
                  .function_signature_marker(ctx, blob.clone())
                  .unwrap_or(blob),
@@ -56,7 +56,7 @@ index fb8ef5e..39a2d9a 100644
              _ => blob,
          }
      }
-@@ -6115,6 +6119,54 @@ impl TryToOpaque for Type {
+@@ -6097,6 +6101,54 @@
      }
  }
  
@@ -111,7 +111,7 @@ index fb8ef5e..39a2d9a 100644
  impl TryToRustTy for Type {
      type Extra = Item;
  
-@@ -6248,7 +6300,17 @@ impl Type {
+@@ -6230,7 +6282,17 @@
                  {
                      Ok(ty)
                  } else {
@@ -129,7 +129,7 @@ index fb8ef5e..39a2d9a 100644
                  }
              }
              TypeKind::Comp(ref info) => {
-@@ -6311,8 +6373,9 @@ impl Type {
+@@ -6293,8 +6355,9 @@
  
                  // Avoid the first function pointer level, since it's already
                  // represented in Rust.
@@ -141,7 +141,7 @@ index fb8ef5e..39a2d9a 100644
                      Ok(ty)
                  } else if ctx.options().generate_cxx_nonnull_references &&
                      matches!(self.kind(), TypeKind::Reference(..))
-@@ -6331,7 +6394,7 @@ impl Type {
+@@ -6313,7 +6376,7 @@
                              *rvalue,
                              ctx,
                          )),
@@ -150,11 +150,9 @@ index fb8ef5e..39a2d9a 100644
                      }
                  }
              }
-diff --git a/ir/function.rs b/ir/function.rs
-index bf454bd..ce5dd1f 100644
 --- a/ir/function.rs
 +++ b/ir/function.rs
-@@ -1633,3 +1633,64 @@ impl ComparisonOperatorDeclaration {
+@@ -1633,3 +1633,64 @@
          &self.parameters
      }
  }
@@ -219,8 +217,6 @@ index bf454bd..ce5dd1f 100644
 +    }
 +    qualifiers
 +}
-diff --git a/ir/template.rs b/ir/template.rs
-index 0538f83..740901e 100644
 --- a/ir/template.rs
 +++ b/ir/template.rs
 @@ -27,6 +27,7 @@
@@ -231,7 +227,7 @@ index 0538f83..740901e 100644
  use super::context::{BindgenContext, ItemId, TypeId};
  use super::item::{IsOpaque, Item, ItemAncestors};
  use super::traversal::{EdgeKind, Trace, Tracer};
-@@ -283,38 +284,10 @@ impl TemplateInstantiation {
+@@ -283,38 +284,10 @@
              };
              template = primary;
          }
@@ -271,11 +267,9 @@ index 0538f83..740901e 100644
              canonical: spelling,
          });
          self
-diff --git a/ir/ty.rs b/ir/ty.rs
-index b04b0d6..67699da 100644
 --- a/ir/ty.rs
 +++ b/ir/ty.rs
-@@ -4,7 +4,7 @@ use super::comp::CompInfo;
+@@ -4,7 +4,7 @@
  use super::context::{BindgenContext, ItemId, TypeId};
  use super::dot::DotAttributes;
  use super::enum_ty::Enum;
@@ -284,8 +278,8 @@ index b04b0d6..67699da 100644
  use super::item::{IsOpaque, Item};
  use super::layout::Layout;
  use super::objc::ObjCInterface;
-@@ -38,6 +38,78 @@ pub(crate) struct Type {
-     is_const: bool,
+@@ -45,6 +45,78 @@
+     checked_inner_layout: Cell<bool>,
      /// Whether this type is volatile-qualified.
      is_volatile: bool,
 +    /// See `FunctionPointerFacts`.
@@ -363,9 +357,9 @@ index b04b0d6..67699da 100644
  }
  
  /// The maximum number of items in an array for which Rust implements common
-@@ -69,9 +141,32 @@ impl Type {
-             kind,
+@@ -78,9 +150,32 @@
              is_const,
+             checked_inner_layout: Cell::new(false),
              is_volatile: false,
 +            function_pointer: None,
 +            data_member_pointer: None,
@@ -396,7 +390,7 @@ index b04b0d6..67699da 100644
      /// Record that C++ qualified this type `volatile`.
      ///
      /// Separate from `new` because only the sites which build a `Type` out of
-@@ -1591,8 +1686,15 @@ impl Type {
+@@ -1630,8 +1725,15 @@
              (ty.kind() == CXType_ConstantArray &&
                  ty.elem_type().is_some_and(|element| element.is_volatile()));
  
@@ -414,11 +408,9 @@ index b04b0d6..67699da 100644
          // TODO: maybe declaration.canonical()?
          Ok(ParseResult::New(ty, Some(cursor.canonical())))
      }
-diff --git a/options/cli.rs b/options/cli.rs
-index c1f246a..56913de 100644
 --- a/options/cli.rs
 +++ b/options/cli.rs
-@@ -553,6 +553,9 @@ struct BindgenCommand {
+@@ -553,6 +553,9 @@
      /// Mark instantiations over a function type with its signature
      #[arg(long)]
      use_function_signature_marker: bool,
@@ -428,7 +420,7 @@ index c1f246a..56913de 100644
      /// Enables generation of vtable functions.
      #[arg(long)]
      vtable_generation: bool,
-@@ -781,6 +784,7 @@ where
+@@ -781,6 +784,7 @@
          use_volatile_newtype_wrapper,
          use_specialization_newtype_wrapper,
          use_function_signature_marker,
@@ -436,7 +428,7 @@ index c1f246a..56913de 100644
          use_long_double_newtype_wrapper,
          use_float128_newtype_wrapper,
          use_nullptr_newtype_wrapper,
-@@ -1110,6 +1114,7 @@ where
+@@ -1110,6 +1114,7 @@
              use_volatile_newtype_wrapper,
              use_specialization_newtype_wrapper,
              use_function_signature_marker,
@@ -444,11 +436,9 @@ index c1f246a..56913de 100644
              use_long_double_newtype_wrapper,
              use_float128_newtype_wrapper,
              use_nullptr_newtype_wrapper,
-diff --git a/options/mod.rs b/options/mod.rs
-index 1efeefe..4c4e7a5 100644
 --- a/options/mod.rs
 +++ b/options/mod.rs
-@@ -576,6 +576,32 @@ options! {
+@@ -576,6 +576,32 @@
          as_args: "--use-function-signature-marker",
      },
  

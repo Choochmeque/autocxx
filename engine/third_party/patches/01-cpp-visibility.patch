@@ -20,7 +20,7 @@ Subject: Record the C++ access specifier of types, enums and functions
  use super::item::{IsOpaque, Item};
  use super::layout::Layout;
  use super::template::TemplateParameters;
-@@ -1033,6 +1034,10 @@
+@@ -1042,6 +1043,10 @@
      /// Whether this is a struct or a union.
      kind: CompKind,
  
@@ -31,7 +31,7 @@ Subject: Record the C++ access specifier of types, enums and functions
      /// The members of this struct or union.
      fields: CompFields,
  
-@@ -1114,6 +1119,7 @@
+@@ -1123,6 +1128,7 @@
      pub(crate) fn new(kind: CompKind) -> Self {
          CompInfo {
              kind,
@@ -39,7 +39,7 @@ Subject: Record the C++ access specifier of types, enums and functions
              fields: CompFields::default(),
              template_params: vec![],
              methods: vec![],
-@@ -1234,6 +1240,11 @@
+@@ -1243,6 +1249,11 @@
          }
      }
  
@@ -51,7 +51,7 @@ Subject: Record the C++ access specifier of types, enums and functions
      /// Returns whether we have a too large bitfield unit, in which case we may
      /// not be able to derive some of the things we should be able to normally
      /// derive.
-@@ -1323,6 +1334,7 @@
+@@ -1332,6 +1343,7 @@
          debug!("CompInfo::from_ty({kind:?}, {cursor:?})");
  
          let mut ci = CompInfo::new(kind);
@@ -125,12 +125,10 @@ Subject: Record the C++ access specifier of types, enums and functions
  
  use quote::TokenStreamExt;
  use std::io;
-@@ -68,6 +70,29 @@
-     External,
-     /// Not exposed externally. 'static inline' functions will have this kind of linkage
+@@ -70,6 +72,29 @@
      Internal,
-+}
-+
+ }
+ 
 +/// C++ visibility.
 +#[derive(Debug, Clone, Copy)]
 +pub enum Visibility {
@@ -152,9 +150,11 @@ Subject: Record the C++ access specifier of types, enums and functions
 +            Visibility::Public
 +        }
 +    }
- }
- 
++}
++
  /// A function declaration, with a signature, arguments, and argument names.
+ ///
+ /// The argument names vector must be the same length as the ones in the
 --- a/ir/ty.rs
 +++ b/ir/ty.rs
 @@ -13,6 +13,7 @@
@@ -164,8 +164,8 @@ Subject: Record the C++ access specifier of types, enums and functions
 +use crate::ir::function::Visibility;
  use crate::parse::{ParseError, ParseResult};
  use std::borrow::Cow;
- use std::io;
-@@ -1130,7 +1131,10 @@
+ use std::cell::Cell;
+@@ -1146,7 +1147,10 @@
                      }
                  }
                  CXType_Enum => {

@@ -50,12 +50,10 @@ own layout, which is the layout the clamp is then handed.
 
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -1736,6 +1736,56 @@
-         item = next;
-     }
+@@ -1738,6 +1738,56 @@
      item
-+}
-+
+ }
+ 
 +/// The layout of the Rust type written for a field of type `ty`.
 +///
 +/// For anything but an array that is the layout of what `field_representation`
@@ -104,43 +102,22 @@ own layout, which is the layout the clamp is then handed.
 +        }
 +    }
 +    ty.layout(ctx)
- }
- 
++}
++
  impl FieldCodegen<'_> for FieldData {
+     type Extra = ();
+ 
 --- a/codegen/struct_layout.rs
 +++ b/codegen/struct_layout.rs
-@@ -158,10 +158,15 @@
+@@ -149,7 +149,10 @@
          field_ty: &Type,
          field_offset: Option<usize>,
      ) -> Option<proc_macro2::TokenStream> {
--        let mut field_layout = field_ty.layout(self.ctx)?;
+-        let field_layout = field_ty.layout(self.ctx)?;
 +        // The size the *emitted* field has, which is the size clang measured
 +        // for all but an array of a substituted element.
-+        let mut field_layout =
++        let field_layout =
 +            super::field_representation_layout(self.ctx, field_ty)?;
- 
--        if let TypeKind::Array(inner, len) =
--            *field_ty.canonical_type(self.ctx).kind()
-+        if matches!(
-+            *field_ty.canonical_type(self.ctx).kind(),
-+            TypeKind::Array(..)
-+        ) && field_layout.align > MAX_GUARANTEED_ALIGN
-         {
-             // FIXME(emilio): As an _ultra_ hack, we correct the layout returned
-             // by arrays of structs that have a bigger alignment than what we
-@@ -170,14 +175,7 @@
-             // This means that the structs in the array are super-unsafe to
-             // access, since they won't be properly aligned, but there's not too
-             // much we can do about it.
--            if let Some(layout) = self.ctx.resolve_type(inner).layout(self.ctx)
--            {
--                if layout.align > MAX_GUARANTEED_ALIGN {
--                    field_layout.size =
--                        align_to(layout.size, layout.align) * len;
--                    field_layout.align = MAX_GUARANTEED_ALIGN;
--                }
--            }
-+            field_layout.align = MAX_GUARANTEED_ALIGN;
-         }
          self.saw_field_with_layout(field_name, field_layout, field_offset)
      }
+ 

@@ -34,7 +34,7 @@ disagree with and is left as it was.
 
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -1933,8 +1933,11 @@ fn array_width(
+@@ -1934,8 +1934,11 @@
  /// measured. And a definition which takes none of the arguments is one Rust
  /// struct standing for every instantiation of the template, which cannot be the
  /// width of more than one of them. Everything else is the definition clang
@@ -48,7 +48,7 @@ disagree with and is left as it was.
  ///
  /// The substitution is read off the definition's own annotation rather than off
  /// the type ref which reaches it, because a type ref is resolved for other
-@@ -1993,10 +1996,53 @@ fn instantiation_width(
+@@ -1994,10 +1997,54 @@
          MemberWidth::Unknown if substituted || !takes_an_argument => {
              WrittenWidth::Unestablished
          }
@@ -81,7 +81,8 @@ disagree with and is left as it was.
 +        .iter()
 +        .filter(|(param, _)| ctx.uses_template_parameter(written, *param))
 +        .all(|(_, argument)| {
-+            let Some(measured) = ctx.resolve_type(*argument).layout(ctx)
++            let Some(measured) =
++                ctx.resolve_type(*argument).measured_layout(ctx)
 +            else {
 +                return true;
 +            };

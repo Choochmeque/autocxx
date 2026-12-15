@@ -74,7 +74,7 @@ ones it has finished with, dropping each on the way back out, because a
 struct's members are siblings where an array's elements were a chain.
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -1738,54 +1738,195 @@ fn field_representation<'a>(ctx: &'a BindgenContext, ty: TypeId) -> &'a Item {
+@@ -1738,54 +1738,195 @@
      item
  }
  
@@ -305,7 +305,7 @@ struct's members are siblings where an array's elements were a chain.
  }
  
  impl FieldCodegen<'_> for FieldData {
-@@ -1891,7 +2032,7 @@ impl FieldCodegen<'_> for FieldData {
+@@ -1891,7 +2032,7 @@
  
          if let Some(padding_field) = struct_layout.saw_field(
              field_name,
@@ -316,13 +316,13 @@ struct's members are siblings where an array's elements were a chain.
              fields.extend(Some(padding_field));
 --- a/codegen/struct_layout.rs
 +++ b/codegen/struct_layout.rs
-@@ -4,13 +4,14 @@ use super::helpers;
+@@ -4,13 +4,14 @@
  
  use crate::ir::comp::CompInfo;
  use crate::ir::context::BindgenContext;
 +use crate::ir::item::Item;
  use crate::ir::layout::Layout;
- use crate::ir::ty::{Type, TypeKind};
+ use crate::ir::ty::Type;
  use crate::FieldVisibilityKind;
  use proc_macro2::{Ident, Span};
  use std::cmp;
@@ -332,7 +332,7 @@ struct's members are siblings where an array's elements were a chain.
  
  /// Trace the layout of struct.
  #[derive(Clone, Debug)]
-@@ -155,16 +156,17 @@ impl<'a> StructLayoutTracker<'a> {
+@@ -146,13 +147,14 @@
      pub(crate) fn saw_field(
          &mut self,
          field_name: &str,
@@ -344,13 +344,9 @@ struct's members are siblings where an array's elements were a chain.
 -        // for all but an array of a substituted element.
 +        // for all but an array of a substituted element and an instantiation of
 +        // a substituted class template.
-         let mut field_layout =
+         let field_layout =
 -            super::field_representation_layout(self.ctx, field_ty)?;
 +            super::field_representation_layout(self.ctx, field_item)?;
+         self.saw_field_with_layout(field_name, field_layout, field_offset)
+     }
  
-         if matches!(
--            *field_ty.canonical_type(self.ctx).kind(),
-+            *field_item.expect_type().canonical_type(self.ctx).kind(),
-             TypeKind::Array(..)
-         ) && field_layout.align > MAX_GUARANTEED_ALIGN
-         {

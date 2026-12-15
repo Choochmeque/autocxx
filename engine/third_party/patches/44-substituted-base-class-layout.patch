@@ -95,7 +95,7 @@ each base, which libclang has reported only since 20.0, through
 
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -2829,14 +2829,26 @@
+@@ -2808,14 +2808,28 @@
              // reported, which is the whole of what the layout has to get
              // right. See https://github.com/rust-lang/rust-bindgen/issues/380.
              let bases_start = struct_layout.latest_offset();
@@ -114,7 +114,9 @@ each base, which libclang has reported only since 20.0, through
 -                        probe.saw_base(ctx.resolve_item(base.ty).expect_type());
 +                        probe.saw_base(field_representation(ctx, base.ty));
 +                        if let Some(layout) =
-+                            ctx.resolve_item(base.ty).expect_type().layout(ctx)
++                            ctx.resolve_item(base.ty)
++                                .expect_type()
++                                .measured_layout(ctx)
 +                        {
 +                            declared.saw_base_with_layout(layout);
 +                        }
@@ -125,12 +127,10 @@ each base, which libclang has reported only since 20.0, through
              };
              // Only the first member is asked about, and a class with no
              // members of its own is measured against its own size instead, so
-@@ -2907,6 +2919,29 @@
-                     }
-                 }
+@@ -2888,6 +2902,29 @@
                  _ => None,
-+            };
-+
+             };
+ 
 +            // The other direction, which a base field narrower than the type
 +            // the class was declared to derive from reaches: fields written
 +            // for the bases which end *before* the bytes the target gave
@@ -152,10 +152,12 @@ each base, which libclang has reported only since 20.0, through
 +                    .filter(|bytes| *bytes > 0)
 +            } else {
 +                None
-             };
- 
++            };
++
              for base in self.base_members() {
-@@ -2951,7 +2986,7 @@
+                 let requires_storage =
+                     base.requires_storage(ctx) && opaque_bases.is_none();
+@@ -2930,7 +2967,7 @@
                      .with_implicit_template_params(ctx, inner_item);
                  let field_name = ctx.rust_ident(&base.field_name);
  
@@ -164,7 +166,7 @@ each base, which libclang has reported only since 20.0, through
  
                  let visibility = match (
                      base.is_public(),
-@@ -2980,6 +3015,23 @@
+@@ -2959,6 +2996,23 @@
                  fields.push(quote! {
                      #access_spec __bindgen_bases: #ty,
                  });
@@ -190,11 +192,25 @@ each base, which libclang has reported only since 20.0, through
  
 --- a/codegen/struct_layout.rs
 +++ b/codegen/struct_layout.rs
-@@ -112,25 +112,40 @@
+@@ -112,24 +112,40 @@
          self.max_field_align = ptr_size;
      }
  
 -    pub(crate) fn saw_base(&mut self, base_ty: &Type) {
+-        debug!("saw base for {}", self.name);
+-        if let Some(layout) = base_ty.layout(self.ctx) {
+-            // A packed struct does not align its bases any more than it aligns
+-            // its fields; the offset would otherwise run past where the target
+-            // puts them and past where `#[repr(packed)]` puts the fields
+-            // written here.
+-            let padding = if self.is_packed {
+-                0
+-            } else {
+-                self.padding_bytes(layout)
+-            };
+-            self.latest_offset += padding + layout.size;
+-            self.latest_field_layout = Some(layout);
+-            self.max_field_align = cmp::max(self.max_field_align, layout.align);
 +    /// The bytes the field written for a base class takes up, which is the
 +    /// size of the type that field is *written* as: the substitute, where a
 +    /// `replaces=` annotation stood one in for the type the class was declared
@@ -204,34 +220,16 @@ each base, which libclang has reported only since 20.0, through
 +            super::field_representation_layout(self.ctx, base_item)
 +        {
 +            self.saw_base_with_layout(layout);
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// As `saw_base`, for a caller which has measured the base itself.
 +    pub(crate) fn saw_base_with_layout(&mut self, layout: Layout) {
-         debug!("saw base for {}", self.name);
--        if let Some(layout) = base_ty.layout(self.ctx) {
--            self.align_to_latest_field(layout);
-+        self.align_to_latest_field(layout);
- 
--            // A packed struct does not align its bases any more than it aligns
--            // its fields, which is what `align_to_latest_field` returns early
--            // for; the offset would otherwise run past where the target puts
--            // them and past where `#[repr(packed)]` puts the fields written
--            // here.
--            let padding = if self.is_packed {
--                0
--            } else {
--                self.padding_bytes(layout)
--            };
--            self.latest_offset += padding + layout.size;
--            self.latest_field_layout = Some(layout);
--            self.max_field_align = cmp::max(self.max_field_align, layout.align);
--        }
++        debug!("saw base for {}", self.name);
++
 +        // A packed struct does not align its bases any more than it aligns
-+        // its fields, which is what `align_to_latest_field` returns early
-+        // for; the offset would otherwise run past where the target puts
-+        // them and past where `#[repr(packed)]` puts the fields written
++        // its fields; the offset would otherwise run past where the target
++        // puts them and past where `#[repr(packed)]` puts the fields written
 +        // here.
 +        let padding = if self.is_packed {
 +            0
@@ -245,6 +243,54 @@ each base, which libclang has reported only since 20.0, through
 +        self.latest_offset += padding + align_to(layout.size, layout.align);
 +        self.latest_field_layout = Some(layout);
 +        self.max_field_align = cmp::max(self.max_field_align, layout.align);
++    }
++
+     /// Returns a padding field if necessary for a given bitfield unit _before_ adding that unit.
+     pub(crate) fn saw_bitfield_unit(
+         &mut self,
+--- a/ir/ty.rs
++++ b/ir/ty.rs
+@@ -34,6 +34,9 @@
+     /// This is, originally, the layout clang tells us about, if known. But we might clobber it
+     /// before returning it out if we are a typedef or so, see the `layout()` function.
+     layout: Cell<Option<Layout>>,
++    /// The layout clang tells us about, if known, which `layout()` never
++    /// clobbers. See `measured_layout()`.
++    measured_layout: Option<Layout>,
+     /// The inner kind of the type
+     kind: TypeKind,
+     /// Whether this type is const-qualified.
+@@ -70,6 +73,7 @@
+         Type {
+             name,
+             layout: Cell::new(layout),
++            measured_layout: layout,
+             kind,
+             is_const,
+             checked_inner_layout: Cell::new(false),
+@@ -410,6 +414,25 @@
+         self.layout.get()
      }
  
-     pub(crate) fn saw_bitfield_unit(&mut self, layout: Layout) {
++    /// The layout of the type C++ declared, where `layout()` answers with the
++    /// layout of what a typedef, a type ref, an enum or an array resolves to.
++    ///
++    /// The two differ where something narrower is written in the declared
++    /// type's place - a substitute a `replaces=` annotation names, or the type
++    /// an `aligned` typedef stands for - and this is the one C++ lays out
++    /// objects of the declared type to.
++    pub(crate) fn measured_layout(
++        &self,
++        ctx: &BindgenContext,
++    ) -> Option<Layout> {
++        self.measured_layout.or_else(|| match self.kind {
++            TypeKind::ResolvedTypeRef(inner) => {
++                ctx.resolve_type(inner).measured_layout(ctx)
++            }
++            _ => self.layout(ctx),
++        })
++    }
++
+     /// Whether this named type is an invalid C++ identifier. This is done to
+     /// avoid generating invalid code with some cases we can't handle, see:
+     ///
