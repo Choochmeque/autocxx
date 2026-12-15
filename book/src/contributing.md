@@ -313,6 +313,11 @@ To move to a new bindgen release:
 * `cd engine/third_party/rust-bindgen && git fetch && git checkout <new tag>`
 * `cargo check -p autocxx-engine`. Every patch that no longer applies fails the build naming
   the patch and the file, so there is no silent mis-patching.
+* The build stops at the first patch that fails, so rebase the whole series with git first: in a
+  scratch clone of rust-bindgen apply each patch as a commit on the old tag
+  (`git apply --directory=bindgen`), rebase the commits onto the new tag and regenerate the
+  patches whose hunks changed. A cherry-pick tolerates context drift the build rejects, so the
+  rebase is finished only when `cargo run -p autocxx-patch-check` passes.
 * Rebase the failing patches. The delta is small and each patch is one feature, so this is a
   matter of re-reading the hunk against the new upstream code rather than a merge.
 * Run the integration suite, and diff generated output against the previous commit for
