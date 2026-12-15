@@ -536,8 +536,8 @@ macro_rules! __moveit_moveit {
     $crate::moveit::moveit!($($($rest)*)?);
   };
   (let mut $name:ident $(: $ty:ty)? = &move $expr:expr $(; $($rest:tt)*)?) => {
-    $crate::emplace!(@put(mut) $name, $($ty)?, $expr);
-    $crate::emplace!($($($rest)*)?);
+    $crate::moveit::moveit!(@put(mut) $name, $($ty)?, $expr);
+    $crate::moveit::moveit!($($($rest)*)?);
   };
   (let $name:ident $(: $ty:ty)? = $expr:expr $(; $($rest:tt)*)?) => {
     $crate::moveit::moveit!(@emplace $name, $($ty)?, $expr);
@@ -601,6 +601,17 @@ pub(crate) mod test {
         let x = Box::new(5);
         moveit!(let y: MoveRef<i32> = &move *x);
         let _ = y;
+    }
+
+    #[test]
+    fn a_mutable_binding_may_move_a_value_onto_the_stack() {
+        moveit! {
+            let mut x: MoveRef<i32> = &move 5;
+            let mut y = &move 7;
+        }
+        *x += 1;
+        *y += 1;
+        assert_eq!((*x, *y), (6, 8));
     }
 
     #[test]
