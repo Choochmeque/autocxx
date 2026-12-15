@@ -31,6 +31,7 @@
 
 extern Status status;
 extern size_t foo_allocation_size;
+extern size_t destructions;
 
 inline Status GetStatus() { return status; }
 
@@ -39,7 +40,10 @@ inline void SetStatus(Status new_status) { status = new_status; }
 inline void ResetStatus() {
   SetStatus(Status::Unallocated);
   foo_allocation_size = 0;
+  destructions = 0;
 }
+
+inline size_t GetDestructions() { return destructions; }
 
 inline size_t GetFooAllocationSize() { return foo_allocation_size; }
 
@@ -54,7 +58,10 @@ public:
   }
   bool GetA() const { return data[0] != 0; }
   void Modify() { data[0] = 1; }
-  ~Foo() { SetStatus(Status::Destructed); }
+  ~Foo() {
+    SetStatus(Status::Destructed);
+    destructions++;
+  }
   // We test using a custom operator new/delete
   // pair partly for purposes of recording status,
   // and partly so that we can verify that moveit
@@ -83,7 +90,10 @@ public:
     data[0] = 0;
     SetStatus(Status::Initialized);
   }
-  ~Bar() { SetStatus(Status::Destructed); }
+  ~Bar() {
+    SetStatus(Status::Destructed);
+    destructions++;
+  }
 
 private:
   uint32_t data[4];
