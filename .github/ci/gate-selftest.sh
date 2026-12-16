@@ -190,9 +190,13 @@ printf '%s\n' 'jobs:' '  plan:' '    name: Plan' '  build:' '    name: Build' \
   leg "Heavy (1/2)" completed '"success"'; leg "Heavy (2/2)" completed '"success"'
   leg Gate in_progress; } > "$work/jobs.plan"
 # pneeds PLAN_RESULT HEAVY_RESULT OUTPUTS_JSON
+# Outputs not given are filled in to agree with may-skip and required-legs.
 pneeds() {
-    jq -n -c --arg p "$1" --arg h "$2" --argjson o "$3" \
-        '{plan: {result: $p, outputs: $o}, build: {result: "success"}, heavy: {result: $h}}'
+    jq -n -c --arg p "$1" --arg h "$2" --argjson o "$3" '
+        ([($o["may-skip"] // "" | strings | split(" ")[] | select(length > 0)) | {key: ., value: "false"}]
+            | from_entries) as $false
+        | (try {"test-legs": ($o["required-legs"] | fromjson | length | tostring)} catch {}) as $legs
+        | {plan: {result: $p, outputs: ($false + $legs + $o)}, build: {result: "success"}, heavy: {result: $h}}'
 }
 two='"[\"Heavy (1/2)\",\"Heavy (2/2)\"]"'
 pgate() {
@@ -230,6 +234,15 @@ for required in '{}' '{"may-skip":"heavy"}' '{"may-skip":"heavy","required-legs"
 done
 pgate success success "{\"may-skip\":\"\",\"required-legs\":$two}"
 check "plan: every required leg passing passes" "$?" 0
+pgate success skipped '{"may-skip":"heavy","required-legs":"[]","heavy":"true"}'
+check "plan: a may-skip job its own output says runs fails" "$?" 1
+check "and says so" "$(grep -c 'outputs of plan contradict each other' "$work/out")" 1
+pgate success skipped '{"may-skip":"heavy","required-legs":"[]","heavy":""}'
+check "plan: a may-skip job with an empty output fails" "$?" 1
+pgate success skipped '{"may-skip":"heavy","required-legs":"[]","test-legs":"4"}'
+check "plan: fewer required legs than test-legs fails" "$?" 1
+pgate success success "{\"may-skip\":\"\",\"required-legs\":$two,\"test-legs\":\"\"}"
+check "plan: an empty test-legs fails" "$?" 1
 { leg Plan completed '"success"'; leg Build completed '"success"'; leg "Heavy (1/2)" completed '"success"'
   leg "Heavy" completed '"success"'; leg Gate in_progress; } > "$work/jobs.oneleg"
 JOBS="$work/jobs.oneleg" pgate success success "{\"may-skip\":\"\",\"required-legs\":$two}"

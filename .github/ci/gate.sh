@@ -155,6 +155,13 @@ if [ -n "$plan" ]; then
             .[$p].outputs["required-legs"] | strings | fromjson
             | select(type == "array" and all(.[]; type == "string" and length > 0))') ||
             problem "The required-legs output of $plan is not a JSON array of names"
+        # The outputs must agree with each other.
+        printf '%s' "$NEEDS" | jq -e --arg p "$plan" '
+            .[$p].outputs as $o
+            | ($o["may-skip"] // "" | split(" ") | map(select(length > 0))) as $skip
+            | all($skip[]; $o[.] == "false")
+              and ($o["test-legs"] == ($o["required-legs"] | fromjson | length | tostring))' > /dev/null 2>&1 ||
+            problem "The outputs of $plan contradict each other"
     fi
 fi
 

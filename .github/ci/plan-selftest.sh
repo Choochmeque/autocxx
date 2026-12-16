@@ -240,7 +240,11 @@ check "an unknown flag is refused" "$?" 2
 echo '[]' > "$work/empty-matrix.json"
 jq -c '.[0].group = "solaris"' "$matrix" > "$work/odd-matrix.json"
 jq -c 'del(.[0].rust)' "$matrix" > "$work/norust-matrix.json"
-for m in missing empty odd norust; do
+# Values jq and the workflow's expressions would name differently.
+jq -c '.[0].name = ""' "$matrix" > "$work/noname-matrix.json"
+jq -c '.[0].shards = 0' "$matrix" > "$work/zeroshards-matrix.json"
+jq -c 'del(.[0].shard)' "$matrix" > "$work/halfshard-matrix.json"
+for m in missing empty odd norust noname zeroshards halfshard; do
     MATRIX="$work/$m-matrix.json" plan push
     check "a $m matrix fails" "$?" 1
     check "a $m matrix writes no outputs" "$(grep -c . "$work/out")" 0
