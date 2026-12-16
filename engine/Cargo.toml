@@ -94,6 +94,9 @@ regex_static = "0.1"
 indexmap = "2"
 prettyplease = { version = "0.3", features = ["verbatim"] }
 rustversion = "1.0"
+# Gives generation a stack of its own size on the calling thread; see
+# `on_generation_stack` in `src/lib.rs`.
+stacker = "0.1.25"
 
 [dependencies.syn]
 version = "3"

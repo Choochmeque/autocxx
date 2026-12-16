@@ -83,9 +83,11 @@ pub fn parse_file<P1: AsRef<Path>>(
     file.read_to_string(&mut source_code)
         .map_err(ParseError::FileRead)?;
     proc_macro2::fallback::force();
-    let source = syn::parse_file(&source_code)
-        .map_err(|e| ParseError::Syntax(LocatedSynError::new(e, &source_code)))?;
-    parse_file_contents(source, auto_allowlist, &source_code)
+    crate::on_generation_stack(|| {
+        let source = syn::parse_file(&source_code)
+            .map_err(|e| ParseError::Syntax(LocatedSynError::new(e, &source_code)))?;
+        parse_file_contents(source, auto_allowlist, &source_code)
+    })
 }
 
 fn parse_file_contents(
@@ -512,6 +514,18 @@ impl ParsedFile {
         // file, and reporting it after the first block has been generated would
         // bury it behind whatever that generation had to say.
         self.check_mod_names()?;
+        crate::on_generation_stack(|| {
+            self.generate_all(autocxx_inc, extra_clang_args, dep_recorder, codegen_options)
+        })
+    }
+
+    fn generate_all(
+        &mut self,
+        autocxx_inc: Vec<PathBuf>,
+        extra_clang_args: &[&str],
+        dep_recorder: Option<Box<dyn RebuildDependencyRecorder>>,
+        codegen_options: &CodegenOptions,
+    ) -> Result<(), ParseError> {
         let inner_dep_recorder: Option<Rc<dyn RebuildDependencyRecorder>> =
             dep_recorder.map(Rc::from);
         for include_cpp in self.get_autocxxes_mut() {

@@ -381,6 +381,10 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     ///
     /// As [`build`].
     pub fn build_listing_files(self) -> Result<BuilderSuccess, BuilderError> {
+        crate::on_generation_stack(|| self.generate_and_write())
+    }
+
+    fn generate_and_write(self) -> Result<BuilderSuccess, BuilderError> {
         let clang_args = &self
             .extra_clang_args
             .iter()

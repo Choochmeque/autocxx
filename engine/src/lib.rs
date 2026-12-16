@@ -211,6 +211,23 @@ const AUTOCXX_REPRO_CASE: &str = "AUTOCXX_REPRO_CASE";
 /// errors in.
 const PARSED_HEADER: &str = "example.hpp";
 
+/// The least stack generation runs with. syn and cxx-gen parse nested template
+/// types recursively: unoptimised, as build scripts are by default, a header
+/// using a few standard containers takes about 1.2 MiB, more than a Windows
+/// build script's 1 MiB main thread. Linux and macOS give that thread 8 MiB.
+const GENERATION_RED_ZONE: usize = 8 * 1024 * 1024;
+
+/// The stack generation switches to when less than [`GENERATION_RED_ZONE`] is
+/// left.
+const GENERATION_STACK: usize = 2 * GENERATION_RED_ZONE;
+
+/// Runs `f` on this thread with at least [`GENERATION_RED_ZONE`] of stack,
+/// so that nothing it touches has to be `Send`. A panic in `f` resumes on the
+/// caller's stack.
+pub(crate) fn on_generation_stack<R>(f: impl FnOnce() -> R) -> R {
+    stacker::maybe_grow(GENERATION_RED_ZONE, GENERATION_STACK, f)
+}
+
 /// The `iterable!` request clang refused, where an error it reported sits on
 /// the probe autocxx appended for one, starting on line `probe_line`.
 fn iterable_probe_failure(
@@ -1269,7 +1286,7 @@ pub fn do_cxx_cpp_generation(
     let mut opt = cxx_gen::Opt::default();
     opt.cxx_impl_annotations
         .clone_from(&cpp_codegen_options.cxx_impl_annotations);
-    let cxx_generated = cxx_gen::generate_header_and_cc(rs, &opt)?;
+    let cxx_generated = on_generation_stack(|| cxx_gen::generate_header_and_cc(rs, &opt))?;
     Ok(CppFilePair {
         header: strip_system_headers(
             cxx_generated.header,
@@ -1313,7 +1330,7 @@ impl CppBuildable for IncludeCppEngine {
             State::ParseOnly => panic!("Cannot generate C++ in parse-only mode"),
             State::NotGenerated => panic!("Call generate() first"),
             State::Generated(gen_results) => {
-                let rs = gen_results.item_mod.to_token_stream();
+                let rs = on_generation_stack(|| gen_results.item_mod.to_token_stream());
                 files.push(do_cxx_cpp_generation(
                     rs,
                     cpp_codegen_options,

@@ -57,9 +57,12 @@ pub fn generate_rs_archive<'a>(
     rs_outputs: impl Iterator<Item = RsOutput<'a>>,
 ) -> Result<String, ConflictingBindingsErr> {
     let mut multi_bindings = MultiBindings::default();
-    for rs in rs_outputs {
-        multi_bindings.insert(rs.config_hash, rs.to_token_stream())?;
-    }
+    crate::on_generation_stack(|| {
+        for rs in rs_outputs {
+            multi_bindings.insert(rs.config_hash, rs.to_token_stream())?;
+        }
+        Ok::<_, ConflictingBindingsErr>(())
+    })?;
     Ok(serde_json::to_string(&multi_bindings).expect("Unable to encode JSON archive"))
 }
 
@@ -104,11 +107,13 @@ pub fn generate_rs_single(rs_output: RsOutput) -> RsInclude {
     // it only to someone who intends to read the file, so it stays off unless
     // asked for. Either way the marker keeps the first line - `prettyplease`
     // renders the mod alone, and the marker is prepended afterwards.
-    let code = if rs_output.config.prettify {
-        rs_output.pretty_print()
-    } else {
-        rs_output.to_token_stream().to_string()
-    };
+    let code = crate::on_generation_stack(|| {
+        if rs_output.config.prettify {
+            rs_output.pretty_print()
+        } else {
+            rs_output.to_token_stream().to_string()
+        }
+    });
     RsInclude {
         code: format!("{GENERATED_MARKER}{code}"),
         filename: rs_output.config.get_rs_filename(),
