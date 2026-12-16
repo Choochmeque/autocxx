@@ -1,0 +1,72 @@
+Subject: Read an enumeration's values by the signedness clang gives its type
+
+An enumeration's values are read from clang as signed or unsigned
+according to the signedness of its underlying type, which bindgen looks
+up in its own IR. Where that type is an alias the IR has not resolved
+when the enumeration is parsed - `using u64 = std::uint64_t;` and
+`enum E : u64`, where the standard library's `std::uint64_t` is itself a
+using-declaration - the lookup finds nothing and the values are read as
+signed. A value past the signed range then comes out negative, and
+`enum E : u64 { Mask = 0xffff000000000000 }` is generated as
+`- 281474976710656` in a `u64` constant, which does not compile.
+
+Where the IR cannot say, the signedness is now read off clang's
+canonical type for the enumeration's underlying type, which is always
+resolved. Signed is still assumed where neither can say.
+
+--- a/ir/enum_ty.rs
++++ b/ir/enum_ty.rs
+@@ -101,13 +101,24 @@ impl Enum {
+             repr.and_then(|r| ctx.resolve_type(r).safe_canonical_type(ctx));
+         let is_bool = variant_ty.is_some_and(Type::is_bool);
+ 
+-        // Assume signedness since the default type by the C standard is an int.
+-        let is_signed = variant_ty.map_or(true, |ty| match *ty.kind() {
+-            TypeKind::Int(ref int_kind) => int_kind.is_signed(),
+-            ref other => {
+-                panic!("Since when enums can be non-integers? {other:?}")
+-            }
+-        });
++        // Where the representation is an alias bindgen has not resolved yet,
++        // clang still knows the canonical type, and its signedness decides
++        // how each value is read: a value past the signed range read as
++        // signed comes out negative. Signed is assumed where neither says,
++        // since the default type by the C standard is an int.
++        let is_signed = variant_ty.map_or_else(
++            || {
++                declaration
++                    .enum_type()
++                    .map_or(true, |et| !is_unsigned_integer(&et.canonical_type()))
++            },
++            |ty| match *ty.kind() {
++                TypeKind::Int(ref int_kind) => int_kind.is_signed(),
++                ref other => {
++                    panic!("Since when enums can be non-integers? {other:?}")
++                }
++            },
++        );
+ 
+         let type_name = ty.spelling();
+         let type_name = if type_name.is_empty() {
+@@ -352,3 +363,21 @@ impl EnumVariant {
+         self.custom_behavior == Some(EnumVariantCustomBehavior::Hide)
+     }
+ }
++
++/// Whether clang's canonical type `ty` is an unsigned integer type.
++fn is_unsigned_integer(ty: &clang::Type) -> bool {
++    use clang_sys::*;
++    matches!(
++        ty.kind(),
++        CXType_Bool |
++            CXType_Char_U |
++            CXType_UChar |
++            CXType_Char16 |
++            CXType_Char32 |
++            CXType_UShort |
++            CXType_UInt |
++            CXType_ULong |
++            CXType_ULongLong |
++            CXType_UInt128
++    )
++}
