@@ -637,7 +637,9 @@ instantiation: inside `template <class T> class Boba`, `Boba` and `Boba<T>`
 mean the instantiation the member is called on, so `bool same(const Boba&)
 const` is bound as `same(&self, other: &ffi::Boba)`. Under a non-type template
 parameter, as in `template <int N> class Point`, only the plain `Point` counts;
-a member naming `Point<N>` or `Point<N + 1>` is left out with a note. A class
+a member naming `Point<N>` or `Point<N + 1>` is left out with a note. A
+conversion operator is bound as on a class, `operator bool` as `to_bool`, unless
+it converts to a template parameter. A class
 deriving from the instantiation gets those members and the constructor too;
 see
 [inherited member functions](#inherited-member-functions). Otherwise,

@@ -8,7 +8,7 @@
 
 //! Instantiations of class templates: their names and their members.
 
-use crate::code_checkers::{make_checks, make_rust_code_finder};
+use crate::code_checkers::{make_checks, make_rust_code_finder, make_string_finder};
 use autocxx_integration_tests::{run_test, run_test_ex, run_test_expect_fail_with_errors_ex};
 use indoc::indoc;
 use quote::quote;
@@ -349,5 +349,68 @@ fn test_default_arguments_of_a_specialization_declaring_more_members() {
         } else {
             "autocxx_sole_callee"
         }],
+    );
+}
+
+/// A conversion operator of a class template is bound on an instantiation as
+/// on a class, as `to_<target>`, through the template's declaration of it,
+/// but for one converting to a template parameter or to a type naming the
+/// class template. A class deriving from the instantiation gets a note in
+/// place of each, as for a base which is no instantiation.
+#[test]
+fn test_conversion_operators_of_instantiations() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Unit { int32_t n; };
+        typedef int32_t Count;
+        template <typename T> struct Conv {
+            T v{};
+            explicit operator bool() const { return v != 0; }
+            operator Count() const { return 42; }
+            operator Unit() const { return Unit{7}; }
+            operator T() const { return v; }
+            operator Conv*() { return this; }
+            void set(int32_t x) { v = static_cast<T>(x); }
+        };
+        struct ConvDerived : Conv<int64_t> {};
+    "};
+    let rs = quote! {
+        let mut c = ffi::ConvLong::new();
+        assert!(!c.to_bool());
+        c.pin_mut().set(3);
+        assert!(c.to_bool());
+        assert_eq!(c.to_Count(), 42);
+        assert_eq!(c.to_Unit().n, 7);
+        let mut d = ffi::ConvDerived::new().within_unique_ptr();
+        d.pin_mut().set(1);
+    };
+    let stub = |name: &str| {
+        let name = syn::Ident::new(name, proc_macro2::Span::call_site());
+        quote! { const fn #name(_uhoh: autocxx::BindingGenerationFailure) {} }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            concrete!("Conv<int64_t>", ConvLong)
+            instantiable!("ConvLong")
+            generate!("ConvDerived")
+            generate_pod!("Unit")
+            generate!("Count")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![
+                stub("to_bool"),
+                stub("to_Count"),
+                stub("to_Unit"),
+                stub("to_T"),
+            ]),
+            make_string_finder(vec![
+                "a conversion operator to a type naming the class template itself".to_string(),
+            ]),
+        ])),
+        None,
     );
 }
