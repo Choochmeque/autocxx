@@ -1199,14 +1199,11 @@ impl IncludeCppConfig {
         })
     }
 
-    /// The `enum_style!` requests none of whose bindgen spellings `is_enum`
-    /// accepts.
-    pub fn unmatched_enum_styles(&self, is_enum: impl Fn(&str) -> bool) -> Vec<String> {
+    /// Each `enum_style!` request with every name bindgen might know it by.
+    pub fn enum_style_spellings(&self) -> impl Iterator<Item = (&str, Vec<String>)> {
         self.enum_styles
             .iter()
-            .filter(|(name, _)| !bindgen_spellings(name).any(|spelling| is_enum(&spelling)))
-            .map(|(name, _)| name.to_string())
-            .collect()
+            .map(|(name, _)| (name, bindgen_spellings(name).collect()))
     }
 
     /// Every `derive!` request, as (C++ type name, traits).

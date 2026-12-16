@@ -76,7 +76,7 @@ use self::{
         type_converter::{enclosing_scopes, find_class_templates},
         vector_elements::refuse_vectors_of_unsupported_elements,
     },
-    api::{AnalysisPhase, Api, EnumUnderlying, HolderSurface, NestedCppNames, NullPhase},
+    api::{AnalysisPhase, Api, ApiName, EnumUnderlying, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
     codegen_rs::RsCodeGenerator,
     concrete_probe::{ConcreteNames, ConcreteProbes},
@@ -1126,12 +1126,15 @@ fn confirm_name_matching_directives_matched(
     }
 }
 
-/// Refuse an `enum_style!` request which names no enum: bindgen applies a
-/// style by matching names and says nothing of a name which matched none, so a
-/// misspelt request would silently leave the enum in the default style. One
-/// which bindgen did not write out counts where the headers declare an enum by
-/// its last segment, since nothing generated need reach every enum a style is
-/// given for.
+/// Refuse an `enum_style!` request which names no enum, or whose bindgen
+/// spellings name another enum too. bindgen applies a style by matching names
+/// and says nothing of a name which matched none, so a misspelt request would
+/// silently leave the enum in the default style; and it applies one to every
+/// enum a spelling matches, so `a::E`, offered to bindgen also as `a_E`, would
+/// restyle an unrelated `a_E` as well, unless that has a request of its own. A
+/// request bindgen wrote nothing out for counts where the headers declare an
+/// enum with enumerators by its last segment, since nothing generated need
+/// reach every enum given a style.
 fn confirm_enum_style_directives_matched(
     config: &IncludeCppConfig,
     apis: &ApiVec<NullPhase>,
@@ -1139,26 +1142,46 @@ fn confirm_enum_style_directives_matched(
     newtype_enums: &HashMap<QualifiedName, EnumUnderlying>,
     parse_callback_results: &ParseCallbackResults,
 ) -> Result<(), ConvertErrorFromCpp> {
-    let enums: HashSet<String> = apis
+    let emitted: Vec<ApiName> = apis
         .iter()
         .map(Api::name)
         .filter(|name| parse_callback_results.enum_representation(name).is_some())
         .chain(blocked_enums)
         .chain(newtype_enums.keys())
-        .map(QualifiedName::to_cpp_name)
-        .collect();
-    match config
-        .unmatched_enum_styles(|name| {
-            enums.contains(name) || parse_callback_results.declares_enum(name)
+        .map(|name| {
+            ApiName::new_from_qualified_name_and_cpp_name(
+                name.clone(),
+                parse_callback_results.get_original_name(name),
+            )
         })
-        .into_iter()
-        .next()
-    {
-        Some(request) => Err(ConvertErrorFromCpp::EnumStyleDirectiveMatchedNothing(
-            request,
-        )),
-        None => Ok(()),
+        .collect();
+    for (request, spellings) in config.enum_style_spellings() {
+        let mut matched = false;
+        for name in &emitted {
+            if !spellings.contains(&name.name.to_cpp_name()) {
+                continue;
+            }
+            if name.cpp_spellings().any(|spelling| spelling == request) {
+                matched = true;
+            } else if !name
+                .cpp_spellings()
+                .any(|spelling| config.enum_style(&spelling).is_some())
+            {
+                return Err(ConvertErrorFromCpp::EnumStyleDirectiveMatchedAnotherEnum {
+                    request: request.to_string(),
+                    other: name
+                        .nested_cpp_spelling()
+                        .unwrap_or_else(|| name.name.to_cpp_name()),
+                });
+            }
+        }
+        if !matched && !parse_callback_results.declares_enum(request) {
+            return Err(ConvertErrorFromCpp::EnumStyleDirectiveMatchedNothing(
+                request.to_string(),
+            ));
+        }
     }
+    Ok(())
 }
 
 /// A function a `callback!` directive named, as function analysis left it.
