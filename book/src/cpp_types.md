@@ -748,9 +748,9 @@ can be owned, but a signature using it stays unbound: bindgen cannot name such
 an instantiation in a signature. `instantiable!` gives such a type `new()`
 and the member functions of its class template whose signatures do not depend
 on a template parameter, such as `int32_t size() const`; one which does, such
-as `Buffer<N> twice() const`, is left out with a note. Its call and comparison
-and conversion operators are bound as on a class, as `call`, `operator_eq`,
-`to_bool` and the like. bindgen reports no
+as `Buffer<N> twice() const`, is left out with a note. Its call, comparison,
+conversion and other operators are bound as on a class, as `call`,
+`operator_eq`, `to_bool`, `operator_add` and the like. bindgen reports no
 member function of a class template with a template template parameter, so an
 instantiation of one gets none, and its documentation says so.
 
