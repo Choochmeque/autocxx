@@ -747,8 +747,8 @@ an instantiation in a signature. `instantiable!` gives such a type `new()`
 and the member functions of its class template whose signatures do not depend
 on a template parameter, such as `int32_t size() const`; one which does, such
 as `Buffer<N> twice() const`, is left out with a note. Its call and comparison
-operators are bound as on a class, as `call`, `operator_eq` and the like; a
-conversion operator is left out with a note. bindgen reports no
+and conversion operators are bound as on a class, as `call`, `operator_eq`,
+`to_bool` and the like. bindgen reports no
 member function of a class template with a template template parameter, so an
 instantiation of one gets none, and its documentation says so.
 
@@ -1353,7 +1353,8 @@ naming `S` itself, `const S&` say, takes or returns `SA` on `B` as it does on
 Left out, each with a note in its place: a member not bound on `SA` itself
 (one `block_functions!` names there, say), a member whose
 signature mentions the template's parameter, one `B` hides by declaring the
-same name and one whose Rust name `B` already uses. So is a name two
+same name, one whose Rust name `B` already uses and, as for any base, a
+conversion operator. So is a name two
 instantiation bases of `B` both declare, which C++ finds ambiguous on `B`.
 `B` gets nothing from an instantiation it holds more than once, whatever the
 access or virtuality of the paths to each copy, nor from one it reaches only

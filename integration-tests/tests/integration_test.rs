@@ -94564,8 +94564,9 @@ fn test_instantiation_members_call_the_declared_member() {
 /// parameter is called by its C++ name, on the instantiation and on a class
 /// deriving from it: the call operator as `call`, a comparison operator as
 /// `operator_eq` and the like, each of a `const` and non-`const` pair, a
-/// static member and members renamed for Rust. A conversion operator is left
-/// out with a note.
+/// static member and members renamed for Rust. A conversion operator is bound
+/// on the instantiation as `to_<target>`, and the deriving class gets a note in
+/// its place, as for any base.
 #[test]
 fn test_nti_operators_and_renamed_members_of_non_type_instantiation() {
     let hdr = indoc! {"
@@ -94602,6 +94603,7 @@ fn test_nti_operators_and_renamed_members_of_non_type_instantiation() {
             assert_eq!(ffi::NtiPK2::nti_s(), 5);
             assert_eq!(p.type_(), 6);
             assert_eq!(p.nti_u_(), 8);
+            assert_eq!(p.to_int32_t(), 7);
             let mut d = ffi::nti_PD::new().within_unique_ptr();
             assert_eq!(d.call(4), 5);
             assert!(d.operator_eq(3));
@@ -94618,7 +94620,7 @@ fn test_nti_operators_and_renamed_members_of_non_type_instantiation() {
         },
         None,
         Some(make_string_finder(vec![
-            "it is a conversion operator".to_string()
+            "declares a conversion operator to int32_t".to_string(),
         ])),
         None,
     );
