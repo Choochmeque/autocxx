@@ -2893,6 +2893,118 @@ fn test_enum_style_newtype_anonymous_enum() {
     );
 }
 
+/// An enum over an alias of an unsigned type keeps an enumerator past the
+/// signed range under every style. `std::uint64_t` behind an alias reached
+/// bindgen unresolved, which read the values as signed and wrote the top one
+/// as a negative constant of an unsigned type.
+#[test]
+fn test_enum_past_the_signed_range_of_an_aliased_unsigned_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace fl {
+        using u64 = std::uint64_t;
+        enum Status : u64 { Low = 1, Mask = 0xffff000000000000 };
+        enum class Wide : u64 { Top = 0x8000000000000000 };
+        // Halves, because `std::uint64_t` is not the same Rust type everywhere.
+        inline uint32_t status_high(Status s) { return static_cast<uint32_t>(static_cast<u64>(s) >> 32); }
+        inline uint32_t status_low(Status s) { return static_cast<uint32_t>(s); }
+        inline uint32_t wide_high(Wide w) { return static_cast<uint32_t>(static_cast<u64>(w) >> 32); }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::fl::status_low(ffi::fl::Status::Low), 1);
+        assert_eq!(ffi::fl::status_high(ffi::fl::Status::Mask), 0xffff_0000);
+        assert_eq!(ffi::fl::status_low(ffi::fl::Status::Mask), 0);
+        assert_eq!(ffi::fl::wide_high(ffi::fl::Wide::Top), 0x8000_0000);
+    };
+    for style in [
+        None,
+        Some(quote! { BitfieldEnum }),
+        Some(quote! { NewtypeEnum }),
+        Some(quote! { RustifiedEnum }),
+        Some(quote! { RustifiedNonExhaustiveEnum }),
+    ] {
+        let extra = style.map(|style| quote! { enum_style!(#style, "fl::Status", "fl::Wide") });
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            directives_from_lists(
+                &["fl::status_high", "fl::status_low", "fl::wide_high"],
+                &[],
+                extra,
+            ),
+            None,
+            None,
+            None,
+        );
+    }
+}
+
+/// `enum_style!` names a nested enum as C++ does, `es::Outer::Status`, rather
+/// than by the flattened name bindgen gives it.
+#[test]
+fn test_enum_style_names_a_nested_enum_as_cpp_spells_it() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace es {
+        struct Outer {
+            enum Status : uint32_t { Idle = 0, Busy = 2 };
+        };
+        inline uint32_t status_value(Outer::Status s) { return s; }
+        }
+    "};
+    // Only a Rust enum is matched exhaustively without a wildcard arm.
+    let rs = quote! {
+        let busy = ffi::es::Outer_Status::Busy;
+        let seen = match busy {
+            ffi::es::Outer_Status::Idle => 0,
+            ffi::es::Outer_Status::Busy => 1,
+        };
+        assert_eq!(seen, 1);
+        assert_eq!(ffi::es::status_value(busy), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["es::status_value"],
+            &[],
+            Some(quote! { enum_style!(RustifiedEnum, "es::Outer::Status") }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
+/// An `enum_style!` which names no enum is refused: bindgen would apply the
+/// style to nothing and say nothing.
+#[test]
+fn test_enum_style_matching_nothing_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace es {
+        struct Outer {
+            enum Status : uint32_t { Idle = 0, Busy = 2 };
+        };
+        inline uint32_t status_value(Outer::Status s) { return s; }
+        }
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(
+            &["es::status_value"],
+            &[],
+            Some(quote! { enum_style!(RustifiedEnum, "es::Outer::Missing") }),
+        ),
+        "The 'enum_style' directive for 'es::Outer::Missing' matched no enum the headers declare",
+    );
+}
+
 /// A newtype enum's enumerators hide an inherited member of the same name, as
 /// a Rust enum's variants do.
 #[test]
