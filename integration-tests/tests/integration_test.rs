@@ -22206,12 +22206,10 @@ fn test_private_operators_are_not_noted() {
     );
 }
 
-/// The operators which are neither conversion, call nor comparison operators.
-/// C++ declares them as members like any other, bindgen refuses each of them
-/// for want of a Rust spelling, and autocxx says nothing about one - which is
-/// what this pins, because the notes are made where those refusals are counted
-/// and must not start speaking for every operator a class declares. The
-/// comparison operators beside them are bound.
+/// The operators which are neither conversion, call nor comparison operators
+/// are bound beside the comparison operators under their own names, and the
+/// notes made where bindgen's refusals are counted say nothing about them, nor
+/// about the assignment operator.
 #[test]
 fn test_other_operators_get_no_note() {
     let hdr = indoc! {"
@@ -22235,6 +22233,8 @@ fn test_other_operators_get_no_note() {
             assert_eq!(c.plain(), 12);
             assert!(c.operator_eq(&c));
             assert!(!c.operator_lt(&c));
+            assert_eq!(c.operator_add(&c).within_unique_ptr().plain(), 12);
+            assert_eq!(c.operator_index(7), 7);
         },
         quote! {
             generate!("Comparable")
@@ -22245,9 +22245,7 @@ fn test_other_operators_get_no_note() {
             "call operator".to_string(),
             "comparison operator".to_string(),
             "BindingGenerationFailure".to_string(),
-            "operator_add".to_string(),
             "operator_plus".to_string(),
-            "operator_index".to_string(),
             "operator_subscript".to_string(),
         ])),
         None,
