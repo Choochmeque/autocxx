@@ -9,7 +9,7 @@
 //! Member functions a class inherits from its bases.
 
 use crate::code_checkers::{make_checks, make_string_finder};
-use autocxx_integration_tests::run_test_ex;
+use autocxx_integration_tests::{run_test_ex, run_test_expect_fail_with_errors_ex};
 use indoc::indoc;
 use quote::quote;
 
@@ -142,5 +142,106 @@ fn test_returns_borrow_from_reaches_inherited_instantiation_statics() {
         None,
         None,
         None,
+    );
+}
+
+const CALLBACK_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct CbBase {
+        int32_t n = 3;
+        int32_t each(void (*f)(int32_t, void*), void* user) const {
+            for (int32_t i = 0; i < n; ++i) { f(i, user); }
+            return n;
+        }
+    };
+    struct CbDerived : CbBase {};
+    struct CbDerived2 : CbDerived {};
+    struct CbUsing : private CbBase {
+        using CbBase::each;
+    };
+    struct CbSplit : CbBase {
+        using CbBase::each;
+        int32_t each(void (*f)(int32_t, void*), void* user, int32_t times) const {
+            for (int32_t i = 0; i < times; ++i) { f(i, user); }
+            return times;
+        }
+    };
+"};
+
+/// A `callback!` directive written for a base's member applies to the member
+/// a deriving class inherits: one member, one brought in by a
+/// using-declaration and one inherited over two levels.
+#[test]
+fn test_callback_reaches_inherited_members() {
+    let rs = quote! {
+        let visited = ::std::cell::Cell::new(0);
+        let d = ffi::CbDerived::new().within_unique_ptr();
+        assert_eq!(d.each(|i| visited.set(visited.get() + i + 1)), 3);
+        assert_eq!(visited.get(), 6);
+        let d2 = ffi::CbDerived2::new().within_unique_ptr();
+        assert_eq!(d2.each(|i| visited.set(visited.get() + i)), 3);
+        assert_eq!(visited.get(), 9);
+        let u = ffi::CbUsing::new().within_unique_ptr();
+        assert_eq!(u.each(|_| visited.set(visited.get() + 1)), 3);
+        assert_eq!(visited.get(), 12);
+    };
+    run_test_ex(
+        "",
+        CALLBACK_HDR,
+        rs,
+        quote! {
+            generate!("CbBase")
+            generate!("CbDerived")
+            generate!("CbDerived2")
+            generate!("CbUsing")
+            callback!("CbBase::each", scope = call)
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A directive naming the deriving class covers its overload set, its own
+/// member beside one a using-declaration brings in, as one function.
+#[test]
+fn test_callback_covers_an_overload_set_beside_an_inherited_member() {
+    let rs = quote! {
+        let visited = ::std::cell::Cell::new(0);
+        let s = ffi::CbSplit::new().within_unique_ptr();
+        assert_eq!(s.each(|_| visited.set(visited.get() + 1), 2), 2);
+        assert_eq!(s.each1(|_| visited.set(visited.get() + 1)), 3);
+        assert_eq!(visited.get(), 5);
+    };
+    run_test_ex(
+        "",
+        CALLBACK_HDR,
+        rs,
+        quote! {
+            generate!("CbSplit")
+            callback!("CbSplit::each", scope = call)
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A directive naming the deriving class which disagrees with the base's is
+/// a conflict on the inherited member.
+#[test]
+fn test_callback_on_base_and_derived_conflict() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        CALLBACK_HDR,
+        quote! {},
+        quote! {
+            generate!("CbBase")
+            generate!("CbDerived")
+            callback!("CbBase::each", scope = call)
+            callback!("CbDerived::each", scope = forever)
+        },
+        None,
+        &["Two 'callback' directives reach CbDerived::each and say different things"],
     );
 }
