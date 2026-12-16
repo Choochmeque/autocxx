@@ -42,6 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: bash .github/ci/test-shard-selftest.sh
+      - run: bash .github/ci/gate-selftest.sh
 
   test:
     name: Test ${{matrix.name || format('Rust {0}', matrix.rust)}}${{matrix.shards && format(' ({0}/{1})', matrix.shard, matrix.shards) || ''}}
@@ -558,3 +559,42 @@ jobs:
             cargo rustdoc --color always -p "$package" -- -D warnings
           done
         env: { RUSTDOCFLAGS: -Dwarnings }
+
+  # The one required check. It needs every other job; gate.sh fails it when
+  # one of them is missing from the needs below.
+  ci-passed:
+    name: CI passed
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    needs:
+      - ci-self-test
+      - test
+      - msrv
+      - test-libclang
+      - examples
+      - sanitizer
+      - force-wrapper-generation
+      - clippy
+      - outdated
+      - fmt
+      - patch-series
+      - public-api
+      - doc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          # public-api runs on pull requests only.
+          MAY_SKIP: ${{ github.event_name != 'pull_request' && 'public-api' || '' }}
+        # needs reports a matrix in aggregate; the API lists every leg.
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[]' > "$RUNNER_TEMP/jobs.jsonl"
+          bash .github/ci/gate.sh .github/workflows/ci.yml ci-passed --jobs "$RUNNER_TEMP/jobs.jsonl" \
+            ${MAY_SKIP:+--may-skip "$MAY_SKIP"}
