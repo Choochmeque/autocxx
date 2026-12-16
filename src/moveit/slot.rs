@@ -312,6 +312,9 @@ pub mod __macro {
     pub struct SlotDropper<T> {
         val: MaybeUninit<T>,
         drop_flag: QuietFlag,
+        // Whether a slot has been handed out over `val` since the flag was
+        // last replaced. Until then a dead flag means nothing was put.
+        armed: bool,
     }
 
     impl<T> SlotDropper<T> {
@@ -320,22 +323,40 @@ pub mod __macro {
             Self {
                 val: MaybeUninit::uninit(),
                 drop_flag: QuietFlag::new(),
+                armed: false,
             }
         }
 
-        // Workaround for `unsafe {}` unhygine wrt to lints.
-        //
-        // This function is still `unsafe`.
+        // Safe: a slot handed out earlier is settled first, so each slot gets
+        // empty storage and a dead flag.
         pub fn new_unchecked_hygine_hack(&mut self) -> DroppingSlot<'_, T> {
+            self.release();
+            self.armed = true;
+            // SAFETY: `val` is borrowed from `self` for the slot's lifetime,
+            // and `release` left the flag dead and `val` empty; the flag
+            // governs `val`'s destruction through `release`.
             unsafe { DroppingSlot::new_unchecked(&mut self.val, self.drop_flag.flag()) }
+        }
+
+        // Destroys the value a slot was given back with, if any, and resets
+        // the flag. A value whose flag was never lowered is leaked.
+        fn release(&mut self) {
+            let given_back = self.armed && self.drop_flag.flag().is_dead();
+            // Disarmed first, so a destructor which unwinds is not run again.
+            self.armed = false;
+            self.drop_flag = QuietFlag::new();
+            if given_back {
+                // SAFETY: an armed flag was raised when the slot was handed
+                // out, and only the flag `put` or `emplace` returns after
+                // initializing `val` can lower it again.
+                unsafe { ptr::drop_in_place(self.val.as_mut_ptr()) }
+            }
         }
     }
 
     impl<T> Drop for SlotDropper<T> {
         fn drop(&mut self) {
-            if self.drop_flag.flag().is_dead() {
-                unsafe { ptr::drop_in_place(self.val.assume_init_mut()) }
-            }
+            self.release();
         }
     }
 
@@ -484,5 +505,65 @@ mod tests {
             assert_eq!(outcome.err(), Some("no"));
         }
         assert_eq!(drops.get(), 0);
+    }
+
+    thread_local! {
+        static ZST_DROPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Zero-sized, so a destructor run over storage nothing was put into is
+    /// observable without reading uninitialized memory.
+    struct CountsZstDrops;
+
+    impl Drop for CountsZstDrops {
+        fn drop(&mut self) {
+            ZST_DROPS.with(|d| d.set(d.get() + 1));
+        }
+    }
+
+    #[test]
+    fn an_unused_slot_dropper_destroys_nothing() {
+        ZST_DROPS.with(|d| d.set(0));
+        drop(super::__macro::SlotDropper::<CountsZstDrops>::new());
+        assert_eq!(ZST_DROPS.with(Cell::get), 0);
+    }
+
+    #[test]
+    fn a_reused_slot_dropper_destroys_each_released_value_once() {
+        let drops = Cell::new(0);
+        let mut dropper = super::__macro::SlotDropper::new();
+        let (_, flag) = dropper.new_unchecked_hygine_hack().put(CountsDrops(&drops));
+        assert!(flag.dec_and_check_if_died());
+        let (_, flag) = dropper.new_unchecked_hygine_hack().put(CountsDrops(&drops));
+        assert_eq!(drops.get(), 1);
+        assert!(flag.dec_and_check_if_died());
+        drop(dropper);
+        assert_eq!(drops.get(), 2);
+    }
+
+    /// Panics the first time a value of it is destroyed.
+    struct PanicsOnFirstDrop<'a>(&'a Cell<usize>);
+
+    impl Drop for PanicsOnFirstDrop<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+            assert!(self.0.get() > 1, "the first destruction panics");
+        }
+    }
+
+    #[test]
+    fn a_slot_dropper_destroys_a_value_once_even_when_its_destructor_panics() {
+        let drops = Cell::new(0);
+        let mut dropper = super::__macro::SlotDropper::new();
+        let (_, flag) = dropper
+            .new_unchecked_hygine_hack()
+            .put(PanicsOnFirstDrop(&drops));
+        assert!(flag.dec_and_check_if_died());
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = dropper.new_unchecked_hygine_hack();
+        }));
+        assert!(outcome.is_err());
+        drop(dropper);
+        assert_eq!(drops.get(), 1);
     }
 }
