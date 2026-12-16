@@ -6,6 +6,22 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+//! Generates autocxx bindings from a cargo build script.
+//!
+//! ```rust,ignore
+//! fn main() {
+//!     let mut b = autocxx_build::Builder::new("src/main.rs", ["src"]).expect_build();
+//!     b.std("c++17").compile("my-crate");
+//! }
+//! ```
+//!
+//! [`Builder::expect_build`](autocxx_engine::Builder::expect_build) stops the
+//! build with the error written out if generating the bindings fails. With the
+//! `fancy` feature, on by default, the error is drawn with the source it points
+//! into and the offending span marked. Without it the same error is written as
+//! plain text naming the line and column. The graphical reporter's
+//! dependencies are then not built.
+
 #![doc(html_favicon_url = "https://autocxx.dev/apple-touch-icon.png")]
 #![forbid(unsafe_code)]
 
@@ -14,6 +30,10 @@ use indexmap::set::IndexSet as HashSet;
 use std::{io::Write, sync::Mutex};
 
 pub use autocxx_engine::{BuilderError, BuilderSuccess};
+/// The crate whose `Diagnostic` [`BuilderError`] implements, for a build script
+/// which returns `autocxx_build::miette::Result<()>` rather than calling
+/// [`Builder::expect_build`](autocxx_engine::Builder::expect_build).
+pub use miette;
 
 pub type Builder = autocxx_engine::Builder<'static, CargoBuilderContext>;
 
@@ -101,6 +121,33 @@ impl BuilderContext for CargoBuilderContext {
         for directive in env_directives(std::env::var("TARGET").ok().as_deref()) {
             println!("{directive}");
         }
+    }
+    #[cfg(feature = "fancy")]
+    fn render_error(err: &BuilderError) -> String {
+        render_error_graphical(err)
+    }
+}
+
+/// `err` as a `miette::Result` returned from `main` prints it, under the same
+/// `NO_COLOR` and `NO_GRAPHICS` settings.
+#[cfg(feature = "fancy")]
+fn render_error_graphical(err: &BuilderError) -> String {
+    use std::fmt::{self, Write as _};
+
+    struct Graphical<'a>(&'a BuilderError);
+
+    impl fmt::Debug for Graphical<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            miette::ReportHandler::debug(&miette::MietteHandler::new(), self.0, f)
+        }
+    }
+
+    let mut rendered = String::new();
+    match write!(rendered, "{:?}", Graphical(err)) {
+        Ok(()) => rendered,
+        // Only a source which cannot be read back fails here, and the message
+        // alone is still the report.
+        Err(fmt::Error) => err.to_string(),
     }
 }
 

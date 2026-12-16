@@ -188,6 +188,25 @@ pub trait BuilderContext {
     /// stop watching everything it was watching by default, so a builder which
     /// is made and never built must not do it.
     fn record_environment_dependencies() {}
+    /// The text [`Builder::expect_build`] writes to stderr for a failed build.
+    ///
+    /// By default the error's message, the errors which caused it and any
+    /// source it points into, as plain text.
+    fn render_error(err: &BuilderError) -> String {
+        render_error_plain(err)
+    }
+}
+
+/// `err` as plain text: its message, its causes and the lines of any source
+/// it points into, each with its line and column.
+fn render_error_plain(err: &BuilderError) -> String {
+    let mut rendered = String::new();
+    match miette::NarratableReportHandler::new().render_report(&mut rendered, err) {
+        Ok(()) => rendered,
+        // Only a source which cannot be read back fails here, and the message
+        // alone is still the report.
+        Err(std::fmt::Error) => err.to_string(),
+    }
 }
 
 /// An object to allow building of bindings from a `build.rs` file.
@@ -371,6 +390,24 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// [`custom_gendir`]: Self::custom_gendir
     pub fn build(self) -> Result<BuilderBuild, BuilderError> {
         self.build_listing_files().map(|r| r.0)
+    }
+
+    /// Builds as [`build`] does and, if that fails, writes the error to stderr
+    /// and ends the process with exit status 1.
+    ///
+    /// Meant for the `main` of a build script, which then needs no error type
+    /// of its own: cargo stops the build and shows what the script wrote to
+    /// stderr. What is written is [`BuilderContext::render_error`]'s text.
+    ///
+    /// [`build`]: Self::build
+    pub fn expect_build(self) -> BuilderBuild {
+        match self.build() {
+            Ok(build) => build,
+            Err(err) => {
+                eprintln!("Error: {}", CTX::render_error(&err));
+                std::process::exit(1)
+            }
+        }
     }
 
     /// For use in tests only, this does the build and returns additional information
