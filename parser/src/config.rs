@@ -2631,6 +2631,16 @@ mod parse_tests {
     }
 
     #[test]
+    fn test_replacing_included_headers_leaves_one_inclusion() {
+        let mut config: IncludeCppConfig =
+            syn::parse_str("#include \"a.h\" #include \"b.h\" generate!(\"f\")")
+                .expect("the directives parse");
+        assert_eq!(config.inclusions, ["a.h", "b.h"]);
+        config.replace_included_headers("concat.h");
+        assert_eq!(config.inclusions, ["concat.h"]);
+    }
+
+    #[test]
     fn test_callback_rejections() {
         for (directive, expected) in [
             (quote::quote! { callback!("f") }, "callback! needs a scope"),

@@ -2536,8 +2536,26 @@ mod os_clang_args_tests {
 
 #[cfg(test)]
 mod preprocess_tests {
-    use super::preprocess_with;
+    use super::{preprocess, preprocess_with};
     use std::path::Path;
+
+    #[test]
+    fn listing_is_written_as_clang_preprocesses_it() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        std::fs::write(dir.path().join("value.h"), "#define VALUE 7\n")
+            .expect("the header can be written");
+        let listing = dir.path().join("listing.h");
+        std::fs::write(
+            &listing,
+            "#include \"value.h\"\nint value() { return VALUE; }\n",
+        )
+        .expect("the listing can be written");
+        let out = dir.path().join("out.h");
+        preprocess(&listing, &out, &[dir.path().to_path_buf()], &[])
+            .expect("clang preprocesses the listing");
+        let preprocessed = std::fs::read_to_string(&out).expect("the output can be read");
+        assert!(preprocessed.contains("return 7;"), "{preprocessed}");
+    }
 
     #[test]
     fn clang_which_cannot_be_run_is_named() {
