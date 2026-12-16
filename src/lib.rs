@@ -617,7 +617,12 @@ macro_rules! override_inherited {
 /// signature mentions a template parameter cannot be generated at all: the
 /// signature it has for `A<uint32_t>` is the template's with `uint32_t` put in
 /// for `T`, and nothing reaching autocxx performs that substitution. One of
-/// those is documented in place of the method, saying so. A member function
+/// those is documented in place of the method, saying so. The class template's
+/// own name is not such a parameter: inside `template <class T> class A`, `A`
+/// and `A<T>` mean the instantiation the member is called on, so `bool
+/// same(const A&) const` takes the concrete type. Under a non-type template
+/// parameter only the plain name counts; a member naming `P<N>` or `P<N + 1>`
+/// is documented in its place. A member function
 /// *template* is left out silently instead: `bindgen` does not parse one as a
 /// member of the class at all, so autocxx never hears that it exists.
 ///
@@ -640,8 +645,10 @@ macro_rules! override_inherited {
 /// an explicit specialization or a standard library template. Each member is
 /// called through a pointer to member typed with the template's declaration of
 /// it, so one the instantiation declares differently fails to compile. A static
-/// member is documented in its place too, as is one the class hides or whose
-/// name it already uses.
+/// member becomes a static of the class too, called on the instantiation. A
+/// member naming the class template itself takes or returns the instantiation,
+/// not the deriving class. One the class hides, or whose name it already uses,
+/// is documented in its place.
 ///
 /// `throws!` designates a constructor or member of such a type under any
 /// typedef naming the instantiation, as the C++ author writes it -

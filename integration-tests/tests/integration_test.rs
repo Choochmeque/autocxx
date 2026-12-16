@@ -68078,8 +68078,9 @@ fn test_instantiation_base_gives_derived_class_new_when_instantiable() {
     );
 }
 
-/// A static member, one whose signature mentions the template's parameter and
-/// one the class hides are each documented in place of a binding.
+/// A member whose signature mentions the template's parameter and one the
+/// class hides are each documented in place of a binding. A static member is
+/// bound.
 #[test]
 fn test_instantiation_base_members_withheld_with_notes() {
     let hdr = format!(
@@ -68090,6 +68091,7 @@ fn test_instantiation_base_members_withheld_with_notes() {
     let rs = quote! {
         let b = ffi::ib_B3::new().within_unique_ptr();
         assert_eq!(b.ib_get(3), 3);
+        assert_eq!(ffi::ib_B3::ib_stat(), 11);
     };
     let directives = ib_instantiable();
     run_test_ex(
@@ -68102,7 +68104,6 @@ fn test_instantiation_base_members_withheld_with_notes() {
         },
         None,
         Some(make_checks(vec![make_string_finder(vec![
-            "autocxx does not bind it on this class: it is a static member function.".to_string(),
             "autocxx does not bind it on this class: its signature mentions a parameter of \
              the class template."
                 .to_string(),

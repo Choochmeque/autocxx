@@ -825,8 +825,6 @@ pub enum ConvertErrorFromCpp {
 pub enum InstantiationMemberWithheld {
     #[error("its signature mentions a parameter of the class template. autocxx does not work out what that parameter is in this instantiation. Bind a C++ function of your own which takes this class and calls the member.")]
     DependentSignature,
-    #[error("it is a static member function. Bind a C++ function of your own which calls it.")]
-    Static,
     #[error("this class declares a member of the same name, which hides it in C++.")]
     Hidden,
     #[error("another method of this class already has its name. Bind a C++ function of your own which takes this class and calls the member.")]

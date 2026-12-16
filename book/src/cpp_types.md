@@ -631,8 +631,15 @@ for what is claimed and for the members it cannot reach. Each member is called
 through a pointer typed with the member as the class template declares it, so
 an instantiation which declares one otherwise - an explicit specialization, or
 one where a constraint leaves only another member of that name - fails the
-C++ build rather than converting the value or calling the other member. A class deriving from
-the instantiation gets those members and the constructor too; see
+C++ build rather than converting the value or calling the other member. A
+member which names the class template itself takes or returns the
+instantiation: inside `template <class T> class Boba`, `Boba` and `Boba<T>`
+mean the instantiation the member is called on, so `bool same(const Boba&)
+const` is bound as `same(&self, other: &ffi::Boba)`. Under a non-type template
+parameter, as in `template <int N> class Point`, only the plain `Point` counts;
+a member naming `Point<N>` or `Point<N + 1>` is left out with a note. A class
+deriving from the instantiation gets those members and the constructor too;
+see
 [inherited member functions](#inherited-member-functions). Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
 extract data or otherwise deal with them.
@@ -1339,8 +1346,12 @@ directive is your word that it does. A class deriving from `B` gets them too.
 directive vouches for a default constructor and a destructor of `S<A>`. It
 vouches for no copy or move constructor, so `B` gets none.
 
+A static member of `S` is bound as a static of `B` and called on `SA`. A member
+naming `S` itself, `const S&` say, takes or returns `SA` on `B` as it does on
+`SA`.
+
 Left out, each with a note in its place: a member not bound on `SA` itself
-(one `block_functions!` names there, say), a static member, a member whose
+(one `block_functions!` names there, say), a member whose
 signature mentions the template's parameter, one `B` hides by declaring the
 same name and one whose Rust name `B` already uses. So is a name two
 instantiation bases of `B` both declare, which C++ finds ambiguous on `B`.
