@@ -3001,7 +3001,61 @@ fn test_enum_style_matching_nothing_refused() {
             &[],
             Some(quote! { enum_style!(RustifiedEnum, "es::Outer::Missing") }),
         ),
-        "The 'enum_style' directive for 'es::Outer::Missing' matched no enum the headers declare",
+        "The 'enum_style' directive for 'es::Outer::Missing' matched no enum,",
+    );
+}
+
+const ENUM_STYLE_COLLIDING_SPELLINGS_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace ec {
+    enum E : uint32_t { Zero = 0 };
+    inline uint32_t nested_value(E e) { return e; }
+    }
+    enum ec_E : uint32_t { One = 1 };
+    inline ec_E flat_from(uint32_t v) { return static_cast<ec_E>(v); }
+    inline uint32_t flat_value(ec_E e) { return e; }
+"};
+
+/// `ec::E` is offered to bindgen also as `ec_E`, the name it gives a nested
+/// enum, so a style for it would also restyle a namespace-scope `ec_E`, where
+/// a value no enumerator names is valid in C++ and not in a Rust enum.
+#[test]
+fn test_enum_style_spelling_another_enum_refused() {
+    run_test_expect_fail_with_error_ex(
+        "",
+        ENUM_STYLE_COLLIDING_SPELLINGS_HDR,
+        quote! {},
+        directives_from_lists(
+            &["ec::nested_value", "flat_from", "flat_value"],
+            &[],
+            Some(quote! { enum_style!(RustifiedEnum, "ec::E") }),
+        ),
+        "The 'enum_style' directive for 'ec::E' would also apply to ec_E",
+    );
+}
+
+/// Given a request of its own, the other enum keeps the style it asks for.
+#[test]
+fn test_enum_style_spelling_another_enum_with_its_own_style() {
+    let rs = quote! {
+        assert_eq!(ffi::ec::nested_value(ffi::ec::E::Zero), 0);
+        assert_eq!(ffi::flat_value(ffi::flat_from(3)), 3);
+    };
+    run_test_ex(
+        "",
+        ENUM_STYLE_COLLIDING_SPELLINGS_HDR,
+        rs,
+        directives_from_lists(
+            &["ec::nested_value", "flat_from", "flat_value"],
+            &[],
+            Some(quote! {
+                enum_style!(RustifiedEnum, "ec::E")
+                enum_style!(NewtypeEnum, "ec_E")
+            }),
+        ),
+        None,
+        None,
+        None,
     );
 }
 
