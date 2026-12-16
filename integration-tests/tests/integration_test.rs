@@ -9169,7 +9169,7 @@ fn test_map_identity_reference_constructor_beside_by_value_constructor_is_refuse
         Some(make_checks(vec![
             make_string_finder(vec![
                 "except that one of the two takes m by value and the other by reference".to_string(),
-                "which the override would take by value.\"] const fn new1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "and override that one.\"] const fn new1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             ]),
             make_string_absence_finder(vec!["pub fn new <".to_string(), "pub fn new1 <".to_string()]),
         ])),
@@ -9398,6 +9398,7 @@ fn test_map_identity_subclass_of_pure_virtual_by_value_map_is_refused() {
             "'subclass' directive for 'MyObserver'",
             "pure virtual method take,",
             "passing one by value is not supported, nor is overriding a virtual method which takes or returns one by value",
+            "To override a method taking one, derive a C++ class whose override passes it on by const reference",
         ],
     );
 }
@@ -88703,6 +88704,10 @@ fn test_instantiation_by_value_parameter_and_const_return_are_refused() {
         (
             "by_value_param",
             "A std::list is bound by reference, through std::unique_ptr or as a by-value return; passing one by value is not supported",
+        ),
+        (
+            "by_value_param",
+            "To call such a function, take the specialization by const reference instead",
         ),
         (
             "const_return",
