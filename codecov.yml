@@ -1,11 +1,12 @@
-# Uploaded by .github/workflows/ci.yml from the `test` job's stable leg
-# (flag `normal`) and the `force-wrapper-generation` job (`forced-wrappers`).
+# Uploaded by .github/workflows/ci.yml from each of the four shards of the
+# `test` job's stable leg (flag `normal`) and of the `force-wrapper-generation`
+# job (`forced-wrappers`). Uploads with the same flag are merged.
 
 codecov:
   notify:
-    # Two uploads of the commit, whichever flags they carry: a rerun of one
-    # job counts as a second upload.
-    after_n_builds: 2
+    # Eight uploads of the commit, whichever flags they carry: a rerun of one
+    # shard counts as another upload.
+    after_n_builds: 8
     # The status speaks for coverage alone, whatever the other jobs do.
     wait_for_ci: false
   require_ci_to_pass: false
@@ -48,7 +49,7 @@ comment:
   # Posted only once coverage differs from the base.
   require_changes: true
   require_base: true
-  after_n_builds: 2
+  after_n_builds: 8
   hide_project_coverage: false
 
 ignore:

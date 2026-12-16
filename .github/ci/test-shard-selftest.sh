@@ -132,6 +132,24 @@ check "shards 2 and 3 run only the suite" \
 check "batches fit a Windows command line" \
     "$(awk 'length > 30000' "$work"/log.* | grep -c .)" 0
 
+exact() {
+    grep -e '--exact' "$1" | sed 's/.*--exact //' | tr ' ' '\n'
+}
+exact "$work/log.1" > "$work/plain.1"
+: > "$work/log.1"
+CARGO_LOG="$work/log.1" PATH="$work/bin:$PATH" GITHUB_STEP_SUMMARY='' \
+    bash "$here/test-shard.sh" --no-doctests 1 3 cargo test -- --exclude extra > "$work/out.1" 2>&1
+check "--no-doctests: shard 1 succeeds" "$?" 0
+check "--no-doctests: shard 1 runs no doctests" "$(grep -c -e '--doc' "$work/log.1")" 0
+check "--no-doctests: shard 1 still runs every other tested target" \
+    "$(grep -c -x -e 'test --workspace --exclude extra --lib --bin autocxx-gen --test builder_e2e_test --test cmd_test' "$work/log.1")" 1
+check "--no-doctests: shard 1 still runs its share of the suite" "$(exact "$work/log.1" | grep -c .)" 624
+check "--no-doctests: and the same tests as without it" \
+    "$(exact "$work/log.1" | cmp -s - "$work/plain.1" && echo same)" same
+
+PATH="$work/bin:$PATH" bash "$here/test-shard.sh" --no-doctests 1 3 > /dev/null 2>&1
+check "--no-doctests without a command is a usage error" "$?" 2
+
 FAKE_FAIL=test_0002_with_a_name_of_ordinary_length shard 2 3
 check "a failing test fails its shard" "$?" 1
 check "and is named" "$(grep -c '::error title=Test failed (shard 2/3)::integration_test::test_0002' "$work/out.2")" 1

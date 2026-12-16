@@ -42,6 +42,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: bash .github/ci/test-shard-selftest.sh
+      - run: bash .github/ci/gate-selftest.sh
+      - run: bash .github/ci/red-alarm-selftest.sh
 
   test:
     name: Test ${{matrix.name || format('Rust {0}', matrix.rust)}}${{matrix.shards && format(' ({0}/{1})', matrix.shard, matrix.shards) || ''}}
@@ -50,16 +52,26 @@ jobs:
     strategy:
       fail-fast: false
 
-      # The macOS and Windows legs are the slowest, so each is split into
-      # `shards` jobs by .github/ci/test-shard.sh.
+      # Legs that would run past about 35 minutes are split into `shards`
+      # jobs by .github/ci/test-shard.sh.
       matrix:
         include:
-          - rust: nightly
-          - rust: beta
-          - { rust: stable, coverage: true, coverage-flag: normal }
-          - { name: macOS, rust: nightly, os: macos, shard: 1, shards: 3 }
-          - { name: macOS, rust: nightly, os: macos, shard: 2, shards: 3 }
-          - { name: macOS, rust: nightly, os: macos, shard: 3, shards: 3 }
+          - { rust: nightly, shard: 1, shards: 4 }
+          - { rust: nightly, shard: 2, shards: 4 }
+          - { rust: nightly, shard: 3, shards: 4 }
+          - { rust: nightly, shard: 4, shards: 4 }
+          - { rust: beta, shard: 1, shards: 4 }
+          - { rust: beta, shard: 2, shards: 4 }
+          - { rust: beta, shard: 3, shards: 4 }
+          - { rust: beta, shard: 4, shards: 4 }
+          - { rust: stable, coverage: true, coverage-flag: normal, shard: 1, shards: 4 }
+          - { rust: stable, coverage: true, coverage-flag: normal, shard: 2, shards: 4 }
+          - { rust: stable, coverage: true, coverage-flag: normal, shard: 3, shards: 4 }
+          - { rust: stable, coverage: true, coverage-flag: normal, shard: 4, shards: 4 }
+          - { name: macOS, rust: nightly, os: macos, shard: 1, shards: 4 }
+          - { name: macOS, rust: nightly, os: macos, shard: 2, shards: 4 }
+          - { name: macOS, rust: nightly, os: macos, shard: 3, shards: 4 }
+          - { name: macOS, rust: nightly, os: macos, shard: 4, shards: 4 }
           # Disabled upstream in 2022 for never-diagnosed failures
           # (google/autocxx#1134). Turned back on advisorily in 2026, which
           # revealed the cause of eight of its ten failures: nothing told
@@ -106,7 +118,7 @@ jobs:
       # legs which have creduce run the reductions, and no others. Of a sharded
       # leg, only shard 1 runs tests outside the integration suite.
       - name: Install creduce (Linux)
-        if: matrix.os == ''
+        if: matrix.os == '' && (!matrix.shards || matrix.shard == 1)
         run: |
           sudo apt-get install creduce
           echo AUTOCXX_RUN_REDUCTION_TESTS=1 >> "$GITHUB_ENV"
@@ -143,7 +155,7 @@ jobs:
       - if: ${{ !matrix.shards && !env.COVERAGE_FLAG }}
         run: cargo test --workspace
       - name: Run shard ${{matrix.shard}} of ${{matrix.shards}} of the tests
-        if: ${{ matrix.shards }}
+        if: ${{ matrix.shards && !env.COVERAGE_FLAG }}
         shell: bash
         # Git Bash rewrites a variable that looks like a POSIX path when it
         # starts a Windows program, which turns /EHsc into a file name.
@@ -160,14 +172,27 @@ jobs:
           fallback: none
       - name: Tests with coverage
         if: env.COVERAGE_FLAG
+        shell: bash
+        env:
+          SHARD: ${{matrix.shard || 1}}
+          SHARDS: ${{matrix.shards || 1}}
+        # show-env builds on the RUSTFLAGS in effect, so it runs after "Drop
+        # -Dwarnings for the suite".
         run: |
           rustup component add llvm-tools-preview
-          # A killed test subprocess leaves a truncated profile behind. The
-          # default RUSTC_WRAPPER would reach fixture builds and instrument them.
-          cargo llvm-cov --workspace --no-rustc-wrapper --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
-      # cargo-llvm-cov runs doctests only on nightly.
+          # Without --no-rustc-wrapper the exported RUSTC_WRAPPER would reach
+          # fixture builds and instrument them; the exported RUSTFLAGS do not,
+          # as fixtures replace RUSTFLAGS (fixture_rustflags).
+          cargo llvm-cov show-env --sh --no-rustc-wrapper > "$RUNNER_TEMP/llvm-cov-env.sh"
+          . "$RUNNER_TEMP/llvm-cov-env.sh"
+          cargo llvm-cov clean --workspace
+          bash .github/ci/test-shard.sh --no-doctests "$SHARD" "$SHARDS" cargo test
+          # A killed test subprocess leaves a truncated profile behind.
+          cargo llvm-cov report --workspace --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
+      # Uninstrumented, as cargo-llvm-cov measures doctests only on nightly.
+      # After the report: this rebuilds the workspace without instrumentation.
       - name: Doctests
-        if: env.COVERAGE_FLAG
+        if: env.COVERAGE_FLAG && (!matrix.shards || matrix.shard == 1)
         run: cargo test --workspace --doc
       - name: Upload coverage
         id: upload
@@ -216,12 +241,16 @@ jobs:
   # bindgen carries the upstream fix, and this matrix is what says so
   # and guards against future libclang behavior changes.
   test-libclang:
-    name: Test libclang ${{matrix.libclang}}
+    name: Test libclang ${{matrix.libclang}} (${{matrix.shard}}/${{matrix.shards}})
     runs-on: ubuntu-24.04  # apt.llvm.org has no repository for Ubuntu 26.04 yet, which ubuntu-latest resolves to since 2026-11
     strategy:
       fail-fast: false
+      # Each version is split in two by .github/ci/test-shard.sh, as in the
+      # `test` job.
       matrix:
         libclang: [19, 21, 22, 23]
+        shard: [1, 2]
+        shards: [2]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -234,9 +263,12 @@ jobs:
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
           sudo ./llvm.sh ${{matrix.libclang}}
-      - run: cargo test -p autocxx-integration-tests
+      - name: Run shard ${{matrix.shard}} of ${{matrix.shards}} of the tests
         env:
           LIBCLANG_PATH: /usr/lib/llvm-${{matrix.libclang}}/lib
+          SHARD: ${{matrix.shard}}
+          SHARDS: ${{matrix.shards}}
+        run: bash .github/ci/test-shard.sh "$SHARD" "$SHARDS" cargo test
 
   examples:
     name: Examples ${{matrix.name || format('Rust {0}', matrix.rust)}}
@@ -345,13 +377,13 @@ jobs:
   sanitizer:
     name: Address Sanitizer (${{matrix.shard}}/${{matrix.shards}})
     runs-on: ubuntu-latest
-    # The slowest job by far, so its tests are split four ways by
+    # The slowest job by far, so its tests are split six ways by
     # .github/ci/test-shard.sh.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
-        shards: [4]
+        shard: [1, 2, 3, 4, 5, 6]
+        shards: [6]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -381,8 +413,14 @@ jobs:
         run: bash .github/ci/test-shard.sh ${{matrix.shard}} ${{matrix.shards}} cargo -Z build-std test --target x86_64-unknown-linux-gnu -- --exclude autocxx-macro
 
   force-wrapper-generation:
-    name: Test forcing wrapper generation
+    name: Test forcing wrapper generation (${{matrix.shard}}/${{matrix.shards}})
     runs-on: ubuntu-latest
+    # Split four ways by .github/ci/test-shard.sh, as in the `test` job.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+        shards: [4]
     env:
       # As in the `test` job.
       COVERAGE_FLAG: ${{ github.event_name != 'schedule' && github.event.pull_request.user.login != 'dependabot[bot]' && 'forced-wrappers' || '' }}
@@ -393,9 +431,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Tests generating all possible shims
         if: ${{ !env.COVERAGE_FLAG }}
+        shell: bash
         env:
           AUTOCXX_FORCE_WRAPPER_GENERATION: 1
-        run: cargo test --workspace
+          SHARD: ${{matrix.shard}}
+          SHARDS: ${{matrix.shards}}
+        run: bash .github/ci/test-shard.sh "$SHARD" "$SHARDS" cargo test
       - name: Install cargo-llvm-cov
         if: env.COVERAGE_FLAG
         uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
@@ -405,15 +446,24 @@ jobs:
           fallback: none
       - name: Tests generating all possible shims, with coverage
         if: env.COVERAGE_FLAG
+        shell: bash
         env:
           AUTOCXX_FORCE_WRAPPER_GENERATION: 1
+          SHARD: ${{matrix.shard}}
+          SHARDS: ${{matrix.shards}}
         run: |
           rustup component add llvm-tools-preview
-          # A killed test subprocess leaves a truncated profile behind. The
-          # default RUSTC_WRAPPER would reach fixture builds and instrument them.
-          cargo llvm-cov --workspace --no-rustc-wrapper --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
+          # Without --no-rustc-wrapper the exported RUSTC_WRAPPER would reach
+          # fixture builds and instrument them; the exported RUSTFLAGS do not,
+          # as fixtures replace RUSTFLAGS (fixture_rustflags).
+          cargo llvm-cov show-env --sh --no-rustc-wrapper > "$RUNNER_TEMP/llvm-cov-env.sh"
+          . "$RUNNER_TEMP/llvm-cov-env.sh"
+          cargo llvm-cov clean --workspace
+          bash .github/ci/test-shard.sh --no-doctests "$SHARD" "$SHARDS" cargo test
+          # A killed test subprocess leaves a truncated profile behind.
+          cargo llvm-cov report --workspace --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
       - name: Doctests generating all possible shims
-        if: env.COVERAGE_FLAG
+        if: env.COVERAGE_FLAG && matrix.shard == 1
         env:
           AUTOCXX_FORCE_WRAPPER_GENERATION: 1
         run: cargo test --workspace --doc
@@ -558,3 +608,56 @@ jobs:
             cargo rustdoc --color always -p "$package" -- -D warnings
           done
         env: { RUSTDOCFLAGS: -Dwarnings }
+
+  # The one required check. It needs every other job; gate.sh fails it when
+  # one of them is missing from the needs below.
+  ci-passed:
+    name: CI passed
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    needs:
+      - ci-self-test
+      - test
+      - msrv
+      - test-libclang
+      - examples
+      - sanitizer
+      - force-wrapper-generation
+      - clippy
+      - outdated
+      - fmt
+      - patch-series
+      - public-api
+      - doc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          # public-api runs on pull requests only.
+          MAY_SKIP: ${{ github.event_name != 'pull_request' && 'public-api' || '' }}
+        # needs reports a matrix in aggregate; the API lists every leg.
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[]' > "$RUNNER_TEMP/jobs.jsonl"
+          bash .github/ci/gate.sh .github/workflows/ci.yml ci-passed --jobs "$RUNNER_TEMP/jobs.jsonl" \
+            --exclude red-alarm ${MAY_SKIP:+--may-skip "$MAY_SKIP"}
+
+  # Opens an issue while scheduled or main runs are red and closes it on the
+  # next green one. Manual and pull request runs are watched by whoever
+  # started them.
+  red-alarm:
+    needs: [ci-passed]
+    if: always() && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/red-alarm.yml
+    with:
+      workflow-name: ${{ github.workflow }}
+      result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'skipped') && 'skipped' || 'success' }}

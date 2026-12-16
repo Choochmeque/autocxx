@@ -12,7 +12,9 @@ permissions:
   contents: write
 
 jobs:
-  deploy:
+  # Builds and checks the book everywhere; deploys it from main.
+  book:
+    name: Book
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -60,3 +62,16 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./book/build/html
           cname: autocxx.dev
+
+  # Opens an issue while runs on main are red and closes it on the next green
+  # one. Pull request runs are watched by whoever started them.
+  red-alarm:
+    needs: [book]
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/red-alarm.yml
+    with:
+      workflow-name: ${{ github.workflow }}
+      result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'skipped') && 'skipped' || 'success' }}
