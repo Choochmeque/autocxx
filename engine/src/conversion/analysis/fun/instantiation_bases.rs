@@ -66,6 +66,8 @@ enum Member {
     Bind(ApiName, Box<FuncToConvert>, Option<String>),
     /// The class, the member's identifier, its C++ name and why.
     Withhold(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp),
+    /// A conversion operator: the class, the Rust name and why.
+    WithholdConversion(QualifiedName, String, ConvertErrorFromCpp),
 }
 
 /// A base C++ shares between every path reaching it: a virtual one.
@@ -228,6 +230,7 @@ impl FnAnalyzer<'_> {
         }
         let mut results = apis;
         let mut notes = Vec::new();
+        let mut conversion_notes = Vec::new();
         for member in members {
             match member {
                 Member::Bind(name, fun, _) => {
@@ -242,9 +245,13 @@ impl FnAnalyzer<'_> {
                 Member::Withhold(derived, ident, cpp_name, err) => {
                     notes.push((derived, ident, cpp_name, err));
                 }
+                Member::WithholdConversion(derived, rust_name, err) => {
+                    conversion_notes.push((derived, rust_name, err));
+                }
             }
         }
         self.add_declined_notes(&mut results, notes);
+        self.add_inherited_conversion_notes(&mut results, conversion_notes);
         results
             .into_iter()
             .map(|api| match api {
@@ -620,6 +627,26 @@ impl FnAnalyzer<'_> {
                 members.push(withhold(base_err(reason)));
                 continue;
             }
+            // As for any base. One whose signature names a template
+            // parameter is withheld for that below.
+            if let (
+                Some(TemplateMemberOperator::Conversion {
+                    target_type: Some(target),
+                    ..
+                }),
+                Some(_),
+            ) = (&member.operator, &member.signature)
+            {
+                members.push(Member::WithholdConversion(
+                    derived.clone(),
+                    rust_name,
+                    ConvertErrorFromCpp::InheritedConversionOperator {
+                        base: base.base.clone(),
+                        target: target.clone(),
+                    },
+                ));
+                continue;
+            }
             let numbered_after_the_rest = inheritance
                 .bound
                 .get(&(base.concrete.clone(), concrete_ident))
@@ -713,9 +740,11 @@ fn template_member_lookup_name(member: &TemplateMemberFunction) -> String {
         }
         Some(TemplateMemberOperator::Conversion {
             canonical_target_type: Some(target),
+            ..
         }) => format!("operator {}", conversion_names::compact(target)),
         Some(TemplateMemberOperator::Conversion {
             canonical_target_type: None,
+            ..
         })
         | None => member.name.clone(),
     }

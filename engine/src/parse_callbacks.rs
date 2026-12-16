@@ -353,6 +353,9 @@ pub enum TemplateMemberOperator {
     Call,
     Comparison(ComparisonOperator),
     Conversion {
+        /// The target type as the declaration wrote it, qualified, as libclang
+        /// spells it; `None` where it gave none.
+        target_type: Option<String>,
         /// The target type with every typedef and alias resolved, as libclang
         /// spells it; `None` where it gave none.
         canonical_target_type: Option<String>,
@@ -365,9 +368,10 @@ impl TemplateMemberOperator {
             MemberOperator::Call => Self::Call,
             MemberOperator::Comparison(operator) => Self::Comparison(operator),
             MemberOperator::Conversion {
+                target_type,
                 canonical_target_type,
-                ..
             } => Self::Conversion {
+                target_type: target_type.map(str::to_string),
                 canonical_target_type: canonical_target_type.map(str::to_string),
             },
         }
