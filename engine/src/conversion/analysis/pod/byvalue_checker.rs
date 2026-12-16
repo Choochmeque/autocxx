@@ -97,6 +97,9 @@ pub struct ByValueChecker {
     /// to a plain `u32`. The report reads the member's type through its
     /// aliases, so it is what says the qualifier is there.
     volatile_members: HashSet<QualifiedName>,
+    /// Structs bindgen wrote generic. A field or base holding a specialization
+    /// names the template alone, whose type parameters nothing here binds.
+    class_templates: HashSet<QualifiedName>,
 }
 
 impl ByValueChecker {
@@ -116,6 +119,7 @@ impl ByValueChecker {
             has_bases: HashSet::new(),
             volatile_bitfields: HashSet::new(),
             volatile_members: HashSet::new(),
+            class_templates: HashSet::new(),
         }
     }
 
@@ -416,6 +420,16 @@ impl ByValueChecker {
                 // Where the field's type is one of bindgen's marker newtypes,
                 // say what the marker means about the field: naming it would
                 // send the reader looking for a type in nobody's headers.
+                // An anonymous struct or union member, whose type bindgen names
+                // `Outer__bindgen_ty_N` and autocxx makes no `Api` of.
+                None if ty_id.get_final_item().contains("__bindgen_ty_") => {
+                    field_safety_problem = PodState::UnsafeToBePod(format!(
+                        "Type {shown} could not be POD because it has an anonymous struct or \
+                         union member, which autocxx holds by value in no class. `generate!` \
+                         still binds {shown}; only holding it by value is out."
+                    ));
+                    break;
+                }
                 None => {
                     field_safety_problem = PodState::UnsafeToBePod(
                         marker_field_reason(&tyname, dependency, &self.has_bases).unwrap_or_else(
@@ -429,6 +443,17 @@ impl ByValueChecker {
                     );
                     break;
                 }
+                Some(_) if self.class_templates.contains(ty_id) => {
+                    let subject = field_subject(&tyname, dependency, &self.has_bases);
+                    let template = ty_id.to_cpp_name_for_diagnostics();
+                    field_safety_problem = PodState::UnsafeToBePod(format!(
+                        "Type {shown} could not be POD because {subject} a specialization of \
+                         the class template {template}, and autocxx holds no class template \
+                         specialization by value. `generate!` still binds {shown}; only \
+                         holding it by value is out."
+                    ));
+                    break;
+                }
                 Some(deets) => {
                     if let PodState::UnsafeToBePod(reason) = &deets.state {
                         let new_reason = format!(
@@ -440,6 +465,13 @@ impl ByValueChecker {
                     }
                 }
             }
+        }
+        if def.generics.type_params().next().is_some() {
+            self.class_templates.insert(tyname.clone());
+            field_safety_problem = PodState::UnsafeToBePod(format!(
+                "Type {shown} could not be POD because it is a class template, and autocxx \
+                 holds no class template specialization by value."
+            ));
         }
         if Self::has_vtable(def) {
             let reason = format!("Type {shown} could not be POD because it has virtual functions.");
@@ -728,18 +760,7 @@ fn marker_field_reason(
     // has bases at all corroborates. A member literally named `_base` in a
     // class with bases stays ambiguous here; bindgen renames the field where
     // the two genuinely collide.
-    let is_base = has_bases.contains(tyname)
-        && dependency.field.as_deref().is_some_and(|field| {
-            field == "_base"
-                || field
-                    .strip_prefix("_base_")
-                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        });
-    let subject = match (is_base, dependency.field.as_deref()) {
-        (true, _) => "one of its base classes is".to_string(),
-        (false, Some(field)) => format!("its member `{field}` is"),
-        (false, None) => "one of its members is".to_string(),
-    };
+    let subject = field_subject(tyname, dependency, has_bases);
     let detail = match dependency.ty.get_final_item() {
         "__bindgen_marker_Opaque" => {
             "of a type autocxx could not name - a class template instantiation, usually - \
@@ -764,6 +785,33 @@ fn marker_field_reason(
         "Type {tyname} could not be POD because {subject} {detail}. `generate!` still \
          binds {tyname}; only holding it by value is out."
     ))
+}
+
+/// What `dependency` is to `tyname`, as the subject of a sentence: a base
+/// class or a named member.
+fn field_subject(
+    tyname: &QualifiedName,
+    dependency: &FieldDependency,
+    has_bases: &HashSet<QualifiedName>,
+) -> String {
+    // bindgen names the field it writes for a base subobject `_base`, `_base_1`
+    // and so on (`ir/comp.rs`): `_base` or `_base_` plus digits, nothing else,
+    // so a member like `_base_ref` is not read as one. Asking whether the type
+    // has bases at all corroborates. A member literally named `_base` in a
+    // class with bases stays ambiguous here; bindgen renames the field where
+    // the two genuinely collide.
+    let is_base = has_bases.contains(tyname)
+        && dependency.field.as_deref().is_some_and(|field| {
+            field == "_base"
+                || field
+                    .strip_prefix("_base_")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+    match (is_base, dependency.field.as_deref()) {
+        (true, _) => "one of its base classes is".to_string(),
+        (false, Some(field)) => format!("its member `{field}` is"),
+        (false, None) => "one of its members is".to_string(),
+    }
 }
 
 /// Why a type in an anonymous namespace cannot be POD: the generated C++
