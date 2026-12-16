@@ -1024,7 +1024,9 @@ would otherwise generate.
 These are refused, with an error saying why:
 
 * taking one by value or returning one by `const` value, which could only be
-  copied into its `UniquePtr`;
+  copied into its `UniquePtr`. Take it by `const` reference instead, or reach
+  the function through a C++ function of your own which takes it by reference
+  and passes it on;
 * an argument clang cannot spell: a protected or private member class, an
   incomplete class, a non-type argument or a function type. Every argument
   has to be a builtin type, a pointer to a complete type or a complete class
