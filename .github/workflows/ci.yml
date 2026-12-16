@@ -52,16 +52,20 @@ jobs:
     strategy:
       fail-fast: false
 
-      # The macOS and Windows legs are the slowest, so each is split into
-      # `shards` jobs by .github/ci/test-shard.sh.
+      # Legs that would run past about 35 minutes are split into `shards`
+      # jobs by .github/ci/test-shard.sh.
       matrix:
         include:
-          - rust: nightly
+          - { rust: nightly, shard: 1, shards: 4 }
+          - { rust: nightly, shard: 2, shards: 4 }
+          - { rust: nightly, shard: 3, shards: 4 }
+          - { rust: nightly, shard: 4, shards: 4 }
           - rust: beta
           - { rust: stable, coverage: true, coverage-flag: normal }
-          - { name: macOS, rust: nightly, os: macos, shard: 1, shards: 3 }
-          - { name: macOS, rust: nightly, os: macos, shard: 2, shards: 3 }
-          - { name: macOS, rust: nightly, os: macos, shard: 3, shards: 3 }
+          - { name: macOS, rust: nightly, os: macos, shard: 1, shards: 4 }
+          - { name: macOS, rust: nightly, os: macos, shard: 2, shards: 4 }
+          - { name: macOS, rust: nightly, os: macos, shard: 3, shards: 4 }
+          - { name: macOS, rust: nightly, os: macos, shard: 4, shards: 4 }
           # Disabled upstream in 2022 for never-diagnosed failures
           # (google/autocxx#1134). Turned back on advisorily in 2026, which
           # revealed the cause of eight of its ten failures: nothing told
@@ -108,7 +112,7 @@ jobs:
       # legs which have creduce run the reductions, and no others. Of a sharded
       # leg, only shard 1 runs tests outside the integration suite.
       - name: Install creduce (Linux)
-        if: matrix.os == ''
+        if: matrix.os == '' && (!matrix.shards || matrix.shard == 1)
         run: |
           sudo apt-get install creduce
           echo AUTOCXX_RUN_REDUCTION_TESTS=1 >> "$GITHUB_ENV"
@@ -347,13 +351,13 @@ jobs:
   sanitizer:
     name: Address Sanitizer (${{matrix.shard}}/${{matrix.shards}})
     runs-on: ubuntu-latest
-    # The slowest job by far, so its tests are split four ways by
+    # The slowest job by far, so its tests are split six ways by
     # .github/ci/test-shard.sh.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
-        shards: [4]
+        shard: [1, 2, 3, 4, 5, 6]
+        shards: [6]
     steps:
       - uses: actions/checkout@v7
         with:
