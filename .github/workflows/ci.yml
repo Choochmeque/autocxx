@@ -60,7 +60,10 @@ jobs:
           - { rust: nightly, shard: 2, shards: 4 }
           - { rust: nightly, shard: 3, shards: 4 }
           - { rust: nightly, shard: 4, shards: 4 }
-          - rust: beta
+          - { rust: beta, shard: 1, shards: 4 }
+          - { rust: beta, shard: 2, shards: 4 }
+          - { rust: beta, shard: 3, shards: 4 }
+          - { rust: beta, shard: 4, shards: 4 }
           - { rust: stable, coverage: true, coverage-flag: normal, shard: 1, shards: 4 }
           - { rust: stable, coverage: true, coverage-flag: normal, shard: 2, shards: 4 }
           - { rust: stable, coverage: true, coverage-flag: normal, shard: 3, shards: 4 }
@@ -238,12 +241,16 @@ jobs:
   # bindgen carries the upstream fix, and this matrix is what says so
   # and guards against future libclang behavior changes.
   test-libclang:
-    name: Test libclang ${{matrix.libclang}}
+    name: Test libclang ${{matrix.libclang}} (${{matrix.shard}}/${{matrix.shards}})
     runs-on: ubuntu-24.04  # apt.llvm.org has no repository for Ubuntu 26.04 yet, which ubuntu-latest resolves to since 2026-11
     strategy:
       fail-fast: false
+      # Each version is split in two by .github/ci/test-shard.sh, as in the
+      # `test` job.
       matrix:
         libclang: [19, 21, 22, 23]
+        shard: [1, 2]
+        shards: [2]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -256,9 +263,12 @@ jobs:
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
           sudo ./llvm.sh ${{matrix.libclang}}
-      - run: cargo test -p autocxx-integration-tests
+      - name: Run shard ${{matrix.shard}} of ${{matrix.shards}} of the tests
         env:
           LIBCLANG_PATH: /usr/lib/llvm-${{matrix.libclang}}/lib
+          SHARD: ${{matrix.shard}}
+          SHARDS: ${{matrix.shards}}
+        run: bash .github/ci/test-shard.sh "$SHARD" "$SHARDS" cargo test
 
   examples:
     name: Examples ${{matrix.name || format('Rust {0}', matrix.rust)}}
