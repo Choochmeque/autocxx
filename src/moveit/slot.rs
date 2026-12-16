@@ -359,16 +359,6 @@ pub mod __macro {
             self.release();
         }
     }
-
-    // Workaround for `unsafe {}` unhygine wrt to lints.
-    //
-    // This function is still `unsafe`.
-    pub fn new_unchecked_hygine_hack<'frame, T>(
-        ptr: &'frame mut MaybeUninit<T>,
-        drop_flag: DropFlag<'frame>,
-    ) -> Slot<'frame, T> {
-        unsafe { Slot::new_unchecked(ptr, drop_flag) }
-    }
 }
 
 /// Constructs a new [`Slot`].
@@ -406,11 +396,18 @@ pub mod __macro {
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __moveit_slot {
+  // SAFETY (the two `Slot` arms): the storage and its trap are hidden
+  // temporaries or hygienic locals nothing else can name, the trap's flag
+  // starts dead, and the trap is dropped first, so a leaked `MoveRef` aborts
+  // while its storage is still there. No user tokens sit inside the blocks,
+  // and the `unsafe_code` lint is not reported for another crate's macro.
   () => {
-    $crate::moveit::slot::__macro::new_unchecked_hygine_hack(
-      &mut $crate::moveit::slot::__macro::core::mem::MaybeUninit::uninit(),
-      $crate::moveit::drop_flag::TrappedFlag::new().flag(),
-    )
+    unsafe {
+      $crate::moveit::slot::Slot::new_unchecked(
+        &mut $crate::moveit::slot::__macro::core::mem::MaybeUninit::uninit(),
+        $crate::moveit::drop_flag::TrappedFlag::new().flag(),
+      )
+    }
   };
   (#[dropping]) => {
     $crate::moveit::slot::__macro::SlotDropper::new().new_unchecked_hygine_hack()
@@ -419,16 +416,14 @@ macro_rules! __moveit_slot {
     let mut uninit = $crate::moveit::slot::__macro::core::mem::MaybeUninit::<
       $crate::moveit::slot!(@tyof $($ty)?)
     >::uninit();let trap = $crate::moveit::drop_flag::TrappedFlag::new();
-    let $name = $crate::moveit::slot::__macro::new_unchecked_hygine_hack(
-      &mut uninit,
-      trap.flag()
-    );
+    let $name = unsafe {
+      $crate::moveit::slot::Slot::new_unchecked(&mut uninit, trap.flag())
+    };
   )*};
   (#[dropping] $($name:ident $(: $ty:ty)?),* $(,)*) => {$(
     let mut uninit = $crate::moveit::slot::__macro::SlotDropper::<
       $crate::moveit::slot!(@tyof $($ty)?)
     >::new();
-    #[allow(unsafe_code, unused_unsafe)]
     let $name = uninit.new_unchecked_hygine_hack();
   )*};
   (@tyof) => {_};
