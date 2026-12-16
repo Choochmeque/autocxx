@@ -40983,6 +40983,117 @@ fn test_member_held_opaquely_without_copy_with_block_constructors() {
     );
 }
 
+/// A class holding `std::atomic` members, which bindgen writes as blobs of
+/// bytes, is known to be neither copyable nor movable, so it binds with no
+/// directive and without the `std::vector` support which would move one;
+/// through an alias, in an array and `const` alike.
+#[test]
+fn test_atomic_members_withdraw_copy_and_move() {
+    let hdr = indoc! {"
+        #include <atomic>
+        #include <cstdint>
+        class Counted {
+        public:
+            Counted() {}
+            void bump() { index_.fetch_add(1); }
+            uint32_t index() const { return index_.load(); }
+        private:
+            std::atomic<uint32_t> index_{0};
+        };
+        class Gauges {
+        public:
+            using Level = std::atomic<int32_t>;
+            Gauges() { levels_[0].store(1); levels_[1].store(2); }
+            int32_t total() const { return levels_[0].load() + levels_[1].load(); }
+        private:
+            Level levels_[2];
+        };
+        class Limit {
+        public:
+            Limit() : limit_(3) {}
+            int32_t get() const { return limit_.load(); }
+        private:
+            const std::atomic<int32_t> limit_;
+        };
+        class Holder {
+        public:
+            Holder() {}
+            uint32_t index() const { return counted_.index(); }
+        private:
+            Counted counted_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut c = ffi::Counted::new().within_unique_ptr();
+            c.pin_mut().bump();
+            assert_eq!(c.index(), 1);
+            assert_eq!(ffi::Gauges::new().within_unique_ptr().total(), 3);
+            assert_eq!(ffi::Limit::new().within_unique_ptr().get(), 3);
+            assert_eq!(ffi::Holder::new().within_unique_ptr().index(), 0);
+        },
+        directives_from_lists(&["Counted", "Gauges", "Limit", "Holder"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(
+                [
+                    "C++ gives this type no copy constructor, because its field `index_` of a `std::atomic` type has no accessible copy constructor.",
+                    "C++ gives this type no move constructor, because its field `levels_` of a `std::atomic` type has no accessible move constructor.",
+                    "C++ gives this type no move constructor, because its `const` field `limit_` of a `std::atomic` type has no accessible move constructor.",
+                    "C++ gives this type no copy constructor, because its field `counted_` of type `Counted` has no accessible copy constructor.",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+            make_string_absence_finder(
+                [
+                    "CxxVector < Counted >",
+                    "CxxVector < Gauges >",
+                    "CxxVector < Limit >",
+                    "CxxVector < Holder >",
+                ]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+        ])),
+        None,
+    );
+}
+
+/// `block_constructors!`, which the message about a class C++ cannot move
+/// names, also withdraws the `std::vector` support, which moves elements.
+#[test]
+fn test_block_constructors_withdraws_vector_support() {
+    let hdr = with_opaque_members(indoc! {"
+        #include <cstdint>
+        class Counter {
+        public:
+            Counter() {}
+            uint32_t get() const { return 4; }
+        private:
+            Narrow<3> held_;
+        };
+    "});
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            assert_eq!(ffi::Counter::new().within_unique_ptr().get(), 4);
+        },
+        quote! {
+            generate!("Counter")
+            block_constructors!("Counter")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "CxxVector < Counter >".to_string()
+        ])),
+        None,
+    );
+}
+
 /// Members bindgen cannot represent but C++ can copy leave the class
 /// copyable, and its copies are copies.
 #[test]
