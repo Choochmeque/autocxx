@@ -43,7 +43,7 @@
 //!
 //! slot!(storage);
 //! let val = returns_on_the_stack(42, storage);
-//! assert_eq!(*val.unwrap(), 42);
+//! assert_eq!(val.as_deref(), Some(&42));
 //! ```
 //!
 //! [`Slot`]s provide a natural location for emplacing values on the stack.
