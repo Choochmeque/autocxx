@@ -108,6 +108,9 @@ key, mapped type and comparator or hasher.
 autocxx names each specialization after all of its template arguments,
 defaults included. `std::map<int, int>` is
 `ffi::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete`.
+A pointer among the arguments is written `ptr` and the name then ends in
+`AutocxxConcretePtr`, so `std::map<int*, int>` and `std::map<int, int>` never
+share a name.
 A `typedef` or `using` alias for the map in your header gives you a Rust type
 alias of the same name in the same namespace: `shop::Stock` above is
 `ffi::shop::Stock`. The alias comes with any function you generate which

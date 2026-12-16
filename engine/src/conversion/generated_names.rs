@@ -143,28 +143,41 @@ pub fn concrete_type_is_hashed_for_length(cpp_definition: &str) -> bool {
 }
 
 fn readable_concrete_type(cpp_definition: &str) -> String {
-    let spelled = spell_references(cpp_definition);
-    // A name ending this way is one no instantiation without a reference
-    // among its arguments is given, whatever its arguments are called, so
-    // theirs stay what they were in any order.
-    let suffix = if spelled == cpp_definition {
-        "AutocxxConcrete"
-    } else {
-        "AutocxxConcreteRef"
+    let spelled = spell_indirections(cpp_definition);
+    // A name ending this way is one no instantiation without that kind of
+    // indirection among its arguments is given, whatever its arguments are
+    // called, so theirs stay what they were in any order.
+    let suffix = match (spelled.references, spelled.pointers) {
+        (false, false) => "AutocxxConcrete",
+        (true, false) => "AutocxxConcreteRef",
+        (false, true) => "AutocxxConcretePtr",
+        (true, true) => "AutocxxConcreteRefPtr",
     };
     let ident = format!(
         "{}_{suffix}",
-        spelled.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '_'), "_")
+        spelled
+            .text
+            .replace(|c: char| !(c.is_ascii_alphanumeric() || c == '_'), "_")
     );
     ident.split('_').filter(|s| !s.is_empty()).join("_")
 }
 
-/// `cpp_definition` with each `&` and `&&` among template arguments written
-/// as `_ref_` and `_rref_`, so that two instantiations over references are not
-/// named alike. Those in a function type's parameters are left as they are,
-/// which keeps the names of function value types.
-fn spell_references(cpp_definition: &str) -> String {
-    let mut spelled = String::with_capacity(cpp_definition.len());
+/// A definition with its indirections written out as words.
+struct SpelledIndirections {
+    text: String,
+    references: bool,
+    pointers: bool,
+}
+
+/// `cpp_definition` with each `&`, `&&` and `*` among template arguments
+/// written as `_ref_`, `_rref_` and `_ptr_`, so that two instantiations over
+/// references or pointers are not named alike. Those in a function type's
+/// parameters are left as they are, which keeps the names of function value
+/// types.
+fn spell_indirections(cpp_definition: &str) -> SpelledIndirections {
+    let mut text = String::with_capacity(cpp_definition.len());
+    let mut references = false;
+    let mut pointers = false;
     let mut depth = 0usize;
     let mut chars = cpp_definition.chars().peekable();
     while let Some(c) = chars.next() {
@@ -172,18 +185,28 @@ fn spell_references(cpp_definition: &str) -> String {
             '(' => depth += 1,
             ')' => depth = depth.saturating_sub(1),
             '&' if depth == 0 => {
+                references = true;
                 if chars.next_if_eq(&'&').is_some() {
-                    spelled.push_str("_rref_");
+                    text.push_str("_rref_");
                 } else {
-                    spelled.push_str("_ref_");
+                    text.push_str("_ref_");
                 }
+                continue;
+            }
+            '*' if depth == 0 => {
+                pointers = true;
+                text.push_str("_ptr_");
                 continue;
             }
             _ => {}
         }
-        spelled.push(c);
+        text.push(c);
     }
-    spelled
+    SpelledIndirections {
+        text,
+        references,
+        pointers,
+    }
 }
 
 /// `AutocxxConcrete<count>`: a written concrete type whose
@@ -434,6 +457,39 @@ mod tests {
         assert_eq!(
             concrete_type("std::function<void(const std::string&)>"),
             "std_function_void_const_std_string_AutocxxConcrete"
+        );
+    }
+
+    #[test]
+    fn pointers_among_template_arguments_are_named() {
+        assert_eq!(concrete_type("T1<int>"), "T1_int_AutocxxConcrete");
+        assert_eq!(concrete_type("T1<int*>"), "T1_int_ptr_AutocxxConcretePtr");
+        assert_eq!(
+            concrete_type("T1<int**>"),
+            "T1_int_ptr_ptr_AutocxxConcretePtr"
+        );
+        assert_eq!(
+            concrete_type("T1<const int*>"),
+            "T1_const_int_ptr_AutocxxConcretePtr"
+        );
+        assert_eq!(
+            concrete_type("T1<int* const>"),
+            "T1_int_ptr_const_AutocxxConcretePtr"
+        );
+        assert_eq!(
+            concrete_type("std::pair<A&, B*>"),
+            "std_pair_A_ref_B_ptr_AutocxxConcreteRefPtr"
+        );
+        // A class called `A_ptr` keeps the name it always had.
+        assert_eq!(concrete_type("T1<A_ptr>"), "T1_A_ptr_AutocxxConcrete");
+        assert_ne!(concrete_type("T1<A*>"), concrete_type("T1<A_ptr>"));
+        assert_ne!(
+            concrete_type("std::pair<A_ref, B*>"),
+            concrete_type("std::pair<A&, B*>")
+        );
+        assert_eq!(
+            concrete_type("std::function<void(const int*)>"),
+            "std_function_void_const_int_AutocxxConcrete"
         );
     }
 
