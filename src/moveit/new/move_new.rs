@@ -33,6 +33,17 @@ use crate::moveit::slot;
 /// - `this` must have been initialized.
 ///
 /// If [`MoveNew::move_new()`] unwinds, it must leave `this` uninitialized.
+///
+/// The implementations for `std` types move bitwise, so they exist only for
+/// [`Unpin`] types; moving a pinned value bitwise would break its pin:
+/// ```
+/// fn movable<T: autocxx::moveit::MoveNew>() {}
+/// movable::<Option<i32>>();
+/// ```
+/// ```compile_fail,E0277
+/// fn movable<T: autocxx::moveit::MoveNew>() {}
+/// movable::<Option<std::marker::PhantomPinned>>();
+/// ```
 pub unsafe trait MoveNew: Sized {
     /// Move-construct `src` into `this`, effectively re-pinning it at a new
     /// location.

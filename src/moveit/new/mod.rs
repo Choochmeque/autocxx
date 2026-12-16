@@ -287,6 +287,17 @@ where
 /// on the swapped pointers.
 ///
 /// It is possible to implement swapping with a source type that isn't `Self`.
+///
+/// The implementations for `std` types swap bitwise, so they exist only for
+/// [`Unpin`] types; swapping two pinned values bitwise would move them:
+/// ```
+/// fn swappable<T: autocxx::moveit::new::Swap>() {}
+/// swappable::<Option<i32>>();
+/// ```
+/// ```compile_fail,E0277
+/// fn swappable<T: autocxx::moveit::new::Swap>() {}
+/// swappable::<Option<std::marker::PhantomPinned>>();
+/// ```
 pub trait Swap<Rhs = Self> {
     /// Swaps the contents of `self` and `src` without running any destructors.
     fn swap_with(self: Pin<&mut Self>, src: Pin<&mut Rhs>);
