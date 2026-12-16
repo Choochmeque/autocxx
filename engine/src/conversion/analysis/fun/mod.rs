@@ -665,6 +665,9 @@ pub struct FnAnalyzer<'a> {
     specialization_by_value: Option<CanonicalTemplate>,
     /// The same for a completed specialization by rvalue reference.
     specialization_by_rvalue_reference: Option<CanonicalTemplate>,
+    /// The variable the function being analyzed reads or writes, if it is
+    /// one of a function pointer variable's accessors.
+    accessed_variable: Option<QualifiedName>,
     /// The `_super` helpers made for each virtual method, each with the
     /// superclass whose peer class calls it.
     super_helpers: HashMap<QualifiedName, Vec<(QualifiedName, QualifiedName)>>,
@@ -913,6 +916,7 @@ impl<'a> FnAnalyzer<'a> {
             ambiguous_super_calls: HashMap::new(),
             specialization_by_value: None,
             specialization_by_rvalue_reference: None,
+            accessed_variable: None,
             super_helpers: HashMap::new(),
             inherited_override_refusals: HashMap::new(),
             inherited_virtual_overrides: HashMap::new(),
@@ -4477,6 +4481,13 @@ impl<'a> FnAnalyzer<'a> {
         // See if any have annotations which our fork of bindgen has craftily inserted...
         self.specialization_by_value = None;
         self.specialization_by_rvalue_reference = None;
+        self.accessed_variable = match &fun.synthetic_cpp {
+            Some((
+                CppFunctionBody::VariableRead { name, .. } | CppFunctionBody::VariableWrite(name),
+                _,
+            )) => Some(name.clone()),
+            _ => None,
+        };
         let (param_details, bads): (Vec<_>, Vec<_>) = fun
             .inputs
             .iter()
@@ -7075,11 +7086,13 @@ impl<'a> FnAnalyzer<'a> {
             mut deps,
             key,
             ..
-        } = self.convert_signature(
-            signature,
-            ns,
-            ConvertErrorFromCpp::UnsupportedFunctionPointerSignature,
-        )?;
+        } = self
+            .convert_signature(
+                signature,
+                ns,
+                ConvertErrorFromCpp::UnsupportedFunctionPointerSignature,
+            )
+            .map_err(|err| self.in_accessed_variable(err, &pointer.written))?;
         let cpp = pointer.cpp_type().ok_or_else(|| {
             ConvertErrorFromCpp::UnspellableFunctionPointer(pointer.written.clone())
         })?;
@@ -7227,11 +7240,13 @@ impl<'a> FnAnalyzer<'a> {
                 ))
             }
         }
-        let ConvertedSignature { mut deps, .. } = self.convert_signature(
-            signature,
-            ns,
-            ConvertErrorFromCpp::UnsupportedFunctionPointerSignature,
-        )?;
+        let ConvertedSignature { mut deps, .. } = self
+            .convert_signature(
+                signature,
+                ns,
+                ConvertErrorFromCpp::UnsupportedFunctionPointerReturnSignature,
+            )
+            .map_err(|err| self.in_accessed_variable(err, &pointer.written))?;
         let cpp = pointer.cpp_type().ok_or_else(|| {
             ConvertErrorFromCpp::UnspellableFunctionPointer(pointer.written.clone())
         })?;
@@ -7254,6 +7269,24 @@ impl<'a> FnAnalyzer<'a> {
             declared_cpp: Some(DeclaredCppType::Spelled(cpp)),
             ..Default::default()
         })
+    }
+
+    /// A refusal of a function pointer's signature restated as one of the
+    /// variable holding it, where the function being analyzed is that
+    /// variable's accessor.
+    fn in_accessed_variable(&self, err: ConvertErrorFromCpp, written: &str) -> ConvertErrorFromCpp {
+        match (&self.accessed_variable, err) {
+            (
+                Some(variable),
+                ConvertErrorFromCpp::UnsupportedFunctionPointerSignature(reason)
+                | ConvertErrorFromCpp::UnsupportedFunctionPointerReturnSignature(reason),
+            ) => ConvertErrorFromCpp::UnsupportedFunctionPointerVariable {
+                variable: variable.to_cpp_name(),
+                written: written.to_string(),
+                reason,
+            },
+            (_, err) => err,
+        }
     }
 
     /// One part of [`Self::raw_function_pointer_type`].
