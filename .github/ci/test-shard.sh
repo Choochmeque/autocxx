@@ -9,14 +9,15 @@
 
 # Runs one shard of the workspace's tests:
 #
-#   test-shard.sh SHARD SHARDS CARGO_TEST_COMMAND... [-- WORKSPACE_ARGS...]
+#   test-shard.sh [--no-doctests] SHARD SHARDS CARGO_TEST_COMMAND... [-- WORKSPACE_ARGS...]
 #
 # e.g. `test-shard.sh 2 3 cargo test` or
 #      `test-shard.sh 1 4 cargo -Z build-std test --target T -- --exclude autocxx-macro`.
 #
 # The integration suite's test binary is split by name: every shard lists its
 # tests, sorts them and takes every SHARDS-th one. Every other test that
-# `cargo test --workspace` runs by default runs in shard 1 alone.
+# `cargo test --workspace` runs by default runs in shard 1 alone, doctests
+# too unless --no-doctests leaves them to the caller.
 #
 # Every cargo invocation carries `--workspace WORKSPACE_ARGS` and narrows only
 # by target flags: `-p` would resolve a different feature set and rebuild.
@@ -38,10 +39,15 @@ suite=integration_tests
 max_batch_chars=8000
 
 usage() {
-    echo "usage: $0 SHARD SHARDS CARGO_TEST_COMMAND... [-- WORKSPACE_ARGS...]" >&2
+    echo "usage: $0 [--no-doctests] SHARD SHARDS CARGO_TEST_COMMAND... [-- WORKSPACE_ARGS...]" >&2
     exit 2
 }
 
+run_doctests=1
+if [ "${1-}" = "--no-doctests" ]; then
+    run_doctests=
+    shift
+fi
 [ $# -ge 3 ] || usage
 shard=$1
 shards=$2
@@ -165,7 +171,9 @@ if [ "$shard" -eq 1 ]; then
     else
         echo "No test targets besides --test $suite."
     fi
-    if [ -n "$doctests" ]; then
+    if [ -z "$run_doctests" ]; then
+        echo "Doctests left to the caller (--no-doctests)."
+    elif [ -n "$doctests" ]; then
         ws --doc || problem "Doctests failed; see their output above."
     else
         echo "No doctested libraries."

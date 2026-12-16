@@ -61,7 +61,10 @@ jobs:
           - { rust: nightly, shard: 3, shards: 4 }
           - { rust: nightly, shard: 4, shards: 4 }
           - rust: beta
-          - { rust: stable, coverage: true, coverage-flag: normal }
+          - { rust: stable, coverage: true, coverage-flag: normal, shard: 1, shards: 4 }
+          - { rust: stable, coverage: true, coverage-flag: normal, shard: 2, shards: 4 }
+          - { rust: stable, coverage: true, coverage-flag: normal, shard: 3, shards: 4 }
+          - { rust: stable, coverage: true, coverage-flag: normal, shard: 4, shards: 4 }
           - { name: macOS, rust: nightly, os: macos, shard: 1, shards: 4 }
           - { name: macOS, rust: nightly, os: macos, shard: 2, shards: 4 }
           - { name: macOS, rust: nightly, os: macos, shard: 3, shards: 4 }
@@ -149,7 +152,7 @@ jobs:
       - if: ${{ !matrix.shards && !env.COVERAGE_FLAG }}
         run: cargo test --workspace
       - name: Run shard ${{matrix.shard}} of ${{matrix.shards}} of the tests
-        if: ${{ matrix.shards }}
+        if: ${{ matrix.shards && !env.COVERAGE_FLAG }}
         shell: bash
         # Git Bash rewrites a variable that looks like a POSIX path when it
         # starts a Windows program, which turns /EHsc into a file name.
@@ -166,14 +169,27 @@ jobs:
           fallback: none
       - name: Tests with coverage
         if: env.COVERAGE_FLAG
+        shell: bash
+        env:
+          SHARD: ${{matrix.shard || 1}}
+          SHARDS: ${{matrix.shards || 1}}
+        # show-env builds on the RUSTFLAGS in effect, so it runs after "Drop
+        # -Dwarnings for the suite".
         run: |
           rustup component add llvm-tools-preview
-          # A killed test subprocess leaves a truncated profile behind. The
-          # default RUSTC_WRAPPER would reach fixture builds and instrument them.
-          cargo llvm-cov --workspace --no-rustc-wrapper --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
-      # cargo-llvm-cov runs doctests only on nightly.
+          # Without --no-rustc-wrapper the exported RUSTC_WRAPPER would reach
+          # fixture builds and instrument them; the exported RUSTFLAGS do not,
+          # as fixtures replace RUSTFLAGS (fixture_rustflags).
+          cargo llvm-cov show-env --sh --no-rustc-wrapper > "$RUNNER_TEMP/llvm-cov-env.sh"
+          . "$RUNNER_TEMP/llvm-cov-env.sh"
+          cargo llvm-cov clean --workspace
+          bash .github/ci/test-shard.sh --no-doctests "$SHARD" "$SHARDS" cargo test
+          # A killed test subprocess leaves a truncated profile behind.
+          cargo llvm-cov report --workspace --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
+      # Uninstrumented, as cargo-llvm-cov measures doctests only on nightly.
+      # After the report: this rebuilds the workspace without instrumentation.
       - name: Doctests
-        if: env.COVERAGE_FLAG
+        if: env.COVERAGE_FLAG && (!matrix.shards || matrix.shard == 1)
         run: cargo test --workspace --doc
       - name: Upload coverage
         id: upload
@@ -387,8 +403,14 @@ jobs:
         run: bash .github/ci/test-shard.sh ${{matrix.shard}} ${{matrix.shards}} cargo -Z build-std test --target x86_64-unknown-linux-gnu -- --exclude autocxx-macro
 
   force-wrapper-generation:
-    name: Test forcing wrapper generation
+    name: Test forcing wrapper generation (${{matrix.shard}}/${{matrix.shards}})
     runs-on: ubuntu-latest
+    # Split four ways by .github/ci/test-shard.sh, as in the `test` job.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+        shards: [4]
     env:
       # As in the `test` job.
       COVERAGE_FLAG: ${{ github.event_name != 'schedule' && github.event.pull_request.user.login != 'dependabot[bot]' && 'forced-wrappers' || '' }}
@@ -399,9 +421,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Tests generating all possible shims
         if: ${{ !env.COVERAGE_FLAG }}
+        shell: bash
         env:
           AUTOCXX_FORCE_WRAPPER_GENERATION: 1
-        run: cargo test --workspace
+          SHARD: ${{matrix.shard}}
+          SHARDS: ${{matrix.shards}}
+        run: bash .github/ci/test-shard.sh "$SHARD" "$SHARDS" cargo test
       - name: Install cargo-llvm-cov
         if: env.COVERAGE_FLAG
         uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
@@ -411,15 +436,24 @@ jobs:
           fallback: none
       - name: Tests generating all possible shims, with coverage
         if: env.COVERAGE_FLAG
+        shell: bash
         env:
           AUTOCXX_FORCE_WRAPPER_GENERATION: 1
+          SHARD: ${{matrix.shard}}
+          SHARDS: ${{matrix.shards}}
         run: |
           rustup component add llvm-tools-preview
-          # A killed test subprocess leaves a truncated profile behind. The
-          # default RUSTC_WRAPPER would reach fixture builds and instrument them.
-          cargo llvm-cov --workspace --no-rustc-wrapper --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
+          # Without --no-rustc-wrapper the exported RUSTC_WRAPPER would reach
+          # fixture builds and instrument them; the exported RUSTFLAGS do not,
+          # as fixtures replace RUSTFLAGS (fixture_rustflags).
+          cargo llvm-cov show-env --sh --no-rustc-wrapper > "$RUNNER_TEMP/llvm-cov-env.sh"
+          . "$RUNNER_TEMP/llvm-cov-env.sh"
+          cargo llvm-cov clean --workspace
+          bash .github/ci/test-shard.sh --no-doctests "$SHARD" "$SHARDS" cargo test
+          # A killed test subprocess leaves a truncated profile behind.
+          cargo llvm-cov report --workspace --failure-mode all --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
       - name: Doctests generating all possible shims
-        if: env.COVERAGE_FLAG
+        if: env.COVERAGE_FLAG && matrix.shard == 1
         env:
           AUTOCXX_FORCE_WRAPPER_GENERATION: 1
         run: cargo test --workspace --doc
