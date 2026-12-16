@@ -333,6 +333,8 @@ pub enum ConvertErrorFromCpp {
     OverrideInheritedUnfollowedUsing(String),
     #[error("It is declared by {0}, a base which the superclass reaches through more than one path, or through one which is not public. A Rust subclass overrides an inherited virtual method only where the superclass reaches the base declaring it through exactly one path, a public one.")]
     OverrideInheritedPath(String),
+    #[error("The 'enum_style' directive for '{0}' matched no enum the headers declare, so its style applies to nothing. Name the enum as C++ spells it, with its namespaces and any enclosing class: 'ns::Outer::Status'. An anonymous enum is named by one of its enumerators.")]
+    EnumStyleDirectiveMatchedNothing(String),
     #[error("The 'derive' directive for '{0}' matched nothing autocxx generated. Perhaps this was mis-spelled, or you didn't qualify the name with any namespaces, or there is no 'generate' directive for it?")]
     DeriveDirectiveMatchedNothing(String),
     #[error("The 'smart_pointer' directive for '{0}' matched no template instantiation. Name the class template - 'smart_pointer!(\"MyPtr\")', not 'MyPtr<Widget>' - and check that something autocxx generates uses an instantiation of it; a directive which matches nothing would leave you without the accessor you asked for.")]

@@ -76,7 +76,7 @@ use self::{
         type_converter::{enclosing_scopes, find_class_templates},
         vector_elements::refuse_vectors_of_unsupported_elements,
     },
-    api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
+    api::{AnalysisPhase, Api, EnumUnderlying, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
     codegen_rs::RsCodeGenerator,
     concrete_probe::{ConcreteNames, ConcreteProbes},
@@ -258,6 +258,14 @@ impl<'a> BridgeConverter<'a> {
                     &text_directives,
                     &concrete_names,
                 )?;
+                confirm_enum_style_directives_matched(
+                    self.config,
+                    &apis,
+                    &blocked_enums,
+                    &newtype_enums,
+                    parse_callback_results,
+                )
+                .map_err(ConvertError::Cpp)?;
                 let apis = function_signatures.annotate(apis);
                 let apis = function_pointer_variables(apis, &function_signatures);
                 let apis = function_signatures.refuse_data_member_pointer_typedefs(apis);
@@ -1114,6 +1122,41 @@ fn confirm_name_matching_directives_matched(
         Some(UnmatchedDirective { directive, request }) => {
             Err(ConvertErrorFromCpp::DirectiveMatchedNothing { directive, request })
         }
+        None => Ok(()),
+    }
+}
+
+/// Refuse an `enum_style!` request which names no enum: bindgen applies a
+/// style by matching names and says nothing of a name which matched none, so a
+/// misspelt request would silently leave the enum in the default style. One
+/// which bindgen did not write out counts where the headers declare an enum by
+/// its last segment, since nothing generated need reach every enum a style is
+/// given for.
+fn confirm_enum_style_directives_matched(
+    config: &IncludeCppConfig,
+    apis: &ApiVec<NullPhase>,
+    blocked_enums: &HashSet<QualifiedName>,
+    newtype_enums: &HashMap<QualifiedName, EnumUnderlying>,
+    parse_callback_results: &ParseCallbackResults,
+) -> Result<(), ConvertErrorFromCpp> {
+    let enums: HashSet<String> = apis
+        .iter()
+        .map(Api::name)
+        .filter(|name| parse_callback_results.enum_representation(name).is_some())
+        .chain(blocked_enums)
+        .chain(newtype_enums.keys())
+        .map(QualifiedName::to_cpp_name)
+        .collect();
+    match config
+        .unmatched_enum_styles(|name| {
+            enums.contains(name) || parse_callback_results.declares_enum(name)
+        })
+        .into_iter()
+        .next()
+    {
+        Some(request) => Err(ConvertErrorFromCpp::EnumStyleDirectiveMatchedNothing(
+            request,
+        )),
         None => Ok(()),
     }
 }

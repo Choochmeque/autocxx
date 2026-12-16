@@ -14,9 +14,9 @@ use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonFunction, ComparisonOperator,
     ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem,
-    DiscoveredItemId, EnumRepresentation, ExceptionSpecification, ExceptionSpecifications,
-    Explicitness, InstantiationKind, MemberFunctionTemplateInfo, MemberOperator,
-    MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
+    DiscoveredItemId, EnumRepresentation, EnumVariantValue, ExceptionSpecification,
+    ExceptionSpecifications, Explicitness, InstantiationKind, MemberFunctionTemplateInfo,
+    MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
     OverloadSetMemberKind, RefQualifier, SpecialMemberKind, SpecializedArgument, StandardFunctor,
     StandardFunctorSpecializationInfo, TemplateMemberFunctionInfo, TypeLayout,
     UsingDeclarationInfo, VariableLinkage, Visibility,
@@ -605,6 +605,13 @@ pub struct UnindexedParseCallbackResults {
     explicitness: HashMap<DiscoveredItemId, Explicitness>,
     discards_template_param: HashSet<DiscoveredItemId>,
     scoped_enums: HashSet<DiscoveredItemId>,
+    /// The unqualified name of every named enum with an enumerator which
+    /// bindgen parsed, whether or not it wrote it out. Unqualified because
+    /// that is how clang spells an enum here.
+    declared_enums: HashSet<String>,
+    /// The enumerators of every anonymous enum bindgen parsed: such an enum
+    /// is named by one of them, in `enum_style!` as in bindgen.
+    anonymous_enumerators: HashSet<String>,
     /// Every enum bindgen wrote out, whatever its style, with its underlying
     /// type.
     enum_representations: HashMap<DiscoveredItemId, EnumRepresentation>,
@@ -1282,6 +1289,13 @@ impl ParseCallbackResults {
     /// bindgen never reported, which is the safe answer: it says the
     /// enumerators may be members of the enclosing scope, which is what an
     /// unscoped enum's are.
+    /// Whether the headers declare an enum by the last segment of this C++
+    /// name, or an anonymous enum with an enumerator of it.
+    pub(crate) fn declares_enum(&self, name: &str) -> bool {
+        self.results.declared_enums.contains(unqualified(name))
+            || self.results.anonymous_enumerators.contains(name)
+    }
+
     pub(crate) fn is_scoped_enum(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.scoped_enums.contains(&id))
@@ -1770,6 +1784,28 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         self.results.borrow_mut().discards_template_param.insert(id);
     }
 
+    fn enum_variant_name(
+        &self,
+        enum_name: Option<&str>,
+        original_variant_name: &str,
+        _variant_value: EnumVariantValue,
+    ) -> Option<String> {
+        let mut results = self.results.borrow_mut();
+        // No C++ name holds `(`, and clang spells an anonymous enum
+        // `(unnamed enum at ...)`.
+        match enum_name {
+            Some(name) if !name.contains('(') => {
+                results.declared_enums.insert(unqualified(name).to_string());
+            }
+            _ => {
+                results
+                    .anonymous_enumerators
+                    .insert(original_variant_name.to_string());
+            }
+        }
+        None
+    }
+
     fn denote_scoped_enum(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().scoped_enums.insert(id);
     }
@@ -1997,6 +2033,12 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 instantiated_template: member.instantiated_template.map(str::to_string),
             });
     }
+}
+
+/// `name` without any `enum ` keyword or qualifier before it.
+fn unqualified(name: &str) -> &str {
+    let name = name.strip_prefix("enum ").unwrap_or(name);
+    name.rsplit("::").next().unwrap_or(name)
 }
 
 #[cfg(test)]
