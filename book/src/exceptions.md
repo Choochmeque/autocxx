@@ -384,7 +384,7 @@ a fallible counterpart:
 | `.within_unique_ptr()` | `.try_within_unique_ptr()` | `Result<UniquePtr<T>, autocxx::Exception>` |
 | `.within_box()` | `.try_within_box()` | `Result<Pin<Box<T>>, autocxx::Exception>` |
 | `.within_cpp_pin()` | `.try_within_cpp_pin()` | `Result<CppPin<T>, autocxx::Exception>` |
-| `moveit! { let x = ...; }` | `autocxx::moveit::slot!(storage);` then `storage.try_emplace(...)` | `Result<Pin<MoveRef<T>>, autocxx::Exception>` |
+| `moveit! { let x = ...; }` | `slot!(storage);` then `storage.try_emplace(...)` | `Result<Pin<MoveRef<T>>, autocxx::Exception>` |
 
 There is deliberately no `Result<impl New, _>`: that would decide whether
 construction failed before the constructor had run, whereas a C++ constructor
@@ -396,7 +396,7 @@ names differ rather than just the return types.
 
 `moveit!` reserves stack storage and constructs into it in a single `let`,
 which leaves nowhere for a failure to go. So the two halves are written
-separately: `autocxx::moveit::slot!` reserves the storage, and its
+separately: `slot!`, from the prelude, reserves the storage, and its
 `try_emplace` constructs into it. That half is an ordinary expression which
 takes `?`:
 
@@ -428,7 +428,7 @@ include_cpp! {
 }
 
 fn graze() -> Result<u32, autocxx::Exception> {
-    autocxx::moveit::slot!(storage);
+    slot!(storage);
     let goat = storage.try_emplace(ffi::Goat::new(1))?;
     Ok(goat.horns())
 }

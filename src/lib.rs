@@ -2526,6 +2526,7 @@ pub mod prelude {
     pub use crate::moveit::moveit;
     pub use crate::moveit::new::New;
     pub use crate::moveit::new::TryNew;
+    pub use crate::moveit::slot;
     pub use crate::moveit::Emplace;
     pub use crate::AsCppMutRef;
     pub use crate::AsCppRef;

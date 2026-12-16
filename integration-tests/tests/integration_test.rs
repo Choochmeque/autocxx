@@ -73270,7 +73270,8 @@ fn test_throwing_ctor_on_the_stack() {
     let rs = quote! {
         ffi::fx_reset_counts();
         {
-            autocxx::moveit::slot!(storage);
+            // Unqualified, to pin that the prelude exports the macro.
+            slot!(storage);
             let outcome = storage.try_emplace(ffi::fx_Risky::new(0));
             assert!(outcome.is_err());
         }

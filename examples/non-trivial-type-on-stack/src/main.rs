@@ -23,7 +23,7 @@ include_cpp! {
 /// `slot!` reserves the storage and `try_emplace` constructs into it, handing
 /// back the C++ exception as an `Err`.
 fn greet(repeats: u32) -> Result<String, autocxx::Exception> {
-    autocxx::moveit::slot!(storage);
+    slot!(storage);
     let greeting = storage.try_emplace(ffi::Greeting::new(repeats))?;
     Ok(greeting.get().to_string_lossy().into_owned())
 }
