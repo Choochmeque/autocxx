@@ -6,11 +6,11 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-fn main() -> miette::Result<()> {
+fn main() {
     let path = std::path::PathBuf::from("src");
     let mut b = autocxx_build::Builder::new("src/main.rs", &[&path])
         .auto_allowlist(true)
-        .build()?;
+        .expect_build();
     b.std("c++17")
         .file("src/messages.cc")
         .compile("autocxx-subclass-example");
@@ -22,7 +22,6 @@ fn main() -> miette::Result<()> {
     // just designed to ensure that example code doesn't get out of sync
     // from copies in comments.
     ensure_comments_match_real_code(&std::path::PathBuf::from("src/main.rs"));
-    Ok(())
 }
 
 use std::fs::File;

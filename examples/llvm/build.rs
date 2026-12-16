@@ -68,7 +68,7 @@ fn cxxflags(binary: &str) -> (Vec<PathBuf>, Option<String>) {
     (includes, cpp_std)
 }
 
-fn main() -> miette::Result<()> {
+fn main() {
     println!("cargo:rerun-if-env-changed=LLVM_CONFIG_PATH");
     println!("cargo:rerun-if-changed=src/lib.rs");
 
@@ -122,7 +122,6 @@ fn main() -> miette::Result<()> {
     let clang_std_arg = format!("-std={cpp_std}");
     let mut b = autocxx_build::Builder::new("src/lib.rs", &includes)
         .extra_clang_args(&[&clang_std_arg])
-        .build()?;
+        .expect_build();
     b.std(&cpp_std).compile("llvm");
-    Ok(())
 }

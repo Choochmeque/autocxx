@@ -6,7 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-fn main() -> miette::Result<()> {
+fn main() {
     // It's necessary to use an absolute path here because the
     // C++ codegen and the macro codegen appears to be run from different
     // working directories.
@@ -24,7 +24,7 @@ fn main() -> miette::Result<()> {
     // would recognise.
     let mut b = autocxx_build::Builder::new("src/main.rs", &[&s2, &absl, &local])
         .extra_clang_args(&["-std=c++17", "-DNDEBUG", "-DSTRIP_LOG=1"])
-        .build()?;
+        .expect_build();
     // R2Rect's methods live in a .cc file, not the headers, so every
     // platform needs it compiled. The generated translation unit contains
     // wrappers for methods the demo never calls; the existing ELF and
@@ -74,5 +74,4 @@ fn main() -> miette::Result<()> {
         .compile("autocxx-s2-example");
     println!("cargo:rerun-if-changed=s2geometry/src/s2/r2rect.cc");
     println!("cargo:rerun-if-changed=src/main.rs");
-    Ok(())
 }
