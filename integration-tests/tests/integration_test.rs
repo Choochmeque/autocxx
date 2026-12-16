@@ -56463,6 +56463,54 @@ fn test_template_argument_left_to_its_default() {
     );
 }
 
+#[test]
+fn test_template_base_argument_under_a_namespace() {
+    // `Table<K, q::Duo<K, V>>` puts a namespace reference among the cursors
+    // of the base's template arguments. Taken for a non-type argument, it left
+    // the base as the bare `Table` declaration over its own parameter names,
+    // which nothing in `Map` binds.
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <utility>
+        namespace q {
+        template <typename A, typename B> struct Duo { A first; B second; };
+        }
+        namespace tb {
+        template <typename K, typename Entry> class Table {
+        public:
+            Entry* entries = nullptr;
+        };
+        template <typename K, typename V> class Map : public Table<K, q::Duo<K, V>> {};
+        template <typename K, typename V> class PairMap : public Table<K, std::pair<K, V>> {};
+        }
+        struct Holder {
+            tb::Map<uint32_t, int32_t> map;
+            tb::PairMap<uint32_t, int32_t> pair_map;
+            int32_t empty_tables() const {
+                return (map.entries == nullptr ? 1 : 0) + (pair_map.entries == nullptr ? 1 : 0);
+            }
+        };
+        inline std::unique_ptr<Holder> make_holder() { return std::make_unique<Holder>(); }
+    "};
+    let rs = quote! {
+        let holder = ffi::make_holder();
+        assert_eq!(holder.empty_tables(), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Holder", "make_holder"], &[], None),
+        None,
+        Some(make_rust_code_finder(vec![
+            quote! { _base: root::tb::Table<root::q::Duo<K, V> > },
+            quote! { _base: root::tb::Table<root::std::pair<K, V> > },
+        ])),
+        None,
+    );
+}
+
 /// `au<bb>` is a complete type built on one which is only declared, and
 /// destroying it destroys the `std::unique_ptr<bb>` inside - which C++ rejects
 /// while `bb` is incomplete. So `std::vector<au<bb>>` is refused: cxx's vector
