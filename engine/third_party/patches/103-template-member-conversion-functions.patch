@@ -1,0 +1,32 @@
+Report a class template's conversion functions with its other members
+
+`--report-template-member-functions` reports a class template's member
+functions, and `TemplateMemberFunctionInfo::operator` says which of them
+is a conversion function, with its target type. None was ever reported:
+a conversion function is parsed into a method only for a class with no
+template parameters, so a class template's never reached the report.
+
+With `--report-template-member-functions`, a class template's conversion
+functions are now parsed as its other member functions are, and reported
+with them. Codegen generates no member of a class template, so the
+generated code is unchanged.
+
+diff --git a/ir/comp.rs b/ir/comp.rs
+index fcbeae9..67ca096 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -2620,9 +2620,12 @@ impl CompInfo {
+                     // `--generate-conversion-functions` makes a method of one
+                     // which is not deleted; the method is parsed as any member
+                     // function is, so a private one only where private
+-                    // functions are generated at all.
++                    // functions are generated at all. A class template's is
++                    // parsed only to be reported with its other members:
++                    // codegen generates no member of a class template.
+                     let function = (ctx.options().generate_conversion_functions &&
+-                        ci.template_params.is_empty() &&
++                        (ci.template_params.is_empty() ||
++                            ctx.options().report_template_member_functions) &&
+                         !cur.is_deleted_function_in_any_context())
+                     .then(|| Item::parse(cur, Some(potential_id), ctx).ok())
+                     .flatten()
