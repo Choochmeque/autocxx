@@ -10,6 +10,7 @@
 # Decides the workflow's single required check:
 #
 #   gate.sh WORKFLOW_FILE GATE_JOB_ID --jobs FILE [--may-skip ID]... [--exclude ID]...
+#           [--plan ID]
 #
 # with the gate job's `needs` context, as JSON, in $NEEDS, and the run
 # attempt's jobs from the API in FILE, one JSON object per line. Passes only
@@ -19,6 +20,11 @@
 # ids is needed. A job added to the workflow without being added to the
 # gate's needs fails it.
 #
+# With --plan, the needed job ID is plan.sh's: once it succeeded, the ids in
+# its `may-skip` output may also be skipped, and every check name in its
+# `required-legs` output must show in FILE as finished with success. Had it
+# not succeeded, it fails the gate itself and adds nothing.
+#
 # Job ids are the keys at exactly two spaces of indent under the top-level
 # `jobs:` key; no YAML parser is assumed on the runner.
 #
@@ -27,7 +33,7 @@
 set -o pipefail
 
 usage() {
-    echo "usage: $0 WORKFLOW_FILE GATE_JOB_ID --jobs FILE [--may-skip ID]... [--exclude ID]..." >&2
+    echo "usage: $0 WORKFLOW_FILE GATE_JOB_ID --jobs FILE [--may-skip ID]... [--exclude ID]... [--plan ID]" >&2
     exit 2
 }
 
@@ -38,6 +44,7 @@ shift 2
 jobs=
 may_skip=
 exclude=
+plan=
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] && [ -n "$2" ] || usage
     case $1 in
@@ -46,6 +53,7 @@ while [ $# -gt 0 ]; do
 " ;;
         --exclude) exclude="$exclude$2
 " ;;
+        --plan) plan=$2 ;;
         *) usage ;;
     esac
     shift 2
@@ -127,6 +135,36 @@ else
 fi
 needed_ids=$(printf '%s' "$needed" | cut -d ' ' -f 1)
 
+required_legs=
+if [ -n "$plan" ]; then
+    plan_result=$(printf '%s' "$NEEDS" | jq -r --arg p "$plan" '.[$p].result | strings' 2> /dev/null)
+    if [ -z "$plan_result" ]; then
+        problem "The plan job $plan is not needed"
+    elif [ "$plan_result" = success ]; then
+        extra=$(printf '%s' "$NEEDS" | jq -r --arg p "$plan" '
+            .[$p].outputs["may-skip"] // "" | strings | split(" ")[] | select(length > 0)
+            | if test("^[A-Za-z_][A-Za-z0-9_-]*$") then . else "!" + @json end') ||
+            problem "The may-skip output of $plan could not be read"
+        for id in $extra; do
+            case $id in
+                "!"*) problem "The may-skip output of $plan names ${id#!}, which is no job id" ;;
+                *) may_skip="$may_skip$id$nl" ;;
+            esac
+        done
+        required_legs=$(printf '%s' "$NEEDS" | jq -c -e --arg p "$plan" '
+            .[$p].outputs["required-legs"] | strings | fromjson
+            | select(type == "array" and all(.[]; type == "string" and length > 0))') ||
+            problem "The required-legs output of $plan is not a JSON array of names"
+        # The outputs must agree with each other.
+        printf '%s' "$NEEDS" | jq -e --arg p "$plan" '
+            .[$p].outputs as $o
+            | ($o["may-skip"] // "" | split(" ") | map(select(length > 0))) as $skip
+            | all($skip[]; $o[.] == "false")
+              and ($o["test-legs"] == ($o["required-legs"] | fromjson | length | tostring))' > /dev/null 2>&1 ||
+            problem "The outputs of $plan contradict each other"
+    fi
+fi
+
 counted=0
 for entry in $needed; do
     id=${entry%% *}
@@ -169,6 +207,14 @@ else
         problem "The job listing $jobs could not be counted"
     if [ "${done_count:-0}" -lt "$needs_count" ]; then
         problem "The job listing shows ${done_count:-0} finished jobs, fewer than the $needs_count needed"
+    fi
+    if [ -n "$required_legs" ]; then
+        missing=$(jq -r -s --argjson required "$required_legs" '. as $listed | $required[]
+            | select(. as $n | any($listed[]; .name == $n and .status == "completed" and .conclusion == "success") | not)
+            | @json' "$jobs") || problem "The job listing $jobs could not be matched against the required legs"
+        for leg in $missing; do
+            problem "The required leg $leg did not finish with success"
+        done
     fi
     legs_checked=yes
 fi

@@ -44,8 +44,71 @@ jobs:
       - run: bash .github/ci/test-shard-selftest.sh
       - run: bash .github/ci/gate-selftest.sh
       - run: bash .github/ci/red-alarm-selftest.sh
+      - run: bash .github/ci/plan-selftest.sh
 
+  # Pull requests choose the heavy jobs with labels; every other job always
+  # runs.
+  #   ci:nightly ci:beta ci:stable ci:macos ci:windows  those legs of `test`
+  #   ci:libclang ci:examples ci:sanitizer ci:forced-wrappers
+  #                     test-libclang, examples, sanitizer, force-wrapper-generation
+  #   ci:quick          none of them
+  #   ci:all            all of them
+  # Several labels run the union. Everything runs outside pull requests, for
+  # dependabot, with the `dependencies` label, with no ci: label, with a ci:
+  # label not listed here and when the labels cannot be read. The labels are
+  # read when the run starts: a change takes effect at the next push or on
+  # re-running all jobs. See .github/ci/plan.sh.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      all: ${{ steps.plan.outputs.all }}
+      test: ${{ steps.plan.outputs.test }}
+      test-libclang: ${{ steps.plan.outputs.test-libclang }}
+      examples: ${{ steps.plan.outputs.examples }}
+      sanitizer: ${{ steps.plan.outputs.sanitizer }}
+      force-wrapper-generation: ${{ steps.plan.outputs.force-wrapper-generation }}
+      test-matrix: ${{ steps.plan.outputs.test-matrix }}
+      test-legs: ${{ steps.plan.outputs.test-legs }}
+      required-legs: ${{ steps.plan.outputs.required-legs }}
+      may-skip: ${{ steps.plan.outputs.may-skip }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # From the API rather than the event payload, so that a re-run sees the
+      # current labels. A failure leaves no usable file, and plan.sh then
+      # runs everything.
+      - name: Read the pull request
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pull-request.json"
+      - id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          bash .github/ci/plan.sh --event "$EVENT_NAME" --matrix .github/ci/test-matrix.json \
+            --pull-request "$RUNNER_TEMP/pull-request.json"
+
+  # The legs are in .github/ci/test-matrix.json; `group` there is the label
+  # that selects them.
+  #
+  # Windows (gnu): disabled upstream in 2022 for never-diagnosed failures
+  # (google/autocxx#1134). Turned back on advisorily in 2026, which revealed
+  # the cause of eight of its ten failures: nothing told clang to parse
+  # headers for a GNU target, so it used Microsoft's standard library and ABI
+  # while g++ compiled the generated C++ against libstdc++. With that fixed
+  # (engine/src/clang_target.rs) the leg ran fully green and the job is
+  # blocking like its msvc sibling.
   test:
+    needs: [plan]
+    if: needs.plan.outputs.test == 'true'
     name: Test ${{matrix.name || format('Rust {0}', matrix.rust)}}${{matrix.shards && format(' ({0}/{1})', matrix.shard, matrix.shards) || ''}}
     runs-on: ${{matrix.os || 'ubuntu'}}-latest
 
@@ -55,37 +118,7 @@ jobs:
       # Legs that would run past about 35 minutes are split into `shards`
       # jobs by .github/ci/test-shard.sh.
       matrix:
-        include:
-          - { rust: nightly, shard: 1, shards: 4 }
-          - { rust: nightly, shard: 2, shards: 4 }
-          - { rust: nightly, shard: 3, shards: 4 }
-          - { rust: nightly, shard: 4, shards: 4 }
-          - { rust: beta, shard: 1, shards: 4 }
-          - { rust: beta, shard: 2, shards: 4 }
-          - { rust: beta, shard: 3, shards: 4 }
-          - { rust: beta, shard: 4, shards: 4 }
-          - { rust: stable, coverage: true, coverage-flag: normal, shard: 1, shards: 4 }
-          - { rust: stable, coverage: true, coverage-flag: normal, shard: 2, shards: 4 }
-          - { rust: stable, coverage: true, coverage-flag: normal, shard: 3, shards: 4 }
-          - { rust: stable, coverage: true, coverage-flag: normal, shard: 4, shards: 4 }
-          - { name: macOS, rust: nightly, os: macos, shard: 1, shards: 4 }
-          - { name: macOS, rust: nightly, os: macos, shard: 2, shards: 4 }
-          - { name: macOS, rust: nightly, os: macos, shard: 3, shards: 4 }
-          - { name: macOS, rust: nightly, os: macos, shard: 4, shards: 4 }
-          # Disabled upstream in 2022 for never-diagnosed failures
-          # (google/autocxx#1134). Turned back on advisorily in 2026, which
-          # revealed the cause of eight of its ten failures: nothing told
-          # clang to parse headers for a GNU target, so it used Microsoft's
-          # standard library and ABI while g++ compiled the generated C++
-          # against libstdc++. With that fixed (engine/src/clang_target.rs)
-          # the leg ran fully green and the job is blocking like its msvc
-          # sibling.
-          - { name: Windows (gnu), rust: nightly-x86_64-pc-windows-gnu, os: windows, shard: 1, shards: 3 }
-          - { name: Windows (gnu), rust: nightly-x86_64-pc-windows-gnu, os: windows, shard: 2, shards: 3 }
-          - { name: Windows (gnu), rust: nightly-x86_64-pc-windows-gnu, os: windows, shard: 3, shards: 3 }
-          - { name: Windows (msvc), rust: nightly-x86_64-pc-windows-msvc, os: windows, flags: /EHsc, shard: 1, shards: 3 }
-          - { name: Windows (msvc), rust: nightly-x86_64-pc-windows-msvc, os: windows, flags: /EHsc, shard: 2, shards: 3 }
-          - { name: Windows (msvc), rust: nightly-x86_64-pc-windows-msvc, os: windows, flags: /EHsc, shard: 3, shards: 3 }
+        include: ${{ fromJSON(needs.plan.outputs.test-matrix) }}
     env:
       CXXFLAGS: ${{matrix.flags}}
       # Replaced wholesale before the first step that compiles any of the
@@ -242,6 +275,8 @@ jobs:
   # and guards against future libclang behavior changes.
   test-libclang:
     name: Test libclang ${{matrix.libclang}} (${{matrix.shard}}/${{matrix.shards}})
+    needs: [plan]
+    if: needs.plan.outputs.test-libclang == 'true'
     runs-on: ubuntu-24.04  # apt.llvm.org has no repository for Ubuntu 26.04 yet, which ubuntu-latest resolves to since 2026-11
     strategy:
       fail-fast: false
@@ -272,6 +307,8 @@ jobs:
 
   examples:
     name: Examples ${{matrix.name || format('Rust {0}', matrix.rust)}}
+    needs: [plan]
+    if: needs.plan.outputs.examples == 'true'
     runs-on: ${{matrix.os || 'ubuntu'}}-latest
     strategy:
       fail-fast: false
@@ -376,6 +413,8 @@ jobs:
 
   sanitizer:
     name: Address Sanitizer (${{matrix.shard}}/${{matrix.shards}})
+    needs: [plan]
+    if: needs.plan.outputs.sanitizer == 'true'
     runs-on: ubuntu-latest
     # The slowest job by far, so its tests are split six ways by
     # .github/ci/test-shard.sh.
@@ -414,6 +453,8 @@ jobs:
 
   force-wrapper-generation:
     name: Test forcing wrapper generation (${{matrix.shard}}/${{matrix.shards}})
+    needs: [plan]
+    if: needs.plan.outputs.force-wrapper-generation == 'true'
     runs-on: ubuntu-latest
     # Split four ways by .github/ci/test-shard.sh, as in the `test` job.
     strategy:
@@ -619,6 +660,7 @@ jobs:
       actions: read
     needs:
       - ci-self-test
+      - plan
       - test
       - msrv
       - test-libclang
@@ -639,14 +681,15 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
-          # public-api runs on pull requests only.
+          # public-api runs on pull requests only. --plan lets the jobs the
+          # plan left out be skipped.
           MAY_SKIP: ${{ github.event_name != 'pull_request' && 'public-api' || '' }}
         # needs reports a matrix in aggregate; the API lists every leg.
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[]' > "$RUNNER_TEMP/jobs.jsonl"
           bash .github/ci/gate.sh .github/workflows/ci.yml ci-passed --jobs "$RUNNER_TEMP/jobs.jsonl" \
-            --exclude red-alarm ${MAY_SKIP:+--may-skip "$MAY_SKIP"}
+            --exclude red-alarm --plan plan ${MAY_SKIP:+--may-skip "$MAY_SKIP"}
 
   # Opens an issue while scheduled or main runs are red and closes it on the
   # next green one. Manual and pull request runs are watched by whoever

@@ -183,6 +183,123 @@ NEEDS=$(printf '%s' "$needs" | jq -c 'del(.doc)') GITHUB_STEP_SUMMARY='' \
 check "the real ci.yml without doc in the needs fails" "$?" 1
 check "and names doc" "$(grep -c 'doc is a job in .* but not in the needs' "$work/out")" 1
 
+# --plan: a stand-in with a plan job and a heavy job it may leave out.
+printf '%s\n' 'jobs:' '  plan:' '    name: Plan' '  build:' '    name: Build' \
+    '  heavy:' '    needs: [plan]' '  gate:' '    needs: [plan, build, heavy]' > "$work/plan.yml"
+{ leg Plan completed '"success"'; leg Build completed '"success"'
+  leg "Heavy (1/2)" completed '"success"'; leg "Heavy (2/2)" completed '"success"'
+  leg Gate in_progress; } > "$work/jobs.plan"
+# pneeds PLAN_RESULT HEAVY_RESULT OUTPUTS_JSON
+# Outputs not given are filled in to agree with may-skip and required-legs.
+pneeds() {
+    jq -n -c --arg p "$1" --arg h "$2" --argjson o "$3" '
+        ([($o["may-skip"] // "" | strings | split(" ")[] | select(length > 0)) | {key: ., value: "false"}]
+            | from_entries) as $false
+        | (try {"test-legs": ($o["required-legs"] | fromjson | length | tostring)} catch {}) as $legs
+        | {plan: {result: $p, outputs: ($false + $legs + $o)}, build: {result: "success"}, heavy: {result: $h}}'
+}
+two='"[\"Heavy (1/2)\",\"Heavy (2/2)\"]"'
+pgate() {
+    JOBS="${JOBS:-$work/jobs.plan}" gate "$(pneeds "$1" "$2" "$3")" "$work/plan.yml" --plan plan "${@:4}"
+}
+
+pgate success skipped '{"may-skip":"heavy","required-legs":"[]"}'
+check "plan: a job the plan left out may skip" "$?" 0
+pgate success skipped '{"may-skip":"other heavy","required-legs":"[]"}'
+check "plan: among others" "$?" 0
+pgate success skipped '{"may-skip":"","required-legs":"[]"}'
+check "plan: a job the plan kept may not skip" "$?" 1
+check "and is named" "$(grep -c 'heavy was skipped' "$work/out")" 1
+pgate success skipped '{"required-legs":"[]"}'
+check "plan: no may-skip output skips nothing" "$?" 1
+pgate success success '{"may-skip":"heavy","required-legs":"[]"}'
+check "plan: a job that may skip can still run" "$?" 0
+pgate success failure '{"may-skip":"heavy","required-legs":"[]"}'
+check "plan: a job that may skip may not fail" "$?" 1
+for result in failure cancelled skipped; do
+    pgate "$result" skipped '{"may-skip":"heavy","required-legs":"[]"}'
+    check "plan $result: fails although its outputs say heavy may skip" "$?" 1
+    check "and heavy is named" "$(grep -c 'heavy was skipped' "$work/out")" 1
+    pgate "$result" skipped '{}'
+    check "plan $result, without outputs: fails" "$?" 1
+done
+pgate success skipped '{"may-skip":"heavy x;y","required-legs":"[]"}'
+check "plan: a may-skip that is no job id fails" "$?" 1
+check "and is named" "$(grep -c 'names "x;y", which is no job id' "$work/out")" 1
+for required in '{}' '{"may-skip":"heavy"}' '{"may-skip":"heavy","required-legs":"no"}' \
+    '{"may-skip":"heavy","required-legs":"[1]"}' '{"may-skip":"heavy","required-legs":"[\"\"]"}' \
+    '{"may-skip":"heavy","required-legs":"{}"}' '{"may-skip":"heavy","required-legs":["x"]}'; do
+    pgate success skipped "$required"
+    check "plan outputs $required fail" "$?" 1
+done
+pgate success success "{\"may-skip\":\"\",\"required-legs\":$two}"
+check "plan: every required leg passing passes" "$?" 0
+pgate success skipped '{"may-skip":"heavy","required-legs":"[]","heavy":"true"}'
+check "plan: a may-skip job its own output says runs fails" "$?" 1
+check "and says so" "$(grep -c 'outputs of plan contradict each other' "$work/out")" 1
+pgate success skipped '{"may-skip":"heavy","required-legs":"[]","heavy":""}'
+check "plan: a may-skip job with an empty output fails" "$?" 1
+pgate success skipped '{"may-skip":"heavy","required-legs":"[]","test-legs":"4"}'
+check "plan: fewer required legs than test-legs fails" "$?" 1
+pgate success success "{\"may-skip\":\"\",\"required-legs\":$two,\"test-legs\":\"\"}"
+check "plan: an empty test-legs fails" "$?" 1
+{ leg Plan completed '"success"'; leg Build completed '"success"'; leg "Heavy (1/2)" completed '"success"'
+  leg "Heavy" completed '"success"'; leg Gate in_progress; } > "$work/jobs.oneleg"
+JOBS="$work/jobs.oneleg" pgate success success "{\"may-skip\":\"\",\"required-legs\":$two}"
+check "plan: a required leg missing fails" "$?" 1
+check "and is named" "$(grep -c 'required leg "Heavy (2/2)" did not finish' "$work/out")" 1
+{ cat "$work/jobs.oneleg"; leg "Heavy (2/2)" in_progress; } > "$work/jobs.running-leg"
+JOBS="$work/jobs.running-leg" pgate success success "{\"may-skip\":\"\",\"required-legs\":$two}"
+check "plan: a required leg still running fails" "$?" 1
+{ cat "$work/jobs.oneleg"; leg "Heavy (2/2)" completed '"skipped"'; } > "$work/jobs.skipped-leg"
+JOBS="$work/jobs.skipped-leg" pgate success success "{\"may-skip\":\"\",\"required-legs\":$two}"
+check "plan: a required leg skipped fails" "$?" 1
+gate "$(pneeds success success '{"may-skip":"","required-legs":"[]"}')" "$work/plan.yml" --plan nothing
+check "plan: a plan job that is not needed fails" "$?" 1
+gate "$(pneeds success success '{"may-skip":"","required-legs":"[]"}')" "$work/plan.yml" --plan
+check "plan: --plan without its id is refused" "$?" 2
+
+# The real ci.yml with the real plan: everything outside pull requests; for
+# ci:quick, the jobs it leaves out skipped.
+real_plan() {
+    : > "$work/plan.out"
+    GITHUB_OUTPUT="$work/plan.out" GITHUB_STEP_SUMMARY='' bash "$here/plan.sh" --matrix "$here/test-matrix.json" \
+        "$@" > /dev/null 2>&1 || echo "plan.sh failed"
+    plan_outputs=$(jq -R -s -c 'split("\n") | map(select(length > 0) | capture("^(?<key>[^=]+)=(?<value>.*)$"))
+        | from_entries' "$work/plan.out")
+    plan_needs=$(printf '%s' "$needs" | jq -c --argjson o "$plan_outputs" '.plan.outputs = $o
+        | reduce ($o["may-skip"] | split(" ")[] | select(length > 0)) as $id (.; .[$id].result = "skipped")')
+    { printf '%s' "$plan_needs" | jq -c 'to_entries[] | {name: .key, status: "completed", conclusion: .value.result}'
+      printf '%s' "$plan_outputs" | jq -c '.["required-legs"] | fromjson[] | {name: ., status: "completed", conclusion: "success"}'
+    } > "$work/jobs.real-plan"
+}
+real_gate() {
+    NEEDS=$1 GITHUB_STEP_SUMMARY='' bash "$here/gate.sh" "$real" ci-passed --jobs "${2:-$work/jobs.real-plan}" \
+        --exclude red-alarm --plan plan "${@:3}" > "$work/out" 2>&1
+}
+real_plan --event push
+check "the real plan names 22 required legs" "$(printf '%s' "$plan_outputs" | jq '.["required-legs"] | fromjson | length')" 22
+real_gate "$plan_needs"
+check "the real ci.yml passes with the real plan for a push" "$?" 0
+grep -v -F '"Test Rust stable (3/4)"' "$work/jobs.real-plan" > "$work/jobs.real-drop"
+real_gate "$plan_needs" "$work/jobs.real-drop"
+check "and fails without one of its legs" "$?" 1
+check "and names it" "$(grep -c 'required leg "Test Rust stable (3/4)" did not finish' "$work/out")" 1
+real_gate "$(printf '%s' "$plan_needs" | jq -c '.sanitizer.result = "skipped"')"
+check "and fails with a job skipped that it did not leave out" "$?" 1
+
+printf '%s' '{"user":{"login":"someone"},"labels":[{"name":"ci:quick"}]}' > "$work/pr.json"
+real_plan --event pull_request --pull-request "$work/pr.json"
+check "the real plan for ci:quick leaves out five jobs" \
+    "$(printf '%s' "$plan_outputs" | jq -r '.["may-skip"] | split(" ") | length')" 5
+real_gate "$plan_needs"
+check "the real ci.yml passes with the real plan for ci:quick" "$?" 0
+real_gate "$(printf '%s' "$plan_needs" | jq -c '.plan.result = "failure"')"
+check "but not once the plan failed" "$?" 1
+real_gate "$(printf '%s' "$plan_needs" | jq -c '.plan = {result: "skipped", outputs: {}}')"
+check "nor once it was skipped" "$?" 1
+check "and names the jobs it skipped" "$(grep -c 'was skipped, which only --may-skip allows' "$work/out")" 6
+
 rm -rf "$work"
 if [ $failures -ne 0 ]; then
     echo "$failures checks failed"
