@@ -31906,6 +31906,59 @@ fn test_abstract_nested_type() {
     );
 }
 
+/// `generate_ns!` makes no instantiation over a class's protected or private
+/// nested type, which the generated C++ could not name: whether held in a
+/// field, through a private alias, or as a base. A defaulted constructor beside
+/// a member or base autocxx cannot name is not bound, so these are made in C++.
+#[test]
+fn test_generate_ns_makes_no_instantiation_over_non_public_nested_types() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        namespace gp {
+        template <class T> class FreeList {
+        public:
+            T* items = nullptr;
+            int32_t count() const { return items ? 1 : 0; }
+        };
+        template <class T> class Ref { public: T* ptr = nullptr; };
+        class Pool {
+        public:
+            Pool() = default;
+            int32_t size() const { return nodes_.count(); }
+        private:
+            class Node { public: int32_t v = 0; };
+            using Nodes = FreeList<Node>;
+            Nodes nodes_;
+        };
+        class System {
+        protected:
+            class Task { public: int32_t id = 0; };
+        public:
+            class Handle : private Ref<Task> {
+            public:
+                Handle() = default;
+                bool valid() const { return ptr != nullptr; }
+            };
+            System() = default;
+            virtual ~System() = default;
+            int32_t pending() const { return tasks_.count(); }
+        protected:
+            FreeList<Task> tasks_;
+        };
+        inline std::unique_ptr<Pool> make_pool() { return std::make_unique<Pool>(); }
+        inline std::unique_ptr<System> make_system() { return std::make_unique<System>(); }
+        inline std::unique_ptr<System::Handle> make_handle() { return std::make_unique<System::Handle>(); }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::gp::make_pool().size(), 0);
+        assert_eq!(ffi::gp::make_system().pending(), 0);
+        assert!(!ffi::gp::make_handle().valid());
+    };
+    run_test_ex("", hdr, rs, quote! { generate_ns!("gp") }, None, None, None);
+}
+
 #[test]
 fn test_nested_unnamed_enum() {
     let hdr = indoc! {"
