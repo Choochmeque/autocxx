@@ -70236,6 +70236,79 @@ fn test_function_pointer_static_data_member_is_refused() {
     );
 }
 
+/// The C++ side of the tests of variables holding a pointer to a C-variadic
+/// function.
+const VARIADIC_FNPTR_VARIABLES_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace vv {
+    using LogFn = void (*)(const char*, ...);
+    extern LogFn sink;
+    extern const LogFn fixed;
+    LogFn current();
+    inline int32_t other() { return 7; }
+    }
+"};
+
+const VARIADIC_FNPTR_VARIABLES_CPP: &str = indoc! {"
+    vv::LogFn vv::sink = nullptr;
+    const vv::LogFn vv::fixed = nullptr;
+    vv::LogFn vv::current() { return vv::sink; }
+"};
+
+/// A variable holding a pointer to a C-variadic function is refused with a
+/// note naming the variable and its type; `generate_ns!` binds the rest.
+#[test]
+fn test_variadic_function_pointer_variables_are_refused_by_name() {
+    run_test_ex(
+        VARIADIC_FNPTR_VARIABLES_CPP,
+        VARIADIC_FNPTR_VARIABLES_HDR,
+        quote! {
+            assert_eq!(ffi::vv::other(), 7);
+        },
+        quote! { generate_ns!("vv") },
+        None,
+        Some(make_string_finder(
+            [
+                "The C++ variable vv::sink holds a pointer to a function of type `void (*)(const char *, ...)`, whose signature autocxx cannot carry: the function type is C-variadic",
+                "The C++ variable vv::fixed holds a pointer to a function of type `void (*)(const char *, ...)`, whose signature autocxx cannot carry: the function type is C-variadic",
+                "This function returns a function pointer whose signature autocxx cannot carry: the function type is C-variadic",
+            ]
+            .map(String::from)
+            .to_vec(),
+        )),
+        None,
+    );
+}
+
+/// A directive naming one of those variables, or the function returning such
+/// a pointer, is refused with the same note.
+#[test]
+fn test_variadic_function_pointer_variable_directive_is_refused() {
+    for (item, expected) in [
+        (
+            "vv::sink",
+            "The C++ variable vv::sink holds a pointer to a function of type `void (*)(const char *, ...)`",
+        ),
+        (
+            "vv::fixed",
+            "The C++ variable vv::fixed holds a pointer to a function of type `void (*)(const char *, ...)`",
+        ),
+        (
+            "vv::current",
+            "This function returns a function pointer whose signature autocxx cannot carry",
+        ),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            VARIADIC_FNPTR_VARIABLES_CPP,
+            VARIADIC_FNPTR_VARIABLES_HDR,
+            quote! {},
+            directives_from_lists(&[item], &[], None),
+            None,
+            &[expected, "the function type is C-variadic"],
+        );
+    }
+}
+
 /// A function pointer field of a POD struct through which Rust would call
 /// wrongly at the ABI - taking or returning a class not known to be plain
 /// data by value - keeps its place and size as an
