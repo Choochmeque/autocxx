@@ -575,6 +575,8 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("A call to this name may also reach a declaration autocxx knows too little about to rule out - a template, a using-declaration or one bindgen did not report - so a call leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
     OmittedArgumentsReachHiddenDeclarations { full: String, left_out: String },
+    #[error("{full} is a member of a class template which declares others of its name, and an instantiation may declare others still - an explicit specialization, say - so a call leaving out the {left_out} of {full} may not select {full}. autocxx generates no such form; pass every argument to {full}.")]
+    OmittedArgumentsOfOverloadedInstantiationMember { full: String, left_out: String },
     #[error("The callback! directive for {full} pairs the parameter {parameter}, which a call leaving out the {left_out} does not pass, with one that call passes. autocxx generates no such form; pass every argument to {full}.")]
     OmittedArgumentIsPairedByCallback {
         full: String,

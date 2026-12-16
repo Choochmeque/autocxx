@@ -743,6 +743,9 @@ pub struct FnAnalyzer<'a> {
     /// template, because that is the only thing bindgen says anything about: it
     /// announces no item for an instantiation at all.
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
+    /// The class template each concrete instantiation in these APIs
+    /// instantiates, whose declarations are all bindgen reports of it.
+    instantiated_templates: HashMap<QualifiedName, QualifiedName>,
     /// For each class these APIs give methods to, the member function templates
     /// bindgen reported for it. Keyed on the class which declares them, which
     /// for an instantiation is the class template: bindgen says nothing about
@@ -967,6 +970,20 @@ impl<'a> FnAnalyzer<'a> {
                 &apis,
                 parse_callback_results,
             ),
+            instantiated_templates: apis
+                .iter()
+                .filter_map(|api| match api {
+                    Api::ConcreteType {
+                        name,
+                        rs_definition,
+                        cpp_definition,
+                        holder_surface: None,
+                        ..
+                    } => instantiated_template(rs_definition.as_deref(), cpp_definition)
+                        .map(|template| (name.name.clone(), template)),
+                    _ => None,
+                })
+                .collect(),
             member_function_templates: Self::build_member_function_templates(
                 &apis,
                 parse_callback_results,
@@ -1905,30 +1922,34 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The base class a member imported from a base was declared in, and its
     /// C++ name there, where `fun` is such a member.
-    fn declaring_base<'f>(
-        &'f self,
+    fn declaring_base(
+        &self,
         name: &ApiName,
-        fun: &'f FuncToConvert,
-    ) -> Option<(&'f QualifiedName, &'f CppEffectiveName)> {
+        fun: &FuncToConvert,
+    ) -> Option<(QualifiedName, CppEffectiveName)> {
         match &fun.synthetic_cpp {
             Some((
                 CppFunctionBody::BaseClassMethodCall { base, method, .. }
                 | CppFunctionBody::InheritedOverloadCall { base, method, .. },
                 _,
-            )) => Some((base, method)),
+            )) => Some((base.clone(), method.clone())),
             // A static member a class inherits from an instantiation, which is
-            // called there.
+            // called there, as are the forms leaving out its default arguments.
             Some((CppFunctionBody::InstantiationMemberCall { class, method, .. }, _))
                 if fun.self_ty.as_ref() != Some(class) =>
             {
-                Some((class, method))
+                Some((class.clone(), method.clone()))
+            }
+            Some((CppFunctionBody::StaticMethodCall(ns, class, method), _)) => {
+                let class = QualifiedName::new(ns, class.clone());
+                (fun.self_ty.as_ref() != Some(&class)).then(|| (class, method.clone()))
             }
             // A `using Base::foo;` import whose shim calls the member on the
             // receiver and so does not name the base.
             Some((CppFunctionBody::FunctionCall(_, method), CppFunctionKind::Method)) => self
                 .using_declared_bases
                 .get(&name.name)
-                .map(|base| (base, method)),
+                .map(|base| (base.clone(), method.clone())),
             _ => None,
         }
     }
@@ -5465,7 +5486,9 @@ impl<'a> FnAnalyzer<'a> {
                 &kind,
                 &diagnostic_name,
                 &directive_members,
-                self.declaring_base(name, fun).map(|(base, _)| base),
+                self.declaring_base(name, fun)
+                    .map(|(base, _)| base)
+                    .as_ref(),
             ) {
                 BorrowSourceMatch::None if has_no_source => {
                     unsettled_reference_return.clone_from(&undirected);
@@ -5687,7 +5710,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let designated_by_base = self
             .declaring_base(name, fun)
-            .and_then(|(base, method)| designated_on_base(base, method));
+            .and_then(|(base, method)| designated_on_base(&base, &method));
         let designation = ThrowsDesignation::strongest(
             ThrowsDesignation::strongest(designated_by_own_name, designated_by_class),
             designated_by_base,
@@ -9232,6 +9255,7 @@ fn template_member_function(
                 method: template_member_cpp_name(member, cpp_name),
                 is_static,
                 signature: None,
+                by_name: false,
             },
             if is_static {
                 CppFunctionKind::Function
@@ -9257,8 +9281,13 @@ fn template_member_function(
             _ => None,
         },
         default_calling_convention: true,
-        defaulted_parameters: 0,
-        cpp_param_names: Vec::new(),
+        defaulted_parameters: member.defaulted_parameters,
+        // By input, the receiver's first.
+        cpp_param_names: (!is_static)
+            .then_some(None)
+            .into_iter()
+            .chain(member.parameter_names.iter().cloned())
+            .collect(),
         function_type_params: Vec::new(),
         function_type_return: None,
         // A class may declare both qualifications of one name, and the shim

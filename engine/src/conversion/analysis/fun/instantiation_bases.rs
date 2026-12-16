@@ -649,6 +649,7 @@ impl FnAnalyzer<'_> {
                                 method,
                                 is_static: true,
                                 signature: None,
+                                by_name: false,
                             },
                             CppFunctionKind::Function,
                         )

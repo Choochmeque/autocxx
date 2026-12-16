@@ -1299,11 +1299,17 @@ pub enum CppFunctionBody {
     /// with only a sibling of that name - then fails to compile rather than
     /// converting the value or calling the sibling. `signature` is filled in
     /// by the analysis of this function; codegen refuses a body without one.
+    ///
+    /// With `by_name`, a call by name leaving out arguments C++ has defaults
+    /// for, where `signature` is the full member's: the pointer is still
+    /// formed, and so is one from the name alone, which fails to compile
+    /// where the instantiation declares anything else of that name.
     InstantiationMemberCall {
         class: QualifiedName,
         method: CppEffectiveName,
         is_static: bool,
         signature: Option<Box<MemberSignature>>,
+        by_name: bool,
     },
     /// A call to one of several members of the receiver's class which share a
     /// name, through a pointer to member whose type is that member's own as
