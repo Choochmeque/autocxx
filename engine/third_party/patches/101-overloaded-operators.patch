@@ -1,0 +1,1404 @@
+Subject: Generate overloaded operators as named functions and methods
+
+An overloaded operator other than a comparison, a call operator, an
+assignment or a conversion function reaches `Function::parse` and is dropped
+there. With `--represent-cxx-operators` the name is checked against the
+operators bindgen has a Rust spelling for, and only `operator=` is among them;
+without that option the name is refused sooner, for not being an identifier.
+A friend function is not a member either, and the visitor in
+`CompInfo::from_ty` passes over the `CXCursor_FriendDecl` holding one. So
+nothing bindgen generates lets a consumer add, index, negate, increment or
+stream an object the way C++ code does, although classes declare these
+operators as often as any.
+
+`--generate-overloaded-operators` generates each of them under a name of its
+own, `__bindgen_operator_` and the operator's name in the new
+`OverloadedOperator` - `__bindgen_operator_add` for binary `operator+`,
+`__bindgen_operator_neg` for unary `operator-`, numbered as overloads are:
+
+* a member of a class which is not a template, parsed as any member function
+  is;
+* a non-member declared at namespace scope, or as a friend in a class which is
+  not a template, where one of its first two parameters is a class or an
+  enumeration by value or by reference, the shape a consumer can make a method
+  of that class or tell its reader about with that enumeration; a hidden
+  friend is parsed as the function it declares, as
+  `--generate-comparison-operators` parses one;
+* a literal operator, which takes no class.
+
+The spellings `+ - * &` and `++ --` each name two operators, told apart by how
+many operands the declaration takes, a member's object counting as its first:
+unary and binary `operator-`, prefix and postfix `operator++`, whose second
+operand is the `int` no caller passes.
+
+`denote_overloaded_operator_function` says which operator each generated
+function is, with the facts a consumer calling it as the operator expression
+needs: whether a qualified name finds it, as for comparison operators; whether
+a class one of its operands is declares it, which argument-dependent lookup on
+that operand searches; whether it is `consteval`; and whether it is contested -
+whether C++ declares another function of the operator over operands of the same
+types once references and `const` are set aside, a member's object counted as
+its first operand. An operator expression whose operands have exactly the
+parameter types of one declaration selects it over every other, unless
+another is as good a match, and only such a declaration is. Every declaration
+is recorded as it is parsed and the question is answered at codegen.
+
+An operator template, and an operator a class template declares, is not
+generated. Each one a class declares, as a member or as a friend, is reported
+through `denote_ungenerated_overloaded_operator`, with any other it declares
+which was declined for being deleted or private. So is an operator template
+declared at namespace scope, as an operator of the first class or enumeration
+among its operands which is generated and is no standard stream, read off the
+translation unit since the IR holds no function template; one a generated
+class which is no template declares as a friend is reported for that class
+alone.
+
+With an allowlist, a non-member operator matches no entry of its own. It is
+allowlisted as a non-member comparison operator is: where each of its
+parameters and its return type is a builtin type, a standard stream or an
+allowlisted item.
+
+With the option off nothing changes at all.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 1b77e70..8380ddf 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -617,6 +617,38 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report that a function `--generate-overloaded-operators` generated is
++    /// an overloaded operator, which operator it is, and what a call of it
++    /// written as C++ - `lhs + rhs`, `-x`, `x[i]` - may find besides it.
++    ///
++    /// The generated name is a reserved identifier no C++ declaration has, so
++    /// only this says which operator a function is. Called once for each such
++    /// function or method which reaches codegen.
++    fn denote_overloaded_operator_function(
++        &self,
++        _id: DiscoveredItemId,
++        _function: OverloadedOperatorFunction,
++    ) {
++    }
++
++    /// Report an overloaded operator a class declares, as a member or as a
++    /// friend, for which `--generate-overloaded-operators` generated nothing:
++    /// an operator template, a member of a class template, or one declined
++    /// for being deleted or private without the options which keep those.
++    /// Called for each, in declaration order, for every compound type which
++    /// reaches codegen.
++    ///
++    /// Also called for each operator template declared at namespace scope,
++    /// as an operator of the first generated class or enumeration among its
++    /// operands which is no standard stream, with
++    /// [`UngeneratedOperatorReason::Template`].
++    fn denote_ungenerated_overloaded_operator(
++        &self,
++        _parent: DiscoveredItemId,
++        _operator: UngeneratedOverloadedOperator,
++    ) {
++    }
++
+     /// Report the exception specification a C++ function was declared with.
+     ///
+     /// Nothing bindgen generates carries one, and no ABI mangles one into a
+@@ -1420,6 +1452,167 @@ pub enum ComparisonOperator {
+     ThreeWay,
+ }
+ 
++/// An overloaded operator `--generate-overloaded-operators` generates a
++/// function for: every operator but the comparisons, `operator()`,
++/// `operator=` and the conversion functions, which have options of their own.
++///
++/// The spellings `+ - * &` and `++ --` each name two operators, told apart by
++/// how many operands the declaration takes: a member's object is its first.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++#[non_exhaustive]
++pub enum OverloadedOperator {
++    /// Binary `operator+`.
++    Add,
++    /// Binary `operator-`.
++    Sub,
++    /// Binary `operator*`.
++    Mul,
++    /// `operator/`.
++    Div,
++    /// `operator%`.
++    Rem,
++    /// Binary `operator&`.
++    BitAnd,
++    /// `operator|`.
++    BitOr,
++    /// `operator^`.
++    BitXor,
++    /// `operator<<`.
++    Shl,
++    /// `operator>>`.
++    Shr,
++    /// `operator+=`.
++    AddAssign,
++    /// `operator-=`.
++    SubAssign,
++    /// `operator*=`.
++    MulAssign,
++    /// `operator/=`.
++    DivAssign,
++    /// `operator%=`.
++    RemAssign,
++    /// `operator&=`.
++    BitAndAssign,
++    /// `operator|=`.
++    BitOrAssign,
++    /// `operator^=`.
++    BitXorAssign,
++    /// `operator<<=`.
++    ShlAssign,
++    /// `operator>>=`.
++    ShrAssign,
++    /// Unary `operator-`.
++    Neg,
++    /// Unary `operator+`.
++    Pos,
++    /// `operator!`.
++    Not,
++    /// `operator~`.
++    Complement,
++    /// Unary `operator*`.
++    Deref,
++    /// Unary `operator&`.
++    AddressOf,
++    /// Prefix `operator++`.
++    PreIncrement,
++    /// Prefix `operator--`.
++    PreDecrement,
++    /// Postfix `operator++`, whose last parameter is an `int` no caller
++    /// passes.
++    PostIncrement,
++    /// Postfix `operator--`, whose last parameter is an `int` no caller
++    /// passes.
++    PostDecrement,
++    /// `operator[]`.
++    Subscript,
++    /// `operator->`.
++    Arrow,
++    /// `operator->*`.
++    ArrowStar,
++    /// `operator,`.
++    Comma,
++    /// `operator&&`.
++    LogicalAnd,
++    /// `operator||`.
++    LogicalOr,
++    /// `operator new`.
++    New,
++    /// `operator new[]`.
++    NewArray,
++    /// `operator delete`.
++    Delete,
++    /// `operator delete[]`.
++    DeleteArray,
++    /// A literal operator, `operator""_suffix`.
++    Literal,
++    /// `operator co_await`.
++    CoAwait,
++}
++
++/// What [`ParseCallbacks::denote_overloaded_operator_function`] reports about
++/// one function `--generate-overloaded-operators` generated.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct OverloadedOperatorFunction {
++    /// Which operator it is.
++    pub operator: OverloadedOperator,
++
++    /// Whether a qualified name finds the function: a member's always, and a
++    /// non-member's where it is declared at namespace scope, not only as a
++    /// friend in a class, which argument-dependent lookup alone finds.
++    pub nameable: bool,
++
++    /// Whether C++ declares another function of this operator whose operands
++    /// are of the same types, once references and `const` are set aside: a
++    /// member, whose object is its first operand, a friend or a function at
++    /// namespace scope, deleted and private ones included. A call written as
++    /// the operator expression with operands of exactly the parameter types
++    /// selects this function, unless one of those is as good a match.
++    pub contested: bool,
++
++    /// Whether a class one of its operands is declares it: a member, or a
++    /// friend declared in that class, which argument-dependent lookup on that
++    /// operand finds. A friend declared only in another class is found by the
++    /// operator expression only where an operand is associated with that
++    /// class.
++    pub declared_in_operand_class: bool,
++
++    /// Whether it is `consteval`, an immediate function, which is called with
++    /// constant arguments only and whose address is never taken outside a
++    /// constant expression. Also `true` where its declaration has no text to
++    /// tell by.
++    pub is_consteval: bool,
++}
++
++/// What [`ParseCallbacks::denote_ungenerated_overloaded_operator`] reports
++/// about one operator a class declares.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct UngeneratedOverloadedOperator {
++    /// Which operator it is.
++    pub operator: OverloadedOperator,
++
++    /// Its access: a friend's is public, which is how anything may call one.
++    pub visibility: Visibility,
++
++    /// Why nothing was generated for it.
++    pub reason: UngeneratedOperatorReason,
++}
++
++/// Why `--generate-overloaded-operators` generated nothing for an operator.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum UngeneratedOperatorReason {
++    /// It is an operator template, which has no function to generate until
++    /// its template arguments are chosen.
++    Template,
++    /// It is a member of a class template, whose members get no method.
++    ClassTemplateMember,
++    /// It was declined: deleted or private, without the options which keep
++    /// those.
++    Declined,
++}
++
+ /// What [`ParseCallbacks::denote_comparison_function`] reports about one
+ /// function `--generate-comparison-operators` generated.
+ #[derive(Debug, Clone, Copy)]
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 84e6f4d..95c7126 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3525,6 +3525,7 @@ impl CodeGenerator for CompInfo {
+         utils::report_conversion_functions(ctx, id, self);
+         utils::report_call_operators(ctx, id, self);
+         utils::report_ungenerated_comparison_operators(ctx, id, self);
++        utils::report_ungenerated_overloaded_operators(ctx, id, self);
+         if ctx.options().report_namespace_scope_overload_set_members {
+             utils::report_member_overload_set_members(ctx, id, self);
+         }
+@@ -7225,6 +7226,12 @@ impl CodeGenerator for Function {
+                 cb.denote_comparison_function(discovered_id, function);
+             });
+         }
++        if let Some(operator) = self.overloaded_operator_declaration() {
++            let function = ctx.overloaded_operator_function(operator);
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_overloaded_operator_function(discovered_id, function);
++            });
++        }
+         if self.is_final() {
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_final(discovered_id);
+@@ -7782,6 +7789,10 @@ pub(crate) fn codegen(
+             utils::report_namespace_scope_overload_set_members(context);
+         }
+ 
++        if context.options().generate_overloaded_operators {
++            utils::report_namespace_scope_operator_templates(context);
++        }
++
+         if context.options().report_standard_functor_specializations {
+             utils::report_standard_functor_specializations(context);
+         }
+@@ -9100,6 +9111,124 @@ pub(crate) mod utils {
+         }
+     }
+ 
++    /// Report the overloaded operators of a struct or class which were not
++    /// generated through
++    /// [`crate::callbacks::ParseCallbacks::denote_ungenerated_overloaded_operator`].
++    pub(super) fn report_ungenerated_overloaded_operators(
++        ctx: &BindgenContext,
++        parent: DiscoveredItemId,
++        comp: &CompInfo,
++    ) {
++        for &operator in comp.ungenerated_overloaded_operators() {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_ungenerated_overloaded_operator(parent, operator);
++            });
++        }
++    }
++
++    /// Report each operator template declared at namespace scope through
++    /// [`crate::callbacks::ParseCallbacks::denote_ungenerated_overloaded_operator`],
++    /// as an operator of the first class or enumeration among its operands
++    /// which is generated, other than a standard stream. One with no such
++    /// operand operates on nothing generated, and is not reported.
++    ///
++    /// Read off the translation unit, as the IR holds no function template.
++    /// An operand whose type depends on a template parameter names no type to
++    /// report it for.
++    pub(super) fn report_namespace_scope_operator_templates(
++        ctx: &BindgenContext,
++    ) {
++        use clang_sys::*;
++
++        let tu = ctx.translation_unit().cursor();
++        let mut seen = HashSet::default();
++        let mut reports = Vec::new();
++        tu.visit(|cursor| {
++            match cursor.kind() {
++                // libclang older than 18 reports `extern "C"` as an
++                // unexposed declaration.
++                CXCursor_Namespace |
++                CXCursor_LinkageSpec |
++                CXCursor_UnexposedDecl => return CXChildVisit_Recurse,
++                CXCursor_FunctionTemplate => {}
++                _ => return CXChildVisit_Continue,
++            }
++            let Some(operator) =
++                crate::ir::function::overloaded_operator_of(&cursor)
++            else {
++                return CXChildVisit_Continue;
++            };
++            // A redeclaration or an out-of-line definition is the same
++            // template again, and one a generated class which is no template
++            // declares as a friend is reported for that class.
++            if cursor.usr().is_some_and(|usr| {
++                !seen.insert(usr.clone()) ||
++                    ctx.friend_operator_template_classes(&usr)
++                        .iter()
++                        .any(|class| ctx.codegen_items().contains(class))
++            }) {
++                return CXChildVisit_Continue;
++            }
++            if let Some(host) = operator_template_host(ctx, &cursor) {
++                reports.push((host, operator));
++            }
++            CXChildVisit_Continue
++        });
++        for (host, operator) in reports {
++            let parent = DiscoveredItemId::new(ItemId::from(host).as_usize());
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_ungenerated_overloaded_operator(
++                    parent,
++                    crate::callbacks::UngeneratedOverloadedOperator {
++                        operator,
++                        visibility: Visibility::Public,
++                        reason: crate::callbacks::UngeneratedOperatorReason::Template,
++                    },
++                );
++            });
++        }
++    }
++
++    /// The first operand of the operator template `template` whose type, by
++    /// value or by reference, is a class or an enumeration which is generated
++    /// and is no standard stream.
++    fn operator_template_host(
++        ctx: &BindgenContext,
++        template: &Cursor,
++    ) -> Option<TypeId> {
++        use clang_sys::*;
++
++        let mut operands = Vec::new();
++        template.visit(|child| {
++            if child.kind() == CXCursor_ParmDecl {
++                operands.push(child.cur_type());
++            }
++            CXChildVisit_Continue
++        });
++        operands.into_iter().find_map(|operand| {
++            let operand = match operand.kind() {
++                CXType_LValueReference | CXType_RValueReference => {
++                    operand.pointee_type()?
++                }
++                _ => operand,
++            }
++            .canonical_type();
++            if !matches!(operand.kind(), CXType_Record | CXType_Enum) {
++                return None;
++            }
++            let id = ctx.get_resolved_type(&operand.canonical_declaration(None)?)?;
++            let path = ctx.resolve_item(id).canonical_path(ctx);
++            let stream = matches!(
++                path.as_slice(),
++                [_, ns, name] if ns == "std" && matches!(
++                    name.as_str(),
++                    "basic_ostream" | "basic_istream" | "basic_iostream"
++                )
++            );
++            (ctx.codegen_items().contains(&id.into()) && !stream).then_some(id)
++        })
++    }
++
+     /// Report the comparison operators of a struct or class which were not
+     /// generated through
+     /// [`crate::callbacks::ParseCallbacks::denote_ungenerated_comparison_operator`].
+diff --git a/ir/comp.rs b/ir/comp.rs
+index 25104f0..62294af 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -6,14 +6,18 @@ use super::context::{BindgenContext, FunctionId, ItemId, TypeId, VarId};
+ use super::dot::DotAttributes;
+ use super::function::{
+     comparison_operator_of, first_parameter_is_class,
+-    generated_comparison_operator, Visibility,
++    generated_comparison_operator, generated_overloaded_operator,
++    operator_takes_class_or_enum, overloaded_operator_of, Visibility,
+ };
+ use super::item::{IsOpaque, Item};
+ use super::layout::Layout;
+ use super::template::{qualified_template_name, TemplateParameters};
+ use super::traversal::{EdgeKind, Trace, Tracer};
+ use super::ty::RUST_DERIVE_IN_ARRAY_LIMIT;
+-use crate::callbacks::{ComparisonOperator, FieldInfo, InstantiationKind};
++use crate::callbacks::{
++    ComparisonOperator, FieldInfo, InstantiationKind, OverloadedOperator,
++    UngeneratedOperatorReason, UngeneratedOverloadedOperator,
++};
+ use crate::clang;
+ use crate::codegen::struct_layout::align_to;
+ use crate::ir::derive::CanDeriveCopy;
+@@ -1633,6 +1637,11 @@ pub(crate) struct CompInfo {
+     /// for.
+     ungenerated_comparison_operators: Vec<(ComparisonOperator, Visibility)>,
+ 
++    /// The overloaded operators this class declares, as members or as
++    /// friends, which `--generate-overloaded-operators` generated nothing
++    /// for.
++    ungenerated_overloaded_operators: Vec<UngeneratedOverloadedOperator>,
++
+     /// Whether this type should generate an vtable (TODO: Should be able to
+     /// look at the virtual methods and ditch this field).
+     has_own_virtual_method: bool,
+@@ -1850,6 +1859,7 @@ impl CompInfo {
+             conversion_functions: vec![],
+             call_operators: vec![],
+             ungenerated_comparison_operators: vec![],
++            ungenerated_overloaded_operators: vec![],
+             has_own_virtual_method: false,
+             has_destructor: false,
+             has_nonempty_base: false,
+@@ -2091,6 +2101,79 @@ impl CompInfo {
+         &self.ungenerated_comparison_operators
+     }
+ 
++    /// The overloaded operators this class declares which were not generated,
++    /// in declaration order.
++    pub(crate) fn ungenerated_overloaded_operators(
++        &self,
++    ) -> &[UngeneratedOverloadedOperator] {
++        &self.ungenerated_overloaded_operators
++    }
++
++    /// Record an overloaded operator this class declares which was not
++    /// generated.
++    fn push_ungenerated_overloaded_operator(
++        &mut self,
++        operator: OverloadedOperator,
++        visibility: Visibility,
++        reason: UngeneratedOperatorReason,
++    ) {
++        self.ungenerated_overloaded_operators
++            .push(UngeneratedOverloadedOperator {
++                operator,
++                visibility,
++                reason,
++            });
++    }
++
++    /// Generate a function for an overloaded operator declared as a friend of
++    /// this class, where `--generate-overloaded-operators` generates one, or
++    /// record it as one which was not: an operator template, a friend of a
++    /// class template, or one declined.
++    ///
++    /// A friend is parsed as `parse_friend_comparison_operator` parses one.
++    fn parse_friend_overloaded_operator(
++        &mut self,
++        friend: &clang::Cursor,
++        ctx: &mut BindgenContext,
++    ) {
++        let Some(operator) = overloaded_operator_of(friend) else {
++            return;
++        };
++        if friend.kind() == clang_sys::CXCursor_FunctionTemplate {
++            self.push_ungenerated_overloaded_operator(
++                operator,
++                Visibility::Public,
++                UngeneratedOperatorReason::Template,
++            );
++            return;
++        }
++        if friend.kind() != clang_sys::CXCursor_FunctionDecl ||
++            (operator != OverloadedOperator::Literal &&
++                !operator_takes_class_or_enum(friend))
++        {
++            return;
++        }
++        ctx.note_overloaded_operator_declaration(friend, false);
++        if !self.template_params.is_empty() {
++            self.push_ungenerated_overloaded_operator(
++                operator,
++                Visibility::Public,
++                UngeneratedOperatorReason::ClassTemplateMember,
++            );
++            return;
++        }
++        let generated = generated_overloaded_operator(friend, ctx).is_some() &&
++            Item::parse(*friend, None, ctx)
++                .is_ok_and(|item| ctx.resolve_item(item).kind().is_function());
++        if !generated {
++            self.push_ungenerated_overloaded_operator(
++                operator,
++                Visibility::Public,
++                UngeneratedOperatorReason::Declined,
++            );
++        }
++    }
++
+     /// Generate a function for a comparison operator declared as a friend of
+     /// this class, where `--generate-comparison-operators` generates one, or
+     /// record it as one which was not.
+@@ -2511,6 +2594,26 @@ impl CompInfo {
+                         }
+                     }
+ 
++                    // Likewise any other overloaded operator, which one of a
++                    // class template has no method made of either.
++                    let overloaded_operator =
++                        if ctx.options().generate_overloaded_operators {
++                            overloaded_operator_of(&cur)
++                        } else {
++                            None
++                        };
++                    if let Some(operator) = overloaded_operator {
++                        ctx.note_overloaded_operator_declaration(&cur, false);
++                        if !ci.template_params.is_empty() {
++                            ci.push_ungenerated_overloaded_operator(
++                                operator,
++                                Visibility::from(cur.access_specifier()),
++                                UngeneratedOperatorReason::ClassTemplateMember,
++                            );
++                            return CXChildVisit_Continue;
++                        }
++                    }
++
+                     // NB: This gets us an owned `Function`, not a
+                     // `FunctionSig`.
+                     let signature =
+@@ -2532,6 +2635,13 @@ impl CompInfo {
+                                         Visibility::from(cur.access_specifier()),
+                                     ));
+                                 }
++                                if let Some(operator) = overloaded_operator {
++                                    ci.push_ungenerated_overloaded_operator(
++                                        operator,
++                                        Visibility::from(cur.access_specifier()),
++                                        UngeneratedOperatorReason::Declined,
++                                    );
++                                }
+                                 return CXChildVisit_Continue;
+                             }
+                         };
+@@ -2643,6 +2753,21 @@ impl CompInfo {
+                             ci.member_function_templates.push(member);
+                         }
+                     }
++                    // An operator template is reported as one which
++                    // `--generate-overloaded-operators` generated nothing for.
++                    let operator_template =
++                        if ctx.options().generate_overloaded_operators {
++                            overloaded_operator_of(&cur)
++                        } else {
++                            None
++                        };
++                    if let Some(operator) = operator_template {
++                        ci.push_ungenerated_overloaded_operator(
++                            operator,
++                            Visibility::from(cur.access_specifier()),
++                            UngeneratedOperatorReason::Template,
++                        );
++                    }
+                 }
+                 CXCursor_ConversionFunction => {
+                     if ctx.options().report_namespace_scope_overload_set_members
+@@ -2702,13 +2827,26 @@ impl CompInfo {
+                 // finds an operator over an enumeration nested in the class.
+                 CXCursor_FriendDecl
+                     if ctx.options().report_comparison_operators ||
+-                        ctx.options().generate_comparison_operators =>
++                        ctx.options().generate_comparison_operators ||
++                        ctx.options().generate_overloaded_operators =>
+                 {
+                     cur.visit(|friend| {
+                         ctx.note_comparison_operator(&friend);
+                         if ctx.options().generate_comparison_operators {
+                             ci.parse_friend_comparison_operator(&friend, ctx);
+                         }
++                        if ctx.options().generate_overloaded_operators {
++                            if friend.kind() == CXCursor_FunctionTemplate &&
++                                ci.template_params.is_empty() &&
++                                !ci.has_non_type_template_params
++                            {
++                                ctx.note_friend_operator_template(
++                                    &friend,
++                                    potential_id,
++                                );
++                            }
++                            ci.parse_friend_overloaded_operator(&friend, ctx);
++                        }
+                         CXChildVisit_Continue
+                     });
+                 }
+diff --git a/ir/context.rs b/ir/context.rs
+index 8bc4762..62a30c9 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -12,11 +12,13 @@ use super::derive::{
+     CanDeriveHash, CanDeriveOrd, CanDerivePartialEq, CanDerivePartialOrd,
+ };
+ use super::function::{
+-    comparison_operator_of, first_parameter_is_class, ComparisonDeclaration,
++    comparison_operator_of, first_parameter_is_class,
++    operator_takes_class_or_enum, overloaded_operator_of, ComparisonDeclaration,
+     ComparisonOperatorDeclaration, Function, FunctionKind,
++    OverloadedOperatorDeclaration,
+ };
+ use super::int::IntKind;
+-use super::item::{IsOpaque, Item, ItemAncestors, ItemSet};
++use super::item::{IsOpaque, Item, ItemAncestors, ItemCanonicalPath, ItemSet};
+ use super::item_kind::ItemKind;
+ use super::module::{Module, ModuleKind};
+ use super::template::{TemplateInstantiation, TemplateParameters};
+@@ -24,7 +26,7 @@ use super::traversal::{self, Edge, ItemTraversal};
+ use super::ty::{FloatKind, Type, TypeKind};
+ use crate::callbacks::{
+     ComparisonFunction, ComparisonOperator, ComparisonOperatorInfo,
+-    DiscoveredItemId,
++    DiscoveredItemId, OverloadedOperator, OverloadedOperatorFunction,
+ };
+ use crate::clang::{self, ABIKind, Cursor};
+ use crate::codegen::CodegenError;
+@@ -468,6 +470,19 @@ pub(crate) struct BindgenContext {
+     /// for `--generate-comparison-operators`.
+     comparison_class_bases: HashMap<String, Vec<String>>,
+ 
++    /// The overloaded operators `--generate-overloaded-operators` saw
++    /// declared, by operator and the types of their operands: the USRs of the
++    /// functions declaring each.
++    overloaded_operator_declarations:
++        HashMap<(OverloadedOperator, Vec<String>), HashSet<String>>,
++
++    /// The USRs of the overloaded operators declared at namespace scope.
++    namespace_scope_overloaded_operators: HashSet<String>,
++
++    /// The classes, none a template, declaring each operator template
++    /// declared as a friend, by the template's USR.
++    friend_operator_templates: HashMap<String, Vec<ItemId>>,
++
+     /// Whether a bindgen complex was generated
+     generated_bindgen_complex: Cell<bool>,
+ 
+@@ -704,6 +719,9 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             namespace_scope_comparisons: Default::default(),
+             operand_class_friend_comparisons: Default::default(),
+             comparison_class_bases: Default::default(),
++            overloaded_operator_declarations: Default::default(),
++            namespace_scope_overloaded_operators: Default::default(),
++            friend_operator_templates: Default::default(),
+             allowlisted: None,
+             blocklisted_types_implement_traits: Default::default(),
+             codegen_items: None,
+@@ -3079,13 +3097,17 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+ 
+     /// Compute the allowlisted items set and populate `self.allowlisted`.
+     /// Add to `roots` each non-member comparison operator
+-    /// `--generate-comparison-operators` generated whose parameters and
+-    /// return type are each a builtin type or among `roots` already. Such an
+-    /// operator matches no allowlist entry of its own, being named for its
+-    /// comparison, and is a comparison of the classes it takes; one which
+-    /// takes or returns any other class would bring that class in.
++    /// `--generate-comparison-operators` generated, and each non-member
++    /// operator `--generate-overloaded-operators` generated, whose parameters
++    /// and return type are each a builtin type, a standard stream for the
++    /// latter, or among `roots` already. Such
++    /// an operator matches no allowlist entry of its own, being named for its
++    /// operator, and is an operation on the classes it takes; one which takes
++    /// or returns any other class would bring that class in.
+     fn add_comparison_operator_roots(&self, roots: &mut Vec<ItemId>) {
+-        if !self.options().generate_comparison_operators {
++        if !self.options().generate_comparison_operators &&
++            !self.options().generate_overloaded_operators
++        {
+             return;
+         }
+         let rooted: HashSet<ItemId> = roots.iter().copied().collect();
+@@ -3095,7 +3117,8 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+                 !rooted.contains(&id) &&
+                     item.is_enabled_for_codegen(self) &&
+                     item.kind().as_function().is_some_and(|function| {
+-                        function.comparison_operator().is_some() &&
++                        (function.comparison_operator().is_some() ||
++                            function.overloaded_operator().is_some()) &&
+                             matches!(function.kind(), FunctionKind::Function) &&
+                             self.signature_rooted(function, &rooted)
+                     })
+@@ -3143,6 +3166,23 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             TypeKind::Int(..) |
+             TypeKind::Float(..) |
+             TypeKind::Complex(..) => true,
++            // A standard stream, which an operator writing a class to it or
++            // reading one from it takes beside the class.
++            TypeKind::TemplateInstantiation(ref instantiation) => {
++                self.options().generate_overloaded_operators && {
++                    let path = self
++                        .resolve_item(instantiation.template_definition())
++                        .canonical_path(self);
++                    // The root module's name first.
++                    matches!(
++                        path.as_slice(),
++                        [_, ns, name] if ns == "std" && matches!(
++                            name.as_str(),
++                            "basic_ostream" | "basic_istream" | "basic_iostream"
++                        )
++                    )
++                }
++            }
+             _ => false,
+         }
+     }
+@@ -3404,6 +3444,105 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             .insert(function.to_owned());
+     }
+ 
++    /// Record that `class`, which is no template, declares `friend`, an
++    /// operator template, as a friend, for
++    /// [`Self::friend_operator_template_classes`].
++    pub(crate) fn note_friend_operator_template(
++        &mut self,
++        friend: &Cursor,
++        class: ItemId,
++    ) {
++        if overloaded_operator_of(friend).is_none() {
++            return;
++        }
++        if let Some(usr) = friend.usr() {
++            self.friend_operator_templates
++                .entry(usr)
++                .or_default()
++                .push(class);
++        }
++    }
++
++    /// The classes, none a template, declaring as a friend the operator
++    /// template whose USR is `usr`.
++    pub(crate) fn friend_operator_template_classes(
++        &self,
++        usr: &str,
++    ) -> &[ItemId] {
++        self.friend_operator_templates
++            .get(usr)
++            .map_or(&[], Vec::as_slice)
++    }
++
++    /// Record the overloaded operator `cursor` declares, a member or a
++    /// non-member one of whose first two parameters is a class or an
++    /// enumeration, for
++    /// [`Self::overloaded_operator_function`], where
++    /// `--generate-overloaded-operators` asks for them.
++    pub(crate) fn note_overloaded_operator_declaration(
++        &mut self,
++        cursor: &Cursor,
++        at_namespace_scope: bool,
++    ) {
++        if !self.options().generate_overloaded_operators ||
++            cursor.kind() == clang_sys::CXCursor_FunctionTemplate
++        {
++            return;
++        }
++        let Some(operator) = overloaded_operator_of(cursor) else {
++            return;
++        };
++        if cursor.kind() == clang_sys::CXCursor_FunctionDecl &&
++            !operator_takes_class_or_enum(cursor)
++        {
++            return;
++        }
++        let declaration = OverloadedOperatorDeclaration::new(operator, cursor);
++        let Some(function) = declaration.function() else {
++            return;
++        };
++        if at_namespace_scope && !declaration.is_member() {
++            self.namespace_scope_overloaded_operators
++                .insert(function.to_owned());
++        }
++        self.overloaded_operator_declarations
++            .entry((operator, declaration.operands().to_vec()))
++            .or_default()
++            .insert(function.to_owned());
++    }
++
++    /// What a call of the overloaded operator `declaration` declares, written
++    /// as the operator expression, may find besides it, answered once every
++    /// declaration has been parsed. Where libclang gives no USR to tell, it is
++    /// taken to be contested.
++    pub(crate) fn overloaded_operator_function(
++        &self,
++        declaration: &OverloadedOperatorDeclaration,
++    ) -> OverloadedOperatorFunction {
++        let nameable = declaration.is_member() ||
++            declaration.function().is_some_and(|f| {
++                self.namespace_scope_overloaded_operators.contains(f)
++            });
++        let contested = declaration.function().is_none_or(|function| {
++            self.overloaded_operator_declarations
++                .get(&(
++                    declaration.operator(),
++                    declaration.operands().to_vec(),
++                ))
++                .is_some_and(|functions| {
++                    functions.iter().any(|f| f != function)
++                })
++        });
++        OverloadedOperatorFunction {
++            operator: declaration.operator(),
++            nameable,
++            contested,
++            declared_in_operand_class: declaration.is_member() ||
++                declaration.declared_in_operand_class(),
++            is_consteval: declaration.is_consteval(),
++        }
++    }
++
+     /// Record that `class` declares `base`, a `CXCursor_CXXBaseSpecifier`,
+     /// a base, for [`Self::comparison_function`].
+     pub(crate) fn note_comparison_class_base(
+diff --git a/ir/function.rs b/ir/function.rs
+index a81ecec..3e33f94 100644
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -8,6 +8,7 @@ use super::traversal::{EdgeKind, Trace, Tracer};
+ use super::ty::TypeKind;
+ use crate::callbacks::{
+     ComparisonOperator, ItemInfo, ItemKind, MemberOperator,
++    OverloadedOperator,
+ };
+ use crate::clang::{self, ABIKind, Attribute};
+ use crate::parse::{ClangSubItemParser, ParseError, ParseResult};
+@@ -636,6 +637,9 @@ pub(crate) struct AutocxxFuncInfo {
+     /// The comparison `--generate-comparison-operators` generated this
+     /// function for, if it did.
+     comparison: Option<ComparisonDeclaration>,
++    /// The operator `--generate-overloaded-operators` generated this function
++    /// for, if it did.
++    overloaded_operator: Option<OverloadedOperatorDeclaration>,
+     /// Whether the member function is declared `final`.
+     is_final: bool,
+     /// Which operator the function is, where bindgen names it with an
+@@ -680,6 +684,7 @@ impl AutocxxFuncInfo {
+             volatile,
+             defaulted_parameters,
+             comparison: None,
++            overloaded_operator: None,
+             is_final: false,
+             operator: None,
+         }
+@@ -747,6 +752,13 @@ impl AutocxxFuncInfo {
+         self.comparison.as_ref()
+     }
+ 
++    /// The overloaded operator this function was generated for, if it is one.
++    pub(crate) fn overloaded_operator(
++        &self,
++    ) -> Option<&OverloadedOperatorDeclaration> {
++        self.overloaded_operator.as_ref()
++    }
++
+     /// Whether the member function is declared `final`.
+     pub fn is_final(&self) -> bool {
+         self.is_final
+@@ -971,6 +983,22 @@ impl Function {
+         self.autocxx.comparison()
+     }
+ 
++    /// The overloaded operator `--generate-overloaded-operators` generated
++    /// this function for, if it did.
++    pub fn overloaded_operator(&self) -> Option<OverloadedOperator> {
++        self.autocxx
++            .overloaded_operator()
++            .map(OverloadedOperatorDeclaration::operator)
++    }
++
++    /// What `--generate-overloaded-operators` recorded of the operator it
++    /// generated this function for, if it did.
++    pub(crate) fn overloaded_operator_declaration(
++        &self,
++    ) -> Option<&OverloadedOperatorDeclaration> {
++        self.autocxx.overloaded_operator()
++    }
++
+     /// Whether this member function is declared `final`.
+     pub fn is_final(&self) -> bool {
+         self.autocxx.is_final()
+@@ -1273,6 +1301,7 @@ impl FunctionSig {
+             !(ctx.options().generate_call_operators &&
+                 CallOperator::is_call_operator(cursor)) &&
+             generated_comparison_operator(cursor, ctx).is_none() &&
++            generated_overloaded_operator(cursor, ctx).is_none() &&
+             !ctx.options().represent_cxx_operators
+         {
+             return Err(ParseError::Continue);
+@@ -1583,6 +1612,8 @@ impl ClangSubItemParser for Function {
+         }
+         let comparison_operator =
+             generated_comparison_operator(&cursor, context);
++        let overloaded_operator =
++            generated_overloaded_operator(&cursor, context);
+         let defaulted_non_member = comparison_operator.is_some() &&
+             is_defaulted_non_member(&cursor);
+         // Deleted as written, or defaulted where C++ cannot define it, which
+@@ -1657,6 +1688,10 @@ impl ClangSubItemParser for Function {
+         if let Some(operator) = comparison_operator {
+             name = comparison_function_name(operator).to_owned();
+         }
++        // Any other operator, which is no identifier either.
++        if let Some(operator) = overloaded_operator {
++            name = overloaded_operator_function_name(operator).to_owned();
++        }
+ 
+         if cursor.kind() == CXCursor_Destructor {
+             // Remove the leading `~`. The alternative to this is special-casing
+@@ -1760,6 +1795,9 @@ impl ClangSubItemParser for Function {
+         );
+         autocxx_info.comparison = comparison_operator
+             .map(|operator| ComparisonDeclaration::new(operator, &cursor));
++        autocxx_info.overloaded_operator = overloaded_operator.map(|operator| {
++            OverloadedOperatorDeclaration::new(operator, &cursor)
++        });
+         // Taken where the name was traded for an identifier above, so that a
+         // member declared under that identifier is no operator.
+         autocxx_info.operator = if is_call_operator {
+@@ -2119,3 +2157,330 @@ fn is_defaulted_non_member(cursor: &clang::Cursor) -> bool {
+         cursor.definition().is_none() &&
+         cursor.is_deleted_as_written() == Some(false)
+ }
++
++/// Which overloaded operator a cursor declares, for a function, a member
++/// function or a function template C++ spells `operator` and one of the
++/// operators [`OverloadedOperator`] names. Read off the cursor's own spelling,
++/// which no `ParseCallbacks::generated_name_override` has rewritten, and off
++/// how many operands it takes where the spelling names two operators.
++pub(crate) fn overloaded_operator_of(
++    cursor: &clang::Cursor,
++) -> Option<OverloadedOperator> {
++    let kind = match cursor.kind() {
++        clang_sys::CXCursor_FunctionTemplate => cursor.template_kind(),
++        kind => kind,
++    };
++    if !matches!(
++        kind,
++        clang_sys::CXCursor_FunctionDecl | clang_sys::CXCursor_CXXMethod
++    ) {
++        return None;
++    }
++    let spelling = cursor.spelling();
++    let token = spelling.strip_prefix("operator")?.trim_start();
++    if token.starts_with("\"\"") {
++        return Some(OverloadedOperator::Literal);
++    }
++    // A member's object is its first operand. A static member has none, and
++    // only `new` and `delete`, whose spelling says which they are, may be one.
++    let operands = parameter_count(cursor)? +
++        usize::from(kind == clang_sys::CXCursor_CXXMethod);
++    Some(match (token, operands) {
++        ("+", 1) => OverloadedOperator::Pos,
++        ("+", 2) => OverloadedOperator::Add,
++        ("-", 1) => OverloadedOperator::Neg,
++        ("-", 2) => OverloadedOperator::Sub,
++        ("*", 1) => OverloadedOperator::Deref,
++        ("*", 2) => OverloadedOperator::Mul,
++        ("&", 1) => OverloadedOperator::AddressOf,
++        ("&", 2) => OverloadedOperator::BitAnd,
++        ("++", 1) => OverloadedOperator::PreIncrement,
++        ("++", 2) => OverloadedOperator::PostIncrement,
++        ("--", 1) => OverloadedOperator::PreDecrement,
++        ("--", 2) => OverloadedOperator::PostDecrement,
++        ("+" | "-" | "*" | "&" | "++" | "--", _) => return None,
++        ("/", _) => OverloadedOperator::Div,
++        ("%", _) => OverloadedOperator::Rem,
++        ("|", _) => OverloadedOperator::BitOr,
++        ("^", _) => OverloadedOperator::BitXor,
++        ("<<", _) => OverloadedOperator::Shl,
++        (">>", _) => OverloadedOperator::Shr,
++        ("+=", _) => OverloadedOperator::AddAssign,
++        ("-=", _) => OverloadedOperator::SubAssign,
++        ("*=", _) => OverloadedOperator::MulAssign,
++        ("/=", _) => OverloadedOperator::DivAssign,
++        ("%=", _) => OverloadedOperator::RemAssign,
++        ("&=", _) => OverloadedOperator::BitAndAssign,
++        ("|=", _) => OverloadedOperator::BitOrAssign,
++        ("^=", _) => OverloadedOperator::BitXorAssign,
++        ("<<=", _) => OverloadedOperator::ShlAssign,
++        (">>=", _) => OverloadedOperator::ShrAssign,
++        ("!", _) => OverloadedOperator::Not,
++        ("~", _) => OverloadedOperator::Complement,
++        ("[]", _) => OverloadedOperator::Subscript,
++        ("->", _) => OverloadedOperator::Arrow,
++        ("->*", _) => OverloadedOperator::ArrowStar,
++        (",", _) => OverloadedOperator::Comma,
++        ("&&", _) => OverloadedOperator::LogicalAnd,
++        ("||", _) => OverloadedOperator::LogicalOr,
++        ("new", _) => OverloadedOperator::New,
++        ("new[]", _) => OverloadedOperator::NewArray,
++        ("delete", _) => OverloadedOperator::Delete,
++        ("delete[]", _) => OverloadedOperator::DeleteArray,
++        ("co_await", _) => OverloadedOperator::CoAwait,
++        _ => return None,
++    })
++}
++
++/// How many parameters a function or function template declares. libclang
++/// counts no arguments for a template, so its parameter declarations are
++/// counted instead.
++fn parameter_count(cursor: &clang::Cursor) -> Option<usize> {
++    if cursor.kind() == clang_sys::CXCursor_FunctionTemplate {
++        return Some(
++            cursor
++                .collect_children()
++                .iter()
++                .filter(|child| child.kind() == clang_sys::CXCursor_ParmDecl)
++                .count(),
++        );
++    }
++    cursor.args().map(|args| args.len())
++}
++
++/// The operator `--generate-overloaded-operators` generates a function for
++/// `cursor` as, if it generates one: a member, a literal operator, or another
++/// non-member one of whose first two parameters is a class or an
++/// enumeration, by value or by reference. Never a template.
++pub(crate) fn generated_overloaded_operator(
++    cursor: &clang::Cursor,
++    ctx: &BindgenContext,
++) -> Option<OverloadedOperator> {
++    if !ctx.options().generate_overloaded_operators ||
++        cursor.kind() == clang_sys::CXCursor_FunctionTemplate
++    {
++        return None;
++    }
++    let operator = overloaded_operator_of(cursor)?;
++    if cursor.kind() == clang_sys::CXCursor_FunctionDecl &&
++        operator != OverloadedOperator::Literal &&
++        !operator_takes_class_or_enum(cursor)
++    {
++        return None;
++    }
++    Some(operator)
++}
++
++/// Whether one of a non-member operator's first two parameters is a class
++/// or an enumeration, by value or by reference: the shape a consumer can make
++/// a method of that class, or tell the reader about with that enumeration.
++pub(crate) fn operator_takes_class_or_enum(cursor: &clang::Cursor) -> bool {
++    (0..2).any(|index| {
++        parameter_class(cursor, index).is_some() ||
++            cursor
++                .cur_type()
++                .args()
++                .and_then(|parameters| parameters.into_iter().nth(index))
++                .is_some_and(|parameter| {
++                    without_reference(parameter.canonical_type()).kind() ==
++                        clang_sys::CXType_Enum
++                })
++    })
++}
++
++/// The declaration of the class a function's parameter is, by value or by
++/// reference, through any `const` and alias.
++fn parameter_class(
++    cursor: &clang::Cursor,
++    index: usize,
++) -> Option<clang::Cursor> {
++    let parameter = cursor.cur_type().args()?.into_iter().nth(index)?;
++    let parameter = without_reference(parameter.canonical_type());
++    (parameter.kind() == clang_sys::CXType_Record)
++        .then(|| parameter.declaration().canonical())
++}
++
++/// The type a reference refers to, canonical, or the type itself.
++fn without_reference(ty: clang::Type) -> clang::Type {
++    match ty.kind() {
++        clang_sys::CXType_LValueReference |
++        clang_sys::CXType_RValueReference => ty
++            .pointee_type()
++            .map_or(ty, |referent| referent.canonical_type()),
++        _ => ty,
++    }
++}
++
++/// An overloaded operator declaration, as `--generate-overloaded-operators`
++/// records it: which operator it is, whether it is a member, the USR of the
++/// function, the type of each operand, a member's object first, and the USRs
++/// of the classes its operands are and of the class a friend is declared in.
++///
++/// What a call written as the operator expression may find besides the
++/// function is answered from these once every declaration has been parsed;
++/// see [`BindgenContext::overloaded_operator_function`].
++#[derive(Debug, Clone)]
++pub(crate) struct OverloadedOperatorDeclaration {
++    operator: OverloadedOperator,
++    member: bool,
++    consteval: bool,
++    function: Option<String>,
++    operands: Vec<String>,
++    operand_classes: Vec<String>,
++    declaring_class: Option<String>,
++}
++
++impl OverloadedOperatorDeclaration {
++    /// Read one off a cursor C++ spells as an overloaded operator.
++    pub(crate) fn new(
++        operator: OverloadedOperator,
++        cursor: &clang::Cursor,
++    ) -> Self {
++        let member = cursor.kind() == clang_sys::CXCursor_CXXMethod;
++        let object = (member && !cursor.method_is_static())
++            .then(|| cursor.semantic_parent().cur_type().canonical_type());
++        let operands: Vec<clang::Type> = object
++            .into_iter()
++            .chain(
++                cursor
++                    .cur_type()
++                    .args()
++                    .unwrap_or_default()
++                    .into_iter()
++                    .map(|ty| without_reference(ty.canonical_type())),
++            )
++            .collect();
++        let declaring_class = if member {
++            cursor.semantic_parent().canonical().usr()
++        } else {
++            let parent = cursor.lexical_parent();
++            matches!(
++                parent.kind(),
++                clang_sys::CXCursor_ClassDecl |
++                    clang_sys::CXCursor_StructDecl |
++                    clang_sys::CXCursor_UnionDecl
++            )
++            .then(|| parent.canonical().usr())
++            .flatten()
++        };
++        Self {
++            operator,
++            member,
++            consteval: crate::codegen::utils::is_consteval(cursor),
++            function: cursor.usr(),
++            operands: operands.iter().map(operand_key).collect(),
++            operand_classes: operands
++                .iter()
++                .filter(|ty| ty.kind() == clang_sys::CXType_Record)
++                .filter_map(|ty| ty.declaration().canonical().usr())
++                .collect(),
++            declaring_class,
++        }
++    }
++
++    /// Which operator it is.
++    pub(crate) fn operator(&self) -> OverloadedOperator {
++        self.operator
++    }
++
++    /// Whether it is a member function.
++    pub(crate) fn is_member(&self) -> bool {
++        self.member
++    }
++
++    /// Whether it is `consteval`, or may be; see
++    /// [`crate::codegen::utils::is_consteval`].
++    pub(crate) fn is_consteval(&self) -> bool {
++        self.consteval
++    }
++
++    /// The function's USR, where libclang gives one.
++    pub(crate) fn function(&self) -> Option<&str> {
++        self.function.as_deref()
++    }
++
++    /// The type of each operand, a member's object first, without reference
++    /// or `const`: what tells two declarations of one operator apart to the
++    /// operator expression.
++    pub(crate) fn operands(&self) -> &[String] {
++        &self.operands
++    }
++
++    /// Whether a class one of its operands is declares it, as a member or as
++    /// a friend.
++    pub(crate) fn declared_in_operand_class(&self) -> bool {
++        self.declaring_class
++            .as_ref()
++            .is_some_and(|class| self.operand_classes.contains(class))
++    }
++}
++
++/// An operand's type without `const`, for telling declarations apart: a
++/// class by its USR, anything else by its canonical spelling.
++fn operand_key(ty: &clang::Type) -> String {
++    if ty.kind() == clang_sys::CXType_Record {
++        if let Some(usr) = ty.declaration().canonical().usr() {
++            return usr;
++        }
++    }
++    let spelling = ty.spelling();
++    let spelling = spelling.strip_prefix("const ").unwrap_or(&spelling);
++    spelling.strip_suffix(" const").unwrap_or(spelling).to_owned()
++}
++
++/// The name an overloaded operator is generated under: a reserved
++/// identifier, with two underscores, so that no function C++ names - and so
++/// no number overloads of one are given - depends on whether overloaded
++/// operators are generated.
++pub(crate) fn overloaded_operator_function_name(
++    operator: OverloadedOperator,
++) -> &'static str {
++    match operator {
++        OverloadedOperator::Add => "__bindgen_operator_add",
++        OverloadedOperator::Sub => "__bindgen_operator_sub",
++        OverloadedOperator::Mul => "__bindgen_operator_mul",
++        OverloadedOperator::Div => "__bindgen_operator_div",
++        OverloadedOperator::Rem => "__bindgen_operator_rem",
++        OverloadedOperator::BitAnd => "__bindgen_operator_bitand",
++        OverloadedOperator::BitOr => "__bindgen_operator_bitor",
++        OverloadedOperator::BitXor => "__bindgen_operator_bitxor",
++        OverloadedOperator::Shl => "__bindgen_operator_shl",
++        OverloadedOperator::Shr => "__bindgen_operator_shr",
++        OverloadedOperator::AddAssign => "__bindgen_operator_add_assign",
++        OverloadedOperator::SubAssign => "__bindgen_operator_sub_assign",
++        OverloadedOperator::MulAssign => "__bindgen_operator_mul_assign",
++        OverloadedOperator::DivAssign => "__bindgen_operator_div_assign",
++        OverloadedOperator::RemAssign => "__bindgen_operator_rem_assign",
++        OverloadedOperator::BitAndAssign => "__bindgen_operator_bitand_assign",
++        OverloadedOperator::BitOrAssign => "__bindgen_operator_bitor_assign",
++        OverloadedOperator::BitXorAssign => "__bindgen_operator_bitxor_assign",
++        OverloadedOperator::ShlAssign => "__bindgen_operator_shl_assign",
++        OverloadedOperator::ShrAssign => "__bindgen_operator_shr_assign",
++        OverloadedOperator::Neg => "__bindgen_operator_neg",
++        OverloadedOperator::Pos => "__bindgen_operator_pos",
++        OverloadedOperator::Not => "__bindgen_operator_not",
++        OverloadedOperator::Complement => "__bindgen_operator_complement",
++        OverloadedOperator::Deref => "__bindgen_operator_deref",
++        OverloadedOperator::AddressOf => "__bindgen_operator_address_of",
++        OverloadedOperator::PreIncrement => "__bindgen_operator_pre_increment",
++        OverloadedOperator::PreDecrement => "__bindgen_operator_pre_decrement",
++        OverloadedOperator::PostIncrement => {
++            "__bindgen_operator_post_increment"
++        }
++        OverloadedOperator::PostDecrement => {
++            "__bindgen_operator_post_decrement"
++        }
++        OverloadedOperator::Subscript => "__bindgen_operator_subscript",
++        OverloadedOperator::Arrow => "__bindgen_operator_arrow",
++        OverloadedOperator::ArrowStar => "__bindgen_operator_arrow_star",
++        OverloadedOperator::Comma => "__bindgen_operator_comma",
++        OverloadedOperator::LogicalAnd => "__bindgen_operator_logical_and",
++        OverloadedOperator::LogicalOr => "__bindgen_operator_logical_or",
++        OverloadedOperator::New => "__bindgen_operator_new",
++        OverloadedOperator::NewArray => "__bindgen_operator_new_array",
++        OverloadedOperator::Delete => "__bindgen_operator_delete",
++        OverloadedOperator::DeleteArray => "__bindgen_operator_delete_array",
++        OverloadedOperator::Literal => "__bindgen_operator_literal",
++        OverloadedOperator::CoAwait => "__bindgen_operator_co_await",
++    }
++}
+diff --git a/lib.rs b/lib.rs
+index 42e1fd4..7342c76 100644
+--- a/lib.rs
++++ b/lib.rs
+@@ -1136,6 +1136,7 @@ fn parse_one(
+     // nothing at all.
+     ctx.note_comparison_operator(&cursor);
+     ctx.note_comparison_declaration(&cursor, true);
++    ctx.note_overloaded_operator_declaration(&cursor, true);
+ 
+     match Item::parse(cursor, parent, ctx) {
+         Ok(..) => {}
+diff --git a/options/cli.rs b/options/cli.rs
+index 0967235..d70f9d1 100644
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -500,6 +500,10 @@ struct BindgenCommand {
+     /// Generate a method or function for each comparison operator.
+     #[arg(long)]
+     generate_comparison_operators: bool,
++    /// Generate a method or function for each overloaded operator which is not
++    /// a comparison, a call operator, an assignment or a conversion function.
++    #[arg(long)]
++    generate_overloaded_operators: bool,
+     /// Report every namespace-scope function, function template and
+     /// using-declaration through `ParseCallbacks`.
+     #[arg(long)]
+@@ -773,6 +777,7 @@ where
+         report_call_operators,
+         report_comparison_operators,
+         generate_comparison_operators,
++        generate_overloaded_operators,
+         report_namespace_scope_overload_set_members,
+         report_standard_functor_specializations,
+         use_specific_virtual_function_receiver,
+@@ -1104,6 +1109,7 @@ where
+             report_call_operators,
+             report_comparison_operators,
+             generate_comparison_operators,
++            generate_overloaded_operators,
+             report_namespace_scope_overload_set_members,
+             report_standard_functor_specializations,
+             use_specific_virtual_function_receiver,
+diff --git a/options/mod.rs b/options/mod.rs
+index 16bbe4c..207627a 100644
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -423,6 +423,47 @@ options! {
+         as_args: "--generate-comparison-operators",
+     },
+ 
++    /// Generate a method or function for each overloaded operator other than
++    /// a comparison, a call operator, an assignment and a conversion function,
++    /// which `Function::parse` otherwise declines for want of a name to
++    /// generate it under. Each is named `__bindgen_operator_` and the
++    /// operator's name in [`OverloadedOperator`], `__bindgen_operator_add`
++    /// for binary `operator+`, numbered as overloads are, and reported
++    /// through [`ParseCallbacks::denote_overloaded_operator_function`], with
++    /// what a call written as the operator expression may find besides it.
++    ///
++    /// A member of a class which is not a template is generated as any member
++    /// function is. A non-member, declared at namespace scope or as a friend in
++    /// a class which is not a template, is generated where one of its first two
++    /// parameters is a class, by value or by reference, and a literal operator
++    /// always. With an allowlist, such a non-member is allowlisted where each
++    /// of its parameters and its return type is a builtin type or an
++    /// allowlisted item.
++    ///
++    /// An operator template, and an operator a class template declares, is not
++    /// generated. Each one a class declares, as a member or as a friend, is
++    /// reported through
++    /// [`ParseCallbacks::denote_ungenerated_overloaded_operator`], with any
++    /// other it declares which was declined.
++    ///
++    /// [`OverloadedOperator`]: callbacks::OverloadedOperator
++    /// [`ParseCallbacks::denote_overloaded_operator_function`]:
++    ///     callbacks::ParseCallbacks::denote_overloaded_operator_function
++    /// [`ParseCallbacks::denote_ungenerated_overloaded_operator`]:
++    ///     callbacks::ParseCallbacks::denote_ungenerated_overloaded_operator
++    generate_overloaded_operators: bool {
++        methods: {
++            /// If this is true, generate a method or function for each
++            /// overloaded operator which is not a comparison, a call operator,
++            /// an assignment or a conversion function.
++            pub fn generate_overloaded_operators(mut self, doit: bool) -> Builder {
++                self.options.generate_overloaded_operators = doit;
++                self
++            }
++        },
++        as_args: "--generate-overloaded-operators",
++    },
++
+     /// Report every namespace-scope function, function template and
+     /// using-declaration through
+     /// [`ParseCallbacks::denote_namespace_scope_overload_set_member`].
