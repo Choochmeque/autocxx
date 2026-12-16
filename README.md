@@ -55,7 +55,6 @@ Install `libclang` (autocxx uses it to parse your headers), then add the depende
 ```sh
 cargo add autocxx cxx
 cargo add --build autocxx-build
-cargo add --build miette@7 --features fancy
 ```
 
 Or write them into `Cargo.toml` yourself:
@@ -67,21 +66,19 @@ cxx = "1.0"
 
 [build-dependencies]
 autocxx-build = "0.32.0"
-miette = { version = "7", features = ["fancy"] }
 ```
-
-`miette` prints autocxx's build errors with the source they point at. It is optional: without it, return another error type such as `Box<dyn std::error::Error>` from `build.rs`.
 
 `build.rs`, which generates the bindings and compiles the C++ side:
 
 ```rust,ignore
-fn main() -> miette::Result<()> {
-    let mut b = autocxx_build::Builder::new("src/main.rs", ["src"]).build()?;
+fn main() {
+    let mut b = autocxx_build::Builder::new("src/main.rs", ["src"]).expect_build();
     b.std("c++17").compile("my-crate");
     println!("cargo:rerun-if-changed=src/main.rs");
-    Ok(())
 }
 ```
+
+If autocxx cannot generate the bindings, `expect_build` stops the build and prints the error with the source it points at.
 
 Then put an `include_cpp!` block in your Rust source, as in the example above. The headers it includes must be in the directories passed to `Builder::new`. The [tutorial](https://autocxx.dev/tutorial.html) covers the full setup, including linking against an existing C++ library. For builds without Cargo, use the standalone generator `autocxx-gen`.
 

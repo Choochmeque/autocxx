@@ -24,25 +24,24 @@ cxx = "1.0"
 
 [build-dependencies]
 autocxx-build = "0.32.0"
-miette = { version = "7", features = ["fancy"] } # optional but gives nicer error messages!
 ```
 
 Now, add a `build.rs` next to your `Cargo.toml` (this is a standard `cargo` [build script](https://doc.rust-lang.org/cargo/reference/build-scripts.html)). This is where you need your include path:
 
 ```rust,ignore
-fn main() -> miette::Result<()> {
+fn main() {
     let include_path = std::path::PathBuf::from("src");
 
     // This assumes all your C++ bindings are in main.rs
-    let mut b = autocxx_build::Builder::new("src/main.rs", &[&include_path]).build()?;
+    let mut b = autocxx_build::Builder::new("src/main.rs", &[&include_path]).expect_build();
     b.std("c++17")
      .compile("autocxx-demo"); // arbitrary library name, pick anything
 
     // Add instructions to link to any C++ libraries you need.
-
-    Ok(())
 }
 ```
+
+If autocxx cannot generate the bindings, `expect_build` stops the build and prints the error with the source it points at.
 
 See [the standard cargo build script output mechanisms for how you can direct Rust to link against pre-existing libraries](https://doc.rust-lang.org/cargo/reference/build-scripts.html#outputs-of-the-build-script), and see the [building section of this book for more details about build options - for example, enabling C++17](building.md).
 

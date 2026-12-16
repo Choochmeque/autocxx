@@ -364,7 +364,8 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// The error type returned by this function supports [`miette::Diagnostic`],
     /// so if you use the `miette` crate and its `fancy` feature, then simply
     /// return a `miette::Result` from your main function, you should get nicely
-    /// printed diagnostics.
+    /// printed diagnostics. [`expect_build`] prints them without a
+    /// `miette::Result`.
     ///
     /// As this is a [`cc::Build`] there are lots of options you can apply to
     /// the resulting options, but please bear in mind that these only apply
@@ -388,6 +389,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// last two are [`BuilderError::UnableToCreateDirectory`].
     ///
     /// [`custom_gendir`]: Self::custom_gendir
+    /// [`expect_build`]: Self::expect_build
     pub fn build(self) -> Result<BuilderBuild, BuilderError> {
         self.build_listing_files().map(|r| r.0)
     }

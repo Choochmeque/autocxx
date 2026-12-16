@@ -11,13 +11,49 @@ fn main() {
     let path = std::path::PathBuf::from("src"); // include path
     let mut b = autocxx_build::Builder::new("src/main.rs", &[&path])
         .extra_clang_args(&["-std=c++17"])
-        .build()
-        .unwrap();
+        .expect_build();
     b.std("c++17") // cc picks the separator per compiler: `-std=c++17`, or `-std:c++17` for cl
         .compile("autocxx-demo"); // arbitrary library name, pick anything
     // Add instructions to link to any C++ libraries you need.
 }
 ```
+
+## Build errors
+
+When autocxx cannot generate the bindings, `expect_build` writes the error to the build script's stderr and ends it with exit status 1. Cargo then stops the build and shows that output. The error is drawn with the source it points into and the offending span marked:
+
+```text
+Error:   × the include_cpp! macro couldn't be expanded into Rust bindings to C++:
+  │ expected string literal
+   ╭─[5:15]
+ 4 │     safety!(unsafe_ffi)
+ 5 │     generate!(give_int)
+   ·               ────┬───
+   ·                   ╰── error here
+ 6 │ }
+   ╰────
+```
+
+That drawing comes from the `fancy` feature of `autocxx-build`, which is on by default. Without it the same error is written as plain text naming the line and column. Your build then compiles about forty fewer crates:
+
+```toml
+[build-dependencies]
+autocxx-build = { version = "0.32.0", default-features = false }
+```
+
+To handle the error yourself, call `build` instead, which returns it. Its type implements `miette::Diagnostic`. Since `autocxx-build` re-exports `miette` a build script can still return a `miette::Result` with no dependency of its own:
+
+```rust,ignore
+fn main() -> autocxx_build::miette::Result<()> {
+    let mut b = autocxx_build::Builder::new("src/main.rs", ["src"]).build()?;
+    b.std("c++17").compile("autocxx-demo");
+    Ok(())
+}
+```
+
+### Upgrading from `miette::Result`
+
+A `build.rs` written for an earlier autocxx returns `miette::Result<()>` and lists `miette` with its `fancy` feature among its build dependencies. That still works unchanged. To drop the dependency, replace `.build()?` with `.expect_build()`, remove the `Ok(())` and the return type from `main` and delete the `miette` line from `[build-dependencies]`. To keep returning a `miette::Result` without the dependency, name it `autocxx_build::miette::Result` instead.
 
 ## Rebuilding
 
@@ -129,8 +165,7 @@ What `autocxx` does *not* do is change which declarations the parse sees, so a s
 ```rust,ignore
 let mut b = autocxx_build::Builder::new("src/main.rs", &[&path])
     .extra_clang_args(&["-std=c++14"])
-    .build()
-    .unwrap();
+    .expect_build();
 b.std("c++14").compile("autocxx-demo");
 ```
 
