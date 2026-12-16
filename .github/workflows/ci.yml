@@ -43,6 +43,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: bash .github/ci/test-shard-selftest.sh
       - run: bash .github/ci/gate-selftest.sh
+      - run: bash .github/ci/red-alarm-selftest.sh
 
   test:
     name: Test ${{matrix.name || format('Rust {0}', matrix.rust)}}${{matrix.shards && format(' ({0}/{1})', matrix.shard, matrix.shards) || ''}}
@@ -597,4 +598,18 @@ jobs:
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[]' > "$RUNNER_TEMP/jobs.jsonl"
           bash .github/ci/gate.sh .github/workflows/ci.yml ci-passed --jobs "$RUNNER_TEMP/jobs.jsonl" \
-            ${MAY_SKIP:+--may-skip "$MAY_SKIP"}
+            --exclude red-alarm ${MAY_SKIP:+--may-skip "$MAY_SKIP"}
+
+  # Opens an issue while scheduled or main runs are red and closes it on the
+  # next green one. Manual and pull request runs are watched by whoever
+  # started them.
+  red-alarm:
+    needs: [ci-passed]
+    if: always() && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/red-alarm.yml
+    with:
+      workflow-name: ${{ github.workflow }}
+      result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'skipped') && 'skipped' || 'success' }}

@@ -1,0 +1,41 @@
+# Keeps one open issue per workflow while its scheduled or main runs are red:
+# a failure opens it or comments on it, the next success closes it. Called as
+# the last job of the scheduled workflows and of the book's; see
+# .github/ci/red-alarm.sh.
+name: Red alarm
+
+on:
+  workflow_call:
+    inputs:
+      result:
+        description: success, failure, cancelled or skipped.
+        type: string
+        required: true
+      workflow-name:
+        description: The caller's name, for the issue title.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  alarm:
+    name: Report
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ inputs.result }}
+          WORKFLOW_NAME: ${{ inputs.workflow-name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT_NAME: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: bash .github/ci/red-alarm.sh

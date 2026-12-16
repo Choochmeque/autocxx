@@ -173,9 +173,9 @@ printf '%s' "$needs" | jq -c 'keys[] | {name: ., status: "completed", conclusion
 NEEDS=$needs GITHUB_STEP_SUMMARY='' bash "$here/gate.sh" "$real" ci-passed --jobs "$work/jobs.real" --exclude red-alarm > "$work/out" 2>&1
 check "the real ci.yml passes with every job succeeding" "$?" 0
 check "and counts every job" "$(grep -c "^All $(printf "%s" "$needs" | jq length) jobs ci-passed needs" "$work/out")" 1
-check "the real ci.yml shows at least 14 jobs" \
-    "$([ "$(printf '%s\n' "$real_ids" | grep -c .)" -ge 14 ] && echo yes)" yes
-for id in ci-passed test public-api; do
+check "the real ci.yml shows at least 15 jobs" \
+    "$([ "$(printf '%s\n' "$real_ids" | grep -c .)" -ge 15 ] && echo yes)" yes
+for id in ci-passed red-alarm test public-api; do
     check "the real ci.yml has $id" "$(printf "%s\n" "$real_ids" | grep -c -x -e "$id")" 1
 done
 NEEDS=$(printf '%s' "$needs" | jq -c 'del(.doc)') GITHUB_STEP_SUMMARY='' \
