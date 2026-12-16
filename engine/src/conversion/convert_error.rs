@@ -687,6 +687,22 @@ pub enum ConvertErrorFromCpp {
     ComparisonOperatorInexact(String),
     #[error("C++ declares a three-way comparison operator, operator<=>, here, which autocxx does not bind. The comparison operators C++ declares beside it are bound, as operator_eq, operator_lt and the like; C++20 rewrites the others from operator<=>, and autocxx does not.")]
     ThreeWayComparisonOperator,
+    #[error("C++ declares {operator} here, which autocxx does not bind: {reason}")]
+    OperatorRefused {
+        operator: String,
+        reason: crate::cpp_operators::OperatorRefusal,
+    },
+    #[error("C++ declares {operator} here, which autocxx cannot bind: {reason}")]
+    OperatorWithheld {
+        operator: String,
+        reason: crate::cpp_operators::OperatorWithheld,
+    },
+    #[error(
+        "autocxx calls an operator through a pointer of its exact type, and cannot here: {0}."
+    )]
+    OperatorInexact(String),
+    #[error("autocxx does not let a Rust subclass override an operator: the C++ peer class would have to declare it under its C++ name, `operator+` or the like, which autocxx does not write. The subclass gets no override for it, and the superclass's own implementation stands where it has one.")]
+    OverrideOfOperator,
     #[error("autocxx does not let a Rust subclass override a comparison operator: the C++ peer class would have to declare it under its C++ name, `operator==` or the like, which autocxx does not write. The subclass gets no override for it, and the superclass's own implementation stands where it has one.")]
     OverrideOfComparisonOperator,
     #[error("This member function of a class template has a signature which mentions a template parameter, and bindgen reports nothing about a specialization, so autocxx has no way to know what that parameter became in this instantiation. Only the members whose signatures mention no template parameter can be generated for an instantiation. See https://github.com/google/autocxx/issues/723.")]

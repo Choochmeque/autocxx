@@ -3554,6 +3554,7 @@ mod tests {
             },
             underlying,
             layout: None,
+            aliases: Vec::new(),
         }
     }
 

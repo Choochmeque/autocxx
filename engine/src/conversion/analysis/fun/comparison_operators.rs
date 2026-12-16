@@ -17,6 +17,7 @@ use crate::conversion::api::{Api, ApiName, Provenance};
 use crate::conversion::apivec::ApiVec;
 use crate::conversion::generated_names;
 use crate::conversion::type_helpers::{ptr_is_mut, unwrap_const};
+use crate::cpp_operators::CppOperator;
 use crate::minisyn::FnArg;
 use crate::parse_callbacks::ParseCallbackResults;
 use crate::types::{make_ident, QualifiedName};
@@ -24,6 +25,7 @@ use crate::types::{make_ident, QualifiedName};
 use super::function_wrapper::{
     CppFunctionBody, CppFunctionKind, NonMemberComparisonCall, NonMemberComparisonRefusal,
 };
+use super::overloaded_operators;
 use super::signature_check::receiver_class;
 
 /// Make each non-member comparison operator bindgen generated a method of the
@@ -51,6 +53,13 @@ pub(super) fn attach_non_member_comparison_operators(
             _ => None,
         })
         .collect();
+    let enums: HashSet<QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Enum { name, .. } => Some(name.name.clone()),
+            _ => None,
+        })
+        .collect();
     let mut taken: HashSet<QualifiedName> = apis.iter().map(|api| api.name().clone()).collect();
     let mut results = ApiVec::new();
     for api in apis.into_iter() {
@@ -65,16 +74,41 @@ pub(super) fn attach_non_member_comparison_operators(
         };
         // A member has a `this`, whether or not bindgen put it in an `impl`
         // block, which it does not for a virtual one.
-        let Some(operator) = fun
-            .comparison_operator
-            .filter(|_| receiver_class(&fun).is_none())
-        else {
+        let Some(operator) = fun.operator.filter(|_| receiver_class(&fun).is_none()) else {
+            if let Some(CppOperator::Overloaded(operator)) = fun.operator {
+                overloaded_operators::prepare_member(
+                    &mut fun,
+                    operator,
+                    &name,
+                    parse_callback_results,
+                );
+            }
             results.push(Api::Function {
                 name,
                 fun,
                 analysis,
             });
             continue;
+        };
+        let operator = match operator {
+            CppOperator::Comparison(operator) => operator,
+            CppOperator::Overloaded(operator) => {
+                let (name, fun) = overloaded_operators::attach(
+                    name,
+                    fun,
+                    operator,
+                    &classes,
+                    &enums,
+                    &mut taken,
+                    parse_callback_results,
+                );
+                results.push(Api::Function {
+                    name,
+                    fun,
+                    analysis,
+                });
+                continue;
+            }
         };
         let Some(first) = fun.inputs.first().and_then(|first| receiver(&first.0)) else {
             continue;
@@ -112,9 +146,11 @@ pub(super) fn attach_non_member_comparison_operators(
             (OperandCategory::LvalueReference, _) => {
                 NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::Contested)
             }
-            (OperandCategory::Other, _) => NonMemberComparisonCall::Withheld(
-                NonMemberComparisonRefusal::FirstOperandNotAnLvalueReference,
-            ),
+            (OperandCategory::ByValue | OperandCategory::RvalueReference, _) => {
+                NonMemberComparisonCall::Withheld(
+                    NonMemberComparisonRefusal::FirstOperandNotAnLvalueReference,
+                )
+            }
         };
         let stem =
             generated_names::member_item(class_name.get_final_item(), &fun.ident.to_string());
@@ -151,20 +187,20 @@ pub(super) fn attach_non_member_comparison_operators(
     results
 }
 
-/// How a comparison operator's first parameter takes its class.
-#[derive(Clone, Copy)]
-enum OperandCategory {
+/// How an operator's operand takes its class.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OperandCategory {
     LvalueReference,
-    /// By value or by rvalue reference.
-    Other,
+    RvalueReference,
+    ByValue,
 }
 
-/// A comparison operator's first parameter, as the receiver of a method.
-struct FirstOperand {
-    class: TypePath,
-    category: OperandCategory,
+/// An operator's operand, as the receiver of a method.
+pub(super) struct FirstOperand {
+    pub(super) class: TypePath,
+    pub(super) category: OperandCategory,
     /// The `this` parameter a method of the class takes in its place.
-    this: syn::FnArg,
+    pub(super) this: syn::FnArg,
 }
 
 /// The class a comparison operator's first parameter is, by value or by
@@ -172,7 +208,7 @@ struct FirstOperand {
 /// through a pointer to `const` for a parameter by `const` reference or by
 /// value, a pointer to mutable for any other reference. `None` for anything
 /// else.
-fn receiver(first: &syn::FnArg) -> Option<FirstOperand> {
+pub(super) fn receiver(first: &syn::FnArg) -> Option<FirstOperand> {
     let syn::FnArg::Typed(pt) = first else {
         return None;
     };
@@ -199,11 +235,11 @@ fn receiver(first: &syn::FnArg) -> Option<FirstOperand> {
         let category = if last.ident == "__bindgen_marker_Reference" {
             OperandCategory::LvalueReference
         } else {
-            OperandCategory::Other
+            OperandCategory::RvalueReference
         };
         (class.clone(), ptr_is_mut(&ptr.mutability), category)
     } else {
-        (typ.clone(), false, OperandCategory::Other)
+        (typ.clone(), false, OperandCategory::ByValue)
     };
     if class
         .path

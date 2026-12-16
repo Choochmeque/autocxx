@@ -30,7 +30,7 @@ use crate::{
         ConvertErrorFromCpp, CppEffectiveName,
     },
     minisyn::FnArg,
-    parse_callbacks::{comparison_operator_cpp_name, CppOriginalName},
+    parse_callbacks::CppOriginalName,
 };
 use crate::{
     conversion::{api::Api, apivec::ApiVec},
@@ -66,8 +66,8 @@ impl Signature {
             // called too.
             name: if fun.is_call_operator {
                 CppEffectiveName::of_call_operator()
-            } else if let Some(operator) = fun.comparison_operator {
-                CppEffectiveName::of_comparison_operator(operator)
+            } else if let Some(operator) = fun.operator {
+                CppEffectiveName::of_operator(operator)
             } else {
                 name.cpp_name()
             },
@@ -490,9 +490,7 @@ pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
             // is a method only so that it counts toward the class being
             // abstract. It gets no note, nothing generated outside the class
             // being able to name it.
-            if (fun.conversion_target.is_some()
-                || fun.is_call_operator
-                || fun.comparison_operator.is_some())
+            if (fun.conversion_target.is_some() || fun.is_call_operator || fun.operator.is_some())
                 && !matches!(fun.cpp_vis, CppVisibility::Public)
                 && analysis.ignore_reason.is_err()
             {
@@ -518,11 +516,16 @@ pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
             // So does a comparison operator's, which bindgen names for its
             // comparison; one withheld for its name says so already.
             if let (Some(operator), Err(ConvertErrorWithContext(err, _))) =
-                (fun.comparison_operator, &mut analysis.ignore_reason)
+                (fun.operator, &mut analysis.ignore_reason)
             {
-                if !matches!(err, ConvertErrorFromCpp::ComparisonOperatorNameTaken { .. }) {
+                if !matches!(
+                    err,
+                    ConvertErrorFromCpp::ComparisonOperatorNameTaken { .. }
+                        | ConvertErrorFromCpp::OperatorRefused { .. }
+                        | ConvertErrorFromCpp::OperatorWithheld { .. }
+                ) {
                     *err = ConvertErrorFromCpp::ComparisonOperatorNotBound {
-                        operator: comparison_operator_cpp_name(operator).to_string(),
+                        operator: operator.cpp_name().to_string(),
                         reason: Box::new(err.clone()),
                     };
                 }
