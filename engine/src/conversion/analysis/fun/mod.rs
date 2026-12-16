@@ -1835,8 +1835,9 @@ impl<'a> FnAnalyzer<'a> {
         kind: &FnKind,
         diagnostic_name: &QualifiedName,
         members: &[String],
+        declaring_base: Option<&QualifiedName>,
     ) -> BorrowSourceMatch {
-        let found = self.borrow_source_named(kind, diagnostic_name, members);
+        let found = self.borrow_source_named(kind, diagnostic_name, members, declaring_base);
         if self.config.unsafe_policy.requires_cpprefs() {
             return BorrowSourceMatch::None;
         }
@@ -1844,12 +1845,15 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// The directives which name this function, whatever is then done with
-    /// them. See [`Self::borrow_source_by_directive`].
+    /// them. See [`Self::borrow_source_by_directive`]. A member imported from
+    /// `declaring_base` is named under the base's spellings too, which are the
+    /// ones its C++ author wrote.
     fn borrow_source_named(
         &self,
         kind: &FnKind,
         diagnostic_name: &QualifiedName,
         members: &[String],
+        declaring_base: Option<&QualifiedName>,
     ) -> BorrowSourceMatch {
         let impl_for = match kind {
             FnKind::Function => None,
@@ -1867,9 +1871,12 @@ impl<'a> FnAnalyzer<'a> {
             return self.config.borrow_source(&diagnostic_name.to_cpp_name());
         };
         let mut found = BorrowSourceMatch::None;
-        let spellings = self
-            .nested_cpp_names
-            .spellings(impl_for)
+        let base_names = declaring_base.into_iter().flat_map(|base| {
+            std::iter::once(base).chain(self.concrete_type_aliases.get(base).into_iter().flatten())
+        });
+        let spellings = std::iter::once(impl_for)
+            .chain(base_names)
+            .flat_map(|class| self.nested_cpp_names.spellings(class))
             .flat_map(|spelling| {
                 members
                     .iter()
@@ -1894,6 +1901,36 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
         found
+    }
+
+    /// The base class a member imported from a base was declared in, and its
+    /// C++ name there, where `fun` is such a member.
+    fn declaring_base<'f>(
+        &'f self,
+        name: &ApiName,
+        fun: &'f FuncToConvert,
+    ) -> Option<(&'f QualifiedName, &'f CppEffectiveName)> {
+        match &fun.synthetic_cpp {
+            Some((
+                CppFunctionBody::BaseClassMethodCall { base, method, .. }
+                | CppFunctionBody::InheritedOverloadCall { base, method, .. },
+                _,
+            )) => Some((base, method)),
+            // A static member a class inherits from an instantiation, which is
+            // called there.
+            Some((CppFunctionBody::InstantiationMemberCall { class, method, .. }, _))
+                if fun.self_ty.as_ref() != Some(class) =>
+            {
+                Some((class, method))
+            }
+            // A `using Base::foo;` import whose shim calls the member on the
+            // receiver and so does not name the base.
+            Some((CppFunctionBody::FunctionCall(_, method), CppFunctionKind::Method)) => self
+                .using_declared_bases
+                .get(&name.name)
+                .map(|base| (base, method)),
+            _ => None,
+        }
     }
 
     /// Why a `returns_borrow_from!` directive which resolves on this function
@@ -5424,7 +5461,12 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 set_ignore_reason(err);
             };
-            match self.borrow_source_by_directive(&kind, &diagnostic_name, &directive_members) {
+            match self.borrow_source_by_directive(
+                &kind,
+                &diagnostic_name,
+                &directive_members,
+                self.declaring_base(name, fun).map(|(base, _)| base),
+            ) {
                 BorrowSourceMatch::None if has_no_source => {
                     unsettled_reference_return.clone_from(&undirected);
                     unbounded_reference_return = true;
@@ -5643,20 +5685,9 @@ impl<'a> FnAnalyzer<'a> {
             }
             designated
         };
-        let designated_by_base = match &fun.synthetic_cpp {
-            Some((
-                CppFunctionBody::BaseClassMethodCall { base, method, .. }
-                | CppFunctionBody::InheritedOverloadCall { base, method, .. },
-                _,
-            )) => designated_on_base(base, method),
-            // A `using Base::foo;` import whose shim calls the member on the
-            // receiver and so does not name the base.
-            Some((CppFunctionBody::FunctionCall(_, method), CppFunctionKind::Method)) => self
-                .using_declared_bases
-                .get(&name.name)
-                .and_then(|base| designated_on_base(base, method)),
-            _ => None,
-        };
+        let designated_by_base = self
+            .declaring_base(name, fun)
+            .and_then(|(base, method)| designated_on_base(base, method));
         let designation = ThrowsDesignation::strongest(
             ThrowsDesignation::strongest(designated_by_own_name, designated_by_class),
             designated_by_base,
