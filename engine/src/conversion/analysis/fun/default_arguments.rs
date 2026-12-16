@@ -1254,6 +1254,7 @@ fn shortened(
                 is_static: *is_static,
                 signature: Some(signature.clone()),
                 by_name: true,
+                postfix: false,
             },
             if *is_static {
                 CppFunctionKind::Function

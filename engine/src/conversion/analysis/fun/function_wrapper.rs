@@ -1213,6 +1213,14 @@ pub enum OperatorCall {
     /// declaration of the operator takes alike, which the expression's
     /// operands, of exactly the parameter types, therefore select.
     Infix,
+    /// As a call of the operator by its unqualified name, `operator+(receiver,
+    /// arg)`, and `operator++(receiver, 0)` for a postfix one: a hidden friend
+    /// of a class template instantiation, which only argument-dependent lookup
+    /// finds. A member of the operator takes no part in such a call, and the
+    /// call is checked to return what the class template declares, so an
+    /// explicit specialization declaring it with another return type fails to
+    /// compile rather than having its result converted.
+    NonMember,
     /// Not at all: the operator is withheld, for this reason.
     Withheld(OperatorWithheld),
 }
@@ -1344,13 +1352,15 @@ pub enum CppFunctionBody {
     ///
     /// The base is carried as for [`Self::BaseClassMethodCall`]. `signature`
     /// is filled in by the analysis of this function, from the types it
-    /// converted; codegen refuses a body without one.
+    /// converted; codegen refuses a body without one. `postfix` is as for
+    /// [`Self::InstantiationMemberCall`].
     InheritedOverloadCall {
         base: QualifiedName,
         base_cpp_spelling: String,
         method: CppEffectiveName,
         receiver_mutability: ReceiverMutability,
         signature: Option<Box<MemberSignature>>,
+        postfix: bool,
     },
     /// A call to a member function of a class template instantiation through
     /// a pointer to member, or to function for a static one, typed with the
@@ -1364,12 +1374,15 @@ pub enum CppFunctionBody {
     /// for, where `signature` is the full member's: the pointer is still
     /// formed, and so is one from the name alone, which fails to compile
     /// where the instantiation declares anything else of that name.
+    /// `postfix` says the member is a postfix operator, whose `int` the
+    /// pointer's type has and the signature does not, and which is passed `0`.
     InstantiationMemberCall {
         class: QualifiedName,
         method: CppEffectiveName,
         is_static: bool,
         signature: Option<Box<MemberSignature>>,
         by_name: bool,
+        postfix: bool,
     },
     /// A call to one of several members of the receiver's class which share a
     /// name, through a pointer to member whose type is that member's own as

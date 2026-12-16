@@ -67,7 +67,7 @@ use super::{
     parse::CppRefQualifier,
     ConvertErrorFromCpp, CppCodegenInputs, CppEffectiveName,
 };
-use crate::cpp_operators::overloaded_operator_cpp_name;
+use crate::cpp_operators::{is_postfix, overloaded_operator_cpp_name};
 use crate::vendored_bindgen::callbacks::{
     OverloadedOperator, SpecialMemberKind, Visibility as CppVisibility,
 };
@@ -227,6 +227,29 @@ fn signature_traits_definition(name: &str) -> String {
         members = members(""),
         noexcept_members = members(" noexcept"),
     )
+}
+
+/// A postfix operator's signature with the `int` C++ tells it from the prefix
+/// form by, which a pointer to it has in its type, and the arguments with the
+/// `0` passed for it. Anything else unchanged.
+fn with_postfix_int(
+    signature: &MemberSignature,
+    arg_list: String,
+    postfix: bool,
+) -> (MemberSignature, String) {
+    let mut signature = signature.clone();
+    if !postfix {
+        return (signature, arg_list);
+    }
+    signature.params.push(DeclaredCppType::Plain(
+        syn::parse_quote! { ::std::os::raw::c_int },
+    ));
+    let arg_list = if arg_list.is_empty() {
+        "0".to_string()
+    } else {
+        format!("{arg_list}, 0")
+    };
+    (signature, arg_list)
 }
 
 /// Whether `signature` returns a function pointer, whose type a typed
@@ -2135,13 +2158,16 @@ impl<'a> CppCodeGenerator<'a> {
                 method,
                 receiver_mutability,
                 signature,
+                postfix,
             } => {
                 let signature =
                     signature
-                        .as_ref()
+                        .as_deref()
                         .ok_or(ConvertErrorFromCpp::InheritedOverloadInexact(
                             "its signature was not analyzed".to_string(),
                         ))?;
+                let (signature, arg_list) = with_postfix_int(signature, arg_list, *postfix);
+                let signature = &signature;
                 let ns = base_name.get_namespace();
                 let base = match base_cpp_spelling.strip_prefix(&format!("{ns}::")) {
                     Some(class) if !ns.is_empty() => self.original_name_map.in_namespace(ns, class),
@@ -2172,13 +2198,16 @@ impl<'a> CppCodeGenerator<'a> {
                 is_static,
                 signature,
                 by_name,
+                postfix,
             } => {
                 let signature =
                     signature
-                        .as_ref()
+                        .as_deref()
                         .ok_or(ConvertErrorFromCpp::InstantiationMemberInexact(
                             "its signature was not analyzed".to_string(),
                         ))?;
+                let (signature, arg_list) = with_postfix_int(signature, arg_list, *postfix);
+                let signature = &signature;
                 let class = self.namespaced_name(class);
                 let method_name = method.to_string_for_cpp_generation();
                 if *by_name {
@@ -2403,6 +2432,22 @@ impl<'a> CppCodeGenerator<'a> {
                     // and the operands' types select it.
                     OperatorCall::Infix => {
                         operator_expression(*operator, name, &first, second.as_deref())
+                    }
+                    // Argument-dependent lookup again, of non-members alone.
+                    OperatorCall::NonMember => {
+                        let operands = std::iter::once(first)
+                            .chain(second)
+                            .chain(is_postfix(*operator).then(|| "0".to_string()))
+                            .join(", ");
+                        let call = format!("{name}({operands})");
+                        let (ret, _) = callee_type()?;
+                        callee_declaration = format!(
+                            "static_assert(::std::is_same<decltype({call}), {ret}>::value, \
+                             \"autocxx binds {name} on this class template instantiation as the \
+                             class template declares it, returning {ret}. The instantiation \
+                             declares it with another return type.\"); "
+                        );
+                        call
                     }
                     OperatorCall::Withheld(_) => {
                         return Err(ConvertErrorFromCpp::OperatorInexact(

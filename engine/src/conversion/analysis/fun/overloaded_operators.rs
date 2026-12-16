@@ -66,6 +66,33 @@ pub(super) fn prepare_member(
     ));
 }
 
+/// What bindgen reported of a non-member operator, which decides how its
+/// method calls it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct OperatorLookup {
+    /// A qualified name finds the declaration bindgen generated.
+    pub(super) nameable: bool,
+    /// Another declaration of the operator takes operands of the same types.
+    pub(super) contested: bool,
+    /// A class one of its operands is declares it.
+    pub(super) declared_in_operand_class: bool,
+    pub(super) is_consteval: bool,
+    /// A hidden friend of a class template instantiation.
+    pub(super) friend_of_instantiation: bool,
+}
+
+impl From<OverloadedOperatorFunction> for OperatorLookup {
+    fn from(function: OverloadedOperatorFunction) -> Self {
+        Self {
+            nameable: function.nameable,
+            contested: function.contested,
+            declared_in_operand_class: function.declared_in_operand_class,
+            is_consteval: function.is_consteval,
+            friend_of_instantiation: false,
+        }
+    }
+}
+
 /// Make a non-member overloaded operator a method of the class one of its
 /// operands is, where the APIs hold that class.
 ///
@@ -93,7 +120,7 @@ pub(super) fn attach(
     classes: &HashSet<QualifiedName>,
     enums: &HashSet<QualifiedName>,
     taken: &mut HashSet<QualifiedName>,
-    parse_callback_results: &ParseCallbackResults,
+    lookup: Option<OperatorLookup>,
 ) -> (ApiName, Box<FuncToConvert>) {
     // A literal operator takes no class, and stays a free function whose note
     // says why it is not bound.
@@ -102,7 +129,6 @@ pub(super) fn attach(
     }
     let (host, receiver_position, call) =
         if let Some((host, receiver_position)) = host(&fun, operator, classes) {
-            let lookup = parse_callback_results.overloaded_operator_function(&name.name);
             let class_name = QualifiedName::from_type_path(&host.class);
             let call = call(
                 operator,
@@ -221,7 +247,7 @@ fn call(
     operator: OverloadedOperator,
     receiver_position: OperatorReceiver,
     host: &FirstOperand,
-    lookup: Option<OverloadedOperatorFunction>,
+    lookup: Option<OperatorLookup>,
     name: &ApiName,
     class_name: &QualifiedName,
 ) -> OperatorCall {
@@ -241,6 +267,9 @@ fn call(
     }
     if host.category == OperandCategory::RvalueReference {
         return OperatorCall::Withheld(OperatorWithheld::ReceiverByRvalueReference);
+    }
+    if lookup.friend_of_instantiation {
+        return OperatorCall::NonMember;
     }
     let ns = name.name.get_namespace().clone();
     match lookup {
@@ -291,10 +320,12 @@ fn is_standard_stream(class: &TypePath) -> bool {
 
 /// Withhold each operator whose operand is a class taken by value and is the
 /// receiver, where the class has no public `T(const T&)` to copy the receiver
-/// into it with.
+/// into it with, or is one of `instantiations`, whose copy constructor is
+/// unknown.
 pub(super) fn withhold_uncopyable_receivers(
     apis: ApiVec<FnPrePhase1>,
     all_items_found: &HashMap<QualifiedName, ItemsFound>,
+    instantiations: &HashSet<QualifiedName>,
 ) -> ApiVec<FnPrePhase1> {
     apis.into_iter()
         .map(|mut api| {
@@ -313,18 +344,23 @@ pub(super) fn withhold_uncopyable_receivers(
                 if let (true, FnKind::Method { impl_for, .. }, Some(operator)) =
                     (by_value, &analysis.kind, fun.operator)
                 {
-                    let copyable = all_items_found.get(impl_for).is_some_and(|found| {
-                        matches!(
-                            found.const_copy_constructor,
-                            SpecialMemberFound::Implicit
-                                | SpecialMemberFound::Explicit(CppVisibility::Public)
-                        )
-                    });
-                    if !copyable {
+                    let reason = if instantiations.contains(impl_for) {
+                        Some(OperatorWithheld::ReceiverCopyUnknown)
+                    } else {
+                        let copyable = all_items_found.get(impl_for).is_some_and(|found| {
+                            matches!(
+                                found.const_copy_constructor,
+                                SpecialMemberFound::Implicit
+                                    | SpecialMemberFound::Explicit(CppVisibility::Public)
+                            )
+                        });
+                        (!copyable).then_some(OperatorWithheld::ReceiverNotCopyable)
+                    };
+                    if let Some(reason) = reason {
                         analysis.ignore_reason = Err(ConvertErrorWithContext(
                             ConvertErrorFromCpp::OperatorWithheld {
                                 operator: operator.cpp_name().to_string(),
-                                reason: OperatorWithheld::ReceiverNotCopyable,
+                                reason,
                             },
                             Some(ErrorContext::new_for_method(
                                 impl_for.get_final_ident(),

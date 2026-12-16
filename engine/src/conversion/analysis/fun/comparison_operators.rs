@@ -93,14 +93,11 @@ pub(super) fn attach_non_member_comparison_operators(
         let operator = match operator {
             CppOperator::Comparison(operator) => operator,
             CppOperator::Overloaded(operator) => {
+                let lookup = parse_callback_results
+                    .overloaded_operator_function(&name.name)
+                    .map(overloaded_operators::OperatorLookup::from);
                 let (name, fun) = overloaded_operators::attach(
-                    name,
-                    fun,
-                    operator,
-                    &classes,
-                    &enums,
-                    &mut taken,
-                    parse_callback_results,
+                    name, fun, operator, &classes, &enums, &mut taken, lookup,
                 );
                 results.push(Api::Function {
                     name,
