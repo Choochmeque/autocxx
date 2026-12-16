@@ -571,7 +571,8 @@ impl RebuildDependencyRecorder for CompositeDepRecorder {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_file_contents, ParseError, ParsedFile};
+    use super::{parse_file, parse_file_contents, ParseError, ParsedFile};
+    use crate::{generate_rs_archive, generate_rs_single, CodegenOptions};
     use autocxx_parser::IncludeCpp;
     use proc_macro2::Span;
     use quote::ToTokens;
@@ -579,6 +580,85 @@ mod tests {
 
     fn parse(src: &str) -> ParsedFile {
         parse_file_contents(syn::parse_file(src).unwrap(), false, src).expect("parse failed")
+    }
+
+    /// Standard containers whose instantiations bindgen names with deeply
+    /// nested template arguments.
+    const CONTAINERS_HEADER: &str = r"
+        #pragma once
+        #include <cstdint>
+        #include <list>
+        #include <map>
+        #include <set>
+        #include <string>
+        #include <utility>
+        namespace shop {
+        using Stock = std::map<std::string, uint32_t>;
+        Stock opening_stock();
+        std::pair<std::string, uint32_t> best_stocked(const Stock& stock);
+        class Shop {
+        public:
+          const std::set<std::string>& tags() const;
+          const std::multimap<uint32_t, std::string>& orders() const;
+          std::list<uint32_t>& deliveries();
+        private:
+          std::set<std::string> tags_;
+          std::multimap<uint32_t, std::string> orders_;
+          std::list<uint32_t> deliveries_;
+        };
+        }
+    ";
+
+    /// Smaller than the 1 MiB main thread a build script gets on Windows, on
+    /// which generating `CONTAINERS_HEADER` overflowed.
+    const SMALL_CALLER_STACK: usize = 256 * 1024;
+
+    /// Generation does not depend on the stack of the thread which asks for
+    /// it.
+    #[test]
+    fn generation_needs_little_of_the_callers_stack() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        std::fs::write(dir.path().join("containers.h"), CONTAINERS_HEADER).expect("header written");
+        let rs_file = dir.path().join("lib.rs");
+        std::fs::write(
+            &rs_file,
+            r#"
+            autocxx::include_cpp! {
+                #include "containers.h"
+                safety!(unsafe_ffi)
+                generate!("shop::opening_stock")
+                generate!("shop::best_stocked")
+                generate!("shop::Shop")
+            }
+            "#,
+        )
+        .expect("Rust file written");
+        let inc = dir.path().to_path_buf();
+        let worker = std::thread::Builder::new()
+            .stack_size(SMALL_CALLER_STACK)
+            .spawn(move || -> Result<usize, String> {
+                let options = CodegenOptions::default();
+                let mut parsed = parse_file(rs_file, false).map_err(|err| err.to_string())?;
+                parsed
+                    .resolve_all(vec![inc], &["-std=c++17"], None, &options)
+                    .map_err(|err| err.to_string())?;
+                let mut generated = 0;
+                for buildable in parsed.get_cpp_buildables() {
+                    generated += buildable
+                        .generate_h_and_cxx(&options.cpp_codegen_options)
+                        .map_err(|err| err.to_string())?
+                        .0
+                        .len();
+                }
+                for rs in parsed.get_rs_outputs() {
+                    generated += usize::from(!generate_rs_single(rs).code.is_empty());
+                }
+                generate_rs_archive(parsed.get_rs_outputs()).map_err(|err| err.to_string())?;
+                Ok(generated)
+            })
+            .expect("worker thread spawned");
+        let generated = worker.join().expect("generation did not panic");
+        assert!(matches!(generated, Ok(count) if count > 1), "{generated:?}");
     }
 
     fn parse_err(src: &str) -> ParseError {

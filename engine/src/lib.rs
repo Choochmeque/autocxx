@@ -2709,3 +2709,28 @@ mod diagnostic_output_tests {
         assert!(err.source().is_some());
     }
 }
+
+#[cfg(test)]
+mod generation_stack_tests {
+    use super::on_generation_stack;
+
+    /// A panic on the switched stack reaches the caller with its payload.
+    #[test]
+    fn a_panic_reaches_the_caller_unchanged() {
+        let payload = std::panic::catch_unwind(|| {
+            on_generation_stack(|| std::panic::panic_any(String::from("generation failed")));
+        })
+        .expect_err("the panic propagated");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some("generation failed")
+        );
+    }
+
+    /// Called with less than the red zone left, `f` still gets the red zone.
+    #[test]
+    fn the_red_zone_is_available() {
+        let remaining = on_generation_stack(stacker::remaining_stack);
+        assert!(remaining.is_some_and(|remaining| remaining >= super::GENERATION_RED_ZONE));
+    }
+}
