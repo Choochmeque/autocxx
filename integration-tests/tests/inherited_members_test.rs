@@ -107,23 +107,26 @@ fn test_returns_borrow_from_on_base_and_derived_conflict() {
 }
 
 /// A directive naming an instantiation's static member, under the concrete
-/// type's name, applies to the static a deriving class inherits.
+/// type's name, applies to the static a deriving class inherits and to its
+/// forms leaving out default arguments.
 #[test]
 fn test_returns_borrow_from_reaches_inherited_instantiation_statics() {
     let hdr = indoc! {"
         #include <cstdint>
         template <typename T> struct BwT {
             T v{};
-            static const int32_t& pick(const int32_t& a, const int32_t& b) { (void)b; return a; }
+            static const int32_t& pick(const int32_t& a, const int32_t& b, int32_t c = 0) { (void)b; (void)c; return a; }
         };
         struct BwTDerived : BwT<int32_t> {};
     "};
     let rs = quote! {
         let a = 3i32;
         let b = 2i32;
-        let picked: &i32 = ffi::BwTDerived::pick(&a, &b);
+        let picked: &i32 = ffi::BwTDerived::pick(&a, &b, 0);
         assert_eq!(*picked, 3);
-        let picked: &i32 = ffi::BwTInt::pick(&a, &b);
+        let picked: &i32 = ffi::BwTDerived::pick_omit1(&a, &b);
+        assert_eq!(*picked, 3);
+        let picked: &i32 = ffi::BwTInt::pick_omit1(&a, &b);
         assert_eq!(*picked, 3);
     };
     run_test_ex(
