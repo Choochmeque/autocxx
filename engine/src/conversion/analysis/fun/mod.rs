@@ -551,13 +551,17 @@ pub struct PublicConstructors {
 }
 
 impl PublicConstructors {
+    /// `implicit_withdrawn` where `block_constructors!` names the class: a
+    /// move then has to be one the class declares.
     fn from_items_found(
         items_found: &ItemsFound,
         destructor_omitted_as_trivial: bool,
         undestroyable_member: Option<UndestroyableMember>,
+        implicit_withdrawn: bool,
     ) -> Self {
         Self {
-            move_constructible: items_found.move_constructible,
+            move_constructible: items_found.move_constructible
+                && (!implicit_withdrawn || items_found.moves_by_a_declared_constructor()),
             moves_or_destroys_deprecated: items_found.moves_or_destroys_deprecated,
             destructor: items_found.destructor.callable_any(),
             destructor_inaccessible: !items_found.destructor.callable_any(),
@@ -8437,6 +8441,9 @@ impl<'a> FnAnalyzer<'a> {
                 let destructor_omitted_as_trivial =
                     omitted_trivial_destructors.contains(&name.name);
                 let undestroyable_member = self.type_converter.undestroyable_member_of(&name.name);
+                let implicit_withdrawn = self
+                    .config
+                    .is_on_constructor_blocklist(&name.name.to_cpp_name());
                 Ok(Box::new(std::iter::once(Api::Struct {
                     name,
                     details,
@@ -8447,6 +8454,7 @@ impl<'a> FnAnalyzer<'a> {
                                 items_found,
                                 destructor_omitted_as_trivial,
                                 undestroyable_member,
+                                implicit_withdrawn,
                             )
                         } else {
                             PublicConstructors::default()

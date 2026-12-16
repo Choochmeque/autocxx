@@ -371,6 +371,37 @@ fn first_dependency_lacking<const N: usize>(
     })
 }
 
+impl ItemsFound {
+    /// Whether the constructor which moves one is one the class declares:
+    /// its move constructor, or the copy constructor standing in for one.
+    pub(super) const fn moves_by_a_declared_constructor(&self) -> bool {
+        matches!(self.move_constructor, SpecialMemberFound::Explicit(_))
+            || (!self.move_constructor.exists()
+                && matches!(self.const_copy_constructor, SpecialMemberFound::Explicit(_)))
+    }
+}
+
+/// Standard class templates no specialization of which C++ copies or moves.
+const NEVER_COPIED_OR_MOVED: &[&str] = &["std::atomic"];
+
+/// What a member of one of [`NEVER_COPIED_OR_MOVED`] has. Its destructor is
+/// not claimed trivial, which only costs a destructor call.
+fn never_copied_or_moved_items_found(name: &ApiName) -> ItemsFound {
+    ItemsFound {
+        default_constructor: SpecialMemberFound::Implicit,
+        destructor: SpecialMemberFound::Implicit,
+        const_copy_constructor: SpecialMemberFound::NotPresent,
+        non_const_copy_constructor: SpecialMemberFound::NotPresent,
+        move_constructor: SpecialMemberFound::NotPresent,
+        const_move_constructor: None,
+        move_constructible: false,
+        moves_or_destroys_deprecated: false,
+        destructor_is_trivial: false,
+        name: Some(name.clone()),
+        why_no_constructors: WhyNoConstructors::default(),
+    }
+}
+
 /// Information about which special member functions exist based on the C++ rules.
 ///
 /// Not all of this information is used directly, but we need to track it to determine the
@@ -748,6 +779,19 @@ pub(super) fn find_constructors_present(
                     _ => None,
                 }
             };
+            // A member of a type C++ never copies or moves, which
+            // `std::atomic<T>` is, has neither, however bindgen wrote it: a
+            // blob of bytes, which is otherwise taken to be copyable and
+            // movable with C++ asked, or a specialization autocxx otherwise
+            // cannot see into, as libstdc++'s are. Asking would cost a
+            // directive, and cxx's `std::vector` glue moves elements where
+            // nothing asks.
+            let never_copied_or_moved = |field_info: &FieldInfo| {
+                field_info
+                    .instantiated_template
+                    .as_deref()
+                    .is_some_and(|template| NEVER_COPIED_OR_MOVED.contains(&template))
+            };
             // The instantiations among the bases, where `instantiable!` names
             // every one autocxx cannot otherwise name: each has what that
             // directive claims for it, as below.
@@ -800,6 +844,9 @@ pub(super) fn find_constructors_present(
             let understood_unconverted: Vec<&FieldInfo> = unconverted_fields
                 .iter()
                 .filter(|field| {
+                    if never_copied_or_moved(field) {
+                        return true;
+                    }
                     let Type::Path(vector) = array_element_type(&field.ty) else {
                         return false;
                     };
@@ -823,6 +870,9 @@ pub(super) fn find_constructors_present(
                 .filter_map(|field_info| {
                     let ty = field_type_name(field_info);
                     let mut items_found = match field_info.type_kind {
+                        _ if never_copied_or_moved(field_info) => {
+                            Some(never_copied_or_moved_items_found(name))
+                        }
                         TypeKind::Regular | TypeKind::SubclassHolder(_) => {
                             get_items_found(ty.as_ref()?)
                         }
@@ -980,7 +1030,20 @@ pub(super) fn find_constructors_present(
                         items_found.non_const_copy_constructor = SpecialMemberFound::NotPresent;
                         items_found.move_constructor = SpecialMemberFound::NotPresent;
                     }
-                    Some((describe_field(field_info, ty.as_ref()), items_found))
+                    let description = match &field_info.instantiated_template {
+                        // The type the blob was widened to is not the member's,
+                        // and a specialization is named by its template.
+                        Some(template)
+                            if field_info.holds_blob || never_copied_or_moved(field_info) =>
+                        {
+                            format!(
+                                "{} of a `{template}` type",
+                                describe_field(field_info, None)
+                            )
+                        }
+                        _ => describe_field(field_info, ty.as_ref()),
+                    };
+                    Some((description, items_found))
                 })
                 .collect();
             let has_rvalue_reference_fields = details.has_rvalue_reference_fields;

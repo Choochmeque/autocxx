@@ -26,12 +26,14 @@ use crate::{
         check_for_fatal_attrs,
         convert_error::{ConvertErrorWithContext, ErrorContext},
         error_reporter::convert_apis,
-        type_helpers::{array_element_type, holds_std_array, is_volatile_qualified},
+        type_helpers::{
+            array_element_type, holds_std_array, is_opaque_blob, is_volatile_qualified,
+        },
         ConvertErrorFromCpp,
     },
     known_types::known_types,
     parse_callbacks::{BaseClass, DataMember, UsingDeclaration},
-    types::{Namespace, QualifiedName},
+    types::{InvalidIdentError, Namespace, QualifiedName},
     ParseCallbackResults,
 };
 
@@ -64,6 +66,13 @@ pub struct FieldInfo {
     /// C array alike, and they are not copied alike: one is a class, copied by
     /// calling a constructor, the other is copied element by element.
     pub(crate) holds_std_array: bool,
+    /// Whether bindgen wrote a blob of bytes in place of the member's type,
+    /// which says nothing of what C++ can do with the member.
+    pub(crate) holds_blob: bool,
+    /// The qualified name of the class template the member's type is a
+    /// specialization of, as bindgen reported it. Where `holds_blob`, the one
+    /// thing which says what the blob stands for.
+    pub(crate) instantiated_template: Option<String>,
     /// Whether C++ gave the field a default member initializer, `int x = 5;`.
     /// One stands in for whatever an implicitly declared default constructor
     /// would otherwise have had to do with the field.
@@ -544,6 +553,8 @@ fn get_struct_field_types(
                         // an alias, whose target carries the marker that
                         // `volatile A a` does not spell.
                         holds_std_array: holds_std_array(&f.ty) || r.is_std_array,
+                        holds_blob: is_opaque_blob(&f.ty),
+                        instantiated_template: None,
                         has_default_initializer: false,
                         bindgen_opaque_data: f
                             .ident
@@ -561,6 +572,8 @@ fn get_struct_field_types(
                         is_const: false,
                         is_volatile: is_volatile_qualified(&f.ty),
                         holds_std_array: holds_std_array(&f.ty),
+                        holds_blob: is_opaque_blob(&f.ty) || reports_blob(&e),
+                        instantiated_template: None,
                         has_default_initializer: false,
                         bindgen_opaque_data: false,
                     });
@@ -570,6 +583,19 @@ fn get_struct_field_types(
         }
     }
     facts
+}
+
+/// Whether `err` refuses a type because bindgen wrote a blob of bytes for it,
+/// or for what an alias of it names.
+fn reports_blob(err: &ConvertErrorFromCpp) -> bool {
+    match err {
+        ConvertErrorFromCpp::InvalidIdent(InvalidIdentError::BindgenOpaqueType)
+        | ConvertErrorFromCpp::BindgenOpaqueBlob(_) => true,
+        ConvertErrorFromCpp::TypeContainingUngeneratableTypedef { reason, .. } => {
+            reports_blob(reason)
+        }
+        _ => false,
+    }
 }
 
 /// Fills in what bindgen reported about each member rather than rendered into
@@ -602,6 +628,9 @@ fn add_reported_field_facts(field_info: &mut [FieldInfo], data_members: &[DataMe
         // Inner vi;` is resolved through before the field's type is emitted,
         // so no marker lands on it.
         field.is_volatile |= reported.is_volatile;
+        field
+            .instantiated_template
+            .clone_from(&reported.instantiated_template);
     }
 }
 
@@ -861,6 +890,7 @@ mod tests {
             is_volatile: false,
             is_bitfield: false,
             has_default_member_initializer: false,
+            instantiated_template: None,
         };
         let results = UnindexedParseCallbackResults::default().index(false);
         let name = QualifiedName::new(&Namespace::new(), parse_quote!(D));
