@@ -1235,6 +1235,10 @@ context, where it takes several `void*`:
 callback!("ns::pick", scope = call, callback = "f", context = "user", context_arg = 1)
 ```
 
+A directive naming a base's member covers the member each deriving class
+inherits too, which is the same C++ function. A second directive naming it on
+the deriving class has to say the same thing.
+
 These are build errors, each naming the function:
 
 * a context which is not a `void*` or `const void*`, such as a typed pointer,

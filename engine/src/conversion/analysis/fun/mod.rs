@@ -272,10 +272,21 @@ pub struct FnAnalysis {
     /// This member function's type as C++ declares it, or why it has no
     /// exact spelling. See [`member_signature`].
     pub(crate) member_signature: Result<MemberSignature, InexactSignature>,
-    /// The `callback!` requests naming this function, by position, which
-    /// hold it to binding with the closure they ask for, and the name a
-    /// diagnostic about them calls it by.
-    pub(crate) callback_requests: Vec<(usize, String)>,
+    /// The `callback!` requests naming this function, which hold it to
+    /// binding with the closure they ask for.
+    pub(crate) callback_requests: Vec<CallbackReach>,
+}
+
+/// A `callback!` request which reaches a function.
+#[derive(Clone, Debug)]
+pub(crate) struct CallbackReach {
+    /// The request's position among the directives.
+    pub(crate) request: usize,
+    /// The name a diagnostic calls the function by.
+    pub(crate) function: String,
+    /// The C++ member it is: the base's for one a class inherits, which is
+    /// the same function however many classes inherit it.
+    pub(crate) declared: String,
 }
 
 #[derive(Clone, Debug)]
@@ -5115,6 +5126,9 @@ impl<'a> FnAnalyzer<'a> {
                 &kind,
                 &diagnostic_name,
                 &directive_members,
+                self.declaring_base(name, fun)
+                    .map(|(base, _)| base)
+                    .as_ref(),
                 bads.is_empty(),
                 &params,
                 &mut param_details,

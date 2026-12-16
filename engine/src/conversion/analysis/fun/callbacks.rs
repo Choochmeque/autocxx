@@ -19,8 +19,8 @@ use crate::types::QualifiedName;
 use super::function_wrapper::{ContextGlue, TypeConversionPolicy};
 use super::{
     declared_parameter_name, directive_name_for, find_named_parameter, is_c_void,
-    parameter_type_description, rust_parameter_name, ArgumentAnalysis, FnAnalyzer, FnKind,
-    FuncToConvert, UnsafetyNeeded,
+    parameter_type_description, rust_parameter_name, ArgumentAnalysis, CallbackReach, FnAnalyzer,
+    FnKind, FuncToConvert, UnsafetyNeeded,
 };
 
 /// Which parameters a `callback!` directive pairs, by index into the
@@ -48,12 +48,14 @@ fn param_type(param: &FnArg) -> Option<&Type> {
 
 impl FnAnalyzer<'_> {
     /// What the `callback!` directives say of this function, asked for every
-    /// name it answers to, as [`Self::borrow_source_named`] asks.
+    /// name it answers to, as [`Self::borrow_source_named`] asks: a member
+    /// imported from `declaring_base` under the base's spellings too.
     fn callback_request_named(
         &self,
         kind: &FnKind,
         diagnostic_name: &QualifiedName,
         members: &[String],
+        declaring_base: Option<&QualifiedName>,
     ) -> CallbackMatch {
         let impl_for = match kind {
             FnKind::Function => None,
@@ -64,9 +66,12 @@ impl FnAnalyzer<'_> {
             return self.config.callback_request(&diagnostic_name.to_cpp_name());
         };
         let mut found = CallbackMatch::None;
-        let spellings = self
-            .nested_cpp_names
-            .spellings(impl_for)
+        let base_names = declaring_base.into_iter().flat_map(|base| {
+            std::iter::once(base).chain(self.concrete_type_aliases.get(base).into_iter().flatten())
+        });
+        let spellings = std::iter::once(impl_for)
+            .chain(base_names)
+            .flat_map(|class| self.nested_cpp_names.spellings(class))
             .flat_map(|spelling| {
                 members
                     .iter()
@@ -114,10 +119,11 @@ impl FnAnalyzer<'_> {
         kind: &FnKind,
         diagnostic_name: &QualifiedName,
         members: &[String],
+        declaring_base: Option<&QualifiedName>,
         params_converted: bool,
         params: &Punctuated<FnArg, Comma>,
         param_details: &mut [ArgumentAnalysis],
-    ) -> (Vec<(usize, String)>, Result<(), ConvertErrorFromCpp>) {
+    ) -> (Vec<CallbackReach>, Result<(), ConvertErrorFromCpp>) {
         if fun
             .function_type_params
             .iter()
@@ -127,12 +133,27 @@ impl FnAnalyzer<'_> {
             return (Vec::new(), Ok(()));
         }
         let function = directive_name_for(kind, diagnostic_name);
-        match self.callback_request_named(kind, diagnostic_name, members) {
+        let declared = declaring_base.map_or_else(
+            || function.clone(),
+            |base| {
+                format!(
+                    "{}::{}",
+                    base.to_cpp_name_for_diagnostics(),
+                    diagnostic_name.get_final_item()
+                )
+            },
+        );
+        let reach = |request: usize| CallbackReach {
+            request,
+            function: function.clone(),
+            declared: declared.clone(),
+        };
+        match self.callback_request_named(kind, diagnostic_name, members, declaring_base) {
             CallbackMatch::None => (Vec::new(), Ok(())),
             CallbackMatch::Conflict(first, second) => {
                 let requests = self.config.callback_requests();
                 (
-                    vec![(first, function.clone()), (second, function.clone())],
+                    vec![reach(first), reach(second)],
                     Err(ConvertErrorFromCpp::ConflictingCallbacks {
                         function,
                         first: requests.function(first).to_string(),
@@ -140,13 +161,9 @@ impl FnAnalyzer<'_> {
                     }),
                 )
             }
-            CallbackMatch::One(indices, _) if !params_converted => (
-                indices
-                    .into_iter()
-                    .map(|index| (index, function.clone()))
-                    .collect(),
-                Ok(()),
-            ),
+            CallbackMatch::One(indices, _) if !params_converted => {
+                (indices.into_iter().map(reach).collect(), Ok(()))
+            }
             CallbackMatch::One(indices, request) => {
                 let applied = pair_callback(
                     &request,
@@ -156,13 +173,7 @@ impl FnAnalyzer<'_> {
                     param_details,
                 )
                 .map(|pairing| apply_pairing(&request, &pairing, params, param_details));
-                (
-                    indices
-                        .into_iter()
-                        .map(|index| (index, function.clone()))
-                        .collect(),
-                    applied,
-                )
+                (indices.into_iter().map(reach).collect(), applied)
             }
         }
     }

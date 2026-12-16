@@ -1134,8 +1134,8 @@ impl FnAnalyzer<'_> {
         fun: &FuncToConvert,
         analysis: &FnAnalysis,
     ) -> Option<Vec<usize>> {
-        let (index, _) = analysis.callback_requests.first()?;
-        let (_, request) = self.config.callback_requests().iter().nth(*index)?;
+        let reach = analysis.callback_requests.first()?;
+        let (_, request) = self.config.callback_requests().iter().nth(reach.request)?;
         let declared: Vec<usize> = fun
             .inputs
             .iter()
