@@ -36,7 +36,8 @@ use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use analysis::fun::{CallbackFacts, FnAnalyzer, OverrideInheritedGrant};
 pub use api::ConversionTarget;
 use autocxx_parser::{
-    name_matches_directive, IncludeCppConfig, UnmatchedDirective, MOVABLE, RETURNS_BORROW_FROM,
+    name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, MOVABLE,
+    RETURNS_BORROW_FROM,
 };
 pub use codegen_cpp::CppCodeGenerator;
 pub use convert_error::ConvertError;
@@ -1131,7 +1132,8 @@ fn confirm_name_matching_directives_matched(
 /// and says nothing of a name which matched none, so a misspelt request would
 /// silently leave the enum in the default style; and it applies one to every
 /// enum a spelling matches, so `a::E`, offered to bindgen also as `a_E`, would
-/// restyle an unrelated `a_E` as well, unless that has a request of its own. A
+/// restyle an unrelated `a_E` as well, unless that has a request of its own
+/// which bindgen prefers. A
 /// request bindgen wrote nothing out for counts where the headers declare an
 /// enum with enumerators by its last segment, since nothing generated need
 /// reach every enum given a style.
@@ -1156,6 +1158,9 @@ fn confirm_enum_style_directives_matched(
         })
         .collect();
     for (request, spellings) in config.enum_style_spellings() {
+        let Some(style) = config.enum_style(request) else {
+            continue;
+        };
         let mut matched = false;
         for name in &emitted {
             if !spellings.contains(&name.name.to_cpp_name()) {
@@ -1165,7 +1170,8 @@ fn confirm_enum_style_directives_matched(
                 matched = true;
             } else if !name
                 .cpp_spellings()
-                .any(|spelling| config.enum_style(&spelling).is_some())
+                .filter_map(|spelling| config.enum_style(&spelling))
+                .any(|own| bindgen_precedence(own) <= bindgen_precedence(style))
             {
                 return Err(ConvertErrorFromCpp::EnumStyleDirectiveMatchedAnotherEnum {
                     request: request.to_string(),
@@ -1182,6 +1188,17 @@ fn confirm_enum_style_directives_matched(
         }
     }
     Ok(())
+}
+
+/// Where bindgen puts a style among those an enum's name matches, the first
+/// winning: see `Enum::computed_enum_variation`.
+const fn bindgen_precedence(style: EnumStyle) -> u8 {
+    match style {
+        EnumStyle::BitfieldEnum => 0,
+        EnumStyle::NewtypeEnum => 1,
+        EnumStyle::RustifiedEnum => 2,
+        EnumStyle::RustifiedNonExhaustiveEnum => 3,
+    }
 }
 
 /// A function a `callback!` directive named, as function analysis left it.

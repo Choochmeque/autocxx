@@ -335,7 +335,7 @@ pub enum ConvertErrorFromCpp {
     OverrideInheritedPath(String),
     #[error("The 'enum_style' directive for '{0}' matched no enum, so its style applies to nothing: none bindgen wrote out, and none with enumerators which the headers declare. Name the enum as C++ spells it, with its namespaces and any enclosing class: 'ns::Outer::Status'. An anonymous enum is named by one of its enumerators.")]
     EnumStyleDirectiveMatchedNothing(String),
-    #[error("The 'enum_style' directive for '{request}' would also apply to {other}: bindgen knows a nested enum by a name joining it to its enclosing classes with '_', so each way of reading '{request}' as one is matched, and {other} is one. Give {other} an 'enum_style' directive of its own to say which style it takes.")]
+    #[error("The 'enum_style' directive for '{request}' would also apply to {other}: bindgen knows a nested enum by a name joining it to its enclosing classes with '_', so each way of reading '{request}' as one is matched, and {other} is one. Give {other} an 'enum_style' directive of its own in the same style, or in one bindgen prefers: BitfieldEnum, then NewtypeEnum, then RustifiedEnum, then RustifiedNonExhaustiveEnum.")]
     EnumStyleDirectiveMatchedAnotherEnum { request: String, other: String },
     #[error("The 'derive' directive for '{0}' matched nothing autocxx generated. Perhaps this was mis-spelled, or you didn't qualify the name with any namespaces, or there is no 'generate' directive for it?")]
     DeriveDirectiveMatchedNothing(String),
