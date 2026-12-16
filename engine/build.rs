@@ -346,7 +346,10 @@ fn collect(root: &Path, dir: &Path, files: &mut BTreeMap<String, String>) {
     }
 }
 
-/// The patch files, in the order their names put them in.
+/// The patch files, in the order of the numbers their names start with.
+///
+/// By number rather than by name: `101-` sorts before `11-` as text, and a
+/// patch numbered past 99 has to apply after the ones it builds on.
 ///
 /// # Panics
 ///
@@ -358,13 +361,27 @@ pub fn patch_series(dir: &Path) -> Vec<PathBuf> {
         .map(|entry| entry.expect("cannot read a patch entry").path())
         .filter(|path| path.extension().is_some_and(|e| e == "patch"))
         .collect();
-    patches.sort();
+    patches.sort_by_key(|path| (patch_number(path), path.clone()));
     assert!(
         !patches.is_empty(),
         "no patches in {} - autocxx cannot use bindgen unpatched",
         dir.display()
     );
     patches
+}
+
+/// The number a patch file's name starts with, or `u32::MAX` for a name
+/// which starts with none, so that it sorts last.
+fn patch_number(path: &Path) -> u32 {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| {
+            name.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .and_then(|digits| digits.parse().ok())
+        .unwrap_or(u32::MAX)
 }
 
 /// Read the bindgen sources and apply the whole series to them, in order.
