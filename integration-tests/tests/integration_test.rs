@@ -31959,6 +31959,36 @@ fn test_generate_ns_makes_no_instantiation_over_non_public_nested_types() {
     run_test_ex("", hdr, rs, quote! { generate_ns!("gp") }, None, None, None);
 }
 
+/// `generate_ns!` binds nothing declared in a class which is itself protected
+/// or private, however public within it: generated C++ naming it would have
+/// to name the class.
+#[test]
+fn test_generate_ns_binds_nothing_nested_in_a_non_public_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace gq {
+        class Store {
+        public:
+            Store() : entry_{} {}
+            int32_t total() const { return entry_.n + Entry::size_for(0); }
+        private:
+            class Entry {
+            public:
+                enum Flags : uint8_t { None = 0, Dirty = 1 };
+                static int32_t size_for(int32_t n) { return n; }
+                int32_t n = 0;
+                Flags flags = None;
+            };
+            Entry entry_;
+        };
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::gq::Store::new().within_unique_ptr().total(), 0);
+    };
+    run_test_ex("", hdr, rs, quote! { generate_ns!("gq") }, None, None, None);
+}
+
 #[test]
 fn test_nested_unnamed_enum() {
     let hdr = indoc! {"
