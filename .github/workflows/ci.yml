@@ -201,6 +201,11 @@ jobs:
         env:
           MSYS2_ENV_CONV_EXCL: CXXFLAGS
         run: bash .github/ci/test-shard.sh ${{matrix.shard}} ${{matrix.shards}} cargo test
+      # autocxx-build's plain-text error report, which no workspace build
+      # selects: cargo unifies its default `fancy` feature on.
+      - name: Test autocxx-build without its default features
+        if: ${{ !env.COVERAGE_FLAG && (!matrix.shards || matrix.shard == 1) }}
+        run: cargo test -p autocxx-build --no-default-features
       - name: Install cargo-llvm-cov
         if: env.COVERAGE_FLAG
         uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
@@ -589,6 +594,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --tests -- -Dclippy::all
+      - run: cargo clippy -p autocxx-build --no-default-features --tests -- -Dclippy::all
 
   # Mention outdated dependencies
   outdated:

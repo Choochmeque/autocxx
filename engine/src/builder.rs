@@ -802,6 +802,30 @@ mod clang_arg_tests {
 }
 
 #[cfg(test)]
+mod render_tests {
+    use super::{render_error_plain, BuilderError};
+    use std::path::PathBuf;
+
+    /// The whole message, uncoloured.
+    #[test]
+    fn the_plain_report_carries_the_message() {
+        let err = BuilderError::UnableToCreateDirectory(
+            std::io::Error::other("disk on fire"),
+            PathBuf::from("gen-out"),
+        );
+        let report = render_error_plain(&err);
+        assert!(
+            report.contains("could not create a directory gen-out: disk on fire"),
+            "{report}"
+        );
+        assert!(
+            !report.contains('\u{1b}'),
+            "plain text is coloured: {report}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod gendir_tests {
     use super::{gendir_for_macro, BuilderError};
     use std::path::PathBuf;
