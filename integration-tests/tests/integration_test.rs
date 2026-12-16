@@ -3034,9 +3034,24 @@ fn test_enum_style_spelling_another_enum_refused() {
     );
 }
 
-/// Given a request of its own, the other enum keeps the style it asks for.
+/// Given a request of its own in a style bindgen prefers, the other enum keeps
+/// that style; given one bindgen does not prefer, the request is still refused.
 #[test]
 fn test_enum_style_spelling_another_enum_with_its_own_style() {
+    run_test_expect_fail_with_error_ex(
+        "",
+        ENUM_STYLE_COLLIDING_SPELLINGS_HDR,
+        quote! {},
+        directives_from_lists(
+            &["ec::nested_value", "flat_from", "flat_value"],
+            &[],
+            Some(quote! {
+                enum_style!(NewtypeEnum, "ec::E")
+                enum_style!(RustifiedEnum, "ec_E")
+            }),
+        ),
+        "The 'enum_style' directive for 'ec::E' would also apply to ec_E",
+    );
     let rs = quote! {
         assert_eq!(ffi::ec::nested_value(ffi::ec::E::Zero), 0);
         assert_eq!(ffi::flat_value(ffi::flat_from(3)), 3);
