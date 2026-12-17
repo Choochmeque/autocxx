@@ -246,6 +246,8 @@ enum MemberShape {
     /// `mutable` member of however `const` the member is, and which is assigned
     /// through an operator that may be deleted.
     Copied { class: bool },
+    /// Not at all: the type is an array, through a typedef.
+    Array,
 }
 
 /// What deciding a static data member's [`MemberShape`] needs to know about
@@ -286,6 +288,7 @@ impl MemberTypes<'_> {
                     ty = QualifiedName::from_type_path(target);
                 }
                 Some(syn::Type::Ptr(_)) => return MemberShape::Copied { class: false },
+                Some(syn::Type::Array(_)) => return MemberShape::Array,
                 _ => break,
             }
         }
@@ -353,6 +356,18 @@ fn member_accessors(
             }];
         }
         MemberShape::Copied { class } => class,
+        MemberShape::Array => {
+            let display = format!(
+                "{}::{}",
+                member.class.to_cpp_name_for_diagnostics(),
+                member.cpp_name
+            );
+            return vec![member_refusal(
+                name,
+                member,
+                ConvertErrorFromCpp::StaticDataMemberOfArrayType(display),
+            )];
+        }
     };
     let ty = strip_const_markers(&member.ty);
     let cpp_name = format!(
