@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-2c157b35.js";
+            window.path_to_searchindex_js = "searchindex-46b86292.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -494,6 +494,11 @@ see the chapter on <a href="#c-structs-enums-and-classes">C++ types</a>.</li>
         .compile("autocxx-demo"); // arbitrary library name, pick anything
     // Add instructions to link to any C++ libraries you need.
 }</code></pre>
+<p>Several <code>Builder</code>s in one build script are checked together, unless given
+different <code>custom_gendir</code>s: two of them
+generating one class, or binding one function without a wrapper, stop the
+build as two blocks in one file would. See
+<a href="#one-type-or-function-in-several-blocks">Large codebases</a>.</p>
 <h2 id="build-errors"><a class="header" href="#build-errors">Build errors</a></h2>
 <p>When autocxx cannot generate the bindings, <code>expect_build</code> writes the error to the build script’s stderr and ends it with exit status 1. Cargo then stops the build and shows that output. The error is drawn with the source it points into and the offending span marked:</p>
 <pre><code class="language-text">Error:   × the include_cpp! macro couldn't be expanded into Rust bindings to C++:
@@ -1406,10 +1411,11 @@ alike and collide; that can only happen in two modules or two crates.</p>
 <p>Write a <code>concrete!</code> directive in one block only: the same <code>concrete!</code> in two
 blocks defines the type’s support twice, which GNU ld, lld and the MSVC linker
 reject. A class is the same: generate it in one block and import it into the
-others with <code>extern_cpp_type!</code>. When blocks of one file, or of the files one
-<code>autocxx-gen</code> run reads, both generate a type, the build warns, naming the type,
-the blocks and the import. <a href="#two-include_cpp-blocks">Maps</a> says what a
-map over an imported class keeps.</p>
+others with <code>extern_cpp_type!</code>. When two blocks of one build both generate such
+a type, the build fails with an error naming the type, the blocks and the
+import; <a href="#one-type-or-function-in-several-blocks">Large codebases</a>
+says which blocks one build compares. <a href="#two-include_cpp-blocks">Maps</a>
+says what a map over an imported class keeps.</p>
 <p>A <code>#[cxx::bridge]</code> of your own names a <code>concrete!</code> type the same way:
 <code>type Boba = crate::ffi::Boba;</code>.</p>
 <h3 id="templates-bindgen-writes-without-some-of-their-parameters"><a class="header" href="#templates-bindgen-writes-without-some-of-their-parameters">Templates bindgen writes without some of their parameters</a></h3>
@@ -3197,10 +3203,13 @@ with what two blocks still cannot share. A map the importing block binds may
 hold the imported map as its mapped type, and <code>get</code> hands it out as
 <code>ffi::Map</code>.</p>
 <p>A class generated in two blocks is another matter. Its smart-pointer support is
-then defined twice, which GNU ld, lld and the MSVC linker reject, as they reject
-one C++ function bound in two blocks. A map over a class generates the class in
-its block with no <code>generate!</code> for it, so a map in a second block over a class
-the first block generates fails to link on Linux and Windows.</p>
+then defined twice, which GNU ld, lld and the MSVC linker reject, so the build
+stops with an error naming the class, the blocks and the import to write
+instead. A map over a class generates the class in its block with no
+<code>generate!</code> for it, so a map in a second block over a class the first block
+generates defines that support twice as well. That case is a warning rather
+than an error, naming the same import. It fails to link on Linux and
+Windows.</p>
 <p>Generate the class in one block and import it into the others with
 <code>extern_cpp_type!</code>, as <a href="#structuring-a-large-codebase">Large codebases</a> describes:</p>
 <pre><code class="language-rust ignore">include_cpp! {
@@ -7378,6 +7387,59 @@ fn main() {
     dependent::handle_a(&amp;a);
 }
 </code></pre>
+<h2 id="one-type-or-function-in-several-blocks"><a class="header" href="#one-type-or-function-in-several-blocks">One type or function in several blocks</a></h2>
+<p>Each class, enum, <code>concrete!</code> type and directly bound function belongs to one
+<code>include_cpp!</code> block. A block which generates a class or an enum defines cxx’s
+<code>UniquePtr</code>, <code>SharedPtr</code>, <code>WeakPtr</code> and <code>CxxVector</code> support for it under
+symbol names made from its C++ name alone, so two blocks generating it define
+the same symbols, which GNU ld, lld and the MSVC linker reject. A
+function autocxx binds without a C++ wrapper of its own is named the same way,
+from its namespace, its class and its name. That is most functions which take
+and return only references, pointers and numbers. A function autocxx wraps,
+such as one returning a <code>std::string</code> or a class which is not POD by value, is
+named after its block and may be bound in several.</p>
+<p>The build stops with an error when two blocks generate one class or enum, or
+bind one such function. Had <code>dependent</code> above generated <code>A</code> instead of importing it:</p>
+<pre><code class="language-text">autocxx: C++ type A is generated by include_cpp! blocks ffi2 (mod base in src/main.rs) and ffi (mod dependent in src/main.rs), which each define its cxx smart-pointer support; GNU ld, lld and the MSVC linker reject the duplicate symbols. Generate it in ffi2 only and import it into ffi with extern_cpp_type!("A", &lt;module of src/main.rs&gt;::base::ffi2::A); see "Structuring a large codebase" in the autocxx book.
+</code></pre>
+<p>The path in the import starts at the module the named file defines, which is
+<code>crate</code> where that file is the crate root. A block’s module is private to the
+module around it, so a block elsewhere imports through a <code>pub use</code>, as
+<code>crate::base::A</code> does above. For a function, generate it in one block and call
+it through that block’s bindings everywhere else. For a member function, import
+its class.</p>
+<p>What one build compares:</p>
+<ul>
+<li>every block in the file a <code>Builder</code> reads;</li>
+<li>the blocks of every <code>Builder</code> in one build script which generates into
+the same directory, as they all do unless given <code>custom_gendir</code>;</li>
+<li>every block in the files one <code>autocxx-gen</code> run reads.</li>
+</ul>
+<p>Blocks in different crates, or generated by separate <code>autocxx-gen</code> runs, are
+never compared. Their duplicates surface at the link, as the linker’s own
+error.</p>
+<p>These may be in several blocks:</p>
+<ul>
+<li>one template instantiation, or a holder of one, which each block names for
+itself, as <a href="#in-several-include_cpp-blocks">Generic types</a>
+describes;</li>
+<li>an <code>iterable!</code> naming one instantiation;</li>
+<li>a class in a block with <code>exclude_impls!()</code>, which defines no smart-pointer
+support for any type. Its member functions bound without wrappers are still
+compared.</li>
+</ul>
+<p>A class a block generates only because a map or a holder in it holds the
+class, such as the mapped class of a <code>std::map&lt;int, V&gt;</code> a function returns, is
+reported as a warning with the same import. It fails to link on Linux and
+Windows. <a href="#two-include_cpp-blocks">Maps</a> describes the case.</p>
+<p><code>exception!</code> registers a class in the block which generates it, so register
+each class in one block only.</p>
+<h3 id="upgrading"><a class="header" href="#upgrading">Upgrading</a></h3>
+<p>A class or enum generated in two blocks of one build used to be a warning. A
+function bound directly in two blocks, or a class generated by two <code>Builder</code>s
+of one build script, went unreported. Each of these now stops the build. Such a
+build already failed to link on Linux and Windows: write the import the error
+names.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="examples"><a class="header" href="#examples">Examples</a></h1>
 <p>Complete projects in the repository that use <code>autocxx</code>, from a minimal demo to bindings for parts of LLVM and the S2 geometry library.</p>

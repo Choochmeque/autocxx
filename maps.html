@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-2c157b35.js";
+            window.path_to_searchindex_js = "searchindex-46b86292.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -997,10 +997,13 @@ with what two blocks still cannot share. A map the importing block binds may
 hold the imported map as its mapped type, and <code>get</code> hands it out as
 <code>ffi::Map</code>.</p>
 <p>A class generated in two blocks is another matter. Its smart-pointer support is
-then defined twice, which GNU ld, lld and the MSVC linker reject, as they reject
-one C++ function bound in two blocks. A map over a class generates the class in
-its block with no <code>generate!</code> for it, so a map in a second block over a class
-the first block generates fails to link on Linux and Windows.</p>
+then defined twice, which GNU ld, lld and the MSVC linker reject, so the build
+stops with an error naming the class, the blocks and the import to write
+instead. A map over a class generates the class in its block with no
+<code>generate!</code> for it, so a map in a second block over a class the first block
+generates defines that support twice as well. That case is a warning rather
+than an error, naming the same import. It fails to link on Linux and
+Windows.</p>
 <p>Generate the class in one block and import it into the others with
 <code>extern_cpp_type!</code>, as <a href="large_codebase.html">Large codebases</a> describes:</p>
 <pre><code class="language-rust ignore">include_cpp! {

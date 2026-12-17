@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-2c157b35.js";
+            window.path_to_searchindex_js = "searchindex-46b86292.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -202,6 +202,11 @@
         .compile("autocxx-demo"); // arbitrary library name, pick anything
     // Add instructions to link to any C++ libraries you need.
 }</code></pre>
+<p>Several <code>Builder</code>s in one build script are checked together, unless given
+different <code>custom_gendir</code>s: two of them
+generating one class, or binding one function without a wrapper, stop the
+build as two blocks in one file would. See
+<a href="large_codebase.html#one-type-or-function-in-several-blocks">Large codebases</a>.</p>
 <h2 id="build-errors"><a class="header" href="#build-errors">Build errors</a></h2>
 <p>When autocxx cannot generate the bindings, <code>expect_build</code> writes the error to the build script’s stderr and ends it with exit status 1. Cargo then stops the build and shows that output. The error is drawn with the source it points into and the offending span marked:</p>
 <pre><code class="language-text">Error:   × the include_cpp! macro couldn't be expanded into Rust bindings to C++:
