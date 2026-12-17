@@ -1,0 +1,104 @@
+Subject: Report which variables are thread_local
+
+bindgen declares a `thread_local` variable as an ordinary `extern` static,
+and nothing in the generated code tells it apart from one with static storage
+duration. Each thread has an object of its own, which the symbol does not
+name the way an ordinary variable's does, so an `extern` static linked to it
+either fails to link or reads the wrong object.
+
+Record `clang_getCursorTLSKind` on `Var` and report a thread-local variable
+through an additive `ParseCallbacks::denote_thread_local_variable`, whether
+bindgen writes it as a constant or as a static. The generated code is
+unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -790,6 +790,19 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report that a variable has thread storage duration: C++ declared it
++    /// `thread_local`.
++    ///
++    /// bindgen declares such a variable as an ordinary `extern` static, but
++    /// each thread has an object of its own, which the symbol does not name
++    /// the way an ordinary variable's does: an `extern` static linked to it
++    /// either fails to link or reads the wrong object. A consumer has to
++    /// reach the variable some other way, or not at all.
++    ///
++    /// Called for each such variable codegen writes out, whether as a
++    /// constant or as a static, before it is written.
++    fn denote_thread_local_variable(&self, _id: DiscoveredItemId) {}
++
+     /// Report the class-key C++ defined a struct, class or union with.
+     ///
+     /// bindgen generates a `struct` for a C++ `class` and a C++ `struct`
+--- a/clang.rs
++++ b/clang.rs
+@@ -1184,6 +1184,12 @@ impl Cursor {
+         unsafe { clang_getCursorVisibility(self.x) }
+     }
+ 
++    /// Whether this cursor's referent is a variable with thread storage
++    /// duration.
++    pub(crate) fn is_thread_local(&self) -> bool {
++        unsafe { clang_getCursorTLSKind(self.x) != CXTLS_None }
++    }
++
+     /// Given that this cursor's referent is a function, return cursors to its
+     /// parameters.
+     ///
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -801,6 +801,12 @@ impl CodeGenerator for Var {
+                 cb.denote_static_data_member(id, member);
+             });
+         }
++        if self.is_thread_local() {
++            let id = DiscoveredItemId::new(item.id().as_usize());
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_thread_local_variable(id);
++            });
++        }
+ 
+         let mut attrs = vec![];
+         if let Some(comment) = item.comment(ctx) {
+--- a/ir/var.rs
++++ b/ir/var.rs
+@@ -68,6 +68,8 @@ pub(crate) struct Var {
+     /// Whether C++ code outside the variable's class may name it: `false` for
+     /// a `private` or `protected` static data member.
+     is_public: bool,
++    /// Whether C++ declared the variable `thread_local`.
++    is_thread_local: bool,
+ }
+ 
+ impl Var {
+@@ -91,6 +93,7 @@ impl Var {
+             is_const,
+             linkage,
+             is_public: true,
++            is_thread_local: false,
+         }
+     }
+ 
+@@ -133,6 +136,11 @@ impl Var {
+     pub(crate) fn is_public(&self) -> bool {
+         self.is_public
+     }
++
++    /// Whether C++ declared the variable `thread_local`.
++    pub(crate) fn is_thread_local(&self) -> bool {
++        self.is_thread_local
++    }
+ }
+ 
+ impl DotAttributes for Var {
+@@ -417,6 +425,7 @@ impl ClangSubItemParser for Var {
+                     Some(linkage),
+                 );
+                 var.is_public = cursor.public_accessible();
++                var.is_thread_local = cursor.is_thread_local();
+ 
+                 Ok(ParseResult::New(var, Some(cursor)))
+             }
