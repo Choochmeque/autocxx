@@ -1046,6 +1046,27 @@ These are refused, with an error saying why:
 * an instantiation of a template a `smart_pointer!` directive names, which
   keeps the route that directive gives it.
 
+### Types bindgen cannot name
+
+Where `bindgen` cannot name a C++ type it writes an opaque blob of bytes of
+the same size and alignment instead. That is enough for a field, but in a
+signature it would compile and be the wrong function, so `autocxx` leaves out
+any function or method whose signature reaches such a type, and the note in
+its place says so. These are the types it happens to:
+
+* an instantiation of a class template with a non-type parameter, such as
+  `Buffer<16>`. `concrete!` binds the type itself and `instantiable!` beside
+  it the member functions whose signatures do not depend on a template
+  parameter, but no other signature reaches it. A C++ function of your own can
+  do what the signature would have done;
+* a type C++ reaches only through a `using` declaration `bindgen` could not
+  follow. It follows one written at namespace scope for a type C++ declared;
+  what is left is one written in a class, one whose target is not a declared
+  type (an alias for a pointer, say) and a name several of them answer to.
+  Spell the type in the header through the namespace which declares it;
+* `std::function` with libstdc++ or libc++, outside the forms
+  [callbacks](rust_calls.md#callbacks) describes.
+
 ## Your own smart pointers
 
 A class template which holds a pointer to its argument - `scoped_refptr<T>`,

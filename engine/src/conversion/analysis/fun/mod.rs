@@ -5658,7 +5658,7 @@ impl<'a> FnAnalyzer<'a> {
         if return_analysis.was_reference && !is_assignment_operator {
             let undirected = undirected_reference_refusal(
                 &param_details,
-                &rust_name,
+                &directive_name_for(&kind, &diagnostic_name),
                 return_analysis.was_mutable_reference,
             );
             let has_no_source = matches!(
@@ -10739,17 +10739,17 @@ fn return_type_is_reference(output: &crate::minisyn::ReturnType) -> bool {
 /// there's ambiguity here so won't allow it.
 fn undirected_reference_refusal(
     param_details: &[ArgumentAnalysis],
-    rust_name: &str,
+    cpp_name: &str,
     returns_mutable_reference: bool,
 ) -> Option<ConvertErrorFromCpp> {
     let mut refusal = None;
     let num_input_references = param_details.iter().filter(|pd| pd.has_lifetime).count();
     if num_input_references == 0 {
-        refusal = Some(ConvertErrorFromCpp::NoInputReference(rust_name.to_string()));
+        refusal = Some(ConvertErrorFromCpp::NoInputReference(cpp_name.to_string()));
     }
     if num_input_references > 1 {
         refusal = Some(ConvertErrorFromCpp::MultipleInputReferences(
-            rust_name.to_string(),
+            cpp_name.to_string(),
         ));
     }
     if returns_mutable_reference {
@@ -10759,12 +10759,12 @@ fn undirected_reference_refusal(
             .count();
         if num_input_mutable_references == 0 {
             refusal = Some(ConvertErrorFromCpp::NoMutableInputReference(
-                rust_name.to_string(),
+                cpp_name.to_string(),
             ));
         }
         if num_input_mutable_references > 1 {
             refusal = Some(ConvertErrorFromCpp::MultipleMutableInputReferences(
-                rust_name.to_string(),
+                cpp_name.to_string(),
             ));
         }
     }

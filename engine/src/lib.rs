@@ -780,7 +780,7 @@ impl IncludeCppEngine {
             // otherwise does not parse as members at all. autocxx cannot bind
             // one - calling it means choosing its template arguments - so what
             // this buys is the note which says the member is there, in place of
-            // silence. See google/autocxx#109.
+            // silence.
             .report_member_function_templates(true)
             // The conversion functions of any class, which bindgen otherwise
             // does not parse as members at all. The public ones become methods
