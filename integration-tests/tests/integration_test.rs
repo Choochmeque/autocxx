@@ -31516,10 +31516,11 @@ fn test_variables_of_typedefd_type() {
     let rs = quote! {
         ffi::bump();
         unsafe {
-            assert_eq!(ffi::counter, 8);
+            let (counter, spot_x, hue) = (ffi::counter, ffi::spot.x, ffi::hue);
+            assert_eq!(counter, 8);
             assert!(!ffi::label.is_null());
-            assert_eq!(ffi::spot.x, 4);
-            assert!(ffi::hue == ffi::Shade::Dark);
+            assert_eq!(spot_x, 4);
+            assert!(hue == ffi::Shade::Dark);
         }
     };
     run_test(
@@ -31568,7 +31569,6 @@ fn test_variable_of_pointer_to_a_class_is_refused() {
     );
 }
 
-/// A static data member and a variable named as bindgen joins the class's name
 /// A static data member asked for by its joined name keeps it, and one of a
 /// class in an inline namespace is numbered beside a variable of that name
 /// outside it.
@@ -31596,6 +31596,7 @@ fn test_static_member_by_its_joined_name_and_in_an_inline_namespace() {
     run_test("", hdr, rs, &["Ella_Q", "Dora_P", "Dora_P1"], &[]);
 }
 
+/// A static data member and a variable named as bindgen joins the class's name
 /// to the member's are two things, in either order, and so are two members
 /// whose joined names meet.
 #[test]
@@ -31634,7 +31635,8 @@ fn test_static_member_beside_a_variable_of_its_joined_name() {
         assert_eq!(ffi::Anna_N, 2);
         assert_eq!(ffi::Bob::K, 3);
         unsafe {
-            assert_eq!(ffi::Bob_K, 4);
+            let (bob_k, anna_m) = (ffi::Bob_K, ffi::Anna_M);
+            assert_eq!(bob_k, 4);
             assert_eq!(ffi::Anna::M(), 5);
             assert_eq!(anna_m, 6);
         }
@@ -31678,8 +31680,9 @@ fn test_mutable_variables_with_initializers_are_not_constants() {
         ffi::bump();
         unsafe {
             assert_eq!(std::ffi::CStr::from_ptr(ffi::g_label).to_str(), Ok("yz"));
-            assert_eq!(ffi::g_count, 13);
-            assert_eq!(ffi::Anna_ICOUNT, 13);
+            let (count, icount) = (ffi::g_count, ffi::Anna_ICOUNT);
+            assert_eq!(count, 13);
+            assert_eq!(icount, 13);
             assert_eq!(ffi::Anna::ICOUNT(), 13);
         }
     };
@@ -31699,6 +31702,36 @@ fn test_mutable_variables_with_initializers_are_not_constants() {
             &[],
             None,
         ),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// An `inline` variable C++ may assign and only Rust reads is still defined
+/// for Rust to read, as is an `inline` static data member.
+#[test]
+fn test_inline_variables_only_rust_reads() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t g_alone = 5;
+        struct Bea {
+            uint32_t a;
+            static inline int32_t ALONE = 6;
+        };
+    "};
+    let rs = quote! {
+        unsafe {
+            let alone = ffi::g_alone;
+            assert_eq!(alone, 5);
+            assert_eq!(ffi::Bea::ALONE(), 6);
+        }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["g_alone", "Bea"], &[], None),
         make_cpp17_adder(),
         None,
         None,
