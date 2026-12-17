@@ -4786,6 +4786,7 @@ impl<'a> FnAnalyzer<'a> {
             .partition(Result::is_ok);
         let (mut params, mut param_details): (Punctuated<_, Comma>, Vec<_>) =
             param_details.into_iter().map(Result::unwrap).unzip();
+        disambiguate_parameter_names(&mut params, &mut param_details);
 
         let params_deps: HashSet<_> = param_details
             .iter()
@@ -10975,6 +10976,55 @@ fn find_named(
                 .into_iter()
                 .find(|index| named(rust_names, *index))
         })
+}
+
+/// Gives each parameter after the first of a Rust name a numbered one, as
+/// bindgen spells C++'s `type` as `type_`, which another parameter may be
+/// called. Directives find parameters by their C++ names, which stay.
+fn disambiguate_parameter_names(
+    params: &mut Punctuated<FnArg, Comma>,
+    details: &mut [ArgumentAnalysis],
+) {
+    fn ident_of(param: &mut FnArg) -> Option<&mut Ident> {
+        match &mut param.0 {
+            syn::FnArg::Typed(pt) => match &mut *pt.pat {
+                syn::Pat::Ident(pp) => Some(&mut pp.ident),
+                _ => None,
+            },
+            syn::FnArg::Receiver(_) => None,
+        }
+    }
+    let mut taken: HashSet<String> = params
+        .iter_mut()
+        .filter_map(|param| ident_of(param).map(|ident| ident.to_string()))
+        .collect();
+    let mut seen = HashSet::new();
+    for (param, detail) in params.iter_mut().zip(details.iter_mut()) {
+        let Some(ident) = ident_of(param) else {
+            continue;
+        };
+        let name = ident.to_string();
+        if seen.insert(name.clone()) {
+            continue;
+        }
+        let Some(unique) = (1..)
+            .map(|n| format!("{name}{n}"))
+            .find(|candidate| !taken.contains(candidate))
+        else {
+            continue;
+        };
+        *ident = Ident::new(&unique, ident.span());
+        detail.name = syn::Pat::Ident(syn::PatIdent {
+            attrs: Vec::new(),
+            by_ref: None,
+            mutability: None,
+            ident: ident.clone(),
+            subpat: None,
+        })
+        .into();
+        taken.insert(unique.clone());
+        seen.insert(unique);
+    }
 }
 
 /// The name a directive would have been written with to reach this function,
