@@ -165,6 +165,10 @@ pub enum WhyNoSpecialMember {
     MoveConstructorDeclared,
     /// Likewise once the class declares a move assignment operator.
     MoveAssignmentDeclared,
+    /// C++ declares no move constructor for a class declaring a copy
+    /// assignment operator, and the copy constructor `std::move` would select
+    /// instead is not there either.
+    CopyAssignmentDeclared,
     /// C++ declares this class's copy constructor as `T(T&)` rather than
     /// `T(const T&)`, because the named base or field has no copy constructor
     /// which accepts a const source. autocxx has no way to offer that shape:
@@ -257,6 +261,11 @@ impl WhyNoSpecialMember {
                 "C++ gives this type no {member}, because it declares a move assignment \
                  operator, which withdraws the copy constructor C++ would otherwise have declared \
                  implicitly."
+            ),
+            Self::CopyAssignmentDeclared => format!(
+                "C++ gives this type no {member}, because it declares a copy assignment \
+                 operator, which withdraws the move constructor C++ would otherwise have \
+                 declared implicitly, and it has no copy constructor for a move to use instead."
             ),
             Self::ImplicitCopyConstructorIsNonConst { dependency } => format!(
                 "autocxx has not given this type a {member}. C++ declares one, but as \
@@ -1523,18 +1532,29 @@ pub(super) fn find_constructors_present(
                     // declares it whatever else the class declares; the
                     // implicit one appears only if nothing else does.
                     //
-                    // Except a copy assignment operator, which C++ counts too:
-                    // it leaves the implicit copy constructor, which
-                    // `std::move` selects, so the move synthesized here still
-                    // compiles, and withdrawing it would cost this class and
-                    // every class holding one their `MoveNew`.
+                    // A copy assignment operator withdraws it too, but then
+                    // `std::move` selects the copy constructor, so the class
+                    // moves exactly where that is callable.
+                    let copy_assignment_declared =
+                        find_explicit(ExplicitKind::ConstCopyAssignmentOperator).is_some()
+                            || find_explicit(ExplicitKind::NonConstCopyAssignmentOperator)
+                                .is_some();
                     let have_defaulted = is_defaulted(explicit)
                         || !(explicit.is_some()
                             || find_explicit(ExplicitKind::ConstCopyConstructor).is_some()
                             || find_explicit(ExplicitKind::NonConstCopyConstructor).is_some()
                             || find_explicit(ExplicitKind::MoveAssignmentOperator).is_some()
                             || find_explicit(ExplicitKind::Destructor).is_some());
-                    if have_defaulted {
+                    if have_defaulted && !is_defaulted(explicit) && copy_assignment_declared {
+                        if const_copy_constructor.is_deleted() {
+                            (
+                                SpecialMemberFound::NotPresent,
+                                Some(WhyNoSpecialMember::CopyAssignmentDeclared),
+                            )
+                        } else {
+                            (const_copy_constructor, None)
+                        }
+                    } else if have_defaulted {
                         let blocker = first_dependency_lacking(&bases_items_found, |items_found| {
                             [
                                 (
