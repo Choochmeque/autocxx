@@ -53423,22 +53423,16 @@ fn test_overloaded_assignment_operators() {
 /// builds and runs.
 #[test]
 fn test_subclass_of_class_with_virtual_assignment_operator() {
-    // gcc's -Woverloaded-virtual, in -Wall, fires on the subject itself: the
-    // subclass's implicit copy assignment operator hides every base one.
+    // The peer re-declares the base's assignment operators, so its implicit
+    // copy assignment operator hides none of them from gcc's
+    // -Woverloaded-virtual, in -Wall.
     let hdr = indoc! {"
         #include <cstdint>
         class fx_Assignable {
         public:
             fx_Assignable() {}
             virtual ~fx_Assignable() {}
-        #ifdef __GNUC__
-        #pragma GCC diagnostic push
-        #pragma GCC diagnostic ignored \"-Woverloaded-virtual\"
-        #endif
             virtual void operator=(uint32_t) {}
-        #ifdef __GNUC__
-        #pragma GCC diagnostic pop
-        #endif
             virtual uint32_t fx_value() const { return 4; }
         };
         inline uint32_t fx_value_of(const fx_Assignable& a) { return a.fx_value(); }
