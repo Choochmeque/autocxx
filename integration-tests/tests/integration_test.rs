@@ -94632,8 +94632,9 @@ fn test_nti_operators_and_renamed_members_of_non_type_instantiation() {
 }
 
 /// As [`test_nti_operators_and_renamed_members_of_non_type_instantiation`],
-/// for a class template with a type parameter. bindgen reports none of its
-/// operators, so none is bound; its other members are.
+/// for a class template with a type parameter. bindgen reports its conversion
+/// operator, which is bound, and none of its other operators, which are not;
+/// its other members are.
 #[test]
 fn test_nti_operators_beside_members_of_type_parameter_instantiation() {
     let hdr = indoc! {"
@@ -94661,6 +94662,7 @@ fn test_nti_operators_beside_members_of_type_parameter_instantiation() {
             assert_eq!(t.nti_w1(), 2);
             assert_eq!(ffi::NtiTKI::nti_s(), 5);
             assert_eq!(t.type_(), 6);
+            assert_eq!(t.to_int32_t(), 7);
             let mut d = ffi::nti_TD::new().within_unique_ptr();
             assert_eq!(d.pin_mut().nti_w(), 1);
             assert_eq!(d.nti_w1(), 2);
