@@ -58,7 +58,7 @@ let with_foo = std::env::var_os("CARGO_FEATURE_FOO").is_some();
 let clang_args: &[&str] = if with_foo { &["-DFOO"] } else { &[] };
 let mut build = autocxx_build::Builder::new("src/main.rs", &[&include_path])
     .extra_clang_args(clang_args)    // reading the headers
-    .build()?;
+    .expect_build();
 if with_foo {
     build.define("FOO", None);       // compiling the generated C++
 }

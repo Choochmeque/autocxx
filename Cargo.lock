@@ -122,6 +122,7 @@ dependencies = [
  "autocxx-engine",
  "env_logger",
  "indexmap",
+ "miette",
  "syn 3.0.10",
  "tempfile",
 ]

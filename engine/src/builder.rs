@@ -188,6 +188,25 @@ pub trait BuilderContext {
     /// stop watching everything it was watching by default, so a builder which
     /// is made and never built must not do it.
     fn record_environment_dependencies() {}
+    /// The text [`Builder::expect_build`] writes to stderr for a failed build.
+    ///
+    /// By default the error's message, the errors which caused it and any
+    /// source it points into, as plain text.
+    fn render_error(err: &BuilderError) -> String {
+        render_error_plain(err)
+    }
+}
+
+/// `err` as plain text: its message, its causes and the lines of any source
+/// it points into, each with its line and column.
+fn render_error_plain(err: &BuilderError) -> String {
+    let mut rendered = String::new();
+    match miette::NarratableReportHandler::new().render_report(&mut rendered, err) {
+        Ok(()) => rendered,
+        // Only a source which cannot be read back fails here, and the message
+        // alone is still the report.
+        Err(std::fmt::Error) => err.to_string(),
+    }
 }
 
 /// An object to allow building of bindings from a `build.rs` file.
@@ -345,7 +364,8 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// The error type returned by this function supports [`miette::Diagnostic`],
     /// so if you use the `miette` crate and its `fancy` feature, then simply
     /// return a `miette::Result` from your main function, you should get nicely
-    /// printed diagnostics.
+    /// printed diagnostics. [`expect_build`] prints them without a
+    /// `miette::Result`.
     ///
     /// As this is a [`cc::Build`] there are lots of options you can apply to
     /// the resulting options, but please bear in mind that these only apply
@@ -369,8 +389,27 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// last two are [`BuilderError::UnableToCreateDirectory`].
     ///
     /// [`custom_gendir`]: Self::custom_gendir
+    /// [`expect_build`]: Self::expect_build
     pub fn build(self) -> Result<BuilderBuild, BuilderError> {
         self.build_listing_files().map(|r| r.0)
+    }
+
+    /// Builds as [`build`] does and, if that fails, writes the error to stderr
+    /// and ends the process with exit status 1.
+    ///
+    /// Meant for the `main` of a build script, which then needs no error type
+    /// of its own: cargo stops the build and shows what the script wrote to
+    /// stderr. What is written is [`BuilderContext::render_error`]'s text.
+    ///
+    /// [`build`]: Self::build
+    pub fn expect_build(self) -> BuilderBuild {
+        match self.build() {
+            Ok(build) => build,
+            Err(err) => {
+                eprintln!("Error: {}", CTX::render_error(&err));
+                std::process::exit(1)
+            }
+        }
     }
 
     /// For use in tests only, this does the build and returns additional information
@@ -760,6 +799,30 @@ mod clang_arg_tests {
         assert_eq!(
             builder.extra_clang_args,
             ["-DFIRST", "-std=c++14", "-DSECOND", "-std=c++17"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::{render_error_plain, BuilderError};
+    use std::path::PathBuf;
+
+    /// The whole message, uncoloured.
+    #[test]
+    fn the_plain_report_carries_the_message() {
+        let err = BuilderError::UnableToCreateDirectory(
+            std::io::Error::other("disk on fire"),
+            PathBuf::from("gen-out"),
+        );
+        let report = render_error_plain(&err);
+        assert!(
+            report.contains("could not create a directory gen-out: disk on fire"),
+            "{report}"
+        );
+        assert!(
+            !report.contains('\u{1b}'),
+            "plain text is coloured: {report}"
         );
     }
 }

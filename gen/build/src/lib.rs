@@ -6,6 +6,22 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+//! Generates autocxx bindings from a cargo build script.
+//!
+//! ```rust,ignore
+//! fn main() {
+//!     let mut b = autocxx_build::Builder::new("src/main.rs", ["src"]).expect_build();
+//!     b.std("c++17").compile("my-crate");
+//! }
+//! ```
+//!
+//! [`Builder::expect_build`](autocxx_engine::Builder::expect_build) stops the
+//! build with the error written out if generating the bindings fails. With the
+//! `fancy` feature, on by default, the error is drawn with the source it points
+//! into and the offending span marked. Without it the same error is written as
+//! plain text naming the line and column. The graphical reporter's
+//! dependencies are then not built.
+
 #![doc(html_favicon_url = "https://autocxx.dev/apple-touch-icon.png")]
 #![forbid(unsafe_code)]
 
@@ -14,6 +30,10 @@ use indexmap::set::IndexSet as HashSet;
 use std::{io::Write, sync::Mutex};
 
 pub use autocxx_engine::{BuilderError, BuilderSuccess};
+/// The crate whose `Diagnostic` [`BuilderError`] implements, for a build script
+/// which returns `autocxx_build::miette::Result<()>` rather than calling
+/// [`Builder::expect_build`](autocxx_engine::Builder::expect_build).
+pub use miette;
 
 pub type Builder = autocxx_engine::Builder<'static, CargoBuilderContext>;
 
@@ -101,6 +121,33 @@ impl BuilderContext for CargoBuilderContext {
         for directive in env_directives(std::env::var("TARGET").ok().as_deref()) {
             println!("{directive}");
         }
+    }
+    #[cfg(feature = "fancy")]
+    fn render_error(err: &BuilderError) -> String {
+        render_error_graphical(err)
+    }
+}
+
+/// `err` as a `miette::Result` returned from `main` prints it, under the same
+/// `NO_COLOR` and `NO_GRAPHICS` settings.
+#[cfg(feature = "fancy")]
+fn render_error_graphical(err: &BuilderError) -> String {
+    use std::fmt::{self, Write as _};
+
+    struct Graphical<'a>(&'a BuilderError);
+
+    impl fmt::Debug for Graphical<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            miette::ReportHandler::debug(&miette::MietteHandler::new(), self.0, f)
+        }
+    }
+
+    let mut rendered = String::new();
+    match write!(rendered, "{:?}", Graphical(err)) {
+        Ok(()) => rendered,
+        // Only a source which cannot be read back fails here, and the message
+        // alone is still the report.
+        Err(fmt::Error) => err.to_string(),
     }
 }
 
@@ -506,5 +553,104 @@ include_cpp! {{
             "two blocks in one file both named ffi were accepted",
         );
         assert!(msg.contains("name!"), "{msg}");
+    }
+}
+
+/// What a build script calling `expect_build` shows its user when the
+/// bindings cannot be generated, with and without the `fancy` feature.
+#[cfg(test)]
+mod error_report_tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    /// A directive whose argument is not a string, which the parser refuses
+    /// with a span into this file.
+    const BROKEN_RS: &str = "use autocxx::prelude::*;
+include_cpp! {
+    #include \"input.h\"
+    safety!(unsafe_ffi)
+    generate!(give_int)
+}
+";
+
+    /// Set in the child process of
+    /// [`a_failed_build_exits_with_status_1_and_the_report_on_stderr`] to the
+    /// directory it builds in.
+    const CHILD_DIR: &str = "AUTOCXX_BUILD_EXPECT_BUILD_CHILD_DIR";
+
+    /// Where the label sits, in the reporter's own form: the graphical
+    /// reporter heads the snippet with it in Unicode and ASCII alike, the
+    /// plain one spells it out.
+    #[cfg(feature = "fancy")]
+    const LOCATION: &str = "[5:15]";
+    #[cfg(not(feature = "fancy"))]
+    const LOCATION: &str = "label at line 5, columns 15 to 22: error here";
+
+    fn builder(dir: &Path) -> crate::Builder {
+        std::fs::write(dir.join("input.h"), "inline int give_int() { return 4; }\n")
+            .expect("input.h could not be written");
+        let rs_file = dir.join("main.rs");
+        std::fs::write(&rs_file, BROKEN_RS).expect("main.rs could not be written");
+        crate::Builder::new(&rs_file, [dir]).custom_gendir(dir.join("gen"))
+    }
+
+    /// Exactly what a build script returning `miette::Result` prints, under
+    /// whatever terminal settings this test runs with.
+    #[cfg(feature = "fancy")]
+    #[test]
+    fn the_fancy_report_is_the_one_miette_result_prints() {
+        use super::{BuilderContext, CargoBuilderContext};
+
+        let tmp = tempfile::tempdir().expect("no temporary directory");
+        // One error for both: the spans of a second parse on this thread are
+        // offset by the first.
+        let Err(err) = builder(tmp.path()).build() else {
+            panic!("a directive with a non-string argument was accepted");
+        };
+        let rendered = CargoBuilderContext::render_error(&err);
+        let from_main = format!("{:?}", miette::Report::new(err));
+        assert_eq!(rendered, from_main);
+    }
+
+    /// The whole path a build script takes: the report reaches stderr, where
+    /// cargo shows it, and the exit status is the failure cargo stops on. Run
+    /// in a child process, as the test runs this same test binary, since the
+    /// method ends the process it is called in. The child's stderr is a pipe
+    /// with the settings which would choose another reporter or colour
+    /// removed, so what it writes depends on the feature alone.
+    #[test]
+    fn a_failed_build_exits_with_status_1_and_the_report_on_stderr() {
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            let _never_returns = builder(Path::new(&dir)).expect_build();
+            panic!("expect_build returned from a failed build");
+        }
+        let tmp = tempfile::tempdir().expect("no temporary directory");
+        let exe = std::env::current_exe().expect("this test binary has no path");
+        let output = Command::new(exe)
+            .args([
+                "--exact",
+                "error_report_tests::a_failed_build_exits_with_status_1_and_the_report_on_stderr",
+                "--nocapture",
+            ])
+            .env(CHILD_DIR, tmp.path())
+            .env_remove("NO_GRAPHICS")
+            .env_remove("FORCE_COLOR")
+            .env_remove("CLICOLOR_FORCE")
+            .output()
+            .expect("the child test could not be run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+        let report = stderr.split_once("Error: ").map_or_else(
+            || panic!("no report on stderr: {stderr}"),
+            |(_, report)| report,
+        );
+        for expected in [
+            "expected string literal",
+            "generate!(give_int)",
+            "error here",
+            LOCATION,
+        ] {
+            assert!(report.contains(expected), "{expected:?} missing: {report}");
+        }
     }
 }

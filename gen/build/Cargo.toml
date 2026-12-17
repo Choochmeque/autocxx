@@ -18,6 +18,11 @@ keywords = ["ffi"]
 categories = ["development-tools::ffi", "api-bindings"]
 
 [features]
+default = ["fancy"]
+# Build errors drawn with the source they point into and the offending span
+# marked. Without it they are written as plain text naming the line and
+# column. The graphical reporter's dependencies are then not built.
+fancy = ["miette/fancy"]
 runtime = ["autocxx-engine/runtime"]
 static = ["autocxx-engine/static"]
 
@@ -27,6 +32,7 @@ autocxx-engine = { version = "=0.33.0", path = "../../engine", features = [
 ] }
 env_logger = "0.11"
 indexmap = "2"
+miette = "7"
 
 [dependencies.syn]
 version = "3"
