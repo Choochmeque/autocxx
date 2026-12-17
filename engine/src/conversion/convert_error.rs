@@ -529,6 +529,14 @@ pub enum ConvertErrorFromCpp {
     FunctionPointerRawOnly(String),
     #[error("This function pointer parameter has a signature autocxx cannot carry: {0}. {advice}", advice = FUNCTION_POINTER_ADVICE)]
     UnsupportedFunctionPointerSignature(String),
+    #[error("This function returns a function pointer whose signature autocxx cannot carry: {0}. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    UnsupportedFunctionPointerReturnSignature(String),
+    #[error("The C++ variable {variable} holds a pointer to a function of type `{written}`, whose signature autocxx cannot carry: {reason}. A variable of function pointer type is read and written as an `Option<unsafe extern \"C\" fn(..)>`, and its signature follows the rules a callback's does: see https://autocxx.dev/rust_calls.html#callbacks.")]
+    UnsupportedFunctionPointerVariable {
+        variable: String,
+        written: String,
+        reason: String,
+    },
     #[error("This parameter is a reference to a function ({0}). autocxx passes a function pointer as an Option, whose None a reference cannot take; declare the parameter as a pointer, or wrap the function in C++ which takes one. {advice}", advice = FUNCTION_POINTER_ADVICE)]
     FunctionReferenceParameter(String),
     #[error("This function returns a reference to a function ({0}). autocxx hands back a function pointer as an Option, which says nothing of a reference never being null; return a pointer, or wrap the function in C++ which does. {advice}", advice = FUNCTION_POINTER_ADVICE)]
