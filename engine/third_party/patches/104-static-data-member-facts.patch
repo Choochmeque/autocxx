@@ -1,0 +1,151 @@
+Subject: Report which class each static data member belongs to
+
+bindgen generates a static data member at the scope enclosing its class,
+under a name joining the two: `struct S { static int n; }` becomes a constant
+or an `extern` static `S_n` beside `S`. The generated code does not say that
+`S_n` is a member of `S`, nor that C++ calls it `S::n`, nor whether C++ code
+outside `S` may name it at all. `ParseCallbacks::denote_cpp_name` reports a
+variable's own spelling and its enclosing module, which skips the class.
+
+Report each static data member through an additive
+`ParseCallbacks::denote_static_data_member`, with its class, the name it was
+generated under, its C++ name, whether it is public and whether it is
+`const`. The last matters because bindgen writes a constant for any member
+whose initializer clang evaluates, so `static inline int n = 3;` reaches the
+output as `pub const S_n` although C++ may assign to it. The generated code
+is unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -772,6 +772,24 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report that a variable is a static data member of a class.
++    ///
++    /// bindgen generates a static data member at the scope enclosing its
++    /// class, under a name joining the two: `struct S { static int n; }`
++    /// becomes `S_n`, a constant or an `extern` static beside `S`. Nothing in
++    /// the generated code says that `S_n` belongs to `S`, or that C++ calls it
++    /// `S::n`, so a consumer which writes C++ naming the member, or which
++    /// wants to present it as part of its class, has to be told.
++    ///
++    /// Called for each static data member codegen writes out, whether as a
++    /// constant or as a static, before it is written.
++    fn denote_static_data_member(
++        &self,
++        _id: DiscoveredItemId,
++        _member: StaticDataMemberInfo<'_>,
++    ) {
++    }
++
+     /// Report the class-key C++ defined a struct, class or union with.
+     ///
+     /// bindgen generates a `struct` for a C++ `class` and a C++ `struct`
+@@ -1155,6 +1173,30 @@ pub struct DataMemberInfo<'a> {
+     pub instantiated_template: Option<&'a str>,
+ }
+ 
++/// What [`ParseCallbacks::denote_static_data_member`] reports about one static
++/// data member.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub struct StaticDataMemberInfo<'a> {
++    /// The class the member belongs to.
++    pub class: DiscoveredItemId,
++
++    /// The name bindgen generated the member's constant or static under,
++    /// which joins the class's name to the member's.
++    pub final_name: &'a str,
++
++    /// The member's name as C++ spells it, without its class.
++    pub cpp_name: &'a str,
++
++    /// Whether C++ declared the member `public`.
++    pub is_public: bool,
++
++    /// Whether C++ qualified the member's own type `const`, as opposed to it
++    /// pointing at something `const`. bindgen generates a constant for any
++    /// member whose initializer it can evaluate, `const` or not.
++    pub is_const: bool,
++}
++
+ /// What [`ParseCallbacks::denote_using_declaration`] reports about one
+ /// class-scope using-declaration.
+ #[derive(Debug, Clone, Copy)]
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -787,6 +787,24 @@ impl CodeGenerator for Var {
+             return;
+         }
+ 
++        let parent = ctx.resolve_item(item.parent_id());
++        if parent.as_type().is_some_and(|ty| ty.is_comp()) {
++            let id = DiscoveredItemId::new(item.id().as_usize());
++            let member = crate::callbacks::StaticDataMemberInfo {
++                class: DiscoveredItemId::new(parent.id().as_usize()),
++                final_name: &canonical_name,
++                cpp_name: self.name(),
++                is_public: self.is_public(),
++                // `typedef const int ci;` puts the qualifier on the alias's
++                // target.
++                is_const: self.is_const() ||
++                    ctx.resolve_type(self.ty()).is_const_through_aliases(ctx),
++            };
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_static_data_member(id, member);
++            });
++        }
++
+         let mut attrs = vec![];
+         if let Some(comment) = item.comment(ctx) {
+             attrs.push(attributes::doc(&comment));
+--- a/ir/var.rs
++++ b/ir/var.rs
+@@ -65,6 +65,9 @@ pub(crate) struct Var {
+     is_const: bool,
+     /// The linkage of a variable C++ declared, as opposed to a macro.
+     linkage: Option<VariableLinkage>,
++    /// Whether C++ code outside the variable's class may name it: `false` for
++    /// a `private` or `protected` static data member.
++    is_public: bool,
+ }
+ 
+ impl Var {
+@@ -87,6 +90,7 @@ impl Var {
+             val,
+             is_const,
+             linkage,
++            is_public: true,
+         }
+     }
+ 
+@@ -124,6 +128,11 @@ impl Var {
+     pub(crate) fn linkage(&self) -> Option<VariableLinkage> {
+         self.linkage
+     }
++
++    /// Whether C++ code outside the variable's class may name it.
++    pub(crate) fn is_public(&self) -> bool {
++        self.is_public
++    }
+ }
+ 
+ impl DotAttributes for Var {
+@@ -398,7 +407,7 @@ impl ClangSubItemParser for Var {
+                     CXLinkage_Internal => VariableLinkage::Internal,
+                     _ => VariableLinkage::None,
+                 };
+-                let var = Var::new(
++                let mut var = Var::new(
+                     name,
+                     mangling,
+                     link_name,
+@@ -407,6 +416,7 @@ impl ClangSubItemParser for Var {
+                     is_const,
+                     Some(linkage),
+                 );
++                var.is_public = cursor.public_accessible();
+ 
+                 Ok(ParseResult::New(var, Some(cursor)))
+             }
