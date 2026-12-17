@@ -1759,6 +1759,79 @@ fn test_stream_friends_of_a_class_template() {
     );
 }
 
+/// A friend operator of a class template whose operands are none of the
+/// instantiation, which nothing autocxx generates is a method of, is noted on
+/// the instantiation.
+#[test]
+fn test_friend_operator_of_a_class_template_over_another_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Cell {
+            int32_t v;
+        };
+        template <typename T> class Holder {
+        public:
+            Holder() : tag(nullptr) {}
+            bool tagged() const { return tag != nullptr; }
+            friend int32_t operator-(const Cell& c, int32_t k) { return c.v - k; }
+        private:
+            T* tag;
+        };
+    "};
+    let rs = quote! {
+        assert!(!ffi::HolderU8::new().tagged());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate_pod!("Cell")
+            concrete!("Holder<uint8_t>", HolderU8)
+            instantiable!("HolderU8")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "fn operator_sub (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A member operator of a class template whose Rust name another member of
+/// it declares is noted, the member keeping the name.
+#[test]
+fn test_member_operator_of_a_class_template_beside_a_member_of_its_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> class Named {
+        public:
+            Named() : tag(nullptr) {}
+            int32_t operator_add(int32_t k) const { return k + 1; }
+            int32_t operator+(int32_t k) const { return k + 2; }
+        private:
+            T* tag;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::NamedU8::new().operator_add(1), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            concrete!("Named<uint8_t>", NamedU8)
+            instantiable!("NamedU8")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "fn operator_add1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])])),
+        None,
+    );
+}
+
 /// A friend operator of a class template is bound on each `instantiable!`
 /// instantiation of it, the instantiation standing for the class's own name,
 /// and called as the operator expression, which finds it by
