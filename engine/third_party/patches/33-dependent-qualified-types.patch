@@ -351,7 +351,7 @@ class whose base holds the inner type has no impl to reach.
              TypeKind::TemplateInstantiation(ref inst) => {
                  inst.codegen(ctx, result, item);
              }
-@@ -2477,12 +2533,54 @@
+@@ -2456,12 +2512,54 @@
  
          let mut generic_param_names = vec![];
  
@@ -406,7 +406,7 @@ class whose base holds the inner type has no impl to reach.
              generic_param_names.push(ident.clone());
  
              let prefix = ctx.trait_prefix();
-@@ -2877,6 +2975,50 @@
+@@ -2856,6 +2954,50 @@
                  (quote! {}, quote! {}, quote! {})
              };
  
@@ -457,7 +457,7 @@ class whose base holds the inner type has no impl to reach.
          let mut attributes = vec![];
          let mut needs_clone_impl = false;
          let mut needs_default_impl = false;
-@@ -3051,7 +3193,7 @@
+@@ -3030,7 +3172,7 @@
          };
  
          tokens.append_all(quote! {
@@ -466,7 +466,7 @@ class whose base holds the inner type has no impl to reach.
                  #( #fields )*
              }
          });
-@@ -3065,6 +3207,75 @@
+@@ -3044,6 +3186,75 @@
              let child_item = ctx.resolve_item(*ty);
              // assert_eq!(child_item.parent_id(), item.id());
              child_item.codegen(ctx, result, &());
@@ -542,7 +542,7 @@ class whose base holds the inner type has no impl to reach.
          }
  
          // NOTE: Some unexposed attributes (like alignment attributes) may
-@@ -3261,7 +3472,7 @@
+@@ -3240,7 +3451,7 @@
  
          if needs_clone_impl {
              result.push(quote! {
@@ -551,7 +551,7 @@ class whose base holds the inner type has no impl to reach.
                      fn clone(&self) -> Self { *self }
                  }
              });
-@@ -3274,6 +3485,7 @@
+@@ -3253,6 +3464,7 @@
                  flex_inner_ty.as_ref(),
                  &generic_param_names,
                  &impl_generics_labels,
@@ -559,7 +559,7 @@ class whose base holds the inner type has no impl to reach.
              ));
          }
  
-@@ -3291,7 +3503,7 @@
+@@ -3270,7 +3482,7 @@
              // non-zero padding bytes, especially when forwards/backwards compatibility is
              // involved.
              result.push(quote! {
@@ -568,7 +568,7 @@ class whose base holds the inner type has no impl to reach.
                      fn default() -> Self {
                          #body
                      }
-@@ -3310,7 +3522,7 @@
+@@ -3289,7 +3501,7 @@
              let prefix = ctx.trait_prefix();
  
              result.push(quote! {
@@ -577,7 +577,7 @@ class whose base holds the inner type has no impl to reach.
                      #impl_
                  }
              });
-@@ -3324,13 +3536,18 @@
+@@ -3303,13 +3515,18 @@
                  &ty_for_impl,
                  opaque_bases.is_some(),
              ) {
@@ -603,7 +603,7 @@ class whose base holds the inner type has no impl to reach.
                  };
  
                  let prefix = ctx.trait_prefix();
-@@ -3344,7 +3561,7 @@
+@@ -3323,7 +3540,7 @@
  
          if !methods.is_empty() {
              result.push(quote! {
@@ -612,7 +612,7 @@ class whose base holds the inner type has no impl to reach.
                      #( #methods )*
                  }
              });
-@@ -3360,6 +3577,7 @@
+@@ -3339,6 +3556,7 @@
          flex_inner_ty: Option<&proc_macro2::TokenStream>,
          generic_param_names: &[Ident],
          impl_generics_labels: &proc_macro2::TokenStream,
@@ -620,7 +620,7 @@ class whose base holds the inner type has no impl to reach.
      ) -> proc_macro2::TokenStream {
          let prefix = ctx.trait_prefix();
  
-@@ -3476,12 +3694,12 @@
+@@ -3455,12 +3673,12 @@
          };
  
          quote! {
@@ -635,7 +635,7 @@ class whose base holds the inner type has no impl to reach.
                  #from_ptr_sized
              }
          }
-@@ -4983,6 +5201,15 @@
+@@ -4962,6 +5180,15 @@
                  let ident = ctx.rust_ident(name);
                  Ok(syn::parse_quote! { #ident })
              }
@@ -758,7 +758,7 @@ class whose base holds the inner type has no impl to reach.
  use crate::NonCopyUnionStyle;
  use std::cmp;
  use std::io;
-@@ -296,6 +297,12 @@
+@@ -308,6 +309,12 @@
          match *self {
              Field::DataMember(ref data) => {
                  tracer.visit_kind(data.ty.into(), EdgeKind::Field);
@@ -771,7 +771,7 @@ class whose base holds the inner type has no impl to reach.
              }
              Field::Bitfields(BitfieldUnit { ref bitfields, .. }) => {
                  for bf in bitfields {
-@@ -521,6 +528,7 @@
+@@ -533,6 +540,7 @@
              public,
              offset,
              has_default_member_initializer,
@@ -779,7 +779,7 @@ class whose base holds the inner type has no impl to reach.
          })
      }
  }
-@@ -794,13 +802,8 @@
+@@ -808,13 +816,8 @@
          canonical_type_name: &str,
          methods: &[Method],
      ) {
@@ -795,7 +795,7 @@ class whose base holds the inner type has no impl to reach.
          };
  
          for field in fields.iter_mut() {
-@@ -955,6 +958,55 @@
+@@ -969,6 +972,55 @@
      }
  }
  
@@ -851,7 +851,7 @@ class whose base holds the inner type has no impl to reach.
  impl Trace for CompFields {
      type Extra = ();
  
-@@ -1005,6 +1057,9 @@
+@@ -1019,6 +1071,9 @@
      /// Whether the field has a default member initializer, `None` where clang
      /// could not be asked.
      has_default_member_initializer: Option<bool>,
@@ -861,7 +861,7 @@ class whose base holds the inner type has no impl to reach.
  }
  
  impl FieldMethods for FieldData {
-@@ -1140,6 +1195,19 @@
+@@ -1154,6 +1209,19 @@
      /// `TypeKind::TemplateInstantiation`.
      template_params: Vec<TypeId>,
  
@@ -881,7 +881,7 @@ class whose base holds the inner type has no impl to reach.
      /// The method declarations inside this class, if in C++ mode.
      methods: Vec<Method>,
  
-@@ -1218,6 +1286,8 @@
+@@ -1232,6 +1300,8 @@
              visibility: Visibility::Public,
              fields: CompFields::default(),
              template_params: vec![],
@@ -890,7 +890,7 @@ class whose base holds the inner type has no impl to reach.
              methods: vec![],
              constructors: vec![],
              destructor: None,
-@@ -1608,7 +1678,8 @@
+@@ -1622,7 +1692,8 @@
                      ci.packed_attr = true;
                  }
                  CXCursor_TemplateTypeParameter => {
@@ -900,7 +900,7 @@ class whose base holds the inner type has no impl to reach.
                          "Item::type_param shouldn't fail when pointing \
                           at a TemplateTypeParameter",
                      );
-@@ -1794,6 +1865,13 @@
+@@ -1808,6 +1879,13 @@
  
      /// Get the set of types that were declared within this compound type
      /// (e.g. nested class definitions).
@@ -914,7 +914,7 @@ class whose base holds the inner type has no impl to reach.
      pub(crate) fn inner_types(&self) -> &[TypeId] {
          &self.inner_types
      }
-@@ -1884,6 +1962,45 @@
+@@ -1898,6 +1976,45 @@
              .assign_field_names(ctx, canonical_type_name, &self.methods);
      }
  
@@ -960,7 +960,7 @@ class whose base holds the inner type has no impl to reach.
      /// Returns whether the current union can be represented as a Rust `union`
      ///
      /// Requirements:
-@@ -2039,6 +2156,13 @@
+@@ -2053,6 +2170,13 @@
      fn self_template_params(&self, _ctx: &BindgenContext) -> Vec<TypeId> {
          self.template_params.clone()
      }
@@ -974,7 +974,7 @@ class whose base holds the inner type has no impl to reach.
  }
  
  impl Trace for CompInfo {
-@@ -2060,6 +2184,23 @@
+@@ -2074,6 +2198,23 @@
              tracer.visit_kind(var.into(), EdgeKind::InnerVar);
          }
  
@@ -1608,9 +1608,9 @@ class whose base holds the inner type has no impl to reach.
  use crate::parse::{ParseError, ParseResult};
 +use crate::HashSet;
  use std::borrow::Cow;
+ use std::cell::Cell;
  use std::io;
- 
-@@ -122,6 +123,83 @@
+@@ -127,6 +128,83 @@
          matches!(self.kind, TypeKind::TypeParam)
      }
  
@@ -1694,7 +1694,7 @@ class whose base holds the inner type has no impl to reach.
      /// Is this a template instantiation type?
      pub(crate) fn is_template_instantiation(&self) -> bool {
          matches!(self.kind, TypeKind::TemplateInstantiation(..))
-@@ -153,7 +231,8 @@
+@@ -158,7 +236,8 @@
                  TypeKind::Pointer(..) |
                  TypeKind::Int(..) |
                  TypeKind::Float(..) |
@@ -1704,7 +1704,7 @@ class whose base holds the inner type has no impl to reach.
          )
      }
  
-@@ -163,6 +242,22 @@
+@@ -168,6 +247,22 @@
          Self::new(name, None, TypeKind::TypeParam, false)
      }
  
@@ -1727,7 +1727,7 @@ class whose base holds the inner type has no impl to reach.
      /// Is this a floating point type?
      pub(crate) fn is_float(&self) -> bool {
          matches!(self.kind, TypeKind::Float(..))
-@@ -327,6 +422,7 @@
+@@ -343,6 +438,7 @@
      ) -> Option<&'tr Type> {
          match self.kind {
              TypeKind::TypeParam |
@@ -1735,7 +1735,7 @@ class whose base holds the inner type has no impl to reach.
              TypeKind::Array(..) |
              TypeKind::Vector(..) |
              TypeKind::Comp(..) |
-@@ -411,7 +507,9 @@
+@@ -427,7 +523,9 @@
          item: &Item,
      ) -> Option<TypeId> {
          match *self {
@@ -1746,7 +1746,7 @@ class whose base holds the inner type has no impl to reach.
              TypeKind::ResolvedTypeRef(id) => id.as_template_param(ctx, &()),
              _ => None,
          }
-@@ -493,6 +591,7 @@
+@@ -509,6 +607,7 @@
              TypeKind::UnresolvedTypeRef(..) => "UnresolvedTypeRef",
              TypeKind::ResolvedTypeRef(..) => "ResolvedTypeRef",
              TypeKind::TypeParam => "TypeParam",
@@ -1754,7 +1754,7 @@ class whose base holds the inner type has no impl to reach.
              TypeKind::ObjCInterface(..) => "ObjCInterface",
              TypeKind::ObjCId => "ObjCId",
              TypeKind::ObjCSel => "ObjCSel",
-@@ -552,6 +651,13 @@
+@@ -568,6 +667,13 @@
      fn self_template_params(&self, ctx: &BindgenContext) -> Vec<TypeId> {
          self.kind.self_template_params(ctx)
      }
@@ -1768,7 +1768,7 @@ class whose base holds the inner type has no impl to reach.
  }
  
  impl TemplateParameters for TypeKind {
-@@ -579,12 +685,28 @@
+@@ -595,12 +701,28 @@
              TypeKind::Reference(..) |
              TypeKind::UnresolvedTypeRef(..) |
              TypeKind::TypeParam |
@@ -1797,7 +1797,7 @@ class whose base holds the inner type has no impl to reach.
  }
  
  /// The kind of float this type represents.
-@@ -684,6 +806,10 @@
+@@ -700,6 +822,10 @@
      /// A named type, that is, a template parameter.
      TypeParam,
  
@@ -1808,7 +1808,7 @@ class whose base holds the inner type has no impl to reach.
      /// Objective C interface. Always referenced through a pointer
      ObjCInterface(ObjCInterface),
  
-@@ -942,7 +1068,7 @@
+@@ -958,7 +1084,7 @@
                                          CXCursor_TemplateTypeParameter => {
                                              declared_params += 1;
                                              let param = Item::type_param(
@@ -1817,7 +1817,7 @@ class whose base holds the inner type has no impl to reach.
                                              )
                                              .expect(
                                                  "Item::type_param shouldn't \
-@@ -1336,6 +1462,13 @@
+@@ -1352,6 +1478,13 @@
                  interface.trace(context, tracer, &());
              }
  

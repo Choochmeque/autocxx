@@ -54,12 +54,10 @@ most of what a class template's own pattern can be.
      /// Report a `using Base::foo;` written in a class.
      ///
      /// bindgen generates nothing for such a declaration: it has no signature
-@@ -675,6 +696,18 @@
- 
-     /// The name of the field's type, if available.
+@@ -677,6 +698,18 @@
      pub field_type_name: Option<&'a str>,
-+}
-+
+ }
+ 
 +/// The size and alignment of a type, as [`ParseCallbacks::denote_layout`]
 +/// reports them, in bytes. See there for the one shape where they are
 +/// bindgen's own answer rather than what C++'s `sizeof` and `alignof` say.
@@ -70,12 +68,14 @@ most of what a class template's own pattern can be.
 +    pub size: usize,
 +    /// The type's alignment in bytes.
 +    pub align: usize,
- }
- 
++}
++
  /// What [`ParseCallbacks::denote_data_member`] reports about one data member
+ /// of a struct or union.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -2707,6 +2707,22 @@
+@@ -2686,6 +2686,22 @@
              return;
          }
  
@@ -98,11 +98,12 @@ most of what a class template's own pattern can be.
          // Generate the vtable from the method list if appropriate.
          //
          // TODO: I don't know how this could play with virtual methods that are
-@@ -4719,6 +4735,17 @@
+@@ -4752,6 +4768,18 @@
                  final_name: name.clone(),
              }
          });
-+        if let Some(layout) = layout {
++        // What clang measured, where `layout` is the underlying type's.
++        if let Some(layout) = enum_ty.measured_layout(ctx) {
 +            ctx.options().for_each_callback(|cb| {
 +                cb.denote_layout(
 +                    DiscoveredItemId::new(item.id().as_usize()),

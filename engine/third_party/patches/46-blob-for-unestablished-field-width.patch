@@ -105,9 +105,50 @@ number of its own alignment came back shorter than the layout it was asked for.
 Round up instead, which is what a Rust type of that layout comes to and what a
 tracker counting one counts. Only an `aligned` attribute reaches such a layout;
 anything C++ laid out is already a whole number of its alignment.
+--- a/codegen/helpers.rs
++++ b/codegen/helpers.rs
+@@ -95,17 +95,28 @@
+ }
+ 
+ /// The blob type itself, without the marker wrapper `blob` may put round it.
++/// The widest alignment `blob` writes a type for without `repr(align)`, above
++/// which what it hands back may not go in a packed struct at all.
++pub(crate) const MAX_ALIGN_WITHOUT_REPR_ALIGN: usize = 4;
++
+ pub(crate) fn blob_inner(
+     ctx: &BindgenContext,
+     layout: Layout,
+     ffi_safe: bool,
+ ) -> syn::Type {
+     let align = layout.align.max(1);
++    // A Rust type is a whole number of its own alignment wide, so a layout
++    // whose size is not one is written out as the next multiple up - which is
++    // what a Rust type of that layout comes to, and what a tracker counting one
++    // counts. Rounding down instead left the type short of the layout it was
++    // asked for. Only an `aligned` attribute reaches such a layout; anything
++    // C++ laid out is already a whole number of its alignment.
++    let size = super::struct_layout::align_to(layout.size, align);
+     // For alignments <= 4, it holds that the integer type of the same size aligns to that same
+     // size. For bigger alignments that's not guaranteed, e.g. on x86 u64 is aligned to 4 bytes.
+-    if align <= 4 {
++    if align <= MAX_ALIGN_WITHOUT_REPR_ALIGN {
+         let ty = Layout::known_type_for_size(align).unwrap();
+-        let len = layout.size / align;
++        let len = size / align;
+         return if len == 1 {
+             ty
+         } else if !ffi_safe && len <= RUST_DERIVE_IN_ARRAY_LIMIT {
+@@ -122,7 +133,6 @@
+ 
+     ctx.generated_opaque_array(align);
+     let ident = format_ident!("__BindgenOpaqueArray{align}");
+-    let size = layout.size;
+     if ctx.options().enable_cxx_namespaces {
+         syn::parse_quote! { root::#ident<[u8; #size]> }
+     } else {
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -1738,124 +1738,488 @@
+@@ -1738,124 +1738,489 @@
      item
  }
  
@@ -123,6 +164,16 @@ anything C++ laid out is already a whole number of its alignment.
 +
 +/// What codegen writes for a field which resolved to `item`, and how wide it
 +/// is.
++///
++/// Usually the field is written as what `field_representation` named, and is as
++/// wide as clang measured that. Two shapes are written as something else. `[T;
++/// N]` is written by converting the element and repeating it, so its size is
++/// `N` times the size of the type the *element* is written as - and a
++/// substituted element does not share a size with the element C++ declared,
++/// which is the size clang measured for the array. An instantiation of a class
++/// template is written as the Rust struct bindgen wrote for that template,
++/// whose size is that struct's and not the one clang measured for the
++/// instantiation.
  ///
 -/// Usually that is the layout of what `field_representation` named, because what
 -/// codegen writes for the field is that item's type. Two shapes are written as
@@ -134,16 +185,6 @@ anything C++ laid out is already a whole number of its alignment.
 -/// for is written as an instantiation of the substitute, whose size is the
 -/// substitute's and not the one clang measured for the template it stands in
 -/// for.
-+/// Usually the field is written as what `field_representation` named, and is as
-+/// wide as clang measured that. Two shapes are written as something else. `[T;
-+/// N]` is written by converting the element and repeating it, so its size is
-+/// `N` times the size of the type the *element* is written as - and a
-+/// substituted element does not share a size with the element C++ declared,
-+/// which is the size clang measured for the array. An instantiation of a class
-+/// template is written as the Rust struct bindgen wrote for that template,
-+/// whose size is that struct's and not the one clang measured for the
-+/// instantiation.
-+///
 +/// Where nothing establishes how wide that type would be *and* nothing measured
 +/// it either - which is an instantiation written as a definition clang did not
 +/// instantiate - the field is written as a blob of the layout clang measured
@@ -153,8 +194,8 @@ anything C++ laid out is already a whole number of its alignment.
 +/// the struct out as if the field had covered them, and emit a type narrower
 +/// than the run it believed was filled.
  fn field_representation_layout(
-+    ctx: &BindgenContext,
-+    item: &Item,
+     ctx: &BindgenContext,
+     item: &Item,
 +) -> Option<FieldRepresentation> {
 +    let measured = || item.as_type().and_then(|ty| ty.layout(ctx));
 +    match written_width(ctx, item, &mut HashSet::default()) {
@@ -171,9 +212,10 @@ anything C++ laid out is already a whole number of its alignment.
 +        // Nothing to write a blob *of* where clang measured nothing either;
 +        // the field is left as it was, which is where it was before any of
 +        // this.
-+        WrittenWidth::Unestablished => measured().map(|layout| {
-+            FieldRepresentation { layout, blob: true }
-+        }),
++        WrittenWidth::Unestablished => item
++            .as_type()
++            .and_then(|ty| ty.measured_layout(ctx))
++            .map(|layout| FieldRepresentation { layout, blob: true }),
 +    }
 +}
 +
@@ -192,8 +234,8 @@ anything C++ laid out is already a whole number of its alignment.
 +/// The width of the emitted field, blob or not, for a caller in the middle of
 +/// laying out a struct of its own.
 +fn representation_layout(
-     ctx: &BindgenContext,
-     item: &Item,
++    ctx: &BindgenContext,
++    item: &Item,
 +    measuring: &mut HashSet<ItemId>,
  ) -> Option<Layout> {
 -    representation_layout(ctx, item, &mut HashSet::default())
@@ -258,22 +300,10 @@ anything C++ laid out is already a whole number of its alignment.
 +/// something else: the element resolves to the type it is written as, and clang
 +/// measured the array over the type it stands in for.
 +fn array_width(
-     ctx: &BindgenContext,
--    item: &Item,
--    ty: &Type,
++    ctx: &BindgenContext,
 +    element: TypeId,
 +    len: usize,
-     measuring: &mut HashSet<ItemId>,
--) -> Option<Layout> {
--    match *ty.kind() {
--        TypeKind::Array(element, len) => {
--            let element = field_representation(ctx, element);
--            let element = representation_layout(ctx, element, measuring)?;
--            // A product no `usize` holds is not a size, and a substitute wider
--            // than what it stands in for can reach one from a declaration clang
--            // accepted.
--            let stride = checked_align_to(element.size, element.align)?;
--            Some(Layout::new(stride.checked_mul(len)?, element.align))
++    measuring: &mut HashSet<ItemId>,
 +) -> WrittenWidth {
 +    let element = field_representation(ctx, element);
 +    let width = match written_width(ctx, element, measuring) {
@@ -283,9 +313,7 @@ anything C++ laid out is already a whole number of its alignment.
 +        WrittenWidth::OfItsOwn(layout) => Some(layout),
 +        WrittenWidth::AsMeasured => {
 +            element.as_type().and_then(|ty| ty.layout(ctx))
-         }
--        TypeKind::TemplateInstantiation(ref inst) => {
--            substitute_layout(ctx, item, inst, measuring)
++        }
 +    };
 +    let Some(element) = width else {
 +        return WrittenWidth::AsMeasured;
@@ -298,44 +326,23 @@ anything C++ laid out is already a whole number of its alignment.
 +    match stride.checked_mul(len) {
 +        Some(size) => {
 +            WrittenWidth::OfItsOwn(Layout::new(size, element.align))
-         }
--        _ => None,
++        }
 +        None => WrittenWidth::AsMeasured,
-     }
- }
- 
--/// The layout of the Rust type written for an instantiation of a class template
--/// which a `replaces=` annotation substituted another template for.
++    }
++}
++
 +/// How wide the Rust type written for an instantiation of a class template is.
- ///
--/// The annotation is recorded against the item the replaced name resolves to,
--/// which for a class template is the template itself. An instantiation of it is
--/// an item of its own, carrying the layout clang measured for the type C++
--/// declared, and resolving *it* through type refs finds no substitution at all.
--/// Its template definition is where the substitution sits, and what codegen
--/// writes for the field is the substitute instantiated with these same
--/// arguments, so the substitute's layout is the one the tracker wants.
++///
 +/// clang measures each instantiation, but codegen writes them all as one Rust
 +/// struct: the one bindgen wrote for the template definition, given whichever
 +/// of the arguments that struct takes. So the layout clang measured for the
 +/// instantiation is the width of what is written only where that struct is as
 +/// wide as it, which is not something the instantiation's own measurement says.
- ///
--/// What keys this is the definition codegen writes, not the annotation: a
--/// definition reached through a type ref resolved for any other reason - a
--/// template forward-declared where it is used, say - is equally the one written,
--/// and is equally the layout to take.
++///
 +/// So `template_pattern_layout` is asked to lay the definition out, with the
 +/// instantiation's arguments standing in for its parameters. Where it answers,
 +/// that is the width, and the struct holding the field is padded out around it.
- ///
--/// `None` where codegen writes something else: an instantiation bindgen was told
--/// to keep opaque is a blob of the layout clang measured, and so is one whose
--/// substitute has no parameters to take the arguments. `None` is also the answer
--/// wherever the substitute's layout cannot be established; the field is then
--/// measured as the type C++ declared, as it was before any of this, which leaves
--/// its struct short wherever the substitute is the narrower of the two.
--fn substitute_layout(
++///
 +/// Where it declines, what happens next turns on whether the definition is the
 +/// one clang instantiated. Two shapes say it is not, and for those there is no
 +/// measurement to fall back on, so the field is written as a blob instead. A
@@ -358,19 +365,18 @@ anything C++ laid out is already a whole number of its alignment.
 +fn instantiation_width(
      ctx: &BindgenContext,
      item: &Item,
-     inst: &TemplateInstantiation,
+-    ty: &Type,
++    inst: &TemplateInstantiation,
      measuring: &mut HashSet<ItemId>,
 -) -> Option<Layout> {
+-    match *ty.kind() {
 +) -> WrittenWidth {
-     let declared = ctx.resolve_item(inst.template_definition());
-     let written = inst
-         .template_definition()
-         .into_resolver()
-         .through_type_refs()
-         .resolve(ctx);
--    if written.id() == declared.id() ||
--        written.self_template_params(ctx).is_empty() ||
--        item.is_opaque(ctx, &())
++    let declared = ctx.resolve_item(inst.template_definition());
++    let written = inst
++        .template_definition()
++        .into_resolver()
++        .through_type_refs()
++        .resolve(ctx);
 +    let params = written.self_template_params(ctx);
 +    if params.is_empty() || item.is_opaque(ctx, &()) {
 +        return WrittenWidth::AsMeasured;
@@ -389,7 +395,7 @@ anything C++ laid out is already a whole number of its alignment.
 +        .zip(inst.template_arguments().iter().copied())
 +        .collect();
 +    match template_pattern_layout(ctx, written, pattern, &arguments, measuring)
-     {
++    {
 +        MemberWidth::Of(layout) => WrittenWidth::OfItsOwn(layout),
 +        // A member of no established width leaves the struct holding it
 +        // without one either, whichever definition this is: what is written
@@ -497,14 +503,20 @@ anything C++ laid out is already a whole number of its alignment.
 +                None => MemberWidth::Unknown,
 +            }
 +        }
-+        TypeKind::Array(element, len) => {
+         TypeKind::Array(element, len) => {
+-            let element = field_representation(ctx, element);
+-            let element = representation_layout(ctx, element, measuring)?;
 +            let element = match substituted_member_width(
 +                ctx, element, arguments, measuring,
 +            ) {
 +                MemberWidth::Of(layout) => layout,
 +                width => return width,
 +            };
-+            // A product no `usize` holds is not a size, and a substitute wider
+             // A product no `usize` holds is not a size, and a substitute wider
+-            // than what it stands in for can reach one from a declaration clang
+-            // accepted.
+-            let stride = checked_align_to(element.size, element.align)?;
+-            Some(Layout::new(stride.checked_mul(len)?, element.align))
 +            // than what it stands in for can reach one from a declaration
 +            // clang accepted.
 +            let Some(stride) = checked_align_to(element.size, element.align)
@@ -517,10 +529,12 @@ anything C++ laid out is already a whole number of its alignment.
 +                }
 +                None => MemberWidth::Unknown,
 +            }
-+        }
-+        TypeKind::TemplateInstantiation(ref inst) => {
+         }
+         TypeKind::TemplateInstantiation(ref inst) => {
+-            substitute_layout(ctx, item, inst, measuring)
 +            nested_instantiation_width(ctx, item, inst, arguments, measuring)
-+        }
+         }
+-        _ => None,
 +        // A vector is written as the array of its elements, whose alignment is
 +        // the element's and not the vector's, so the layout clang reported for
 +        // it is not the one the emitted member has.
@@ -529,12 +543,21 @@ anything C++ laid out is already a whole number of its alignment.
 +            Some(layout) => MemberWidth::Of(layout),
 +            None => MemberWidth::Unknown,
 +        },
-+    }
-+}
-+
+     }
+ }
+ 
+-/// The layout of the Rust type written for an instantiation of a class template
+-/// which a `replaces=` annotation substituted another template for.
 +/// How wide what is written where a member declared with one of the
 +/// definition's parameters is given `argument` is.
-+///
+ ///
+-/// The annotation is recorded against the item the replaced name resolves to,
+-/// which for a class template is the template itself. An instantiation of it is
+-/// an item of its own, carrying the layout clang measured for the type C++
+-/// declared, and resolving *it* through type refs finds no substitution at all.
+-/// Its template definition is where the substitution sits, and what codegen
+-/// writes for the field is the substitute instantiated with these same
+-/// arguments, so the substitute's layout is the one the tracker wants.
 +/// The member is written as the parameter, so the instantiation holds whatever
 +/// codegen writes for the argument there - never the blob a *field* of that
 +/// type is given, which is decided where that field is written and this is not
@@ -560,12 +583,23 @@ anything C++ laid out is already a whole number of its alignment.
 +/// How wide the Rust type written for an instantiation one of the definition's
 +/// members declares is, with the arguments standing in for whichever of that
 +/// instantiation's own arguments are the definition's parameters.
-+///
+ ///
+-/// What keys this is the definition codegen writes, not the annotation: a
+-/// definition reached through a type ref resolved for any other reason - a
+-/// template forward-declared where it is used, say - is equally the one written,
+-/// and is equally the layout to take.
 +/// `Inner<T>` in `template <class T> struct Outer { Inner<T> i; }` is written
 +/// as `Inner` given the argument, which is this same question one level down.
 +/// Nothing measured that: clang measured `Outer<argument>`, and what the IR
 +/// holds for the member is the dependent `Inner<T>`.
-+///
+ ///
+-/// `None` where codegen writes something else: an instantiation bindgen was told
+-/// to keep opaque is a blob of the layout clang measured, and so is one whose
+-/// substitute has no parameters to take the arguments. `None` is also the answer
+-/// wherever the substitute's layout cannot be established; the field is then
+-/// measured as the type C++ declared, as it was before any of this, which leaves
+-/// its struct short wherever the substitute is the narrower of the two.
+-fn substitute_layout(
 +/// Where none of its arguments is one of the definition's parameters, it is an
 +/// instantiation clang did lay out, and is measured the way any other member
 +/// declared with a concrete type is.
@@ -575,17 +609,23 @@ anything C++ laid out is already a whole number of its alignment.
 +/// own can build one between them, and a walk with no memory would not come
 +/// back.
 +fn nested_instantiation_width(
-+    ctx: &BindgenContext,
-+    item: &Item,
-+    inst: &TemplateInstantiation,
+     ctx: &BindgenContext,
+     item: &Item,
+     inst: &TemplateInstantiation,
 +    arguments: &[(TypeId, TypeId)],
-+    measuring: &mut HashSet<ItemId>,
+     measuring: &mut HashSet<ItemId>,
+-) -> Option<Layout> {
+-    let declared = ctx.resolve_item(inst.template_definition());
 +) -> MemberWidth {
-+    let written = inst
-+        .template_definition()
-+        .into_resolver()
-+        .through_type_refs()
-+        .resolve(ctx);
+     let written = inst
+         .template_definition()
+         .into_resolver()
+         .through_type_refs()
+         .resolve(ctx);
+-    if written.id() == declared.id() ||
+-        written.self_template_params(ctx).is_empty() ||
+-        item.is_opaque(ctx, &())
+-    {
 +    let mut substituted = false;
 +    let inner: Vec<(TypeId, TypeId)> = written
 +        .self_template_params(ctx)
@@ -667,7 +707,7 @@ anything C++ laid out is already a whole number of its alignment.
  ///
  /// So lay the members out the way `repr(C)` will, guarded on the members being
  /// the whole of what the struct holds. A base class, a vtable pointer, a
-@@ -1871,20 +2235,26 @@
+@@ -1871,20 +2236,26 @@
  /// A union is declined before the layout question is even asked, because
  /// `CompInfo::layout` answers it for one by taking the widest member without
  /// rounding up to the alignment, which is not the size Rust gives it.
@@ -698,7 +738,7 @@ anything C++ laid out is already a whole number of its alignment.
      }
      if comp.fields().is_empty() ||
          comp.is_packed(ctx, None) ||
-@@ -1893,32 +2263,40 @@
+@@ -1893,32 +2264,40 @@
          (ctx.options().flexarray_dst &&
              comp.flex_array_member(ctx).is_some())
      {
@@ -711,6 +751,15 @@ anything C++ laid out is already a whole number of its alignment.
          let Field::DataMember(field) = field else {
 -            return None;
 +            return MemberWidth::Unknown;
++        };
++        let layout = match substituted_member_width(
++            ctx,
++            field.ty(),
++            arguments,
++            measuring,
++        ) {
++            MemberWidth::Of(layout) => layout,
++            width => return width,
          };
 -        let field = field_representation(ctx, field.ty());
 -        // A vector is written as the array of its elements, whose alignment is
@@ -720,15 +769,6 @@ anything C++ laid out is already a whole number of its alignment.
 -            return None;
 -        }
 -        let layout = representation_layout(ctx, field, measuring)?;
-+        let layout = match substituted_member_width(
-+            ctx,
-+            field.ty(),
-+            arguments,
-+            measuring,
-+        ) {
-+            MemberWidth::Of(layout) => layout,
-+            width => return width,
-+        };
          if layout.align == 0 ||
              layout.align > struct_layout::MAX_GUARANTEED_ALIGN
          {
@@ -753,7 +793,7 @@ anything C++ laid out is already a whole number of its alignment.
  }
  
  /// `struct_layout::align_to`, declining the wrap it does not check for.
-@@ -1956,10 +2334,22 @@
+@@ -1956,10 +2335,22 @@
          let field_item =
              self.ty().into_resolver().through_type_refs().resolve(ctx);
          let field_ty = field_item.expect_type();
@@ -780,7 +820,7 @@ anything C++ laid out is already a whole number of its alignment.
  
          // NB: If supported, we use proper `union` types.
          let ty = if parent.is_union() {
-@@ -2030,12 +2420,15 @@
+@@ -2030,12 +2421,14 @@
          let field_name = field_name.as_str();
          let field_ident = ctx.rust_ident_raw(field_name);
  
@@ -791,9 +831,8 @@ anything C++ laid out is already a whole number of its alignment.
 -        ) {
 -            fields.extend(Some(padding_field));
 +        if let Some(written) = written {
-+            if let Some(padding_field) = struct_layout.saw_field(
++            if let Some(padding_field) = struct_layout.saw_field_with_layout(
 +                field_name,
-+                representation.expect_type(),
 +                written.layout,
 +                self.offset(),
 +            ) {
@@ -802,7 +841,7 @@ anything C++ laid out is already a whole number of its alignment.
          }
  
          let visibility = compute_visibility(
-@@ -2943,13 +3336,13 @@
+@@ -2924,13 +3317,13 @@
              // them. The difference is a run
              // of bytes no field covers, and it is written out where the bases
              // end rather than left to the member after them. `saw_field` does
@@ -821,7 +860,7 @@ anything C++ laid out is already a whole number of its alignment.
              let bases_padding = if opaque_bases.is_none() &&
                  bases_end < declared_bases_end
              {
-@@ -2997,12 +3390,29 @@
+@@ -2978,12 +3371,29 @@
                  }
  
                  let inner_item = ctx.resolve_item(base.ty);
@@ -892,7 +931,7 @@ anything C++ laid out is already a whole number of its alignment.
          self.latest_offset += ptr_size;
          self.latest_field_layout = Some(Layout::new(ptr_size, ptr_size));
          self.max_field_align = ptr_size;
-@@ -115,12 +120,13 @@
+@@ -115,18 +120,20 @@
      /// The bytes the field written for a base class takes up, which is the
      /// size of the type that field is *written* as: the substitute, where a
      /// `replaces=` annotation stood one in for the type the class was declared
@@ -909,51 +948,42 @@ anything C++ laid out is already a whole number of its alignment.
          }
      }
  
-@@ -128,6 +134,7 @@
+     /// As `saw_base`, for a caller which has measured the base itself.
      pub(crate) fn saw_base_with_layout(&mut self, layout: Layout) {
          debug!("saw base for {}", self.name);
-         self.align_to_latest_field(layout);
 +        self.note_where_it_lands(layout);
  
          // A packed struct does not align its bases any more than it aligns
-         // its fields, which is what `align_to_latest_field` returns early
-@@ -152,6 +159,7 @@
-         debug!("saw bitfield unit for {}: {layout:?}", self.name);
+         // its fields; the offset would otherwise run past where the target
+@@ -159,21 +166,11 @@
+         self.pad_to_offset(layout, offset, /* is_bitfield = */ true)
+     }
  
-         self.align_to_latest_field(layout);
-+        self.note_where_it_lands(layout);
- 
-         self.latest_offset += layout.size;
- 
-@@ -168,20 +176,18 @@
- 
-     /// Returns a padding field if necessary for a given new field _before_
-     /// adding that field.
-+    ///
-+    /// `field_layout` is the width of what is *written* for the field, which
-+    /// the caller has in hand because it decided what to write.
-     pub(crate) fn saw_field(
-         &mut self,
-         field_name: &str,
+-    /// Returns a padding field if necessary for a given new field _before_ adding that field.
+-    pub(crate) fn saw_field(
+-        &mut self,
+-        field_name: &str,
 -        field_item: &Item,
-+        field_ty: &Type,
-+        mut field_layout: Layout,
-         field_offset: Option<usize>,
-     ) -> Option<proc_macro2::TokenStream> {
+-        field_offset: Option<usize>,
+-    ) -> Option<proc_macro2::TokenStream> {
 -        // The size the *emitted* field has, which is the size clang measured
 -        // for all but an array of a substituted element and an instantiation of
 -        // a substituted class template.
--        let mut field_layout =
+-        let field_layout =
 -            super::field_representation_layout(self.ctx, field_item)?;
+-        self.saw_field_with_layout(field_name, field_layout, field_offset)
+-    }
 -
-         if matches!(
--            *field_item.expect_type().canonical_type(self.ctx).kind(),
-+            *field_ty.canonical_type(self.ctx).kind(),
-             TypeKind::Array(..)
-         ) && field_layout.align > MAX_GUARANTEED_ALIGN
-         {
-@@ -206,11 +212,13 @@
-         let will_merge_with_bitfield = self.align_to_latest_field(field_layout);
++    /// Returns a padding field if necessary for a given new field _before_
++    /// adding that field.
++    ///
++    /// `field_layout` is the width of what is *written* for the field, which
++    /// the caller has in hand because it decided what to write.
+     pub(crate) fn saw_field_with_layout(
+         &mut self,
+         field_name: &str,
+@@ -198,11 +195,13 @@
+             !is_bitfield && self.will_merge_with_bitfield(field_layout);
  
          let is_union = self.comp.is_union();
 -        let padding_bytes = match field_offset {
@@ -969,7 +999,7 @@ anything C++ laid out is already a whole number of its alignment.
                  if will_merge_with_bitfield ||
                      field_layout.align == 0 ||
                      is_union
-@@ -225,14 +233,36 @@
+@@ -217,16 +216,38 @@
                      self.padding_bytes(l)
                  } else {
                      0
@@ -982,10 +1012,12 @@ anything C++ laid out is already a whole number of its alignment.
  
          self.latest_offset += padding_bytes;
  
--        let padding_layout = if self.is_packed || is_union {
+         // Bitfield units are always byte-aligned, so packed(N) can't move them into place like it
+         // does for regular fields.
+-        let padding_layout = if (self.is_packed && !is_bitfield) || is_union {
 +        let padding_layout = if is_union {
              None
-+        } else if self.is_packed {
++        } else if self.is_packed && !is_bitfield {
 +            // A packed class's fields are contiguous, so a gap worked out from
 +            // an alignment is not a gap it has and nothing is written for one.
 +            // A gap the member's own offset reports is a run of bytes the
@@ -1009,25 +1041,7 @@ anything C++ laid out is already a whole number of its alignment.
          } else {
              let force_padding = self.ctx.options().force_explicit_padding;
  
-@@ -258,6 +288,17 @@
-             } else {
-                 cmp::min(field_layout.align, MAX_GUARANTEED_ALIGN)
-             };
-+            // `blob` hands back a whole number of units of the alignment it is
-+            // asked for, so a run which is not a whole number of them does not
-+            // come back as itself and puts the field after it past the offset
-+            // the target gave it. Byte units are the run exactly, and the
-+            // struct's alignment is `requires_explicit_align`'s business rather
-+            // than this field's. A field of no alignment at all is left as it
-+            // was: `blob` reads that as one byte, which is the run exactly too.
-+            let padding_align = match padding_bytes.checked_rem(padding_align) {
-+                Some(remainder) if remainder != 0 => 1,
-+                _ => padding_align,
-+            };
- 
-             if need_padding && padding_bytes != 0 {
-                 Some(Layout::new(padding_bytes, padding_align))
-@@ -266,6 +307,14 @@
+@@ -254,6 +275,14 @@
              }
          };
  
@@ -1042,7 +1056,7 @@ anything C++ laid out is already a whole number of its alignment.
          if is_union {
              self.latest_offset =
                  cmp::max(self.latest_offset, field_layout.size);
-@@ -364,13 +413,11 @@
+@@ -349,13 +378,11 @@
              } else if padding_bytes % layout.align == 0 {
                  Layout::new(padding_bytes, layout.align)
              } else {
@@ -1061,7 +1075,7 @@ anything C++ laid out is already a whole number of its alignment.
                  // field's.
                  Layout::new(padding_bytes, 1)
              };
-@@ -407,6 +454,32 @@
+@@ -388,6 +415,32 @@
          align_to(self.latest_offset, layout.align) - self.latest_offset
      }
  
@@ -1094,44 +1108,3 @@ anything C++ laid out is already a whole number of its alignment.
      fn padding_field(&mut self, layout: Layout) -> proc_macro2::TokenStream {
          let ty = helpers::blob(self.ctx, layout, false);
          let padding_count = self.padding_count;
---- a/codegen/helpers.rs
-+++ b/codegen/helpers.rs
-@@ -95,17 +95,28 @@
- }
- 
- /// The blob type itself, without the marker wrapper `blob` may put round it.
-+/// The widest alignment `blob` writes a type for without `repr(align)`, above
-+/// which what it hands back may not go in a packed struct at all.
-+pub(crate) const MAX_ALIGN_WITHOUT_REPR_ALIGN: usize = 4;
-+
- pub(crate) fn blob_inner(
-     ctx: &BindgenContext,
-     layout: Layout,
-     ffi_safe: bool,
- ) -> syn::Type {
-     let align = layout.align.max(1);
-+    // A Rust type is a whole number of its own alignment wide, so a layout
-+    // whose size is not one is written out as the next multiple up - which is
-+    // what a Rust type of that layout comes to, and what a tracker counting one
-+    // counts. Rounding down instead left the type short of the layout it was
-+    // asked for. Only an `aligned` attribute reaches such a layout; anything
-+    // C++ laid out is already a whole number of its alignment.
-+    let size = super::struct_layout::align_to(layout.size, align);
-     // For alignments <= 4, it holds that the integer type of the same size aligns to that same
-     // size. For bigger alignments that's not guaranteed, e.g. on x86 u64 is aligned to 4 bytes.
--    if align <= 4 {
-+    if align <= MAX_ALIGN_WITHOUT_REPR_ALIGN {
-         let ty = Layout::known_type_for_size(align).unwrap();
--        let len = layout.size / align;
-+        let len = size / align;
-         return if len == 1 {
-             ty
-         } else if !ffi_safe && len <= RUST_DERIVE_IN_ARRAY_LIMIT {
-@@ -122,7 +133,6 @@
- 
-     ctx.generated_opaque_array(align);
-     let ident = format_ident!("__BindgenOpaqueArray{align}");
--    let size = layout.size;
-     if ctx.options().enable_cxx_namespaces {
-         syn::parse_quote! { root::#ident<[u8; #size]> }
-     } else {

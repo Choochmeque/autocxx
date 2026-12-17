@@ -112,7 +112,7 @@ TODO on `helpers::blob` asks about; nothing here makes it better or worse.
          for field in comp_info.fields() {
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -2442,6 +2442,10 @@
+@@ -2423,6 +2423,10 @@
              });
          }
  
@@ -123,7 +123,7 @@ TODO on `helpers::blob` asks about; nothing here makes it better or worse.
          if !is_opaque {
              if item.has_vtable_ptr(ctx) {
                  let vtable = Vtable::new(item.id(), self);
-@@ -2459,8 +2463,102 @@
+@@ -2440,8 +2444,102 @@
                  struct_layout.saw_vtable();
              }
  
@@ -227,7 +227,7 @@ TODO on `helpers::blob` asks about; nothing here makes it better or worse.
                  // Reported before the skip below, which is the only mention a
                  // base with no storage would otherwise get anywhere.
                  // `through_type_refs` so that the id names what the field
-@@ -2516,6 +2614,20 @@
+@@ -2497,6 +2595,20 @@
                      #access_spec #field_name: #inner,
                  });
              }
@@ -248,7 +248,7 @@ TODO on `helpers::blob` asks about; nothing here makes it better or worse.
          }
  
          let mut methods = vec![];
-@@ -3145,6 +3257,7 @@
+@@ -3126,6 +3238,7 @@
                  self,
                  item,
                  &ty_for_impl,
@@ -280,16 +280,15 @@ TODO on `helpers::blob` asks about; nothing here makes it better or worse.
      pub(crate) fn saw_vtable(&mut self) {
          debug!("saw vtable for {}", self.name);
  
-@@ -110,7 +116,17 @@
+@@ -108,7 +114,16 @@
+     pub(crate) fn saw_base(&mut self, base_ty: &Type) {
+         debug!("saw base for {}", self.name);
          if let Some(layout) = base_ty.layout(self.ctx) {
-             self.align_to_latest_field(layout);
- 
 -            self.latest_offset += self.padding_bytes(layout) + layout.size;
 +            // A packed struct does not align its bases any more than it aligns
-+            // its fields, which is what `align_to_latest_field` returns early
-+            // for; the offset would otherwise run past where the target puts
-+            // them and past where `#[repr(packed)]` puts the fields written
-+            // here.
++            // its fields; the offset would otherwise run past where the target
++            // puts them and past where `#[repr(packed)]` puts the fields
++            // written here.
 +            let padding = if self.is_packed {
 +                0
 +            } else {

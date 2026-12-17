@@ -42642,6 +42642,68 @@ fn test_instantiation_of_substituted_argument_does_not_shrink_its_class() {
 }
 
 /// A class holding an instantiation of a template with a base is sized in Rust
+/// the way C++ sizes it where the argument is a typedef of a substituted type.
+///
+/// The typedef's layout is the one C++ declared, which is not the width of the
+/// substitute it resolves to; the instantiation is laid out over the former and
+/// written over the latter.
+#[test]
+fn test_instantiation_of_aliased_substituted_argument_does_not_shrink_its_class() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <string>
+        struct fy_Real { uint64_t a; uint64_t b; uint64_t c; };
+        /** <div rustbindgen replaces=\"fy_Real\"></div> */
+        struct fy_Stand { void* p; };
+        typedef fy_Real fy_real_alias;
+        template <typename T> struct fy_NoMembers {};
+        template <typename T> struct fy_EmptyBased : fy_NoMembers<T> { T v; };
+        struct fy_HoldsAlias { fy_EmptyBased<fy_real_alias> m; uint32_t n; };
+        struct fy_HoldsString { fy_EmptyBased<std::string> m; uint32_t n; };
+        inline size_t fy_size(size_t which) {
+            return which == 0 ? sizeof(fy_HoldsAlias) : sizeof(fy_HoldsString);
+        }
+        inline size_t fy_align(size_t which) {
+            return which == 0 ? alignof(fy_HoldsAlias) : alignof(fy_HoldsString);
+        }
+    "};
+    let rs = quote! {
+        let mut report = String::new();
+        macro_rules! check {
+            ($which:expr, $class:ty, $name:literal) => {
+                let (rust_size, cpp_size) =
+                    (std::mem::size_of::<$class>(), ffi::fy_size($which));
+                let (rust_align, cpp_align) =
+                    (std::mem::align_of::<$class>(), ffi::fy_align($which));
+                if rust_size != cpp_size || rust_align != cpp_align {
+                    report.push_str(&format!(
+                        "\n{}: Rust {}/{}, C++ {}/{} (size/align)",
+                        $name, rust_size, rust_align, cpp_size, cpp_align
+                    ));
+                }
+            };
+        }
+        check!(0, ffi::fy_HoldsAlias, "a typedef of a substituted type");
+        check!(1, ffi::fy_HoldsString, "std::string");
+        assert!(
+            report.is_empty(),
+            "Rust's idea of a class holding an instantiation over a typedef of a substituted type disagrees with C++:{report}"
+        );
+        // Placement construction into Rust-provided storage of that size.
+        let _ = ffi::fy_HoldsAlias::new().within_box();
+        let _ = ffi::fy_HoldsString::new().within_box();
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["fy_HoldsAlias", "fy_HoldsString", "fy_size", "fy_align"],
+        &[],
+    );
+}
+
+/// A class holding an instantiation of a template with a base is sized in Rust
 /// the way C++ sizes it where the template's own members, rather than its
 /// arguments, are written narrower than C++ declares them.
 ///
@@ -59804,8 +59866,47 @@ fn test_bitfield_accessors_do_not_transmute_unnecessarily() {
         None,
         Some(extra),
         "unsafe_ffi",
+        // `forbid`, not `deny`: bindgen marks each accessor
+        // `allow(unnecessary_transmutes)`, which a `deny` here yields to.
         Some(quote! {
-            #![deny(unnecessary_transmutes)]
+            #![forbid(unnecessary_transmutes)]
+            #![deny(unused_unsafe)]
+        }),
+    )
+    .unwrap();
+}
+
+/// The accessors of a union whose members are all bitfields, which bindgen
+/// makes a Rust `union`, keep the `unsafe` reading one of its fields needs.
+/// Those of a `const` or `volatile` field, whose type bindgen wraps in a
+/// marker alias, convert without a transmute.
+#[test]
+fn test_bitfield_accessors_of_unions_and_qualified_fields_compile_without_transmutes() {
+    let hdr = indoc! {"
+        union AllBits { int x : 3; unsigned y : 2; };
+        struct Holder { AllBits* bits; int z; };
+        struct Fixed { const int a : 3; unsigned b : 3; };
+        struct Shared { volatile unsigned b : 3; int c; };
+        inline Fixed make_fixed() { return Fixed{-2, 5}; }
+    "};
+    let rs = quote! {
+        let mut fixed = ffi::make_fixed();
+        assert_eq!(fixed.a(), -2);
+        assert_eq!(fixed.b(), 5);
+        fixed.set_b(3);
+        assert_eq!(fixed.b(), 3);
+    };
+    do_run_test(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["make_fixed", "Holder", "Shared"], &["Fixed"], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![forbid(unnecessary_transmutes)]
             #![deny(unused_unsafe)]
         }),
     )

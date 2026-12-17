@@ -172,14 +172,23 @@
 //! what is left:
 //!
 //! * a bitfield of a struct reads its allocation unit as
-//!   `self._bitfield_1.get(..)`, an inherent method of bindgen's
-//!   `__BindgenBitfieldUnit` and safe, so the block goes;
+//!   `self._bitfield_1.get(..)` or `get_const::<..>()`, inherent methods of
+//!   bindgen's `__BindgenBitfieldUnit` and safe, so the block goes;
 //! * a bitfield of a `union` reaches the unit through
 //!   `self._bitfield_1.as_ref().get(..)`, and
 //!   `__BindgenUnionField::as_ref` is an `unsafe fn`, so the block
 //!   stays;
+//! * a union whose members are all bitfields is a Rust `union`, whose
+//!   accessors read `self._bitfield_1` as a struct's do, but reading a
+//!   field of a `union` is `unsafe`, so the block stays there too;
 //! * the `_raw` accessors, which are `unsafe fn`s that dereference the
 //!   pointer they are handed, keep theirs whatever else they do.
+//!
+//! bindgen marks each accessor `#[allow(unnecessary_transmutes)]`. The
+//! attribute goes from an accessor the pass recognizes once the transmute
+//! left in it, if any, converts an integer to a type the pass can see is not
+//! a scalar, such as an `enum`, which the lint does not cover. A type it
+//! cannot see through keeps the attribute.
 //!
 //! An accessor of some other shape is emitted exactly as bindgen wrote
 //! it, transmute and all. The `new_bitfield_N` constructor needs none of
@@ -223,9 +232,9 @@ use indexmap::set::IndexSet as HashSet;
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::{
-    parse_quote, Attribute, Block, Expr, FnArg, GenericArgument, GenericParam, Ident, ImplItem,
-    ImplItemFn, Item, ItemMod, Local, Pat, Path, PathArguments, ReturnType, Signature, Stmt, Type,
-    TypeParamBound, UseTree,
+    parse_quote, Attribute, BinOp, Block, Expr, FnArg, GenericArgument, GenericParam, Ident,
+    ImplItem, ImplItemFn, Item, ItemMod, Local, Pat, Path, PathArguments, ReturnType, Signature,
+    Stmt, Type, TypeParamBound, UseTree,
 };
 
 use crate::conversion::derives::DeriveRequests;
@@ -1182,14 +1191,26 @@ pub(super) fn simplify_bitfield_transmutes(bindgen_mod: &mut ItemMod) {
 
 fn simplify_bitfield_transmutes_in_mod(item_mod: &mut ItemMod, aliases: &TypeAliases) {
     if let Some((_, items)) = &mut item_mod.content {
+        let unions: HashSet<Ident> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Union(u) => Some(u.ident.clone()),
+                _ => None,
+            })
+            .collect();
         for item in items {
             match item {
                 // Inherent impls only: the bitfield accessors are inherent
                 // methods, and no trait impl bindgen writes has one.
                 Item::Impl(imp) if imp.trait_.is_none() => {
+                    let receiver = if implements_one_of(&imp.self_ty, &unions) {
+                        Receiver::Union
+                    } else {
+                        Receiver::Struct
+                    };
                     for impl_item in &mut imp.items {
                         if let ImplItem::Fn(f) = impl_item {
-                            simplify_bitfield_accessor(f, aliases);
+                            simplify_bitfield_accessor(f, aliases, receiver);
                         }
                     }
                 }
@@ -1200,12 +1221,71 @@ fn simplify_bitfield_transmutes_in_mod(item_mod: &mut ItemMod, aliases: &TypeAli
     }
 }
 
-/// Rewrite whichever of bindgen's three bitfield shapes `f` is, if any.
-fn simplify_bitfield_accessor(f: &mut ImplItemFn, aliases: &TypeAliases) {
-    if rewrite_bitfield_getter(f, aliases) || rewrite_bitfield_setter(f, aliases) {
-        return;
+/// Whether `self_ty` is a bare name from `names`, as bindgen writes the
+/// `Self` of an inherent impl next to its type.
+fn implements_one_of(self_ty: &Type, names: &HashSet<Ident>) -> bool {
+    matches!(self_ty, Type::Path(tp)
+        if tp.qself.is_none() && tp.path.get_ident().is_some_and(|id| names.contains(id)))
+}
+
+/// What the `self` of an accessor is, which decides whether reading one of
+/// its fields is `unsafe`.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Receiver {
+    Struct,
+    /// A Rust `union`: reading any field of one is `unsafe`.
+    Union,
+}
+
+/// What a recognized accessor still transmutes once its scalar conversions
+/// are casts.
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+enum Leftover {
+    /// Nothing `unnecessary_transmutes` covers: whatever still transmutes
+    /// converts to or from a type which is not a scalar, such as an `enum`.
+    Unlinted,
+    /// A conversion involving a type this pass cannot see through, which may
+    /// be a scalar the lint covers.
+    Unknown,
+}
+
+/// What is left of a conversion `safe_conversion` declined: nothing the lint
+/// covers if both types are plain paths once their aliases are followed,
+/// because a scalar would have been converted.
+fn declined_conversion(source: &Type, dest: &Type, aliases: &TypeAliases) -> Leftover {
+    let plain = |ty: &Type| {
+        matches!(aliases.resolve(ty), Type::Path(tp)
+            if tp.qself.is_none() && tp.path.segments.iter().all(|seg| seg.arguments.is_none()))
+    };
+    if plain(source) && plain(dest) {
+        Leftover::Unlinted
+    } else {
+        Leftover::Unknown
     }
-    rewrite_bitfield_unit_constructor(f, aliases);
+}
+
+/// Rewrite whichever of bindgen's three bitfield shapes `f` is, if any.
+///
+/// bindgen marks each of them `#[allow(unnecessary_transmutes)]`. Once the
+/// scalar conversions are casts, what transmutes is left converts an integer
+/// to an `enum`, which the lint does not cover, so the attribute goes with
+/// them rather than allowing the lint over code it can no longer fire on. A
+/// conversion this pass cannot see through keeps it.
+fn simplify_bitfield_accessor(f: &mut ImplItemFn, aliases: &TypeAliases, receiver: Receiver) {
+    let leftover = rewrite_bitfield_getter(f, aliases, receiver)
+        .or_else(|| rewrite_bitfield_setter(f, aliases, receiver))
+        .or_else(|| rewrite_bitfield_unit_constructor(f, aliases));
+    if leftover == Some(Leftover::Unlinted) {
+        f.attrs.retain(|attr| !allows_unnecessary_transmutes(attr));
+    }
+}
+
+/// Whether `attr` is `#[allow(unnecessary_transmutes)]`, exactly.
+fn allows_unnecessary_transmutes(attr: &Attribute) -> bool {
+    attr.path().is_ident("allow")
+        && attr
+            .parse_args::<Ident>()
+            .is_ok_and(|lint| lint == "unnecessary_transmutes")
 }
 
 /// The type aliases the bindgen mod declares, so that a bitfield of a
@@ -1217,20 +1297,32 @@ fn simplify_bitfield_accessor(f: &mut ImplItemFn, aliases: &TypeAliases) {
 /// Keyed by the path a reference to the alias is written with. bindgen writes
 /// those from the mod root - `root::Handle`, `root::ns::Handle` - which is
 /// exactly the path from the bindgen mod down to where the alias is declared.
+///
+/// The generic aliases followed are those which stand for their argument,
+/// `type __bindgen_marker_Const<T> = T;`, which is how autocxx's bindgen
+/// marks a `const` or `volatile` type.
 #[derive(Default)]
-struct TypeAliases(HashMap<Vec<String>, Type>);
+struct TypeAliases {
+    plain: HashMap<Vec<String>, Type>,
+    transparent: HashSet<Vec<String>>,
+}
 
 impl TypeAliases {
     fn collect_from(&mut self, item_mod: &ItemMod, prefix: &[String]) {
         if let Some((_, items)) = &item_mod.content {
             for item in items {
                 match item {
-                    // A generic alias needs its arguments substituting to mean
-                    // anything, which is more than this is for.
                     Item::Type(t) if t.generics.params.is_empty() => {
                         let mut path = prefix.to_vec();
                         path.push(t.ident.to_string());
-                        self.0.insert(path, (*t.ty).clone());
+                        self.plain.insert(path, (*t.ty).clone());
+                    }
+                    // Any other generic alias needs its arguments substituting
+                    // to mean anything, which is more than this is for.
+                    Item::Type(t) if stands_for_its_argument(t) => {
+                        let mut path = prefix.to_vec();
+                        path.push(t.ident.to_string());
+                        self.transparent.insert(path);
                     }
                     Item::Mod(m) => {
                         let mut path = prefix.to_vec();
@@ -1256,10 +1348,14 @@ impl TypeAliases {
         let mut current = ty;
         let mut followed: HashSet<Vec<String>> = HashSet::new();
         loop {
+            if let Some(argument) = self.transparent_argument(current) {
+                current = argument;
+                continue;
+            }
             let Some(key) = alias_key(current) else {
                 return current;
             };
-            let Some(next) = self.0.get(&key) else {
+            let Some(next) = self.plain.get(&key) else {
                 return current;
             };
             if !followed.insert(key) {
@@ -1268,6 +1364,42 @@ impl TypeAliases {
             current = next;
         }
     }
+
+    /// `T`, if `ty` is `Alias<T>` for an alias which stands for its argument.
+    fn transparent_argument<'a>(&self, ty: &'a Type) -> Option<&'a Type> {
+        let Type::Path(tp) = ty else {
+            return None;
+        };
+        if tp.qself.is_some() || tp.path.leading_colon.is_some() {
+            return None;
+        }
+        let mut segments = tp.path.segments.iter().rev();
+        let last = segments.next()?;
+        if segments.any(|seg| !seg.arguments.is_none()) {
+            return None;
+        }
+        let PathArguments::AngleBracketed(args) = &last.arguments else {
+            return None;
+        };
+        let [GenericArgument::Type(argument)] = args.args.iter().collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let key: Vec<String> = tp
+            .path
+            .segments
+            .iter()
+            .map(|seg| seg.ident.to_string())
+            .collect();
+        self.transparent.contains(&key).then_some(argument)
+    }
+}
+
+/// Whether `t` is `type Alias<T> = T;`.
+fn stands_for_its_argument(t: &syn::ItemType) -> bool {
+    let [GenericParam::Type(param)] = t.generics.params.iter().collect::<Vec<_>>()[..] else {
+        return false;
+    };
+    matches!(&*t.ty, Type::Path(tp) if tp.qself.is_none() && tp.path.is_ident(&param.ident))
 }
 
 /// The path by which an alias declared in the bindgen mod would be named, if
@@ -1293,32 +1425,79 @@ fn alias_key(ty: &Type) -> Option<Vec<String>> {
 ///     unsafe { ::std::mem::transmute(self._bitfield_1.get(0usize, 3u8) as u8) }
 /// }
 /// ```
-fn rewrite_bitfield_getter(f: &mut ImplItemFn, aliases: &TypeAliases) -> bool {
+///
+/// or with `get_const::<0usize, 3u8>()` for the read, or with the read
+/// sign-extended - see [`unit_read`].
+///
+/// `Some` for an accessor of this shape, whether or not its conversion has a
+/// cast to become.
+fn rewrite_bitfield_getter(
+    f: &mut ImplItemFn,
+    aliases: &TypeAliases,
+    receiver: Receiver,
+) -> Option<Leftover> {
     let ReturnType::Type(_, dest) = &f.sig.output else {
-        return false;
+        return None;
     };
-    let Some(inner) = sole_unsafe_block(&f.block) else {
-        return false;
-    };
+    let inner = sole_unsafe_block(&f.block)?;
     let [Stmt::Expr(expr, None)] = &inner.stmts[..] else {
-        return false;
+        return None;
     };
-    let Some(arg) = transmute_argument(expr) else {
-        return false;
-    };
+    let arg = transmute_argument(expr)?;
     // The `as` to the allocation unit's integer type, which is what tells us
     // what the transmute is converting from.
     let Expr::Cast(cast) = arg else {
-        return false;
+        return None;
     };
-    let Some(needs_unsafe) = remaining_unsafety(&f.sig, &cast.expr, "get") else {
-        return false;
+    let needs_unsafe = remaining_unsafety(&f.sig, unit_read(&cast.expr), "get", receiver)?;
+    match safe_conversion(arg.clone(), &cast.ty, dest, aliases) {
+        Some(converted) => {
+            f.block = accessor_body(needs_unsafe, &[Stmt::Expr(converted, None)]);
+            Some(Leftover::Unlinted)
+        }
+        None => Some(declined_conversion(&cast.ty, dest, aliases)),
+    }
+}
+
+/// The allocation unit read at the heart of a getter's conversion.
+///
+/// A signed field's getter sign-extends the read before converting it,
+/// `((((read) as U) << N) as S) >> N`, and the read is what says whether the
+/// accessor needs `unsafe`. Anything else is returned as it stands.
+fn unit_read(expr: &Expr) -> &Expr {
+    sign_extended_read(expr).unwrap_or(expr)
+}
+
+fn sign_extended_read(expr: &Expr) -> Option<&Expr> {
+    let shr = shift_of(expr, |op| matches!(op, BinOp::Shr(_)))?;
+    let Expr::Cast(signed) = shr else {
+        return None;
     };
-    let Some(converted) = safe_conversion(arg.clone(), &cast.ty, dest, aliases) else {
-        return false;
+    let shl = shift_of(&signed.expr, |op| matches!(op, BinOp::Shl(_)))?;
+    let Expr::Cast(unsigned) = shl else {
+        return None;
     };
-    f.block = accessor_body(needs_unsafe, &[Stmt::Expr(converted, None)]);
-    true
+    let Expr::Paren(read) = &*unsigned.expr else {
+        return None;
+    };
+    Some(&read.expr)
+}
+
+/// The left operand of `(left OP literal)`, where `op` accepts OP.
+fn shift_of(expr: &Expr, op: impl Fn(&BinOp) -> bool) -> Option<&Expr> {
+    let Expr::Paren(paren) = expr else {
+        return None;
+    };
+    let Expr::Binary(binary) = &*paren.expr else {
+        return None;
+    };
+    if !op(&binary.op) || !matches!(&*binary.right, Expr::Lit(_)) {
+        return None;
+    }
+    match &*binary.left {
+        Expr::Paren(inner) => Some(&inner.expr),
+        _ => None,
+    }
 }
 
 /// Whether the accessor's `unsafe` block must stay once the transmute has gone
@@ -1329,11 +1508,20 @@ fn rewrite_bitfield_getter(f: &mut ImplItemFn, aliases: &TypeAliases) -> bool {
 /// the raw pointer it is handed and calls the allocation unit's own `unsafe`
 /// `raw_get`/`raw_set`. There is no shape to check: it needs the block whatever
 /// else it does.
-fn remaining_unsafety(sig: &Signature, unit_access: &Expr, method: &str) -> Option<StillUnsafe> {
+fn remaining_unsafety(
+    sig: &Signature,
+    unit_access: &Expr,
+    method: &str,
+    receiver: Receiver,
+) -> Option<StillUnsafe> {
     if matches!(sig.safety, syn::Safety::Unsafe(_)) {
         return Some(StillUnsafe::Yes);
     }
-    allocation_unit_access(unit_access, method)
+    let access = allocation_unit_access(unit_access, method)?;
+    Some(match receiver {
+        Receiver::Struct => access,
+        Receiver::Union => StillUnsafe::Yes,
+    })
 }
 
 /// ```text
@@ -1344,22 +1532,27 @@ fn remaining_unsafety(sig: &Signature, unit_access: &Expr, method: &str) -> Opti
 ///     }
 /// }
 /// ```
-fn rewrite_bitfield_setter(f: &mut ImplItemFn, aliases: &TypeAliases) -> bool {
-    let Some(inner) = sole_unsafe_block(&f.block) else {
-        return false;
-    };
+fn rewrite_bitfield_setter(
+    f: &mut ImplItemFn,
+    aliases: &TypeAliases,
+    receiver: Receiver,
+) -> Option<Leftover> {
+    let inner = sole_unsafe_block(&f.block)?;
     let [Stmt::Local(local), tail @ Stmt::Expr(tail_expr, None)] = &inner.stmts[..] else {
-        return false;
+        return None;
     };
-    let Some(needs_unsafe) = remaining_unsafety(&f.sig, tail_expr, "set") else {
-        return false;
-    };
-    let Some(rewritten) = rewrite_transmuted_parameter(local, &f.sig, aliases) else {
-        return false;
-    };
-    let stmts = vec![Stmt::Local(rewritten), tail.clone()];
-    f.block = accessor_body(needs_unsafe, &stmts);
-    true
+    let needs_unsafe = remaining_unsafety(&f.sig, tail_expr, "set", receiver)?;
+    if !is_transmuted_parameter(local) {
+        return None;
+    }
+    match rewrite_transmuted_parameter(local, &f.sig, aliases) {
+        Ok(rewritten) => {
+            let stmts = vec![Stmt::Local(rewritten), tail.clone()];
+            f.block = accessor_body(needs_unsafe, &stmts);
+            Some(Leftover::Unlinted)
+        }
+        Err(leftover) => Some(leftover),
+    }
 }
 
 /// ```text
@@ -1380,34 +1573,69 @@ fn rewrite_bitfield_setter(f: &mut ImplItemFn, aliases: &TypeAliases) -> bool {
 /// keep its transmute while the integers beside it lose theirs.
 ///
 /// The statement is matched as tightly as the accessors are - a three-argument
-/// `set` on the local bindgen declares by name, with a block for its value -
-/// so that the pass reaches only the shape documented above.
-fn rewrite_bitfield_unit_constructor(f: &mut ImplItemFn, aliases: &TypeAliases) {
+/// `set`, or a one-argument `set_const::<OFFSET, WIDTH>`, on the local bindgen
+/// declares by name, with a block for its value - so that the pass reaches
+/// only the shape documented above.
+///
+/// `Some` where at least one field's conversion has this shape, with the
+/// worst of what the fields leave.
+fn rewrite_bitfield_unit_constructor(
+    f: &mut ImplItemFn,
+    aliases: &TypeAliases,
+) -> Option<Leftover> {
     // Destructured so that the signature can be read while the body is being
     // rewritten.
     let ImplItemFn { sig, block, .. } = f;
+    let mut recognized: Option<Leftover> = None;
     for stmt in &mut block.stmts {
         let Stmt::Expr(Expr::MethodCall(call), Some(_)) = stmt else {
             continue;
         };
-        if call.method != "set"
-            || call.args.len() != 3
-            || !is_path_ident(&call.receiver, "__bindgen_bitfield_unit")
-        {
+        let value = match (call.method.to_string().as_str(), call.args.len()) {
+            ("set", 3) => 2,
+            ("set_const", 1) => 0,
+            _ => continue,
+        };
+        if !is_path_ident(&call.receiver, "__bindgen_bitfield_unit") {
             continue;
         }
-        let Some(Expr::Block(field)) = call.args.iter_mut().nth(2) else {
+        let Some(Expr::Block(field)) = call.args.iter_mut().nth(value) else {
             continue;
         };
         for stmt in &mut field.block.stmts {
             let Stmt::Local(local) = stmt else {
                 continue;
             };
-            if let Some(rewritten) = rewrite_transmuted_parameter(local, sig, aliases) {
-                *local = rewritten;
+            if !is_transmuted_parameter(local) {
+                continue;
             }
+            let leftover = match rewrite_transmuted_parameter(local, sig, aliases) {
+                Ok(rewritten) => {
+                    *local = rewritten;
+                    Leftover::Unlinted
+                }
+                Err(leftover) => leftover,
+            };
+            recognized = recognized.max(Some(leftover));
         }
     }
+    recognized
+}
+
+/// Whether `local` is `let val: Ty = ::std::mem::transmute(val);`, with or
+/// without an `unsafe` block of its own around the transmute.
+fn is_transmuted_parameter(local: &Local) -> bool {
+    let Some(init) = &local.init else {
+        return false;
+    };
+    let transmute = match &*init.expr {
+        Expr::Unsafe(block) => match &block.block.stmts[..] {
+            [Stmt::Expr(expr, None)] => expr,
+            _ => return false,
+        },
+        expr => expr,
+    };
+    matches!(local.pat, Pat::Type(_)) && transmute_argument(transmute).is_some()
 }
 
 /// Given `let val: u8 = ::std::mem::transmute(val);` - optionally with the
@@ -1415,38 +1643,38 @@ fn rewrite_bitfield_unit_constructor(f: &mut ImplItemFn, aliases: &TypeAliases) 
 /// constructor writes it - the same `let` with the transmute replaced by a
 /// cast, and the `unsafe` block gone with it.
 ///
-/// `None` if this is some other `let`, or if the parameter's type is not one
-/// a cast can convert.
+/// What the transmute leaves if this is some other `let`, or if the
+/// parameter's type is not one a cast can convert.
 fn rewrite_transmuted_parameter(
     local: &Local,
     sig: &Signature,
     aliases: &TypeAliases,
-) -> Option<Local> {
+) -> Result<Local, Leftover> {
     let Pat::Type(annotated) = &local.pat else {
-        return None;
+        return Err(Leftover::Unknown);
     };
     let dest = &*annotated.ty;
-    let init = local.init.as_ref()?;
-    if init.diverge.is_some() {
-        return None;
-    }
+    let Some(init) = local.init.as_ref().filter(|init| init.diverge.is_none()) else {
+        return Err(Leftover::Unknown);
+    };
     let transmute = match &*init.expr {
         Expr::Unsafe(block) => match &block.block.stmts[..] {
             [Stmt::Expr(expr, None)] => expr,
-            _ => return None,
+            _ => return Err(Leftover::Unknown),
         },
         expr => expr,
     };
-    let arg = transmute_argument(transmute)?;
+    let arg = transmute_argument(transmute).ok_or(Leftover::Unknown)?;
     // The value being transmuted is a parameter, whose declared type is what
     // the transmute is converting from.
-    let source = parameter_type(sig, arg)?;
-    let converted = safe_conversion(arg.clone(), source, dest, aliases)?;
+    let source = parameter_type(sig, arg).ok_or(Leftover::Unknown)?;
+    let converted = safe_conversion(arg.clone(), source, dest, aliases)
+        .ok_or_else(|| declined_conversion(source, dest, aliases))?;
     let mut rewritten = local.clone();
     if let Some(init) = &mut rewritten.init {
         *init.expr = converted;
     }
-    Some(rewritten)
+    Ok(rewritten)
 }
 
 /// The expression which produces exactly what `transmute::<Source, Dest>(expr)`
@@ -1648,12 +1876,15 @@ enum StillUnsafe {
 /// the `unsafe` block around it.
 ///
 /// `method` is `get` for a getter and `set` for a setter; the two shapes are
-/// otherwise identical.
+/// otherwise identical. Either may be its `_const` form, which takes the
+/// offset and width as const generic arguments, and a field of a struct is
+/// read and written that way.
 fn allocation_unit_access(expr: &Expr, method: &str) -> Option<StillUnsafe> {
     let Expr::MethodCall(call) = expr else {
         return None;
     };
-    if call.method != method {
+    let called = call.method.to_string();
+    if called != method && called.strip_suffix("_const") != Some(method) {
         return None;
     }
     match &*call.receiver {
@@ -3378,6 +3609,192 @@ mod tests {
         }
     }
 
+    /// The accessors bindgen writes for a struct's bitfields where it reads and
+    /// writes the allocation unit through its `_const` methods, marking each
+    /// accessor `#[allow(unnecessary_transmutes)]`: a signed field narrower than
+    /// its type, whose getter sign-extends the read, a `bool`, and an `enum`.
+    fn mod_with_const_bitfield_accessors() -> ItemMod {
+        parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    impl Lots {
+                        #[inline]
+                        #[allow(unnecessary_transmutes)]
+                        pub fn plain_int(&self) -> ::std::os::raw::c_int {
+                            unsafe {
+                                ::std::mem::transmute(
+                                    (((((self._bitfield_1.get_const::<4usize, 4u8>()) as u32) << 28usize)
+                                        as ::std::os::raw::c_int) >> 28usize) as u32
+                                )
+                            }
+                        }
+                        #[inline]
+                        #[allow(unnecessary_transmutes)]
+                        pub fn set_plain_int(&mut self, val: ::std::os::raw::c_int) {
+                            unsafe {
+                                let val: u32 = ::std::mem::transmute(val);
+                                self._bitfield_1.set_const::<4usize, 4u8>(val as u64)
+                            }
+                        }
+                        #[inline]
+                        #[allow(unnecessary_transmutes)]
+                        pub unsafe fn plain_int_raw(this: *const Self) -> ::std::os::raw::c_int {
+                            unsafe {
+                                ::std::mem::transmute(
+                                    (((((<root::__BindgenBitfieldUnit<[u8; 2usize]>>::raw_get_const::<4usize, 4u8>(
+                                        ::std::ptr::addr_of!((*this)._bitfield_1),
+                                    )) as u32) << 28usize) as ::std::os::raw::c_int) >> 28usize) as u32
+                                )
+                            }
+                        }
+                        #[inline]
+                        #[allow(unnecessary_transmutes)]
+                        pub fn flag(&self) -> bool {
+                            unsafe {
+                                ::std::mem::transmute(self._bitfield_1.get_const::<8usize, 1u8>() as u8)
+                            }
+                        }
+                        #[inline]
+                        #[allow(unnecessary_transmutes)]
+                        pub fn shade(&self) -> root::Shade {
+                            unsafe {
+                                ::std::mem::transmute(self._bitfield_1.get_const::<9usize, 2u8>() as u32)
+                            }
+                        }
+                        #[inline]
+                        #[allow(unnecessary_transmutes)]
+                        pub fn set_shade(&mut self, val: root::Shade) {
+                            unsafe {
+                                let val: u32 = ::std::mem::transmute(val);
+                                self._bitfield_1.set_const::<9usize, 2u8>(val as u64)
+                            }
+                        }
+                        #[inline]
+                        #[allow(unnecessary_transmutes)]
+                        pub fn new_bitfield_1(
+                            plain_int: ::std::os::raw::c_int,
+                            shade: root::Shade,
+                        ) -> root::__BindgenBitfieldUnit<[u8; 2usize]> {
+                            let mut __bindgen_bitfield_unit: root::__BindgenBitfieldUnit<[u8; 2usize]> =
+                                Default::default();
+                            __bindgen_bitfield_unit.set_const::<4usize, 4u8>({
+                                let plain_int: u32 = unsafe { ::std::mem::transmute(plain_int) };
+                                plain_int as u64
+                            });
+                            __bindgen_bitfield_unit.set_const::<9usize, 2u8>({
+                                let shade: u32 = unsafe { ::std::mem::transmute(shade) };
+                                shade as u64
+                            });
+                            __bindgen_bitfield_unit
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A sign-extended read converts like any other: the extension stays and
+    /// the transmute, its `unsafe` block and the `allow` go.
+    #[test]
+    fn casts_a_sign_extended_read() {
+        let mut m = mod_with_const_bitfield_accessors();
+        simplify_bitfield_transmutes(&mut m);
+        assert_eq!(
+            method_tokens(&m, "plain_int"),
+            expected_method(&parse_quote! {
+                #[inline]
+                pub fn plain_int(&self) -> ::std::os::raw::c_int {
+                    (((((self._bitfield_1.get_const::<4usize, 4u8>()) as u32) << 28usize)
+                        as ::std::os::raw::c_int) >> 28usize) as u32 as ::std::os::raw::c_int
+                }
+            })
+        );
+        assert_eq!(
+            method_tokens(&m, "set_plain_int"),
+            expected_method(&parse_quote! {
+                #[inline]
+                pub fn set_plain_int(&mut self, val: ::std::os::raw::c_int) {
+                    let val: u32 = val as u32;
+                    self._bitfield_1.set_const::<4usize, 4u8>(val as u64)
+                }
+            })
+        );
+        let raw = method_tokens(&m, "plain_int_raw");
+        assert!(!raw.contains("transmute"), "kept its transmute: {raw}");
+        assert!(raw.contains("unsafe {"), "lost its unsafe block: {raw}");
+        assert!(!raw.contains("allow"), "kept its allow: {raw}");
+        assert_eq!(
+            method_tokens(&m, "flag"),
+            expected_method(&parse_quote! {
+                #[inline]
+                pub fn flag(&self) -> bool {
+                    self._bitfield_1.get_const::<8usize, 1u8>() as u8 != 0
+                }
+            })
+        );
+    }
+
+    /// An `enum` field keeps the transmute no cast can replace, but not the
+    /// `allow`, which the transmute left does not need.
+    #[test]
+    fn drops_the_allow_from_an_enum_accessor() {
+        let mut m = mod_with_const_bitfield_accessors();
+        simplify_bitfield_transmutes(&mut m);
+        assert_eq!(
+            method_tokens(&m, "shade"),
+            expected_method(&parse_quote! {
+                #[inline]
+                pub fn shade(&self) -> root::Shade {
+                    unsafe {
+                        ::std::mem::transmute(self._bitfield_1.get_const::<9usize, 2u8>() as u32)
+                    }
+                }
+            })
+        );
+        assert_eq!(
+            method_tokens(&m, "set_shade"),
+            expected_method(&parse_quote! {
+                #[inline]
+                pub fn set_shade(&mut self, val: root::Shade) {
+                    unsafe {
+                        let val: u32 = ::std::mem::transmute(val);
+                        self._bitfield_1.set_const::<9usize, 2u8>(val as u64)
+                    }
+                }
+            })
+        );
+    }
+
+    /// A constructor writing through `set_const` converts each integer field
+    /// with a cast, keeps the `enum` field's transmute and drops the `allow`.
+    #[test]
+    fn rewrites_a_constructor_writing_through_set_const() {
+        let mut m = mod_with_const_bitfield_accessors();
+        simplify_bitfield_transmutes(&mut m);
+        assert_eq!(
+            method_tokens(&m, "new_bitfield_1"),
+            expected_method(&parse_quote! {
+                #[inline]
+                pub fn new_bitfield_1(
+                    plain_int: ::std::os::raw::c_int,
+                    shade: root::Shade,
+                ) -> root::__BindgenBitfieldUnit<[u8; 2usize]> {
+                    let mut __bindgen_bitfield_unit: root::__BindgenBitfieldUnit<[u8; 2usize]> =
+                        Default::default();
+                    __bindgen_bitfield_unit.set_const::<4usize, 4u8>({
+                        let plain_int: u32 = plain_int as u32;
+                        plain_int as u64
+                    });
+                    __bindgen_bitfield_unit.set_const::<9usize, 2u8>({
+                        let shade: u32 = unsafe { ::std::mem::transmute(shade) };
+                        shade as u64
+                    });
+                    __bindgen_bitfield_unit
+                }
+            })
+        );
+    }
+
     /// A signed field's accessors cast, in both directions, and lose the
     /// `unsafe` block they no longer need.
     #[test]
@@ -3581,6 +3998,123 @@ mod tests {
                 }
             })
         );
+    }
+
+    /// A union whose members are all bitfields is a Rust `union`, whose
+    /// accessors read the unit as a struct's do. Reading a field of a `union`
+    /// is `unsafe`, so the block stays.
+    #[test]
+    fn keeps_the_unsafe_block_of_a_rust_union_accessor() {
+        let mut m: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    #[repr(C)]
+                    pub union AllBits {
+                        pub _bindgen_align: [u32; 0],
+                        pub _bitfield_1: root::__BindgenBitfieldUnit<[u8; 1usize]>,
+                    }
+                    impl AllBits {
+                        #[inline]
+                        #[allow(unnecessary_transmutes)]
+                        pub fn y(&self) -> ::std::os::raw::c_uint {
+                            unsafe {
+                                ::std::mem::transmute(self._bitfield_1.get_const::<0usize, 2u8>() as u32)
+                            }
+                        }
+                        #[inline]
+                        #[allow(unnecessary_transmutes)]
+                        pub fn set_y(&mut self, val: ::std::os::raw::c_uint) {
+                            unsafe {
+                                let val: u32 = ::std::mem::transmute(val);
+                                self._bitfield_1.set_const::<0usize, 2u8>(val as u64)
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        simplify_bitfield_transmutes(&mut m);
+        assert_eq!(
+            method_tokens(&m, "y"),
+            expected_method(&parse_quote! {
+                #[inline]
+                pub fn y(&self) -> ::std::os::raw::c_uint {
+                    unsafe { self._bitfield_1.get_const::<0usize, 2u8>() as u32 }
+                }
+            })
+        );
+        assert_eq!(
+            method_tokens(&m, "set_y"),
+            expected_method(&parse_quote! {
+                #[inline]
+                pub fn set_y(&mut self, val: ::std::os::raw::c_uint) {
+                    unsafe {
+                        let val: u32 = val;
+                        self._bitfield_1.set_const::<0usize, 2u8>(val as u64)
+                    }
+                }
+            })
+        );
+    }
+
+    /// A `const` or `volatile` field's type is wrapped in a marker alias which
+    /// stands for its argument, so the integer inside converts with a cast.
+    #[test]
+    fn sees_through_the_cv_qualifier_markers() {
+        let mut m: ItemMod = parse_quote! {
+            mod bindgen {
+                pub type __bindgen_marker_Const<T> = T;
+                pub mod root {
+                    impl Qualified {
+                        #[inline]
+                        #[allow(unnecessary_transmutes)]
+                        pub fn set_a(&mut self, val: __bindgen_marker_Const<::std::os::raw::c_int>) {
+                            unsafe {
+                                let val: u32 = ::std::mem::transmute(val);
+                                self._bitfield_1.set_const::<0usize, 3u8>(val as u64)
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        simplify_bitfield_transmutes(&mut m);
+        assert_eq!(
+            method_tokens(&m, "set_a"),
+            expected_method(&parse_quote! {
+                #[inline]
+                pub fn set_a(&mut self, val: __bindgen_marker_Const<::std::os::raw::c_int>) {
+                    let val: u32 = val as u32;
+                    self._bitfield_1.set_const::<0usize, 3u8>(val as u64)
+                }
+            })
+        );
+    }
+
+    /// A generic alias which does not simply stand for its argument may hide
+    /// an integer, so its transmute keeps the `allow`.
+    #[test]
+    fn keeps_the_allow_where_it_cannot_see_the_type() {
+        let mut m: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    pub type Widened<T> = [T; 1];
+                    impl Hidden {
+                        #[inline]
+                        #[allow(unnecessary_transmutes)]
+                        pub fn a(&self) -> root::Widened<u32> {
+                            unsafe {
+                                ::std::mem::transmute(self._bitfield_1.get_const::<0usize, 3u8>() as u32)
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        simplify_bitfield_transmutes(&mut m);
+        let a = method_tokens(&m, "a");
+        assert!(a.contains("allow"), "lost its allow: {a}");
+        assert!(a.contains("transmute"), "lost its transmute: {a}");
     }
 
     /// `usize` is its own type however wide it turns out to be, so it gets a
