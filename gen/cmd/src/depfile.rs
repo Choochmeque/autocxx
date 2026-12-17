@@ -50,13 +50,13 @@ impl Depfile {
         let dependency_list = self
             .dependencies
             .iter()
-            .map(|dependency| self.relativize(dependency))
+            .map(|dependency| self.relativize(dependency).and_then(|p| escape(&p)))
             .collect::<std::io::Result<Vec<_>>>()?
             .join(" \\\n  ");
         let outputs = self
             .outputs
             .iter()
-            .map(|output| self.relativize(output))
+            .map(|output| self.relativize(output).and_then(|p| escape(&p)))
             .collect::<std::io::Result<Vec<_>>>()?;
         for output in outputs {
             self.file
@@ -114,9 +114,50 @@ impl Depfile {
             // together. A Windows extended-length prefix would survive into
             // the depfile as `//?/C:/...`, which is better than the panic this
             // replaces without being a spelling every consumer parses.
-            None => Ok(utf8(path.as_os_str())?.replace('\\', "/")),
+            // On Windows only: elsewhere a backslash is part of a file name.
+            None if cfg!(windows) => Ok(utf8(path.as_os_str())?.replace('\\', "/")),
+            None => utf8(path.as_os_str()),
         }
     }
+}
+
+/// Spells `path` as one word of a depfile, as GCC's `-MD` does: a space is
+/// preceded by a backslash and the backslashes before it are doubled, `#` is
+/// preceded by a backslash and `$` is doubled.
+fn escape(path: &str) -> std::io::Result<String> {
+    let mut escaped = String::with_capacity(path.len());
+    let mut backslashes = 0;
+    for c in path.chars() {
+        match c {
+            '\\' => {
+                backslashes += 1;
+                continue;
+            }
+            '\n' | '\r' | '\t' => return Err(unspellable(path, "contains a line break or a tab")),
+            ' ' => escaped.extend(std::iter::repeat_n('\\', 2 * backslashes + 1)),
+            '#' => escaped.extend(std::iter::repeat_n('\\', backslashes + 1)),
+            '$' => {
+                escaped.extend(std::iter::repeat_n('\\', backslashes));
+                escaped.push('$');
+            }
+            _ => escaped.extend(std::iter::repeat_n('\\', backslashes)),
+        }
+        backslashes = 0;
+        escaped.push(c);
+    }
+    // Make reads one before the separating space as escaping it, and one
+    // before the line's end as itself: no spelling suits both.
+    if backslashes > 0 {
+        return Err(unspellable(path, "ends with a backslash"));
+    }
+    Ok(escaped)
+}
+
+fn unspellable(path: &str, why: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("Cannot write the depfile: '{path}' {why}"),
+    )
 }
 
 /// Lexically: a depfile records the paths a build read, not what they point at
@@ -215,4 +256,5 @@ mod tests {
             named_absolutely
         );
     }
+
 }
