@@ -31380,6 +31380,65 @@ fn test_static_members_without_accessors_are_documented() {
     );
 }
 
+/// A variable at namespace scope whose type is a typedef - of a scalar, an
+/// enumeration, a POD class or a pointer to a scalar - is re-exported as one of
+/// the type it names is.
+#[test]
+fn test_variables_of_typedefd_type() {
+    let cxx = indoc! {"
+        Count counter = 7;
+        Label label = nullptr;
+        Spot spot = { 3 };
+        Hue hue = Shade::Light;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef int32_t Count;
+        typedef const char* Label;
+        struct Point { int32_t x; };
+        typedef Point Spot;
+        enum class Shade : int32_t { Light, Dark };
+        typedef Shade Hue;
+        extern Count counter;
+        extern Label label;
+        extern Spot spot;
+        extern Hue hue;
+        inline void bump() { counter += 1; label = \"set\"; spot.x += 1; hue = Shade::Dark; }
+    "};
+    let rs = quote! {
+        ffi::bump();
+        unsafe {
+            assert_eq!(ffi::counter, 8);
+            assert!(!ffi::label.is_null());
+            assert_eq!(ffi::spot.x, 4);
+            assert!(ffi::hue == ffi::Shade::Dark);
+        }
+    };
+    run_test(
+        cxx,
+        hdr,
+        rs,
+        &["counter", "label", "spot", "hue", "bump", "Shade"],
+        &["Point"],
+    );
+}
+
+/// A typedef of a pointer to a class other than a POD one is not re-exported:
+/// Rust would see bindgen's type for the class in place of autocxx's.
+#[test]
+fn test_variable_of_typedefd_pointer_to_a_class_is_refused() {
+    let cxx = indoc! {"
+        Handle handle = nullptr;
+    "};
+    let hdr = indoc! {"
+        #include <string>
+        struct Opaque { std::string s; };
+        typedef Opaque* Handle;
+        extern Handle handle;
+    "};
+    run_test_expect_fail_with_error(cxx, hdr, quote! {}, &["handle", "Opaque"], &[], "Handle");
+}
+
 /// A static data member and a variable named as bindgen joins the class's name
 /// to the member's are two things, in either order, and so are two members
 /// whose joined names meet.
