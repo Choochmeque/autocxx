@@ -22371,19 +22371,15 @@ fn test_free_and_friend_comparison_operators() {
             assert!(a.operator_lt(5));
             assert!(a.operator_ne(&b));
             assert!(a.operator_le(&b));
+            assert!(b.operator_gt(&a));
         },
         quote! {
             generate!("geo::Point")
         },
         None,
-        Some(make_checks(vec![
-            make_string_absence_finder(vec![
-                "operator_eq1".to_string(),
-                "operator_le1".to_string(),
-            ]),
-            make_string_finder(vec![
-                "fn operator_gt (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            ]),
+        Some(make_string_absence_finder(vec![
+            "operator_eq1".to_string(),
+            "operator_le1".to_string(),
         ])),
         None,
     );
@@ -22824,10 +22820,11 @@ fn test_comparison_operators_leave_numbered_names_alone() {
     );
 }
 
-/// A comparison operator whose first operand is taken by value or by rvalue
-/// reference is withheld with a note: a method's receiver cannot stand for
-/// either, and copying the receiver needs a copy constructor C++ need not
-/// declare. The class's other members are bound.
+/// A comparison operator whose first operand is taken by rvalue reference,
+/// or by value of a class with no copy constructor, is withheld with a note:
+/// a method's receiver cannot stand for the first, and copying the receiver
+/// needs a copy constructor the second lacks. The class's other members are
+/// bound.
 #[test]
 fn test_comparison_operator_first_operand_by_value_is_withheld() {
     let hdr = indoc! {"
@@ -22862,14 +22859,17 @@ fn test_comparison_operator_first_operand_by_value_is_withheld() {
         Some(make_string_finder(vec![
             "fn operator_eq (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "which the receiver of a method".to_string(),
+            "It takes MoveOnlyKey by value, which its binding takes by reference for C++ to \
+             copy, and MoveOnlyKey has no public copy constructor to copy it with."
+                .to_string(),
         ])),
         None,
     );
 }
 
-/// A comparison operator taking a class by value as its other operand is
-/// withheld with a note, whether the class can be moved or not; the same
-/// operators taking it by reference are bound.
+/// A comparison operator taking a class with no copy constructor by value as
+/// its other operand is withheld with a note, whether the class can be moved
+/// or not; the same operators taking it by reference are bound.
 #[test]
 fn test_comparison_operator_operand_by_value_is_withheld() {
     let hdr = indoc! {"
@@ -22920,7 +22920,187 @@ fn test_comparison_operator_operand_by_value_is_withheld() {
             "fn operator_lt (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "fn operator_ne (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "fn operator_gt (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "autocxx hands a comparison operator its operands by reference only".to_string(),
+            "It takes Pinned by value, which its binding takes by reference for C++ to copy, \
+             and Pinned has no public copy constructor to copy it with."
+                .to_string(),
+            "It takes MoveOnly by value, which its binding takes by reference for C++ to \
+             copy, and MoveOnly has no public copy constructor to copy it with."
+                .to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A comparison operator taking a class by value, as a member, a hidden
+/// friend or a function at namespace scope, first operand or second, is bound
+/// as one taking it by `const` reference is, C++ copying the operand into the
+/// parameter: for a class, a POD, a `std::string` and another class. A
+/// member taking the class by value beside a function at namespace scope
+/// taking it by reference is told apart by number.
+#[test]
+fn test_comparison_operators_taking_operands_by_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace geo {
+        class Tag {
+        public:
+            explicit Tag(int32_t v) : v_(v) {}
+            int32_t v() const { return v_; }
+        private:
+            int32_t v_;
+        };
+        class Vec3 {
+        public:
+            explicit Vec3(int32_t x) : x_(x) {}
+            Vec3(const Vec3& o) : x_(o.x_) { ++copies(); }
+            Vec3& operator=(const Vec3&) = default;
+            int32_t x() const { return x_; }
+            static int32_t& copies() {
+                static int32_t c = 0;
+                return c;
+            }
+            static int32_t copy_count() { return copies(); }
+            bool operator==(Vec3 o) const { return x_ == o.x_; }
+            bool operator<=(Vec3 o) { return x_ <= o.x_; }
+            bool operator<(Tag t) const { return x_ < t.v(); }
+            bool operator>=(std::string s) const { return std::to_string(x_) >= s; }
+            friend bool operator!=(Vec3 a, Vec3 b) { return a.x_ != b.x_; }
+        private:
+            int32_t x_;
+        };
+        inline bool operator>(Vec3 a, const Vec3& b) { return a.x() > b.x(); }
+        inline bool operator==(const Vec3& a, const Vec3& b) { return a.x() == b.x(); }
+        struct Plain {
+            int32_t a;
+            bool operator<(Plain o) const { return a < o.a; }
+        };
+        inline bool operator==(Plain l, Plain r) { return l.a == r.a; }
+        }
+    "};
+    let rs = quote! {
+        let a = ffi::geo::Vec3::new(1).within_unique_ptr();
+        let b = ffi::geo::Vec3::new(2).within_unique_ptr();
+        let mut c = ffi::geo::Vec3::new(2).within_unique_ptr();
+        let before = ffi::geo::Vec3::copy_count();
+        assert!(a.operator_eq(&a));
+        assert!(!a.operator_eq(&b));
+        // The member by value copies its argument; the receiver stays put.
+        assert_eq!(ffi::geo::Vec3::copy_count(), before + 2);
+        assert!(c.pin_mut().operator_le(&b));
+        assert!(a.operator_ne(&b));
+        assert!(b.operator_gt(&a));
+        assert!(a.operator_eq1(&a));
+        let tag = ffi::geo::Tag::new(5).within_unique_ptr();
+        assert!(a.operator_lt(&tag));
+        cxx::let_cxx_string!(one = "1");
+        assert!(a.operator_ge(&one));
+        let p = ffi::geo::Plain { a: 1 };
+        let q = ffi::geo::Plain { a: 2 };
+        assert!(p.operator_lt(&q));
+        assert!(p.operator_eq(&p));
+        assert!(!p.operator_eq(&q));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("geo::Vec3")
+            generate!("geo::Tag")
+            generate_pod!("geo::Plain")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A comparison operator taking by value a class it cannot copy - one whose
+/// copy constructor is private, deleted or never declared beside a move
+/// constructor - is withheld with a note saying so, first operand or second,
+/// and the class's other members are bound. So is one taking a class
+/// template instantiation by value, whose copy constructor nothing reports,
+/// one taking by value a class whose destructor is private, which the copy
+/// would have to be destroyed with, and one taking an abstract class by value.
+#[test]
+fn test_comparison_operators_taking_uncopyable_operands_by_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Guarded {
+        public:
+            Guarded() {}
+            int32_t get() const { return 3; }
+            bool operator==(Guarded) const { return true; }
+            friend bool operator<(Guarded, const Guarded&) { return false; }
+        private:
+            Guarded(const Guarded&) {}
+        };
+        class Mover {
+        public:
+            Mover() {}
+            Mover(Mover&&) {}
+            int32_t get() const { return 4; }
+        };
+        inline bool operator!=(Mover, const Mover&) { return false; }
+        template <int N> class Crate {
+            int32_t v_[N] = {0};
+        public:
+            Crate() {}
+            int32_t get() const { return v_[0] + 5; }
+            bool operator==(Crate o) const { return v_[0] == o.v_[0]; }
+        };
+        class Sealed {
+        public:
+            Sealed(const Sealed&) {}
+            static int32_t tag() { return 6; }
+            bool operator<(Sealed) const { return false; }
+        private:
+            Sealed() {}
+            ~Sealed() {}
+        };
+        class Shape {
+        public:
+            virtual ~Shape() {}
+            virtual int32_t sides() const = 0;
+            bool operator==(Shape) const;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Guarded::new().within_unique_ptr().get(), 3);
+        assert_eq!(ffi::Mover::new().within_unique_ptr().get(), 4);
+        let crate_two: cxx::UniquePtr<ffi::Crate2> = ffi::Crate2::new();
+        assert_eq!(crate_two.get(), 5);
+        assert_eq!(ffi::Sealed::tag(), 6);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("Guarded")
+            generate!("Mover")
+            concrete!("Crate<2>", Crate2)
+            instantiable!("Crate2")
+            generate!("Sealed")
+            generate!("Shape")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn operator_eq (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn operator_lt (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn operator_ne (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "It takes Guarded by value, which its binding takes by reference for C++ to copy, \
+             and Guarded has no public copy constructor to copy it with."
+                .to_string(),
+            "It takes Mover by value, which its binding takes by reference for C++ to copy, \
+             and Mover has no public copy constructor to copy it with."
+                .to_string(),
+            "an instantiation of a class template, by value".to_string(),
+            "This function takes Sealed by value. The destructor of Sealed is private".to_string(),
+            "It takes Shape by value, which its binding takes by reference for C++ to copy, \
+             and Shape is abstract, so no object of it can be made."
+                .to_string(),
         ])),
         None,
     );
