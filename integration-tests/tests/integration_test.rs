@@ -31380,6 +31380,38 @@ fn test_static_members_without_accessors_are_documented() {
     );
 }
 
+/// A static data member named after a Rust keyword is escaped as a method of
+/// that name is, and numbered beside a member already spelled as the escape,
+/// which keeps its name.
+#[test]
+fn test_static_member_named_as_a_keyword_beside_its_escape() {
+    let cxx = indoc! {"
+        int32_t Anna::match = 3;
+        int32_t Anna::match_ = 4;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna {
+            uint32_t a;
+            static const int32_t type = 1;
+            static const int32_t type_ = 2;
+            static const int32_t loop = 5;
+            static int32_t match;
+            static int32_t match_;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Anna::type_, 2);
+        assert_eq!(ffi::Anna::type_1, 1);
+        assert_eq!(ffi::Anna::loop_, 5);
+        unsafe {
+            assert_eq!(ffi::Anna::match_(), 4);
+            assert_eq!(ffi::Anna::match_1(), 3);
+        }
+    };
+    run_test(cxx, hdr, rs, &["Anna"], &[]);
+}
+
 /// A variable at namespace scope whose type is a typedef - of a scalar, an
 /// enumeration, a POD class or a pointer to a scalar - is re-exported as one of
 /// the type it names is.
