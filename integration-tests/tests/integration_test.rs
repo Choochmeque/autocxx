@@ -31380,6 +31380,82 @@ fn test_static_members_without_accessors_are_documented() {
     );
 }
 
+/// So is a member whose type is an array through a typedef, a function pointer
+/// member whose signature autocxx cannot carry, and, at C++17, a
+/// `std::string_view` member.
+#[test]
+fn test_more_static_members_without_accessors_are_documented() {
+    let cxx = indoc! {"
+        int32_t Anna::triple[3] = { 1, 2, 3 };
+        void (*Anna::sink)(const char*, ...) = nullptr;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string_view>
+        struct Anna {
+            using Triple = int32_t[3];
+            uint32_t a;
+            static Triple triple;
+            static void (*sink)(const char*, ...);
+            static constexpr std::string_view VIEW = \"v\";
+        };
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {},
+        directives_from_lists(&["Anna"], &[], None),
+        make_cpp17_adder(),
+        Some(make_string_finder(vec![
+            "Anna::triple is an array".to_string(),
+            "The C++ variable Anna::sink holds a pointer to a function".to_string(),
+            "A std::string_view would have to be handed to Rust here".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A function pointer member C++ may not assign has a getter and no setter,
+/// and so does one whose setter's name a member function has.
+#[test]
+fn test_function_pointer_static_members_without_setters() {
+    let cxx = indoc! {"
+        int32_t (*const Anna::fixed)(int32_t) = &anna_double;
+        int32_t (*Anna::hook)(int32_t) = &anna_double;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t anna_double(int32_t v) { return v * 2; }
+        struct Anna {
+            uint32_t a;
+            static int32_t (*const fixed)(int32_t);
+            static int32_t (*hook)(int32_t);
+            static int32_t set_hook(int32_t v) { return v; }
+        };
+    "};
+    let rs = quote! {
+        let fixed = ffi::Anna::fixed().expect("a function");
+        assert_eq!(unsafe { fixed(3) }, 6);
+        let hook = unsafe { ffi::Anna::hook() }.expect("a function");
+        assert_eq!(unsafe { hook(4) }, 8);
+        assert_eq!(ffi::Anna::set_hook(5), 5);
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        directives_from_lists(&["Anna"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "`Anna` already has a member called `set_hook`".to_string()
+            ]),
+            make_string_absence_finder(vec!["fn set_fixed".to_string()]),
+        ])),
+        None,
+    );
+}
+
 /// A static data member named after a Rust keyword is escaped as a method of
 /// that name is, and numbered beside a member already spelled as the escape,
 /// which keeps its name.
@@ -31469,6 +31545,27 @@ fn test_variable_of_typedefd_pointer_to_a_class_is_refused() {
         extern Handle handle;
     "};
     run_test_expect_fail_with_error(cxx, hdr, quote! {}, &["handle", "Opaque"], &[], "Handle");
+}
+
+/// So is a pointer to such a class, typedef or not.
+#[test]
+fn test_variable_of_pointer_to_a_class_is_refused() {
+    let cxx = indoc! {"
+        Opaque* handle = nullptr;
+    "};
+    let hdr = indoc! {"
+        #include <string>
+        struct Opaque { std::string s; };
+        extern Opaque* handle;
+    "};
+    run_test_expect_fail_with_error(
+        cxx,
+        hdr,
+        quote! {},
+        &["handle", "Opaque"],
+        &[],
+        "static data whose type autocxx can't represent",
+    );
 }
 
 /// A static data member and a variable named as bindgen joins the class's name
@@ -31671,6 +31768,8 @@ fn test_static_members_of_an_instantiation_without_accessors_are_documented() {
             static thread_local int32_t per_thread;
             static int32_t total;
             void set_total(int32_t) {}
+            static int32_t level;
+            static int32_t set_level;
         private:
             static int32_t hidden;
         };
@@ -31678,6 +31777,8 @@ fn test_static_members_of_an_instantiation_without_accessors_are_documented() {
         template <typename T> Holder<T>* Holder<T>::last = nullptr;
         template <typename T> thread_local int32_t Holder<T>::per_thread = 0;
         template <typename T> int32_t Holder<T>::total = 2;
+        template <typename T> int32_t Holder<T>::level = 4;
+        template <typename T> int32_t Holder<T>::set_level = 5;
         template <typename T> int32_t Holder<T>::hidden = 3;
     "};
     let rs = quote! {
@@ -31698,6 +31799,7 @@ fn test_static_members_of_an_instantiation_without_accessors_are_documented() {
                 "static data member HolderInt::last belongs to a class template".to_string(),
                 "HolderInt::per_thread is `thread_local`".to_string(),
                 "`HolderInt` already has a member called `set_total`".to_string(),
+                "`HolderInt` already has a member called `set_level`".to_string(),
             ]),
             make_string_absence_finder(vec!["fn hidden".to_string()]),
         ])),
