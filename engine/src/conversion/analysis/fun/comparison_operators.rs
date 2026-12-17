@@ -191,8 +191,8 @@ pub(super) fn attach_non_member_comparison_operators(
 /// Withhold each comparison operator taking a class by value, as the operand
 /// its receiver stands for or as another, which its binding takes by
 /// reference for C++ to copy, where the class has no public `T(const T&)` to
-/// copy it with, or is one of `instantiations`, whose copy constructor is
-/// unknown.
+/// copy it with, or is one of `instantiations`, the concrete template
+/// instantiations, whose copy constructor is unknown.
 pub(super) fn withhold_uncopyable_operands(
     apis: ApiVec<FnPrePhase1>,
     all_items_found: &HashMap<QualifiedName, ItemsFound>,

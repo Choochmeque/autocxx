@@ -23106,6 +23106,42 @@ fn test_comparison_operators_taking_uncopyable_operands_by_value() {
     );
 }
 
+/// The copy constructor of an instantiation `instantiable!` does not name is
+/// as unknown as that of one it does.
+#[test]
+fn test_comparison_operator_taking_a_concrete_instantiation_by_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> class Pen {
+            T v_ = 0;
+        public:
+            T get() const { return v_; }
+        };
+        class Desk {
+        public:
+            Desk() {}
+            int32_t get() const { return 7; }
+            bool operator==(Pen<int32_t>) const { return true; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::Desk::new().within_unique_ptr().get(), 7);
+        },
+        quote! {
+            generate!("Desk")
+            concrete!("Pen<int32_t>", PenInt)
+        },
+        None,
+        Some(make_string_finder(vec![
+            "It takes PenInt, an instantiation of a class template, by value".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// A comparison operator C++ declares at namespace scope beside a member of
 /// the same comparison, which `lhs == rhs` cannot choose between, is called
 /// through a pointer of its own type, as the member is: each binding calls

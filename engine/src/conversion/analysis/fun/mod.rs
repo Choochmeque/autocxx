@@ -8841,10 +8841,18 @@ impl<'a> FnAnalyzer<'a> {
             &all_items_found,
             &self.instantiable_concrete_types,
         );
+        // Bindgen reports no special members of any of them.
+        let concrete_types: HashSet<QualifiedName> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::ConcreteType { name, .. } => Some(name.name.clone()),
+                _ => None,
+            })
+            .collect();
         let mut apis = comparison_operators::withhold_uncopyable_operands(
             apis,
             &all_items_found,
-            &self.instantiable_concrete_types,
+            &concrete_types,
         );
         // Filled in by the destructor case below, and read by the pass which
         // annotates each struct, so that codegen can assert what we assumed.
