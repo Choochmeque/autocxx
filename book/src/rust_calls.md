@@ -869,8 +869,8 @@ one is:
   variable, the getter is `unsafe`, since nothing orders the read against a
   write on another thread, and an `unsafe fn set_<name>(..)` taking one
   writes it. A `const` variable's getter is safe and it has no setter. A
-  static data member of a class is refused, as one of any other type read
-  through a getter is: autocxx cannot say what C++ calls it;
+  static data member of a class gets the same pair as associated functions
+  of its class, `Registry::registered()` and `Registry::set_registered(..)`;
 * a field of a class reaching Rust as an opaque type is read through its
   accessor, which returns the `Option`;
 * a field of a [POD](cpp_types.md) struct is the `Option` itself, as
