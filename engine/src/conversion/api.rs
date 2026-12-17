@@ -2053,6 +2053,9 @@ pub struct FuncToConvert {
     /// How many of its parameters, counting back from the last, have a
     /// default argument.
     pub(crate) defaulted_parameters: usize,
+    /// For a form leaving out arguments C++ has defaults for, the Rust name of
+    /// the full function.
+    pub(crate) omitted_argument_form_of: Option<String>,
     /// The name C++ declares each of `inputs` with, `None` for one it leaves
     /// unnamed; empty where bindgen reported none, as for a function autocxx
     /// made. `inputs` holds the names bindgen made fit for Rust.

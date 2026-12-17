@@ -8930,6 +8930,7 @@ impl<'a> FnAnalyzer<'a> {
                         operator: None,
                         default_calling_convention: true,
                         defaulted_parameters: 0,
+                        omitted_argument_form_of: None,
                         cpp_param_names: Vec::new(),
                         function_type_params: Vec::new(),
                         function_type_return: None,
@@ -9396,6 +9397,7 @@ fn function_value_member(
         operator: None,
         default_calling_convention: true,
         defaulted_parameters: 0,
+        omitted_argument_form_of: None,
         cpp_param_names: Vec::new(),
         function_type_params: Vec::new(),
         function_type_return: None,
@@ -9453,6 +9455,7 @@ fn function_value_from_pointer(
         operator: None,
         default_calling_convention: true,
         defaulted_parameters: 0,
+        omitted_argument_form_of: None,
         cpp_param_names: Vec::new(),
         function_type_params: vec![Some(ParamSignature {
             signature: pointer,
@@ -9646,6 +9649,7 @@ fn template_member_function(
         },
         default_calling_convention: true,
         defaulted_parameters: member.defaulted_parameters,
+        omitted_argument_form_of: None,
         // By input, the receiver's first.
         cpp_param_names: (!is_static)
             .then_some(None)

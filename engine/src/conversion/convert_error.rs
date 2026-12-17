@@ -452,6 +452,11 @@ pub enum ConvertErrorFromCpp {
     ConstantOfOpaqueType,
     #[error("This item relies on a type not known to autocxx ({})", .0.to_cpp_name_for_diagnostics())]
     UnknownDependentType(QualifiedName),
+    #[error("This form of {full}, leaving out arguments C++ has defaults for, depends on {}, which autocxx could not generate: see {full}.", .culprit.to_cpp_name_for_diagnostics())]
+    OmittedArgumentFormDependent {
+        full: String,
+        culprit: QualifiedName,
+    },
     #[error("This item depends on some other type(s) which autocxx could not generate, some of them are: {}. {} could not be generated because: {}", .deps.iter().map(QualifiedName::to_cpp_name_for_diagnostics).join(", "), .culprit.to_cpp_name_for_diagnostics(), .reason)]
     IgnoredDependent {
         deps: HashSet<QualifiedName>,

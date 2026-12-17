@@ -167,6 +167,7 @@ impl<'a> ParseForeignMod<'a> {
                     operator: self.parse_callback_results.operator(&qn),
                     default_calling_convention: self.default_calling_convention,
                     defaulted_parameters: self.parse_callback_results.defaulted_parameters(&qn),
+                    omitted_argument_form_of: None,
                     cpp_param_names: self.parse_callback_results.parameter_names(&qn),
                     function_type_params: Vec::new(),
                     function_type_return: None,
