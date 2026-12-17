@@ -1344,7 +1344,9 @@ nothing and the member is bound as usual.
 A member a class re-exports with `using Base::foo;` is bound too, by a pass of
 its own. That is how C++ reaches a member of a *private* base and how it widens
 the access of a protected one, so its call is made on the object itself - there
-being no cast to a private base to make.
+being no cast to a private base to make. A chain of them, `using Mid::foo;`
+naming a class which took `foo` by `using Base::foo;` itself, is followed to
+`Base`, unless a class on the way declares a `foo` of its own beside it.
 
 A class whose base is an instantiation of a class template, such as
 `class B : public S<A>`, binds its own members and any constructor it writes

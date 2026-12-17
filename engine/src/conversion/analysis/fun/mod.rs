@@ -885,6 +885,10 @@ struct ImportedMember {
     /// has on the base: widening a `protected` member is one of the things a
     /// using-declaration is for.
     visibility: CppVisibility,
+    /// The classes between, each taking the name by a using-declaration of
+    /// its own, where the declaration names one of them rather than the base
+    /// declaring the members.
+    through: Vec<QualifiedName>,
 }
 
 impl<'a> FnAnalyzer<'a> {
@@ -1676,8 +1680,11 @@ impl<'a> FnAnalyzer<'a> {
     ///   subobject and would be callable; they are declined all the same,
     ///   because bindgen reports which bases are virtual only for the class
     ///   which declares them.
-    /// - A name the base itself writes a using-declaration for, because the
-    ///   base's own `foo` is then a merged set too and passes the merge on.
+    /// - A name the base itself writes a using-declaration for is followed on
+    ///   to the class that one names, on the same terms, and so on: `C`
+    ///   writing `using B::foo;` over `B` writing `using A::foo;` imports
+    ///   `A::foo` into `C`. Whether `B` merges a `foo` of its own into the set
+    ///   is decided with the importer's own, see `ImportedMember::through`.
     ///
     /// Whether the *importer* declares a `foo` of its own is not decided here:
     /// that needs the analysis which [`Self::add_using_declaration_imports`]
@@ -1716,27 +1723,46 @@ impl<'a> FnAnalyzer<'a> {
                     .push(using);
             }
         }
+        // The class a using-declaration of `name` written in `importer` leads
+        // to, following those the classes it names write in turn, and the
+        // classes passed through.
+        let source =
+            |importer: &QualifiedName, name: &str| -> Option<(QualifiedName, Vec<QualifiedName>)> {
+                let mut class = importer;
+                let mut through = Vec::new();
+                while let Some(written) = declarations.get(&(class, name)) {
+                    let [using] = written.as_slice() else {
+                        return None;
+                    };
+                    let next = using.source_scope.as_ref().filter(|base| {
+                        reached_exactly_once(ancestry, class, base, Inheritance::Any)
+                    })?;
+                    if next == importer || through.contains(next) {
+                        return None;
+                    }
+                    if class != importer {
+                        through.push(class.clone());
+                    }
+                    class = next;
+                }
+                Some((class.clone(), through))
+            };
         let mut by_base: HashMap<QualifiedName, Vec<ImportedMember>> = HashMap::new();
         for ((importer, name), written) in &declarations {
             let [using] = written.as_slice() else {
                 continue;
             };
-            let Some(base) = using
-                .source_scope
-                .as_ref()
-                .filter(|base| reached_exactly_once(ancestry, importer, base, Inheritance::Any))
-                .filter(|base| !declarations.contains_key(&(*base, *name)))
-            else {
+            let Some((base, through)) = source(importer, name).filter(|(base, _)| {
+                reached_exactly_once(ancestry, importer, base, Inheritance::Any)
+            }) else {
                 continue;
             };
-            by_base
-                .entry(base.clone())
-                .or_default()
-                .push(ImportedMember {
-                    importer: (*importer).clone(),
-                    name: (*name).to_string(),
-                    visibility: using.visibility,
-                });
+            by_base.entry(base).or_default().push(ImportedMember {
+                importer: (*importer).clone(),
+                name: (*name).to_string(),
+                visibility: using.visibility,
+                through,
+            });
         }
         by_base
     }
@@ -3027,10 +3053,10 @@ impl<'a> FnAnalyzer<'a> {
     /// Only member *functions* are imported. A using-declaration may also name
     /// a static member, whose call needs no receiver and so needs a shim of a
     /// different shape, or a data member, which is not a function at all;
-    /// neither is bound, exactly as before. Nor does an import chain: a member
-    /// `B` imported from `A` is not imported onward by a `C` which writes
-    /// `using B::foo;`, because the import is made from what bindgen reported
-    /// and bindgen reports no member of `B` for it.
+    /// neither is bound, exactly as before. A chain - `C` writing
+    /// `using B::foo;` where `B` writes `using A::foo;` - imports `A`'s member
+    /// into `C` directly, as bindgen reports no member of `B` for it; see
+    /// [`Self::build_using_declarations_by_base`].
     fn add_using_declaration_imports(
         &mut self,
         apis: ApiVec<FnPrePhase1>,
@@ -3136,6 +3162,15 @@ impl<'a> FnAnalyzer<'a> {
                 .filter(|imported| using_declaration_names(&imported.name, name, fun))
             {
                 let importer = &imported.importer;
+                // A class between which declares a member of the name merges it
+                // into what it passes on, and that set is no single member.
+                if imported
+                    .through
+                    .iter()
+                    .any(|class| declared.contains_key(&(class.clone(), cpp_name.clone())))
+                {
+                    continue;
+                }
                 let Some(own) = declared.get(&(importer.clone(), cpp_name.clone())) else {
                     let import = import_member_into(importer, imported.visibility, name, fun, None);
                     self.using_declared_bases

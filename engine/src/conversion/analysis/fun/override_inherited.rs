@@ -63,35 +63,46 @@ impl InheritedLookup {
         apis: &ApiVec<FnPrePhase1>,
         imports_by_base: &HashMap<QualifiedName, Vec<ImportedMember>>,
     ) -> Self {
-        let mut usings = HashMap::new();
-        let mut own_functions = HashSet::new();
-        for api in apis.iter() {
-            match api {
-                Api::Struct { name, analysis, .. } => {
-                    for using in &analysis.using_declarations {
-                        let key = (name.name.clone(), using.name.clone());
-                        let followed = using.source_scope.as_ref().and_then(|base| {
-                            imports_by_base.get(base)?.iter().find_map(|import| {
-                                (import.importer == name.name && import.name == using.name)
-                                    .then(|| (base.clone(), import.visibility))
-                            })
-                        });
-                        usings.insert(key, followed);
-                    }
-                }
+        let own_functions: HashSet<_> = apis
+            .iter()
+            .filter_map(|api| match api {
                 Api::Function {
                     name,
                     fun,
                     analysis,
-                } => {
-                    if let super::FnKind::Method { impl_for, .. } = &analysis.kind {
-                        own_functions.insert((
-                            impl_for.clone(),
-                            super::signature_check::member_key(name, fun),
-                        ));
-                    }
-                }
-                _ => {}
+                } => match &analysis.kind {
+                    super::FnKind::Method { impl_for, .. } => Some((
+                        impl_for.clone(),
+                        super::signature_check::member_key(name, fun),
+                    )),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let mut usings = HashMap::new();
+        for api in apis.iter() {
+            let Api::Struct { name, analysis, .. } = api else {
+                continue;
+            };
+            for using in &analysis.using_declarations {
+                let key = (name.name.clone(), using.name.clone());
+                // The base an import came from is the end of any chain of
+                // using-declarations, not the class this one names; a class
+                // on the way declaring a member of the name merges it in.
+                let followed = using.source_scope.as_ref().and_then(|_| {
+                    imports_by_base.iter().find_map(|(base, imports)| {
+                        imports.iter().find_map(|import| {
+                            (import.importer == name.name
+                                && import.name == using.name
+                                && !import.through.iter().any(|class| {
+                                    own_functions.contains(&(class.clone(), using.name.clone()))
+                                }))
+                            .then(|| (base.clone(), import.visibility))
+                        })
+                    })
+                });
+                usings.insert(key, followed);
             }
         }
         let (declared_names, flat_scope) = declared;

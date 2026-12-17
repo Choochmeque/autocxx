@@ -186,7 +186,8 @@ class. Nothing else is needed: the base which declares the method needs no
 The trait then has an item for every overload of that name which C++ name
 lookup in the superclass finds, as it has for a virtual method the superclass
 declares. A using-declaration on the way, such as `using Base::on_event;` in a
-class between the two, is followed to the base it names. Each item has a
+class between the two, is followed to the base it names, and on through any
+using-declaration of the name that base writes in turn. Each item has a
 default which calls the inherited implementation through its `_super` helper.
 A private method has no `_super` helper, so every Rust
 subclass has to implement it. A protected one has a `_super` helper too, but
