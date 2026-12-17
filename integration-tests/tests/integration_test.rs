@@ -24293,6 +24293,68 @@ fn test_class_whose_only_virtual_member_is_a_conversion_operator_is_refused_as_p
     );
 }
 
+const ANONYMOUS_MEMBER_AND_TEMPLATE_BASE_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace pa {
+    class Quad {
+    public:
+        Quad() : f{1.0f, 2.0f, 3.0f, 4.0f} {}
+        float first() const { return f[0]; }
+        union { uint32_t bits[4]; float f[4]; };
+    };
+    struct Point { float x, y; };
+    template <class P, class Derived> struct RayT {
+        Derived scaled(float s) const { Derived d; d.origin = origin; d.length = length * s; return d; }
+        P origin;
+        float length;
+    };
+    struct Ray : public RayT<Point, Ray> { float extra; };
+    inline float ray_length(const Ray& r) { return r.length; }
+    }
+"};
+
+/// A class with an anonymous union or struct member, or deriving from a class
+/// template specialization, is refused as POD by what it has: bindgen writes
+/// neither in terms autocxx can check.
+#[test]
+fn test_anonymous_members_and_template_bases_are_refused_as_pod_by_name() {
+    for (ty, expected) in [
+        (
+            "pa::Quad",
+            "Type pa::Quad could not be POD because it has an anonymous struct or union member",
+        ),
+        (
+            "pa::Ray",
+            "Type pa::Ray could not be POD because one of its base classes is a specialization of the class template pa::RayT",
+        ),
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            ANONYMOUS_MEMBER_AND_TEMPLATE_BASE_HDR,
+            quote! {},
+            &[],
+            &[ty],
+            expected,
+        );
+    }
+}
+
+/// The same classes bind opaquely under `generate!`.
+#[test]
+fn test_anonymous_members_and_template_bases_bind_opaquely() {
+    let rs = quote! {
+        let quad = ffi::pa::Quad::new().within_unique_ptr();
+        assert_eq!(quad.first(), 1.0);
+    };
+    run_test(
+        "",
+        ANONYMOUS_MEMBER_AND_TEMPLATE_BASE_HDR,
+        rs,
+        &["pa::Quad", "pa::Ray", "pa::ray_length"],
+        &[],
+    );
+}
+
 /// The conversion operators autocxx cannot bind, each leaving a note under the
 /// name its binding would have had which says why.
 #[test]
