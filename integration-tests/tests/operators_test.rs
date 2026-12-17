@@ -492,6 +492,320 @@ fn test_refused_operators_are_noted() {
     );
 }
 
+/// `operator->*` and `operator co_await` are noted too.
+#[test]
+fn test_member_pointer_and_co_await_operators_are_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Probe {
+        public:
+            Probe() : v(1) {}
+            int32_t get() const { return v; }
+            int32_t operator->*(int32_t k) const { return v + k; }
+            Probe operator co_await() const { return *this; }
+        private:
+            int32_t v;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Probe::new().within_unique_ptr().get(), 1);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Probe"], &[], None),
+        make_cpp20_adder(),
+        Some(make_checks(vec![make_string_finder(
+            ["operator_arrow_star", "operator_co_await"]
+                .into_iter()
+                .map(|name| format!("fn {name} (_uhoh : autocxx :: BindingGenerationFailure)"))
+                .collect(),
+        )])),
+        None,
+    );
+}
+
+/// A literal operator, which takes no class, is noted as a free function.
+#[test]
+fn test_literal_operator_is_noted() {
+    let hdr = indoc! {"
+        inline int operator\"\"_probe(unsigned long long k) { return static_cast<int>(k); }
+        inline int plain() { return 2; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::plain(), autocxx::c_int(2));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! { generate_all!() },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "pub struct operator_literal ;".to_string(),
+            "a literal operator is called by a literal written with its suffix".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// The reflected form of each binary operator which has one, where the first
+/// operand is no class autocxx binds.
+#[test]
+fn test_reflected_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Bits {
+        public:
+            explicit Bits(int32_t value) : v(value) {}
+            int32_t get() const { return v; }
+        private:
+            int32_t v;
+        };
+        inline int32_t operator-(int32_t k, const Bits& b) { return k - b.get(); }
+        inline int32_t operator/(int32_t k, const Bits& b) { return k / b.get(); }
+        inline int32_t operator&(int32_t k, const Bits& b) { return k & b.get(); }
+        inline int32_t operator^(int32_t k, const Bits& b) { return k ^ b.get(); }
+        inline int32_t operator<<(int32_t k, const Bits& b) { return k << b.get(); }
+        inline int32_t operator>>(int32_t k, const Bits& b) { return k >> b.get(); }
+    "};
+    let rs = quote! {
+        let b = ffi::Bits::new(2).within_unique_ptr();
+        assert_eq!(b.operator_rsub(7), 5);
+        assert_eq!(b.operator_rdiv(9), 4);
+        assert_eq!(b.operator_rbitand(6), 2);
+        assert_eq!(b.operator_rbitxor(6), 4);
+        assert_eq!(b.operator_rshl(3), 12);
+        assert_eq!(b.operator_rshr(12), 3);
+    };
+    run_test("", hdr, rs, &["Bits"], &[]);
+}
+
+/// Operators withheld with a note: a postfix member beside a non-member of
+/// the same operands, which the operator expression may call instead, and
+/// that non-member; a compound assignment whose first operand is no class,
+/// which has no reflected form; one taking the class by rvalue reference; and
+/// a postfix one over an enumeration, noted on the enumeration.
+#[test]
+fn test_operators_withheld_for_their_operands() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Twice {
+        public:
+            Twice() : n(0) {}
+            int32_t get() const { return n; }
+            int32_t operator++(int) { return n++; }
+            int32_t n;
+        };
+        inline int32_t operator++(Twice& t, int) { return t.n += 10; }
+        inline int32_t& operator+=(int32_t& k, const Twice& t) { k += t.get(); return k; }
+        inline int32_t operator-(Twice&& t) { return -t.get(); }
+        enum class Level : int32_t { Low, High };
+        inline Level operator++(Level& l, int) {
+            Level old = l;
+            l = Level::High;
+            return old;
+        }
+        inline int32_t rank(Level l) { return static_cast<int32_t>(l); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Twice::new().within_unique_ptr().get(), 0);
+        assert_eq!(ffi::rank(ffi::Level::High), 1);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Twice", "Level", "rank"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(
+            [
+                "operator_post_inc",
+                "operator_post_inc1",
+                "operator_add_assign",
+                "operator_neg",
+            ]
+            .into_iter()
+            .map(|name| format!("fn {name} (_uhoh : autocxx :: BindingGenerationFailure)"))
+            .chain(std::iter::once(
+                "C++ declares operator++ here, which autocxx cannot bind: it operates on \
+                 enumerations"
+                    .to_string(),
+            ))
+            .collect(),
+        )])),
+        None,
+    );
+}
+
+/// A postfix member a class inherits, `const`, and one a using-declaration
+/// makes public; one withheld on its own class stays withheld there.
+#[test]
+fn test_inherited_postfix_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() : n(4) {}
+            int32_t get() const { return n; }
+            int32_t operator++(int) const { return n + 1; }
+        private:
+            int32_t n;
+        };
+        class Derived : public Base {
+        public:
+            Derived() {}
+        };
+        class Counter {
+        public:
+            Counter() : n(0) {}
+            int32_t operator++(int) { return n++; }
+            int32_t get() const { return n; }
+        private:
+            int32_t n;
+        };
+        class Wrapped : private Counter {
+        public:
+            Wrapped() {}
+            using Counter::operator++;
+            using Counter::get;
+        };
+        class Tied {
+        public:
+            Tied() : n(0) {}
+            int32_t operator++(int) { return n++; }
+            int32_t n;
+        };
+        inline int32_t operator++(Tied& t, int) { return t.n += 10; }
+        class TiedUser : private Tied {
+        public:
+            TiedUser() {}
+            using Tied::operator++;
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::Derived::new().within_unique_ptr();
+        assert_eq!(d.operator_post_inc(), 5);
+        let mut w = ffi::Wrapped::new().within_unique_ptr();
+        assert_eq!(w.pin_mut().operator_post_inc(), 0);
+        assert_eq!(w.get(), 1);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Derived", "Wrapped", "TiedUser"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "fn operator_post_inc (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A non-member operator returning a function pointer, called through a
+/// pointer of its own type.
+#[test]
+fn test_operator_returning_a_function_pointer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef int32_t (*step_t)(int32_t);
+        inline int32_t twice(int32_t v) { return 2 * v; }
+        class Stepper {
+        public:
+            Stepper() {}
+            int32_t get() const { return 1; }
+        };
+        inline step_t operator~(const Stepper&) { return &twice; }
+    "};
+    let rs = quote! {
+        let s = ffi::Stepper::new().within_unique_ptr();
+        assert_eq!(s.get(), 1);
+        let _f = s.operator_compl();
+    };
+    run_test("", hdr, rs, &["Stepper", "step_t"], &[]);
+}
+
+/// Operators whose type autocxx cannot write exactly are noted: the overloads
+/// of a member beside a `consteval` one, whose address may not be taken, and
+/// a non-member returning a `const` class.
+#[test]
+fn test_operators_of_inexact_type_are_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Coin {
+        public:
+            explicit Coin(int32_t value) : v(value) {}
+            Coin(const Coin& other) : v(other.v) {}
+            ~Coin() {}
+            int32_t get() const { return v; }
+            consteval int32_t operator*(int32_t k) const { return k; }
+            int32_t operator*(double k) const { return v * static_cast<int32_t>(k); }
+        private:
+            int32_t v;
+        };
+        inline const Coin operator-(const Coin& c, int32_t k) { return Coin(c.get() - k); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Coin::new(3).within_unique_ptr().get(), 3);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Coin"], &[], None),
+        make_cpp20_adder(),
+        Some(make_checks(vec![make_string_finder(
+            ["operator_mul", "operator_mul1", "operator_sub"]
+                .into_iter()
+                .map(|name| format!("fn {name} (_uhoh : autocxx :: BindingGenerationFailure)"))
+                .collect(),
+        )])),
+        None,
+    );
+}
+
+/// An operator bindgen generated no function for, as for a declaration of
+/// hidden visibility, is noted, a member and a friend alike.
+#[test]
+fn test_operators_bindgen_declined_are_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #if defined(__GNUC__) || defined(__clang__)
+        #define FX_HIDDEN __attribute__((visibility(\"hidden\")))
+        #else
+        #define FX_HIDDEN
+        #endif
+        class Shy {
+        public:
+            Shy() : v(2) {}
+            int32_t get() const { return v; }
+            FX_HIDDEN int32_t operator+(int32_t k) const { return v + k; }
+            friend FX_HIDDEN int32_t operator-(const Shy& s, int32_t k) { return s.v - k; }
+        private:
+            int32_t v;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Shy::new().within_unique_ptr().get(), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Shy"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(
+            ["operator_add", "operator_sub"]
+                .into_iter()
+                .map(|name| format!("fn {name} (_uhoh : autocxx :: BindingGenerationFailure)"))
+                .collect(),
+        )])),
+        None,
+    );
+}
+
 /// An operator over enumerations and no class is withheld with a note on the
 /// enumeration, as is a stream operator writing one.
 #[test]
