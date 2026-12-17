@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-46b86292.js";
+            window.path_to_searchindex_js = "searchindex-bfaa46b7.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -424,8 +424,8 @@ and <a href="https://github.com/rust-lang/rust-bindgen/issues/3278">rust-lang/ru
 <li><code>engine/third_party/rust-bindgen</code> is a git submodule of upstream <code>rust-lang/rust-bindgen</code>,
 checked out at a release tag. Nothing in it is edited, and no upstream code is committed to
 this repository.</li>
-<li><code>engine/third_party/patches/*.patch</code> is autocxx’s delta, one file per feature, applied in
-filename order. Each patch applies to the submodule’s <code>bindgen/</code> directory. A patch’s
+<li><code>engine/third_party/patches/*.patch</code> is autocxx’s delta, one file per feature, applied in the
+order of the numbers their filenames start with, <code>100-</code> after <code>99-</code>. Each patch applies to the submodule’s <code>bindgen/</code> directory. A patch’s
 number is its position in that order and carries nothing else, so two patches landing in
 parallel take the next two free numbers rather than sharing one under a letter suffix.
 Relabelling the series is therefore safe where reordering it is not: a new number may not

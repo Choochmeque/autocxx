@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-46b86292.js";
+            window.path_to_searchindex_js = "searchindex-bfaa46b7.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -289,6 +289,9 @@ key, mapped type and comparator or hasher.</p>
 <p>autocxx names each specialization after all of its template arguments,
 defaults included. <code>std::map&lt;int, int&gt;</code> is
 <code>ffi::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete</code>.
+A pointer among the arguments is written <code>ptr</code> and the name then ends in
+<code>AutocxxConcretePtr</code>, so <code>std::map&lt;int*, int&gt;</code> and <code>std::map&lt;int, int&gt;</code> never
+share a name.
 A <code>typedef</code> or <code>using</code> alias for the map in your header gives you a Rust type
 alias of the same name in the same namespace: <code>shop::Stock</code> above is
 <code>ffi::shop::Stock</code>. The alias comes with any function you generate which

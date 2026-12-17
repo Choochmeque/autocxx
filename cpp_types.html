@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-46b86292.js";
+            window.path_to_searchindex_js = "searchindex-bfaa46b7.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -750,8 +750,16 @@ for what is claimed and for the members it cannot reach. Each member is called
 through a pointer typed with the member as the class template declares it, so
 an instantiation which declares one otherwise - an explicit specialization, or
 one where a constraint leaves only another member of that name - fails the
-C++ build rather than converting the value or calling the other member. A class deriving from
-the instantiation gets those members and the constructor too; see
+C++ build rather than converting the value or calling the other member. A
+member which names the class template itself takes or returns the
+instantiation: inside <code>template &lt;class T&gt; class Boba</code>, <code>Boba</code> and <code>Boba&lt;T&gt;</code>
+mean the instantiation the member is called on, so <code>bool same(const Boba&amp;) const</code> is bound as <code>same(&amp;self, other: &amp;ffi::Boba)</code>. Under a non-type template
+parameter, as in <code>template &lt;int N&gt; class Point</code>, only the plain <code>Point</code> counts;
+a member naming <code>Point&lt;N&gt;</code> or <code>Point&lt;N + 1&gt;</code> is left out with a note. A
+conversion operator is bound as on a class, <code>operator bool</code> as <code>to_bool</code>, unless
+it converts to a template parameter. A class
+deriving from the instantiation gets those members and the constructor too;
+see
 <a href="#inherited-member-functions">inherited member functions</a>. Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
 extract data or otherwise deal with them.</p>
@@ -769,7 +777,11 @@ clashes with the generated one.</p>
 <code>Tea&lt;Tapioca&gt;</code> is <code>ffi::Tea_Tapioca_AutocxxConcrete</code>. A reference among the
 arguments is written out and the name ends differently, so <code>std::pair&lt;A&amp;, B&amp;&gt;</code>
 is <code>ffi::std_pair_A_ref_B_ref_AutocxxConcreteRef</code> and no name an
-instantiation without one gets is taken. A
+instantiation without one gets is taken. A pointer is written out the same
+way: <code>Tea&lt;Tapioca*&gt;</code> is <code>ffi::Tea_Tapioca_ptr_AutocxxConcretePtr</code>, and
+<code>std::pair&lt;A&amp;, B*&gt;</code> is <code>ffi::std_pair_A_ref_B_ptr_AutocxxConcreteRefPtr</code>.
+Pointers and references inside a function type’s parameters are not written
+out. A
 <a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a>
 directive gives one instantiation a name of your choosing:</p>
 <p><em>C++ header:</em></p>
@@ -843,9 +855,9 @@ can be owned, but a signature using it stays unbound: bindgen cannot name such
 an instantiation in a signature. <code>instantiable!</code> gives such a type <code>new()</code>
 and the member functions of its class template whose signatures do not depend
 on a template parameter, such as <code>int32_t size() const</code>; one which does, such
-as <code>Buffer&lt;N&gt; twice() const</code>, is left out with a note. Its call and comparison
-operators are bound as on a class, as <code>call</code>, <code>operator_eq</code> and the like; a
-conversion operator is left out with a note. bindgen reports no
+as <code>Buffer&lt;N&gt; twice() const</code>, is left out with a note. Its call, comparison,
+conversion and other operators are bound as on a class, as <code>call</code>,
+<code>operator_eq</code>, <code>to_bool</code>, <code>operator_add</code> and the like. bindgen reports no
 member function of a class template with a template template parameter, so an
 instantiation of one gets none, and its documentation says so.</p>
 <p>These are refused, each with an error naming the directive:</p>
@@ -1090,7 +1102,9 @@ would otherwise generate.</p>
 <p>These are refused, with an error saying why:</p>
 <ul>
 <li>taking one by value or returning one by <code>const</code> value, which could only be
-copied into its <code>UniquePtr</code>;</li>
+copied into its <code>UniquePtr</code>. Take it by <code>const</code> reference instead, or reach
+the function through a C++ function of your own which takes it by reference
+and passes it on;</li>
 <li>an argument clang cannot spell: a protected or private member class, an
 incomplete class, a non-type argument or a function type. Every argument
 has to be a builtin type, a pointer to a complete type or a complete class
@@ -1366,10 +1380,14 @@ directive is your word that it does. A class deriving from <code>B</code> gets t
 <code>B</code> also gets the <code>new()</code> C++ gives it implicitly or as <code>= default</code>, since the
 directive vouches for a default constructor and a destructor of <code>S&lt;A&gt;</code>. It
 vouches for no copy or move constructor, so <code>B</code> gets none.</p>
+<p>A static member of <code>S</code> is bound as a static of <code>B</code> and called on <code>SA</code>. A member
+naming <code>S</code> itself, <code>const S&amp;</code> say, takes or returns <code>SA</code> on <code>B</code> as it does on
+<code>SA</code>.</p>
 <p>Left out, each with a note in its place: a member not bound on <code>SA</code> itself
-(one <code>block_functions!</code> names there, say), a static member, a member whose
+(one <code>block_functions!</code> names there, say), a member whose
 signature mentions the template’s parameter, one <code>B</code> hides by declaring the
-same name and one whose Rust name <code>B</code> already uses. So is a name two
+same name, one whose Rust name <code>B</code> already uses and, as for any base, a
+conversion operator. So is a name two
 instantiation bases of <code>B</code> both declare, which C++ finds ambiguous on <code>B</code>.
 <code>B</code> gets nothing from an instantiation it holds more than once, whatever the
 access or virtuality of the paths to each copy, nor from one it reaches only

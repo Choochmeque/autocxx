@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-46b86292.js";
+            window.path_to_searchindex_js = "searchindex-bfaa46b7.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1276,6 +1276,9 @@ parameters from zero without the object a method is called on.
 <code>context_arg = n</code> says which of the callback’s own parameters is the
 context, where it takes several <code>void*</code>:</p>
 <pre><code class="language-rust ignore">callback!("ns::pick", scope = call, callback = "f", context = "user", context_arg = 1)</code></pre>
+<p>A directive naming a base’s member covers the member each deriving class
+inherits too, which is the same C++ function. A second directive naming it on
+the deriving class has to say the same thing.</p>
 <p>These are build errors, each naming the function:</p>
 <ul>
 <li>a context which is not a <code>void*</code> or <code>const void*</code>, such as a typed pointer,

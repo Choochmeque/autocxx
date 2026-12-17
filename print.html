@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-46b86292.js";
+            window.path_to_searchindex_js = "searchindex-bfaa46b7.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1177,8 +1177,16 @@ for what is claimed and for the members it cannot reach. Each member is called
 through a pointer typed with the member as the class template declares it, so
 an instantiation which declares one otherwise - an explicit specialization, or
 one where a constraint leaves only another member of that name - fails the
-C++ build rather than converting the value or calling the other member. A class deriving from
-the instantiation gets those members and the constructor too; see
+C++ build rather than converting the value or calling the other member. A
+member which names the class template itself takes or returns the
+instantiation: inside <code>template &lt;class T&gt; class Boba</code>, <code>Boba</code> and <code>Boba&lt;T&gt;</code>
+mean the instantiation the member is called on, so <code>bool same(const Boba&amp;) const</code> is bound as <code>same(&amp;self, other: &amp;ffi::Boba)</code>. Under a non-type template
+parameter, as in <code>template &lt;int N&gt; class Point</code>, only the plain <code>Point</code> counts;
+a member naming <code>Point&lt;N&gt;</code> or <code>Point&lt;N + 1&gt;</code> is left out with a note. A
+conversion operator is bound as on a class, <code>operator bool</code> as <code>to_bool</code>, unless
+it converts to a template parameter. A class
+deriving from the instantiation gets those members and the constructor too;
+see
 <a href="#inherited-member-functions">inherited member functions</a>. Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
 extract data or otherwise deal with them.</p>
@@ -1196,7 +1204,11 @@ clashes with the generated one.</p>
 <code>Tea&lt;Tapioca&gt;</code> is <code>ffi::Tea_Tapioca_AutocxxConcrete</code>. A reference among the
 arguments is written out and the name ends differently, so <code>std::pair&lt;A&amp;, B&amp;&gt;</code>
 is <code>ffi::std_pair_A_ref_B_ref_AutocxxConcreteRef</code> and no name an
-instantiation without one gets is taken. A
+instantiation without one gets is taken. A pointer is written out the same
+way: <code>Tea&lt;Tapioca*&gt;</code> is <code>ffi::Tea_Tapioca_ptr_AutocxxConcretePtr</code>, and
+<code>std::pair&lt;A&amp;, B*&gt;</code> is <code>ffi::std_pair_A_ref_B_ptr_AutocxxConcreteRefPtr</code>.
+Pointers and references inside a function type’s parameters are not written
+out. A
 <a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a>
 directive gives one instantiation a name of your choosing:</p>
 <p><em>C++ header:</em></p>
@@ -1270,9 +1282,9 @@ can be owned, but a signature using it stays unbound: bindgen cannot name such
 an instantiation in a signature. <code>instantiable!</code> gives such a type <code>new()</code>
 and the member functions of its class template whose signatures do not depend
 on a template parameter, such as <code>int32_t size() const</code>; one which does, such
-as <code>Buffer&lt;N&gt; twice() const</code>, is left out with a note. Its call and comparison
-operators are bound as on a class, as <code>call</code>, <code>operator_eq</code> and the like; a
-conversion operator is left out with a note. bindgen reports no
+as <code>Buffer&lt;N&gt; twice() const</code>, is left out with a note. Its call, comparison,
+conversion and other operators are bound as on a class, as <code>call</code>,
+<code>operator_eq</code>, <code>to_bool</code>, <code>operator_add</code> and the like. bindgen reports no
 member function of a class template with a template template parameter, so an
 instantiation of one gets none, and its documentation says so.</p>
 <p>These are refused, each with an error naming the directive:</p>
@@ -1517,7 +1529,9 @@ would otherwise generate.</p>
 <p>These are refused, with an error saying why:</p>
 <ul>
 <li>taking one by value or returning one by <code>const</code> value, which could only be
-copied into its <code>UniquePtr</code>;</li>
+copied into its <code>UniquePtr</code>. Take it by <code>const</code> reference instead, or reach
+the function through a C++ function of your own which takes it by reference
+and passes it on;</li>
 <li>an argument clang cannot spell: a protected or private member class, an
 incomplete class, a non-type argument or a function type. Every argument
 has to be a builtin type, a pointer to a complete type or a complete class
@@ -1793,10 +1807,14 @@ directive is your word that it does. A class deriving from <code>B</code> gets t
 <code>B</code> also gets the <code>new()</code> C++ gives it implicitly or as <code>= default</code>, since the
 directive vouches for a default constructor and a destructor of <code>S&lt;A&gt;</code>. It
 vouches for no copy or move constructor, so <code>B</code> gets none.</p>
+<p>A static member of <code>S</code> is bound as a static of <code>B</code> and called on <code>SA</code>. A member
+naming <code>S</code> itself, <code>const S&amp;</code> say, takes or returns <code>SA</code> on <code>B</code> as it does on
+<code>SA</code>.</p>
 <p>Left out, each with a note in its place: a member not bound on <code>SA</code> itself
-(one <code>block_functions!</code> names there, say), a static member, a member whose
+(one <code>block_functions!</code> names there, say), a member whose
 signature mentions the template’s parameter, one <code>B</code> hides by declaring the
-same name and one whose Rust name <code>B</code> already uses. So is a name two
+same name, one whose Rust name <code>B</code> already uses and, as for any base, a
+conversion operator. So is a name two
 instantiation bases of <code>B</code> both declare, which C++ finds ambiguous on <code>B</code>.
 <code>B</code> gets nothing from an instantiation it holds more than once, whatever the
 access or virtuality of the paths to each copy, nor from one it reaches only
@@ -2495,6 +2513,9 @@ key, mapped type and comparator or hasher.</p>
 <p>autocxx names each specialization after all of its template arguments,
 defaults included. <code>std::map&lt;int, int&gt;</code> is
 <code>ffi::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete</code>.
+A pointer among the arguments is written <code>ptr</code> and the name then ends in
+<code>AutocxxConcretePtr</code>, so <code>std::map&lt;int*, int&gt;</code> and <code>std::map&lt;int, int&gt;</code> never
+share a name.
 A <code>typedef</code> or <code>using</code> alias for the map in your header gives you a Rust type
 alias of the same name in the same namespace: <code>shop::Stock</code> above is
 <code>ffi::shop::Stock</code>. The alias comes with any function you generate which
@@ -4313,6 +4334,14 @@ directive is a build error, as for any function <code>autocxx</code> refuses.</p
 <p>For a virtual function the defaults are the ones the class you call it on
 declares, as in C++: calling <code>scaled_omit1</code> on a <code>Shape</code> uses <code>Shape</code>’s
 default even where the object is a <code>Square</code> whose override declares another.</p>
+<p>A member a class inherits gets the forms on the class too, each calling the
+member on the base which declares it, with that base’s defaults. So does a
+member of a class template on an instantiation named by <code>instantiable!</code>,
+static ones included, and on a class deriving from that instantiation. On the
+instantiation, a member gets forms only where the class template declares no
+other member of its name, and an instantiation which declares others, an
+explicit specialization say, fails the C++ build rather than letting the call
+select one of them.</p>
 <p>A form is left out, with a note in its place, where a C++ call leaving out
 those arguments might not reach the function:</p>
 <ul>
@@ -4775,6 +4804,147 @@ a comparison operator of a class template are neither bound nor noted. A Rust
 subclass cannot override a virtual comparison operator. On an <a href="#generic-templated-types"><code>instantiable!</code></a>
 instantiation of a class template with no type parameter, a comparison operator
 is bound as on a class.</p>
+<h2 id="other-operators"><a class="header" href="#other-operators">Other operators</a></h2>
+<p>The other overloadable operators are bound as methods named after them, as the
+comparison operators are:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>C++</th><th>Rust</th></tr>
+</thead>
+<tbody>
+<tr><td><code>a + b</code>, <code>a - b</code>, <code>a * b</code>, <code>a / b</code>, <code>a % b</code></td><td><code>operator_add</code>, <code>operator_sub</code>, <code>operator_mul</code>, <code>operator_div</code>, <code>operator_rem</code></td></tr>
+<tr><td><code>a &amp; b</code>, <code>a | b</code>, <code>a ^ b</code>, <code>a &lt;&lt; b</code>, <code>a &gt;&gt; b</code></td><td><code>operator_bitand</code>, <code>operator_bitor</code>, <code>operator_bitxor</code>, <code>operator_shl</code>, <code>operator_shr</code></td></tr>
+<tr><td><code>a += b</code> and the other compound assignments</td><td><code>operator_add_assign</code>, <code>operator_bitor_assign</code> and so on</td></tr>
+<tr><td><code>-a</code>, <code>+a</code>, <code>!a</code>, <code>~a</code>, <code>*a</code></td><td><code>operator_neg</code>, <code>operator_pos</code>, <code>operator_not</code>, <code>operator_compl</code>, <code>operator_deref</code></td></tr>
+<tr><td><code>++a</code>, <code>--a</code></td><td><code>operator_inc</code>, <code>operator_dec</code></td></tr>
+<tr><td><code>a++</code>, <code>a--</code></td><td><code>operator_post_inc</code>, <code>operator_post_dec</code></td></tr>
+<tr><td><code>a[i]</code></td><td><code>operator_index</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">
+#include &lt;cstdint&gt;
+#include &lt;ostream&gt;
+#include &lt;sstream&gt;
+#include &lt;string&gt;
+class Money {
+public:
+    explicit Money(int64_t cents) : c(cents) {}
+    int64_t cents() const { return c; }
+    Money operator+(const Money&amp; o) const { return Money(c + o.c); }
+    Money&amp; operator+=(const Money&amp; o) { c += o.c; return *this; }
+    Money operator-() const { return Money(-c); }
+    friend Money operator*(int64_t k, const Money&amp; m) { return Money(k * m.c); }
+    friend std::ostream&amp; operator&lt;&lt;(std::ostream&amp; os, const Money&amp; m) {
+        return os &lt;&lt; m.c / 100 &lt;&lt; '.' &lt;&lt; (m.c % 100) / 10 &lt;&lt; m.c % 10;
+    }
+private:
+    int64_t c;
+};
+class Text {
+public:
+    Text() {}
+    Text(const Text&amp;) = delete;
+    std::ostream&amp; stream() { return out; }
+    std::string str() const { return out.str(); }
+private:
+    std::ostringstream out;
+};
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Money")
+    generate!("Text")
+}
+
+fn main() {
+    let price = ffi::Money::new(250).within_unique_ptr();
+    let mut total = price.operator_add(&amp;price).within_unique_ptr();
+    total.pin_mut().operator_add_assign(&amp;price);
+    assert_eq!(total.cents(), 750);
+    assert_eq!(price.operator_neg().within_unique_ptr().cents(), -250);
+    assert_eq!(price.operator_rmul(4).within_unique_ptr().cents(), 1000);
+    let mut text = ffi::Text::new().within_unique_ptr();
+    total.write_to(text.pin_mut().stream());
+    assert_eq!(text.str().to_str().expect("utf-8"), "7.50");
+}
+</code></pre>
+<p>As with comparisons, no trait is implemented for you; an <code>impl Add</code> or
+<code>impl Display</code> calling these methods is yours to write where the operator means
+what the trait does.</p>
+<p>The postfix <code>operator++(int)</code> and <code>operator--(int)</code> take no <code>int</code>: their
+bindings pass C++ the <code>0</code> that tells them from the prefix forms. A
+reference an operator returns beside several references it takes borrows
+from all of them, since C++ does not say which it points into: the result
+outlives none of the operands. A mutable reference borrows from the operands
+taken by mutable reference alone, as <code>v += w</code> returns <code>v</code> and <code>out &lt;&lt; v</code>
+returns <code>out</code>. A directive <a href="#saying-which-parameter-a-returned-reference-borrows-from">names the one</a>
+where that is too strict, by the name C++ gives the operand, the one the
+method is called on included.</p>
+<p>An operator declared outside the class - a friend, a hidden friend or a
+function at namespace scope - is a method of the class its first operand is,
+where that class is generated. One whose first operand is not a generated class
+is a method of its second operand’s class under a reflected name: <code>2 * m</code>,
+<code>operator*(int, const Money&amp;)</code>, is <code>m.operator_rmul(2)</code>, and so on for each
+binary operator, <code>operator_radd</code> to <code>operator_rshr</code>. <code>operator&lt;&lt;</code> and
+<code>operator&gt;&gt;</code> taking a standard stream first are <code>write_to</code> and <code>read_from</code>,
+methods of the class written or read, taking the stream. Calls follow the rules
+for comparison operators: a function C++ also declares at namespace scope is
+called through a pointer of its own type, and a hidden friend through the
+operator expression, only where the class it is a method of declares it and
+C++ declares no other operator of its kind over the same operand types.</p>
+<p>Several operators of one kind are numbered as comparison operators are, the
+class’s own first: <code>operator_add</code>, <code>operator_add1</code>. A unary and a binary <code>-</code>
+are different operators, <code>operator_neg</code> and <code>operator_sub</code>. The members a base
+declares are bound on a derived class as its other methods are. <code>throws!</code> names
+an operator by its C++ name: <code>throws!("Money::operator/")</code>, or
+<code>throws!("operator-")</code> for one at namespace scope.</p>
+<p>The generated code carries a note under the name a binding would have had, for
+an operator autocxx does not bind:</p>
+<ul>
+<li><code>operator-&gt;</code>, <code>operator-&gt;*</code>, unary <code>operator&amp;</code>, <code>operator,</code>, <code>operator&amp;&amp;</code>,
+<code>operator||</code> and <code>operator co_await</code>, which change what the expression means
+rather than computing a value, and the allocation functions <code>operator new</code>
+and <code>operator delete</code>;</li>
+<li>a literal operator, such as <code>operator""_km</code>, or an operator template, one
+declared in a namespace noted on the first class or enumeration among its
+operands;</li>
+<li>an operator over enumerations and no generated class, noted on the
+enumeration: its Rust type may be an <code>enum</code>, which a value the operator
+returns, flags combined, need not be one of;</li>
+<li>a <code>consteval</code> one;</li>
+<li>one taking the class it would be a method of by value, where that class
+cannot be copied, or by rvalue reference;</li>
+<li>a hidden friend which only the operands of another class find, or which
+another declaration of the same operator over the same types competes with;</li>
+<li>a compound assignment whose first operand is no class, which has no
+reflected form.</li>
+</ul>
+<p>An operator a class template declares, as a member or as a friend, is bound on
+an <a href="#generic-templated-types"><code>instantiable!</code></a> instantiation of it
+as the template’s other members are, where its signature names no template
+parameter other than the class itself, which stands for the instantiation:
+<code>Vec2 operator+(const Vec2&amp;) const</code> on <code>Vec2&lt;uint8_t&gt;</code> takes and returns that
+instantiation. A member is bound on a class deriving from the instantiation
+too. A friend follows the rules above for an operator declared outside a class,
+except that it is called by name, <code>operator+(a, b)</code>, which finds it by
+argument-dependent lookup and finds no member of its operator, and is checked
+to return what the class template declares: an explicit specialization
+declaring it with another return type fails to build, while one declaring
+other operand types is called as C++ calls it with the binding’s operands. A
+friend operator template, and a friend taking the instantiation by value as
+the operand the method is called on, are noted: nothing autocxx is told says
+whether an instantiation can be copied. A private or protected
+operator is neither bound nor noted. A Rust subclass cannot override a virtual
+operator.</p>
 <h2 id="member-function-templates"><a class="header" href="#member-function-templates">Member function templates</a></h2>
 <pre><code class="language-cpp">class Sloth {
 public:
@@ -6857,6 +7027,9 @@ parameters from zero without the object a method is called on.
 <code>context_arg = n</code> says which of the callback’s own parameters is the
 context, where it takes several <code>void*</code>:</p>
 <pre><code class="language-rust ignore">callback!("ns::pick", scope = call, callback = "f", context = "user", context_arg = 1)</code></pre>
+<p>A directive naming a base’s member covers the member each deriving class
+inherits too, which is the same C++ function. A second directive naming it on
+the deriving class has to say the same thing.</p>
 <p>These are build errors, each naming the function:</p>
 <ul>
 <li>a context which is not a <code>void*</code> or <code>const void*</code>, such as a typed pointer,
@@ -7450,6 +7623,7 @@ names.</p>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/exceptions">Exceptions</a> - <code>throws!</code> and <code>exception!</code>: C++ exceptions as <code>Result</code></li>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/callbacks">Callbacks</a> - Rust closures and functions as <code>std::function</code>, function pointers and <code>callback!</code></li>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/enums-and-defaults">Enums and default arguments</a> - integer-newtype enums, bitfield enums and the <code>_omit</code> forms of functions with default arguments</li>
+<li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/operators">Operators example</a> - C++ overloaded operators called as methods</li>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/non-trivial-type-on-stack">Non-trivial type on the stack</a> - <code>moveit!</code> and C++ objects on the Rust stack</li>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/s2">S2 example</a> - example using S2 geometry library</li>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/steam-mini">Steam example</a> - example using (something like) the Steam client library</li>
@@ -7766,8 +7940,8 @@ and <a href="https://github.com/rust-lang/rust-bindgen/issues/3278">rust-lang/ru
 <li><code>engine/third_party/rust-bindgen</code> is a git submodule of upstream <code>rust-lang/rust-bindgen</code>,
 checked out at a release tag. Nothing in it is edited, and no upstream code is committed to
 this repository.</li>
-<li><code>engine/third_party/patches/*.patch</code> is autocxx’s delta, one file per feature, applied in
-filename order. Each patch applies to the submodule’s <code>bindgen/</code> directory. A patch’s
+<li><code>engine/third_party/patches/*.patch</code> is autocxx’s delta, one file per feature, applied in the
+order of the numbers their filenames start with, <code>100-</code> after <code>99-</code>. Each patch applies to the submodule’s <code>bindgen/</code> directory. A patch’s
 number is its position in that order and carries nothing else, so two patches landing in
 parallel take the next two free numbers rather than sharing one under a letter suffix.
 Relabelling the series is therefore safe where reordering it is not: a new number may not
