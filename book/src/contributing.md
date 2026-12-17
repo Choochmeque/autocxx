@@ -281,8 +281,8 @@ Instead:
 * `engine/third_party/rust-bindgen` is a git submodule of upstream `rust-lang/rust-bindgen`,
   checked out at a release tag. Nothing in it is edited, and no upstream code is committed to
   this repository.
-* `engine/third_party/patches/*.patch` is autocxx's delta, one file per feature, applied in
-  filename order. Each patch applies to the submodule's `bindgen/` directory. A patch's
+* `engine/third_party/patches/*.patch` is autocxx's delta, one file per feature, applied in the
+  order of the numbers their filenames start with, `100-` after `99-`. Each patch applies to the submodule's `bindgen/` directory. A patch's
   number is its position in that order and carries nothing else, so two patches landing in
   parallel take the next two free numbers rather than sharing one under a letter suffix.
   Relabelling the series is therefore safe where reordering it is not: a new number may not
