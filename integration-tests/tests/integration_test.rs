@@ -31380,6 +31380,67 @@ fn test_static_members_without_accessors_are_documented() {
     );
 }
 
+/// A static data member and a variable named as bindgen joins the class's name
+/// to the member's are two things, in either order, and so are two members
+/// whose joined names meet.
+#[test]
+fn test_static_member_beside_a_variable_of_its_joined_name() {
+    let cxx = indoc! {"
+        int32_t Anna::M = 5;
+        int32_t Anna_M = 6;
+        int32_t Bob_K = 4;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna {
+            uint32_t a;
+            static const int32_t N = 1;
+            static int32_t M;
+        };
+        const int32_t Anna_N = 2;
+        extern int32_t Anna_M;
+        extern int32_t Bob_K;
+        struct Bob {
+            uint32_t a;
+            static const int32_t K = 3;
+        };
+        struct Carl {
+            uint32_t a;
+            static const int32_t Dee_E = 7;
+            struct Dee {
+                static const int32_t E = 8;
+            };
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Carl::Dee_E, 7);
+        assert_eq!(ffi::Carl_Dee::E, 8);
+        assert_eq!(ffi::Anna::N, 1);
+        assert_eq!(ffi::Anna_N, 2);
+        assert_eq!(ffi::Bob::K, 3);
+        unsafe {
+            assert_eq!(ffi::Bob_K, 4);
+            assert_eq!(ffi::Anna::M(), 5);
+            assert_eq!(ffi::Anna_M, 6);
+        }
+    };
+    run_test(
+        cxx,
+        hdr,
+        rs,
+        &[
+            "Anna",
+            "Bob",
+            "Carl",
+            "Carl::Dee",
+            "Anna_N",
+            "Anna_M",
+            "Bob_K",
+        ],
+        &[],
+    );
+}
+
 /// A variable C++ may assign is no constant, whatever its initializer: a write
 /// from C++ is seen through the name bindgen gives it, at namespace scope and
 /// joined to its class's name alike. A `const` one stays a constant.
