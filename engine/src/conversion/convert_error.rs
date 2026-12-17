@@ -784,7 +784,7 @@ pub enum ConvertErrorFromCpp {
     },
     /// A completed specialization passed by value, or taken or returned by
     /// value or by rvalue reference by an overridable method.
-    #[error("A {0} is bound by reference, through std::unique_ptr or as a by-value return; passing one by value is not supported, nor is overriding a virtual method which takes or returns one by value or by rvalue reference, which the override would take by value.")]
+    #[error("A {0} is bound by reference, through std::unique_ptr or as a by-value return; passing one by value is not supported, nor is overriding a virtual method which takes or returns one by value or by rvalue reference, which the override would take by value. To call such a function, take the specialization by const reference instead, or reach the function through a C++ function of your own which takes it by reference and passes it on. To override a method taking one, derive a C++ class whose override passes it on by const reference to a virtual method of its own, and override that one.")]
     SpecializationByValue(String),
     /// A completed specialization returned by `const` value, which the
     /// wrapper could only copy into its `std::unique_ptr`.

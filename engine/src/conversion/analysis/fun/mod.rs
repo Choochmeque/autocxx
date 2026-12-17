@@ -43,9 +43,9 @@ use crate::{
             },
         },
         api::{
-            ApiName, CanonicalTemplate, CastMutability, FuncToConvert, ImportedDefinition,
-            NestedCppNames, NullPhase, Provenance, SubclassName, TraitImplSignature,
-            TraitSynthesis, UnsafetyNeeded,
+            ApiName, CanonicalTemplate, CastMutability, ConversionTarget, FuncToConvert,
+            ImportedDefinition, NestedCppNames, NullPhase, Provenance, SubclassName,
+            TraitImplSignature, TraitSynthesis, UnsafetyNeeded,
         },
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
@@ -9202,10 +9202,32 @@ fn template_member_function(
         .as_ref()
         .ok_or(ConvertErrorFromCpp::TemplateMemberWithDependentSignature)?;
     let operator = member.operator.as_ref();
-    if let Some(TemplateMemberOperator::Conversion { .. }) = operator {
+    let conversion_target = match operator {
+        Some(TemplateMemberOperator::Conversion {
+            target_type: Some(written),
+            canonical_target_type: Some(canonical),
+        }) => Some(ConversionTarget {
+            written: written.clone(),
+            canonical: canonical.clone(),
+        }),
+        Some(TemplateMemberOperator::Conversion { .. }) => {
+            return Err(ConvertErrorFromCpp::InstantiationMemberInexact(
+                "it is a conversion operator whose target type bindgen did not report".to_string(),
+            ));
+        }
+        _ => None,
+    };
+    // C++ names a conversion function by its target as the class template
+    // spells it, which inside the template means the template parameters.
+    if conversion_target.is_some()
+        && signature
+            .return_type
+            .as_deref()
+            .is_some_and(|ty| ty.contains(SELF_INSTANTIATION_MARKER))
+    {
         return Err(ConvertErrorFromCpp::InstantiationMemberInexact(
-            "it is a conversion operator, which autocxx does not bind on a class template \
-             instantiation"
+            "it is a conversion operator to a type naming the class template itself, whose \
+             name autocxx cannot write for the instantiation"
                 .to_string(),
         ));
     }
@@ -9288,7 +9310,7 @@ fn template_member_function(
         is_consteval: member.is_consteval,
         is_volatile: member.is_volatile,
         is_final: false,
-        conversion_target: None,
+        conversion_target,
         is_call_operator: matches!(operator, Some(TemplateMemberOperator::Call)),
         comparison_operator: match operator {
             Some(TemplateMemberOperator::Comparison(operator)) => Some(*operator),
@@ -9340,6 +9362,13 @@ fn template_member_cpp_name(
         Some(TemplateMemberOperator::Comparison(operator)) => {
             CppEffectiveName::of_comparison_operator(*operator)
         }
+        Some(TemplateMemberOperator::Conversion {
+            canonical_target_type: Some(target),
+            ..
+        }) => conversion_names::globally_qualified(target).map_or_else(
+            || cpp_name.to_effective_name(),
+            |target| CppEffectiveName::of_conversion_function(&target),
+        ),
         Some(TemplateMemberOperator::Conversion { .. }) | None => cpp_name.to_effective_name(),
     }
 }
@@ -9382,6 +9411,15 @@ fn template_member_rust_names(
     let declared = names_given_to(&requested);
     let mut taken = declared.clone();
     let mut withheld = HashSet::new();
+    let conversion_names = conversion_names::conversion_names(members.iter().filter_map(
+        |member| match &member.operator {
+            Some(TemplateMemberOperator::Conversion {
+                target_type: Some(target),
+                ..
+            }) => Some(target.as_str()),
+            _ => None,
+        },
+    ));
     for (index, member) in members.iter().enumerate() {
         let Some(name) = names.get_mut(index).and_then(Option::as_mut) else {
             continue;
@@ -9396,6 +9434,14 @@ fn template_member_rust_names(
                     withheld.insert(index);
                 }
                 *name = free_name(stem, &mut taken);
+            }
+            Some(TemplateMemberOperator::Conversion {
+                target_type: Some(target),
+                ..
+            }) => {
+                if let Some(stem) = conversion_names.get(target.as_str()) {
+                    *name = free_name(stem, &mut taken);
+                }
             }
             Some(TemplateMemberOperator::Conversion { .. }) | None => {}
         }

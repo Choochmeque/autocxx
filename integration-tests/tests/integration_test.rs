@@ -9169,7 +9169,7 @@ fn test_map_identity_reference_constructor_beside_by_value_constructor_is_refuse
         Some(make_checks(vec![
             make_string_finder(vec![
                 "except that one of the two takes m by value and the other by reference".to_string(),
-                "which the override would take by value.\"] const fn new1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "and override that one.\"] const fn new1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             ]),
             make_string_absence_finder(vec!["pub fn new <".to_string(), "pub fn new1 <".to_string()]),
         ])),
@@ -9398,6 +9398,7 @@ fn test_map_identity_subclass_of_pure_virtual_by_value_map_is_refused() {
             "'subclass' directive for 'MyObserver'",
             "pure virtual method take,",
             "passing one by value is not supported, nor is overriding a virtual method which takes or returns one by value",
+            "To override a method taking one, derive a C++ class whose override passes it on by const reference",
         ],
     );
 }
@@ -88705,6 +88706,10 @@ fn test_instantiation_by_value_parameter_and_const_return_are_refused() {
             "A std::list is bound by reference, through std::unique_ptr or as a by-value return; passing one by value is not supported",
         ),
         (
+            "by_value_param",
+            "To call such a function, take the specialization by const reference instead",
+        ),
+        (
             "const_return",
             "A std::list returned by const value is not supported",
         ),
@@ -94564,8 +94569,9 @@ fn test_instantiation_members_call_the_declared_member() {
 /// parameter is called by its C++ name, on the instantiation and on a class
 /// deriving from it: the call operator as `call`, a comparison operator as
 /// `operator_eq` and the like, each of a `const` and non-`const` pair, a
-/// static member and members renamed for Rust. A conversion operator is left
-/// out with a note.
+/// static member and members renamed for Rust. A conversion operator is bound
+/// on the instantiation as `to_<target>`, and the deriving class gets a note in
+/// its place, as for any base.
 #[test]
 fn test_nti_operators_and_renamed_members_of_non_type_instantiation() {
     let hdr = indoc! {"
@@ -94602,6 +94608,7 @@ fn test_nti_operators_and_renamed_members_of_non_type_instantiation() {
             assert_eq!(ffi::NtiPK2::nti_s(), 5);
             assert_eq!(p.type_(), 6);
             assert_eq!(p.nti_u_(), 8);
+            assert_eq!(p.to_int32_t(), 7);
             let mut d = ffi::nti_PD::new().within_unique_ptr();
             assert_eq!(d.call(4), 5);
             assert!(d.operator_eq(3));
@@ -94618,7 +94625,7 @@ fn test_nti_operators_and_renamed_members_of_non_type_instantiation() {
         },
         None,
         Some(make_string_finder(vec![
-            "it is a conversion operator".to_string()
+            "declares a conversion operator to int32_t".to_string(),
         ])),
         None,
     );
