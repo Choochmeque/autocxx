@@ -28,6 +28,7 @@ use crate::{
     ParseCallbackResults,
 };
 
+use super::function_signatures::contains_marker;
 use super::parse_foreign_mod::{analyze_static, refuse_unrepresentable_variable};
 use crate::conversion::analysis::field_accessors::{
     has_member, setter_name_clash, withheld_setter_text,
@@ -232,6 +233,17 @@ fn instantiation_static_member<P: AnalysisPhase>(
         .as_ref()
         .ok_or_else(|| {
             ConvertErrorFromCpp::TemplateStaticDataMemberOfDependentType(display.clone())
+        })
+        .and_then(|ty| {
+            if contains_marker(ty) {
+                Err(
+                    ConvertErrorFromCpp::TemplateStaticDataMemberOfFunctionPointerType(
+                        display.clone(),
+                    ),
+                )
+            } else {
+                Ok(ty)
+            }
         })
         .and_then(|ty| Ok((ty, member_type(ty, member.is_thread_local, &display)?)));
     match result {

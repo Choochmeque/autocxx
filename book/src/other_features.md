@@ -238,7 +238,7 @@ declare it without `const`. As for the template's member functions, the
 directive is your word that the instantiation declares each member as the
 class template does. A member whose type names the template's parameters,
 `static T zero;`, or the template itself, is listed on the instantiation with
-the reason.
+the reason, and so is one whose type has a function pointer in it.
 
 ## `volatile`
 

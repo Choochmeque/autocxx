@@ -31871,6 +31871,7 @@ fn test_static_members_of_an_instantiation_without_accessors_are_documented() {
             void set_total(int32_t) {}
             static int32_t level;
             static int32_t set_level;
+            static int32_t (*hook)(int32_t);
         private:
             static int32_t hidden;
         };
@@ -31880,6 +31881,7 @@ fn test_static_members_of_an_instantiation_without_accessors_are_documented() {
         template <typename T> int32_t Holder<T>::total = 2;
         template <typename T> int32_t Holder<T>::level = 4;
         template <typename T> int32_t Holder<T>::set_level = 5;
+        template <typename T> int32_t (*Holder<T>::hook)(int32_t) = nullptr;
         template <typename T> int32_t Holder<T>::hidden = 3;
     "};
     let rs = quote! {
@@ -31901,6 +31903,8 @@ fn test_static_members_of_an_instantiation_without_accessors_are_documented() {
                 "HolderInt::per_thread is `thread_local`".to_string(),
                 "`HolderInt` already has a member called `set_total`".to_string(),
                 "`HolderInt` already has a member called `set_level`".to_string(),
+                "HolderInt::hook belongs to a class template and its type has a function pointer"
+                    .to_string(),
             ]),
             make_string_absence_finder(vec!["fn hidden".to_string()]),
         ])),
