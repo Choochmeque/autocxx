@@ -245,6 +245,10 @@ pub enum OperatorRefusal {
     Template,
     /// One bindgen declined, deleted or private, which nothing may call.
     Declined,
+    /// A friend of a class template which bindgen reports nothing of to bind
+    /// on an instantiation: an operator template, or one it made no function
+    /// of.
+    FriendOfClassTemplate,
 }
 
 impl Display for OperatorRefusal {
@@ -260,6 +264,7 @@ impl Display for OperatorRefusal {
             Self::CoAwait => "`operator co_await` is called by a C++ coroutine awaiting the object, which Rust code cannot be.",
             Self::Template => "it is a template, or a member of a class template, and nothing autocxx generates can choose its template arguments. Add a non-template C++ function which calls it, and bind that instead.",
             Self::Declined => "bindgen generated no function for it, so autocxx has nothing to bind: it is deleted, or bindgen declined it.",
+            Self::FriendOfClassTemplate => "it is a friend of the class template this type instantiates which autocxx cannot bind on the instantiation: an operator template, whose own template arguments nothing autocxx generates can choose, or a friend of a partial specialization, or one bindgen generated nothing for. Add a non-template C++ function which applies the operator to this instantiation, and bind that instead.",
         })
     }
 }
@@ -278,6 +283,9 @@ pub enum OperatorWithheld {
     /// The operand the receiver stands for is the class by value, and the
     /// class has no public copy constructor to copy the receiver with.
     ReceiverNotCopyable,
+    /// The operand the receiver stands for is a class template instantiation
+    /// by value, whose copy constructor nothing reports.
+    ReceiverCopyUnknown,
     /// A hidden friend declared in a class neither operand is, which
     /// argument-dependent lookup on the operands need not search.
     FriendOfAnotherClass,
@@ -301,6 +309,7 @@ impl Display for OperatorWithheld {
             Self::Consteval => f.write_str("it is consteval: C++ calls an immediate function with constant arguments only, never taking its address outside a constant expression, so nothing called at run time may call it."),
             Self::ReceiverByRvalueReference => f.write_str("the operand the method's receiver stands for takes the class by rvalue reference, which the receiver of a method, a reference to an object which stays where it is, cannot be handed as. Add a named C++ function which does what the operator does, and bind that instead."),
             Self::ReceiverNotCopyable => f.write_str("the operand the method's receiver stands for takes the class by value, and the class has no public copy constructor to copy the receiver with. Add a named C++ function which does what the operator does, and bind that instead."),
+            Self::ReceiverCopyUnknown => f.write_str("the operand the method's receiver stands for takes this class template instantiation by value, and whether the instantiation has a public copy constructor to copy the receiver with is not known: bindgen reports the class template's members, never those of an instantiation. Add a named C++ function which takes the instantiation by reference, and bind that instead."),
             Self::FriendOfAnotherClass => f.write_str("it is a friend defined in a class, which only argument-dependent lookup finds, declared in a class neither of its operands is. That lookup searches the classes of the operands, so the operator expression need not call it. Add a named C++ function which does what the operator does, and bind that instead."),
             Self::Contested => f.write_str("it is a friend defined in a class, which only argument-dependent lookup finds, or a postfix operator, so autocxx could call it only as C++ code writes the operator, and C++ declares another function of this operator over operands of the same types, which that expression may call instead. Add a named C++ function which does what the operator does, and bind that instead."),
             Self::NoReflectedForm => f.write_str("its first operand is not a class autocxx binds, so the method would be its second operand's, and the operator has no reflected form for that. Add a named C++ function which does what the operator does, and bind that instead."),

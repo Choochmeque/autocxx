@@ -882,8 +882,23 @@ an operator autocxx does not bind:
 * a compound assignment whose first operand is no class, which has no
   reflected form.
 
-A private or protected operator and an operator of a class template are
-neither bound nor noted. A Rust subclass cannot override a virtual operator.
+An operator a class template declares, as a member or as a friend, is bound on
+an [`instantiable!`](cpp_types.md#generic-templated-types) instantiation of it
+as the template's other members are, where its signature names no template
+parameter other than the class itself, which stands for the instantiation:
+`Vec2 operator+(const Vec2&) const` on `Vec2<uint8_t>` takes and returns that
+instantiation. A member is bound on a class deriving from the instantiation
+too. A friend follows the rules above for an operator declared outside a class,
+except that it is called by name, `operator+(a, b)`, which finds it by
+argument-dependent lookup and finds no member of its operator, and is checked
+to return what the class template declares: an explicit specialization
+declaring it with another return type fails to build, while one declaring
+other operand types is called as C++ calls it with the binding's operands. A
+friend operator template, and a friend taking the instantiation by value as
+the operand the method is called on, are noted: nothing autocxx is told says
+whether an instantiation can be copied. A private or protected
+operator is neither bound nor noted. A Rust subclass cannot override a virtual
+operator.
 
 ## Member function templates
 

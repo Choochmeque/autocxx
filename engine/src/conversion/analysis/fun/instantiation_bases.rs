@@ -41,6 +41,7 @@ use crate::{
         convert_error::InstantiationMemberWithheld,
         ConvertErrorFromCpp, CppOriginalName,
     },
+    cpp_operators::overloaded_operator_cpp_name,
     known_types::known_types,
     parse_callbacks::{
         comparison_operator_cpp_name, InstantiationBase, TemplateMemberFunction,
@@ -677,11 +678,19 @@ impl FnAnalyzer<'_> {
                                 is_static: true,
                                 signature: None,
                                 by_name: false,
+                                postfix: false,
                             },
                             CppFunctionKind::Function,
                         )
                     } else {
                         fun.synthesized_this_type = Some(derived.clone());
+                        let postfix = matches!(
+                            fun.synthetic_cpp,
+                            Some((
+                                CppFunctionBody::InstantiationMemberCall { postfix: true, .. },
+                                _
+                            ))
+                        );
                         (
                             CppFunctionBody::InheritedOverloadCall {
                                 base: base.concrete.clone(),
@@ -693,6 +702,7 @@ impl FnAnalyzer<'_> {
                                     ReceiverMutability::Mutable
                                 },
                                 signature: None,
+                                postfix,
                             },
                             CppFunctionKind::Method,
                         )
@@ -737,6 +747,9 @@ fn template_member_lookup_name(member: &TemplateMemberFunction) -> String {
         Some(TemplateMemberOperator::Call) => CALL_OPERATOR.to_string(),
         Some(TemplateMemberOperator::Comparison(operator)) => {
             comparison_operator_cpp_name(*operator).to_string()
+        }
+        Some(TemplateMemberOperator::Overloaded(operator)) => {
+            overloaded_operator_cpp_name(*operator).to_string()
         }
         Some(TemplateMemberOperator::Conversion {
             canonical_target_type: Some(target),

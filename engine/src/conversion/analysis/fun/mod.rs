@@ -75,8 +75,9 @@ use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
 use crate::cpp_operators::{
-    overloaded_operator_cpp_name, overloaded_operator_rust_name, reflected_operator_rust_name,
-    refused_operator, stream_operator_rust_name, CppOperator, OperatorRefusal,
+    is_postfix, overloaded_operator_cpp_name, overloaded_operator_rust_name,
+    reflected_operator_rust_name, refused_operator, stream_operator_rust_name, CppOperator,
+    OperatorRefusal, OperatorWithheld,
 };
 use crate::vendored_bindgen::callbacks::{
     ComparisonOperator, ExceptionSpecification, UngeneratedOperatorReason,
@@ -4058,12 +4059,13 @@ impl<'a> FnAnalyzer<'a> {
             Refuse(ApiName, QualifiedName, String, ConvertErrorFromCpp),
         }
 
-        if self.template_member_functions.is_empty() {
+        if self.instantiable_concrete_types.is_empty() {
             return apis;
         }
         let mut members_to_add = Vec::new();
         let mut operator_names = Vec::new();
         let mut withheld_operators = Vec::new();
+        let mut taken: HashSet<QualifiedName> = apis.iter().map(|api| api.name().clone()).collect();
         for api in apis.iter() {
             let Api::ConcreteType {
                 name,
@@ -4082,9 +4084,11 @@ impl<'a> FnAnalyzer<'a> {
             else {
                 continue;
             };
-            let Some(members) = self.template_member_functions.get(&template) else {
-                continue;
-            };
+            let members = self
+                .template_member_functions
+                .get(&template)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             // The bindgen-style name each member is filed under. bindgen
             // numbers an overload set when it emits one and emitted none of
             // these, so every member of an overload set arrives under the one
@@ -4118,6 +4122,7 @@ impl<'a> FnAnalyzer<'a> {
                 if withheld.contains(&index) {
                     withheld_operators.push(api_name.name.clone());
                 }
+                taken.insert(api_name.name.clone());
                 members_to_add.push(
                     match template_member_function(&name.name, &name.name, member, ident, &cpp_name)
                     {
@@ -4125,6 +4130,78 @@ impl<'a> FnAnalyzer<'a> {
                         Err(err) => Member::Refuse(api_name, name.name.clone(), rust_name, err),
                     },
                 );
+            }
+            // Each friend operator, bound as a non-member operator of an
+            // ordinary class is: the instantiation, which bindgen's marker
+            // stands for, is the operand whose method it becomes.
+            let instantiation = HashSet::from([name.name.clone()]);
+            let friends = self
+                .parse_callback_results
+                .template_friend_operators(&template);
+            for (index, friend) in friends.iter().enumerate() {
+                let Some(TemplateMemberOperator::Overloaded(operator)) = friend.operator else {
+                    continue;
+                };
+                let stem = overloaded_operator_rust_name(operator);
+                let ident = make_ident(format!("{stem}_friend{index}"));
+                let cpp_name = CppOriginalName::from_template_member_function_name(&friend.name);
+                let api_name = ApiName::new_with_cpp_name(
+                    name.name.get_namespace(),
+                    ident.clone(),
+                    Some(cpp_name.clone()),
+                );
+                let fun = match template_member_function(
+                    &name.name, &name.name, friend, ident, &cpp_name,
+                ) {
+                    // No member, as a non-member operator of a class is not.
+                    Ok(mut fun) => {
+                        fun.method_kind = None;
+                        fun
+                    }
+                    Err(err) => {
+                        taken.insert(api_name.name.clone());
+                        members_to_add.push(Member::Refuse(
+                            api_name,
+                            name.name.clone(),
+                            stem.to_string(),
+                            err,
+                        ));
+                        continue;
+                    }
+                };
+                // Found by argument-dependent lookup alone, and declared by the
+                // class one of its operands is.
+                let lookup = overloaded_operators::OperatorLookup {
+                    nameable: false,
+                    contested: false,
+                    declared_in_operand_class: true,
+                    is_consteval: friend.is_consteval,
+                    friend_of_instantiation: true,
+                };
+                let (api_name, fun) = overloaded_operators::attach(
+                    api_name,
+                    fun,
+                    operator,
+                    &instantiation,
+                    &HashSet::new(),
+                    &mut taken,
+                    Some(lookup),
+                );
+                if matches!(fun.synthetic_cpp, Some((_, CppFunctionKind::Function))) {
+                    members_to_add.push(Member::Refuse(
+                        api_name,
+                        name.name.clone(),
+                        stem.to_string(),
+                        ConvertErrorFromCpp::OperatorWithheld {
+                            operator: overloaded_operator_cpp_name(operator).to_string(),
+                            reason: OperatorWithheld::NoBoundOperand,
+                        },
+                    ));
+                    continue;
+                }
+                let rust_name = operator_rust_stem(&fun).unwrap_or(stem).to_string();
+                operator_names.push((api_name.name.clone(), rust_name.clone()));
+                members_to_add.push(Member::Bind(api_name, fun, name.name.clone(), rust_name));
             }
         }
 
@@ -4348,7 +4425,9 @@ impl<'a> FnAnalyzer<'a> {
     /// type each one converts to in its own message.
     ///
     /// Only an ordinary class gets these, and an enumeration a namespace-scope
-    /// operator template takes. A class template's `impl` block is
+    /// operator template takes, besides an `instantiable!` instantiation's
+    /// notes for its class template's friend operators. A class template's
+    /// `impl` block is
     /// never generated, and an instantiation is not offered them either:
     /// bindgen spells a conversion operator's target type from the class
     /// template's declaration, so `operator T` for an instantiation would name
@@ -4357,7 +4436,25 @@ impl<'a> FnAnalyzer<'a> {
     /// Runs beside the notes above, after every pass which gives a class a
     /// member, so those names are taken before these ask.
     fn add_operator_notes(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase1> {
-        if self.operators.is_empty() {
+        // Each `instantiable!` instantiation, with the class template whose
+        // friend operators it takes notes for.
+        let instantiations: Vec<(QualifiedName, QualifiedName)> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::ConcreteType {
+                    name,
+                    rs_definition,
+                    cpp_definition,
+                    holder_surface: None,
+                    ..
+                } if self.instantiable_concrete_types.contains(&name.name) => Some((
+                    name.name.clone(),
+                    instantiated_template(rs_definition.as_deref(), cpp_definition)?,
+                )),
+                _ => None,
+            })
+            .collect();
+        if self.operators.is_empty() && instantiations.is_empty() {
             return apis;
         }
         let owners: Vec<QualifiedName> = apis
@@ -4488,7 +4585,29 @@ impl<'a> FnAnalyzer<'a> {
                             | UngeneratedOperatorReason::ClassTemplateMember => {
                                 OperatorRefusal::Template
                             }
+                            UngeneratedOperatorReason::ClassTemplateFriend => {
+                                OperatorRefusal::FriendOfClassTemplate
+                            }
                         },
+                    },
+                ));
+            }
+        }
+        for (self_ty, template) in instantiations {
+            for operator in self
+                .parse_callback_results
+                .ungenerated_overloaded_operators(&template)
+                .iter()
+                .filter(|operator| {
+                    operator.reason == UngeneratedOperatorReason::ClassTemplateFriend
+                })
+            {
+                notes.push((
+                    self_ty.clone(),
+                    overloaded_operator_rust_name(operator.operator),
+                    ConvertErrorFromCpp::OperatorRefused {
+                        operator: overloaded_operator_cpp_name(operator.operator).to_string(),
+                        reason: OperatorRefusal::FriendOfClassTemplate,
                     },
                 ));
             }
@@ -8577,7 +8696,11 @@ impl<'a> FnAnalyzer<'a> {
         // C++ may have deleted some of the special members it declared for
         // `= default`. Withdraw those before we consider what to synthesize.
         let apis = discard_deleted_defaulted_members(apis, &all_items_found);
-        let mut apis = overloaded_operators::withhold_uncopyable_receivers(apis, &all_items_found);
+        let mut apis = overloaded_operators::withhold_uncopyable_receivers(
+            apis,
+            &all_items_found,
+            &self.instantiable_concrete_types,
+        );
         // Filled in by the destructor case below, and read by the pass which
         // annotates each struct, so that codegen can assert what we assumed.
         let mut omitted_trivial_destructors: HashSet<QualifiedName> = HashSet::new();
@@ -9381,6 +9504,14 @@ fn template_member_function(
         ));
     }
     let is_static = matches!(member.kind, CppMethodKind::Static);
+    // A postfix operator's `int` only tells it from the prefix form, and the
+    // call passes it.
+    let postfix = signature.arguments.len() == 1
+        && matches!(
+            operator,
+            Some(TemplateMemberOperator::Overloaded(operator)) if is_postfix(*operator)
+        );
+    let arguments = &signature.arguments[..signature.arguments.len() - usize::from(postfix)];
     let mut inputs: Punctuated<syn::FnArg, Comma> = Punctuated::new();
     if !is_static {
         let path = self_ty.to_type_path();
@@ -9391,7 +9522,7 @@ fn template_member_function(
         });
     }
     let mut self_instantiation = SelfInstantiation(instantiation.to_type_path());
-    for argument in &signature.arguments {
+    for argument in arguments {
         let mut argument = syn::parse_str::<syn::FnArg>(argument)
             .map_err(|_| ConvertErrorFromCpp::TemplateMemberSignatureNotRust(argument.clone()))?;
         self_instantiation.visit_fn_arg_mut(&mut argument);
@@ -9441,6 +9572,7 @@ fn template_member_function(
                 is_static,
                 signature: None,
                 by_name: false,
+                postfix,
             },
             if is_static {
                 CppFunctionKind::Function
@@ -9464,6 +9596,9 @@ fn template_member_function(
         operator: match operator {
             Some(TemplateMemberOperator::Comparison(operator)) => {
                 Some(CppOperator::Comparison(*operator))
+            }
+            Some(TemplateMemberOperator::Overloaded(operator)) => {
+                Some(CppOperator::Overloaded(*operator))
             }
             _ => None,
         },
@@ -9512,6 +9647,9 @@ fn template_member_cpp_name(
         Some(TemplateMemberOperator::Call) => CppEffectiveName::of_call_operator(),
         Some(TemplateMemberOperator::Comparison(operator)) => {
             CppEffectiveName::of_operator(CppOperator::Comparison(*operator))
+        }
+        Some(TemplateMemberOperator::Overloaded(operator)) => {
+            CppEffectiveName::of_operator(CppOperator::Overloaded(*operator))
         }
         Some(TemplateMemberOperator::Conversion {
             canonical_target_type: Some(target),
@@ -9581,6 +9719,13 @@ fn template_member_rust_names(
             }
             Some(TemplateMemberOperator::Comparison(operator)) => {
                 let stem = comparison_operator_rust_name(*operator);
+                if declared.contains(stem) {
+                    withheld.insert(index);
+                }
+                *name = free_name(stem, &mut taken);
+            }
+            Some(TemplateMemberOperator::Overloaded(operator)) => {
+                let stem = overloaded_operator_rust_name(*operator);
                 if declared.contains(stem) {
                     withheld.insert(index);
                 }
@@ -9798,6 +9943,7 @@ fn import_member_into(
                     method,
                     receiver_mutability: *receiver_mutability,
                     signature: None,
+                    postfix: false,
                 }
             }
             None => CppFunctionBody::FunctionCall(Namespace::new(), method),

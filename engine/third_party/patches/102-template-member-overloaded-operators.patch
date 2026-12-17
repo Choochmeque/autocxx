@@ -1,0 +1,393 @@
+Subject: Report a class template's overloaded operators as template members
+
+With `--generate-overloaded-operators`, an overloaded operator a class
+template declares as a member is reported as ungenerated, so a consumer
+writing C++ for one instantiation has nothing to bind it from. With
+`--report-template-member-functions` too it is now parsed like the
+template's other members and reported through
+`denote_template_member_function` under its reserved identifier, with
+`MemberOperator::Overloaded` saying which operator it is.
+
+An overloaded operator the class template declares a friend, a function
+and no function template, is reported the same way after the members,
+with the new `TemplateMemberFunctionInfo::is_friend` set and
+`MethodKind::Static`, every operand being an argument. Its signature is
+held to a member's: the class's own name is the
+`__bindgen_marker_SelfInstantiation` marker, and one naming a template
+parameter anywhere else is reported without a signature. Such a friend is
+parsed under the class, as a member is, so it is never generated as a free
+function, and it is generated as an operator although its operands take no
+class until the template is instantiated. A friend operator template, and a
+friend of a partial specialization, are reported as ungenerated under the
+new `UngeneratedOperatorReason::ClassTemplateFriend`. A class template
+whose only parameters are values counts as one throughout, though the IR
+does not count those among its template parameters.
+
+Such a friend's body is deferred as a member's is where templates are
+parsed late, as for the MSVC target, so `Cursor::is_within_a_class_template`
+now looks at the lexical parent too: a friend's semantic parent is the
+enclosing namespace. Without that a friend defined in the class was taken
+to be deleted there.
+
+`MemberOperator`, `UngeneratedOperatorReason` and
+`TemplateMemberFunctionInfo` are `#[non_exhaustive]`, so the new variants
+and field are additive.
+The generated code is unchanged.
+diff --git a/callbacks.rs b/callbacks.rs
+index 8380ddf..ba33c40 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1269,6 +1269,12 @@ pub struct TemplateMemberFunctionInfo<'a> {
+     /// as [`ParseCallbacks::denote_parameter_names`] reports them for a
+     /// function bindgen generates.
+     pub parameter_names: &'a [Option<String>],
++
++    /// Whether this is no member but an operator the class template declares
++    /// a friend, which C++ finds only by argument-dependent lookup unless it
++    /// is declared again outside the class. `kind` is then
++    /// [`MethodKind::Static`], every operand being one of the arguments.
++    pub is_friend: bool,
+ }
+ 
+ /// An operator bindgen generates a method for under an identifier of its own,
+@@ -1280,6 +1286,9 @@ pub enum MemberOperator<'a> {
+     Call,
+     /// A comparison operator, generated under a reserved identifier.
+     Comparison(ComparisonOperator),
++    /// Any other overloaded operator `--generate-overloaded-operators`
++    /// generates, under a reserved identifier.
++    Overloaded(OverloadedOperator),
+     /// A conversion function, generated as `operator_conversion`.
+     Conversion {
+         /// What it converts to, as libclang spells the type it was declared
+@@ -1608,6 +1617,12 @@ pub enum UngeneratedOperatorReason {
+     Template,
+     /// It is a member of a class template, whose members get no method.
+     ClassTemplateMember,
++    /// It is a friend of a class template which
++    /// `--report-template-member-functions` does not report with the class's
++    /// members: an operator template, which has no function until its own
++    /// template arguments are chosen, a friend of a partial specialization, or
++    /// one bindgen made no function of.
++    ClassTemplateFriend,
+     /// It was declined: deleted or private, without the options which keep
+     /// those.
+     Declined,
+diff --git a/clang.rs b/clang.rs
+index fb93953..fd0f284 100644
+--- a/clang.rs
++++ b/clang.rs
+@@ -832,30 +832,33 @@ impl Cursor {
+     }
+ 
+     /// Whether this cursor is declared inside a class template, however deeply
+-    /// nested, and so in a context whose bodies clang may not have parsed.
++    /// nested, and so in a context whose bodies clang may not have parsed. A
++    /// friend counts where the class declaring it does: its semantic parent is
++    /// the enclosing namespace, its lexical parent the class.
+     pub(crate) fn is_within_a_class_template(&self) -> bool {
+-        let mut parent = self.semantic_parent();
+-        loop {
+-            match parent.kind() {
+-                CXCursor_ClassTemplate |
+-                CXCursor_ClassTemplatePartialSpecialization => return true,
+-                CXCursor_StructDecl | CXCursor_ClassDecl |
+-                CXCursor_UnionDecl => parent = parent.semantic_parent(),
+-                _ => return false,
+-            }
+-        }
++        [self.semantic_parent(), self.lexical_parent()]
++            .into_iter()
++            .any(|mut parent| loop {
++                match parent.kind() {
++                    CXCursor_ClassTemplate |
++                    CXCursor_ClassTemplatePartialSpecialization => return true,
++                    CXCursor_StructDecl | CXCursor_ClassDecl |
++                    CXCursor_UnionDecl => parent = parent.semantic_parent(),
++                    _ => return false,
++                }
++            })
+     }
+ 
+-    /// Whether this function is deleted, answered for a member of a class
+-    /// template as well as for everything else.
++    /// Whether this function is deleted, answered for a member or friend of a
++    /// class template as well as for everything else.
+     ///
+     /// [`Self::is_deleted_function`] is a heuristic - an inline function with
+     /// no definition and no `= default` - and it says yes to an inline member of
+     /// a class template whose body clang deferred, which it does by default for
+     /// the MSVC target, `-fdelayed-template-parsing` being part of MSVC
+     /// compatibility: the body is not parsed, and is not even in the tokens of
+-    /// the declaration, so there is no definition to find. So for a member of a
+-    /// class template the declaration is read instead.
++    /// the declaration, so there is no definition to find. So for a member or
++    /// friend of a class template the declaration is read instead.
+     ///
+     /// Where the declaration cannot be read - a macro wrote part of it - the
+     /// heuristic's answer stands, which errs towards refusing a member rather
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 95c7126..23a020f 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -9325,7 +9325,13 @@ pub(crate) mod utils {
+         if let Some((kind, destructor)) = comp.destructor() {
+             members.push(Method::new(kind, destructor, false));
+         }
+-        for method in &members {
++        // Then the friend operators, which have no receiver to drop.
++        let own_members = members.len();
++        members.extend(comp.friend_operators().iter().map(|signature| {
++            Method::new(MethodKind::Static, *signature, false)
++        }));
++        for (index, method) in members.iter().enumerate() {
++            let is_friend = index >= own_members;
+             let function_item = ctx.resolve_item(method.signature());
+             // The checks `Item::process_before_codegen` makes for a member
+             // which is generated, minus the once-only bookkeeping: a caller
+@@ -9382,7 +9388,12 @@ pub(crate) mod utils {
+                 name: function.name(),
+                 kind: method.kind(),
+                 is_const: method.is_const(),
+-                visibility: function.visibility(),
++                // A friend's own access is none of the class's.
++                visibility: if is_friend {
++                    Visibility::Public
++                } else {
++                    function.visibility()
++                },
+                 special_member: function.special_member(),
+                 explicitness: if function.deleted_fn() {
+                     Some(Explicitness::Deleted)
+@@ -9406,6 +9417,7 @@ pub(crate) mod utils {
+                 operator: function.operator(),
+                 defaulted_parameters: function.defaulted_parameters(),
+                 parameter_names: &parameter_names,
++                is_friend,
+             };
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_template_member_function(parent, member);
+diff --git a/ir/comp.rs b/ir/comp.rs
+index 62294af..0e3f9fc 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1665,6 +1665,11 @@ pub(crate) struct CompInfo {
+     /// `--report-template-member-functions`.
+     dependent_signature_members: Vec<FunctionId>,
+ 
++    /// The overloaded operators a class template declares friends, each a
++    /// function rather than a function template, for
++    /// `--report-template-member-functions` to report with its members.
++    friend_operators: Vec<FunctionId>,
++
+     /// Whether this type has a bit field member whose width couldn't be
+     /// evaluated (e.g. if it depends on a template parameter). We generate an
+     /// opaque type in this case.
+@@ -1865,6 +1870,7 @@ impl CompInfo {
+             has_nonempty_base: false,
+             has_non_type_template_params: false,
+             dependent_signature_members: vec![],
++            friend_operators: vec![],
+             has_unevaluable_bit_field_width: false,
+             is_out_of_line_template_member: false,
+             packed_attr: false,
+@@ -2012,6 +2018,12 @@ impl CompInfo {
+         self.dependent_signature_members.contains(&member)
+     }
+ 
++    /// The overloaded operators this class template declares friends, which
++    /// `--report-template-member-functions` reports with its members.
++    pub(crate) fn friend_operators(&self) -> &[FunctionId] {
++        &self.friend_operators
++    }
++
+     /// Do we see a virtual function during parsing?
+     /// Get the `has_own_virtual_method` boolean.
+     pub(crate) fn has_own_virtual_method(&self) -> bool {
+@@ -2131,6 +2143,62 @@ impl CompInfo {
+     /// class template, or one declined.
+     ///
+     /// A friend is parsed as `parse_friend_comparison_operator` parses one.
++    /// Parse an overloaded operator a class template declares a friend, a
++    /// function and no function template, for
++    /// `--report-template-member-functions` to report with the class's
++    /// members, its signature held to what a member's is. Whether it was.
++    ///
++    /// The function is parsed under the class, as a member is: under the
++    /// module it would be generated in as a free function, and with nothing to
++    /// instantiate it with.
++    fn parse_class_template_friend_operator(
++        &mut self,
++        friend: &clang::Cursor,
++        class: ItemId,
++        cursor: &clang::Cursor,
++        own_parameters: &[Option<String>],
++        ctx: &mut BindgenContext,
++    ) -> bool {
++        if friend.kind() != clang_sys::CXCursor_FunctionDecl {
++            return false;
++        }
++        let Some(operator) = overloaded_operator_of(friend) else {
++            return false;
++        };
++        if operator == OverloadedOperator::Literal {
++            return false;
++        }
++        ctx.note_overloaded_operator_declaration(friend, false);
++        let Some(function) = Item::parse(*friend, Some(class), ctx)
++            .ok()
++            .filter(|item| ctx.resolve_item(*item).kind().is_function())
++        else {
++            return false;
++        };
++        let function = function.expect_function_id(ctx);
++        let dependent = self.has_non_type_template_params &&
++            matches!(
++                friend.cur_type().fallible_size(ctx),
++                Err(clang::LayoutError::Dependent)
++            ) &&
++            !depends_only_on_injected_class_name(
++                &friend.cur_type(),
++                cursor,
++                ctx,
++            );
++        if dependent ||
++            class_template_reference(
++                &friend.cur_type(),
++                cursor,
++                own_parameters,
++            ) == ClassTemplateReference::Other
++        {
++            self.dependent_signature_members.push(function);
++        }
++        self.friend_operators.push(function);
++        true
++    }
++
+     fn parse_friend_overloaded_operator(
+         &mut self,
+         friend: &clang::Cursor,
+@@ -2139,6 +2207,20 @@ impl CompInfo {
+         let Some(operator) = overloaded_operator_of(friend) else {
+             return;
+         };
++        // A class template's friend is reported whatever its operands are:
++        // one written with the class's own name takes no class until the
++        // template is instantiated.
++        if !self.template_params.is_empty() ||
++            self.has_non_type_template_params
++        {
++            ctx.note_overloaded_operator_declaration(friend, false);
++            self.push_ungenerated_overloaded_operator(
++                operator,
++                Visibility::Public,
++                UngeneratedOperatorReason::ClassTemplateFriend,
++            );
++            return;
++        }
+         if friend.kind() == clang_sys::CXCursor_FunctionTemplate {
+             self.push_ungenerated_overloaded_operator(
+                 operator,
+@@ -2154,14 +2236,6 @@ impl CompInfo {
+             return;
+         }
+         ctx.note_overloaded_operator_declaration(friend, false);
+-        if !self.template_params.is_empty() {
+-            self.push_ungenerated_overloaded_operator(
+-                operator,
+-                Visibility::Public,
+-                UngeneratedOperatorReason::ClassTemplateMember,
+-            );
+-            return;
+-        }
+         let generated = generated_overloaded_operator(friend, ctx).is_some() &&
+             Item::parse(*friend, None, ctx)
+                 .is_ok_and(|item| ctx.resolve_item(item).kind().is_function());
+@@ -2594,8 +2668,10 @@ impl CompInfo {
+                         }
+                     }
+ 
+-                    // Likewise any other overloaded operator, which one of a
+-                    // class template has no method made of either.
++                    // Likewise any other overloaded operator, except that one
++                    // of a class template is parsed for
++                    // `--report-template-member-functions`, which reports it
++                    // under its reserved identifier.
+                     let overloaded_operator =
+                         if ctx.options().generate_overloaded_operators {
+                             overloaded_operator_of(&cur)
+@@ -2604,7 +2680,10 @@ impl CompInfo {
+                         };
+                     if let Some(operator) = overloaded_operator {
+                         ctx.note_overloaded_operator_declaration(&cur, false);
+-                        if !ci.template_params.is_empty() {
++                        if (!ci.template_params.is_empty() ||
++                            ci.has_non_type_template_params) &&
++                            !ctx.options().report_template_member_functions
++                        {
+                             ci.push_ungenerated_overloaded_operator(
+                                 operator,
+                                 Visibility::from(cur.access_specifier()),
+@@ -2845,6 +2924,17 @@ impl CompInfo {
+                                     potential_id,
+                                 );
+                             }
++                            if reported_class_template &&
++                                ci.parse_class_template_friend_operator(
++                                    &friend,
++                                    potential_id,
++                                    &cursor,
++                                    &own_parameters,
++                                    ctx,
++                                )
++                            {
++                                return CXChildVisit_Continue;
++                            }
+                             ci.parse_friend_overloaded_operator(&friend, ctx);
+                         }
+                         CXChildVisit_Continue
+diff --git a/ir/function.rs b/ir/function.rs
+index 3e33f94..d3d92a2 100644
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -653,6 +653,7 @@ pub(crate) struct AutocxxFuncInfo {
+ enum FunctionOperator {
+     Call,
+     Comparison(ComparisonOperator),
++    Overloaded(OverloadedOperator),
+     Conversion {
+         target_type: Option<String>,
+         canonical_target_type: Option<String>,
+@@ -772,6 +773,9 @@ impl AutocxxFuncInfo {
+             FunctionOperator::Comparison(operator) => {
+                 MemberOperator::Comparison(*operator)
+             }
++            FunctionOperator::Overloaded(operator) => {
++                MemberOperator::Overloaded(*operator)
++            }
+             FunctionOperator::Conversion {
+                 target_type,
+                 canonical_target_type,
+@@ -1804,6 +1808,8 @@ impl ClangSubItemParser for Function {
+             Some(FunctionOperator::Call)
+         } else if let Some(operator) = comparison_operator {
+             Some(FunctionOperator::Comparison(operator))
++        } else if let Some(operator) = overloaded_operator {
++            Some(FunctionOperator::Overloaded(operator))
+         } else if is_conversion_function {
+             let target = cursor.ret_type();
+             Some(FunctionOperator::Conversion {
+@@ -2262,9 +2268,12 @@ pub(crate) fn generated_overloaded_operator(
+         return None;
+     }
+     let operator = overloaded_operator_of(cursor)?;
++    // A class template's friend may take the class by its own name, which is
++    // no class until the template is instantiated.
+     if cursor.kind() == clang_sys::CXCursor_FunctionDecl &&
+         operator != OverloadedOperator::Literal &&
+-        !operator_takes_class_or_enum(cursor)
++        !operator_takes_class_or_enum(cursor) &&
++        cursor.lexical_parent().kind() != clang_sys::CXCursor_ClassTemplate
+     {
+         return None;
+     }

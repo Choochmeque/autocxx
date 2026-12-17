@@ -18,8 +18,8 @@ use crate::vendored_bindgen::callbacks::{
     DiscoveredItemId, EnumRepresentation, EnumVariantValue, ExceptionSpecification,
     ExceptionSpecifications, Explicitness, InstantiationKind, MemberFunctionTemplateInfo,
     MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
-    OverloadSetMemberKind, OverloadedOperatorFunction, RefQualifier, SpecialMemberKind,
-    SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
+    OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction, RefQualifier,
+    SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
     TemplateMemberFunctionInfo, TypeLayout, UngeneratedOverloadedOperator, UsingDeclarationInfo,
     VariableLinkage, Visibility,
 };
@@ -354,6 +354,7 @@ pub struct TemplateMemberFunction {
 pub enum TemplateMemberOperator {
     Call,
     Comparison(ComparisonOperator),
+    Overloaded(OverloadedOperator),
     Conversion {
         /// The target type as the declaration wrote it, qualified, as libclang
         /// spells it; `None` where it gave none.
@@ -369,6 +370,7 @@ impl TemplateMemberOperator {
         match operator {
             MemberOperator::Call => Self::Call,
             MemberOperator::Comparison(operator) => Self::Comparison(operator),
+            MemberOperator::Overloaded(operator) => Self::Overloaded(operator),
             MemberOperator::Conversion {
                 target_type,
                 canonical_target_type,
@@ -669,6 +671,7 @@ pub struct UnindexedParseCallbackResults {
     class_keys: HashMap<DiscoveredItemId, ClassKey>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
+    template_friend_operators: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
     member_function_templates: HashMap<DiscoveredItemId, Vec<MemberFunctionTemplate>>,
     /// What may stop the address of each member function a class declares
     /// being taken, by name.
@@ -832,6 +835,12 @@ impl UnindexedParseCallbackResults {
             .filter_map(|(id, members)| Some((self.qualified_name(*id)?, members.clone())))
             .collect();
 
+        let template_friend_operators = self
+            .template_friend_operators
+            .iter()
+            .filter_map(|(id, friends)| Some((self.qualified_name(*id)?, friends.clone())))
+            .collect();
+
         let member_function_templates = self
             .member_function_templates
             .iter()
@@ -878,6 +887,7 @@ impl UnindexedParseCallbackResults {
             bases,
             using_declarations,
             template_member_functions,
+            template_friend_operators,
             member_function_templates,
             member_attributes,
             conversion_functions,
@@ -957,6 +967,9 @@ pub struct ParseCallbackResults {
     bases: HashMap<QualifiedName, BaseClasses>,
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
+    /// The overloaded operators each class template declares friends, which
+    /// are no members and so are kept apart from them.
+    template_friend_operators: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
     member_function_templates: HashMap<QualifiedName, Vec<MemberFunctionTemplate>>,
     member_attributes: HashMap<QualifiedName, HashMap<String, MemberAddressFacts>>,
     conversion_functions: HashMap<QualifiedName, Vec<ConversionFunction>>,
@@ -1438,6 +1451,19 @@ impl ParseCallbackResults {
         name: &QualifiedName,
     ) -> &[TemplateMemberFunction] {
         self.template_member_functions
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// The overloaded operators bindgen reported a class template declares
+    /// friends, in declaration order, each with the signature a static member
+    /// of that template would be reported with.
+    pub(crate) fn template_friend_operators(
+        &self,
+        name: &QualifiedName,
+    ) -> &[TemplateMemberFunction] {
+        self.template_friend_operators
             .get(name)
             .map(Vec::as_slice)
             .unwrap_or_default()
@@ -1934,9 +1960,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         parent: DiscoveredItemId,
         member: TemplateMemberFunctionInfo<'_>,
     ) {
-        self.results
-            .borrow_mut()
-            .template_member_functions
+        let mut results = self.results.borrow_mut();
+        let reported = if member.is_friend {
+            &mut results.template_friend_operators
+        } else {
+            &mut results.template_member_functions
+        };
+        reported
             .entry(parent)
             .or_default()
             .push(TemplateMemberFunction {
