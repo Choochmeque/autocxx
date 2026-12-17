@@ -8,7 +8,7 @@
 
 use crate::ast_discoverer::{Discoveries, DiscoveryErr};
 use crate::output_generators::RsOutput;
-use crate::shared_glue::BlockGlue;
+use crate::shared_glue::{BlockGlue, SharedGlue};
 use crate::{
     cxxbridge::CxxBridge, Error as EngineError, GeneratedCpp, IncludeCppEngine,
     RebuildDependencyRecorder,
@@ -381,31 +381,33 @@ fn describe_scope(scope: &str) -> String {
     }
 }
 
-/// One warning line per C++ type whose cxx smart-pointer support two or more
-/// generated blocks of `files` each define, each file named by the label
-/// given with it. Empty when no type is defined twice.
+/// Each generated block of `file`, which diagnostics name `label`, with what
+/// its bridge defines under names another block's could share.
+pub(crate) fn block_glue(label: &str, file: &ParsedFile) -> Vec<BlockGlue> {
+    let mut scoped = Vec::new();
+    all_blocks_with_scopes(&file.0, "", &mut scoped);
+    scoped
+        .into_iter()
+        .map(|(scope, block)| BlockGlue {
+            mod_name: block.get_mod_name(),
+            file: label.to_string(),
+            scope,
+            glue: block.glue(),
+        })
+        .collect()
+}
+
+/// What two or more generated blocks of `files` each define under one symbol
+/// name, each file named by the label given with it: an error for each type
+/// or function no linker of GNU ld, lld and the MSVC linker accepts twice,
+/// a warning for a class only a holder or a map holds in all but one block.
 #[must_use]
-pub fn shared_glue_warnings<'a>(
-    files: impl IntoIterator<Item = (&'a str, &'a ParsedFile)>,
-) -> Vec<String> {
-    let mut blocks = Vec::new();
-    for (label, file) in files {
-        let mut scoped = Vec::new();
-        all_blocks_with_scopes(&file.0, "", &mut scoped);
-        for (scope, block) in scoped {
-            let location = if scope.is_empty() {
-                label.to_string()
-            } else {
-                format!("mod {scope} in {label}")
-            };
-            blocks.push(BlockGlue {
-                mod_name: block.get_mod_name(),
-                location,
-                types: block.glue_types(),
-            });
-        }
-    }
-    crate::shared_glue::shared_glue_warnings(&blocks)
+pub fn shared_glue<'a>(files: impl IntoIterator<Item = (&'a str, &'a ParsedFile)>) -> SharedGlue {
+    let blocks: Vec<BlockGlue> = files
+        .into_iter()
+        .flat_map(|(label, file)| block_glue(label, file))
+        .collect();
+    crate::shared_glue::shared_glue(&blocks, 0)
 }
 
 pub trait CppBuildable {

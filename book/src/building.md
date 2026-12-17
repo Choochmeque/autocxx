@@ -18,6 +18,12 @@ fn main() {
 }
 ```
 
+Several `Builder`s in one build script are checked together, unless given
+different `custom_gendir`s: two of them
+generating one class, or binding one function without a wrapper, stop the
+build as two blocks in one file would. See
+[Large codebases](large_codebase.md#one-type-or-function-in-several-blocks).
+
 ## Build errors
 
 When autocxx cannot generate the bindings, `expect_build` writes the error to the build script's stderr and ends it with exit status 1. Cargo then stops the build and shows that output. The error is drawn with the source it points into and the offending span marked:
