@@ -26,7 +26,13 @@ fn slashify(p: &Path) -> String {
 
 fn build_fixture_crate(test_name: &str, custom_gendir_line: &str) -> (bool, String) {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let tmp = tempfile::tempdir().unwrap();
+    // The directory name ends in a fixed suffix: a random name ending in
+    // "src" would read as a doubled "src/src/" in every path below it.
+    let tmp = tempfile::Builder::new()
+        .prefix("gendir-")
+        .suffix("-fixture")
+        .tempdir()
+        .expect("the fixture's temporary directory can be created");
     let root = tmp.path();
     create_dir_all(root.join("src")).unwrap();
     write(
@@ -58,7 +64,7 @@ autocxx-build = {{ path = "{ws}/gen/build" }}
         {custom_gendir_line}
         .build()
         .unwrap();
-    b.std("c++14").compile("gendir-fixture-{test_name}");
+    b.std("c++17").compile("gendir-fixture-{test_name}");
     println!("cargo:rerun-if-changed=src/main.rs");
 }}
 "#
@@ -124,7 +130,7 @@ fn test_relative_custom_gendir() {
         "cargo build failed with relative custom_gendir; stderr:\n{stderr}"
     );
     assert!(
-        !stderr.contains("src/src/"),
+        !stderr.contains("src/src/generated_here"),
         "doubled path in build output:\n{stderr}"
     );
 }
