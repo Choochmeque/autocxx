@@ -36,7 +36,8 @@ use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use analysis::fun::{CallbackFacts, FnAnalyzer, OverrideInheritedGrant};
 pub use api::ConversionTarget;
 use autocxx_parser::{
-    name_matches_directive, IncludeCppConfig, UnmatchedDirective, MOVABLE, RETURNS_BORROW_FROM,
+    name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, MOVABLE,
+    RETURNS_BORROW_FROM,
 };
 pub use codegen_cpp::CppCodeGenerator;
 pub use convert_error::ConvertError;
@@ -76,7 +77,7 @@ use self::{
         type_converter::{enclosing_scopes, find_class_templates},
         vector_elements::refuse_vectors_of_unsupported_elements,
     },
-    api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
+    api::{AnalysisPhase, Api, ApiName, EnumUnderlying, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
     codegen_rs::RsCodeGenerator,
     concrete_probe::{ConcreteNames, ConcreteProbes},
@@ -258,6 +259,14 @@ impl<'a> BridgeConverter<'a> {
                     &text_directives,
                     &concrete_names,
                 )?;
+                confirm_enum_style_directives_matched(
+                    self.config,
+                    &apis,
+                    &blocked_enums,
+                    &newtype_enums,
+                    parse_callback_results,
+                )
+                .map_err(ConvertError::Cpp)?;
                 let apis = function_signatures.annotate(apis);
                 let apis = function_pointer_variables(apis, &function_signatures);
                 let apis = function_signatures.refuse_data_member_pointer_typedefs(apis);
@@ -1115,6 +1124,80 @@ fn confirm_name_matching_directives_matched(
             Err(ConvertErrorFromCpp::DirectiveMatchedNothing { directive, request })
         }
         None => Ok(()),
+    }
+}
+
+/// Refuse an `enum_style!` request which names no enum, or whose bindgen
+/// spellings name another enum too. bindgen applies a style by matching names
+/// and says nothing of a name which matched none, so a misspelt request would
+/// silently leave the enum in the default style; and it applies one to every
+/// enum a spelling matches, so `a::E`, offered to bindgen also as `a_E`, would
+/// restyle an unrelated `a_E` as well, unless that has a request of its own
+/// which bindgen prefers. A
+/// request bindgen wrote nothing out for counts where the headers declare an
+/// enum with enumerators by its last segment, since nothing generated need
+/// reach every enum given a style.
+fn confirm_enum_style_directives_matched(
+    config: &IncludeCppConfig,
+    apis: &ApiVec<NullPhase>,
+    blocked_enums: &HashSet<QualifiedName>,
+    newtype_enums: &HashMap<QualifiedName, EnumUnderlying>,
+    parse_callback_results: &ParseCallbackResults,
+) -> Result<(), ConvertErrorFromCpp> {
+    let emitted: Vec<ApiName> = apis
+        .iter()
+        .map(Api::name)
+        .filter(|name| parse_callback_results.enum_representation(name).is_some())
+        .chain(blocked_enums)
+        .chain(newtype_enums.keys())
+        .map(|name| {
+            ApiName::new_from_qualified_name_and_cpp_name(
+                name.clone(),
+                parse_callback_results.get_original_name(name),
+            )
+        })
+        .collect();
+    for (request, spellings) in config.enum_style_spellings() {
+        let Some(style) = config.enum_style(request) else {
+            continue;
+        };
+        let mut matched = false;
+        for name in &emitted {
+            if !spellings.contains(&name.name.to_cpp_name()) {
+                continue;
+            }
+            if name.cpp_spellings().any(|spelling| spelling == request) {
+                matched = true;
+            } else if !name
+                .cpp_spellings()
+                .filter_map(|spelling| config.enum_style(&spelling))
+                .any(|own| bindgen_precedence(own) <= bindgen_precedence(style))
+            {
+                return Err(ConvertErrorFromCpp::EnumStyleDirectiveMatchedAnotherEnum {
+                    request: request.to_string(),
+                    other: name
+                        .nested_cpp_spelling()
+                        .unwrap_or_else(|| name.name.to_cpp_name()),
+                });
+            }
+        }
+        if !matched && !parse_callback_results.declares_enum(request) {
+            return Err(ConvertErrorFromCpp::EnumStyleDirectiveMatchedNothing(
+                request.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Where bindgen puts a style among those an enum's name matches, the first
+/// winning: see `Enum::computed_enum_variation`.
+const fn bindgen_precedence(style: EnumStyle) -> u8 {
+    match style {
+        EnumStyle::BitfieldEnum => 0,
+        EnumStyle::NewtypeEnum => 1,
+        EnumStyle::RustifiedEnum => 2,
+        EnumStyle::RustifiedNonExhaustiveEnum => 3,
     }
 }
 

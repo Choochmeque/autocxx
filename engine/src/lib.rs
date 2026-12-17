@@ -845,7 +845,7 @@ impl IncludeCppEngine {
         }
 
         // Per-enum overrides of `default_enum_style` above, from `enum_style!`.
-        for (name, style) in self.config.enum_styles() {
+        for (name, style) in self.config.enum_styles_for_bindgen() {
             builder = match style {
                 EnumStyle::BitfieldEnum => builder.bitfield_enum(name),
                 EnumStyle::NewtypeEnum => builder.newtype_enum(name),

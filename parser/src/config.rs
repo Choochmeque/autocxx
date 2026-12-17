@@ -1191,6 +1191,21 @@ impl IncludeCppConfig {
         self.enum_styles.iter()
     }
 
+    /// Every name bindgen might know each `enum_style!` request by, with its
+    /// style: a nested enum is `ns::Outer_Status` to bindgen.
+    pub fn enum_styles_for_bindgen(&self) -> impl Iterator<Item = (String, EnumStyle)> + '_ {
+        self.enum_styles.iter().flat_map(|(name, style)| {
+            bindgen_spellings(name).map(move |spelling| (spelling, style))
+        })
+    }
+
+    /// Each `enum_style!` request with every name bindgen might know it by.
+    pub fn enum_style_spellings(&self) -> impl Iterator<Item = (&str, Vec<String>)> {
+        self.enum_styles
+            .iter()
+            .map(|(name, _)| (name, bindgen_spellings(name).collect()))
+    }
+
     /// Every `derive!` request, as (C++ type name, traits).
     pub fn derives(&self) -> impl Iterator<Item = (&str, &[syn::Path])> {
         self.derives.iter()
@@ -1338,14 +1353,16 @@ impl IncludeCppConfig {
             // name lookup finds in the superclass.
             override_inherited: _,
 
+            // `enum_style!`, settled by the engine against the enums bindgen
+            // wrote out.
+            enum_styles: _,
+
             // Matched inside `bindgen`: `opaque!` becomes
-            // `Builder::opaque_type` and `enum_style!` one of `Builder`'s
-            // enum-style calls. bindgen records which of its regexes matched,
-            // for every set, but reports the unused ones only for its four
-            // allowlist sets and only into its log - so confirming these two
+            // `Builder::opaque_type`. bindgen records which of its regexes
+            // matched, for every set, but reports the unused ones only for its
+            // four allowlist sets and only into its log - so confirming this
             // needs bindgen to hand the fact back. Unconfirmed until it does.
             opaquelist: _,
-            enum_styles: _,
 
             // Directives which create something unconditionally rather than
             // match a name, so there is nothing for them to fail to match; a
