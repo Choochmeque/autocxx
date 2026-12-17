@@ -386,7 +386,8 @@ bind one; its function support stops at
 [function pointers](https://cxx.rs/binding/fn.html). So nothing else which
 takes or returns one is generated: not one taken by non-`const` or rvalue
 reference or through a pointer, nor one returned by non-`const` reference,
-nor one whose signature is beyond what a closure can take. Only those members
+nor one whose signature is beyond what a closure can take, nor one named
+through a typedef a class declares private or protected. Only those members
 are lost; the rest of the enclosing class is generated as usual.
 
 A plain function pointer parameter is passed a Rust function or a closure
