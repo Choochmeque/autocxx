@@ -23,6 +23,12 @@ new `UngeneratedOperatorReason::ClassTemplateFriend`. A class template
 whose only parameters are values counts as one throughout, though the IR
 does not count those among its template parameters.
 
+Such a friend's body is deferred as a member's is where templates are
+parsed late, as for the MSVC target, so `Cursor::is_within_a_class_template`
+now looks at the lexical parent too: a friend's semantic parent is the
+enclosing namespace. Without that a friend defined in the class was taken
+to be deleted there.
+
 `MemberOperator`, `UngeneratedOperatorReason` and
 `TemplateMemberFunctionInfo` are `#[non_exhaustive]`, so the new variants
 and field are additive.
@@ -67,6 +73,59 @@ index 8380ddf..ba33c40 100644
      /// It was declined: deleted or private, without the options which keep
      /// those.
      Declined,
+diff --git a/clang.rs b/clang.rs
+index fb93953..fd0f284 100644
+--- a/clang.rs
++++ b/clang.rs
+@@ -832,30 +832,33 @@ impl Cursor {
+     }
+ 
+     /// Whether this cursor is declared inside a class template, however deeply
+-    /// nested, and so in a context whose bodies clang may not have parsed.
++    /// nested, and so in a context whose bodies clang may not have parsed. A
++    /// friend counts where the class declaring it does: its semantic parent is
++    /// the enclosing namespace, its lexical parent the class.
+     pub(crate) fn is_within_a_class_template(&self) -> bool {
+-        let mut parent = self.semantic_parent();
+-        loop {
+-            match parent.kind() {
+-                CXCursor_ClassTemplate |
+-                CXCursor_ClassTemplatePartialSpecialization => return true,
+-                CXCursor_StructDecl | CXCursor_ClassDecl |
+-                CXCursor_UnionDecl => parent = parent.semantic_parent(),
+-                _ => return false,
+-            }
+-        }
++        [self.semantic_parent(), self.lexical_parent()]
++            .into_iter()
++            .any(|mut parent| loop {
++                match parent.kind() {
++                    CXCursor_ClassTemplate |
++                    CXCursor_ClassTemplatePartialSpecialization => return true,
++                    CXCursor_StructDecl | CXCursor_ClassDecl |
++                    CXCursor_UnionDecl => parent = parent.semantic_parent(),
++                    _ => return false,
++                }
++            })
+     }
+ 
+-    /// Whether this function is deleted, answered for a member of a class
+-    /// template as well as for everything else.
++    /// Whether this function is deleted, answered for a member or friend of a
++    /// class template as well as for everything else.
+     ///
+     /// [`Self::is_deleted_function`] is a heuristic - an inline function with
+     /// no definition and no `= default` - and it says yes to an inline member of
+     /// a class template whose body clang deferred, which it does by default for
+     /// the MSVC target, `-fdelayed-template-parsing` being part of MSVC
+     /// compatibility: the body is not parsed, and is not even in the tokens of
+-    /// the declaration, so there is no definition to find. So for a member of a
+-    /// class template the declaration is read instead.
++    /// the declaration, so there is no definition to find. So for a member or
++    /// friend of a class template the declaration is read instead.
+     ///
+     /// Where the declaration cannot be read - a macro wrote part of it - the
+     /// heuristic's answer stands, which errs towards refusing a member rather
 diff --git a/codegen/mod.rs b/codegen/mod.rs
 index 95c7126..23a020f 100644
 --- a/codegen/mod.rs
