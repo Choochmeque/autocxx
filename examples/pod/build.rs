@@ -6,12 +6,11 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-fn main() -> miette::Result<()> {
+fn main() {
     let path = std::path::PathBuf::from("src");
-    let mut b = autocxx_build::Builder::new("src/main.rs", &[&path]).build()?;
+    let mut b = autocxx_build::Builder::new("src/main.rs", &[&path]).expect_build();
     b.std("c++17")
         .compile("autocxx-pod-example");
     println!("cargo:rerun-if-changed=src/main.rs");
     println!("cargo:rerun-if-changed=src/cpp.h");
-    Ok(())
 }

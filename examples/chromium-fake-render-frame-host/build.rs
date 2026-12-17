@@ -6,9 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-fn main() -> miette::Result<()> {
+fn main() {
     let path = std::path::PathBuf::from("src");
-    let mut b = autocxx_build::Builder::new("src/main.rs", &[&path]).build()?;
+    let mut b = autocxx_build::Builder::new("src/main.rs", &[&path]).expect_build();
     // One `.std()` rather than a probed flag per compiler family: cc spells the
     // standard the way the tool it picked wants it.
     b.std("c++17")
@@ -17,5 +17,4 @@ fn main() -> miette::Result<()> {
     println!("cargo:rerun-if-changed=src/main.rs");
     println!("cargo:rerun-if-changed=src/fake-chromium-src.cc");
     println!("cargo:rerun-if-changed=src/fake-chromium-header.h");
-    Ok(())
 }

@@ -134,7 +134,6 @@ dependencies = [
  "autocxx",
  "autocxx-build",
  "cxx",
- "miette",
 ]
 
 [[package]]
