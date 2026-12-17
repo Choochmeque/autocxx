@@ -644,7 +644,8 @@ conversion operator is bound as on a class, `operator bool` as `to_bool`, unless
 it converts to a template parameter. The class template's static data members
 are bound on the instantiation too; see
 [static data members](other_features.md#static-data-members). A class
-deriving from the instantiation gets those members and the constructor too;
+deriving from the instantiation gets its member functions and the constructor
+too;
 see
 [inherited member functions](#inherited-member-functions). Otherwise,
 to make these types more useful, you might have to add extra C++ functions to

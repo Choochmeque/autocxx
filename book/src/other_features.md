@@ -231,11 +231,14 @@ is numbered, `Anna_SIZE1`, and `Anna_SIZE` is the other one.
 
 The static data members of a class template come with an instantiation named
 by [`instantiable!`](cpp_types.md#generic-templated-types), on the same terms:
-`ffi::BoxInt::count()`. A `const` member is read through a safe getter rather
-than being an associated constant, since a specialization may give it a value
-of its own. A member whose type names the template's parameters, `static T
-zero;`, or the template itself, is listed on the instantiation with the
-reason.
+`ffi::BoxInt::count()`. A `const` member is read through a getter rather than
+as an associated constant, and the getter is `unsafe` as a mutable member's
+is, since an explicit specialization may give the member a value of its own or
+declare it without `const`. As for the template's member functions, the
+directive is your word that the instantiation declares each member as the
+class template does. A member whose type names the template's parameters,
+`static T zero;`, or the template itself, is listed on the instantiation with
+the reason.
 
 ## `volatile`
 
