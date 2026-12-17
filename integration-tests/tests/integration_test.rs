@@ -31380,6 +31380,99 @@ fn test_static_members_without_accessors_are_documented() {
     );
 }
 
+/// The static data members of a class template are bound on an
+/// `instantiable!` instantiation, read and written there as a plain class's
+/// are. A `const` one is read through a safe getter: a specialization may give
+/// it a value of its own.
+#[test]
+fn test_static_members_of_an_instantiation() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Crate {
+            T v{};
+            static int32_t count;
+            static const int32_t SIZE = 4;
+            static constexpr double RATIO = 0.5;
+        };
+        template <typename T> int32_t Crate<T>::count = 1;
+        inline void bump_box() { Crate<int32_t>::count += 10; }
+    "};
+    let rs = quote! {
+        unsafe {
+            assert_eq!(ffi::CrateInt::count(), 1);
+            ffi::bump_box();
+            assert_eq!(ffi::CrateInt::count(), 11);
+            ffi::CrateInt::set_count(5);
+            assert_eq!(ffi::CrateInt::count(), 5);
+        }
+        assert_eq!(ffi::CrateInt::SIZE(), 4);
+        assert_eq!(ffi::CrateInt::RATIO(), 0.5);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            concrete!("Crate<int32_t>", CrateInt)
+            instantiable!("CrateInt")
+            generate!("bump_box")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A static data member of a class template whose type names the template's
+/// parameters, or the class itself, is documented on the instantiation, and so
+/// is a `thread_local` one. A setter whose name a member function of the
+/// template takes is withheld, and a member which is not public is passed
+/// over.
+#[test]
+fn test_static_members_of_an_instantiation_without_accessors_are_documented() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Holder {
+            T v{};
+            static T zero;
+            static Holder* last;
+            static thread_local int32_t per_thread;
+            static int32_t total;
+            void set_total(int32_t) {}
+        private:
+            static int32_t hidden;
+        };
+        template <typename T> T Holder<T>::zero = T();
+        template <typename T> Holder<T>* Holder<T>::last = nullptr;
+        template <typename T> thread_local int32_t Holder<T>::per_thread = 0;
+        template <typename T> int32_t Holder<T>::total = 2;
+        template <typename T> int32_t Holder<T>::hidden = 3;
+    "};
+    let rs = quote! {
+        assert_eq!(unsafe { ffi::HolderInt::total() }, 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            concrete!("Holder<int32_t>", HolderInt)
+            instantiable!("HolderInt")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "static data member HolderInt::zero belongs to a class template".to_string(),
+                "static data member HolderInt::last belongs to a class template".to_string(),
+                "HolderInt::per_thread is `thread_local`".to_string(),
+                "`HolderInt` already has a member called `set_total`".to_string(),
+            ]),
+            make_string_absence_finder(vec!["fn hidden".to_string()]),
+        ])),
+        None,
+    );
+}
+
 #[test]
 fn test_templated_typedef() {
     let hdr = indoc! {"
