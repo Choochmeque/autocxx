@@ -102,10 +102,12 @@ A pointer member's setter is `unsafe`, as every function taking a raw pointer
 is. A `volatile` member is written by a volatile store in C++.
 
 There is no setter for a `const` member, a reference, an array, a bitfield, a
-`std::nullptr_t`, a function pointer, a static member or a member of class type,
+`std::nullptr_t`, a function pointer or a member of class type,
 `std::string` included: assigning a class calls its assignment operator, which
 C++ may have deleted. A class deriving from another gets no setters for the
-base's members; reach them through the base, as you reach their getters.
+base's members; reach them through the base, as you reach their getters. A
+static data member's setter is an associated function of the class instead; see
+[static data members](other_features.md#static-data-members).
 
 Where the class already has something called `set_<name>` - a member function
 of its own or of a base, whatever its access, or another member whose getter
@@ -639,7 +641,9 @@ const` is bound as `same(&self, other: &ffi::Boba)`. Under a non-type template
 parameter, as in `template <int N> class Point`, only the plain `Point` counts;
 a member naming `Point<N>` or `Point<N + 1>` is left out with a note. A
 conversion operator is bound as on a class, `operator bool` as `to_bool`, unless
-it converts to a template parameter. A class
+it converts to a template parameter. The class template's static data members
+are bound on the instantiation too; see
+[static data members](other_features.md#static-data-members). A class
 deriving from the instantiation gets those members and the constructor too;
 see
 [inherited member functions](#inherited-member-functions). Otherwise,
@@ -647,7 +651,8 @@ to make these types more useful, you might have to add extra C++ functions to
 extract data or otherwise deal with them.
 
 If you already use `instantiable!`, note what it now does beyond the
-instantiation itself: a class deriving from an instantiation it names gets the
+instantiation itself: the instantiation gets the static data members of its
+class template, and a class deriving from an instantiation it names gets the
 member functions bound on the instantiation and, where the rules for inherited
 members allow, `new()`. The class gets no member the instantiation does not
 have bound, so your C++ build compiles the same member bodies as before. A

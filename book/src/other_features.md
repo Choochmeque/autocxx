@@ -75,14 +75,17 @@ feature, print `cargo:rustc-cfg=foo` from `build.rs`, with
 
 ## Variables and constants
 
-A C++ variable whose value the compiler knows - `const int kMax = 4;` or
-`constexpr double kPi = 3.14;` - appears as a Rust `const`, so you can use it
-anywhere. Static data members of a class are described
-[below](#static-data-members).
+A `const` C++ variable whose value the compiler knows - `const int kMax = 4;`
+or `constexpr double kPi = 3.14;` - appears as a Rust `const`, so you can use
+it anywhere. A variable C++ may assign is never a constant, whatever it was
+initialized with: `inline int count = 3;` holds 3 only until C++ assigns it.
+Static data members of a class are described [below](#static-data-members).
 
-A variable which instead lives at some address, such as one of
-[POD](cpp_types.md) struct type, appears as a Rust `static`. Reading it is
-`unsafe`, because C++ may be changing it at the same time:
+A variable which instead lives at some address, such as one C++ may assign or
+one of [POD](cpp_types.md) struct type, appears as a Rust `static`. So does one
+of a pointer to a built-in type such as `const char*`, and one whose type is
+a typedef of a type which would appear this way. Reading it is `unsafe`,
+because C++ may be changing it at the same time:
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -157,8 +160,9 @@ bind that.
 The public static data members of a class come with the class: naming the
 class in `generate!` or `generate_pod!` is enough.
 
-* A member whose value the compiler knows - `static constexpr int SIZE = 4;`,
-  `static const int LIMIT = 9;` - is an associated constant, `ffi::Anna::SIZE`.
+* A `const` member whose value the compiler knows - `static constexpr int SIZE
+  = 4;`, `static const int LIMIT = 9;` - is an associated constant,
+  `ffi::Anna::SIZE`.
 * Any other member is read through an associated function of its own name,
   `ffi::Anna::counter()`. A member of a scalar, enumeration, pointer or POD
   type comes back as a copy; a member of any other type comes back as the same
@@ -214,9 +218,24 @@ is left out. One `autocxx` cannot bind - an array, a reference, a `volatile` or
 `thread_local` member, or one whose type has no Rust counterpart - is listed on
 the class with the reason.
 
+A member named after a Rust keyword takes the name with an underscore
+appended, as a method does: `static const int type` is `ffi::Anna::type_`.
+Where the class has a member spelled `type_` as well, that one keeps the name
+and the keyword's becomes `type_1`.
+
 bindgen also generates each member beside its class under a joined name,
 `Anna_SIZE`, and `generate!("Anna_SIZE")` still binds that name as a variable
-at namespace scope, with the limits a variable there has.
+at namespace scope, with the limits a variable there has. Where a variable at
+namespace scope, or another member, already has the joined name, the member's
+is numbered, `Anna_SIZE1`, and `Anna_SIZE` is the other one.
+
+The static data members of a class template come with an instantiation named
+by [`instantiable!`](cpp_types.md#generic-templated-types), on the same terms:
+`ffi::BoxInt::count()`. A `const` member is read through a safe getter rather
+than being an associated constant, since a specialization may give it a value
+of its own. A member whose type names the template's parameters, `static T
+zero;`, or the template itself, is listed on the instantiation with the
+reason.
 
 ## `volatile`
 
@@ -422,7 +441,7 @@ volatile-qualified overload of one name, both bind to the plain one.
 
 ## String constants
 
-Whether from a preprocessor symbol or from a C++ `char*` constant,
+Whether from a preprocessor symbol or from a C++ `const char* const` constant,
 strings appear as `[u8]` with a null terminator. To get a Rust string,
 do this:
 
