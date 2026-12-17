@@ -30378,7 +30378,7 @@ fn test_string_make_unique() {
 fn test_string_constant() {
     let hdr = indoc! {"
         #include <cstdint>
-        const char* STRING = \"Foo\";
+        const char* const STRING = \"Foo\";
     "};
     let rs = quote! {
         let a = core::str::from_utf8(ffi::STRING).unwrap().trim_end_matches(char::from(0));
@@ -31376,6 +31376,86 @@ fn test_static_members_without_accessors_are_documented() {
             "fn flag (_uhoh".to_string(),
             "fn values (_uhoh".to_string(),
         ])),
+        None,
+    );
+}
+
+/// A variable C++ may assign is no constant, whatever its initializer: a write
+/// from C++ is seen through the name bindgen gives it, at namespace scope and
+/// joined to its class's name alike. A `const` one stays a constant.
+#[test]
+fn test_mutable_variables_with_initializers_are_not_constants() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t g_count = 3;
+        inline const char* g_label = \"x\";
+        const int32_t g_fixed = 4;
+        struct Anna {
+            uint32_t a;
+            static inline int32_t ICOUNT = 3;
+        };
+        inline void bump() { g_count += 10; Anna::ICOUNT += 10; g_label = \"yz\"; }
+    "};
+    let rs = quote! {
+        const FIXED: i32 = ffi::g_fixed;
+        assert_eq!(FIXED, 4);
+        ffi::bump();
+        unsafe {
+            assert_eq!(std::ffi::CStr::from_ptr(ffi::g_label).to_str(), Ok("yz"));
+            assert_eq!(ffi::g_count, 13);
+            assert_eq!(ffi::Anna_ICOUNT, 13);
+            assert_eq!(ffi::Anna::ICOUNT(), 13);
+        }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "g_count",
+                "g_label",
+                "g_fixed",
+                "Anna",
+                "Anna_ICOUNT",
+                "bump",
+            ],
+            &[],
+            None,
+        ),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// A static data member pointing at a string literal is a pointer C++ may
+/// reassign, read through its getter.
+#[test]
+fn test_static_member_pointing_at_a_string_literal() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna {
+            uint32_t a;
+            static inline const char* label = \"x\";
+        };
+        inline void relabel() { Anna::label = \"yz\"; }
+    "};
+    let rs = quote! {
+        unsafe {
+            let read = || std::ffi::CStr::from_ptr(ffi::Anna::label()).to_str().map(str::to_owned);
+            assert_eq!(read(), Ok("x".to_string()));
+            ffi::relabel();
+            assert_eq!(read(), Ok("yz".to_string()));
+        }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Anna", "relabel"], &[], None),
+        make_cpp17_adder(),
+        None,
         None,
     );
 }
