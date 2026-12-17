@@ -86,8 +86,11 @@ use function_wrapper::{
 use itertools::Itertools;
 use quote::{quote, ToTokens};
 use syn::{
-    parse_quote, punctuated::Punctuated, token::Comma, Attribute, Ident, Pat, PatType, ReturnType,
-    Type, TypePtr, TypeReference, Visibility,
+    parse_quote,
+    punctuated::Punctuated,
+    token::Comma,
+    visit_mut::{visit_type_mut, VisitMut},
+    Attribute, Ident, Pat, PatType, ReturnType, Type, TypePtr, TypeReference, Visibility,
 };
 
 use crate::{
@@ -4032,7 +4035,8 @@ impl<'a> FnAnalyzer<'a> {
                     withheld_operators.push(api_name.name.clone());
                 }
                 members_to_add.push(
-                    match template_member_function(&name.name, member, ident, &cpp_name) {
+                    match template_member_function(&name.name, &name.name, member, ident, &cpp_name)
+                    {
                         Ok(fun) => Member::Bind(api_name, fun, name.name.clone(), rust_name),
                         Err(err) => Member::Refuse(api_name, name.name.clone(), rust_name, err),
                     },
@@ -9115,9 +9119,12 @@ impl FunctionValueMember {
 /// non-static member, whose constness is the member's, and then the parameters.
 /// Only the receiver is autocxx's to supply - bindgen reports the rest - because
 /// the receiver is the one part of the signature which names the class template
-/// and so names its parameters.
+/// and so names its parameters. Where the rest names the class template itself,
+/// bindgen writes a marker, which stands for `instantiation`: the concrete type
+/// the member is declared on, which a class deriving from it, `self_ty`, is not.
 fn template_member_function(
     self_ty: &QualifiedName,
+    instantiation: &QualifiedName,
     member: &TemplateMemberFunction,
     ident: crate::minisyn::Ident,
     cpp_name: &CppOriginalName,
@@ -9144,18 +9151,19 @@ fn template_member_function(
             parse_quote! { this: *mut #path }
         });
     }
+    let mut self_instantiation = SelfInstantiation(instantiation.to_type_path());
     for argument in &signature.arguments {
-        inputs.push(
-            syn::parse_str::<syn::FnArg>(argument).map_err(|_| {
-                ConvertErrorFromCpp::TemplateMemberSignatureNotRust(argument.clone())
-            })?,
-        );
+        let mut argument = syn::parse_str::<syn::FnArg>(argument)
+            .map_err(|_| ConvertErrorFromCpp::TemplateMemberSignatureNotRust(argument.clone()))?;
+        self_instantiation.visit_fn_arg_mut(&mut argument);
+        inputs.push(argument);
     }
     let output = match &signature.return_type {
         None => ReturnType::Default,
         Some(text) => {
-            let ty = syn::parse_str::<Type>(text)
+            let mut ty = syn::parse_str::<Type>(text)
                 .map_err(|_| ConvertErrorFromCpp::TemplateMemberSignatureNotRust(text.clone()))?;
+            self_instantiation.visit_type_mut(&mut ty);
             parse_quote! { -> #ty }
         }
     };
@@ -9226,6 +9234,25 @@ fn template_member_function(
         // would call whichever the lvalue it holds selects.
         ref_qualifier: member.ref_qualifier.into(),
     }))
+}
+
+/// The marker bindgen writes in a class template member's signature where it
+/// names the class template itself.
+const SELF_INSTANTIATION_MARKER: &str = "__bindgen_marker_SelfInstantiation";
+
+/// Puts an instantiation in place of each [`SELF_INSTANTIATION_MARKER`].
+struct SelfInstantiation(syn::TypePath);
+
+impl VisitMut for SelfInstantiation {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        if let Type::Path(path) = ty {
+            if path.qself.is_none() && path.path.is_ident(SELF_INSTANTIATION_MARKER) {
+                *ty = Type::Path(self.0.clone());
+                return;
+            }
+        }
+        visit_type_mut(self, ty);
+    }
 }
 
 /// The name C++ calls a class template's member by, which for an operator is

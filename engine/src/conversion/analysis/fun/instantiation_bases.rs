@@ -607,8 +607,6 @@ impl FnAnalyzer<'_> {
                 Some(InstantiationMemberWithheld::AmbiguousNameWithClass)
             } else if self.is_method_name_taken(derived, &rust_name) {
                 Some(InstantiationMemberWithheld::NameTaken)
-            } else if matches!(member.kind, CppMethodKind::Static) {
-                Some(InstantiationMemberWithheld::Static)
             } else {
                 None
             };
@@ -626,31 +624,51 @@ impl FnAnalyzer<'_> {
                 .bound
                 .get(&(base.concrete.clone(), concrete_ident))
                 .copied();
-            match template_member_function(derived, member, make_ident(&ident), &cpp_name) {
+            match template_member_function(
+                derived,
+                &base.concrete,
+                member,
+                make_ident(&ident),
+                &cpp_name,
+            ) {
                 Ok(_) if numbered_after_the_rest.is_none() => {
                     members.push(withhold(base_err(
                         InstantiationMemberWithheld::NotBoundOnInstantiation,
                     )));
                 }
                 Ok(mut fun) => {
-                    fun.synthesized_this_type = Some(derived.clone());
                     // A member of the base: it overrides nothing on this class.
                     fun.virtualness = None;
                     fun.special_member = None;
-                    fun.synthetic_cpp = Some((
-                        CppFunctionBody::InheritedOverloadCall {
-                            base: base.concrete.clone(),
-                            base_cpp_spelling: base.base.clone(),
-                            method: template_member_cpp_name(member, &cpp_name),
-                            receiver_mutability: if member.is_const {
-                                ReceiverMutability::Const
-                            } else {
-                                ReceiverMutability::Mutable
+                    let method = template_member_cpp_name(member, &cpp_name);
+                    fun.synthetic_cpp = Some(if matches!(member.kind, CppMethodKind::Static) {
+                        // Called on the instantiation, which declares it.
+                        (
+                            CppFunctionBody::InstantiationMemberCall {
+                                class: base.concrete.clone(),
+                                method,
+                                is_static: true,
+                                signature: None,
                             },
-                            signature: None,
-                        },
-                        CppFunctionKind::Method,
-                    ));
+                            CppFunctionKind::Function,
+                        )
+                    } else {
+                        fun.synthesized_this_type = Some(derived.clone());
+                        (
+                            CppFunctionBody::InheritedOverloadCall {
+                                base: base.concrete.clone(),
+                                base_cpp_spelling: base.base.clone(),
+                                method,
+                                receiver_mutability: if member.is_const {
+                                    ReceiverMutability::Const
+                                } else {
+                                    ReceiverMutability::Mutable
+                                },
+                                signature: None,
+                            },
+                            CppFunctionKind::Method,
+                        )
+                    });
                     let bind = Member::Bind(
                         ApiName::new_with_cpp_name(
                             derived.get_namespace(),

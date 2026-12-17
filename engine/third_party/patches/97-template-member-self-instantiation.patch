@@ -1,0 +1,506 @@
+Report a class template's members which name the class itself
+
+`--report-template-member-functions` reports a member's signature only
+where it names no template parameter, and a member taking or returning
+the class itself never qualifies: inside `template <class T> class A`,
+`A` is the injected class name, which is `A<T>`, and so names `T`. That
+leaves out the members a value type is made of - `bool same(const A&)
+const`, `A twice() const`, `static A make()` - though a consumer calling
+them on one instantiation knows exactly which type `A` is there: the
+instantiation it calls them on.
+
+The class's own name is now rendered as `__bindgen_marker_SelfInstantiation`
+in a reported signature, for the consumer to put that instantiation in
+place of, and no longer counts as naming a template parameter. Its own
+name is its injected class name, which bindgen resolves to the class
+template itself, and an instantiation of it whose arguments are its own
+type parameters in order, `A<T>`. A member which names a template
+parameter anywhere else is still reported without a signature.
+
+The IR cannot always tell the class's own name from another
+instantiation of it. bindgen resolves a dependent instantiation such as
+`A<T*>`, or `C<N + 1>` under a non-type parameter, to the class template
+as it does the injected class name. clang can: the injected class name
+declares the class, a written instantiation the class template, whose
+arguments can be compared with the template's own parameters. A member
+naming another instantiation anywhere in its signature - through
+pointers, references, typedefs and alias templates, among another
+template's arguments or in a function type - is reported without a
+signature, as one naming a parameter is. Under a non-type parameter, where the check reads clang's
+dependence instead, a function type dependent only because it names the
+class's own declaration is accepted, every other parameter and the
+return type having to be laid out.
+
+The generated code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index e4242f0..b282a82 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1252,6 +1252,15 @@ pub enum MemberOperator<'a> {
+ /// even though `A` has a parameter - but the parameters that definition is
+ /// itself declared inside do, an instantiation of `A<T>::B<U>` supplying only
+ /// `U`.
++///
++/// The class template's own name names no parameter: its injected class name,
++/// `A` inside `template <class T> class A`, and `A<T>` with the template's own
++/// parameters as the arguments, in order. Inside the template either stands
++/// for whichever instantiation the member is called on, so it is rendered as
++/// `__bindgen_marker_SelfInstantiation`, for the consumer to put that
++/// instantiation in place of. Under a non-type parameter only the injected
++/// class name is recognised, the IR not saying what an instantiation's
++/// non-type arguments are.
+ #[derive(Debug, Clone, Copy)]
+ #[non_exhaustive]
+ pub struct TemplateMemberFunctionSignature<'a> {
+diff --git a/codegen/helpers.rs b/codegen/helpers.rs
+index c907282..9d1d1ea 100644
+--- a/codegen/helpers.rs
++++ b/codegen/helpers.rs
+@@ -306,6 +306,19 @@ pub(crate) fn float128_wrapper(
+     }
+ }
+ 
++/// The name of the marker standing for a class template's own instantiation
++/// in the signature of one of its members.
++const SELF_INSTANTIATION_MARKER: &str = "__bindgen_marker_SelfInstantiation";
++
++/// The marker standing for the instantiation of a class template a member is
++/// called on, where the member's signature names the class itself: its
++/// injected class name, or the template with its own parameters as the
++/// arguments.
++pub(crate) fn self_instantiation_marker() -> syn::Type {
++    let marker = Ident::new(SELF_INSTANTIATION_MARKER, Span::call_site());
++    syn::parse_quote! { #marker }
++}
++
+ /// The name of the marker newtype `nullptr_wrapper` puts round a
+ /// `std::nullptr_t`.
+ const NULLPTR_MARKER: &str = "__bindgen_marker_NullPtr";
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 5f48806..35a2c25 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -506,6 +506,14 @@ impl WithImplicitTemplateParams for syn::Type {
+     ) -> Self {
+         let item = item.id().into_resolver().through_type_refs().resolve(ctx);
+ 
++        // Rendered as a marker, which stands for an instantiation.
++        if ctx
++            .reporting_members_of()
++            .is_some_and(|class| utils::is_self_instantiation(ctx, item, class))
++        {
++            return self;
++        }
++
+         let params = match *item.expect_type().kind() {
+             TypeKind::UnresolvedTypeRef(..) => {
+                 unreachable!("already resolved unresolved type refs")
+@@ -6431,6 +6439,13 @@ impl Type {
+     ) -> error::Result<syn::Type> {
+         use self::helpers::ast_ty::*;
+ 
++        if ctx
++            .reporting_members_of()
++            .is_some_and(|class| utils::is_self_instantiation(ctx, item, class))
++        {
++            return Ok(helpers::self_instantiation_marker());
++        }
++
+         match *self.kind() {
+             TypeKind::Void => Ok(c_void(ctx)),
+             TypeKind::NullPtr => {
+@@ -9150,6 +9165,19 @@ pub(crate) mod utils {
+         comp: &CompInfo,
+     ) {
+         let parent = DiscoveredItemId::new(item.id().as_usize());
++        // The class's own name in a member's signature is rendered as a
++        // marker, and stays one for every member reported below.
++        ctx.set_reporting_members_of(Some(item.id()));
++        report_members(ctx, item, comp, parent);
++        ctx.set_reporting_members_of(None);
++    }
++
++    fn report_members(
++        ctx: &BindgenContext,
++        item: &Item,
++        comp: &CompInfo,
++        parent: DiscoveredItemId,
++    ) {
+         // Constructors and the destructor are held apart from the other
+         // members in the IR and are member functions all the same, so they are
+         // put back together here, in the order `CompInfo::codegen` generates
+@@ -9195,9 +9223,9 @@ pub(crate) mod utils {
+                 .iter()
+                 .skip(usize::from(!method.is_static()));
+             let writable = !comp.has_dependent_signature(method.signature()) &&
+-                !names_template_parameter(ctx, signature.return_type()) &&
++                !names_template_parameter(ctx, signature.return_type(), item) &&
+                     arguments.clone().all(|(_, ty)| {
+-                        !names_template_parameter(ctx, *ty)
++                        !names_template_parameter(ctx, *ty, item)
+                     });
+             let rendered_arguments: Vec<String> = if writable {
+                 fnsig_arguments_iter(ctx, arguments, false)
+@@ -9265,10 +9293,18 @@ pub(crate) mod utils {
+     /// not it happens to use the parameter, and a reference bindgen never
+     /// resolved counts because nothing can be said about what it would render
+     /// as.
+-    fn names_template_parameter(ctx: &BindgenContext, ty: TypeId) -> bool {
++    ///
++    /// `class` itself names none: inside it, its name stands for the
++    /// instantiation the member is called on, which is rendered as a marker.
++    fn names_template_parameter(
++        ctx: &BindgenContext,
++        ty: TypeId,
++        class: &Item,
++    ) -> bool {
+         fn walk(
+             ctx: &BindgenContext,
+             id: ItemId,
++            class: ItemId,
+             seen: &mut HashSet<ItemId>,
+         ) -> bool {
+             if !seen.insert(id) {
+@@ -9277,6 +9313,10 @@ pub(crate) mod utils {
+                 return false;
+             }
+             let item = ctx.resolve_item(id);
++            let named = id.into_resolver().through_type_refs().resolve(ctx);
++            if is_self_instantiation(ctx, named, class) {
++                return false;
++            }
+             if !item.all_template_params(ctx).is_empty() {
+                 return true;
+             }
+@@ -9293,7 +9333,7 @@ pub(crate) mod utils {
+                 TypeKind::Alias(inner) |
+                 TypeKind::TemplateAlias(inner, ..) |
+                 TypeKind::ResolvedTypeRef(inner) => {
+-                    walk(ctx, inner.into(), seen)
++                    walk(ctx, inner.into(), class, seen)
+                 }
+                 TypeKind::TemplateInstantiation(ref instantiation) => {
+                     let definition =
+@@ -9309,20 +9349,54 @@ pub(crate) mod utils {
+                     definition.all_template_params(ctx).len() >
+                         definition.self_template_params(ctx).len() ||
+                         instantiation.template_arguments().iter().any(
+-                            |argument| walk(ctx, (*argument).into(), seen),
++                            |argument| walk(ctx, (*argument).into(), class, seen),
+                         )
+                 }
+                 TypeKind::Function(ref signature) => {
+-                    walk(ctx, signature.return_type().into(), seen) ||
++                    walk(ctx, signature.return_type().into(), class, seen) ||
+                         signature.argument_types().iter().any(|(_, argument)| {
+-                            walk(ctx, (*argument).into(), seen)
++                            walk(ctx, (*argument).into(), class, seen)
+                         })
+                 }
+                 TypeKind::UnresolvedTypeRef(..) => true,
+                 _ => false,
+             }
+         }
+-        walk(ctx, ty.into(), &mut HashSet::default())
++        walk(ctx, ty.into(), class.id(), &mut HashSet::default())
++    }
++
++    /// Whether `item` is the class template `class` as its own members name
++    /// it: the injected class name, which is the class itself, or an
++    /// instantiation of it with its own parameters as the arguments, in
++    /// order. Either stands for whichever instantiation a member is called on.
++    pub(super) fn is_self_instantiation(
++        ctx: &BindgenContext,
++        item: &Item,
++        class: ItemId,
++    ) -> bool {
++        if item.id() == class {
++            return true;
++        }
++        let Some(&TypeKind::TemplateInstantiation(ref instantiation)) =
++            item.as_type().map(|ty| ty.kind())
++        else {
++            return false;
++        };
++        let definition = instantiation
++            .template_definition()
++            .into_resolver()
++            .through_type_refs()
++            .resolve(ctx);
++        if definition.id() != class {
++            return false;
++        }
++        let parameters = definition.self_template_params(ctx);
++        let arguments = instantiation.template_arguments();
++        parameters.len() == arguments.len() &&
++            parameters.iter().zip(arguments).all(|(parameter, argument)| {
++                argument.into_resolver().through_type_refs().resolve(ctx).id() ==
++                    ItemId::from(*parameter)
++            })
+     }
+ 
+     pub(super) fn call_discovered_item_callback(
+diff --git a/ir/comp.rs b/ir/comp.rs
+index 4347210..fcbeae9 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1610,8 +1610,10 @@ pub(crate) struct CompInfo {
+     /// `size_t`)
+     has_non_type_template_params: bool,
+ 
+-    /// The member functions of a class with a non-type template parameter
+-    /// whose signature depends on a template parameter. Kept only for
++    /// The member functions whose signature depends on a template parameter
++    /// in a way no type in the IR shows: under a non-type template parameter,
++    /// or by naming another instantiation of the class template, which the IR
++    /// resolves to the class template itself. Kept only for
+     /// `--report-template-member-functions`.
+     dependent_signature_members: Vec<FunctionId>,
+ 
+@@ -1651,6 +1653,142 @@ pub(crate) struct CompInfo {
+     is_final: bool,
+ }
+ 
++/// How a member's signature names the class template it is declared in.
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum ClassTemplateReference {
++    /// It does not, or names only its own instantiation: the injected class
++    /// name, or the template over its own type parameters in order.
++    OwnOrNone,
++    /// It names another instantiation of the template, such as `A<T*>` or
++    /// `C<N + 1>`, which bindgen resolves to the class template as it does its
++    /// own name.
++    Other,
++}
++
++/// How the function type `function`, a member of the class template `class`,
++/// names it: by each parameter and the return type, through any pointers and
++/// references, typedefs and alias templates. `own_parameters` is the canonical
++/// spelling of each of the template's parameters, `None` for a non-type one,
++/// which cannot be compared and so never counts as the template's own.
++fn class_template_reference(
++    function: &clang::Type,
++    class: &clang::Cursor,
++    own_parameters: &[Option<String>],
++) -> ClassTemplateReference {
++    let (Some(arguments), Some(return_type), Some(class_usr)) =
++        (function.args(), function.ret_type(), class.usr())
++    else {
++        return ClassTemplateReference::Other;
++    };
++    let names_another =
++        |ty: clang::Type| names_another_instantiation(ty, &class_usr, own_parameters);
++    if std::iter::once(return_type).chain(arguments).any(names_another) {
++        ClassTemplateReference::Other
++    } else {
++        ClassTemplateReference::OwnOrNone
++    }
++}
++
++/// Whether `ty` names the class template whose usr is `class_usr` over
++/// arguments other than `own_parameters`, anywhere within it: behind pointers
++/// and references, among the template arguments of another type, as an
++/// element type or in a function type's parameters or result.
++fn names_another_instantiation(
++    ty: clang::Type,
++    class_usr: &str,
++    own_parameters: &[Option<String>],
++) -> bool {
++    use clang_sys::*;
++    let ty = ty.canonical_type();
++    if let Some(inner) = ty.pointee_type().or_else(|| ty.elem_type()) {
++        return names_another_instantiation(inner, class_usr, own_parameters);
++    }
++    if let Some(arguments) = ty.args() {
++        return ty
++            .ret_type()
++            .into_iter()
++            .chain(arguments)
++            .any(|ty| names_another_instantiation(ty, class_usr, own_parameters));
++    }
++    let arguments: Vec<clang::Type> =
++        ty.template_args().map(Iterator::collect).unwrap_or_default();
++    let declaration = ty.declaration();
++    if declaration.usr().as_deref() == Some(class_usr) &&
++        declaration.kind() == CXCursor_ClassTemplate &&
++        (arguments.is_empty() ||
++            arguments.len() != own_parameters.len() ||
++            arguments.iter().zip(own_parameters).any(|(argument, own)| {
++                own.as_deref() != Some(&argument.canonical_type().spelling())
++            }))
++    {
++        // The class's own declaration, which is what the injected class name
++        // names, is no class template.
++        return true;
++    }
++    arguments
++        .into_iter()
++        .any(|ty| names_another_instantiation(ty, class_usr, own_parameters))
++}
++
++/// The canonical spelling of each template parameter `class` declares, `None`
++/// for one which is not a type.
++fn template_parameter_spellings(class: &clang::Cursor) -> Vec<Option<String>> {
++    use clang_sys::*;
++    let mut spellings = Vec::new();
++    class.visit(|child| {
++        match child.kind() {
++            CXCursor_TemplateTypeParameter => {
++                spellings.push(Some(child.cur_type().canonical_type().spelling()));
++            }
++            CXCursor_NonTypeTemplateParameter |
++            CXCursor_TemplateTemplateParameter => spellings.push(None),
++            _ => {}
++        }
++        CXChildVisit_Continue
++    });
++    spellings
++}
++
++/// Whether the function type `function`, which is dependent, is so only
++/// because it names `class` by its injected class name - `const C&` inside
++/// `template <int N> class C` - directly or through pointers and references.
++///
++/// The injected class name is the class's own declaration, where a written
++/// instantiation such as `C<N + 1>` is the class template's, so only the
++/// former is accepted. Every other parameter and the return type must be laid
++/// out, as no dependent type is.
++fn depends_only_on_injected_class_name(
++    function: &clang::Type,
++    class: &clang::Cursor,
++    ctx: &BindgenContext,
++) -> bool {
++    use clang_sys::*;
++    let (Some(arguments), Some(return_type), Some(class_usr)) =
++        (function.args(), function.ret_type(), class.usr())
++    else {
++        return false;
++    };
++    let mut names_class = false;
++    let explained = std::iter::once(return_type).chain(arguments).all(|ty| {
++        let mut named = ty;
++        while let Some(pointee) = named.pointee_type() {
++            named = pointee;
++        }
++        let declaration = named.declaration();
++        let is_class = matches!(
++            declaration.kind(),
++            CXCursor_StructDecl | CXCursor_ClassDecl | CXCursor_UnionDecl
++        ) && declaration.usr().as_ref() == Some(&class_usr);
++        names_class |= is_class;
++        is_class ||
++            !matches!(
++                named.fallible_size(ctx),
++                Err(clang::LayoutError::Dependent)
++            )
++    });
++    explained && names_class
++}
++
+ impl CompInfo {
+     /// Construct a new compound type.
+     pub(crate) fn new(kind: CompKind) -> Self {
+@@ -1819,7 +1957,8 @@ impl CompInfo {
+     }
+ 
+     /// Whether the signature of this member function depends on a template
+-    /// parameter, as far as `dependent_signature_members` records it.
++    /// parameter in a way the IR does not show, as far as
++    /// `dependent_signature_members` records it.
+     pub(crate) fn has_dependent_signature(&self, member: FunctionId) -> bool {
+         self.dependent_signature_members.contains(&member)
+     }
+@@ -2031,6 +2170,16 @@ impl CompInfo {
+             });
+ 
+         let mut maybe_anonymous_struct_field = None;
++        // Only asked for of a class template whose members are reported.
++        let reported_class_template = ctx
++            .options()
++            .report_template_member_functions &&
++            cursor.kind() == CXCursor_ClassTemplate;
++        let own_parameters = if reported_class_template {
++            template_parameter_spellings(&cursor)
++        } else {
++            Vec::new()
++        };
+         cursor.visit(|cur| {
+             if cur.kind() != CXCursor_FieldDecl {
+                 if let Some((ty, clang_ty, public, offset)) =
+@@ -2350,12 +2499,31 @@ impl CompInfo {
+                     // A non-type template parameter is not a template
+                     // parameter in the IR, so no type in the signature says
+                     // whether it uses one. clang lays out no dependent type.
+-                    if ci.has_non_type_template_params &&
+-                        ctx.options().report_template_member_functions &&
++                    // The class's own name is dependent too, and stands for
++                    // the instantiation the member is called on.
++                    //
++                    // bindgen resolves another instantiation of the class
++                    // template named inside it, such as `A<T*>`, to the class
++                    // template, as it does the class's own name, so such a
++                    // member is held back here for clang to tell them apart.
++                    let dependent = ci.has_non_type_template_params &&
+                         matches!(
+                             cur.cur_type().fallible_size(ctx),
+                             Err(clang::LayoutError::Dependent)
+-                        )
++                        ) &&
++                        !depends_only_on_injected_class_name(
++                            &cur.cur_type(),
++                            &cursor,
++                            ctx,
++                        );
++                    if ctx.options().report_template_member_functions &&
++                        (dependent ||
++                            reported_class_template &&
++                                class_template_reference(
++                                    &cur.cur_type(),
++                                    &cursor,
++                                    &own_parameters,
++                                ) == ClassTemplateReference::Other)
+                     {
+                         ci.dependent_signature_members.push(signature);
+                     }
+diff --git a/ir/context.rs b/ir/context.rs
+index 0ca108c..8bc4762 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -474,6 +474,11 @@ pub(crate) struct BindgenContext {
+     /// Whether a bindgen float16 was generated
+     generated_bindgen_float16: Cell<bool>,
+ 
++    /// The class template whose members are being reported, while they are:
++    /// within it, its own name stands for the instantiation a consumer calls
++    /// them on, which is rendered as a marker.
++    reporting_members_of: Cell<Option<ItemId>>,
++
+     /// The set of `ItemId`s that are allowlisted. This the very first thing
+     /// computed after parsing our IR, and before running any of our analyses.
+     allowlisted: Option<ItemSet>,
+@@ -691,6 +696,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             options,
+             generated_bindgen_complex: Cell::new(false),
+             generated_bindgen_float16: Cell::new(false),
++            reporting_members_of: Cell::new(None),
+             generated_opaque_array: Default::default(),
+             dependent_length_arrays: Default::default(),
+             comparison_operators: Default::default(),
+@@ -3581,6 +3587,16 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         self.generated_bindgen_float16.get()
+     }
+ 
++    /// The class template whose members are being reported, if they are.
++    pub(crate) fn reporting_members_of(&self) -> Option<ItemId> {
++        self.reporting_members_of.get()
++    }
++
++    /// Start or stop reporting the members of `class`.
++    pub(crate) fn set_reporting_members_of(&self, class: Option<ItemId>) {
++        self.reporting_members_of.set(class);
++    }
++
+     /// Compute which `enum`s have an associated `typedef` definition.
+     fn compute_enum_typedef_combos(&mut self) {
+         let _t = self.timer("compute_enum_typedef_combos");

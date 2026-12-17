@@ -8,7 +8,8 @@
 
 //! Instantiations of class templates: their names and their members.
 
-use autocxx_integration_tests::run_test;
+use crate::code_checkers::{make_checks, make_rust_code_finder};
+use autocxx_integration_tests::{run_test, run_test_ex};
 use indoc::indoc;
 use quote::quote;
 
@@ -47,5 +48,171 @@ fn test_pointer_arguments_are_spelled_into_concrete_names() {
             "is_null2",
         ],
         &[],
+    );
+}
+
+/// Members of a class template which take or return the class itself, by its
+/// injected class name or as the template over its own parameters, are bound
+/// on the instantiation, the class standing for the instantiation. So are the
+/// static ones, and a class deriving from the instantiation gets all of them,
+/// statics included.
+#[test]
+fn test_members_naming_the_class_template_itself() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct SelfT {
+            T v{};
+            bool same(const SelfT& o) const { return v == o.v; }
+            bool same_ptr(const SelfT* o) const { return v == o->v; }
+            SelfT twice() const { SelfT r; r.v = v + v; return r; }
+            SelfT& bump() { v = v + 1; return *this; }
+            static SelfT made() { SelfT r; r.v = 7; return r; }
+            static bool eq(const SelfT<T>& a, const SelfT<T>& b) { return a.v == b.v; }
+            static int32_t count() { return 5; }
+        };
+        template <int N> struct SelfN {
+            int32_t v[N] = {0};
+            bool same(const SelfN& o) const { return v[0] == o.v[0]; }
+            SelfN twice() const { SelfN r; r.v[0] = v[0] + v[0]; return r; }
+            SelfN& bump() { v[0] = v[0] + 1; return *this; }
+            static SelfN made() { SelfN r; r.v[0] = N; return r; }
+            static bool eq(const SelfN& a, const SelfN& b) { return a.v[0] == b.v[0]; }
+            int32_t first() const { return v[0]; }
+        };
+        struct DerivedT : SelfT<int32_t> {};
+        struct DerivedN : SelfN<2> {};
+    "};
+    let rs = quote! {
+        let mut a = ffi::SelfTInt::made();
+        let b = ffi::SelfTInt::made();
+        assert!(a.same(&b));
+        assert!(unsafe { a.same_ptr(&*b) });
+        assert!(ffi::SelfTInt::eq(&a, &b));
+        let t = a.twice();
+        assert!(!t.same(&a));
+        a.pin_mut().bump();
+        assert!(!a.same(&b));
+        assert_eq!(ffi::SelfTInt::count(), 5);
+
+        let mut n = ffi::SelfN2::made();
+        assert_eq!(n.first(), 2);
+        assert!(n.same(&ffi::SelfN2::made()));
+        assert_eq!(n.twice().first(), 4);
+        n.pin_mut().bump();
+        assert_eq!(n.first(), 3);
+        assert!(!ffi::SelfN2::eq(&n, &ffi::SelfN2::made()));
+
+        let mut d = ffi::DerivedT::new().within_unique_ptr();
+        assert!(d.same(&ffi::SelfTInt::made()) == false);
+        let twice: cxx::UniquePtr<ffi::SelfTInt> = d.twice();
+        assert!(twice.same(&ffi::SelfTInt::made()) == false);
+        let bumped: std::pin::Pin<&mut ffi::SelfTInt> = d.pin_mut().bump();
+        assert!(!bumped.same(&ffi::SelfTInt::made()));
+        assert!(ffi::DerivedT::eq(&ffi::SelfTInt::made(), &ffi::SelfTInt::made()));
+        assert!(ffi::DerivedT::made().same(&ffi::SelfTInt::made()));
+        assert_eq!(ffi::DerivedT::count(), 5);
+
+        let mut e = ffi::DerivedN::new().within_unique_ptr();
+        assert_eq!(e.pin_mut().bump().first(), 1);
+        assert_eq!(e.twice().first(), 2);
+        assert!(e.same(&ffi::DerivedN::made()) == false);
+        assert_eq!(ffi::DerivedN::made().first(), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            concrete!("SelfT<int32_t>", SelfTInt)
+            instantiable!("SelfTInt")
+            concrete!("SelfN<2>", SelfN2)
+            instantiable!("SelfN2")
+            generate!("DerivedT")
+            generate!("DerivedN")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A member naming an instantiation of the class template other than the one
+/// it is called on is still documented in place of a binding: over another
+/// argument, through a typedef or an alias template, among another template's
+/// arguments or in a function pointer's parameters, with its parameters in
+/// another order, over a non-type expression, or spelled out under a non-type
+/// parameter, which bindgen cannot tell from another instantiation.
+#[test]
+fn test_members_naming_other_instantiations_are_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <int N> struct RefN {
+            int32_t v[N] = {0};
+            bool next_of(const RefN<N + 1>&) const { return true; }
+            bool spelled(const RefN<N>&) const { return true; }
+            bool mixed(const RefN&, const RefN<N + 1>&) const { return true; }
+            int32_t first() const { return v[0]; }
+        };
+        template <typename T> struct RefT;
+        template <typename T> using PtrOf = RefT<T*>;
+        template <typename U> struct Wrap { U* u = nullptr; };
+        template <typename T> struct RefT {
+            typedef RefT<T*> Other;
+            T v{};
+            bool of_pointer(const RefT<T*>&) const { return true; }
+            bool via_alias(const PtrOf<T>*) const { return true; }
+            bool via_typedef(const Other&) const { return true; }
+            T value_of(const RefT&) const { return v; }
+            bool nested(const Wrap<RefT<T*>>&) const { return true; }
+            bool through_callback(bool (*)(const RefT<T*>*)) const { return true; }
+            int32_t count() const { return 1; }
+        };
+        template <typename T, typename U> struct Two {
+            T t{};
+            U u{};
+            bool swapped(const Two<U, T>&) const { return true; }
+            bool own(const Two<T, U>&) const { return true; }
+        };
+        struct DerivedRefN : RefN<2> {};
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::RefN2::new().first(), 0);
+        assert_eq!(ffi::RefTInt::new().count(), 1);
+        assert_eq!(ffi::DerivedRefN::new().within_unique_ptr().first(), 0);
+        let two = ffi::TwoIntLong::new();
+        assert!(two.own(&two));
+    };
+    let stub = |name: &str| {
+        let name = syn::Ident::new(name, proc_macro2::Span::call_site());
+        quote! { const fn #name(_uhoh: autocxx::BindingGenerationFailure) {} }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            concrete!("RefN<2>", RefN2)
+            instantiable!("RefN2")
+            concrete!("RefT<int32_t>", RefTInt)
+            instantiable!("RefTInt")
+            concrete!("Wrap<RefT<int32_t>>", WrapRefTInt)
+            concrete!("Two<int32_t, int64_t>", TwoIntLong)
+            instantiable!("TwoIntLong")
+            generate!("DerivedRefN")
+        },
+        None,
+        Some(make_checks(vec![make_rust_code_finder(vec![
+            stub("next_of"),
+            stub("spelled"),
+            stub("mixed"),
+            stub("of_pointer"),
+            stub("via_alias"),
+            stub("via_typedef"),
+            stub("value_of"),
+            stub("nested"),
+            stub("through_callback"),
+            stub("swapped"),
+        ])])),
+        None,
     );
 }
