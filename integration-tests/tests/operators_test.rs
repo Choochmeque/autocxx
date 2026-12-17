@@ -9,7 +9,7 @@
 //! Overloaded operators other than comparisons, bound as methods named after
 //! the operator.
 
-use crate::builder_modifiers::make_cpp20_adder;
+use crate::builder_modifiers::{make_bindgen_only_clang_arg_adder, make_cpp20_adder};
 use crate::code_checkers::{make_checks, make_string_absence_finder, make_string_finder};
 use autocxx_integration_tests::{
     directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error_ex,
@@ -1411,7 +1411,12 @@ fn test_postfix_operator_of_a_specialization_declared_otherwise() {
             concrete!("Steps<0>", Steps0)
             instantiable!("Steps0")
         },
-        "autocxx_callee",
+        // MSVC reports the failed initialization without naming the variable.
+        if cfg!(target_env = "msvc") {
+            "cannot convert from"
+        } else {
+            "autocxx_callee"
+        },
     );
 }
 
@@ -1816,6 +1821,47 @@ fn test_friend_operators_of_a_class_template() {
                 .map(|name| format!("fn {name} (_uhoh : autocxx :: BindingGenerationFailure)"))
                 .collect(),
         )])),
+        None,
+    );
+}
+
+/// The friend operators of a class template, parsed as clang parses for the
+/// MSVC target, which defers the bodies of templates
+/// (`-fdelayed-template-parsing`) and so reports no definition for a friend
+/// defined in one. Such a friend is bound all the same, and a deleted one is
+/// still noted.
+#[test]
+fn test_friend_operators_of_a_class_template_with_delayed_template_parsing() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> class Knot {
+        public:
+            Knot() : n(3), tag(nullptr) {}
+            friend int32_t operator+(const Knot& k, int32_t d) { return k.n + d; }
+            friend int32_t operator-(const Knot&, int32_t) = delete;
+            int32_t operator*(int32_t d) const { return n * d; }
+        private:
+            int32_t n;
+            T* tag;
+        };
+    "};
+    let rs = quote! {
+        let k = ffi::KnotU8::new();
+        assert_eq!(k.operator_add(4), 7);
+        assert_eq!(k.operator_mul(2), 6);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            concrete!("Knot<uint8_t>", KnotU8)
+            instantiable!("KnotU8")
+        },
+        make_bindgen_only_clang_arg_adder(&["-fdelayed-template-parsing"]),
+        Some(make_string_finder(vec![
+            "fn operator_sub (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])),
         None,
     );
 }
