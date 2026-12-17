@@ -9,6 +9,7 @@
 //! Using-declarations naming a class which took the name by a
 //! using-declaration of its own.
 
+use crate::code_checkers::{make_checks, make_string_absence_finder};
 use autocxx_integration_tests::run_test_ex;
 use indoc::indoc;
 use quote::quote;
@@ -129,7 +130,10 @@ fn test_chain_through_two_using_declarations_of_one_name_imports_nothing() {
             generate!("uc_both")
         },
         None,
-        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "fn f (".to_string(),
+            "fn f1 (".to_string(),
+        ])])),
         None,
     );
 }
