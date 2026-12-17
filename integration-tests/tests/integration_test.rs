@@ -60991,12 +60991,12 @@ fn test_throws_non_std_exception_from_constructors() {
         let err = ffi::xw_Built::new(3).try_within_box().err().unwrap();
         assert_eq!(err.what(), "xw_Built std");
         {
-            autocxx::stack_slot!(storage);
+            autocxx::moveit::slot!(storage);
             let err = storage.try_emplace(ffi::xw_Built::new(2)).err().unwrap();
             assert_eq!(err.what(), #XW_FOREIGN);
         }
         {
-            autocxx::stack_slot!(storage);
+            autocxx::moveit::slot!(storage);
             let built = storage.try_emplace(ffi::xw_Built::new(0)).unwrap();
             assert_eq!(built.get(), 70);
         }
@@ -61010,7 +61010,7 @@ fn test_throws_non_std_exception_from_constructors() {
         let err = ffi::xw_build(3).try_within_unique_ptr().err().unwrap();
         assert_eq!(err.what(), "xw_build std");
         {
-            autocxx::stack_slot!(storage);
+            autocxx::moveit::slot!(storage);
             let err = storage.try_emplace(ffi::xw_build(1)).err().unwrap();
             assert_eq!(err.what(), #XW_FOREIGN);
         }
@@ -73263,15 +73263,15 @@ fn test_throwing_ctor_within_cpp_pin() {
     );
 }
 
-/// The stack path. `moveit!` cannot express a construction which fails, so a
-/// `stack_slot!` reserves the storage and `try_emplace` fills it - or doesn't.
+/// The stack path. `moveit!` cannot express a construction which fails, so
+/// `slot!` reserves the storage and `try_emplace` fills it - or doesn't.
 #[test]
 fn test_throwing_ctor_on_the_stack() {
     let rs = quote! {
         ffi::fx_reset_counts();
         {
             // Unqualified, to pin that the prelude exports the macro.
-            stack_slot!(storage);
+            slot!(storage);
             let outcome = storage.try_emplace(ffi::fx_Risky::new(0));
             assert!(outcome.is_err());
         }
@@ -73281,7 +73281,7 @@ fn test_throwing_ctor_on_the_stack() {
 
         ffi::fx_reset_counts();
         {
-            autocxx::stack_slot!(storage);
+            autocxx::moveit::slot!(storage);
             let obj = storage.try_emplace(ffi::fx_Risky::new(9)).expect("9 is fine");
             assert_eq!(obj.get(), 9);
             assert_eq!(ffi::fx_outer_dtors(), 0, "still alive within its scope");
@@ -73489,7 +73489,7 @@ fn test_throwing_ctor_of_a_pod_type() {
         assert_eq!(err.what(), "fx pod refuses");
         let obj = ffi::fx_RiskyPod::new(8).try_within_unique_ptr().ok().unwrap();
         assert_eq!(obj.a, 8);
-        autocxx::stack_slot!(storage);
+        autocxx::moveit::slot!(storage);
         let on_stack = storage.try_emplace(ffi::fx_RiskyPod::new(12)).unwrap();
         assert_eq!(on_stack.a, 12);
     };
@@ -73690,7 +73690,7 @@ fn test_throwing_function_returning_a_non_pod_by_value() {
         assert_eq!(err.what(), "fx will not make one");
         let made = ffi::fx_make(5).try_within_unique_ptr().ok().unwrap();
         assert_eq!(made.get(), 5);
-        autocxx::stack_slot!(storage);
+        autocxx::moveit::slot!(storage);
         assert_eq!(storage.try_emplace(ffi::fx_make(6)).unwrap().get(), 6);
     };
     run_test_ex(
@@ -84576,7 +84576,7 @@ fn test_exception_type_of_every_kind_of_binding() {
         let p: Result<autocxx::CppPin<ffi::ex_Thing>, autocxx::Exception> =
             ffi::ex_Thing::new(0).try_within_cpp_pin();
         assert!(p.is_err());
-        autocxx::stack_slot!(slot);
+        autocxx::moveit::slot!(slot);
         let on_stack: Result<
             std::pin::Pin<autocxx::moveit::MoveRef<'_, ffi::ex_Thing>>,
             autocxx::Exception,
@@ -85021,7 +85021,7 @@ fn test_exception_class_from_every_kind_of_binding() {
             (1, 2)
         );
         {
-            autocxx::stack_slot!(slot);
+            autocxx::moveit::slot!(slot);
             let on_stack = slot.try_emplace(ffi::tx_Parser::new(0));
             assert_eq!(position(on_stack.err().unwrap()), (1, 2));
         }

@@ -7,7 +7,9 @@
 // except according to those terms.
 
 #pragma once
-#include <iostream>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
 
 class MessageBuffer {
 public:
@@ -21,4 +23,22 @@ public:
   }
 private:
   std::string message;
+};
+
+// A non-trivial C++ type whose constructor may throw.
+class Greeting {
+public:
+  explicit Greeting(uint32_t repeats) {
+    if (repeats > 3) {
+      throw std::invalid_argument("at most three repeats");
+    }
+    for (uint32_t i = 0; i < repeats; i++) {
+      text += "hello ";
+    }
+  }
+  std::string get() const {
+    return text;
+  }
+private:
+  std::string text;
 };

@@ -43,7 +43,7 @@ pub use callback::CallbackHandle;
 pub use exception::{Exception, ExceptionClass, ExceptionType};
 #[doc(hidden)]
 pub use exception::{ExceptionClasses, ExceptionSlot, ExceptionValue};
-pub use fallible::{StackSlot, TryWithinBox, TryWithinUniquePtr};
+pub use fallible::{TryWithinBox, TryWithinUniquePtr};
 pub use reference_wrapper::{
     AsCppMutRef, AsCppRef, CppLtRef, CppMutLtRef, CppMutRef, CppPin, CppRef, CppUniquePtrPin,
 };
@@ -856,7 +856,7 @@ macro_rules! smart_pointer {
 /// initialized. It hands back a [`moveit::new::TryNew`] instead, which is
 /// finished with [`TryWithinUniquePtr::try_within_unique_ptr`],
 /// [`TryWithinBox::try_within_box`], [`TryWithinBox::try_within_cpp_pin`], or
-/// a [`stack_slot!`] and [`StackSlot::try_emplace`] - the fallible spellings
+/// a [`moveit::slot!`] and [`moveit::Slot::try_emplace`] - the fallible spellings
 /// of the ways an ordinary constructor is finished. The same is true of a
 /// `throws!` function which returns a non-POD type by value, which C++ builds
 /// into a caller-provided place in just the same way.
@@ -2526,8 +2526,8 @@ pub mod prelude {
     pub use crate::moveit::moveit;
     pub use crate::moveit::new::New;
     pub use crate::moveit::new::TryNew;
+    pub use crate::moveit::slot;
     pub use crate::moveit::Emplace;
-    pub use crate::stack_slot;
     pub use crate::AsCppMutRef;
     pub use crate::AsCppRef;
     pub use crate::CppMutRef;
