@@ -5680,7 +5680,7 @@ fn test_map_identity_pointer_key_binds_when_instantiated() {
         &quote! {
             assert_eq!(ffi::count(&ffi::make()), 6);
         },
-        &["typedef std::map<int*, int, std::less<int*>, std::allocator<std::pair<int* const, int>>> std_map_int_int_std_less_int_std_allocator_std_pair_int_const_int_AutocxxConcrete;"],
+        &["typedef std::map<int*, int, std::less<int*>, std::allocator<std::pair<int* const, int>>> std_map_int_ptr_int_std_less_int_ptr_std_allocator_std_pair_int_ptr_const_int_AutocxxConcretePtr;"],
         || get_and_iter_withheld("the key type `int*` is a pointer"),
     );
 }
@@ -17157,7 +17157,7 @@ fn test_unordered_map_identity_pointer_key_binds() {
         &quote! {
             assert_eq!(ffi::count(&ffi::make()), 6);
         },
-        &["typedef std::unordered_map<int*, int, std::hash<int*>, std::equal_to<int*>, std::allocator<std::pair<int* const, int>>> std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_int_const_int_AutocxxConcrete;"],
+        &["typedef std::unordered_map<int*, int, std::hash<int*>, std::equal_to<int*>, std::allocator<std::pair<int* const, int>>> std_unordered_map_int_ptr_int_std_hash_int_ptr_std_equal_to_int_ptr_std_allocator_std_pair_int_ptr_const_int_AutocxxConcretePtr;"],
         || get_and_iter_withheld("the key type `int*` is a pointer"),
     );
 }

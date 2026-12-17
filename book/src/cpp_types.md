@@ -654,7 +654,11 @@ autocxx names each instantiation it binds after its C++ spelling:
 `Tea<Tapioca>` is `ffi::Tea_Tapioca_AutocxxConcrete`. A reference among the
 arguments is written out and the name ends differently, so `std::pair<A&, B&>`
 is `ffi::std_pair_A_ref_B_ref_AutocxxConcreteRef` and no name an
-instantiation without one gets is taken. A
+instantiation without one gets is taken. A pointer is written out the same
+way: `Tea<Tapioca*>` is `ffi::Tea_Tapioca_ptr_AutocxxConcretePtr`, and
+`std::pair<A&, B*>` is `ffi::std_pair_A_ref_B_ptr_AutocxxConcreteRefPtr`.
+Pointers and references inside a function type's parameters are not written
+out. A
 [`concrete!`](https://docs.rs/autocxx/latest/autocxx/macro.concrete.html)
 directive gives one instantiation a name of your choosing:
 
