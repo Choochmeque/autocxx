@@ -257,4 +257,55 @@ mod tests {
         );
     }
 
+    fn written(output: &str, dependency: &str) -> std::io::Result<String> {
+        let tmp_dir = tempdir().expect("a temporary directory");
+        let f = tmp_dir.path().join("depfile.d");
+        let mut df = Depfile::new(&f)?;
+        df.add_output(&tmp_dir.path().join(output));
+        df.add_dependency(&tmp_dir.path().join(dependency));
+        df.write()?;
+        let mut contents = String::new();
+        File::open(&f)?.read_to_string(&mut contents)?;
+        Ok(contents)
+    }
+
+    /// Make and Ninja split words at spaces, start a comment at `#` and
+    /// expand `$`.
+    #[test]
+    fn test_special_characters_are_escaped() {
+        assert_eq!(
+            written("out dir/gen#0.cc", "My Headers/$x.h").expect("a depfile"),
+            "out\\ dir/gen\\#0.cc: My\\ Headers/$$x.h\n\n"
+        );
+    }
+
+    /// A backslash run before a space is doubled, so it stays literal; one
+    /// before `#` is kept as it is, as GCC writes it.
+    #[cfg(unix)]
+    #[test]
+    fn test_backslashes_before_escapes_stay_literal() {
+        assert_eq!(
+            written("a\\ b", "c\\#d").expect("a depfile"),
+            "a\\\\\\ b: c\\\\#d\n\n"
+        );
+    }
+
+    /// A trailing backslash reads differently before a space and at the end
+    /// of a line.
+    #[cfg(unix)]
+    #[test]
+    fn test_trailing_backslash_is_an_error() {
+        let err = written("out", "c\\").expect_err("an unspellable path");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    /// Neither Make nor Ninja can spell a newline, carriage return or tab in
+    /// a path.
+    #[test]
+    fn test_unwritable_characters_are_an_error() {
+        for name in ["a\nb", "a\rb", "a\tb"] {
+            let err = written("out", name).expect_err("an unspellable path");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        }
+    }
 }
