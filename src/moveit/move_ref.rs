@@ -415,18 +415,26 @@ unsafe impl<'a, T: ?Sized> DerefMove for MoveRef<'a, T> {
 }
 
 /// Note that `DerefMove` cannot be used to move out of a `Pin<P>` when `P::Target: !Unpin`.
-/// ```compile_fail
-/// # use crate::{moveit::{Emplace, MoveRef, moveit}};
-/// # use core::{marker::PhantomPinned, pin::Pin};
-/// // Fails to compile because `Box<PhantomPinned>: Deref<Target = PhantomPinned>` and `PhantomPinned: !Unpin`.
-/// let ptr: Pin<Box<PhantomPinned>> = Box::emplace(moveit::new::default::<PhantomPinned>());
-/// moveit!(let mref = &move *ptr);
 ///
-/// // Fails to compile because `MoveRef<PhantomPinned>: Deref<Target = PhantomPinned>` and `PhantomPinned: !Unpin`.
+/// This fails to compile because `Box<PhantomPinned>: Deref<Target = PhantomPinned>` and
+/// `PhantomPinned: !Unpin`:
+/// ```compile_fail,E0277
+/// # use autocxx::moveit::{moveit, new, Emplace};
+/// # use core::{marker::PhantomPinned, pin::Pin};
+/// let ptr: Pin<Box<PhantomPinned>> = Box::emplace(new::default::<PhantomPinned>());
+/// moveit!(let mref = &move *ptr);
+/// ```
+///
+/// This fails to compile because `MoveRef<PhantomPinned>: Deref<Target = PhantomPinned>` and
+/// `PhantomPinned: !Unpin`:
+/// ```compile_fail,E0277
+/// # use autocxx::moveit::{moveit, new, MoveRef};
+/// # use core::{marker::PhantomPinned, pin::Pin};
 /// moveit! {
-///   let mref0: Pin<MoveRef<PhantomPinned>> = moveit::new::default::<PhantomPinned>();
+///   let mref0: Pin<MoveRef<PhantomPinned>> = new::default::<PhantomPinned>();
 ///   let mref1 = &move *mref0;
 /// }
+/// ```
 unsafe impl<P> DerefMove for Pin<P>
 where
     P: DerefMove,     // needed for `AsMove: Pin<P>` for the call to `Self::as_move`
@@ -536,8 +544,8 @@ macro_rules! __moveit_moveit {
     $crate::moveit::moveit!($($($rest)*)?);
   };
   (let mut $name:ident $(: $ty:ty)? = &move $expr:expr $(; $($rest:tt)*)?) => {
-    $crate::emplace!(@put(mut) $name, $($ty)?, $expr);
-    $crate::emplace!($($($rest)*)?);
+    $crate::moveit::moveit!(@put(mut) $name, $($ty)?, $expr);
+    $crate::moveit::moveit!($($($rest)*)?);
   };
   (let $name:ident $(: $ty:ty)? = $expr:expr $(; $($rest:tt)*)?) => {
     $crate::moveit::moveit!(@emplace $name, $($ty)?, $expr);
@@ -601,6 +609,17 @@ pub(crate) mod test {
         let x = Box::new(5);
         moveit!(let y: MoveRef<i32> = &move *x);
         let _ = y;
+    }
+
+    #[test]
+    fn a_mutable_binding_may_move_a_value_onto_the_stack() {
+        moveit! {
+            let mut x: MoveRef<i32> = &move 5;
+            let mut y = &move 7;
+        }
+        *x += 1;
+        *y += 1;
+        assert_eq!((*x, *y), (6, 8));
     }
 
     #[test]

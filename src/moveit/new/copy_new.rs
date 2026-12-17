@@ -18,6 +18,7 @@ use core::ops::Deref;
 use core::pin::Pin;
 
 use crate::moveit::new;
+use crate::moveit::new::DropOnUnwind;
 use crate::moveit::new::New;
 
 /// A copy constructible type: a destination-aware `Clone`.
@@ -26,6 +27,8 @@ use crate::moveit::new::New;
 ///
 /// After [`CopyNew::copy_new()`] is called:
 /// - `this` must have been initialized.
+///
+/// If [`CopyNew::copy_new()`] unwinds, it must leave `this` uninitialized.
 pub unsafe trait CopyNew: Sized {
     /// Copy-construct `src` into `this`, effectively re-pinning it at a new
     /// location.
@@ -43,12 +46,17 @@ where
     P: Deref,
     P::Target: CopyNew,
 {
+    // SAFETY: `copy_new` initializes the place, and if dropping `ptr` then
+    // unwinds, the guard destroys the copy again.
     unsafe {
         new::by_raw(move |this| {
-            CopyNew::copy_new(&*ptr, this);
+            let place: *mut MaybeUninit<P::Target> = this.get_unchecked_mut();
+            CopyNew::copy_new(&*ptr, Pin::new_unchecked(&mut *place));
+            let guard = DropOnUnwind(place.cast::<P::Target>());
 
             // Because `*ptr` is still intact, we can drop it normally.
-            mem::drop(ptr)
+            mem::drop(ptr);
+            mem::forget(guard);
         })
     }
 }

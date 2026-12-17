@@ -14,6 +14,7 @@
 
 //! Support for `cxx` types.
 
+use std::mem;
 use std::mem::MaybeUninit;
 use std::pin::Pin;
 
@@ -67,17 +68,19 @@ impl<T: MakeCppStorage + UniquePtrTarget> Emplace<T> for UniquePtr<T> {
     type Output = Self;
 
     fn try_emplace<N: TryNew<Output = T>>(n: N) -> Result<Self, N::Error> {
-        unsafe {
-            let uninit_ptr = T::allocate_uninitialized_cpp_storage();
-            let uninit = Pin::new_unchecked(&mut *(uninit_ptr as *mut MaybeUninit<T>));
-            // FIXME - this is not panic safe.
-            let result = n.try_new(uninit);
-            if let Err(err) = result {
-                T::free_uninitialized_cpp_storage(uninit_ptr);
-                return Err(err);
-            }
-            Ok(UniquePtr::from_raw(uninit_ptr))
-        }
+        // Frees the storage if construction fails or panics.
+        // SAFETY: storage from `allocate_uninitialized_cpp_storage` is
+        // freed only by the guard, or owned by the `UniquePtr` below.
+        let guard = DeallocateSpaceGuard(unsafe { T::allocate_uninitialized_cpp_storage() });
+        // SAFETY: the storage is fresh, valid for a `T` and never moved.
+        let uninit = unsafe { Pin::new_unchecked(&mut *guard.0.cast::<MaybeUninit<T>>()) };
+        // SAFETY: `uninit` is freshly allocated.
+        unsafe { n.try_new(uninit) }?;
+        let constructed = guard.0;
+        mem::forget(guard);
+        // SAFETY: `try_new` returned `Ok`, so the storage holds a `T`, and
+        // `MakeCppStorage` guarantees a `delete` expression can free it.
+        Ok(unsafe { UniquePtr::from_raw(constructed) })
     }
 }
 

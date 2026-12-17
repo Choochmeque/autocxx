@@ -417,16 +417,11 @@ impl<T, VP: ValueParam<T>> Drop for ValueParamHandler<T, VP> {
     fn drop(&mut self) {
         // `do_drop` is the hand-written destruction of a `MaybeUninit`
         // storage, so it may only run over a value that was built.
-        // `populate_stack_space` reserves first and constructs second, and
-        // `New::new` promises initialization only when it returns: from out
-        // here a `New` which constructed and then unwound - `New::with`'s
-        // callback panicking, say - cannot be told from one which never
-        // constructed at all. Abandoning the storage loses that object's
-        // destructor, which a self-registering C++ object needs; destroying it
-        // unconditionally runs a destructor over uninitialized storage on the
-        // crate's own null-`UniquePtr` panic, which ordinary safe code
-        // reaches. We abandon. The self-dropping storages are freed by the
-        // field's own drop glue either way.
+        // `populate_stack_space` reserves first and constructs second, and a
+        // `New` which unwinds leaves its place uninitialized, so when
+        // population did not finish there is nothing to destroy. The
+        // self-dropping storages are freed by the field's own drop glue
+        // either way.
         if self.populated {
             if let Some(space) = self.space.as_mut() {
                 unsafe { VP::do_drop(Pin::new_unchecked(space)) }

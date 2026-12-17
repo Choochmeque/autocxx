@@ -55,6 +55,7 @@ mod ffi {
         fn ResetStatus();
         fn GetStatus() -> Status;
         fn GetFooAllocationSize() -> usize;
+        fn GetDestructions() -> usize;
     }
     // Ensures that cxx creates bindings for UniquePtr<Foo>
     // even though that isn't used in any of the above APIs.
@@ -115,7 +116,6 @@ mod bindgenish {
             let src: &mut _ = Pin::into_inner_unchecked(src.as_mut());
             let this = Pin::into_inner_unchecked(this).as_mut_ptr();
             super::ffi::foo_move(this, src);
-            super::ffi::foo_destructor(src);
         }
     }
 
@@ -163,7 +163,6 @@ mod bindgenish {
             let src: &mut _ = Pin::into_inner_unchecked(src.as_mut());
             let this = Pin::into_inner_unchecked(this).as_mut_ptr();
             super::ffi::bar_move(this, src);
-            super::ffi::bar_destructor(src);
         }
     }
 
@@ -315,4 +314,36 @@ fn test_unique_ptr_storage_is_the_size_of_the_type() {
         std::mem::size_of::<bindgenish::Foo>()
     );
     drop(foo);
+}
+
+#[test]
+fn test_unique_ptr_emplacement_frees_storage_when_construction_panics() {
+    let status_checker = StatusChecker::new();
+    status_checker.assert_status(ffi::Status::Unallocated);
+    let outcome = std::panic::catch_unwind(|| {
+        // SAFETY: the closure panics rather than returning, so it never
+        // hands back storage it left uninitialized.
+        let new = unsafe {
+            moveit::new::by_raw::<bindgenish::Bar, _>(|_| panic!("the constructor panicked"))
+        };
+        UniquePtr::emplace(new)
+    });
+    assert!(outcome.is_err());
+    status_checker.assert_status(ffi::Status::DeallocatedUninitialized);
+}
+
+#[test]
+fn test_moving_out_of_a_unique_ptr_destroys_each_object_once() {
+    let status_checker = StatusChecker::new();
+    let foo = UniquePtr::emplace(bindgenish::Foo::new());
+    let bar = UniquePtr::emplace(bindgenish::Bar::new());
+    moveit! {
+        let foo2 = moveit::new::mov(foo);
+        let bar2 = moveit::new::mov(bar);
+    }
+    assert_eq!(ffi::GetDestructions(), 2, "the two moved-from objects");
+    drop(foo2);
+    drop(bar2);
+    assert_eq!(ffi::GetDestructions(), 4, "and the two moved-to ones");
+    status_checker.assert_status(ffi::Status::Destructed);
 }

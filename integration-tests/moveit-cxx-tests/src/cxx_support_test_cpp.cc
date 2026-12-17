@@ -18,3 +18,4 @@
 
 Status status = Status::Unallocated;
 size_t foo_allocation_size = 0;
+size_t destructions = 0;

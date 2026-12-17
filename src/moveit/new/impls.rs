@@ -25,7 +25,9 @@ use crate::moveit::new::Swap;
 
 macro_rules! trivial_move {
   ($($ty:ty $(where [$($targs:tt)*])?),* $(,)?) => {$(
-    unsafe impl<$($($targs)*)?> MoveNew for $ty {
+    // Bitwise moves and swaps would move a pinned value, so they are only
+    // offered where pinning promises nothing.
+    unsafe impl<$($($targs)*)?> MoveNew for $ty where Self: Unpin {
       unsafe fn move_new(
         src: Pin<MoveRef<Self>>,
         this: Pin<&mut MaybeUninit<Self>>,
@@ -39,7 +41,7 @@ macro_rules! trivial_move {
       }
     }
 
-    impl<$($($targs)*)?> Swap for $ty {
+    impl<$($($targs)*)?> Swap for $ty where Self: Unpin {
       fn swap_with(self: Pin<&mut Self>, that: Pin<&mut Self>) {
         unsafe {
           let zelf = Pin::into_inner_unchecked(self);
@@ -53,7 +55,9 @@ macro_rules! trivial_move {
 
 macro_rules! trivial_copy {
   ($($ty:ty $(where [$($targs:tt)*])?),* $(,)?) => {$(
-    unsafe impl<$($($targs)*)?> MoveNew for $ty {
+    // Bitwise moves and swaps would move a pinned value, so they are only
+    // offered where pinning promises nothing.
+    unsafe impl<$($($targs)*)?> MoveNew for $ty where Self: Unpin {
       unsafe fn move_new(
         src: Pin<MoveRef<Self>>,
         this: Pin<&mut MaybeUninit<Self>>,
@@ -67,7 +71,7 @@ macro_rules! trivial_copy {
       }
     }
 
-    impl<$($($targs)*)?> Swap for $ty {
+    impl<$($($targs)*)?> Swap for $ty where Self: Unpin {
       fn swap_with(self: Pin<&mut Self>, that: Pin<&mut Self>) {
         unsafe {
           let zelf = Pin::into_inner_unchecked(self);
@@ -124,7 +128,6 @@ trivial_copy! {
   core::cell::RefMut<'_, T> where [T],
 
   core::marker::PhantomData<T> where [T: ?Sized],
-  core::marker::PhantomPinned,
 
   core::mem::Discriminant<T> where [T],
   core::mem::ManuallyDrop<T> where [T],
@@ -170,4 +173,25 @@ trivial_copy! {
 
   std::string::String,
   std::vec::Vec<T> where [T],
+}
+
+// `PhantomPinned` is not `Unpin`, but it has no bytes, so moving or swapping
+// it moves nothing.
+unsafe impl MoveNew for core::marker::PhantomPinned {
+    unsafe fn move_new(_src: Pin<MoveRef<Self>>, this: Pin<&mut MaybeUninit<Self>>) {
+        // SAFETY: nothing is moved, and writing a zero-sized value touches no
+        // memory.
+        unsafe { this.get_unchecked_mut() }.write(Self);
+    }
+}
+
+impl Swap for core::marker::PhantomPinned {
+    fn swap_with(self: Pin<&mut Self>, _that: Pin<&mut Self>) {}
+}
+
+unsafe impl CopyNew for core::marker::PhantomPinned {
+    unsafe fn copy_new(_src: &Self, this: Pin<&mut MaybeUninit<Self>>) {
+        // SAFETY: as in `move_new`.
+        unsafe { this.get_unchecked_mut() }.write(Self);
+    }
 }
