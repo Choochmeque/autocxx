@@ -8,6 +8,7 @@ Complete projects in the repository that use `autocxx`, from a minimal demo to b
 * [Exceptions](https://github.com/Choochmeque/autocxx/tree/main/examples/exceptions) - `throws!` and `exception!`: C++ exceptions as `Result`
 * [Callbacks](https://github.com/Choochmeque/autocxx/tree/main/examples/callbacks) - Rust closures and functions as `std::function`, function pointers and `callback!`
 * [Enums and default arguments](https://github.com/Choochmeque/autocxx/tree/main/examples/enums-and-defaults) - integer-newtype enums, bitfield enums and the `_omit` forms of functions with default arguments
+* [Operators example](https://github.com/Choochmeque/autocxx/tree/main/examples/operators) - C++ overloaded operators called as methods
 * [Non-trivial type on the stack](https://github.com/Choochmeque/autocxx/tree/main/examples/non-trivial-type-on-stack) - `moveit!` and C++ objects on the Rust stack
 * [S2 example](https://github.com/Choochmeque/autocxx/tree/main/examples/s2) - example using S2 geometry library
 * [Steam example](https://github.com/Choochmeque/autocxx/tree/main/examples/steam-mini) - example using (something like) the Steam client library

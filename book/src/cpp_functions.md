@@ -755,6 +755,136 @@ subclass cannot override a virtual comparison operator. On an [`instantiable!`](
 instantiation of a class template with no type parameter, a comparison operator
 is bound as on a class.
 
+## Other operators
+
+The other overloadable operators are bound as methods named after them, as the
+comparison operators are:
+
+| C++ | Rust |
+|---|---|
+| `a + b`, `a - b`, `a * b`, `a / b`, `a % b` | `operator_add`, `operator_sub`, `operator_mul`, `operator_div`, `operator_rem` |
+| `a & b`, `a \| b`, `a ^ b`, `a << b`, `a >> b` | `operator_bitand`, `operator_bitor`, `operator_bitxor`, `operator_shl`, `operator_shr` |
+| `a += b` and the other compound assignments | `operator_add_assign`, `operator_bitor_assign` and so on |
+| `-a`, `+a`, `!a`, `~a`, `*a` | `operator_neg`, `operator_pos`, `operator_not`, `operator_compl`, `operator_deref` |
+| `++a`, `--a` | `operator_inc`, `operator_dec` |
+| `a++`, `a--` | `operator_post_inc`, `operator_post_dec` |
+| `a[i]` | `operator_index` |
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <cstdint>
+#include <ostream>
+#include <sstream>
+#include <string>
+class Money {
+public:
+    explicit Money(int64_t cents) : c(cents) {}
+    int64_t cents() const { return c; }
+    Money operator+(const Money& o) const { return Money(c + o.c); }
+    Money& operator+=(const Money& o) { c += o.c; return *this; }
+    Money operator-() const { return Money(-c); }
+    friend Money operator*(int64_t k, const Money& m) { return Money(k * m.c); }
+    friend std::ostream& operator<<(std::ostream& os, const Money& m) {
+        return os << m.c / 100 << '.' << (m.c % 100) / 10 << m.c % 10;
+    }
+private:
+    int64_t c;
+};
+class Text {
+public:
+    Text() {}
+    Text(const Text&) = delete;
+    std::ostream& stream() { return out; }
+    std::string str() const { return out.str(); }
+private:
+    std::ostringstream out;
+};
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Money")
+    generate!("Text")
+}
+
+fn main() {
+    let price = ffi::Money::new(250).within_unique_ptr();
+    let mut total = price.operator_add(&price).within_unique_ptr();
+    total.pin_mut().operator_add_assign(&price);
+    assert_eq!(total.cents(), 750);
+    assert_eq!(price.operator_neg().within_unique_ptr().cents(), -250);
+    assert_eq!(price.operator_rmul(4).within_unique_ptr().cents(), 1000);
+    let mut text = ffi::Text::new().within_unique_ptr();
+    total.write_to(text.pin_mut().stream());
+    assert_eq!(text.str().to_str().expect("utf-8"), "7.50");
+}
+}
+)
+```
+
+As with comparisons, no trait is implemented for you; an `impl Add` or
+`impl Display` calling these methods is yours to write where the operator means
+what the trait does.
+
+The postfix `operator++(int)` and `operator--(int)` take no `int`: their
+bindings pass C++ the `0` that tells them from the prefix forms. A
+reference an operator returns beside several references it takes borrows
+from all of them, since C++ does not say which it points into: the result
+outlives none of the operands. A mutable reference borrows from the operands
+taken by mutable reference alone, as `v += w` returns `v` and `out << v`
+returns `out`. A directive [names the one](references_etc.md#saying-which-parameter-a-returned-reference-borrows-from)
+where that is too strict, by the name C++ gives the operand, the one the
+method is called on included.
+
+An operator declared outside the class - a friend, a hidden friend or a
+function at namespace scope - is a method of the class its first operand is,
+where that class is generated. One whose first operand is not a generated class
+is a method of its second operand's class under a reflected name: `2 * m`,
+`operator*(int, const Money&)`, is `m.operator_rmul(2)`, and so on for each
+binary operator, `operator_radd` to `operator_rshr`. `operator<<` and
+`operator>>` taking a standard stream first are `write_to` and `read_from`,
+methods of the class written or read, taking the stream. Calls follow the rules
+for comparison operators: a function C++ also declares at namespace scope is
+called through a pointer of its own type, and a hidden friend through the
+operator expression, only where the class it is a method of declares it and
+C++ declares no other operator of its kind over the same operand types.
+
+Several operators of one kind are numbered as comparison operators are, the
+class's own first: `operator_add`, `operator_add1`. A unary and a binary `-`
+are different operators, `operator_neg` and `operator_sub`. The members a base
+declares are bound on a derived class as its other methods are. `throws!` names
+an operator by its C++ name: `throws!("Money::operator/")`, or
+`throws!("operator-")` for one at namespace scope.
+
+The generated code carries a note under the name a binding would have had, for
+an operator autocxx does not bind:
+
+* `operator->`, `operator->*`, unary `operator&`, `operator,`, `operator&&`,
+  `operator||` and `operator co_await`, which change what the expression means
+  rather than computing a value, and the allocation functions `operator new`
+  and `operator delete`;
+* a literal operator, such as `operator""_km`, or an operator template, one
+  declared in a namespace noted on the first class or enumeration among its
+  operands;
+* an operator over enumerations and no generated class, noted on the
+  enumeration: its Rust type may be an `enum`, which a value the operator
+  returns, flags combined, need not be one of;
+* a `consteval` one;
+* one taking the class it would be a method of by value, where that class
+  cannot be copied, or by rvalue reference;
+* a hidden friend which only the operands of another class find, or which
+  another declaration of the same operator over the same types competes with;
+* a compound assignment whose first operand is no class, which has no
+  reflected form.
+
+A private or protected operator and an operator of a class template are
+neither bound nor noted. A Rust subclass cannot override a virtual operator.
+
 ## Member function templates
 
 ```cpp

@@ -44,7 +44,7 @@ fn main() {
 }
 ```
 
-[demo/](demo/) is a starter project you can run. [examples/](examples/) binds real codebases such as S2 and LLVM and shows subclassing, reference wrappers, standard containers, exceptions, callbacks, enums and default arguments.
+[demo/](demo/) is a starter project you can run. [examples/](examples/) binds real codebases such as S2 and LLVM and shows subclassing, reference wrappers, standard containers, exceptions, callbacks, enums, default arguments and C++ operators.
 
 <br>
 
