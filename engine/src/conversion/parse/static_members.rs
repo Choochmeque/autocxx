@@ -95,10 +95,8 @@ pub fn static_member_api(
     if let Some(err) = refusal {
         return Some(refuse(err));
     }
-    // bindgen writes a constant for any member whose initializer clang
-    // evaluates, so `static inline int n = 3;` arrives as one too; only a
-    // `const` member's value is fixed.
-    if let Some(constant) = constant.filter(|_| facts.is_const) {
+    // bindgen writes a constant only for a `const` member.
+    if let Some(constant) = constant {
         return Some(UnanalyzedApi::Const {
             name,
             const_item: constant.clone().into(),

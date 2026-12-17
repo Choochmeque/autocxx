@@ -730,6 +730,7 @@ pub struct UnindexedParseCallbackResults {
     /// By the class template's id.
     template_static_data_members: HashMap<DiscoveredItemId, Vec<ReportedTemplateStaticDataMember>>,
     thread_local_variables: HashSet<DiscoveredItemId>,
+    initialized_variables: HashSet<DiscoveredItemId>,
     class_keys: HashMap<DiscoveredItemId, ClassKey>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
@@ -884,16 +885,18 @@ impl UnindexedParseCallbackResults {
                 ))
             })
             .collect();
-        let thread_local_variables = self
-            .thread_local_variables
-            .iter()
-            .filter_map(|id| {
-                Some(NameAndParent {
-                    parent: *self.mods_for_items.get(id)?,
-                    name: self.variable_names.get(id)?.clone(),
+        let variables = |ids: &HashSet<DiscoveredItemId>| {
+            ids.iter()
+                .filter_map(|id| {
+                    Some(NameAndParent {
+                        parent: *self.mods_for_items.get(id)?,
+                        name: self.variable_names.get(id)?.clone(),
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
+        let thread_local_variables = variables(&self.thread_local_variables);
+        let initialized_variables = variables(&self.initialized_variables);
 
         let bases = self
             .bases
@@ -994,6 +997,7 @@ impl UnindexedParseCallbackResults {
             static_data_members,
             template_static_data_members,
             thread_local_variables,
+            initialized_variables,
             class_keys,
             final_classes,
             bases,
@@ -1077,6 +1081,8 @@ pub struct ParseCallbackResults {
     template_static_data_members: HashMap<QualifiedName, Vec<TemplateStaticDataMember>>,
     /// The `thread_local` variables at namespace scope.
     thread_local_variables: HashSet<NameAndParent>,
+    /// The variables generated as statics whose initializers clang evaluated.
+    initialized_variables: HashSet<NameAndParent>,
     class_keys: HashMap<NameAndParent, ClassKey>,
     /// The classes C++ declared `final`.
     final_classes: HashSet<NameAndParent>,
@@ -1403,6 +1409,18 @@ impl ParseCallbackResults {
         self.static_data_members
             .values()
             .any(|member| member.is_public && member.class == *class && member.cpp_name == cpp_name)
+    }
+
+    /// Whether the variable at namespace scope bindgen generated as `name` is
+    /// a static whose initializer clang evaluated, which may be `inline`.
+    pub(crate) fn is_initialized_variable(&self, name: &QualifiedName) -> bool {
+        self.mod_id_by_namespace(name.get_namespace())
+            .is_some_and(|parent| {
+                self.initialized_variables.contains(&NameAndParent {
+                    parent,
+                    name: name.get_final_item().to_string(),
+                })
+            })
     }
 
     /// Whether the variable bindgen generated as `name` is `thread_local`.
@@ -2075,6 +2093,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_thread_local_variable(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().thread_local_variables.insert(id);
+    }
+
+    fn denote_initialized_variable(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().initialized_variables.insert(id);
     }
 
     fn denote_ref_qualifier(&self, id: DiscoveredItemId, ref_qualifier: RefQualifier) {

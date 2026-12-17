@@ -25,8 +25,8 @@ use crate::{
     types::QualifiedName,
     CppCodegenOptions, CppFilePair,
 };
-use autocxx_parser::IncludeCppConfig;
 use autocxx_parser::ThrownText;
+use autocxx_parser::{stable_hash, IncludeCppConfig};
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use indoc::indoc;
@@ -465,6 +465,9 @@ impl<'a> CppCodeGenerator<'a> {
         gen.generate_container_sizes();
         gen.generate_pair_accessors()?;
         gen.generate_array_element_witnesses(apis);
+        for name in inputs.initialized_variables {
+            gen.generate_variable_use(name);
+        }
         gen.generate_layout_assertions(apis);
         gen.generate_signature_checks(apis);
         Ok(gen.generate())
@@ -2858,6 +2861,27 @@ impl<'a> CppCodeGenerator<'a> {
                 format!("{}::{name}", self.namespaced_name(class))
             }
         }
+    }
+
+    /// Uses a variable Rust links against, so that C++ defines it here if it is
+    /// `inline`: an `inline` variable is defined only where it is used.
+    fn generate_variable_use(&mut self, name: &QualifiedName) {
+        let variable = self.variable_name(&CppVariable::Namespaced(name.clone()));
+        let user = generated_names::per_bridge(
+            self.config,
+            &generated_names::companion(
+                name.get_final_item(),
+                &format!("variable_use_{:x}", stable_hash(&name.to_cpp_name())),
+            ),
+        );
+        self.additional_functions.push(ExtraCpp {
+            declaration: Some(format!("const volatile void* {user}();")),
+            definition: Some(format!(
+                "const volatile void* {user}() {{ return ::std::addressof({variable}); }}"
+            )),
+            headers: vec![Header::System("memory")],
+            ..Default::default()
+        });
     }
 
     fn generate_ctype_typedef(&mut self, tn: &QualifiedName) {

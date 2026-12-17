@@ -401,6 +401,20 @@ pub(super) fn analyze_static(
                 None
             })
         }
+        // Re-exported as bindgen declares it, where nothing it points at is a
+        // type of bindgen's own, which Rust would see in place of ours.
+        Type::Ptr(ptr)
+            if find_in_paths(&ptr.elem, &mut |path| {
+                path.path
+                    .segments
+                    .first()
+                    .is_some_and(|seg| seg.ident == "root")
+                    .then_some(())
+            })
+            .is_none() =>
+        {
+            Ok(None)
+        }
         _ => Err(ConvertErrorFromCpp::StaticDataOfUnsupportedType),
     }
 }
