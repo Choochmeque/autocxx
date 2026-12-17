@@ -32,6 +32,7 @@ include!(concat!(env!("OUT_DIR"), "/vendored_bindgen_mount.rs"));
 mod ast_discoverer;
 mod clang_target;
 mod conversion;
+mod cpp_operators;
 mod cpp_standard;
 mod cxxbridge;
 mod known_types;
@@ -798,6 +799,12 @@ impl IncludeCppEngine {
             // class named for the comparison. The report says which functions
             // those are, and which operators got none, `operator<=>` always.
             .generate_comparison_operators(true)
+            // Every other overloaded operator but `operator=`, `operator()`
+            // and the conversion functions: members, and non-members one of
+            // whose first two parameters is a class, which autocxx binds as
+            // methods of that class named for the operator. The report says
+            // which functions those are, and which operators got none.
+            .generate_overloaded_operators(true)
             // A comparison operator declared over an enum replaces the
             // built-in one std::less and std::equal_to would call, so a map
             // keyed by that enum gets no get.

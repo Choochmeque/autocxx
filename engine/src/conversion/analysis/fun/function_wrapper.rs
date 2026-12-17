@@ -10,8 +10,9 @@ use crate::conversion::analysis::fun::signature_check::DeclaredType;
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::parse::CppRefQualifier;
 use crate::conversion::{ConvertErrorFromCpp, CppEffectiveName};
+use crate::cpp_operators::OperatorWithheld;
 use crate::minisyn::Ident;
-use crate::vendored_bindgen::callbacks::ComparisonOperator;
+use crate::vendored_bindgen::callbacks::{ComparisonOperator, OverloadedOperator};
 use crate::{
     conversion::{
         api::SubclassName,
@@ -1182,6 +1183,53 @@ pub enum NonMemberComparisonRefusal {
     Consteval,
 }
 
+/// How the method autocxx makes of an overloaded operator other than a
+/// comparison calls it, where it does not call it as any other member.
+#[derive(Clone, Debug)]
+pub enum OperatorCall {
+    /// Through a pointer of the declaration's own type to `ns::operator+` or
+    /// the like, which selects exactly that declaration: a non-member a
+    /// qualified name finds. `class` is the receiver's; `signature` is filled
+    /// in by the analysis of this function as for
+    /// [`NonMemberComparisonCall::Named`].
+    Named {
+        ns: Namespace,
+        class: QualifiedName,
+        signature: Option<Box<MemberSignature>>,
+    },
+    /// By qualified name with the `int` a postfix operator's last parameter
+    /// is, `ns::operator++(receiver, 0)`: a pointer's type would name that
+    /// parameter, which the binding does not take.
+    Qualified(Namespace),
+    /// As a call of the receiver's member with that `int`,
+    /// `receiver.operator++(0)`, on the receiver cast to `base`, spelled as
+    /// C++ spells it and with the cast's constness, for one a base declares:
+    /// a postfix member.
+    Member {
+        base: Option<(String, ReceiverMutability)>,
+    },
+    /// As the operator expression, `receiver + arg`: a hidden friend, which
+    /// only argument-dependent lookup finds, over operands no other
+    /// declaration of the operator takes alike, which the expression's
+    /// operands, of exactly the parameter types, therefore select.
+    Infix,
+    /// Not at all: the operator is withheld, for this reason.
+    Withheld(OperatorWithheld),
+}
+
+/// Which operand of an overloaded operator a method's receiver stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatorReceiver {
+    /// The first: a member's object, or a non-member's first parameter,
+    /// `lhs.operator_add(rhs)`.
+    First,
+    /// The second, the first not being a class autocxx binds:
+    /// `rhs.operator_radd(lhs)`.
+    Second,
+    /// The second, the first being a standard stream: `value.write_to(out)`.
+    Streamed,
+}
+
 /// Why a member function's type has no exact spelling.
 #[derive(Clone, Debug)]
 pub enum InexactSignature {
@@ -1274,6 +1322,18 @@ pub enum CppFunctionBody {
     NonMemberComparison {
         operator: ComparisonOperator,
         call: NonMemberComparisonCall,
+    },
+    /// A call of an overloaded operator other than a comparison which is
+    /// not made as any other member's is: a non-member's, or a postfix
+    /// member's, which passes the `int` the binding does not take. See
+    /// [`OperatorCall`]. `receiver_by_value` says the operand the receiver
+    /// stands for is the class by value, which the call copies the receiver
+    /// into.
+    OperatorCall {
+        operator: OverloadedOperator,
+        call: OperatorCall,
+        receiver: OperatorReceiver,
+        receiver_by_value: bool,
     },
     /// A call to one member of an overload set a base declares, inherited by
     /// the receiver's class: through a pointer to member whose type is that

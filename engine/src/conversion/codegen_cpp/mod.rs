@@ -37,7 +37,8 @@ use type_to_cpp::CppNameMap;
 
 use crate::conversion::analysis::fun::conversion_names::globally_qualified;
 use crate::conversion::analysis::fun::function_wrapper::{
-    DeclaredCppType, MemberSignature, NonMemberComparisonCall, TypeConversionPolicy,
+    DeclaredCppType, MemberSignature, NonMemberComparisonCall, OperatorCall, OperatorReceiver,
+    TypeConversionPolicy,
 };
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
@@ -66,7 +67,10 @@ use super::{
     parse::CppRefQualifier,
     ConvertErrorFromCpp, CppCodegenInputs, CppEffectiveName,
 };
-use crate::vendored_bindgen::callbacks::{SpecialMemberKind, Visibility as CppVisibility};
+use crate::cpp_operators::overloaded_operator_cpp_name;
+use crate::vendored_bindgen::callbacks::{
+    OverloadedOperator, SpecialMemberKind, Visibility as CppVisibility,
+};
 
 static GENERATED_FILE_HEADER: &str =
     "// Generated using autocxx - do not edit directly.\n// @generated.\n\n";
@@ -2339,6 +2343,75 @@ impl<'a> CppCodeGenerator<'a> {
                     }
                 }
             }
+            CppFunctionBody::OperatorCall {
+                operator,
+                call,
+                receiver: position,
+                receiver_by_value,
+            } => {
+                let receiver = receiver.ok_or_else(|| {
+                    ConvertErrorFromCpp::OperatorInexact("it has no receiver".to_string())
+                })?;
+                let name = overloaded_operator_cpp_name(*operator);
+                // The operands in the order C++ takes them.
+                let (first, second) = match position {
+                    OperatorReceiver::First => {
+                        (receiver, (!arg_list.is_empty()).then_some(arg_list))
+                    }
+                    OperatorReceiver::Second | OperatorReceiver::Streamed => {
+                        (arg_list, Some(receiver))
+                    }
+                };
+                let call = match call {
+                    OperatorCall::Named {
+                        ns,
+                        class,
+                        signature,
+                    } => {
+                        let signature = signature.as_ref().ok_or_else(|| {
+                            ConvertErrorFromCpp::OperatorInexact(
+                                "its signature was not analyzed".to_string(),
+                            )
+                        })?;
+                        let target = self.original_name_map.in_namespace(ns, name);
+                        callee_declaration = self.typed_non_member_operator_pointer(
+                            &target,
+                            &self.namespaced_name(class),
+                            signature,
+                            *position,
+                            *receiver_by_value,
+                        )?;
+                        let operands = std::iter::once(first).chain(second).join(", ");
+                        format!("{TYPED_CALLEE}({operands})")
+                    }
+                    // A postfix operator's, with the `int` it is told apart by.
+                    OperatorCall::Qualified(ns) => {
+                        let target = self.original_name_map.in_namespace(ns, name);
+                        format!("::{target}({first}, 0)")
+                    }
+                    OperatorCall::Member { base: None } => format!("({first}).{name}(0)"),
+                    OperatorCall::Member {
+                        base: Some((base, receiver_mutability)),
+                    } => {
+                        let constness = match receiver_mutability {
+                            ReceiverMutability::Const => "const ",
+                            ReceiverMutability::Mutable => "",
+                        };
+                        format!("static_cast<{constness}{base}&>({first}).{name}(0)")
+                    }
+                    // Argument-dependent lookup finds a hidden friend here,
+                    // and the operands' types select it.
+                    OperatorCall::Infix => {
+                        operator_expression(*operator, name, &first, second.as_deref())
+                    }
+                    OperatorCall::Withheld(_) => {
+                        return Err(ConvertErrorFromCpp::OperatorInexact(
+                            "it is withheld".to_string(),
+                        ))
+                    }
+                };
+                (call, String::new(), false)
+            }
             // The receiver has already been converted to whatever C++ needs to
             // read a member off it, which for the `const T&` an accessor takes
             // is `(*autocxx_gen_this)`.
@@ -2654,6 +2727,40 @@ impl<'a> CppCodeGenerator<'a> {
         let params = std::iter::once(format!("{constness}::{class}&"))
             .chain((!params.is_empty()).then_some(params))
             .join(", ");
+        Ok(if returns_function_pointer(signature) {
+            format!("auto (*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
+        } else {
+            format!("{ret} (*const {TYPED_CALLEE})({params}) = &::{target}; ")
+        })
+    }
+
+    /// As [`Self::typed_non_member_comparison_pointer`], a pointer to the
+    /// overloaded operator `target`, one of whose parameters is `class` - the
+    /// first or the second, as `position` says - by value or by reference,
+    /// `const` where `signature`'s receiver is; its others are `signature`'s.
+    fn typed_non_member_operator_pointer(
+        &self,
+        target: &str,
+        class: &str,
+        signature: &MemberSignature,
+        position: OperatorReceiver,
+        receiver_by_value: bool,
+    ) -> Result<String, ConvertErrorFromCpp> {
+        let (ret, params) =
+            self.exact_signature_types(signature, ConvertErrorFromCpp::OperatorInexact)?;
+        let receiver = match (receiver_by_value, signature.is_const) {
+            (true, _) => format!("::{class}"),
+            (false, true) => format!("const ::{class}&"),
+            (false, false) => format!("::{class}&"),
+        };
+        let params = (!params.is_empty()).then_some(params);
+        let params = match position {
+            OperatorReceiver::First => std::iter::once(receiver).chain(params).join(", "),
+            OperatorReceiver::Second | OperatorReceiver::Streamed => params
+                .into_iter()
+                .chain(std::iter::once(receiver))
+                .join(", "),
+        };
         Ok(if returns_function_pointer(signature) {
             format!("auto (*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
         } else {
@@ -3564,6 +3671,26 @@ fn multimap_insert_shims(
         ))
     })
     .collect()
+}
+
+/// An operator applied to its operands as C++ code writes it: prefix for a
+/// unary operator, postfix for a postfix increment or decrement, and a binary
+/// operator between its operands. A subscript is never one: C++ declares
+/// `operator[]` a member, and a member is called by name.
+fn operator_expression(
+    operator: OverloadedOperator,
+    name: &str,
+    first: &str,
+    second: Option<&str>,
+) -> String {
+    let token = name.trim_start_matches("operator");
+    match (operator, second) {
+        (OverloadedOperator::PostIncrement | OverloadedOperator::PostDecrement, _) => {
+            format!("({first}){token}")
+        }
+        (_, Some(second)) => format!("({first}) {token} ({second})"),
+        (_, None) => format!("{token}({first})"),
+    }
 }
 
 #[cfg(test)]

@@ -93,6 +93,16 @@ impl OverloadTracker {
         };
     }
 
+    /// Give `name` in the scope of `type_name` to an item which is no
+    /// function, so that a method asking for it is numbered.
+    pub(crate) fn occupy(&mut self, type_name: &str, name: &str) {
+        self.method_names_by_type
+            .entry(type_name.to_string())
+            .or_default()
+            .assigned
+            .insert(name.to_string());
+    }
+
     /// Whether a method of `type_name` already has `name`, or a real one is
     /// going to ask for it.
     pub(crate) fn is_method_name_taken(&self, type_name: &str, name: &str) -> bool {
@@ -388,6 +398,20 @@ mod tests {
         assert_eq!(fun(&mut ot, "f1"), ("f1".into(), None));
         // f1's own overload takes f11; that's free.
         assert_eq!(fun(&mut ot, "f1"), ("f11".into(), Some(1)));
+    }
+
+    #[test]
+    fn test_occupied_name_is_numbered() {
+        let mut ot = OverloadTracker::default();
+        ot.occupy("Mode", "operator_bitor");
+        assert_eq!(
+            method(&mut ot, "Mode", "operator_bitor").0,
+            "operator_bitor1"
+        );
+        assert_eq!(
+            method(&mut ot, "Other", "operator_bitor").0,
+            "operator_bitor"
+        );
     }
 
     #[test]

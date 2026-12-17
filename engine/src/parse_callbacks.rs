@@ -9,6 +9,7 @@
 use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 
 use crate::conversion::ConversionTarget;
+use crate::cpp_operators::CppOperator;
 use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace, NamespaceSpellings};
 use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
@@ -17,9 +18,10 @@ use crate::vendored_bindgen::callbacks::{
     DiscoveredItemId, EnumRepresentation, EnumVariantValue, ExceptionSpecification,
     ExceptionSpecifications, Explicitness, InstantiationKind, MemberFunctionTemplateInfo,
     MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
-    OverloadSetMemberKind, RefQualifier, SpecialMemberKind, SpecializedArgument, StandardFunctor,
-    StandardFunctorSpecializationInfo, TemplateMemberFunctionInfo, TypeLayout,
-    UsingDeclarationInfo, VariableLinkage, Visibility,
+    OverloadSetMemberKind, OverloadedOperatorFunction, RefQualifier, SpecialMemberKind,
+    SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
+    TemplateMemberFunctionInfo, TypeLayout, UngeneratedOverloadedOperator, UsingDeclarationInfo,
+    VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{ItemInfo, ItemKind, ParseCallbacks, SourceLocation};
 use crate::{conversion::CppEffectiveName, types::QualifiedName, RebuildDependencyRecorder};
@@ -184,12 +186,12 @@ impl CppOriginalName {
         Self(CALL_OPERATOR.to_string())
     }
 
-    /// The C++ name of a comparison operator, `operator==` and the like.
-    /// bindgen reports one under the identifier it generated it under,
-    /// `operator_eq` and the like, as [`Self::of_call_operator`] says of a
-    /// call operator.
-    pub(crate) fn of_comparison_operator(operator: ComparisonOperator) -> Self {
-        Self(comparison_operator_cpp_name(operator).to_string())
+    /// The C++ name of a comparison or another overloaded operator,
+    /// `operator==`, `operator+` and the like. bindgen reports one under the
+    /// identifier it generated it under, as [`Self::of_call_operator`] says
+    /// of a call operator.
+    pub(crate) fn of_operator(operator: CppOperator) -> Self {
+        Self(operator.cpp_name().to_string())
     }
 
     /// Work out what to call a Rust-side API given a C++-side name.
@@ -655,6 +657,9 @@ pub struct UnindexedParseCallbackResults {
     /// The functions and methods bindgen generated for comparison operators,
     /// with the comparison each is and what a call of it may find.
     comparison_functions: HashMap<DiscoveredItemId, ComparisonFunction>,
+    /// The functions and methods bindgen generated for any other overloaded
+    /// operator, with the operator each is and what a call of it may find.
+    overloaded_operator_functions: HashMap<DiscoveredItemId, OverloadedOperatorFunction>,
     ref_qualifiers: HashMap<DiscoveredItemId, RefQualifier>,
     /// Kept apart from `names`: a variable may share its name with a type in
     /// the same scope, and the index built from `names` answers one item per
@@ -674,6 +679,9 @@ pub struct UnindexedParseCallbackResults {
     /// which bindgen generated nothing for.
     ungenerated_comparison_operators:
         HashMap<DiscoveredItemId, Vec<(ComparisonOperator, Visibility)>>,
+    /// The other overloaded operators each class declares, as a member or a
+    /// friend, which bindgen generated nothing for.
+    ungenerated_overloaded_operators: HashMap<DiscoveredItemId, Vec<UngeneratedOverloadedOperator>>,
     layouts: HashMap<DiscoveredItemId, TypeLayout>,
     /// Keyed by the named, non-inline namespaces the declarations are in,
     /// outermost first, and the name.
@@ -854,6 +862,12 @@ impl UnindexedParseCallbackResults {
             .filter_map(|(id, operators)| Some((self.qualified_name(*id)?, operators.clone())))
             .collect();
 
+        let ungenerated_overloaded_operators = self
+            .ungenerated_overloaded_operators
+            .iter()
+            .filter_map(|(id, operators)| Some((self.qualified_name(*id)?, operators.clone())))
+            .collect();
+
         ParseCallbackResults {
             results: self,
             exception_specifications_are_part_of_the_type,
@@ -869,6 +883,7 @@ impl UnindexedParseCallbackResults {
             conversion_functions,
             call_operators,
             ungenerated_comparison_operators,
+            ungenerated_overloaded_operators,
         }
     }
 
@@ -947,6 +962,7 @@ pub struct ParseCallbackResults {
     conversion_functions: HashMap<QualifiedName, Vec<ConversionFunction>>,
     call_operators: HashMap<QualifiedName, Vec<CallOperator>>,
     ungenerated_comparison_operators: HashMap<QualifiedName, Vec<(ComparisonOperator, Visibility)>>,
+    ungenerated_overloaded_operators: HashMap<QualifiedName, Vec<UngeneratedOverloadedOperator>>,
 }
 
 impl ParseCallbackResults {
@@ -1164,12 +1180,26 @@ impl ParseCallbackResults {
             .is_some_and(|id| self.results.call_operator_methods.contains(&id))
     }
 
-    /// The comparison bindgen generated this function for, if it is a
-    /// comparison operator; `None` for any other function, one C++ itself
-    /// names `operator_eq` included.
-    pub(crate) fn comparison_operator(&self, name: &QualifiedName) -> Option<ComparisonOperator> {
+    /// The operator bindgen generated this function for, if it is a
+    /// comparison or another overloaded operator; `None` for any other
+    /// function, one C++ itself names `operator_eq` included.
+    pub(crate) fn operator(&self, name: &QualifiedName) -> Option<CppOperator> {
         self.comparison_function(name)
-            .map(|function| function.operator)
+            .map(|function| CppOperator::Comparison(function.operator))
+            .or_else(|| {
+                self.overloaded_operator_function(name)
+                    .map(|function| CppOperator::Overloaded(function.operator))
+            })
+    }
+
+    /// What bindgen reported of the overloaded operator other than a
+    /// comparison it generated this function for, if it is one.
+    pub(crate) fn overloaded_operator_function(
+        &self,
+        name: &QualifiedName,
+    ) -> Option<OverloadedOperatorFunction> {
+        self.id_by_name(name)
+            .and_then(|id| self.results.overloaded_operator_functions.get(&id).copied())
     }
 
     /// What bindgen reported of the comparison operator it generated this
@@ -1466,6 +1496,19 @@ impl ParseCallbackResults {
         name: &QualifiedName,
     ) -> &[(ComparisonOperator, Visibility)] {
         self.ungenerated_comparison_operators
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// The overloaded operators other than comparisons a class declares, as
+    /// members or friends, which bindgen generated nothing for, in
+    /// declaration order.
+    pub(crate) fn ungenerated_overloaded_operators(
+        &self,
+        name: &QualifiedName,
+    ) -> &[UngeneratedOverloadedOperator] {
+        self.ungenerated_overloaded_operators
             .get(name)
             .map(Vec::as_slice)
             .unwrap_or_default()
@@ -2004,6 +2047,30 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .entry(parent)
             .or_default()
             .push((operator, visibility));
+    }
+
+    fn denote_overloaded_operator_function(
+        &self,
+        id: DiscoveredItemId,
+        function: OverloadedOperatorFunction,
+    ) {
+        self.results
+            .borrow_mut()
+            .overloaded_operator_functions
+            .insert(id, function);
+    }
+
+    fn denote_ungenerated_overloaded_operator(
+        &self,
+        parent: DiscoveredItemId,
+        operator: UngeneratedOverloadedOperator,
+    ) {
+        self.results
+            .borrow_mut()
+            .ungenerated_overloaded_operators
+            .entry(parent)
+            .or_default()
+            .push(operator);
     }
 
     fn denote_call_operator(&self, parent: DiscoveredItemId, operator: CallOperatorInfo) {

@@ -15,6 +15,7 @@ pub mod function_wrapper;
 mod implicit_constructors;
 mod instantiation_bases;
 mod overload_ambiguity;
+mod overloaded_operators;
 pub use overload_ambiguity::AmbiguousSuperCall;
 mod overload_tracker;
 mod override_inherited;
@@ -73,7 +74,14 @@ use crate::{
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
-use crate::vendored_bindgen::callbacks::{ComparisonOperator, ExceptionSpecification};
+use crate::cpp_operators::{
+    overloaded_operator_cpp_name, overloaded_operator_rust_name, reflected_operator_rust_name,
+    refused_operator, stream_operator_rust_name, CppOperator, OperatorRefusal,
+};
+use crate::vendored_bindgen::callbacks::{
+    ComparisonOperator, ExceptionSpecification, UngeneratedOperatorReason,
+    UngeneratedOverloadedOperator,
+};
 use autocxx_parser::{
     BorrowSource, BorrowSourceMatch, ExternCppType, IncludeCppConfig, ThrowsDesignation,
     UnsafePolicy,
@@ -81,7 +89,8 @@ use autocxx_parser::{
 use function_wrapper::{
     ClosureGlue, ContextGlue, CppExceptionSpecification, CppFunction, CppFunctionBody,
     DeclaredCppType, InexactSignature, MemberSignature, NonMemberComparisonCall,
-    NonMemberComparisonRefusal, TypeConversionPolicy, RECEIVER_ARG_NAME,
+    NonMemberComparisonRefusal, OperatorCall, OperatorReceiver, TypeConversionPolicy,
+    RECEIVER_ARG_NAME,
 };
 use itertools::Itertools;
 use quote::{quote, ToTokens};
@@ -299,7 +308,8 @@ pub struct ArgumentAnalysis {
     /// Whether a `returns_borrow_from!` directive says the reference this
     /// function returns points into this parameter, so the returned reference
     /// takes this one's lifetime and no other parameter's. At most one
-    /// parameter of a function has it.
+    /// parameter of a function has it, but for an overloaded operator given no
+    /// directive, whose every reference parameter has it.
     pub(crate) is_borrow_source: bool,
     pub(crate) deps: HashSet<QualifiedName>,
     pub(crate) requires_unsafe: UnsafetyNeeded,
@@ -785,7 +795,7 @@ pub struct FnAnalyzer<'a> {
     /// The comparison operators whose name a member the class declares
     /// under it already holds, by the function's API name: see
     /// [`Self::build_operator_rust_names`].
-    withheld_comparison_operators: HashSet<QualifiedName>,
+    withheld_operators: HashSet<QualifiedName>,
     /// Set while analysing a form leaving out default arguments which leaves
     /// out every parameter a `callback!` directive pairs, which the directive
     /// is not applied to.
@@ -1003,7 +1013,7 @@ impl<'a> FnAnalyzer<'a> {
             force_wrapper_generation,
             parse_callback_results,
             operator_rust_names: HashMap::new(),
-            withheld_comparison_operators: HashSet::new(),
+            withheld_operators: HashSet::new(),
             analysing_form_without_callback: false,
             bindgen_declarations: signature_check::bindgen_declaration_counts(
                 apis.iter().filter_map(|api| match api {
@@ -1554,7 +1564,8 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// The conversion operators, call operators and comparison operators
-    /// bindgen reported for each ordinary class.
+    /// bindgen reported for each ordinary class, and the operator templates
+    /// it reported for each class or enumeration one takes.
     ///
     /// Only a class which declares them itself, unlike the two maps above: a
     /// conversion operator is reported with the target type the *declaration*
@@ -1566,25 +1577,29 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HashMap<QualifiedName, ReportedOperators> {
         apis.iter()
             .filter_map(|api| match api {
-                Api::Struct { name, .. } => Some(name.name.clone()),
+                Api::Struct { name, .. } | Api::Enum { name, .. } => Some(name.name.clone()),
                 _ => None,
             })
             .filter_map(|owner| {
                 let conversions = parse_callback_results.conversion_functions(&owner);
                 let calls = parse_callback_results.call_operators(&owner);
                 let comparisons = parse_callback_results.ungenerated_comparison_operators(&owner);
-                (!conversions.is_empty() || !calls.is_empty() || !comparisons.is_empty()).then(
-                    || {
-                        (
-                            owner,
-                            ReportedOperators {
-                                conversions: conversions.to_vec(),
-                                calls: calls.to_vec(),
-                                ungenerated_comparisons: comparisons.to_vec(),
-                            },
-                        )
-                    },
-                )
+                let overloaded = parse_callback_results.ungenerated_overloaded_operators(&owner);
+                (!conversions.is_empty()
+                    || !calls.is_empty()
+                    || !comparisons.is_empty()
+                    || !overloaded.is_empty())
+                .then(|| {
+                    (
+                        owner,
+                        ReportedOperators {
+                            conversions: conversions.to_vec(),
+                            calls: calls.to_vec(),
+                            ungenerated_comparisons: comparisons.to_vec(),
+                            ungenerated_overloaded: overloaded.to_vec(),
+                        },
+                    )
+                })
             })
             .collect()
     }
@@ -4114,8 +4129,7 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         self.operator_rust_names.extend(operator_names);
-        self.withheld_comparison_operators
-            .extend(withheld_operators);
+        self.withheld_operators.extend(withheld_operators);
 
         // Every name these members will want, before any of them is numbered.
         // `reserve_ideal_names` ran over the APIs bindgen produced and none of
@@ -4333,7 +4347,8 @@ impl<'a> FnAnalyzer<'a> {
     /// as `conversion_operator` and `conversion_operator1`, with the target
     /// type each one converts to in its own message.
     ///
-    /// Only an ordinary class gets these. A class template's `impl` block is
+    /// Only an ordinary class gets these, and an enumeration a namespace-scope
+    /// operator template takes. A class template's `impl` block is
     /// never generated, and an instantiation is not offered them either:
     /// bindgen spells a conversion operator's target type from the class
     /// template's declaration, so `operator T` for an instantiation would name
@@ -4351,6 +4366,7 @@ impl<'a> FnAnalyzer<'a> {
                 Api::Struct { name, .. } if !self.is_generic_type(&name.name) => {
                     Some(name.name.clone())
                 }
+                Api::Enum { name, .. } => Some(name.name.clone()),
                 _ => None,
             })
             .collect();
@@ -4405,6 +4421,7 @@ impl<'a> FnAnalyzer<'a> {
                 conversions,
                 calls,
                 ungenerated_comparisons,
+                ungenerated_overloaded,
             }) = self.operators.get(&self_ty)
             else {
                 continue;
@@ -4455,6 +4472,25 @@ impl<'a> FnAnalyzer<'a> {
                         ),
                     ),
                 });
+            }
+            for operator in ungenerated_overloaded
+                .iter()
+                .filter(|operator| matches!(operator.visibility, CppVisibility::Public))
+            {
+                notes.push((
+                    self_ty.clone(),
+                    overloaded_operator_rust_name(operator.operator),
+                    ConvertErrorFromCpp::OperatorRefused {
+                        operator: overloaded_operator_cpp_name(operator.operator).to_string(),
+                        reason: match operator.reason {
+                            UngeneratedOperatorReason::Declined => OperatorRefusal::Declined,
+                            UngeneratedOperatorReason::Template
+                            | UngeneratedOperatorReason::ClassTemplateMember => {
+                                OperatorRefusal::Template
+                            }
+                        },
+                    },
+                ));
             }
         }
 
@@ -4547,11 +4583,10 @@ impl<'a> FnAnalyzer<'a> {
         // The names a directive naming this member on its class designates it
         // by: its C++ name, which for a conversion or call operator is not the
         // one bindgen reported.
-        let directive_members: Vec<String> = match (&fun.conversion_target, fun.comparison_operator)
-        {
+        let directive_members: Vec<String> = match (&fun.conversion_target, fun.operator) {
             (Some(target), _) => conversion_names::conversion_function_names(target),
             (None, _) if fun.is_call_operator => vec![CALL_OPERATOR.to_string()],
-            (None, Some(operator)) => vec![comparison_operator_cpp_name(operator).to_string()],
+            (None, Some(operator)) => vec![operator.cpp_name().to_string()],
             (None, None) => vec![diagnostic_name.get_final_item().to_string()],
         };
 
@@ -4612,11 +4647,11 @@ impl<'a> FnAnalyzer<'a> {
         // shift the count of one.
         let cpp_declared_name: Option<String> =
             matches!(fun.provenance, Provenance::Bindgen).then(|| {
-                match (&fun.conversion_target, fun.comparison_operator) {
+                match (&fun.conversion_target, fun.operator) {
                     // bindgen names every conversion function alike.
                     (Some(target), _) => format!("operator {}", target.written),
                     (None, _) if fun.is_call_operator => CALL_OPERATOR.to_string(),
-                    (None, Some(operator)) => comparison_operator_cpp_name(operator).to_string(),
+                    (None, Some(operator)) => operator.cpp_name().to_string(),
                     (None, None) => cpp_original_name.map_or_else(
                         || ideal_rust_name.clone(),
                         |n| n.for_validation().to_string(),
@@ -4875,8 +4910,7 @@ impl<'a> FnAnalyzer<'a> {
         let operator_name = if fun.is_call_operator {
             Some(CppOriginalName::of_call_operator())
         } else {
-            fun.comparison_operator
-                .map(CppOriginalName::of_comparison_operator)
+            fun.operator.map(CppOriginalName::of_operator)
         };
         let documented_name = operator_name.as_ref().or(cpp_original_name);
         // The declaration this is, where C++ declares others of its name in
@@ -5159,25 +5193,52 @@ impl<'a> FnAnalyzer<'a> {
             set_ignore_reason(ConvertErrorFromCpp::RValueRefQualifiedMethod);
         } else if matches!(fun.is_deleted, Some(Explicitness::Deleted)) {
             // bindgen reports an unavailable comparison operator as deleted.
-            set_ignore_reason(if fun.comparison_operator.is_some() {
+            set_ignore_reason(if fun.operator.is_some() {
                 ConvertErrorFromCpp::UnavailableComparisonOperator
             } else {
                 ConvertErrorFromCpp::Deleted
             });
-        } else if fun.comparison_operator.is_some()
-            && self
+        } else if fun.operator.is_some()
+            && (self
                 .parse_callback_results
                 .comparison_function(&name.name)
                 .is_some_and(|function| function.is_consteval)
+                || self
+                    .parse_callback_results
+                    .overloaded_operator_function(&name.name)
+                    .is_some_and(|function| function.is_consteval))
         {
             set_ignore_reason(ConvertErrorFromCpp::ConstevalComparisonOperator);
-        } else if let Some(operator) = fun
-            .comparison_operator
-            .filter(|_| self.withheld_comparison_operators.contains(&name.name))
+        } else if let Some((operator, stem)) = fun
+            .operator
+            .zip(operator_rust_stem(fun))
+            .filter(|_| self.withheld_operators.contains(&name.name))
         {
             set_ignore_reason(ConvertErrorFromCpp::ComparisonOperatorNameTaken {
-                operator: comparison_operator_cpp_name(operator).to_string(),
-                name: comparison_operator_rust_name(operator).to_string(),
+                operator: operator.cpp_name().to_string(),
+                name: stem.to_string(),
+            });
+        } else if let Some((
+            CppFunctionBody::OperatorCall {
+                operator,
+                call: OperatorCall::Withheld(reason),
+                ..
+            },
+            _,
+        )) = &fun.synthetic_cpp
+        {
+            set_ignore_reason(ConvertErrorFromCpp::OperatorWithheld {
+                operator: overloaded_operator_cpp_name(*operator).to_string(),
+                reason: *reason,
+            });
+        } else if let Some((operator, refusal)) = fun
+            .operator
+            .and_then(CppOperator::overloaded)
+            .and_then(|operator| Some((operator, refused_operator(operator)?)))
+        {
+            set_ignore_reason(ConvertErrorFromCpp::OperatorRefused {
+                operator: overloaded_operator_cpp_name(operator).to_string(),
+                reason: refusal,
             });
         } else if let Some((
             CppFunctionBody::NonMemberComparison {
@@ -5204,7 +5265,7 @@ impl<'a> FnAnalyzer<'a> {
                     ConvertErrorFromCpp::ConstevalComparisonOperator
                 }
             });
-        } else if fun.comparison_operator.is_some()
+        } else if fun.operator.and_then(CppOperator::comparison).is_some()
             && param_details.iter().any(|param| {
                 matches!(
                     param.conversion,
@@ -5335,9 +5396,9 @@ impl<'a> FnAnalyzer<'a> {
             ),
             None => None,
         };
-        let underlying_cpp_function_name = match (cpp_original_name, fun.comparison_operator) {
+        let underlying_cpp_function_name = match (cpp_original_name, fun.operator) {
             _ if fun.is_call_operator => CppEffectiveName::of_call_operator(),
-            (_, Some(operator)) => CppEffectiveName::of_comparison_operator(operator),
+            (_, Some(operator)) => CppEffectiveName::of_operator(operator),
             (Some(name), None) => name.to_effective_name(),
             (None, None) => CppEffectiveName::from_function_without_a_reported_cpp_name(&rust_name),
         };
@@ -5509,8 +5570,55 @@ impl<'a> FnAnalyzer<'a> {
                     unbounded_reference_return = true;
                 }
                 BorrowSourceMatch::None => {
-                    if let Some(err) = undirected.clone() {
-                        directive_settles_nothing(err);
+                    // A reference an overloaded operator returns, beside more
+                    // than one reference it takes, is taken to borrow from all
+                    // of them, unless a directive says which: C++ does not
+                    // say, and no operator's convention is binding. A mutable
+                    // one borrows from the mutable ones, which alone C++ hands
+                    // out a mutable reference into without a `const_cast`.
+                    let returns_mutable = return_analysis.was_mutable_reference;
+                    let operands = operand_borrow_sources(&param_details, &params, returns_mutable);
+                    let sources = Some(operands)
+                        .filter(|sources| {
+                            matches!(
+                                undirected,
+                                Some(
+                                    ConvertErrorFromCpp::MultipleInputReferences(_)
+                                        | ConvertErrorFromCpp::MultipleMutableInputReferences(_)
+                                )
+                            ) && fun.operator.and_then(CppOperator::overloaded).is_some()
+                                && !sources.is_empty()
+                                && self
+                                    .borrow_source_on_subclassed_virtual(
+                                        &kind,
+                                        &directive_name_for(&kind, &diagnostic_name),
+                                    )
+                                    .is_none()
+                        })
+                        .and_then(|sources| {
+                            sources
+                                .iter()
+                                .map(|source| {
+                                    resolve_borrow_source(
+                                        source,
+                                        &fun.cpp_param_names,
+                                        &param_details,
+                                        &params,
+                                        &directive_name_for(&kind, &diagnostic_name),
+                                        returns_mutable,
+                                    )
+                                    .ok()
+                                })
+                                .collect::<Option<Vec<usize>>>()
+                        });
+                    match (sources, undirected.clone()) {
+                        (Some(sources), _) => {
+                            for index in sources {
+                                param_details[index].is_borrow_source = true;
+                            }
+                        }
+                        (None, Some(err)) => directive_settles_nothing(err),
+                        (None, None) => {}
                     }
                 }
                 BorrowSourceMatch::Conflict(first, second) => {
@@ -5888,7 +5996,7 @@ impl<'a> FnAnalyzer<'a> {
             // refuses for an immediate function. Our wrapper calls it by name.
             _ if fun.is_consteval => true,
             // And a comparison operator's is `operator==` or the like.
-            _ if fun.comparison_operator.is_some() => true,
+            _ if fun.operator.is_some() => true,
             _ => false,
         };
         // cxx's shim turns only a `std::exception` into an `Err`, and anything
@@ -5947,7 +6055,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => None,
         };
-        let exact_overload_call = if !(overloaded || fun.comparison_operator.is_some())
+        let exact_overload_call = if !(overloaded || fun.operator.is_some())
             || fun.is_call_operator
             || fun.conversion_target.is_some()
             // Its address may not be taken.
@@ -6070,17 +6178,21 @@ impl<'a> FnAnalyzer<'a> {
             // A member comparison operator which cannot be called through a
             // pointer of its type is called by name, which only a class
             // declaring no other of its kind selects it by.
-            if fun.comparison_operator.is_some()
+            if fun.operator.is_some()
                 && fun.synthetic_cpp.is_none()
                 && exact_overload_call.is_none()
                 && overloaded
             {
-                set_ignore_reason(ConvertErrorFromCpp::ComparisonOperatorInexact(
-                    member_signature.as_ref().err().map_or_else(
-                        || "its address may not be taken".to_string(),
-                        ToString::to_string,
-                    ),
-                ));
+                let inexact = member_signature.as_ref().err().map_or_else(
+                    || "its address may not be taken".to_string(),
+                    ToString::to_string,
+                );
+                set_ignore_reason(match fun.operator {
+                    Some(CppOperator::Overloaded(_)) => {
+                        ConvertErrorFromCpp::OperatorInexact(inexact)
+                    }
+                    _ => ConvertErrorFromCpp::ComparisonOperatorInexact(inexact),
+                });
             }
             let mut synthetic_cpp = fun
                 .synthetic_cpp
@@ -6107,6 +6219,27 @@ impl<'a> FnAnalyzer<'a> {
                     Err(inexact) => set_ignore_reason(
                         ConvertErrorFromCpp::ComparisonOperatorInexact(inexact.to_string()),
                     ),
+                }
+            }
+            if let Some((
+                CppFunctionBody::OperatorCall {
+                    call:
+                        OperatorCall::Named {
+                            signature: signature @ None,
+                            ..
+                        },
+                    ..
+                },
+                _,
+            )) = &mut synthetic_cpp
+            {
+                match &member_signature {
+                    Ok(exact) => *signature = Some(Box::new(exact.clone())),
+                    Err(inexact) => {
+                        set_ignore_reason(ConvertErrorFromCpp::OperatorInexact(
+                            inexact.to_string(),
+                        ));
+                    }
                 }
             }
             // The pointer's type is this function's own, as converted here.
@@ -6429,8 +6562,7 @@ impl<'a> FnAnalyzer<'a> {
     /// namespace's free functions: a reservation anywhere else moves a
     /// suffix there by a number.
     fn reserve_ideal_names(&mut self, apis: &ApiVec<PodPhase>) {
-        (self.operator_rust_names, self.withheld_comparison_operators) =
-            Self::build_operator_rust_names(apis);
+        (self.operator_rust_names, self.withheld_operators) = Self::build_operator_rust_names(apis);
         for api in apis.iter() {
             if let Api::Function { name, fun, .. } = api {
                 let bare = self.ideal_rust_name_of(name, fun);
@@ -6482,6 +6614,26 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
         }
+        // An enumerator is an associated item of its enumeration's type,
+        // which an operator's note on the enumeration must not be named as.
+        for api in apis.iter() {
+            if let Api::Enum { name, item } = api {
+                let enumerators: Vec<String> = item
+                    .enumerators()
+                    .into_iter()
+                    .chain(&item.aliases)
+                    .map(ToString::to_string)
+                    .collect();
+                let type_scope = name.name.get_final_item().to_string();
+                let tracker = self
+                    .overload_trackers_by_mod
+                    .entry(name.name.get_namespace().clone())
+                    .or_default();
+                for enumerator in enumerators {
+                    tracker.occupy(&type_scope, &enumerator);
+                }
+            }
+        }
     }
 
     /// The name each conversion function, call operator and comparison
@@ -6512,10 +6664,8 @@ impl<'a> FnAnalyzer<'a> {
     ) -> (HashMap<QualifiedName, String>, HashSet<QualifiedName>) {
         let mut targets: HashMap<QualifiedName, Vec<(&QualifiedName, &str)>> = HashMap::new();
         let mut calls: HashMap<QualifiedName, Vec<&QualifiedName>> = HashMap::new();
-        let mut comparisons: HashMap<
-            QualifiedName,
-            Vec<(&QualifiedName, ComparisonOperator, bool)>,
-        > = HashMap::new();
+        let mut comparisons: HashMap<QualifiedName, Vec<(&QualifiedName, &'static str, bool)>> =
+            HashMap::new();
         // Each name the class's other members request, in declaration order.
         let mut requests: HashMap<QualifiedName, Vec<String>> = HashMap::new();
         let mut bases: HashMap<&QualifiedName, &HashSet<QualifiedName>> = HashMap::new();
@@ -6531,13 +6681,12 @@ impl<'a> FnAnalyzer<'a> {
             let Some(class) = signature_check::receiver_class(fun) else {
                 continue;
             };
-            let is_operator = fun.conversion_target.is_some()
-                || fun.is_call_operator
-                || fun.comparison_operator.is_some();
+            let is_operator =
+                fun.conversion_target.is_some() || fun.is_call_operator || fun.operator.is_some();
             if is_operator && !matches!(fun.cpp_vis, CppVisibility::Public) {
                 continue;
             }
-            match (&fun.conversion_target, fun.comparison_operator) {
+            match (&fun.conversion_target, fun.operator) {
                 (Some(target), _) => targets
                     .entry(class)
                     .or_default()
@@ -6545,9 +6694,9 @@ impl<'a> FnAnalyzer<'a> {
                 (None, _) if fun.is_call_operator => {
                     calls.entry(class).or_default().push(&name.name);
                 }
-                (None, Some(operator)) => comparisons.entry(class).or_default().push((
+                (None, Some(_)) => comparisons.entry(class).or_default().push((
                     &name.name,
-                    operator,
+                    operator_rust_stem(fun).unwrap_or_default(),
                     matches!(fun.provenance, Provenance::Bindgen),
                 )),
                 (None, None) => {
@@ -6607,8 +6756,7 @@ impl<'a> FnAnalyzer<'a> {
             // The members first, in declaration order, then the operators
             // declared outside the class.
             functions.sort_by_key(|(_, _, is_member)| !is_member);
-            for (function, operator, _) in functions {
-                let stem = comparison_operator_rust_name(operator);
+            for (function, stem, _) in functions {
                 if declared.contains(stem) {
                     withheld.insert(function.clone());
                 }
@@ -6626,7 +6774,7 @@ impl<'a> FnAnalyzer<'a> {
             Some(operator_name)
                 if fun.conversion_target.is_some()
                     || fun.is_call_operator
-                    || fun.comparison_operator.is_some() =>
+                    || fun.operator.is_some() =>
             {
                 operator_name.clone()
             }
@@ -6636,11 +6784,11 @@ impl<'a> FnAnalyzer<'a> {
                 ideal_rust_name(fun.ident.to_string(), name.cpp_name_if_present())
             }
             None if fun.is_call_operator => CALL_OPERATOR_RUST_NAME.to_string(),
-            None => match (&fun.conversion_target, fun.comparison_operator) {
+            None => match (&fun.conversion_target, fun.operator) {
                 (Some(target), _) => conversion_names::conversion_names([target.written.as_str()])
                     .swap_remove(target.written.as_str())
                     .expect("a name for every target"),
-                (None, Some(operator)) => comparison_operator_rust_name(operator).to_string(),
+                (None, Some(_)) => operator_rust_stem(fun).unwrap_or_default().to_string(),
                 (None, None) => ideal_rust_name(fun.ident.to_string(), name.cpp_name_if_present()),
             },
             _ => ideal_rust_name(fun.ident.to_string(), name.cpp_name_if_present()),
@@ -8428,7 +8576,8 @@ impl<'a> FnAnalyzer<'a> {
             .collect();
         // C++ may have deleted some of the special members it declared for
         // `= default`. Withdraw those before we consider what to synthesize.
-        let mut apis = discard_deleted_defaulted_members(apis, &all_items_found);
+        let apis = discard_deleted_defaulted_members(apis, &all_items_found);
+        let mut apis = overloaded_operators::withhold_uncopyable_receivers(apis, &all_items_found);
         // Filled in by the destructor case below, and read by the pass which
         // annotates each struct, so that codegen can assert what we assumed.
         let mut omitted_trivial_destructors: HashSet<QualifiedName> = HashSet::new();
@@ -8613,7 +8762,7 @@ impl<'a> FnAnalyzer<'a> {
                         is_final: false,
                         conversion_target: None,
                         is_call_operator: false,
-                        comparison_operator: None,
+                        operator: None,
                         default_calling_convention: true,
                         defaulted_parameters: 0,
                         cpp_param_names: Vec::new(),
@@ -9079,7 +9228,7 @@ fn function_value_member(
         is_final: false,
         conversion_target: None,
         is_call_operator: false,
-        comparison_operator: None,
+        operator: None,
         default_calling_convention: true,
         defaulted_parameters: 0,
         cpp_param_names: Vec::new(),
@@ -9136,7 +9285,7 @@ fn function_value_from_pointer(
         is_final: false,
         conversion_target: None,
         is_call_operator: false,
-        comparison_operator: None,
+        operator: None,
         default_calling_convention: true,
         defaulted_parameters: 0,
         cpp_param_names: Vec::new(),
@@ -9312,8 +9461,10 @@ fn template_member_function(
         is_final: false,
         conversion_target,
         is_call_operator: matches!(operator, Some(TemplateMemberOperator::Call)),
-        comparison_operator: match operator {
-            Some(TemplateMemberOperator::Comparison(operator)) => Some(*operator),
+        operator: match operator {
+            Some(TemplateMemberOperator::Comparison(operator)) => {
+                Some(CppOperator::Comparison(*operator))
+            }
             _ => None,
         },
         default_calling_convention: true,
@@ -9360,7 +9511,7 @@ fn template_member_cpp_name(
     match &member.operator {
         Some(TemplateMemberOperator::Call) => CppEffectiveName::of_call_operator(),
         Some(TemplateMemberOperator::Comparison(operator)) => {
-            CppEffectiveName::of_comparison_operator(*operator)
+            CppEffectiveName::of_operator(CppOperator::Comparison(*operator))
         }
         Some(TemplateMemberOperator::Conversion {
             canonical_target_type: Some(target),
@@ -9597,8 +9748,8 @@ fn import_member_into(
     );
     let method = if fun.is_call_operator {
         CppEffectiveName::of_call_operator()
-    } else if let Some(operator) = fun.comparison_operator {
-        CppEffectiveName::of_comparison_operator(operator)
+    } else if let Some(operator) = fun.operator {
+        CppEffectiveName::of_operator(operator)
     } else if let Some(target) = fun
         .conversion_target
         .as_ref()
@@ -9620,6 +9771,16 @@ fn import_member_into(
     // member of the importer either.
     fun.virtualness = None;
     fun.special_member = None;
+    // A postfix operator is called with the `int` its parameters no longer
+    // list, and one withheld stays withheld.
+    if let Some((CppFunctionBody::OperatorCall { call, .. }, _)) = &mut fun.synthetic_cpp {
+        if let OperatorCall::Member { base } = call {
+            *base = through_base.map(|(_, base_cpp_spelling, receiver_mutability, _)| {
+                (base_cpp_spelling.to_string(), *receiver_mutability)
+            });
+        }
+        return (name, Box::new(fun));
+    }
     fun.synthetic_cpp = Some((
         match through_base {
             Some((base, base_cpp_spelling, receiver_mutability, BaseCall::ByName)) => {
@@ -9698,8 +9859,11 @@ fn operator_override_refusal(fun: &FuncToConvert) -> Option<ConvertErrorFromCpp>
         Some(ConvertErrorFromCpp::OverrideOfConversionOperator)
     } else if fun.is_call_operator {
         Some(ConvertErrorFromCpp::OverrideOfCallOperator)
-    } else if fun.comparison_operator.is_some() {
-        Some(ConvertErrorFromCpp::OverrideOfComparisonOperator)
+    } else if let Some(operator) = fun.operator {
+        Some(match operator {
+            CppOperator::Comparison(_) => ConvertErrorFromCpp::OverrideOfComparisonOperator,
+            CppOperator::Overloaded(_) => ConvertErrorFromCpp::OverrideOfOperator,
+        })
     } else {
         // An override would receive or return the callable itself, which
         // crosses only into and out of calls Rust makes.
@@ -9770,7 +9934,7 @@ fn names_given_to(requested: &[String]) -> HashSet<String> {
 /// `operator_conversion`, and a using-declaration spells either by its C++
 /// name.
 fn using_declaration_names(declared: &str, name: &ApiName, fun: &FuncToConvert) -> bool {
-    match (&fun.conversion_target, fun.comparison_operator) {
+    match (&fun.conversion_target, fun.operator) {
         (Some(target), _) => {
             let declared = conversion_names::compact(declared);
             conversion_names::conversion_function_names(target)
@@ -9778,7 +9942,7 @@ fn using_declaration_names(declared: &str, name: &ApiName, fun: &FuncToConvert) 
                 .any(|own| conversion_names::compact(own) == declared)
         }
         (None, _) if fun.is_call_operator => declared == CALL_OPERATOR,
-        (None, Some(operator)) => declared == comparison_operator_cpp_name(operator),
+        (None, Some(operator)) => declared == operator.cpp_name(),
         (None, None) => declared == name.cpp_name().to_string_for_cpp_generation(),
     }
 }
@@ -9788,6 +9952,54 @@ const CALL_OPERATOR_RUST_NAME: &str = "call";
 
 /// The name the note on a class which declares `operator<=>` is made under.
 const THREE_WAY_COMPARISON_RUST_NAME: &str = "operator_cmp";
+
+/// Each parameter taken by reference, or by mutable reference where
+/// `mutable_only`, as a borrow source naming it: the receiver, and the others
+/// by position. The slot a value is returned into is none.
+fn operand_borrow_sources(
+    param_details: &[ArgumentAnalysis],
+    params: &Punctuated<FnArg, Comma>,
+    mutable_only: bool,
+) -> Vec<BorrowSource> {
+    let mut position = 0;
+    let mut sources = Vec::new();
+    for (pd, _) in param_details.iter().zip(params.iter()) {
+        let borrowed = pd.has_lifetime && (pd.is_mutable_reference || !mutable_only);
+        if pd.self_type.is_some() {
+            if borrowed {
+                sources.push(BorrowSource::Receiver);
+            }
+        } else if !pd.is_placement_return_destination {
+            if borrowed {
+                sources.push(BorrowSource::Position(position));
+            }
+            position += 1;
+        }
+    }
+    sources
+}
+
+/// The name an operator bindgen named for its operator asks for, before it
+/// is numbered: a comparison's for the comparison, and another overloaded
+/// operator's for the operator and for which operand the method's receiver
+/// stands for. `None` for any other function.
+fn operator_rust_stem(fun: &FuncToConvert) -> Option<&'static str> {
+    Some(match fun.operator? {
+        CppOperator::Comparison(operator) => comparison_operator_rust_name(operator),
+        CppOperator::Overloaded(operator) => {
+            let receiver = match &fun.synthetic_cpp {
+                Some((CppFunctionBody::OperatorCall { receiver, .. }, _)) => *receiver,
+                _ => OperatorReceiver::First,
+            };
+            match receiver {
+                OperatorReceiver::First => None,
+                OperatorReceiver::Second => reflected_operator_rust_name(operator),
+                OperatorReceiver::Streamed => stream_operator_rust_name(operator),
+            }
+            .unwrap_or_else(|| overloaded_operator_rust_name(operator))
+        }
+    })
+}
 
 /// The Rust name a comparison operator asks for: the name bindgen generates
 /// it under.
@@ -9811,6 +10023,8 @@ struct ReportedOperators {
     /// The comparison operators bindgen generated nothing for, with their
     /// access.
     ungenerated_comparisons: Vec<(ComparisonOperator, CppVisibility)>,
+    /// The other overloaded operators bindgen generated nothing for.
+    ungenerated_overloaded: Vec<UngeneratedOverloadedOperator>,
 }
 
 /// The doc comment on a conversion operator's binding, which says which C++
@@ -10468,13 +10682,22 @@ fn resolve_borrow_source(
                 parameter: source.to_string(),
             })?,
         BorrowSource::Named(name) => {
-            let index = find_named_parameter(
-                name,
-                cpp_names,
-                param_details,
-                declared().map(|(index, _)| index),
-            )
-            .ok_or_else(not_a_parameter)?;
+            // The receiver of a method made of a non-member operator keeps the
+            // name C++ gave that operand.
+            let receiver = param_details
+                .iter()
+                .position(|pd| pd.self_type.is_some())
+                .filter(|index| cpp_names.get(*index).and_then(Option::as_deref) == Some(name));
+            let index = receiver
+                .or_else(|| {
+                    find_named_parameter(
+                        name,
+                        cpp_names,
+                        param_details,
+                        declared().map(|(index, _)| index),
+                    )
+                })
+                .ok_or_else(not_a_parameter)?;
             (index, (&param_details[index], &params[index]))
         }
         BorrowSource::Position(position) => {

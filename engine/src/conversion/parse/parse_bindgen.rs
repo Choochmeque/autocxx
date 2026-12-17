@@ -507,6 +507,7 @@ impl<'a> ParseBindgen<'a> {
                         },
                         underlying,
                         layout: self.parse_callback_results.get_layout(&name.name),
+                        aliases: Vec::new(),
                     };
                     self.push_enum(name, item);
                     return Ok(());
@@ -563,6 +564,7 @@ impl<'a> ParseBindgen<'a> {
                     shape: EnumShape::Rust(e.clone().into()),
                     underlying: self.enum_underlying(&name)?,
                     layout: self.parse_callback_results.get_layout(&name.name),
+                    aliases: impls.constants.get(&e.ident).cloned().unwrap_or_default(),
                 };
                 self.push_enum(name, item);
                 Ok(())
@@ -784,7 +786,8 @@ impl<'a> ParseBindgen<'a> {
 #[derive(Default)]
 struct ImplFacts {
     /// The associated constants of each type, in the order bindgen wrote them:
-    /// a newtype enum's enumerators, aliases included.
+    /// a newtype enum's enumerators, aliases included, and a Rust enum's
+    /// aliases.
     constants: HashMap<Ident, Vec<Ident>>,
     /// The types bindgen implements the bitwise operators for, which is what
     /// it writes for a bitfield enum.

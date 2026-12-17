@@ -6,9 +6,10 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::cpp_operators::CppOperator;
 use crate::vendored_bindgen::callbacks::{
-    ComparisonOperator, Deprecation, ExceptionSpecification, Explicitness,
-    MethodKind as CppMethodKind, SpecialMemberKind, StandardFunctor, TypeLayout, Virtualness,
+    Deprecation, ExceptionSpecification, Explicitness, MethodKind as CppMethodKind,
+    SpecialMemberKind, StandardFunctor, TypeLayout, Virtualness,
 };
 
 use syn::{
@@ -495,6 +496,11 @@ pub struct EnumDefinition {
     /// The size and alignment bindgen laid the enum out to, where it reported
     /// them.
     pub(crate) layout: Option<TypeLayout>,
+    /// The associated constants bindgen writes beside a Rust enum, one for
+    /// each enumerator repeating an earlier one's value: names in the type's
+    /// scope which are no variant. Empty for a newtype, whose constants are
+    /// its enumerators.
+    pub(crate) aliases: Vec<syn::Ident>,
 }
 
 /// The Rust rendering bindgen chose for an enum by its `enum_style!`.
@@ -589,6 +595,7 @@ impl From<syn::ItemEnum> for EnumDefinition {
             shape: EnumShape::Rust(item.into()),
             underlying: EnumUnderlying::Integer(EnumRepr::I32),
             layout: None,
+            aliases: Vec::new(),
         }
     }
 }
@@ -2033,12 +2040,12 @@ pub struct FuncToConvert {
     /// Whether this is a call operator, which bindgen names `operator_call`
     /// for want of an identifier to name it by.
     pub(crate) is_call_operator: bool,
-    /// For a comparison operator, which comparison it is: bindgen names each
-    /// for its comparison, `operator_eq` for `operator==`, which C++ may name
-    /// a function too. A non-member one is a method of the class its first
-    /// parameter is by the time functions are analyzed. `None` for every other
-    /// function.
-    pub(crate) comparison_operator: Option<ComparisonOperator>,
+    /// For a comparison operator or another overloaded operator bindgen
+    /// generated under a reserved name, which operator it is: bindgen names
+    /// each for its operator, which C++ may name a function too. A non-member
+    /// one is a method of the class one of its operands is by the time
+    /// functions are analyzed. `None` for every other function.
+    pub(crate) operator: Option<CppOperator>,
     /// Whether it has the target's default calling convention for its kind,
     /// which a pointer to it declared without one can hold.
     pub(crate) default_calling_convention: bool,

@@ -36,12 +36,13 @@ use syn::{
 /// 4) If we're using `CppRef<'a, T>` as a param or return type
 /// 5) a `returns_borrow_from!` directive named the parameter the return
 ///    borrows from, which has to be written down: elision would otherwise pick
-///    the receiver, and pick it silently.
+///    the receiver, and pick it silently. An overloaded operator taking several
+///    references and given no directive has all of them marked instead.
 /// 6) the returned reference has no input to borrow from (`unbounded_return`),
 ///    so its lifetime is a parameter of its own which no input carries.
 ///
-/// Case 5 is also the only one where a single parameter is annotated rather
-/// than all of them, and case 6 annotates none. Everywhere else every reference
+/// Case 5 is also the only one where the marked parameters alone are
+/// annotated rather than all of them, and case 6 annotates none. Everywhere else every reference
 /// parameter gets `'a`, which is sound because such a function has exactly one
 /// of them (see `NoInputReference` and `MultipleInputReferences` in
 /// `analysis::fun`).
@@ -83,19 +84,20 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
     // The parameter a `returns_borrow_from!` directive named: its identifier,
     // and whether it is the receiver, which goes into a signature under
     // several spellings that `param_is_borrow_source` knows how to read.
-    let borrow_source = param_details
+    let borrow_sources: Vec<BorrowSource> = param_details
         .iter()
-        .find(|pd| pd.is_borrow_source)
+        .filter(|pd| pd.is_borrow_source)
         .map(|pd| BorrowSource {
             name: pd.name.clone(),
             is_receiver: pd.self_type.is_some(),
-        });
+        })
+        .collect();
     if !(has_mutable_receiver
         || hits_1024_bug
         || returning_impl_with_a_reference_param
         || return_type_is_cppref
         || any_param_is_cppref
-        || borrow_source.is_some()
+        || !borrow_sources.is_empty()
         || unbounded_return)
     {
         return (None, params, ret_type);
@@ -149,10 +151,10 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
                 // Where the user said which parameter the result borrows from,
                 // that one alone carries the lifetime; the rest keep the fresh
                 // elided lifetimes Rust gives them.
-                let is_the_source = borrow_source
-                    .as_ref()
-                    .is_some_and(|source| param_is_borrow_source(param, source));
-                if borrow_source.is_some() && !is_the_source {
+                let is_the_source = borrow_sources
+                    .iter()
+                    .any(|source| param_is_borrow_source(param, source));
+                if !borrow_sources.is_empty() && !is_the_source {
                     continue;
                 }
                 // A receiver written `&self` prints from its own tokens rather
@@ -185,17 +187,18 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
                     sources_annotated += 1;
                 }
             }
-            if borrow_source.is_some() {
+            if !borrow_sources.is_empty() {
                 // An autocxx bug, not a user error: the analysis promised this
-                // signature a borrow source, so exactly one parameter here has
-                // to carry `'a`. A rename of the receiver, a reordering, or a
-                // parameter shape none of the arms above annotate must break
-                // here, loudly, rather than ship the lying signature.
+                // signature its borrow sources, so exactly that many
+                // parameters here have to carry `'a`. A rename of the
+                // receiver, a reordering, or a parameter shape none of the
+                // arms above annotate must break here, loudly, rather than
+                // ship the lying signature.
                 assert_eq!(
                     sources_annotated,
-                    1,
-                    "returns_borrow_from: the parameter promised as the borrow \
-                     source was not annotated with 'a exactly once in `fn ({})`",
+                    borrow_sources.len(),
+                    "returns_borrow_from: the parameters promised as borrow \
+                     sources were not each annotated with 'a once in `fn ({})`",
                     params.to_token_stream()
                 );
             }
