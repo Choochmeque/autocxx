@@ -382,7 +382,7 @@ fn member_accessors(
         ),
         name: ApiName::new_from_qualified_name_and_cpp_name(
             name.name,
-            Some(CppOriginalName::from_data_member_name(&member.cpp_name)),
+            Some(CppOriginalName::from_data_member_name(&member.rust_name)),
         ),
         analysis: (),
     }];
@@ -536,7 +536,7 @@ fn holder_getter(
     let name = match member {
         Some(member) => ApiName::new_from_qualified_name_and_cpp_name(
             name.name,
-            Some(CppOriginalName::from_data_member_name(&member.cpp_name)),
+            Some(CppOriginalName::from_data_member_name(&member.rust_name)),
         ),
         None => name,
     };
@@ -703,7 +703,7 @@ fn member_function_pointer_accessors(
         ),
         name: ApiName::new_from_qualified_name_and_cpp_name(
             name.name,
-            Some(CppOriginalName::from_data_member_name(&member.cpp_name)),
+            Some(CppOriginalName::from_data_member_name(&member.rust_name)),
         ),
         analysis: (),
     }];

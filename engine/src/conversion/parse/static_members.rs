@@ -24,12 +24,14 @@ use crate::{
         ConvertErrorFromCpp,
     },
     parse_callbacks::TemplateStaticDataMember,
-    types::{make_ident, QualifiedName},
+    types::{make_ident, validate_str_ok_for_rust, QualifiedName},
     ParseCallbackResults,
 };
 
 use super::parse_foreign_mod::{analyze_static, refuse_unrepresentable_variable};
-use crate::conversion::analysis::field_accessors::{setter_name_clash, withheld_setter_text};
+use crate::conversion::analysis::field_accessors::{
+    has_member, setter_name_clash, withheld_setter_text,
+};
 
 /// What the API presenting a static data member as part of its class is named
 /// after: `<generated>_autocxx_static`.
@@ -83,6 +85,7 @@ pub fn static_member_api(
         ty: Box::new(ty.clone().into()),
         mutable: !facts.is_const,
         withheld_setter,
+        rust_name: member_rust_name(&facts.class, &facts.cpp_name, results),
     });
     let refuse = |err| UnanalyzedApi::IgnoredItem {
         name: name.clone(),
@@ -113,6 +116,27 @@ pub fn static_member_api(
         },
         Err(err) => refuse(err),
     })
+}
+
+/// The Rust name of the associated constant or getter of `class`'s member
+/// `cpp_name`: its own, or for a Rust keyword, the name with `_` appended as a
+/// method's is, numbered where that is the name of another member of `class`.
+fn member_rust_name(
+    class: &QualifiedName,
+    cpp_name: &str,
+    results: &ParseCallbackResults,
+) -> String {
+    if validate_str_ok_for_rust(cpp_name).is_ok() {
+        return cpp_name.to_string();
+    }
+    let escape = format!("{cpp_name}_");
+    let mut name = escape.clone();
+    let mut n = 0;
+    while has_member(class, &name, results) {
+        n += 1;
+        name = format!("{escape}{n}");
+    }
+    name
 }
 
 /// The C++ type of a static data member reached through accessors, as
@@ -227,6 +251,7 @@ fn instantiation_static_member<P: AnalysisPhase>(
                     results,
                 )
                 .map(|clash| withheld_setter_text(class, &clash)),
+                rust_name: member_rust_name(template, &member.cpp_name, results),
             })),
         },
         Err(err) => Api::IgnoredItem {

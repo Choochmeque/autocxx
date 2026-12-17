@@ -402,7 +402,7 @@ pub fn setter_name_clash(
 /// that name: a member function, member function template or using-declaration
 /// of its own or of a base, or a data member of its own, static or not, whose
 /// getter is one.
-fn has_member(
+pub fn has_member(
     class: &QualifiedName,
     name: &str,
     parse_callback_results: &ParseCallbackResults,

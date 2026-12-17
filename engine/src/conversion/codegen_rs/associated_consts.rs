@@ -15,7 +15,7 @@ use syn::{
 use crate::{
     conversion::{api::StaticMember, type_helpers::strip_const_markers},
     minisyn::ItemConst,
-    types::{make_ident, validate_str_ok_for_rust},
+    types::make_ident,
 };
 
 use super::{utils::find_output_mod_root, ImplBlockDetails};
@@ -35,17 +35,20 @@ pub(super) fn associated_const(member: &StaticMember, const_item: &ItemConst) ->
     }
     .visit_type_mut(&mut ty);
     let value = find_output_mod_root(ns).chain(member.generated.get_bindgen_path_idents());
-    // As a method named after a keyword is: `type` becomes `type_`.
-    let ident = if validate_str_ok_for_rust(&member.cpp_name).is_ok() {
-        make_ident(&member.cpp_name)
-    } else {
-        make_ident(format!("{}_", member.cpp_name))
-    };
-    let doc = format!(
-        "The C++ static data member `{}::{}`.",
+    let ident = make_ident(&member.rust_name);
+    let cpp_name = format!(
+        "{}::{}",
         member.class.to_cpp_name_for_diagnostics(),
         member.cpp_name
     );
+    let doc = if member.rust_name == member.cpp_name {
+        format!("The C++ static data member `{cpp_name}`.")
+    } else {
+        format!(
+            "The C++ static data member `{cpp_name}`, named `{}` because `{}` is a Rust keyword.",
+            member.rust_name, member.cpp_name
+        )
+    };
     let class = member.class.get_final_ident();
     ImplBlockDetails {
         item: parse_quote! {

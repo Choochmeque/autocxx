@@ -1984,6 +1984,8 @@ pub struct StaticMember {
     pub mutable: bool,
     /// Why a member C++ may assign has no setter: its name is taken.
     pub withheld_setter: Option<String>,
+    /// The name its associated constant or getter takes in Rust.
+    pub rust_name: String,
 }
 
 /// A C++ function for which we need to generate bindings, but haven't
