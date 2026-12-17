@@ -1474,12 +1474,28 @@ pub fn fatal_attr_besides_a_dropped_parameter(
         // an opaque blob and `InvalidIdentError::BindgenOpaqueType` speaks
         // for it instead.)
         Some(ConvertErrorFromCpp::UnsupportedStdFunction)
-    } else if !matches!(
-        callback_results.get_cpp_visibility(name),
-        CppVisibility::Public
-    ) {
+    } else if !is_accessible(callback_results, name) {
         Some(ConvertErrorFromCpp::NonPublicNestedType)
     } else {
         None
     }
+}
+
+/// Whether `name` and every class enclosing it are public, so that generated
+/// C++ can name it: a public member of a private class is as far out of reach
+/// as the class.
+pub fn is_accessible(callback_results: &ParseCallbackResults, name: &QualifiedName) -> bool {
+    let public = |name: &QualifiedName| {
+        matches!(
+            callback_results.get_cpp_visibility(name),
+            CppVisibility::Public
+        )
+    };
+    public(name)
+        && callback_results
+            .get_original_name(name)
+            .is_none_or(|cpp_name| {
+                enclosing_scopes(name.get_namespace(), cpp_name.for_original_name_map())
+                    .all(|scope| public(&scope))
+            })
 }

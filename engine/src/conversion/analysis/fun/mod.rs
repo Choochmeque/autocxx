@@ -28,6 +28,7 @@ pub use signature_check::{
 
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::generated_names;
+use crate::conversion::is_accessible;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use crate::vendored_bindgen::callbacks::{
     Explicitness, MethodKind as CppMethodKind, SpecialMemberKind, Virtualness,
@@ -5021,6 +5022,11 @@ impl<'a> FnAnalyzer<'a> {
             CppVisibility::Protected => false,
             CppVisibility::Public => true,
         };
+        if let FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } = &kind {
+            if !is_accessible(self.parse_callback_results, impl_for) {
+                set_ignore_reason(ConvertErrorFromCpp::NonPublicNestedType);
+            }
+        }
         if fun.variadic {
             set_ignore_reason(ConvertErrorFromCpp::Variadic);
         }
