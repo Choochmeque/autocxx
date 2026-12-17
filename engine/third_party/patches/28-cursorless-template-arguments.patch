@@ -47,6 +47,12 @@ as it already is in `from_ty`, so the count stays short and the instantiation is
 still abandoned - which is the existing treatment of const-value arguments a few
 lines above.
 
+An argument written under a namespace, `holder<T, q::pair<T, U>>`, puts a
+`NamespaceRef` cursor before the `TemplateRef` of `pair`. The walk took a cursor
+it did not know for a non-type argument and abandoned the instantiation, to the
+same bare-declaration result. A namespace reference only qualifies the argument
+after it, so the walk now passes over it.
+
 Addresses the bug reported as rust-lang/rust-bindgen#3161.
 
 --- a/ir/context.rs
@@ -82,10 +88,23 @@ Addresses the bug reported as rust-lang/rust-bindgen#3161.
                      args.push(ty);
                  }
                  clang_sys::CXCursor_TemplateRef => {
-@@ -1789,6 +1806,37 @@
+@@ -1766,6 +1783,10 @@
+                         args.push(sub_id.as_type_id_unchecked());
+                     }
+                 }
++                // A namespace qualifies the argument written after it, so
++                // `q::P<K, V>` reaches here as `NamespaceRef` before the
++                // `TemplateRef` of `P`; it is no argument of its own.
++                clang_sys::CXCursor_NamespaceRef => {}
+                 _ => {
+                     warn!(
+                         "Found template arg cursor we can't handle: {child:?}"
+@@ -1787,6 +1808,37 @@
+                  bindgen can't handle this kind of template instantiation!"
+             );
              return None;
-         }
- 
++        }
++
 +        args.reverse();
 +
 +        if args.len() != num_expected_args {
@@ -115,12 +134,10 @@ Addresses the bug reported as rust-lang/rust-bindgen#3161.
 +                    })
 +                })
 +                .collect();
-+        }
-+
+         }
+ 
          if args.len() != num_expected_args {
-             warn!(
-                 "Found a template with an unexpected number of template \
-@@ -1796,8 +1844,6 @@
+@@ -1796,8 +1848,6 @@
              );
              return None;
          }
@@ -131,7 +148,7 @@ Addresses the bug reported as rust-lang/rust-bindgen#3161.
          );
 --- a/ir/template.rs
 +++ b/ir/template.rs
-@@ -212,6 +212,33 @@
+@@ -219,6 +219,33 @@
          &self.args[..]
      }
  
@@ -165,7 +182,7 @@ Addresses the bug reported as rust-lang/rust-bindgen#3161.
      /// Parse a `TemplateInstantiation` from a clang `Type`.
      pub(crate) fn from_ty(
          ty: &clang::Type,
-@@ -219,24 +246,10 @@
+@@ -226,24 +253,10 @@
      ) -> Option<TemplateInstantiation> {
          use clang_sys::*;
  
