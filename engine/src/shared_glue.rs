@@ -20,9 +20,8 @@
 use indexmap::map::IndexMap;
 use std::fmt::Write as _;
 use syn::{
-    parse::{ParseStream, Parser},
     Attribute, Expr, FnArg, ForeignItem, GenericArgument, Item, ItemMod, ItemType, Lit, Meta,
-    PathArguments, ReceiverKind, Signature, Token, Type, UseTree, Visibility,
+    PathArguments, ReceiverKind, Signature, Type, UseTree,
 };
 
 /// The bridge impls whose C++ support cxx names after the C++ type.
@@ -620,18 +619,6 @@ fn declared_type(foreign: &ForeignItem) -> Option<(String, Vec<Attribute>, Optio
 fn declared_fn(foreign: &ForeignItem) -> Option<(Vec<Attribute>, Signature)> {
     match foreign {
         ForeignItem::Fn(f) => Some((f.attrs.clone(), f.sig.clone())),
-        // autocxx writes some functions verbatim, `pub unsafe fn` among them,
-        // which `ForeignItemFn` does not take.
-        ForeignItem::Verbatim(tokens) => {
-            let parse = |input: ParseStream| {
-                let attrs = input.call(Attribute::parse_outer)?;
-                input.parse::<Visibility>()?;
-                let sig: Signature = input.parse()?;
-                input.parse::<Token![;]>()?;
-                Ok((attrs, sig))
-            };
-            parse.parse2(tokens.clone()).ok()
-        }
         _ => None,
     }
 }
@@ -1094,8 +1081,8 @@ mod tests {
     }
 
     /// A member function is named by its class too, and the remedy is the
-    /// class's import; `pub unsafe fn`, which codegen writes verbatim, and
-    /// an associated function's `Self` count alike.
+    /// class's import; `pub unsafe fn` and an associated function's `Self`
+    /// count alike.
     #[test]
     fn a_member_function_bound_directly_in_two_blocks_names_its_class() {
         let methods = read(&quote! {
@@ -1127,6 +1114,35 @@ mod tests {
         );
         assert!(found.errors[1].contains("ns::Foo::make"), "{found:?}");
         assert!(found.errors[2].contains("ns::Foo::set"), "{found:?}");
+    }
+
+    /// A function of a class the bridge does not declare is still named by
+    /// that class.
+    #[test]
+    fn a_function_of_an_undeclared_class_is_named_by_it() {
+        let glue = read(&quote! {
+            unsafe extern "C++" {
+                #[Self = "Bar"]
+                pub fn make() -> c_int;
+            }
+        });
+        assert_eq!(glue.functions.len(), 1, "{glue:?}");
+        assert_eq!(glue.functions[0].cpp_name, "Bar::make");
+        assert!(glue.functions[0].class.is_none(), "{glue:?}");
+    }
+
+    /// Only a receiver that names a class makes a function a member.
+    #[test]
+    fn a_receiver_naming_no_class_makes_a_free_function() {
+        let named = |sig: syn::Signature| super::receiver_ident(&sig);
+        assert_eq!(named(parse_quote!(fn f(&self))), None);
+        assert_eq!(named(parse_quote!(fn f(v: c_int))), None);
+        assert_eq!(named(parse_quote!(fn f(self: Holder<'static>))), None);
+        assert_eq!(named(parse_quote!(fn f(self: (Foo,)))), None);
+        assert_eq!(
+            named(parse_quote!(fn f(self: Pin<&mut Foo>))),
+            Some("Foo".to_string())
+        );
     }
 
     /// The class's own error already says to import it, which takes its
