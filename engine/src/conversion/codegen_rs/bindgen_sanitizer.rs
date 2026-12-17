@@ -2470,7 +2470,7 @@ mod tests {
         count
     }
 
-    fn declarations_mod(extra_a: TokenStream, extra_b: TokenStream) -> ItemMod {
+    fn declarations_mod(extra_a: &TokenStream, extra_b: &TokenStream) -> ItemMod {
         parse_quote! {
             mod bindgen {
                 pub mod root {
@@ -2543,7 +2543,7 @@ mod tests {
 
     #[test]
     fn declarations_nothing_names_are_removed_in_every_namespace() {
-        let mut m = declarations_mod(TokenStream::new(), TokenStream::new());
+        let mut m = declarations_mod(&TokenStream::new(), &TokenStream::new());
         remove_unused_functions(&mut m, &nothing_outside());
         assert!(declared(&m).is_empty(), "{:?}", declared(&m));
         let rendered = m.to_token_stream().to_string();
@@ -2555,7 +2555,7 @@ mod tests {
 
     #[test]
     fn a_method_only_forwarding_to_a_declaration_goes_with_it() {
-        let mut m = declarations_mod(cells_with_forwarding_method(), TokenStream::new());
+        let mut m = declarations_mod(&cells_with_forwarding_method(), &TokenStream::new());
         remove_unused_functions(&mut m, &nothing_outside());
         assert!(declared(&m).is_empty(), "{:?}", declared(&m));
         let rendered = m.to_token_stream().to_string();
@@ -2568,7 +2568,7 @@ mod tests {
         let outside: Vec<Item> = vec![parse_quote! {
             pub use bindgen::root::a::Cells;
         }];
-        let mut m = declarations_mod(cells_with_forwarding_method(), TokenStream::new());
+        let mut m = declarations_mod(&cells_with_forwarding_method(), &TokenStream::new());
         remove_unused_functions(&mut m, &NamedOutside::of(&outside));
         assert_eq!(declared(&m), vec!["root::a::Cells_data_bindgen_original"]);
         assert!(m
@@ -2584,7 +2584,7 @@ mod tests {
         }];
         let mut extra = cells_with_forwarding_method();
         extra.extend(quote::quote! { pub type Grid = root::a::Cells; });
-        let mut m = declarations_mod(extra, TokenStream::new());
+        let mut m = declarations_mod(&extra, &TokenStream::new());
         remove_unused_functions(&mut m, &NamedOutside::of(&outside));
         assert_eq!(declared(&m), vec!["root::a::Cells_data_bindgen_original"]);
     }
@@ -2600,7 +2600,7 @@ mod tests {
 
     /// A mod whose `root::api` re-exports whatever `extra` declares, with
     /// `Thing` in `root::impls` reachable only as `extra` makes it so.
-    fn reach_mod(extra: TokenStream) -> ItemMod {
+    fn reach_mod(extra: &TokenStream) -> ItemMod {
         parse_quote! {
             mod bindgen {
                 #[repr(transparent)]
@@ -2622,7 +2622,7 @@ mod tests {
         }
     }
 
-    fn reaches_thing(extra: TokenStream) -> bool {
+    fn reaches_thing(extra: &TokenStream) -> bool {
         let reexport: Vec<Item> = vec![parse_quote! {
             pub use bindgen::root::api::Exported;
         }];
@@ -2632,16 +2632,16 @@ mod tests {
     #[test]
     fn a_type_is_reached_through_a_pointer_alias() {
         assert!(reaches_thing(
-            quote::quote! { pub type Exported = *mut root::impls::Thing; }
+            &quote::quote! { pub type Exported = *mut root::impls::Thing; }
         ));
     }
 
     #[test]
     fn a_type_is_reached_through_a_reference_an_array_and_a_function_pointer() {
-        assert!(reaches_thing(quote::quote! {
+        assert!(reaches_thing(&quote::quote! {
             pub type Exported = &'static [*const root::impls::Thing; 2];
         }));
-        assert!(reaches_thing(quote::quote! {
+        assert!(reaches_thing(&quote::quote! {
             pub struct Exported {
                 pub make: Option<unsafe extern "C" fn() -> *mut root::impls::Thing>,
             }
@@ -2650,14 +2650,14 @@ mod tests {
 
     #[test]
     fn a_type_is_reached_through_a_public_field_or_method_only() {
-        assert!(reaches_thing(quote::quote! {
+        assert!(reaches_thing(&quote::quote! {
             pub struct Exported { pub inner: Holder }
             pub struct Holder { pub thing: *mut root::impls::Thing }
         }));
-        assert!(!reaches_thing(quote::quote! {
+        assert!(!reaches_thing(&quote::quote! {
             pub struct Exported { thing: *mut root::impls::Thing }
         }));
-        assert!(reaches_thing(quote::quote! {
+        assert!(reaches_thing(&quote::quote! {
             pub struct Exported { pub x: u32 }
             impl Exported {
                 pub unsafe fn give(&self) -> *mut root::impls::Thing { ::core::ptr::null_mut() }
@@ -2667,7 +2667,7 @@ mod tests {
 
     #[test]
     fn a_type_is_not_reached_through_a_wrapper_with_private_fields() {
-        assert!(!reaches_thing(quote::quote! {
+        assert!(!reaches_thing(&quote::quote! {
             pub struct Exported { pub x: u32 }
             impl Exported {
                 pub unsafe fn give(&self) -> super::super::__bindgen_marker_Reference<*mut root::impls::Thing> {
@@ -2733,7 +2733,7 @@ mod tests {
                 unsafe { bindgen::root::a::Pair_first_bindgen_original(p) }
             }
         }];
-        let mut m = declarations_mod(TokenStream::new(), TokenStream::new());
+        let mut m = declarations_mod(&TokenStream::new(), &TokenStream::new());
         remove_unused_functions(&mut m, &NamedOutside::of(&outside));
         assert_eq!(declared(&m), vec!["root::a::Pair_first_bindgen_original"]);
     }
@@ -2741,12 +2741,12 @@ mod tests {
     #[test]
     fn a_called_declaration_is_kept_in_its_own_namespace_only() {
         let mut m = declarations_mod(
-            quote::quote! {
+            &quote::quote! {
                 pub fn data(cells: *mut u8) -> *mut u32 {
                     unsafe { Cells_data_bindgen_original(cells) }
                 }
             },
-            TokenStream::new(),
+            &TokenStream::new(),
         );
         remove_unused_functions(&mut m, &nothing_outside());
         assert_eq!(declared(&m), vec!["root::a::Cells_data_bindgen_original"]);
@@ -2755,13 +2755,13 @@ mod tests {
     #[test]
     fn a_declaration_named_by_path_import_or_macro_is_kept() {
         let mut m = declarations_mod(
-            quote::quote! {
+            &quote::quote! {
                 pub fn by_path() {
                     unsafe { root::b::Cells_data_bindgen_original1(core::ptr::null()) };
                 }
                 pub use super::b::Cells_data_bindgen_original as Imported;
             },
-            quote::quote! {
+            &quote::quote! {
                 pub fn in_macro() {
                     call!(Cells_data_bindgen_original1);
                 }
