@@ -1,0 +1,97 @@
+# Moves every dependency in Cargo.lock to its newest compatible version and
+# proposes the result as one pull request. Dependabot raises the requirements
+# in the manifests, one dependency at a time; the indirect dependencies only
+# move when something like this updates the lockfile as a whole.
+name: Lockfile update
+
+on:
+  # Weekly, offset from the other crons and after dependabot's Monday run.
+  schedule: [cron: "15 5 * * 2"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  # The branch the pull request is proposed from. Each run replaces it.
+  BRANCH: chore/lockfile-update
+
+jobs:
+  update:
+    name: Update Cargo.lock
+    runs-on: ubuntu-latest
+    permissions:
+      # Pushing the branch.
+      contents: write
+      # Opening the pull request.
+      pull-requests: write
+      # Starting the checks on it: a pull request opened with this token starts
+      # no workflow, but a dispatch does.
+      actions: write
+    steps:
+      # main whatever ref a manual run was started from, so that the pull
+      # request carries the lockfile change alone.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - name: Update
+        # Versions whose rust-version is above the workspace's are passed over
+        # where an older one fits, so the MSRV job's `--locked` check holds.
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+        run: cargo update 2> "$RUNNER_TEMP/update.txt"
+      - name: Propose
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- Cargo.lock; then
+            echo "Cargo.lock is up to date."
+            exit 0
+          fi
+          {
+            echo "Updates every dependency in Cargo.lock to its newest compatible version:"
+            echo
+            echo '```'
+            sed -nE 's/^ *((Updating|Adding|Removing|Downgrading) .*)/\1/p' "$RUNNER_TEMP/update.txt"
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit -q -m "Update Cargo.lock" -- Cargo.lock
+          git push --force origin "$BRANCH"
+          # A fork's pull request may use the same branch name.
+          pr=$(gh pr list --base main --head "$BRANCH" --state open --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not)] | .[0].number // empty')
+          if [ -z "$pr" ]; then
+            gh pr create --base main --head "$BRANCH" --title "Update Cargo.lock" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr edit "$pr" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          gh workflow run ci.yml --ref "$BRANCH"
+          gh workflow run audit.yml --ref "$BRANCH"
+          gh workflow run deny.yml --ref "$BRANCH"
+
+  # Opens an issue while scheduled or main runs are red and closes it on the
+  # next green one. Manual and pull request runs are watched by whoever
+  # started them.
+  red-alarm:
+    needs: [update]
+    if: always() && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/red-alarm.yml
+    with:
+      workflow-name: ${{ github.workflow }}
+      result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'skipped') && 'skipped' || 'success' }}
