@@ -11,9 +11,10 @@ use indexmap::map::IndexMap as HashMap;
 use syn::{punctuated::Punctuated, token::Comma};
 
 use super::{
+    destructibility::function_error_context,
     fun::{
-        FnAnalysis, FnKind, FnPhase, FnPrePhase3, MethodKind, PodAndConstructorAnalysis,
-        TraitMethodKind,
+        copied_comparison_operands, FnAnalysis, FnKind, FnPhase, FnPrePhase3, MethodKind,
+        PodAndConstructorAnalysis, TraitMethodKind,
     },
     pod::PodAnalysis,
 };
@@ -357,6 +358,22 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
         .into_iter()
         .map(|mut api| {
             match &mut api {
+                // A comparison operator copying an operand of one of them
+                // would make an object of an abstract class.
+                Api::Function { fun, analysis, .. } if analysis.ignore_reason.is_ok() => {
+                    let copied_abstract = copied_comparison_operands(fun, analysis)
+                        .find(|class| abstract_classes.contains(*class))
+                        .cloned();
+                    if let Some(class) = copied_abstract {
+                        let err = ConvertErrorFromCpp::ComparisonOperandAbstract(
+                            class.to_cpp_name_for_diagnostics(),
+                        );
+                        analysis.ignore_reason = Err(ConvertErrorWithContext(
+                            err,
+                            Some(function_error_context(analysis)),
+                        ));
+                    }
+                }
                 Api::Struct { name, analysis, .. } if abstract_classes.contains(&name.name) => {
                     analysis.pod.kind = TypeKind::Abstract;
                     // Nothing may `delete` one of these through a pointer to

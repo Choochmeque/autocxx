@@ -674,8 +674,8 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("C++ declares {operator} here, which autocxx binds as {name}, but the class has a member of that name already, which keeps it. Rename one of them in C++, or add a named C++ method which does what the operator does, and bind that instead.")]
     ComparisonOperatorNameTaken { operator: String, name: String },
-    #[error("Its first parameter takes the class by value or by rvalue reference, which the receiver of a method, a reference to an object which stays where it is, cannot stand for.")]
-    ComparisonFirstOperandNotAnLvalueReference,
+    #[error("Its first parameter takes the class by rvalue reference, which the receiver of a method, a reference to an object which stays where it is, cannot stand for.")]
+    ComparisonFirstOperandRValueReference,
     #[error("It is a friend defined in the class, which only argument-dependent lookup finds, so autocxx could call it only as C++ code compares, and C++ declares another function of this comparison over the class, or a member of it in a base, which that comparison may call instead.")]
     HiddenFriendComparisonContested,
     #[error("It is a friend defined in a class, which only argument-dependent lookup finds, declared in another class than the one its first operand is. That lookup searches the classes of the operands, so the comparison C++ code writes need not call it.")]
@@ -686,8 +686,12 @@ pub enum ConvertErrorFromCpp {
     ConstevalComparisonOperator,
     #[error("It is deleted or unavailable, so nothing may call it.")]
     UnavailableComparisonOperator,
-    #[error("It takes a class by value, and autocxx hands a comparison operator its operands by reference only.")]
-    ComparisonOperandByValue,
+    #[error("It takes {0} by value, which its binding takes by reference for C++ to copy, and {0} has no public copy constructor to copy it with.")]
+    ComparisonOperandNotCopyable(String),
+    #[error("It takes {0}, an instantiation of a class template, by value, which its binding would take by reference for C++ to copy, and whether {0} has a public copy constructor is not known: bindgen reports the class template's members, never those of an instantiation.")]
+    ComparisonOperandCopyUnknown(String),
+    #[error("It takes {0} by value, which its binding takes by reference for C++ to copy, and {0} is abstract, so no object of it can be made.")]
+    ComparisonOperandAbstract(String),
     #[error("autocxx calls a comparison operator through a pointer of its exact type, and cannot here: {0}.")]
     ComparisonOperatorInexact(String),
     #[error("C++ declares a three-way comparison operator, operator<=>, here, which autocxx does not bind. The comparison operators C++ declares beside it are bound, as operator_eq, operator_lt and the like; C++20 rewrites the others from operator<=>, and autocxx does not.")]

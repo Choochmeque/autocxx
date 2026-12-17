@@ -9,24 +9,31 @@
 //! Comparison operators C++ declares outside a class, which autocxx binds as
 //! methods of the class their first parameter is.
 
+use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
 
 use crate::conversion::analysis::pod::PodPhase;
 use crate::conversion::api::{Api, ApiName, Provenance};
 use crate::conversion::apivec::ApiVec;
+use crate::conversion::convert_error::{ConvertErrorWithContext, ErrorContext};
 use crate::conversion::generated_names;
 use crate::conversion::type_helpers::{ptr_is_mut, unwrap_const};
+use crate::conversion::ConvertErrorFromCpp;
 use crate::cpp_operators::CppOperator;
+use crate::known_types::known_types;
 use crate::minisyn::FnArg;
 use crate::parse_callbacks::ParseCallbackResults;
 use crate::types::{make_ident, QualifiedName};
+use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 
 use super::function_wrapper::{
     CppFunctionBody, CppFunctionKind, NonMemberComparisonCall, NonMemberComparisonRefusal,
 };
+use super::implicit_constructors::{ItemsFound, SpecialMemberFound};
 use super::overloaded_operators;
 use super::signature_check::receiver_class;
+use super::{FnKind, FnPrePhase1};
 
 /// Make each non-member comparison operator bindgen generated a method of the
 /// class its first parameter is, where the APIs hold that class; drop the
@@ -39,7 +46,8 @@ use super::signature_check::receiver_class;
 /// is the first operand's, which converts to nothing, and nothing else of its
 /// comparison may be found instead - and withheld otherwise. So is one whose
 /// first operand is not an lvalue reference, which a receiver cannot stand
-/// for, and a `consteval` one, which no call at run time may name. The method
+/// for, and a `consteval` one, which no call at run time may name. A first
+/// operand of the class by value is copied from the receiver. The method
 /// is autocxx's own, no member of the class, so a deriving class inherits
 /// nothing from it.
 pub(super) fn attach_non_member_comparison_operators(
@@ -118,36 +126,28 @@ pub(super) fn attach_non_member_comparison_operators(
         let converts = !parse_callback_results
             .conversion_functions(&class_name)
             .is_empty();
+        // A class by value is copied from the receiver, as an argument is;
+        // `withhold_uncopyable_operands` withholds one which cannot be.
         let call = match (first.category, lookup) {
             (_, Some(lookup)) if lookup.is_consteval => {
                 NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::Consteval)
             }
-            (OperandCategory::LvalueReference, Some(lookup)) if lookup.nameable => {
-                NonMemberComparisonCall::Named {
-                    ns: name.name.get_namespace().clone(),
-                    class: class_name.clone(),
-                    signature: None,
-                }
-            }
-            (OperandCategory::LvalueReference, Some(lookup))
-                if !lookup.declared_in_operand_class =>
-            {
+            (OperandCategory::RvalueReference, _) => NonMemberComparisonCall::Withheld(
+                NonMemberComparisonRefusal::FirstOperandRValueReference,
+            ),
+            (_, Some(lookup)) if lookup.nameable => NonMemberComparisonCall::Named {
+                ns: name.name.get_namespace().clone(),
+                class: class_name.clone(),
+                signature: None,
+            },
+            (_, Some(lookup)) if !lookup.declared_in_operand_class => {
                 NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::FriendOfAnotherClass)
             }
-            (OperandCategory::LvalueReference, Some(_)) if converts => {
+            (_, Some(_)) if converts => {
                 NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::FirstOperandConverts)
             }
-            (OperandCategory::LvalueReference, Some(lookup)) if !lookup.contested => {
-                NonMemberComparisonCall::Infix
-            }
-            (OperandCategory::LvalueReference, _) => {
-                NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::Contested)
-            }
-            (OperandCategory::ByValue | OperandCategory::RvalueReference, _) => {
-                NonMemberComparisonCall::Withheld(
-                    NonMemberComparisonRefusal::FirstOperandNotAnLvalueReference,
-                )
-            }
+            (_, Some(lookup)) if !lookup.contested => NonMemberComparisonCall::Infix,
+            (_, _) => NonMemberComparisonCall::Withheld(NonMemberComparisonRefusal::Contested),
         };
         let stem =
             generated_names::member_item(class_name.get_final_item(), &fun.ident.to_string());
@@ -168,7 +168,11 @@ pub(super) fn attach_non_member_comparison_operators(
         fun.self_ty = Some(class_name.clone());
         fun.synthesized_this_type = Some(class_name.clone());
         fun.synthetic_cpp = Some((
-            CppFunctionBody::NonMemberComparison { operator, call },
+            CppFunctionBody::NonMemberComparison {
+                operator,
+                call,
+                receiver_by_value: first.category == OperandCategory::ByValue,
+            },
             CppFunctionKind::Method,
         ));
         results.push(Api::Function {
@@ -182,6 +186,64 @@ pub(super) fn attach_non_member_comparison_operators(
         });
     }
     results
+}
+
+/// Withhold each comparison operator taking a class by value, as the operand
+/// its receiver stands for or as another, which its binding takes by
+/// reference for C++ to copy, where the class has no public `T(const T&)` to
+/// copy it with, or is one of `instantiations`, whose copy constructor is
+/// unknown.
+pub(super) fn withhold_uncopyable_operands(
+    apis: ApiVec<FnPrePhase1>,
+    all_items_found: &HashMap<QualifiedName, ItemsFound>,
+    instantiations: &HashSet<QualifiedName>,
+) -> ApiVec<FnPrePhase1> {
+    apis.into_iter()
+        .map(|mut api| {
+            if let Api::Function { fun, analysis, .. } = &mut api {
+                if analysis.ignore_reason.is_err()
+                    || fun.operator.and_then(CppOperator::comparison).is_none()
+                {
+                    return api;
+                }
+                let refusal = super::copied_comparison_operands(fun, analysis)
+                    .find_map(|class| copy_refusal(class, all_items_found, instantiations));
+                if let Some(err) = refusal {
+                    let rust_name = make_ident(&analysis.rust_name);
+                    let ctx = match &analysis.kind {
+                        FnKind::Method { impl_for, .. } => {
+                            ErrorContext::new_for_method(impl_for.get_final_ident(), rust_name)
+                        }
+                        _ => ErrorContext::new_for_item(rust_name),
+                    };
+                    analysis.ignore_reason = Err(ConvertErrorWithContext(err, Some(ctx)));
+                }
+            }
+            api
+        })
+        .collect()
+}
+
+/// Why a comparison operator cannot copy an operand of `class`, if it cannot.
+fn copy_refusal(
+    class: &QualifiedName,
+    all_items_found: &HashMap<QualifiedName, ItemsFound>,
+    instantiations: &HashSet<QualifiedName>,
+) -> Option<ConvertErrorFromCpp> {
+    let spelling = class.to_cpp_name_for_diagnostics();
+    if instantiations.contains(class) {
+        return Some(ConvertErrorFromCpp::ComparisonOperandCopyUnknown(spelling));
+    }
+    let copyable = all_items_found.get(class).map_or_else(
+        || known_types().is_known_type(class) && !known_types().lacks_copy_constructor(class),
+        |found| {
+            matches!(
+                found.const_copy_constructor,
+                SpecialMemberFound::Implicit | SpecialMemberFound::Explicit(CppVisibility::Public)
+            )
+        },
+    );
+    (!copyable).then_some(ConvertErrorFromCpp::ComparisonOperandNotCopyable(spelling))
 }
 
 /// How an operator's operand takes its class.
