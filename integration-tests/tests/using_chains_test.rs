@@ -99,3 +99,37 @@ fn test_override_inherited_follows_chained_using_declarations() {
         }),
     );
 }
+
+/// A class between which brings in the name from two bases passes on no
+/// single member either.
+#[test]
+fn test_chain_through_two_using_declarations_of_one_name_imports_nothing() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct UcLeft { int32_t f() const { return 1; } };
+        struct UcRight { int32_t f(int32_t v) const { return v; } };
+        struct UcBoth : UcLeft, UcRight {
+            using UcLeft::f;
+            using UcRight::f;
+        };
+        struct UcPastBoth : UcBoth {
+            using UcBoth::f;
+        };
+        inline int32_t uc_both(const UcPastBoth& b) { return b.f() + b.f(2); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let b = ffi::UcPastBoth::new().within_unique_ptr();
+            assert_eq!(ffi::uc_both(&b), 3);
+        },
+        quote! {
+            generate!("UcPastBoth")
+            generate!("uc_both")
+        },
+        None,
+        None,
+        None,
+    );
+}

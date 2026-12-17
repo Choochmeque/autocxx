@@ -64,3 +64,28 @@ fn test_copy_assignment_with_copy_constructor_is_movable() {
         &[],
     );
 }
+
+/// So is one whose copy assignment operator takes a non-`const` reference.
+#[test]
+fn test_non_const_copy_assignment_without_copy_constructor_is_not_movable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        struct CaNonConst {
+            CaNonConst() {}
+            CaNonConst& operator=(CaNonConst&) { return *this; }
+            int32_t value() const { return 5; }
+            std::unique_ptr<int32_t> p;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::CaNonConst::new().within_unique_ptr().value(), 5);
+            static_assertions::assert_not_impl_any!(ffi::CaNonConst: autocxx::moveit::MoveNew);
+        },
+        &["CaNonConst"],
+        &[],
+    );
+}

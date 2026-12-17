@@ -25,6 +25,7 @@ fn test_macro_literals_beyond_i64_are_u64() {
         #define MC_LARGEST_SIGNED 9223372036854775807
         #define MC_SMALL 5u
         #define MC_SEPARATED 0xffff'ffff'ffff'ffffULL
+        #define MC_BINARY 0b1000000000000000000000000000000000000000000000000000000000000000ULL
     "};
     run_test(
         "",
@@ -37,6 +38,7 @@ fn test_macro_literals_beyond_i64_are_u64() {
             assert_eq!(ffi::MC_LARGEST_SIGNED, 9_223_372_036_854_775_807u64);
             assert_eq!(ffi::MC_SMALL, 5u32);
             assert_eq!(ffi::MC_SEPARATED, u64::MAX);
+            assert_eq!(ffi::MC_BINARY, 1u64 << 63);
         },
         &[
             "MC_ALL_ONES",
@@ -46,6 +48,7 @@ fn test_macro_literals_beyond_i64_are_u64() {
             "MC_LARGEST_SIGNED",
             "MC_SMALL",
             "MC_SEPARATED",
+            "MC_BINARY",
         ],
         &[],
     );

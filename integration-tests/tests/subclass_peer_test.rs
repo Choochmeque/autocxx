@@ -156,3 +156,50 @@ fn test_subclass_of_class_with_private_assignment_using_declaration() {
         }),
     );
 }
+
+/// So does a private assignment operator of the superclass's own.
+#[test]
+fn test_subclass_of_class_with_private_assignment_operator() {
+    // As above, the hiding gcc reports is what this superclass rules out.
+    let hdr = indoc! {"
+        #include <cstdint>
+        class PpPrivate {
+        public:
+            PpPrivate() {}
+            virtual ~PpPrivate() {}
+        #ifdef __GNUC__
+        #pragma GCC diagnostic push
+        #pragma GCC diagnostic ignored \"-Woverloaded-virtual\"
+        #endif
+            virtual void operator=(uint32_t) {}
+        #ifdef __GNUC__
+        #pragma GCC diagnostic pop
+        #endif
+            virtual uint32_t value() const { return 8; }
+        private:
+            PpPrivate& operator=(const PpPrivate&);
+        };
+        inline uint32_t pp_value_of(const PpPrivate& a) { return a.value(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sub = MyPrivate::default_rust_owned();
+            assert_eq!(ffi::pp_value_of(sub.borrow().as_ref()), 8);
+        },
+        quote! {
+            generate!("pp_value_of")
+            subclass!("PpPrivate", MyPrivate)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MyPrivate;
+            impl ffi::PpPrivate_methods for MyPrivate {}
+        }),
+    );
+}
