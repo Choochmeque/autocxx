@@ -14,4 +14,5 @@ mod inherited_members_test;
 mod instantiation_members_test;
 mod integration_test;
 mod operators_test;
+mod refusal_notes_test;
 mod vector_element_test;
