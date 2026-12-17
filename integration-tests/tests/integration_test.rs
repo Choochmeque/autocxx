@@ -31569,6 +31569,33 @@ fn test_variable_of_pointer_to_a_class_is_refused() {
 }
 
 /// A static data member and a variable named as bindgen joins the class's name
+/// A static data member asked for by its joined name keeps it, and one of a
+/// class in an inline namespace is numbered beside a variable of that name
+/// outside it.
+#[test]
+fn test_static_member_by_its_joined_name_and_in_an_inline_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Ella {
+            uint32_t a;
+            static constexpr int32_t Q = 11;
+        };
+        inline namespace v1 {
+            struct Dora {
+                uint32_t a;
+                static const int32_t P = 9;
+            };
+        }
+        const int32_t Dora_P = 10;
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Ella_Q, 11);
+        assert_eq!(ffi::Dora_P, 10);
+        assert_eq!(ffi::Dora_P1, 9);
+    };
+    run_test("", hdr, rs, &["Ella_Q", "Dora_P", "Dora_P1"], &[]);
+}
+
 /// to the member's are two things, in either order, and so are two members
 /// whose joined names meet.
 #[test]
