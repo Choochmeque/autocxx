@@ -1705,7 +1705,9 @@ impl<'a> CppCodeGenerator<'a> {
                 impl_for.to_cpp_name()
             )
         };
-        let also = if member == "move" {
+        // `block_constructors!` withdraws the vector support with the
+        // members it withdraws.
+        let also = if member == "move" && matches!(provenance, Provenance::Bindgen) {
             " A class C++ cannot move also fails in the std::vector support cxx generates for it, which no directive turns off."
         } else {
             ""

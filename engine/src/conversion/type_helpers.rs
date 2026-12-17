@@ -354,6 +354,19 @@ pub fn strip_qualifier_markers(mut ty: &Type) -> &Type {
     ty
 }
 
+/// Whether `ty` is a blob of bytes bindgen wrote in place of a type it could
+/// not represent, or a C array of them at any depth.
+pub fn is_opaque_blob(ty: &Type) -> bool {
+    let mut ty = strip_qualifier_markers(ty);
+    loop {
+        match ty {
+            Type::Path(typ) => return unwrap_has_opaque(typ).is_some(),
+            Type::Array(arr) => ty = strip_qualifier_markers(&arr.elem),
+            _ => return false,
+        }
+    }
+}
+
 /// Whether `ty` is a lowered C++ `std::array`, or a C array of them at any
 /// depth.
 ///

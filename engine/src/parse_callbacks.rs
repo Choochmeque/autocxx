@@ -290,6 +290,9 @@ pub struct DataMember {
     /// initializer bindgen could not see counts as having none, which is the
     /// direction that costs a `new()` rather than one which C++ deletes.
     pub(crate) has_default_member_initializer: bool,
+    /// The qualified name of the class template the member's type is a
+    /// specialization of, through aliases, cv-qualifiers and arrays.
+    pub(crate) instantiated_template: Option<String>,
 }
 
 /// One member function of a class template, as bindgen reported it.
@@ -1991,6 +1994,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 has_default_member_initializer: member
                     .has_default_member_initializer
                     .unwrap_or(false),
+                instantiated_template: member.instantiated_template.map(str::to_string),
             });
     }
 }

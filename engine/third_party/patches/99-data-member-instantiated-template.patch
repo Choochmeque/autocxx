@@ -1,0 +1,196 @@
+Report which class template a data member's type instantiates
+
+`denote_data_member` says what the Rust rendering of a member drops, and
+one more thing goes missing where bindgen cannot represent the member's
+type: a specialization it can only lay out, such as `std::atomic<int>`,
+becomes a blob of bytes of the right size and alignment, and the field
+says nothing of the type it stands for. A generator deciding what C++
+does with the enclosing class - whether its copy and move constructors
+are deleted, which they are for a member of `std::atomic<int>` - has
+nothing left to go on.
+
+`DataMemberInfo::instantiated_template` is the qualified name of the
+class template the member's type is a specialization of, read off the
+canonical type at parse time and looking through aliases, cv-qualifiers
+and arrays: `std::atomic` for `std::atomic<int> counts[2]`, with the
+standard library's inline namespace left out as it is elsewhere. `None`
+where the type is no specialization of a class template, or where the
+template is declared other than in a namespace.
+
+`DataMemberInfo` is `#[non_exhaustive]`, so the change is additive. The
+generated code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index e4242f0..38976bd 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1112,6 +1112,15 @@ pub struct DataMemberInfo<'a> {
+     /// declared by a macro expansion. Consumers should read that as "assume
+     /// the worst" rather than as `false`.
+     pub has_default_member_initializer: Option<bool>,
++
++    /// The qualified name of the class template the member's type is a
++    /// specialization of, looking through aliases, cv-qualifiers and arrays:
++    /// `std::atomic` for `std::atomic<int> counts[2]`. Where bindgen lays the
++    /// member out as a blob of bytes, which it does for a specialization it
++    /// cannot represent, the field it generates says nothing of the type, and
++    /// this does. `None` where the type is no specialization of a class
++    /// template, or where the template is declared other than in a namespace.
++    pub instantiated_template: Option<&'a str>,
+ }
+ 
+ /// What [`ParseCallbacks::denote_using_declaration`] reports about one
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 5f48806..87a9fd1 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -8578,6 +8578,7 @@ pub(crate) mod utils {
+                         bitfield_width: member.bitfield_width(),
+                         has_default_member_initializer: member
+                             .has_default_member_initializer(),
++                        instantiated_template: member.instantiated_template(),
+                     },
+                 );
+             });
+diff --git a/ir/comp.rs b/ir/comp.rs
+index 4347210..f9d130d 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -469,6 +469,10 @@ pub(crate) trait FieldMethods {
+     /// `None` where clang could not be asked; see
+     /// [`clang::Cursor::has_default_member_initializer`].
+     fn has_default_member_initializer(&self) -> Option<bool>;
++
++    /// The qualified name of the class template the field's type is a
++    /// specialization of; see [`instantiated_template`].
++    fn instantiated_template(&self) -> Option<&str>;
+ }
+ 
+ /// A contiguous set of logical bitfields that live within the same physical
+@@ -741,6 +745,10 @@ impl FieldMethods for Bitfield {
+     fn has_default_member_initializer(&self) -> Option<bool> {
+         self.data.has_default_member_initializer()
+     }
++
++    fn instantiated_template(&self) -> Option<&str> {
++        self.data.instantiated_template()
++    }
+ }
+ 
+ /// A raw field might be either of a plain data member or a bitfield within a
+@@ -761,6 +769,7 @@ impl RawField {
+         public: bool,
+         offset: Option<usize>,
+         has_default_member_initializer: Option<bool>,
++        instantiated_template: Option<String>,
+     ) -> RawField {
+         RawField(FieldData {
+             name,
+@@ -771,6 +780,7 @@ impl RawField {
+             public,
+             offset,
+             has_default_member_initializer,
++            instantiated_template,
+             dependent_qualified_types: Vec::new(),
+         })
+     }
+@@ -807,6 +817,10 @@ impl FieldMethods for RawField {
+     fn has_default_member_initializer(&self) -> Option<bool> {
+         self.0.has_default_member_initializer()
+     }
++
++    fn instantiated_template(&self) -> Option<&str> {
++        self.0.instantiated_template()
++    }
+ }
+ 
+ /// Convert the given ordered set of raw fields into a list of either plain data
+@@ -1303,6 +1317,10 @@ pub(crate) struct FieldData {
+     /// could not be asked.
+     has_default_member_initializer: Option<bool>,
+ 
++    /// The qualified name of the class template the field's type is a
++    /// specialization of; see [`instantiated_template`].
++    instantiated_template: Option<String>,
++
+     /// The dependent qualified types this field's type depends on, if any.
+     dependent_qualified_types: Vec<TypeId>,
+ }
+@@ -1339,6 +1357,10 @@ impl FieldMethods for FieldData {
+     fn has_default_member_initializer(&self) -> Option<bool> {
+         self.has_default_member_initializer
+     }
++
++    fn instantiated_template(&self) -> Option<&str> {
++        self.instantiated_template.as_deref()
++    }
+ }
+ 
+ impl FieldData {
+@@ -1391,6 +1413,23 @@ pub(crate) struct Base {
+     pub(crate) spelling: Option<String>,
+ }
+ 
++/// The qualified name of the class template `ty` is a specialization of,
++/// looking through aliases, cv-qualifiers and arrays: `std::atomic` for a
++/// `std::atomic<int>[2]`. The field's own type may be one bindgen could only
++/// lay out as a blob of bytes, and this is what still says which template
++/// that blob instantiates. `None` where `ty` is no specialization of a class
++/// template, or where the template is declared other than in a namespace.
++fn instantiated_template(ty: &clang::Type) -> Option<String> {
++    let mut ty = ty.canonical_type();
++    while let Some(element) = ty.elem_type() {
++        ty = element.canonical_type();
++    }
++    let declaration = ty.declaration();
++    declaration.specialized()?;
++    let name = qualified_template_name(&declaration);
++    (!name.is_empty()).then_some(name)
++}
++
+ /// How C++ spells the class template specialization `ty`, built from its
+ /// parts rather than printed, which leaves out an argument equal to its
+ /// default: the template's qualified name, then each argument, a type as its
+@@ -2047,6 +2086,7 @@ impl CompInfo {
+                     } else {
+                         let field = RawField::new(
+                             None, ty, None, None, None, public, offset, None,
++                            None,
+                         );
+                         ci.fields.append_raw_field(field);
+                     }
+@@ -2069,7 +2109,7 @@ impl CompInfo {
+                         if !used {
+                             let field = RawField::new(
+                                 None, ty, None, None, None, public, offset,
+-                                None,
++                                None, None,
+                             );
+                             ci.fields.append_raw_field(field);
+                         }
+@@ -2104,6 +2144,8 @@ impl CompInfo {
+                     let offset = cur.offset_of_field().ok();
+                     let has_default_member_initializer =
+                         cur.has_default_member_initializer();
++                    let instantiated_template =
++                        instantiated_template(&cur.cur_type());
+ 
+                     // Name can be empty if there are bitfields, for example,
+                     // see tests/headers/struct_with_bitfields.h
+@@ -2123,6 +2165,7 @@ impl CompInfo {
+                         is_public,
+                         offset,
+                         has_default_member_initializer,
++                        instantiated_template,
+                     );
+                     ci.fields.append_raw_field(field);
+ 
+@@ -2519,7 +2562,7 @@ impl CompInfo {
+ 
+         if let Some((ty, _, public, offset)) = maybe_anonymous_struct_field {
+             let field = RawField::new(
+-                None, ty, None, None, None, public, offset, None,
++                None, ty, None, None, None, public, offset, None, None,
+             );
+             ci.fields.append_raw_field(field);
+         }
