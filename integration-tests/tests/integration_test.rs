@@ -31636,7 +31636,7 @@ fn test_static_member_beside_a_variable_of_its_joined_name() {
         unsafe {
             assert_eq!(ffi::Bob_K, 4);
             assert_eq!(ffi::Anna::M(), 5);
-            assert_eq!(ffi::Anna_M, 6);
+            assert_eq!(anna_m, 6);
         }
     };
     run_test(
