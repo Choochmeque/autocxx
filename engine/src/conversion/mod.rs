@@ -82,8 +82,8 @@ use self::{
     codegen_rs::RsCodeGenerator,
     concrete_probe::{ConcreteNames, ConcreteProbes},
     parse::{
-        find_shadowed_types, items_for_analysis, strip_specialization_markers, ParseBindgen,
-        TemplateFacts,
+        add_instantiation_static_members, find_shadowed_types, items_for_analysis,
+        strip_specialization_markers, ParseBindgen, TemplateFacts,
     },
 };
 
@@ -327,6 +327,11 @@ impl<'a> BridgeConverter<'a> {
                 // we expose exactly as bindgen declared it, which we only know
                 // once POD analysis is complete; anything else gets a getter
                 // instead, and the holder its getter hands back.
+                let analyzed_apis = add_instantiation_static_members(
+                    analyzed_apis,
+                    self.config,
+                    parse_callback_results,
+                );
                 let analyzed_apis =
                     expose_statics(analyzed_apis, &parse_observations.namespace_spellings);
                 Self::dump_apis("static data", &analyzed_apis);

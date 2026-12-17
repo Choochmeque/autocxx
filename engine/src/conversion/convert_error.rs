@@ -197,6 +197,8 @@ pub enum ConvertErrorFromCpp {
     ReferenceVariable(String, String),
     #[error("The C++ static data member {0} is an array, and autocxx binds no variable of array type. Add a static member function returning a pointer to its first element, and bind that.")]
     StaticDataMemberOfArrayType(String),
+    #[error("The C++ static data member {0} belongs to a class template, and its type names the template's parameters or the template itself, so autocxx cannot write it out for this instantiation. Add a function outside the template which reads the member of this instantiation, or returns a pointer to it, and bind that.")]
+    TemplateStaticDataMemberOfDependentType(String),
     #[error("The C++ variable {0} is `thread_local`: every thread has an object of its own, which autocxx cannot name the way it names a variable. Add a C++ function which reads it, or which returns a pointer to the calling thread's object, and bind that.")]
     ThreadLocalVariable(String),
     #[error("Encountered a variable of type {}, which is not one autocxx can hand back. A variable of non-POD type is reached through a getter returning an opaque holder which refers to it, and the holder's accessor has to name the type in the cxx::bridge - which only declares the types autocxx generates. bindgen records a variable's type as a bare name, so a name with template arguments arrives without them and an alias arrives as itself; neither is a type the bridge has declared. Name the type itself in a generate! directive and declare the variable with that type.", .0.to_cpp_name_for_diagnostics())]

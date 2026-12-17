@@ -424,6 +424,14 @@ fn has_member(
                 .using_declarations(&current)
                 .iter()
                 .any(|using| using.name == name)
+            || parse_callback_results
+                .template_member_functions(&current)
+                .iter()
+                .any(|function| function.name == name)
+            || parse_callback_results
+                .template_static_data_members(&current)
+                .iter()
+                .any(|member| member.cpp_name == name)
         {
             return true;
         }

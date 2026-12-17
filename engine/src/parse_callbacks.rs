@@ -20,8 +20,8 @@ use crate::vendored_bindgen::callbacks::{
     MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
     OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction, RefQualifier,
     SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-    StaticDataMemberInfo, TemplateMemberFunctionInfo, TypeLayout, UngeneratedOverloadedOperator,
-    UsingDeclarationInfo, VariableLinkage, Visibility,
+    StaticDataMemberInfo, TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
+    UngeneratedOverloadedOperator, UsingDeclarationInfo, VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{
     IntKind, ItemInfo, ItemKind, ParseCallbacks, SourceLocation, Token, TokenKind,
@@ -313,6 +313,30 @@ pub struct StaticDataMember {
     pub(crate) is_const: bool,
     /// Whether C++ declared the member `thread_local`.
     pub(crate) is_thread_local: bool,
+}
+
+/// A public static data member of a class template, which bindgen generates
+/// nothing for.
+#[derive(Debug, Clone)]
+pub struct TemplateStaticDataMember {
+    /// The member's name as C++ spells it, without its class.
+    pub(crate) cpp_name: String,
+    /// Whether C++ declared the member's own type `const`.
+    pub(crate) is_const: bool,
+    /// Whether C++ declared the member `thread_local`.
+    pub(crate) is_thread_local: bool,
+    /// The type its static would be declared with, as bindgen writes it;
+    /// `None` where that differs between instantiations.
+    pub(crate) ty: Option<syn::Type>,
+}
+
+/// What bindgen reported about a static data member of a class template.
+#[derive(Debug, Clone)]
+struct ReportedTemplateStaticDataMember {
+    id: DiscoveredItemId,
+    cpp_name: String,
+    is_const: bool,
+    ty: Option<syn::Type>,
 }
 
 /// What bindgen reported about a static data member, by the class's id.
@@ -703,6 +727,8 @@ pub struct UnindexedParseCallbackResults {
     variable_names: HashMap<DiscoveredItemId, String>,
     variable_linkages: HashMap<DiscoveredItemId, VariableLinkage>,
     static_data_members: HashMap<DiscoveredItemId, ReportedStaticDataMember>,
+    /// By the class template's id.
+    template_static_data_members: HashMap<DiscoveredItemId, Vec<ReportedTemplateStaticDataMember>>,
     thread_local_variables: HashSet<DiscoveredItemId>,
     class_keys: HashMap<DiscoveredItemId, ClassKey>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
@@ -823,6 +849,22 @@ impl UnindexedParseCallbackResults {
             .collect();
         // A member is filed under the name bindgen generated it as, in the
         // module enclosing its class, which is where that name is declared.
+        let template_static_data_members = self
+            .template_static_data_members
+            .iter()
+            .filter_map(|(class, members)| {
+                let members = members
+                    .iter()
+                    .map(|member| TemplateStaticDataMember {
+                        cpp_name: member.cpp_name.clone(),
+                        is_const: member.is_const,
+                        is_thread_local: self.thread_local_variables.contains(&member.id),
+                        ty: member.ty.clone(),
+                    })
+                    .collect();
+                Some((self.qualified_name(*class)?, members))
+            })
+            .collect();
         let static_data_members = self
             .static_data_members
             .iter()
@@ -950,6 +992,7 @@ impl UnindexedParseCallbackResults {
             index,
             variable_linkages,
             static_data_members,
+            template_static_data_members,
             thread_local_variables,
             class_keys,
             final_classes,
@@ -1031,6 +1074,7 @@ pub struct ParseCallbackResults {
     index: HashMap<NameAndParent, DiscoveredItemId>,
     variable_linkages: HashMap<NameAndParent, VariableLinkage>,
     static_data_members: HashMap<NameAndParent, StaticDataMember>,
+    template_static_data_members: HashMap<QualifiedName, Vec<TemplateStaticDataMember>>,
     /// The `thread_local` variables at namespace scope.
     thread_local_variables: HashSet<NameAndParent>,
     class_keys: HashMap<NameAndParent, ClassKey>,
@@ -1335,6 +1379,18 @@ impl ParseCallbackResults {
             parent,
             name: name.get_final_item().to_string(),
         })
+    }
+
+    /// The public static data members bindgen reported for a class template.
+    /// Empty for anything which is not one.
+    pub(crate) fn template_static_data_members(
+        &self,
+        template: &QualifiedName,
+    ) -> &[TemplateStaticDataMember] {
+        self.template_static_data_members
+            .get(template)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     /// Whether `class` has a public static data member `cpp_name`, whose
@@ -1977,6 +2033,31 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .borrow_mut()
             .variable_linkages
             .insert(id, linkage);
+    }
+
+    fn denote_template_static_data_member(
+        &self,
+        class: DiscoveredItemId,
+        member: TemplateStaticDataMemberInfo<'_>,
+    ) {
+        // As a data member which is not public gets no accessor.
+        if !member.is_public {
+            return;
+        }
+        self.results
+            .borrow_mut()
+            .template_static_data_members
+            .entry(class)
+            .or_default()
+            .push(ReportedTemplateStaticDataMember {
+                id: member.id,
+                cpp_name: member.cpp_name.to_string(),
+                is_const: member.is_const,
+                // bindgen's own rendering of a type; one which does not parse
+                // is one autocxx cannot write out, as one which differs
+                // between instantiations is.
+                ty: member.ty.and_then(|ty| syn::parse_str(ty).ok()),
+            });
     }
 
     fn denote_static_data_member(&self, id: DiscoveredItemId, member: StaticDataMemberInfo<'_>) {

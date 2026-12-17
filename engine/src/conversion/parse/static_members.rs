@@ -8,14 +8,22 @@
 
 use syn::{ItemConst, Type};
 
+use autocxx_parser::IncludeCppConfig;
+
 use crate::{
     conversion::{
-        api::{ApiName, StaticMember, UnanalyzedApi},
+        analysis::{
+            fun::instantiated_template,
+            tdef::{instantiable_concrete_types, TypedefAnalysis},
+        },
+        api::{AnalysisPhase, Api, ApiName, StaticMember, UnanalyzedApi},
+        apivec::ApiVec,
         convert_error::ErrorContext,
         generated_names,
         type_helpers::strip_const_markers,
         ConvertErrorFromCpp,
     },
+    parse_callbacks::TemplateStaticDataMember,
     types::{make_ident, QualifiedName},
     ParseCallbackResults,
 };
@@ -126,5 +134,110 @@ fn member_type(
         )),
         Type::Ptr(_) if !thread_local => Ok(None),
         _ => analyze_static(None, thread_local, ty, display),
+    }
+}
+
+/// Add the static data members of the class template each `instantiable!`
+/// instantiation instantiates, as members of the instantiation: bindgen
+/// generates none of them, there being one variable for each instantiation.
+///
+/// They are the primary template's, on the terms the instantiation's member
+/// functions are: the directive is the user's word that the instantiation has
+/// them, and the C++ naming one it lacks does not compile.
+pub fn add_instantiation_static_members<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
+    mut apis: ApiVec<P>,
+    config: &IncludeCppConfig,
+    results: &ParseCallbackResults,
+) -> ApiVec<P> {
+    let instantiable = instantiable_concrete_types(&apis, config);
+    let mut added = ApiVec::new();
+    for api in apis.iter() {
+        let Api::ConcreteType {
+            name,
+            rs_definition,
+            cpp_definition,
+            holder_surface: None,
+            ..
+        } = api
+        else {
+            continue;
+        };
+        if !instantiable.contains(&name.name) {
+            continue;
+        }
+        let Some(template) = instantiated_template(rs_definition.as_deref(), cpp_definition) else {
+            continue;
+        };
+        for member in results.template_static_data_members(&template) {
+            added.push(instantiation_static_member(
+                &name.name, &template, member, results,
+            ));
+        }
+    }
+    apis.append(&mut added);
+    apis
+}
+
+/// The API presenting one static data member of `template` as a member of
+/// its instantiation `class`, or the refusal saying why there is none.
+fn instantiation_static_member<P: AnalysisPhase>(
+    class: &QualifiedName,
+    template: &QualifiedName,
+    member: &TemplateStaticDataMember,
+    results: &ParseCallbackResults,
+) -> Api<P> {
+    // Named as bindgen would have named a member of a class of the
+    // instantiation's name.
+    let generated = QualifiedName::new(
+        class.get_namespace(),
+        make_ident(format!("{}_{}", class.get_final_item(), member.cpp_name)),
+    );
+    let name = ApiName::new_from_qualified_name(QualifiedName::new(
+        class.get_namespace(),
+        make_ident(generated_names::companion(
+            generated.get_final_item(),
+            STATIC_MEMBER_ROLE,
+        )),
+    ));
+    let display = format!(
+        "{}::{}",
+        class.to_cpp_name_for_diagnostics(),
+        member.cpp_name
+    );
+    let result = member
+        .ty
+        .as_ref()
+        .ok_or_else(|| {
+            ConvertErrorFromCpp::TemplateStaticDataMemberOfDependentType(display.clone())
+        })
+        .and_then(|ty| Ok((ty, member_type(ty, member.is_thread_local, &display)?)));
+    match result {
+        Ok((ty, cpp_ty)) => Api::Static {
+            name,
+            cpp_ty,
+            name_is_cpp_name: true,
+            member: Some(Box::new(StaticMember {
+                class: class.clone(),
+                cpp_name: member.cpp_name.clone(),
+                generated,
+                ty: Box::new(ty.clone().into()),
+                mutable: !member.is_const,
+                // The template's members are the instantiation's.
+                withheld_setter: setter_name_clash(
+                    template,
+                    &generated_names::field_setter(&member.cpp_name),
+                    results,
+                )
+                .map(|clash| withheld_setter_text(class, &clash)),
+            })),
+        },
+        Err(err) => Api::IgnoredItem {
+            name,
+            err,
+            ctx: Some(ErrorContext::new_for_method(
+                class.get_final_ident(),
+                make_ident(&member.cpp_name),
+            )),
+        },
     }
 }
