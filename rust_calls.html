@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-ae71206f.js";
+            window.path_to_searchindex_js = "searchindex-8e4bb86e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -425,8 +425,8 @@ trait’s documentation. Nothing else about the subclass changes: the ownership
 constructors, the <code>_methods</code> trait and the casts all behave as they do above.</p>
 <p>The peer’s <code>new</code> hands back the <code>UniquePtr</code> itself, so the body is just the
 call - no <code>.within_unique_ptr()</code> and nothing to emplace. Most constructors
-autocxx generates hand back a <code>moveit::new::New</code> instead, letting the caller
-put the object where it likes, including in Rust storage. That cannot be
+autocxx generates hand back an <code>autocxx::moveit::new::New</code> instead, letting the
+caller put the object where it likes, including in Rust storage. That cannot be
 offered here: autocxx writes the peer class itself, after <code>bindgen</code> has run, so
 nothing ever measures it, and its Rust side is <code>cxx</code>’s zero-sized opaque type.
 Only C++ can allocate a peer.</p>

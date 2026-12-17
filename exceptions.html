@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-ae71206f.js";
+            window.path_to_searchindex_js = "searchindex-8e4bb86e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -531,7 +531,7 @@ a fallible counterpart:</p>
 <tr><td><code>.within_unique_ptr()</code></td><td><code>.try_within_unique_ptr()</code></td><td><code>Result&lt;UniquePtr&lt;T&gt;, autocxx::Exception&gt;</code></td></tr>
 <tr><td><code>.within_box()</code></td><td><code>.try_within_box()</code></td><td><code>Result&lt;Pin&lt;Box&lt;T&gt;&gt;, autocxx::Exception&gt;</code></td></tr>
 <tr><td><code>.within_cpp_pin()</code></td><td><code>.try_within_cpp_pin()</code></td><td><code>Result&lt;CppPin&lt;T&gt;, autocxx::Exception&gt;</code></td></tr>
-<tr><td><code>moveit! { let x = ...; }</code></td><td><code>stack_slot!(storage);</code> then <code>storage.try_emplace(...)</code></td><td><code>Result&lt;Pin&lt;MoveRef&lt;T&gt;&gt;, autocxx::Exception&gt;</code></td></tr>
+<tr><td><code>moveit! { let x = ...; }</code></td><td><code>slot!(storage);</code> then <code>storage.try_emplace(...)</code></td><td><code>Result&lt;Pin&lt;MoveRef&lt;T&gt;&gt;, autocxx::Exception&gt;</code></td></tr>
 </tbody>
 </table>
 </div>
@@ -543,8 +543,9 @@ names differ rather than just the return types.</p>
 <h3 id="on-the-stack"><a class="header" href="#on-the-stack">On the stack</a></h3>
 <p><code>moveit!</code> reserves stack storage and constructs into it in a single <code>let</code>,
 which leaves nowhere for a failure to go. So the two halves are written
-separately, and the half which can fail is an ordinary expression which takes
-<code>?</code>:</p>
+separately: <code>slot!</code>, from the prelude, reserves the storage, and its
+<code>try_emplace</code> constructs into it. That half is an ordinary expression which
+takes <code>?</code>:</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
@@ -573,7 +574,7 @@ include_cpp! {
 }
 
 fn graze() -&gt; Result&lt;u32, autocxx::Exception&gt; {
-    autocxx::stack_slot!(storage);
+    slot!(storage);
     let goat = storage.try_emplace(ffi::Goat::new(1))?;
     Ok(goat.horns())
 }
@@ -854,7 +855,7 @@ fn main() {
 <h3 id="constructors-and-subclasses"><a class="header" href="#constructors-and-subclasses">Constructors and subclasses</a></h3>
 <p>A <code>throws!</code> constructor or a function returning a class by value works the
 same way. The <code>Err</code> of <code>try_within_unique_ptr()</code>, <code>try_within_box()</code>,
-<code>try_within_cpp_pin()</code> and a <code>stack_slot!</code>’s <code>try_emplace()</code> holds the copies.
+<code>try_within_cpp_pin()</code> and a stack slot’s <code>try_emplace()</code> holds the copies.
 So does the <code>Err</code> of a subclass’s <code>try_make_peer</code> and its <code>try_new_*</code>
 constructors, when the superclass constructor throws a registered class:</p>
 <pre><code class="language-rust ignore">let mut e = MySubclass::try_new_rust_owned(MySubclass::default()).unwrap_err();
@@ -1131,7 +1132,7 @@ one terminates the process. A wildcard passes over them. Naming one in
 <code>throws!</code> constructor cannot be handed straight to a C++ function which takes
 its argument by value - the call would have nowhere to report a failure that
 happened while assembling its arguments. Construct the object first, with
-<code>try_within_unique_ptr()</code> or a <code>stack_slot!</code>, and pass what you get with
+<code>try_within_unique_ptr()</code> or a stack slot, and pass what you get with
 <code>as_mov</code> or <code>as_copy</code>.</p>
 </li>
 <li>

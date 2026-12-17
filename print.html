@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-ae71206f.js";
+            window.path_to_searchindex_js = "searchindex-8e4bb86e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -694,7 +694,7 @@ second overload is <code>set_x1</code>. The getter’s documentation says why.</
 <p>Multiple constructors (aka constructor overloading) follows the same <a href="#overloads---and-identifiers-ending-in-digits">rules as other functions</a>.</p>
 <p>Constructing a non-POD object requires two steps.</p>
 <ul>
-<li>Call the <code>new</code> associated function in the same way. This will give you something implementing <a href="https://docs.rs/moveit/latest/moveit/new/trait.New.html"><code>moveit::New</code></a>/</li>
+<li>Call the <code>new</code> associated function in the same way. This will give you something implementing <a href="https://docs.rs/autocxx/latest/autocxx/moveit/new/trait.New.html"><code>autocxx::moveit::New</code></a>/</li>
 <li>Use this to make the object on the heap or stack, in any of the following ways:</li>
 </ul>
 <div class="table-wrapper">
@@ -703,14 +703,14 @@ second overload is <code>set_x1</code>. The getter’s documentation says why.</
 <tr><th>Where you want to create it</th><th>How to create it</th><th>What you get</th><th>Example</th></tr>
 </thead>
 <tbody>
-<tr><td>C++ heap (<em>recommended for simplicity</em>)</td><td><a href="https://docs.rs/autocxx/latest/autocxx/trait.Within.html"><code>Within.within_unique_ptr()</code></a> or <a href="https://docs.rs/moveit/latest/moveit/new/trait.EmplaceUnpinned.html#method.emplace"><code>UniquePtr::emplace</code></a></td><td><a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr&lt;T&gt;</code></a></td><td><code>let mut obj = ffi::Goldfish::new().within_unique_ptr()</code> or <code>let mut obj = UniquePtr::emplace(ffi::Goldfish::new())</code></td></tr>
-<tr><td>Rust heap</td><td><a href="https://docs.rs/autocxx/latest/autocxx/trait.Within.html"><code>Within.within_box()</code></a> or <a href="https://docs.rs/moveit/latest/moveit/new/trait.Emplace.html#method.emplace"><code>Box::emplace</code></a></td><td><code>Pin&lt;Box&lt;T&gt;&gt;</code></td><td><code>let mut obj = ffi::Goldfish::new().within_box()</code> or <code>let mut obj = Box::emplace(ffi::Goldfish::new())</code></td></tr>
-<tr><td>Rust stack</td><td><a href="https://docs.rs/moveit/latest/moveit/macro.moveit.html"><code>moveit</code> macro</a></td><td><code>Pin&lt;MoveRef&lt;T&gt;&gt;</code></td><td><code>moveit! { let mut obj = ffi::Goldfish::new() }</code></td></tr>
+<tr><td>C++ heap (<em>recommended for simplicity</em>)</td><td><a href="https://docs.rs/autocxx/latest/autocxx/trait.Within.html"><code>Within.within_unique_ptr()</code></a> or <a href="https://docs.rs/autocxx/latest/autocxx/moveit/new/trait.Emplace.html#method.emplace"><code>UniquePtr::emplace</code></a></td><td><a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr&lt;T&gt;</code></a></td><td><code>let mut obj = ffi::Goldfish::new().within_unique_ptr()</code> or <code>let mut obj = UniquePtr::emplace(ffi::Goldfish::new())</code></td></tr>
+<tr><td>Rust heap</td><td><a href="https://docs.rs/autocxx/latest/autocxx/trait.Within.html"><code>Within.within_box()</code></a> or <a href="https://docs.rs/autocxx/latest/autocxx/moveit/new/trait.Emplace.html#method.emplace"><code>Box::emplace</code></a></td><td><code>Pin&lt;Box&lt;T&gt;&gt;</code></td><td><code>let mut obj = ffi::Goldfish::new().within_box()</code> or <code>let mut obj = Box::emplace(ffi::Goldfish::new())</code></td></tr>
+<tr><td>Rust stack</td><td><a href="https://docs.rs/autocxx/latest/autocxx/moveit/macro.moveit.html"><code>moveit</code> macro</a></td><td><code>Pin&lt;MoveRef&lt;T&gt;&gt;</code></td><td><code>moveit! { let mut obj = ffi::Goldfish::new() }</code></td></tr>
 </tbody>
 </table>
 </div>
 <p>For heap construction, the prefix (<code>emplace</code>) and postfix (<code>.within_...</code>) forms are exactly identical. Choose whichever suits your needs best.</p>
-<p>Rust’s own <a href="https://doc.rust-lang.org/std/pin/macro.pin.html"><code>std::pin::pin!</code></a> macro is <em>not</em> a substitute for <code>moveit!</code> here, even though both produce a pinned stack value. <code>pin!</code> pins a value you already own; <code>moveit::New::new</code> only ever writes into a place you hand it, and there’s no way to obtain a non-POD object as a plain Rust value to hand to <code>pin!</code> in the first place - that’s precisely the point of non-POD types. Writing <code>std::pin::pin!(ffi::Goldfish::new())</code> compiles, but pins the <code>New</code> recipe itself rather than a <code>Goldfish</code>, and the object never gets constructed.</p>
+<p>Rust’s own <a href="https://doc.rust-lang.org/std/pin/macro.pin.html"><code>std::pin::pin!</code></a> macro is <em>not</em> a substitute for <code>moveit!</code> here, even though both produce a pinned stack value. <code>pin!</code> pins a value you already own; <code>autocxx::moveit::New::new</code> only ever writes into a place you hand it, and there’s no way to obtain a non-POD object as a plain Rust value to hand to <code>pin!</code> in the first place - that’s precisely the point of non-POD types. Writing <code>std::pin::pin!(ffi::Goldfish::new())</code> compiles, but pins the <code>New</code> recipe itself rather than a <code>Goldfish</code>, and the object never gets constructed.</p>
 <h3 id="should-you-construct-on-the-rust-heap-or-the-c-heap"><a class="header" href="#should-you-construct-on-the-rust-heap-or-the-c-heap">Should you construct on the Rust heap or the C++ heap?</a></h3>
 <p>Use <code>.within_unique_ptr()</code> to create objects on the C++ heap. This gives you a <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr&lt;T&gt;</code></a> which works well with other autocxx and cxx APIs.</p>
 <p>There is a small disadvantage - <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr&lt;T&gt;</code></a> is able to store <code>NULL</code> values. Therefore, each time you use the resulting object, there is an <code>unwrap()</code> (explicit or implicit). If this bothers you, use the <code>Box</code> option instead which can never be <code>NULL</code>.</p>
@@ -2166,7 +2166,7 @@ This may be simplified in future.</li>
 <li>In a <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a>. This is cxx’s Rust wrapper for <code>std::unique_ptr</code> - so the object is stored in the C++ heap. Most of the time you handle a C++ object from <code>autocxx</code>, it will be stored in one of these.</li>
 <li>In a <a href="https://doc.rust-lang.org/std/boxed/struct.Box.html"><code>Box</code></a> - so the object is stored on the Rust heap. This has the
 advantage that there’s no possibility that the object can be NULL.</li>
-<li>On the Rust stack, using the <a href="https://docs.rs/moveit/latest/moveit/macro.moveit.html"><code>autocxx::moveit</code></a> macro.</li>
+<li>On the Rust stack, using the <a href="https://docs.rs/autocxx/latest/autocxx/moveit/macro.moveit.html"><code>moveit!</code></a> macro.</li>
 </ul>
 <p>If in doubt, use <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a>. It’s simple and ergonomic.</p>
 <p>See <a href="#construction-sounds-complicated-do-you-have-a-code-example">C++ types</a> for a code example showing a type existing on both the stack and the heap.</p>
@@ -4314,7 +4314,7 @@ keeps.</li>
 function’s doc comment says that form was not generated.</p>
 <h2 id="return-values"><a class="header" href="#return-values">Return values</a></h2>
 <p>Any C++ function which returns a <a href="#c-structs-enums-and-classes">non-POD</a> type to Rust in fact gives you an opaque
-object implementing <a href="https://docs.rs/moveit/latest/moveit/new/trait.New.html"><code>moveit::New</code></a>.
+object implementing <a href="https://docs.rs/autocxx/latest/autocxx/moveit/new/trait.New.html"><code>autocxx::moveit::New</code></a>.
 This enables you to “emplace” the resulting object either on the stack or heap,
 in exactly the same way as if you’re constructying an object. See <a href="#construction">the section on construction</a>
 for how to turn this opaque object into something useful (spoiler: just append <code>.within_unique_ptr()</code>).</p>
@@ -5116,7 +5116,7 @@ a fallible counterpart:</p>
 <tr><td><code>.within_unique_ptr()</code></td><td><code>.try_within_unique_ptr()</code></td><td><code>Result&lt;UniquePtr&lt;T&gt;, autocxx::Exception&gt;</code></td></tr>
 <tr><td><code>.within_box()</code></td><td><code>.try_within_box()</code></td><td><code>Result&lt;Pin&lt;Box&lt;T&gt;&gt;, autocxx::Exception&gt;</code></td></tr>
 <tr><td><code>.within_cpp_pin()</code></td><td><code>.try_within_cpp_pin()</code></td><td><code>Result&lt;CppPin&lt;T&gt;, autocxx::Exception&gt;</code></td></tr>
-<tr><td><code>moveit! { let x = ...; }</code></td><td><code>stack_slot!(storage);</code> then <code>storage.try_emplace(...)</code></td><td><code>Result&lt;Pin&lt;MoveRef&lt;T&gt;&gt;, autocxx::Exception&gt;</code></td></tr>
+<tr><td><code>moveit! { let x = ...; }</code></td><td><code>slot!(storage);</code> then <code>storage.try_emplace(...)</code></td><td><code>Result&lt;Pin&lt;MoveRef&lt;T&gt;&gt;, autocxx::Exception&gt;</code></td></tr>
 </tbody>
 </table>
 </div>
@@ -5128,8 +5128,9 @@ names differ rather than just the return types.</p>
 <h3 id="on-the-stack"><a class="header" href="#on-the-stack">On the stack</a></h3>
 <p><code>moveit!</code> reserves stack storage and constructs into it in a single <code>let</code>,
 which leaves nowhere for a failure to go. So the two halves are written
-separately, and the half which can fail is an ordinary expression which takes
-<code>?</code>:</p>
+separately: <code>slot!</code>, from the prelude, reserves the storage, and its
+<code>try_emplace</code> constructs into it. That half is an ordinary expression which
+takes <code>?</code>:</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
@@ -5158,7 +5159,7 @@ include_cpp! {
 }
 
 fn graze() -&gt; Result&lt;u32, autocxx::Exception&gt; {
-    autocxx::stack_slot!(storage);
+    slot!(storage);
     let goat = storage.try_emplace(ffi::Goat::new(1))?;
     Ok(goat.horns())
 }
@@ -5439,7 +5440,7 @@ fn main() {
 <h3 id="constructors-and-subclasses"><a class="header" href="#constructors-and-subclasses">Constructors and subclasses</a></h3>
 <p>A <code>throws!</code> constructor or a function returning a class by value works the
 same way. The <code>Err</code> of <code>try_within_unique_ptr()</code>, <code>try_within_box()</code>,
-<code>try_within_cpp_pin()</code> and a <code>stack_slot!</code>’s <code>try_emplace()</code> holds the copies.
+<code>try_within_cpp_pin()</code> and a stack slot’s <code>try_emplace()</code> holds the copies.
 So does the <code>Err</code> of a subclass’s <code>try_make_peer</code> and its <code>try_new_*</code>
 constructors, when the superclass constructor throws a registered class:</p>
 <pre><code class="language-rust ignore">let mut e = MySubclass::try_new_rust_owned(MySubclass::default()).unwrap_err();
@@ -5716,7 +5717,7 @@ one terminates the process. A wildcard passes over them. Naming one in
 <code>throws!</code> constructor cannot be handed straight to a C++ function which takes
 its argument by value - the call would have nowhere to report a failure that
 happened while assembling its arguments. Construct the object first, with
-<code>try_within_unique_ptr()</code> or a <code>stack_slot!</code>, and pass what you get with
+<code>try_within_unique_ptr()</code> or a stack slot, and pass what you get with
 <code>as_mov</code> or <code>as_copy</code>.</p>
 </li>
 <li>
@@ -5976,8 +5977,8 @@ trait’s documentation. Nothing else about the subclass changes: the ownership
 constructors, the <code>_methods</code> trait and the casts all behave as they do above.</p>
 <p>The peer’s <code>new</code> hands back the <code>UniquePtr</code> itself, so the body is just the
 call - no <code>.within_unique_ptr()</code> and nothing to emplace. Most constructors
-autocxx generates hand back a <code>moveit::new::New</code> instead, letting the caller
-put the object where it likes, including in Rust storage. That cannot be
+autocxx generates hand back an <code>autocxx::moveit::new::New</code> instead, letting the
+caller put the object where it likes, including in Rust storage. That cannot be
 offered here: autocxx writes the peer class itself, after <code>bindgen</code> has run, so
 nothing ever measures it, and its Rust side is <code>cxx</code>’s zero-sized opaque type.
 Only C++ can allocate a peer.</p>
@@ -7363,6 +7364,10 @@ fn main() {
 <ul>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/demo">Demo</a> - simplest possible demo</li>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/pod">POD example</a> - plain-old-data types, passed by value</li>
+<li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/containers">Containers</a> - <code>std::map</code>, sets, a multimap, a list and <code>std::pair</code>: lookup, iteration, insertion and erasure</li>
+<li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/exceptions">Exceptions</a> - <code>throws!</code> and <code>exception!</code>: C++ exceptions as <code>Result</code></li>
+<li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/callbacks">Callbacks</a> - Rust closures and functions as <code>std::function</code>, function pointers and <code>callback!</code></li>
+<li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/enums-and-defaults">Enums and default arguments</a> - integer-newtype enums, bitfield enums and the <code>_omit</code> forms of functions with default arguments</li>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/non-trivial-type-on-stack">Non-trivial type on the stack</a> - <code>moveit!</code> and C++ objects on the Rust stack</li>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/s2">S2 example</a> - example using S2 geometry library</li>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/steam-mini">Steam example</a> - example using (something like) the Steam client library</li>
@@ -7709,6 +7714,11 @@ build script which saw it set there aborts the verification build.</p>
 <li><code>cd engine/third_party/rust-bindgen &amp;&amp; git fetch &amp;&amp; git checkout &lt;new tag&gt;</code></li>
 <li><code>cargo check -p autocxx-engine</code>. Every patch that no longer applies fails the build naming
 the patch and the file, so there is no silent mis-patching.</li>
+<li>The build stops at the first patch that fails, so rebase the whole series with git first: in a
+scratch clone of rust-bindgen apply each patch as a commit on the old tag
+(<code>git apply --directory=bindgen</code>), rebase the commits onto the new tag and regenerate the
+patches whose hunks changed. A cherry-pick tolerates context drift the build rejects, so the
+rebase is finished only when <code>cargo run -p autocxx-patch-check</code> passes.</li>
 <li>Rebase the failing patches. The delta is small and each patch is one feature, so this is a
 matter of re-reading the hunk against the new upstream code rather than a merge.</li>
 <li>Run the integration suite, and diff generated output against the previous commit for

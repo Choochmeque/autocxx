@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-ae71206f.js";
+            window.path_to_searchindex_js = "searchindex-8e4bb86e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -454,6 +454,11 @@ build script which saw it set there aborts the verification build.</p>
 <li><code>cd engine/third_party/rust-bindgen &amp;&amp; git fetch &amp;&amp; git checkout &lt;new tag&gt;</code></li>
 <li><code>cargo check -p autocxx-engine</code>. Every patch that no longer applies fails the build naming
 the patch and the file, so there is no silent mis-patching.</li>
+<li>The build stops at the first patch that fails, so rebase the whole series with git first: in a
+scratch clone of rust-bindgen apply each patch as a commit on the old tag
+(<code>git apply --directory=bindgen</code>), rebase the commits onto the new tag and regenerate the
+patches whose hunks changed. A cherry-pick tolerates context drift the build rejects, so the
+rebase is finished only when <code>cargo run -p autocxx-patch-check</code> passes.</li>
 <li>Rebase the failing patches. The delta is small and each patch is one feature, so this is a
 matter of re-reading the hunk against the new upstream code rather than a merge.</li>
 <li>Run the integration suite, and diff generated output against the previous commit for
