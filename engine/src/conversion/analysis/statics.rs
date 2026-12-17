@@ -23,7 +23,7 @@ use crate::{
         error_reporter::convert_item_apis,
         parse::CppRefQualifier,
         parse::{FunctionSignatures, ParamSignature, Passing},
-        type_helpers::strip_const_markers,
+        type_helpers::{find_in_paths, strip_const_markers},
         ConvertErrorFromCpp, CppOriginalName,
     },
     known_types::known_types,
@@ -135,7 +135,7 @@ pub fn expose_statics(
                 cpp_ty: Some(cpp_ty),
                 name_is_cpp_name,
                 member: None,
-            } if !representable.contains(&cpp_ty) => {
+            } if !representable.contains(&cpp_ty) && !member_types.reexportable(&cpp_ty) => {
                 if !name_is_cpp_name {
                     return Err(ConvertErrorFromCpp::StaticDataWithUnknownCppName(name.name));
                 }
@@ -290,6 +290,40 @@ impl MemberTypes<'_> {
             }
         }
         MemberShape::Held(cpp_ty)
+    }
+
+    /// Whether a variable at namespace scope of type `cpp_ty`, a typedef, can
+    /// be re-exported as bindgen declares it: the typedef names a scalar, an
+    /// enumeration, a POD class or a pointer to none of bindgen's types,
+    /// which Rust would see in place of ours.
+    fn reexportable(&self, cpp_ty: &QualifiedName) -> bool {
+        let mut ty = cpp_ty.clone();
+        // An alias chain longer than this is a cycle bindgen left behind.
+        for _ in 0..32 {
+            if self.enums.contains(&ty)
+                || self.representable.contains(&ty)
+                || known_types().copyable_from_volatile(&ty)
+            {
+                return true;
+            }
+            match self.alias_targets.get(&ty).map(strip_const_markers) {
+                Some(syn::Type::Path(target)) if target.qself.is_none() => {
+                    ty = QualifiedName::from_type_path(target);
+                }
+                Some(syn::Type::Ptr(ptr)) => {
+                    return find_in_paths(&ptr.elem, &mut |path| {
+                        path.path
+                            .segments
+                            .first()
+                            .is_some_and(|seg| seg.ident == "root")
+                            .then_some(())
+                    })
+                    .is_none();
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 }
 
