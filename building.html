@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8e4bb86e.js";
+            window.path_to_searchindex_js = "searchindex-2c157b35.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -197,12 +197,35 @@
     let path = std::path::PathBuf::from("src"); // include path
     let mut b = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;path])
         .extra_clang_args(&amp;["-std=c++17"])
-        .build()
-        .unwrap();
+        .expect_build();
     b.std("c++17") // cc picks the separator per compiler: `-std=c++17`, or `-std:c++17` for cl
         .compile("autocxx-demo"); // arbitrary library name, pick anything
     // Add instructions to link to any C++ libraries you need.
 }</code></pre>
+<h2 id="build-errors"><a class="header" href="#build-errors">Build errors</a></h2>
+<p>When autocxx cannot generate the bindings, <code>expect_build</code> writes the error to the build script’s stderr and ends it with exit status 1. Cargo then stops the build and shows that output. The error is drawn with the source it points into and the offending span marked:</p>
+<pre><code class="language-text">Error:   × the include_cpp! macro couldn't be expanded into Rust bindings to C++:
+  │ expected string literal
+   ╭─[5:15]
+ 4 │     safety!(unsafe_ffi)
+ 5 │     generate!(give_int)
+   ·               ────┬───
+   ·                   ╰── error here
+ 6 │ }
+   ╰────
+</code></pre>
+<p>That drawing comes from the <code>fancy</code> feature of <code>autocxx-build</code>, which is on by default. Without it the same error is written as plain text naming the line and column. Your build then compiles about forty fewer crates:</p>
+<pre><code class="language-toml">[build-dependencies]
+autocxx-build = { version = "0.32.0", default-features = false }
+</code></pre>
+<p>To handle the error yourself, call <code>build</code> instead, which returns it. Its type implements <code>miette::Diagnostic</code>. Since <code>autocxx-build</code> re-exports <code>miette</code> a build script can still return a <code>miette::Result</code> with no dependency of its own:</p>
+<pre><code class="language-rust ignore">fn main() -&gt; autocxx_build::miette::Result&lt;()&gt; {
+    let mut b = autocxx_build::Builder::new("src/main.rs", ["src"]).build()?;
+    b.std("c++17").compile("autocxx-demo");
+    Ok(())
+}</code></pre>
+<h3 id="upgrading-from-mietteresult"><a class="header" href="#upgrading-from-mietteresult">Upgrading from <code>miette::Result</code></a></h3>
+<p>A <code>build.rs</code> written for an earlier autocxx returns <code>miette::Result&lt;()&gt;</code> and lists <code>miette</code> with its <code>fancy</code> feature among its build dependencies. That still works unchanged. To drop the dependency, replace <code>.build()?</code> with <code>.expect_build()</code>, remove the <code>Ok(())</code> and the return type from <code>main</code> and delete the <code>miette</code> line from <code>[build-dependencies]</code>. To keep returning a <code>miette::Result</code> without the dependency, name it <code>autocxx_build::miette::Result</code> instead.</p>
 <h2 id="rebuilding"><a class="header" href="#rebuilding">Rebuilding</a></h2>
 <p><code>autocxx-build</code> tells cargo to rerun your build script when the <code>.rs</code> file it
 parsed changes, and when any header the C++ preprocessor opened while reading
@@ -292,8 +315,7 @@ for details on the naming of the generated files.</li>
 <p>What <code>autocxx</code> does <em>not</em> do is change which declarations the parse sees, so a standard library facility C++17 removed is genuinely gone: <code>std::auto_ptr</code> is the one most likely to come up, and on some standard libraries no macro brings it back. A header which needs one of those has to be parsed at an older standard:</p>
 <pre><code class="language-rust ignore">let mut b = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;path])
     .extra_clang_args(&amp;["-std=c++14"])
-    .build()
-    .unwrap();
+    .expect_build();
 b.std("c++14").compile("autocxx-demo");</code></pre>
 <p><code>autocxx</code> puts its own <code>-std=</code> first and yours after it, and clang obeys the last one, so that is all it takes. (<code>BINDGEN_EXTRA_CLANG_ARGS</code> lands after both and overrides both.) The cost is that <code>autocxx</code> can no longer tell which way a <code>noexcept(expr)</code> resolved, so a subclass override of a method declared with one is refused — the behaviour before the parse standard was C++17.</p>
 

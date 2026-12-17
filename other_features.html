@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8e4bb86e.js";
+            window.path_to_searchindex_js = "searchindex-2c157b35.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -237,7 +237,7 @@ follow one, decide it once in <code>build.rs</code> and tell all three:</p>
 let clang_args: &amp;[&amp;str] = if with_foo { &amp;["-DFOO"] } else { &amp;[] };
 let mut build = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;include_path])
     .extra_clang_args(clang_args)    // reading the headers
-    .build()?;
+    .expect_build();
 if with_foo {
     build.define("FOO", None);       // compiling the generated C++
 }

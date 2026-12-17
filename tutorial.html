@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8e4bb86e.js";
+            window.path_to_searchindex_js = "searchindex-2c157b35.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -209,21 +209,19 @@ cxx = "1.0"
 
 [build-dependencies]
 autocxx-build = "0.32.0"
-miette = { version = "7", features = ["fancy"] } # optional but gives nicer error messages!
 </code></pre>
 <p>Now, add a <code>build.rs</code> next to your <code>Cargo.toml</code> (this is a standard <code>cargo</code> <a href="https://doc.rust-lang.org/cargo/reference/build-scripts.html">build script</a>). This is where you need your include path:</p>
-<pre><code class="language-rust ignore">fn main() -&gt; miette::Result&lt;()&gt; {
+<pre><code class="language-rust ignore">fn main() {
     let include_path = std::path::PathBuf::from("src");
 
     // This assumes all your C++ bindings are in main.rs
-    let mut b = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;include_path]).build()?;
+    let mut b = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;include_path]).expect_build();
     b.std("c++17")
      .compile("autocxx-demo"); // arbitrary library name, pick anything
 
     // Add instructions to link to any C++ libraries you need.
-
-    Ok(())
 }</code></pre>
+<p>If autocxx cannot generate the bindings, <code>expect_build</code> stops the build and prints the error with the source it points at.</p>
 <p>See <a href="https://doc.rust-lang.org/cargo/reference/build-scripts.html#outputs-of-the-build-script">the standard cargo build script output mechanisms for how you can direct Rust to link against pre-existing libraries</a>, and see the <a href="building.html">building section of this book for more details about build options - for example, enabling C++17</a>.</p>
 <p>Finally, in your <code>main.rs</code> you can use the <a href="https://docs.rs/autocxx/latest/autocxx/macro.include_cpp.html"><code>include_cpp</code></a> macro which is the heart of <code>autocxx</code>:</p>
 <pre><code class="language-rust ignore">use autocxx::prelude::*; // use all the main autocxx functions

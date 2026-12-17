@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8e4bb86e.js";
+            window.path_to_searchindex_js = "searchindex-2c157b35.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -281,21 +281,19 @@ cxx = "1.0"
 
 [build-dependencies]
 autocxx-build = "0.32.0"
-miette = { version = "7", features = ["fancy"] } # optional but gives nicer error messages!
 </code></pre>
 <p>Now, add a <code>build.rs</code> next to your <code>Cargo.toml</code> (this is a standard <code>cargo</code> <a href="https://doc.rust-lang.org/cargo/reference/build-scripts.html">build script</a>). This is where you need your include path:</p>
-<pre><code class="language-rust ignore">fn main() -&gt; miette::Result&lt;()&gt; {
+<pre><code class="language-rust ignore">fn main() {
     let include_path = std::path::PathBuf::from("src");
 
     // This assumes all your C++ bindings are in main.rs
-    let mut b = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;include_path]).build()?;
+    let mut b = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;include_path]).expect_build();
     b.std("c++17")
      .compile("autocxx-demo"); // arbitrary library name, pick anything
 
     // Add instructions to link to any C++ libraries you need.
-
-    Ok(())
 }</code></pre>
+<p>If autocxx cannot generate the bindings, <code>expect_build</code> stops the build and prints the error with the source it points at.</p>
 <p>See <a href="https://doc.rust-lang.org/cargo/reference/build-scripts.html#outputs-of-the-build-script">the standard cargo build script output mechanisms for how you can direct Rust to link against pre-existing libraries</a>, and see the <a href="#building">building section of this book for more details about build options - for example, enabling C++17</a>.</p>
 <p>Finally, in your <code>main.rs</code> you can use the <a href="https://docs.rs/autocxx/latest/autocxx/macro.include_cpp.html"><code>include_cpp</code></a> macro which is the heart of <code>autocxx</code>:</p>
 <pre><code class="language-rust ignore">use autocxx::prelude::*; // use all the main autocxx functions
@@ -491,12 +489,35 @@ see the chapter on <a href="#c-structs-enums-and-classes">C++ types</a>.</li>
     let path = std::path::PathBuf::from("src"); // include path
     let mut b = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;path])
         .extra_clang_args(&amp;["-std=c++17"])
-        .build()
-        .unwrap();
+        .expect_build();
     b.std("c++17") // cc picks the separator per compiler: `-std=c++17`, or `-std:c++17` for cl
         .compile("autocxx-demo"); // arbitrary library name, pick anything
     // Add instructions to link to any C++ libraries you need.
 }</code></pre>
+<h2 id="build-errors"><a class="header" href="#build-errors">Build errors</a></h2>
+<p>When autocxx cannot generate the bindings, <code>expect_build</code> writes the error to the build script’s stderr and ends it with exit status 1. Cargo then stops the build and shows that output. The error is drawn with the source it points into and the offending span marked:</p>
+<pre><code class="language-text">Error:   × the include_cpp! macro couldn't be expanded into Rust bindings to C++:
+  │ expected string literal
+   ╭─[5:15]
+ 4 │     safety!(unsafe_ffi)
+ 5 │     generate!(give_int)
+   ·               ────┬───
+   ·                   ╰── error here
+ 6 │ }
+   ╰────
+</code></pre>
+<p>That drawing comes from the <code>fancy</code> feature of <code>autocxx-build</code>, which is on by default. Without it the same error is written as plain text naming the line and column. Your build then compiles about forty fewer crates:</p>
+<pre><code class="language-toml">[build-dependencies]
+autocxx-build = { version = "0.32.0", default-features = false }
+</code></pre>
+<p>To handle the error yourself, call <code>build</code> instead, which returns it. Its type implements <code>miette::Diagnostic</code>. Since <code>autocxx-build</code> re-exports <code>miette</code> a build script can still return a <code>miette::Result</code> with no dependency of its own:</p>
+<pre><code class="language-rust ignore">fn main() -&gt; autocxx_build::miette::Result&lt;()&gt; {
+    let mut b = autocxx_build::Builder::new("src/main.rs", ["src"]).build()?;
+    b.std("c++17").compile("autocxx-demo");
+    Ok(())
+}</code></pre>
+<h3 id="upgrading-from-mietteresult"><a class="header" href="#upgrading-from-mietteresult">Upgrading from <code>miette::Result</code></a></h3>
+<p>A <code>build.rs</code> written for an earlier autocxx returns <code>miette::Result&lt;()&gt;</code> and lists <code>miette</code> with its <code>fancy</code> feature among its build dependencies. That still works unchanged. To drop the dependency, replace <code>.build()?</code> with <code>.expect_build()</code>, remove the <code>Ok(())</code> and the return type from <code>main</code> and delete the <code>miette</code> line from <code>[build-dependencies]</code>. To keep returning a <code>miette::Result</code> without the dependency, name it <code>autocxx_build::miette::Result</code> instead.</p>
 <h2 id="rebuilding"><a class="header" href="#rebuilding">Rebuilding</a></h2>
 <p><code>autocxx-build</code> tells cargo to rerun your build script when the <code>.rs</code> file it
 parsed changes, and when any header the C++ preprocessor opened while reading
@@ -586,8 +607,7 @@ for details on the naming of the generated files.</li>
 <p>What <code>autocxx</code> does <em>not</em> do is change which declarations the parse sees, so a standard library facility C++17 removed is genuinely gone: <code>std::auto_ptr</code> is the one most likely to come up, and on some standard libraries no macro brings it back. A header which needs one of those has to be parsed at an older standard:</p>
 <pre><code class="language-rust ignore">let mut b = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;path])
     .extra_clang_args(&amp;["-std=c++14"])
-    .build()
-    .unwrap();
+    .expect_build();
 b.std("c++14").compile("autocxx-demo");</code></pre>
 <p><code>autocxx</code> puts its own <code>-std=</code> first and yours after it, and clang obeys the last one, so that is all it takes. (<code>BINDGEN_EXTRA_CLANG_ARGS</code> lands after both and overrides both.) The cost is that <code>autocxx</code> can no longer tell which way a <code>noexcept(expr)</code> resolved, so a subclass override of a method declared with one is refused — the behaviour before the parse standard was C++17.</p>
 <div style="break-before: page; page-break-before: always;"></div>
@@ -6892,7 +6912,7 @@ follow one, decide it once in <code>build.rs</code> and tell all three:</p>
 let clang_args: &amp;[&amp;str] = if with_foo { &amp;["-DFOO"] } else { &amp;[] };
 let mut build = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;include_path])
     .extra_clang_args(clang_args)    // reading the headers
-    .build()?;
+    .expect_build();
 if with_foo {
     build.define("FOO", None);       // compiling the generated C++
 }
