@@ -874,10 +874,13 @@ hold the imported map as its mapped type, and `get` hands it out as
 `ffi::Map`.
 
 A class generated in two blocks is another matter. Its smart-pointer support is
-then defined twice, which GNU ld, lld and the MSVC linker reject, as they reject
-one C++ function bound in two blocks. A map over a class generates the class in
-its block with no `generate!` for it, so a map in a second block over a class
-the first block generates fails to link on Linux and Windows.
+then defined twice, which GNU ld, lld and the MSVC linker reject, so the build
+stops with an error naming the class, the blocks and the import to write
+instead. A map over a class generates the class in its block with no
+`generate!` for it, so a map in a second block over a class the first block
+generates defines that support twice as well. That case is a warning rather
+than an error, naming the same import. It fails to link on Linux and
+Windows.
 
 Generate the class in one block and import it into the others with
 `extern_cpp_type!`, as [Large codebases](large_codebase.md) describes:
