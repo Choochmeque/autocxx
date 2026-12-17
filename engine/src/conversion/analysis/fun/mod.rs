@@ -11007,12 +11007,12 @@ fn disambiguate_parameter_names(
         if seen.insert(name.clone()) {
             continue;
         }
-        let Some(unique) = (1..)
-            .map(|n| format!("{name}{n}"))
-            .find(|candidate| !taken.contains(candidate))
-        else {
-            continue;
-        };
+        let mut n = 1;
+        let mut unique = format!("{name}{n}");
+        while taken.contains(&unique) {
+            n += 1;
+            unique = format!("{name}{n}");
+        }
         *ident = Ident::new(&unique, ident.span());
         detail.name = syn::Pat::Ident(syn::PatIdent {
             attrs: Vec::new(),
