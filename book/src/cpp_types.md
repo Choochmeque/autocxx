@@ -123,18 +123,18 @@ Multiple constructors (aka constructor overloading) follows the same [rules as o
 
 Constructing a non-POD object requires two steps.
 
-* Call the `new` associated function in the same way. This will give you something implementing [`moveit::New`](https://docs.rs/moveit/latest/moveit/new/trait.New.html)/
+* Call the `new` associated function in the same way. This will give you something implementing [`autocxx::moveit::New`](https://docs.rs/autocxx/latest/autocxx/moveit/new/trait.New.html)/
 * Use this to make the object on the heap or stack, in any of the following ways:
 
 | Where you want to create it | How to create it | What you get | Example |
 | --------------------------- | ---------------- | ------------ | ------- |
-| C++ heap (*recommended for simplicity*) | [`Within.within_unique_ptr()`](https://docs.rs/autocxx/latest/autocxx/trait.Within.html) or [`UniquePtr::emplace`](https://docs.rs/moveit/latest/moveit/new/trait.EmplaceUnpinned.html#method.emplace) | [`cxx::UniquePtr<T>`](https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html) | `let mut obj = ffi::Goldfish::new().within_unique_ptr()` or `let mut obj = UniquePtr::emplace(ffi::Goldfish::new())` |
-| Rust heap | [`Within.within_box()`](https://docs.rs/autocxx/latest/autocxx/trait.Within.html) or [`Box::emplace`](https://docs.rs/moveit/latest/moveit/new/trait.Emplace.html#method.emplace) | `Pin<Box<T>>` | `let mut obj = ffi::Goldfish::new().within_box()` or `let mut obj = Box::emplace(ffi::Goldfish::new())` |
-| Rust stack | [`moveit` macro](https://docs.rs/moveit/latest/moveit/macro.moveit.html) | `Pin<MoveRef<T>>` | `moveit! { let mut obj = ffi::Goldfish::new() }` |
+| C++ heap (*recommended for simplicity*) | [`Within.within_unique_ptr()`](https://docs.rs/autocxx/latest/autocxx/trait.Within.html) or [`UniquePtr::emplace`](https://docs.rs/autocxx/latest/autocxx/moveit/new/trait.Emplace.html#method.emplace) | [`cxx::UniquePtr<T>`](https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html) | `let mut obj = ffi::Goldfish::new().within_unique_ptr()` or `let mut obj = UniquePtr::emplace(ffi::Goldfish::new())` |
+| Rust heap | [`Within.within_box()`](https://docs.rs/autocxx/latest/autocxx/trait.Within.html) or [`Box::emplace`](https://docs.rs/autocxx/latest/autocxx/moveit/new/trait.Emplace.html#method.emplace) | `Pin<Box<T>>` | `let mut obj = ffi::Goldfish::new().within_box()` or `let mut obj = Box::emplace(ffi::Goldfish::new())` |
+| Rust stack | [`moveit` macro](https://docs.rs/autocxx/latest/autocxx/moveit/macro.moveit.html) | `Pin<MoveRef<T>>` | `moveit! { let mut obj = ffi::Goldfish::new() }` |
 
 For heap construction, the prefix (`emplace`) and postfix (`.within_...`) forms are exactly identical. Choose whichever suits your needs best.
 
-Rust's own [`std::pin::pin!`](https://doc.rust-lang.org/std/pin/macro.pin.html) macro is *not* a substitute for `moveit!` here, even though both produce a pinned stack value. `pin!` pins a value you already own; `moveit::New::new` only ever writes into a place you hand it, and there's no way to obtain a non-POD object as a plain Rust value to hand to `pin!` in the first place - that's precisely the point of non-POD types. Writing `std::pin::pin!(ffi::Goldfish::new())` compiles, but pins the `New` recipe itself rather than a `Goldfish`, and the object never gets constructed.
+Rust's own [`std::pin::pin!`](https://doc.rust-lang.org/std/pin/macro.pin.html) macro is *not* a substitute for `moveit!` here, even though both produce a pinned stack value. `pin!` pins a value you already own; `autocxx::moveit::New::new` only ever writes into a place you hand it, and there's no way to obtain a non-POD object as a plain Rust value to hand to `pin!` in the first place - that's precisely the point of non-POD types. Writing `std::pin::pin!(ffi::Goldfish::new())` compiles, but pins the `New` recipe itself rather than a `Goldfish`, and the object never gets constructed.
 
 
 

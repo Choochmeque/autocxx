@@ -68,7 +68,6 @@ autocxx-macro = { path="macro", version="0.33.0" }
 # `autocxx-build` checks it at build time instead. See
 # `engine/src/cxx_version_parity.rs`.
 cxx = "1.0.161" # ... also needed because expansion of type_id refers to ::cxx
-moveit = { version = "0.6", features = [ "cxx" ] }
 
 [build-dependencies]
 # Compiles the `std::vector` glue for the `c_*` newtypes - see `build.rs`.
@@ -76,10 +75,9 @@ moveit = { version = "0.6", features = [ "cxx" ] }
 cxx-build = { version = "1.0.161", optional = true }
 
 [workspace]
-members = ["parser", "engine", "gen/cmd", "gen/build", "macro", "demo", "tools/reduce", "tools/mdbook-preprocessor", "tools/patch-check", "integration-tests", "integration-tests/fixture-deps"]
+members = ["parser", "engine", "gen/cmd", "gen/build", "macro", "demo", "tools/reduce", "tools/mdbook-preprocessor", "tools/patch-check", "integration-tests", "integration-tests/fixture-deps", "integration-tests/moveit-cxx-tests"]
 exclude = ["examples/s2", "examples/steam-mini", "examples/subclass", "examples/chromium-fake-render-frame-host", "examples/pod", "examples/non-trivial-type-on-stack", "examples/llvm", "examples/reference-wrappers", "examples/cpp_calling_rust", "examples/containers", "examples/exceptions", "examples/callbacks", "examples/enums-and-defaults", "tools/stress-test"]
 
 #[patch.crates-io]
 #cxx = { path="../cxx" }
 #cxx-gen = { path="../cxx/gen/lib" }
-#moveit = { path="../moveit" }

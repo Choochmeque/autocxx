@@ -9,8 +9,8 @@
 //! It would be highly desirable to share a lot of this code with `value_param.rs`
 //! but this proves to be surprisingly fiddly.
 
+use crate::moveit::MoveRef;
 use cxx::{memory::UniquePtrTarget, UniquePtr};
-use moveit::MoveRef;
 use std::{
     marker::{PhantomData, PhantomPinned},
     pin::Pin,

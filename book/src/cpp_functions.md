@@ -255,7 +255,7 @@ function's doc comment says that form was not generated.
 ## Return values
 
 Any C++ function which returns a [non-POD](cpp_types.md) type to Rust in fact gives you an opaque
-object implementing [`moveit::New`](https://docs.rs/moveit/latest/moveit/new/trait.New.html).
+object implementing [`autocxx::moveit::New`](https://docs.rs/autocxx/latest/autocxx/moveit/new/trait.New.html).
 This enables you to "emplace" the resulting object either on the stack or heap,
 in exactly the same way as if you're constructying an object. See [the section on construction](cpp_types.md#construction)
 for how to turn this opaque object into something useful (spoiler: just append `.within_unique_ptr()`).

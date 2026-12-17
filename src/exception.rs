@@ -23,8 +23,9 @@ use crate::{c_int, c_long, c_longlong, c_short, c_uint, c_ulong, c_ulonglong, c_
 ///
 /// Every `throws!` binding reports its failure as one of these: free
 /// functions, methods, static methods and constructors, as well as the
-/// [`moveit::new::TryNew`] recipe a throwing constructor or by-value return
-/// hands back. [`Exception::what`] is the message: a `std::exception`'s own
+/// [`moveit::new::TryNew`][crate::moveit::new::TryNew] recipe a throwing
+/// constructor or by-value return hands back. [`Exception::what`] is the
+/// message: a `std::exception`'s own
 /// `what()`, or a fixed text for anything else C++ threw. [`fmt::Display`]
 /// prints the same message and [`fmt::Debug`] the same as
 /// [`cxx::Exception`]'s.

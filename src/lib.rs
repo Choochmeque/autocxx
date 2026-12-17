@@ -30,6 +30,7 @@ mod exception;
 mod fallible;
 #[doc(hidden)]
 pub mod layout;
+pub mod moveit;
 mod reference_wrapper;
 mod rvalue_param;
 mod string_param;
@@ -2415,10 +2416,10 @@ pub trait WithinBox {
     fn within_cpp_pin(self) -> CppPin<Self::Inner>;
 }
 
+use crate::moveit::Emplace;
+use crate::moveit::MakeCppStorage;
 use cxx::kind::Trivial;
 use cxx::ExternType;
-use moveit::Emplace;
-use moveit::MakeCppStorage;
 
 impl<N, T> WithinUniquePtr for N
 where
@@ -2484,9 +2485,9 @@ where
     }
 }
 
+use crate::moveit::New;
 use cxx::memory::UniquePtrTarget;
 use cxx::UniquePtr;
-use moveit::New;
 pub use rvalue_param::RValueParam;
 pub use rvalue_param::RValueParamHandler;
 pub use value_param::as_copy;
@@ -2522,6 +2523,10 @@ pub mod prelude {
     pub use crate::c_void;
     pub use crate::cpp_semantics;
     pub use crate::include_cpp;
+    pub use crate::moveit::moveit;
+    pub use crate::moveit::new::New;
+    pub use crate::moveit::new::TryNew;
+    pub use crate::moveit::Emplace;
     pub use crate::stack_slot;
     pub use crate::AsCppMutRef;
     pub use crate::AsCppRef;
@@ -2541,14 +2546,7 @@ pub mod prelude {
     pub use crate::WithinUniquePtr;
     pub use crate::WithinUniquePtrTrivial;
     pub use cxx::UniquePtr;
-    pub use moveit::moveit;
-    pub use moveit::new::New;
-    pub use moveit::new::TryNew;
-    pub use moveit::Emplace;
 }
-
-/// Re-export moveit for ease of consumers.
-pub use moveit;
 
 /// Re-export cxx such that clients can use the same version as
 /// us. This doesn't enable clients to avoid depending on the cxx

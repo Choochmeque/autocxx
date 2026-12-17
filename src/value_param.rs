@@ -6,9 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::moveit::{AsMove, CopyNew, MoveNew, New};
 use crate::{AsCppMutRef, CppPin, CppUniquePtrPin};
 use cxx::{memory::UniquePtrTarget, UniquePtr};
-use moveit::{AsMove, CopyNew, MoveNew, New};
 use std::{marker::PhantomPinned, mem::MaybeUninit, ops::Deref, pin::Pin};
 
 /// A trait representing a parameter to a C++ function which is received

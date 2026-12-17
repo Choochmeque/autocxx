@@ -36068,7 +36068,7 @@ fn test_volatile_alias_class_member_deletes_copy_and_move() {
              }};\n"
         );
         let rs = quote! {
-            static_assertions::assert_not_impl_any!(ffi::fx_Outer: moveit::CopyNew, moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::fx_Outer: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
             let outer = ffi::fx_Outer::new().within_unique_ptr();
             assert_eq!(outer.plain(), 2);
         };
@@ -36485,7 +36485,7 @@ fn test_volatile_class_pointee_is_left_alone() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::Q: moveit::CopyNew);
+        static_assertions::assert_impl_all!(ffi::Q: autocxx::moveit::CopyNew);
         let _ = ffi::Q::new().within_unique_ptr();
     };
     run_test("", hdr, rs, &["Q"], &[]);
@@ -36604,7 +36604,7 @@ fn test_volatile_class_member_deletes_copy_and_move() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::Outer: moveit::CopyNew, moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::Outer: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         // The qualifier deletes those two and nothing else.
         let outer = ffi::Outer::new().within_unique_ptr();
         assert_eq!(outer.plain(), 2);
@@ -36640,7 +36640,7 @@ fn test_volatile_class_array_member_deletes_copy_and_move() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::Outer: moveit::CopyNew, moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::Outer: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         let outer = ffi::Outer::new().within_unique_ptr();
         assert_eq!(outer.plain(), 2);
     };
@@ -36691,8 +36691,8 @@ fn test_volatile_class_member_with_const_volatile_copy_constructor_keeps_the_cop
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::Outer: moveit::CopyNew);
-        static_assertions::assert_not_impl_any!(ffi::Outer: moveit::MoveNew);
+        static_assertions::assert_impl_all!(ffi::Outer: autocxx::moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::Outer: autocxx::moveit::MoveNew);
         let outer = ffi::Outer::new().within_unique_ptr();
         assert_eq!(outer.plain(), 2);
         moveit! { let copied = autocxx::moveit::new::copy(outer); }
@@ -36717,8 +36717,8 @@ fn test_unconverted_vector_member_withholds_the_copy() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::Owner: moveit::CopyNew);
-        static_assertions::assert_impl_all!(ffi::Owner: moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::Owner: autocxx::moveit::CopyNew);
+        static_assertions::assert_impl_all!(ffi::Owner: autocxx::moveit::MoveNew);
         let owner = ffi::Owner::new().within_unique_ptr();
         assert_eq!(owner.n(), 7);
     };
@@ -36741,7 +36741,7 @@ fn test_unconverted_vector_of_shared_ptr_member_keeps_the_copy() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::Owner: moveit::CopyNew);
+        static_assertions::assert_impl_all!(ffi::Owner: autocxx::moveit::CopyNew);
         let owner = ffi::Owner::new().within_unique_ptr();
         moveit! { let copied = autocxx::moveit::new::copy(&*owner); }
         assert_eq!(copied.n(), 7);
@@ -36785,7 +36785,7 @@ fn test_volatile_class_member_move_is_not_rescued_by_the_copy() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::Mixed: moveit::CopyNew, moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::Mixed: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         let _ = ffi::Mixed::new().within_unique_ptr();
     };
     run_test("", hdr, rs, &["Mixed", "Inner", "Second"], &[]);
@@ -36812,7 +36812,7 @@ fn test_volatile_std_array_member_deletes_copy_and_move() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::Regs: moveit::CopyNew, moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::Regs: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         let regs = ffi::Regs::new().within_unique_ptr();
         assert_eq!(regs.plain(), 2);
     };
@@ -36864,12 +36864,12 @@ fn test_volatile_std_array_member_is_not_rescued_by_its_element() {
         static_assert(!__is_constructible(Aliased, const Aliased&), \"deleted\");
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::Direct: moveit::CopyNew, moveit::MoveNew);
-        static_assertions::assert_not_impl_any!(ffi::Nested: moveit::CopyNew, moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::Direct: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::Nested: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         static_assertions::assert_not_impl_any!(
-            ffi::NestedScalar: moveit::CopyNew, moveit::MoveNew
+            ffi::NestedScalar: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew
         );
-        static_assertions::assert_not_impl_any!(ffi::Aliased: moveit::CopyNew, moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::Aliased: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         let _ = ffi::Direct::new().within_unique_ptr();
         let _ = ffi::Nested::new().within_unique_ptr();
         let _ = ffi::NestedScalar::new().within_unique_ptr();
@@ -36915,9 +36915,9 @@ fn test_const_volatile_class_member_is_answered_by_the_volatile_rule() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::Outer: moveit::CopyNew, moveit::MoveNew);
-        static_assertions::assert_impl_all!(ffi::Rescued: moveit::CopyNew);
-        static_assertions::assert_not_impl_any!(ffi::Rescued: moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::Outer: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+        static_assertions::assert_impl_all!(ffi::Rescued: autocxx::moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::Rescued: autocxx::moveit::MoveNew);
         let _ = ffi::Outer::new().within_unique_ptr();
         let _ = ffi::Rescued::new().within_unique_ptr();
     };
@@ -36952,7 +36952,7 @@ fn test_volatile_scalar_member_keeps_copy_and_move() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::Regs: moveit::CopyNew, moveit::MoveNew);
+        static_assertions::assert_impl_all!(ffi::Regs: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         let regs = ffi::Regs::new().within_unique_ptr();
         moveit! { let copied = autocxx::moveit::new::copy(regs); }
         assert_eq!(copied.status(), 1);
@@ -36975,7 +36975,7 @@ fn test_volatile_scalar_array_member_keeps_copy_and_move() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::Ports: moveit::CopyNew, moveit::MoveNew);
+        static_assertions::assert_impl_all!(ffi::Ports: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         let ports = ffi::Ports::new().within_unique_ptr();
         moveit! { let copied = autocxx::moveit::new::copy(ports); }
         assert_eq!(copied.plain(), 5);
@@ -36996,7 +36996,7 @@ fn test_volatile_pointer_member_keeps_copy_and_move() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::Dev: moveit::CopyNew, moveit::MoveNew);
+        static_assertions::assert_impl_all!(ffi::Dev: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         let dev = ffi::Dev::new().within_unique_ptr();
         moveit! { let copied = autocxx::moveit::new::copy(dev); }
         assert_eq!(copied.plain(), 2);
@@ -37018,7 +37018,7 @@ fn test_volatile_enum_member_keeps_copy_and_move() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::Sw: moveit::CopyNew, moveit::MoveNew);
+        static_assertions::assert_impl_all!(ffi::Sw: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         let sw = ffi::Sw::new().within_unique_ptr();
         moveit! { let copied = autocxx::moveit::new::copy(sw); }
         assert_eq!(copied.plain(), 2);
@@ -37052,7 +37052,7 @@ fn test_pointer_to_volatile_class_member_keeps_copy_and_move() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::Outer: moveit::CopyNew, moveit::MoveNew);
+        static_assertions::assert_impl_all!(ffi::Outer: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         let outer = ffi::Outer::new().within_unique_ptr();
         assert!(outer.unset());
         moveit! { let copied = autocxx::moveit::new::copy(outer); }
@@ -37123,9 +37123,9 @@ fn test_volatile_class_member_conservative_where_cpp_keeps_more() {
         static_assert(__is_constructible(MoveProof, MoveProof&&), \"C++ keeps this move\");
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::Outer: moveit::MoveNew);
-        static_assertions::assert_not_impl_any!(ffi::Holder: moveit::CopyNew, moveit::MoveNew);
-        static_assertions::assert_not_impl_any!(ffi::MoveProof: moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::Outer: autocxx::moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::Holder: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+        static_assertions::assert_not_impl_any!(ffi::MoveProof: autocxx::moveit::MoveNew);
         // The classes are otherwise bound as usual.
         let _ = ffi::Outer::new().within_unique_ptr();
         let _ = ffi::Holder::new().within_unique_ptr();
@@ -37180,7 +37180,7 @@ fn test_volatile_class_member_defaulted_copy_constructor_is_deleted() {
         #endif
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::Outer: moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::Outer: autocxx::moveit::CopyNew);
         let outer = ffi::Outer::new().within_unique_ptr();
         assert_eq!(outer.plain(), 2);
     };
@@ -53050,10 +53050,10 @@ fn test_copy_constructor_qualifier_forms() {
     struct QVolatile { QVolatile() {} QVolatile(volatile QVolatile&) {} std::string s; };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::QConst: moveit::CopyNew);
-        static_assertions::assert_impl_all!(ffi::QConstVolatile: moveit::CopyNew);
-        static_assertions::assert_not_impl_any!(ffi::QNonConst: moveit::CopyNew);
-        static_assertions::assert_not_impl_any!(ffi::QVolatile: moveit::CopyNew);
+        static_assertions::assert_impl_all!(ffi::QConst: autocxx::moveit::CopyNew);
+        static_assertions::assert_impl_all!(ffi::QConstVolatile: autocxx::moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::QNonConst: autocxx::moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::QVolatile: autocxx::moveit::CopyNew);
         // The two non-const forms are still bound, as ordinary constructors.
         let _ = ffi::QNonConst::new().within_unique_ptr();
         let _ = ffi::QVolatile::new().within_unique_ptr();
@@ -53088,7 +53088,7 @@ fn test_member_with_only_non_const_copy_constructor() {
     };
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::Holder: moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::Holder: autocxx::moveit::CopyNew);
         let _ = ffi::Holder::new().within_unique_ptr();
     };
     run_test_ex(
@@ -58319,12 +58319,12 @@ fn test_virtual_methods() {
         inline Partial5::~Partial5() {}
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::FullyDefined: moveit::CopyNew);
-        static_assertions::assert_not_impl_any!(ffi::Partial1: moveit::CopyNew);
-        static_assertions::assert_not_impl_any!(ffi::Partial2: moveit::CopyNew);
-        static_assertions::assert_not_impl_any!(ffi::Partial3: moveit::CopyNew);
-        static_assertions::assert_not_impl_any!(ffi::Partial4: moveit::CopyNew);
-        static_assertions::assert_not_impl_any!(ffi::Partial5: moveit::CopyNew);
+        static_assertions::assert_impl_all!(ffi::FullyDefined: autocxx::moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::Partial1: autocxx::moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::Partial2: autocxx::moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::Partial3: autocxx::moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::Partial4: autocxx::moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::Partial5: autocxx::moveit::CopyNew);
         let _c1 = ffi::FullyDefined::new().within_unique_ptr();
     };
     run_test(
@@ -62385,7 +62385,7 @@ fn test_pure_virtual_destructor_makes_class_abstract() {
         inline PureDtorOnly::~PureDtorOnly() {}
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::PureDtorOnly: moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::PureDtorOnly: autocxx::moveit::CopyNew);
     };
     run_test_ex(
         "",
@@ -62443,7 +62443,7 @@ fn test_impure_virtual_destructor_stays_concrete() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::VirtualDtorOnly: moveit::CopyNew);
+        static_assertions::assert_impl_all!(ffi::VirtualDtorOnly: autocxx::moveit::CopyNew);
         let obj = ffi::VirtualDtorOnly::new().within_unique_ptr();
         assert_eq!(obj.a(), autocxx::c_int(1));
     };
@@ -63304,8 +63304,8 @@ fn test_defaulted_special_members_which_survive() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::AllDefaulted: moveit::CopyNew);
-        static_assertions::assert_impl_all!(ffi::AllDefaulted: moveit::MoveNew);
+        static_assertions::assert_impl_all!(ffi::AllDefaulted: autocxx::moveit::CopyNew);
+        static_assertions::assert_impl_all!(ffi::AllDefaulted: autocxx::moveit::MoveNew);
         let obj = ffi::AllDefaulted::new().within_unique_ptr();
         let copy = autocxx::moveit::new::copy(obj.as_ref().unwrap()).within_unique_ptr();
         assert_eq!(copy.a, obj.a);
@@ -63328,7 +63328,7 @@ fn test_defaulted_copy_constructor_survives_user_move_constructor() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::MoveAndDefaultedCopy: moveit::CopyNew);
+        static_assertions::assert_impl_all!(ffi::MoveAndDefaultedCopy: autocxx::moveit::CopyNew);
         let obj = ffi::MoveAndDefaultedCopy::new().within_unique_ptr();
         let copy = autocxx::moveit::new::copy(obj.as_ref().unwrap()).within_unique_ptr();
         assert_eq!(copy.get(), 1);
@@ -63350,7 +63350,7 @@ fn test_defaulted_special_members_keep_their_visibility() {
         };
     "};
     let rs = quote! {
-        static_assertions::assert_not_impl_any!(ffi::PrivateDefaultedCopy: moveit::CopyNew);
+        static_assertions::assert_not_impl_any!(ffi::PrivateDefaultedCopy: autocxx::moveit::CopyNew);
         let obj = ffi::PrivateDefaultedCopy::new().within_unique_ptr();
         assert_eq!(obj.get(), 1);
     };
