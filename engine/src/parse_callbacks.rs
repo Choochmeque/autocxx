@@ -1086,13 +1086,14 @@ impl ParseCallbackResults {
     }
 
     /// What bindgen reported of the `operator=` it declared as `ident` in
-    /// namespace `ns`: whether it is `= delete`d or `= default`ed, and its
-    /// access. `None` where `ident` is no such declaration.
+    /// namespace `ns`: whether it is `= delete`d or `= default`ed, its
+    /// access and whether it is virtual. `None` where `ident` is no such
+    /// declaration.
     pub(crate) fn assignment_operator(
         &self,
         ns: &Namespace,
         ident: &str,
-    ) -> Option<(Option<Explicitness>, Visibility)> {
+    ) -> Option<(Option<Explicitness>, Visibility, bool)> {
         let parent = self.mod_id_by_namespace(ns)?;
         let id = self.get_item_by_parentage(&NameAndParent {
             parent,
@@ -1110,6 +1111,7 @@ impl ParseCallbackResults {
                     .get(&id)
                     .copied()
                     .unwrap_or(Visibility::Public),
+                self.results.virtuals.contains_key(&id),
             )
         })
     }
@@ -2307,7 +2309,7 @@ mod tests {
             .index(true);
         assert!(matches!(
             results.assignment_operator(&Namespace::new(), "A_operator_equals"),
-            Some((Some(Explicitness::Defaulted), Visibility::Protected))
+            Some((Some(Explicitness::Defaulted), Visibility::Protected, false))
         ));
         assert_eq!(
             results.special_member_kind(&QualifiedName::new_from_cpp_name("A_operator_equals")),

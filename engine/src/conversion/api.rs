@@ -1805,6 +1805,7 @@ pub struct DeclaredAssignmentOperator {
     pub(crate) inputs: Punctuated<FnArg, Comma>,
     pub(crate) explicitness: Option<Explicitness>,
     pub(crate) visibility: CppVisibility,
+    pub(crate) is_virtual: bool,
 }
 
 #[derive(Clone, Copy, Debug)]

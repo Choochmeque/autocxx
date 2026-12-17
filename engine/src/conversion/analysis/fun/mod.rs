@@ -433,6 +433,12 @@ pub struct SubclassAnalysis {
     /// Whether C++ declared the superclass's destructor `final`, which no
     /// class may derive from either; the directive is refused.
     pub(crate) superclass_destructor_final: bool,
+    /// Whether the peer re-declares the superclass's assignment operators
+    /// with a using-declaration: one of them is virtual, which the peer's
+    /// implicit copy assignment operator would hide (GCC's
+    /// `-Woverloaded-virtual`), and none is private, which the
+    /// using-declaration could not name.
+    pub(crate) superclass_assignment_using: bool,
     /// Why an `override_inherited!` directive naming the superclass cannot be
     /// obeyed, if one cannot.
     pub(crate) override_inherited_refusal: Option<ConvertErrorFromCpp>,
@@ -2233,6 +2239,39 @@ impl<'a> FnAnalyzer<'a> {
                 _ => None,
             })
             .collect();
+        // A virtual `operator=` reaches here as a function; any other only as
+        // one its class's details record.
+        let virtual_assignment_classes: HashSet<_> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::Struct { name, details, .. }
+                    if details.assignment_operators.iter().any(|o| o.is_virtual)
+                        && details
+                            .assignment_operators
+                            .iter()
+                            .all(|o| !matches!(o.visibility, CppVisibility::Private))
+                        && !self
+                            .parse_callback_results
+                            .member_function_templates(&name.name)
+                            .iter()
+                            .any(|t| {
+                                t.name == "operator="
+                                    && matches!(t.visibility, CppVisibility::Private)
+                            })
+                        && !self
+                            .parse_callback_results
+                            .using_declarations(&name.name)
+                            .iter()
+                            .any(|u| {
+                                u.name == "operator="
+                                    && matches!(u.visibility, CppVisibility::Private)
+                            }) =>
+                {
+                    Some(name.name.clone())
+                }
+                _ => None,
+            })
+            .collect();
         // Pre-assemble a list of superclass destructor visibility, to avoid
         // having to do a O(n^2) nested loop.
         let destructor_visibility_by_class: HashMap<_, _> = apis
@@ -2351,6 +2390,8 @@ impl<'a> FnAnalyzer<'a> {
                             .parse_callback_results
                             .is_final_class(&superclass),
                         superclass_destructor_final: final_destructors.contains(&superclass),
+                        superclass_assignment_using: virtual_assignment_classes
+                            .contains(&superclass),
                         override_inherited_refusal: self
                             .override_inherited_refusals
                             .get(&superclass)

@@ -1216,16 +1216,10 @@ impl<'a> CppCodeGenerator<'a> {
                 Api::Subclass {
                     name,
                     superclass,
-                    analysis:
-                        SubclassAnalysis {
-                            superclass_destructor_visibility,
-                            superclass_destructor_virtual,
-                            ..
-                        },
+                    analysis,
                 } => self.generate_subclass(
                     superclass,
-                    *superclass_destructor_visibility,
-                    *superclass_destructor_virtual,
+                    analysis,
                     name,
                     constructors_by_subclass
                         .swap_remove(name)
@@ -3478,8 +3472,7 @@ impl<'a> CppCodeGenerator<'a> {
     fn generate_subclass(
         &mut self,
         superclass: &QualifiedName,
-        superclass_destructor_visibility: Option<CppVisibility>,
-        superclass_destructor_virtual: bool,
+        analysis: &SubclassAnalysis,
         subclass: &SubclassName,
         constructors: Vec<&CppFunction>,
         methods: Vec<SubclassFunction>,
@@ -3545,6 +3538,9 @@ impl<'a> CppCodeGenerator<'a> {
         method_decls.push(format!(
             "{super_name}& {as_super_mut}() {{ return *this; }}"
         ));
+        if analysis.superclass_assignment_using {
+            method_decls.push(format!("using {super_name}::operator=;"));
+        }
         // `std::unique_ptr<Superclass>` requires the superclass to be
         // destructible from wherever the deleter is instantiated, so only offer
         // this conversion when the superclass destructor is public. A protected
@@ -3552,9 +3548,9 @@ impl<'a> CppCodeGenerator<'a> {
         // also has to be virtual: the pointer handed over owns a subclass peer,
         // and `delete`ing that through a superclass pointer runs the wrong
         // destructor otherwise.
-        if superclass_destructor_virtual
+        if analysis.superclass_destructor_virtual
             && matches!(
-                superclass_destructor_visibility,
+                analysis.superclass_destructor_visibility,
                 Some(CppVisibility::Public)
             )
         {
@@ -3593,7 +3589,7 @@ impl<'a> CppCodeGenerator<'a> {
         // a virtual superclass destructor there is nothing to warn about, and
         // a C++ class deriving from the peer - which nothing documents, but
         // nothing forbids either - keeps working.
-        let final_kw = if superclass_destructor_virtual {
+        let final_kw = if analysis.superclass_destructor_virtual {
             ""
         } else {
             " final"

@@ -52,7 +52,9 @@ pub struct ParseForeignMod<'a> {
     funcs_to_convert: Vec<FuncToConvert>,
     // Each `operator=`, by bindgen's identifier for it, which becomes no
     // function: see `DeclaredAssignmentOperator`.
-    assignment_operators: Vec<(Ident, DeclaredAssignmentOperator)>,
+    /// With the class a virtual one's `this` points to, as bindgen writes no
+    /// `impl` for a virtual member.
+    assignment_operators: Vec<(Ident, Option<QualifiedName>, DeclaredAssignmentOperator)>,
     // Evidence from 'impl' blocks about which of these items
     // may actually be methods (static or otherwise). Mapping from
     // function name to type name.
@@ -105,16 +107,23 @@ impl<'a> ParseForeignMod<'a> {
                 // bindgen did not report as an assignment operator is left
                 // out as bindgen used to leave every one: unseen.
                 if unsuffixed_name == item.sig.ident {
-                    if let Some((explicitness, visibility)) = self
+                    if let Some((explicitness, visibility, is_virtual)) = self
                         .parse_callback_results
                         .assignment_operator(&self.ns, &item.sig.ident.to_string())
                     {
+                        let this_class = if is_virtual {
+                            this_class(&self.ns, &item.sig.inputs)
+                        } else {
+                            None
+                        };
                         self.assignment_operators.push((
                             item.sig.ident.clone(),
+                            this_class,
                             DeclaredAssignmentOperator {
                                 inputs: minisynize_punctuated(item.sig.inputs.clone()),
                                 explicitness,
                                 visibility,
+                                is_virtual,
                             },
                         ));
                     }
@@ -247,11 +256,32 @@ impl<'a> ParseForeignMod<'a> {
         // to count for, as no method of it would.
         self.assignment_operators
             .into_iter()
-            .filter_map(|(ident, operator)| {
-                Some((self.method_receivers.get(&ident)?.clone(), operator))
+            .filter_map(|(ident, this_class, operator)| {
+                Some((
+                    self.method_receivers.get(&ident).cloned().or(this_class)?,
+                    operator,
+                ))
             })
             .collect()
     }
+}
+
+/// The class `inputs`' first parameter, a `this` pointer, points to.
+fn this_class(
+    ns: &Namespace,
+    inputs: &syn::punctuated::Punctuated<syn::FnArg, syn::token::Comma>,
+) -> Option<QualifiedName> {
+    let Some(syn::FnArg::Typed(this)) = inputs.first() else {
+        return None;
+    };
+    let Type::Ptr(pointer) = &*this.ty else {
+        return None;
+    };
+    let Type::Path(class) = &*pointer.elem else {
+        return None;
+    };
+    let class = &class.path.segments.last()?.ident;
+    Some(QualifiedName::new(ns, class.clone().into()))
 }
 
 /// Decide whether we can re-export a variable with static storage duration,
