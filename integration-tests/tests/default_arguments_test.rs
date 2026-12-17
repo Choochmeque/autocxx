@@ -1413,6 +1413,55 @@ fn test_omit_default_arguments_function_pointer_beside_other_kinds() {
     );
 }
 
+/// Where the form's first argument binds by reference both here and in
+/// another declaration of the name, a pointer the form passes may convert to
+/// that declaration's `bool`, and a class to its other class: each form is
+/// withheld.
+#[test]
+fn test_omit_default_arguments_beside_overloads_it_may_convert_to() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Name {
+            int32_t id;
+        };
+        struct Other {
+            int32_t id;
+        };
+        struct Third {
+            int32_t id;
+        };
+        inline int32_t flag(const Name& n, void* p, int32_t step = 0) { return n.id + (p ? 1 : 2) + step; }
+        inline int32_t flag(const Name& n, bool b) { return n.id + (b ? 10 : 20); }
+        inline int32_t mix(const Name& n, const Other& o, int32_t step = 0) { return n.id + o.id + step; }
+        inline int32_t mix(const Name& n, const Third& t) { return n.id + 100 + t.id; }
+    "};
+    let rs = quote! {
+        let name = ffi::Name { id: 1 };
+        assert_eq!(unsafe { ffi::flag(&name, ::std::ptr::null_mut(), 1) }, 4);
+        assert_eq!(ffi::flag1(&name, true), 11);
+        assert_eq!(ffi::mix(&name, &ffi::Other { id: 2 }, 1), 4);
+        assert_eq!(ffi::mix1(&name, &ffi::Third { id: 3 }), 104);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate_pod!("Name")
+            generate_pod!("Other")
+            generate_pod!("Third")
+            generate!("flag")
+            generate!("mix")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("flag_omit1"),
+            make_error_finder("mix_omit1"),
+        ])),
+        None,
+    );
+}
+
 /// Overloads which may take what a form keeping a function pointer passes:
 /// another function pointer, and an object pointer, whose kind autocxx does
 /// not tell from a function pointer's. Each form is withheld.
