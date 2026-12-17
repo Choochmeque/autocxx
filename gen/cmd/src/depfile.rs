@@ -290,6 +290,17 @@ mod tests {
         );
     }
 
+    /// A backslash run before `$` or before any other character is kept as
+    /// it is.
+    #[cfg(unix)]
+    #[test]
+    fn test_other_backslashes_stay_as_they_are() {
+        assert_eq!(
+            written("a\\b", "c\\$d").expect("a depfile"),
+            "a\\b: c\\$$d\n\n"
+        );
+    }
+
     /// A trailing backslash reads differently before a space and at the end
     /// of a line.
     #[cfg(unix)]
