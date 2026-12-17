@@ -1986,6 +1986,10 @@ pub struct StaticMember {
     pub withheld_setter: Option<String>,
     /// The name its associated constant or getter takes in Rust.
     pub rust_name: String,
+    /// Whether it is a class template's, which an explicit specialization may
+    /// declare without `const`, so that C++ may write it whatever `mutable`
+    /// says.
+    pub specializable: bool,
 }
 
 /// A C++ function for which we need to generate bindings, but haven't

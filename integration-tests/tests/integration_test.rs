@@ -31711,8 +31711,8 @@ fn test_static_member_pointing_at_a_string_literal() {
 
 /// The static data members of a class template are bound on an
 /// `instantiable!` instantiation, read and written there as a plain class's
-/// are. A `const` one is read through a safe getter: a specialization may give
-/// it a value of its own.
+/// are. A `const` one is read through a getter rather than as a constant: a
+/// specialization may give it a value of its own.
 #[test]
 fn test_static_members_of_an_instantiation() {
     let hdr = indoc! {"
@@ -31733,9 +31733,9 @@ fn test_static_members_of_an_instantiation() {
             assert_eq!(ffi::CrateInt::count(), 11);
             ffi::CrateInt::set_count(5);
             assert_eq!(ffi::CrateInt::count(), 5);
+            assert_eq!(ffi::CrateInt::SIZE(), 4);
+            assert_eq!(ffi::CrateInt::RATIO(), 0.5);
         }
-        assert_eq!(ffi::CrateInt::SIZE(), 4);
-        assert_eq!(ffi::CrateInt::RATIO(), 0.5);
     };
     run_test_ex(
         "",
@@ -31748,6 +31748,47 @@ fn test_static_members_of_an_instantiation() {
         },
         None,
         None,
+        None,
+    );
+}
+
+/// An explicit specialization may declare a `const` static data member of its
+/// class template without `const`, so reading the member of an instantiation
+/// is `unsafe` either way: C++ may be writing it.
+#[test]
+fn test_const_static_member_of_an_instantiation_is_read_unsafely() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Shelf {
+            T v{};
+            static const int32_t n;
+        };
+        template <typename T> const int32_t Shelf<T>::n = 1;
+        template <> struct Shelf<int32_t> {
+            int32_t v{};
+            static int32_t n;
+        };
+        inline void bump_shelf() { Shelf<int32_t>::n += 10; }
+    "};
+    let rs = quote! {
+        unsafe {
+            ffi::bump_shelf();
+            assert_eq!(ffi::ShelfInt::n(), 13);
+        }
+    };
+    run_test_ex(
+        "int32_t Shelf<int32_t>::n = 3;",
+        hdr,
+        rs,
+        quote! {
+            concrete!("Shelf<int32_t>", ShelfInt)
+            instantiable!("ShelfInt")
+            generate!("bump_shelf")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "unsafe fn n ()".to_string(),
+        ])])),
         None,
     );
 }

@@ -86,6 +86,7 @@ pub fn static_member_api(
         mutable: !facts.is_const,
         withheld_setter,
         rust_name: member_rust_name(&facts.class, &facts.cpp_name, results),
+        specializable: false,
     });
     let refuse = |err| UnanalyzedApi::IgnoredItem {
         name: name.clone(),
@@ -252,6 +253,7 @@ fn instantiation_static_member<P: AnalysisPhase>(
                 )
                 .map(|clash| withheld_setter_text(class, &clash)),
                 rust_name: member_rust_name(template, &member.cpp_name, results),
+                specializable: true,
             })),
         },
         Err(err) => Api::IgnoredItem {

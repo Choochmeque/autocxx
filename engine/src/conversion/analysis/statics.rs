@@ -388,7 +388,7 @@ fn member_accessors(
                 parse_quote! { -> #ty },
                 CppFunctionBody::VariableRead {
                     name: variable.clone(),
-                    unsynchronized: member.mutable || copies_class,
+                    unsynchronized: member.mutable || member.specializable || copies_class,
                 },
                 Vec::new(),
                 None,
