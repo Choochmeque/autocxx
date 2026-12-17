@@ -36,11 +36,13 @@ use itertools::Itertools;
 
 use crate::{
     conversion::{
-        api::{AnalysisPhase, Api, NullPhase, Provenance},
+        api::{AnalysisPhase, Api, NullPhase, OpaqueTypedefReason, Provenance},
         apivec::ApiVec,
         convert_error::{ConvertErrorFromCpp, ErrorContext},
+        is_accessible,
         type_helpers::ptr_is_mut,
     },
+    parse_callbacks::ParseCallbackResults,
     types::{strip_bindgen_original_suffix, Namespace, QualifiedName},
 };
 use indexmap::map::IndexMap as HashMap;
@@ -479,11 +481,13 @@ impl FunctionSignatures {
     /// for what bindgen wrote as a blob (libc++, libstdc++) or as the named
     /// `std::function` autocxx refuses (MSVC's library); it becomes ownable here,
     /// so that it is the function value type of its signature under the name
-    /// it had.
+    /// it had. A typedef declared in a class is one too: see
+    /// [`Self::class_scope_stand_in`].
     pub(crate) fn adopt_typedefs<P: AnalysisPhase>(
         &self,
         apis: ApiVec<P>,
         directives: Vec<(QualifiedName, FunctionSignature)>,
+        callback_results: &ParseCallbackResults,
     ) -> (ApiVec<P>, Vec<(QualifiedName, FunctionSignature)>) {
         let mut taken: HashSet<String> = directives
             .iter()
@@ -492,6 +496,7 @@ impl FunctionSignatures {
         let mut named = directives;
         let apis = apis
             .into_iter()
+            .map(|api| self.class_scope_stand_in(api, callback_results))
             .map(|api| match api {
                 Api::OpaqueTypedef {
                     name,
@@ -530,6 +535,50 @@ impl FunctionSignatures {
             })
             .collect();
         (apis, named)
+    }
+
+    /// A typedef of a `std::function` declared in a class as the opaque
+    /// stand-in one declared in a namespace is. Earlier phases refuse it,
+    /// unable to tell whether a nested opaque type is abstract; one carrying
+    /// this marker names a `std::function`, which is not. One generated C++
+    /// cannot name stays refused, saying so.
+    fn class_scope_stand_in<P: AnalysisPhase>(
+        &self,
+        api: Api<P>,
+        callback_results: &ParseCallbackResults,
+    ) -> Api<P> {
+        let Api::IgnoredItem { name, err, ctx } = api else {
+            return api;
+        };
+        let reason = match err {
+            ConvertErrorFromCpp::BindgenOpaqueBlob(_) => err.clone(),
+            ConvertErrorFromCpp::NestedOpaqueTypedef => ConvertErrorFromCpp::UnsupportedStdFunction,
+            _ => return Api::IgnoredItem { name, err, ctx },
+        };
+        let is_function = name.cpp_name().is_nested()
+            && self
+                .at_typedef(name.name.get_namespace(), name.name.get_final_item())
+                .is_some_and(FunctionSignature::is_closure_target);
+        if !is_function {
+            return Api::IgnoredItem { name, err, ctx };
+        }
+        if callback_results.is_non_public_alias(&name.name)
+            || !is_accessible(callback_results, &name.name)
+        {
+            return Api::IgnoredItem {
+                name,
+                err: ConvertErrorFromCpp::NonPublicNestedType,
+                ctx,
+            };
+        }
+        Api::OpaqueTypedef {
+            reason: Some(OpaqueTypedefReason {
+                culprit: name.name.clone(),
+                reason: Box::new(reason),
+            }),
+            name,
+            forward_declaration: true,
+        }
     }
 
     /// Each typedef of a pointer to data member refused, its declaration in

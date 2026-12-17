@@ -359,6 +359,7 @@ impl<'a> BridgeConverter<'a> {
                 let (analyzed_apis, named_function_types) = function_signatures.adopt_typedefs(
                     analyzed_apis,
                     concrete_probes.function_types(&function_signatures),
+                    parse_callback_results,
                 );
                 let pod_function_pointer_fields = function_signatures
                     .function_pointer_fields()
