@@ -1,0 +1,151 @@
+Subject: Generate a static data member and a variable of its name apart
+
+bindgen generates a static data member beside its class under a name
+joining the two, `struct S { static int n; }` becoming `S_n`, and
+generates one variable of each name, so as to write two declarations of
+one variable once. A variable C++ declares as `S_n` beside `S`, or a
+member of a nested class which joins to the same name, is a different
+variable, and whichever came second was dropped: the name read the
+other's value, or the member was missing.
+
+Tell two declarations of one variable apart from two variables by the
+C++ path, and generate a static data member whose joined name a variable
+of the module, or another member, already has under that name numbered.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -315,7 +315,15 @@
+     ///
+     /// Being these two different declarations.
+     functions_seen: HashSet<String>,
++    /// The variables generated, by their C++ path: two declarations of one
++    /// variable share it.
+     vars_seen: HashSet<String>,
++    /// The names variables were generated under.
++    var_names_taken: HashSet<String>,
++    /// The names of the variables the module declares itself, as opposed to
++    /// the static data members of its classes, which are generated beside
++    /// them under a name joining the class's to the member's.
++    namespace_var_names: Option<HashSet<String>>,
+ 
+     /// Used for making bindings to overloaded functions. Maps from a canonical
+     /// function name to the number of overloads we have already codegen'd for
+@@ -345,6 +353,8 @@
+             items_seen: Default::default(),
+             functions_seen: Default::default(),
+             vars_seen: Default::default(),
++            var_names_taken: Default::default(),
++            namespace_var_names: None,
+             overload_counters: Default::default(),
+             inner_type_traits_generated: Default::default(),
+             items_to_serialize: Default::default(),
+@@ -409,6 +419,33 @@
+         self.vars_seen.insert(name.into());
+     }
+ 
++    /// The name to generate a variable under: `name`, or for a static data
++    /// member whose `name` a variable of the module, or another member,
++    /// already has, `name` numbered. Records the name as taken.
++    fn claim_var_name(
++        &mut self,
++        ctx: &BindgenContext,
++        item: &Item,
++        is_member: bool,
++        name: String,
++    ) -> String {
++        let mut claimed = name.clone();
++        if is_member {
++            let namespace_vars = self
++                .namespace_var_names
++                .get_or_insert_with(|| namespace_var_names(ctx, item));
++            let mut n = 0;
++            while namespace_vars.contains(&claimed) ||
++                self.var_names_taken.contains(&claimed)
++            {
++                n += 1;
++                claimed = format!("{name}{n}");
++            }
++        }
++        self.var_names_taken.insert(claimed.clone());
++        claimed
++    }
++
+     fn inner<F>(&mut self, cb: F) -> Vec<proc_macro2::TokenStream>
+     where
+         F: FnOnce(&mut Self),
+@@ -757,6 +794,44 @@
+     }
+ }
+ 
++/// The names the variables declared at namespace scope are generated under,
++/// in the Rust module `item` is generated into: that of its namespace, which
++/// an inline namespace shares with its parent.
++fn namespace_var_names(ctx: &BindgenContext, item: &Item) -> HashSet<String> {
++    let shares_output = |module: &Item| {
++        !ctx.options().enable_cxx_namespaces ||
++            module.as_module().is_some_and(|module| {
++                module.is_inline() &&
++                    !ctx.options().conservative_inline_namespaces
++            })
++    };
++    let mut module = ctx.resolve_item(item.parent_id());
++    while (module.as_module().is_none() || shares_output(module)) &&
++        module.parent_id() != module.id()
++    {
++        module = ctx.resolve_item(module.parent_id());
++    }
++    let mut names = HashSet::default();
++    let mut modules = vec![module];
++    while let Some(module) = modules.pop() {
++        let Some(children) = module.as_module().map(|module| module.children())
++        else {
++            continue;
++        };
++        for child in children.iter().map(|id| ctx.resolve_item(*id)) {
++            if child.as_module().is_some() && shares_output(child) {
++                modules.push(child);
++            // A static data member is a child of the module its class is in.
++            } else if child.kind().as_var().is_some() &&
++                ctx.resolve_item(child.parent_id()).as_module().is_some()
++            {
++                names.insert(child.canonical_name(ctx));
++            }
++        }
++    }
++    names
++}
++
+ impl CodeGenerator for Var {
+     type Extra = Item;
+     type Return = ();
+@@ -771,12 +846,26 @@
+         debug!("<Var as CodeGenerator>::codegen: item = {item:?}");
+         debug_assert!(item.is_enabled_for_codegen(ctx));
+ 
+-        let canonical_name = item.canonical_name(ctx);
+-
+-        if result.seen_var(&canonical_name) {
++        // A static data member is generated under a name joining its class's
++        // to its own, which a variable may have too: `Anna::N` and `Anna_N`
++        // are two variables.
++        let mut path = ctx.resolve_item(item.parent_id()).canonical_path(ctx);
++        path.push(self.name().to_owned());
++        let path = path.join("::");
++        if result.seen_var(&path) {
+             return;
+         }
+-        result.saw_var(&canonical_name);
++        result.saw_var(&path);
++        let is_member = ctx
++            .resolve_item(item.parent_id())
++            .as_type()
++            .is_some_and(|ty| ty.is_comp());
++        let canonical_name = result.claim_var_name(
++            ctx,
++            item,
++            is_member,
++            item.canonical_name(ctx),
++        );
+ 
+         let canonical_ident = ctx.rust_ident(&canonical_name);
+ 
