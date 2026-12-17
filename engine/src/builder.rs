@@ -47,6 +47,10 @@ pub enum BuilderError {
         cxx_version: String,
         cxx_gen_mangling: String,
     },
+    /// Types or functions whose cxx support several `include_cpp!` blocks
+    /// each define, one line for each.
+    #[error("{}", .0.join("\n"))]
+    SharedSupport(Vec<String>),
 }
 
 #[cfg_attr(feature = "nightly", doc(cfg(feature = "build")))]
@@ -383,8 +387,10 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// Returns a [`BuilderError`] when the Rust file cannot be parsed or holds
     /// no `include_cpp!` block, when generating the bindings fails, when the
     /// output directories or generated files cannot be written, when two
-    /// blocks would write the same files, when the linked cxx and cxx-gen
-    /// name their symbols differently or when [`custom_gendir`] is not valid
+    /// blocks would write the same files, when blocks of this builder or of
+    /// an earlier one each define cxx support for one type or function, when
+    /// the linked cxx and cxx-gen name their symbols differently or when
+    /// [`custom_gendir`] is not valid
     /// UTF-8 or is relative to a current directory which cannot be read. The
     /// last two are [`BuilderError::UnableToCreateDirectory`].
     ///
@@ -527,9 +533,13 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
                 &codegen_options,
             )
             .map_err(BuilderError::ParseError)?;
-        // A warning, not an error: some linkers accept the duplicates.
-        for warning in crate::shared_glue_warnings([(rs_label.as_str(), &parsed_file)]) {
+        let blocks = crate::parse_file::block_glue(&rs_label, &parsed_file);
+        let shared = registry.shared_glue(&blocks);
+        for warning in &shared.warnings {
             println!("cargo:warning={warning}");
+        }
+        if !shared.errors.is_empty() {
+            return Err(BuilderError::SharedSupport(shared.errors));
         }
         let mut counter = 0;
         let mut builder = cc::Build::new();
@@ -576,6 +586,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
         if counter == 0 {
             Err(BuilderError::NoIncludeCxxMacrosFound)
         } else {
+            registry.record_glue(blocks);
             Ok(BuilderSuccess(builder, generated_rs, generated_cpp))
         }
     }

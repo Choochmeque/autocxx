@@ -67,7 +67,7 @@ use self::{
             instantiated_template, AmbiguousSuperCall, FnKind, FnPhase, FnPrePhase3, MethodKind,
             SubclassAnalysis, UnoverridablePureVirtual,
         },
-        gc::filter_apis_by_following_edges_from_allowlist,
+        gc::{filter_apis_by_following_edges_from_allowlist, held_only},
         pod::analyze_pod_apis,
         refuse_items_in_ambiguous_namespaces,
         remove_ignored::filter_apis_by_ignored_dependents,
@@ -119,6 +119,9 @@ pub struct CodegenResults {
     pub(crate) rs: Vec<Item>,
     pub(crate) cpp: Option<CppFilePair>,
     pub(crate) cxxgen_header_name: String,
+    /// The bridge names of the types generated only because a holder or a
+    /// map holds them.
+    pub(crate) held_only: Vec<String>,
 }
 
 impl<'a> BridgeConverter<'a> {
@@ -446,6 +449,7 @@ impl<'a> BridgeConverter<'a> {
                     self.config,
                     &pending_iterables.roots(),
                 );
+                let held_only = held_only(&analyzed_apis, self.config, &pending_iterables.roots());
                 // Determine what variably-sized C types (e.g. int) we need to include
                 let mut iterated_elements = iterables::element_names(&pending_iterables);
                 iterated_elements.extend(iterables::automatic_element_names(&analyzed_apis));
@@ -563,6 +567,10 @@ impl<'a> BridgeConverter<'a> {
                     rs,
                     cpp,
                     cxxgen_header_name,
+                    held_only: held_only
+                        .iter()
+                        .map(|name| bridge_type_names.get(name).to_string())
+                        .collect(),
                 })
             }
         }

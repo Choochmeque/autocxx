@@ -49,7 +49,6 @@ pub fn filter_apis_by_following_edges_from_allowlist(
     config: &IncludeCppConfig,
     iterable_roots: &[QualifiedName],
 ) -> ApiVec<FnPhase> {
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     // A concrete template instantiation the user declared `instantiable!` is
     // named by a directive as surely as an allowlisted class is: the name
     // autocxx gave the instantiation is its own invention rather than anything
@@ -61,18 +60,7 @@ pub fn filter_apis_by_following_edges_from_allowlist(
     // allowlist directive names its type. The special members are also reached
     // through the instantiation's own dependencies; the members and the notes
     // have nothing else at all to keep them. See google/autocxx#723.
-    let instantiable = instantiable_concrete_types(&apis, config);
-    let mut todos: Vec<QualifiedName> = apis
-        .iter()
-        .filter(|api| {
-            api.allowlist_names(&nested_cpp_names)
-                .any(|name| config.is_on_allowlist(&name))
-                || instantiable.contains(&api.name_for_allowlist())
-                || iterable_roots.contains(api.name())
-        })
-        .map(Api::name)
-        .cloned()
-        .collect();
+    let mut todos = roots(&apis, config, iterable_roots);
     // A function value type's members are named by no directive; they are
     // kept with the type, which may be a typedef with nowhere to list them.
     let function_value_members = function_value_types(&apis);
@@ -98,6 +86,69 @@ pub fn filter_apis_by_following_edges_from_allowlist(
         done.insert(todo);
     }
     retain_std_container_elements(output, by_typename)
+}
+
+/// What the garbage collection starts from: what a directive names.
+fn roots(
+    apis: &ApiVec<FnPhase>,
+    config: &IncludeCppConfig,
+    iterable_roots: &[QualifiedName],
+) -> Vec<QualifiedName> {
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
+    let instantiable = instantiable_concrete_types(apis, config);
+    apis.iter()
+        .filter(|api| {
+            api.allowlist_names(&nested_cpp_names)
+                .any(|name| config.is_on_allowlist(&name))
+                || instantiable.contains(&api.name_for_allowlist())
+                || iterable_roots.contains(api.name())
+        })
+        .map(Api::name)
+        .cloned()
+        .collect()
+}
+
+/// What `apis`, already collected, keep only because a holder or a map holds
+/// it: a map's mapped class, say, which the block names nowhere else.
+pub fn held_only(
+    apis: &ApiVec<FnPhase>,
+    config: &IncludeCppConfig,
+    iterable_roots: &[QualifiedName],
+) -> HashSet<QualifiedName> {
+    let function_value_members = function_value_types(apis);
+    let mut by_typename: HashMap<&QualifiedName, Vec<&Api<FnPhase>>> = HashMap::new();
+    for api in apis.iter() {
+        by_typename.entry(api.name()).or_default().push(api);
+    }
+    let mut todos = roots(apis, config, iterable_roots);
+    let mut reached: HashSet<QualifiedName> = HashSet::new();
+    while let Some(todo) = todos.pop() {
+        if !reached.insert(todo.clone()) {
+            continue;
+        }
+        for api in by_typename.get(&todo).into_iter().flatten() {
+            todos.extend(deps_besides_holdings(api).cloned());
+        }
+        if let Some(members) = function_value_members.get(&todo) {
+            todos.extend(members.iter().cloned());
+        }
+    }
+    apis.iter()
+        .map(Api::name)
+        .filter(|name| !reached.contains(*name))
+        .cloned()
+        .collect()
+}
+
+/// `api`'s dependencies, less what a holder or a map holds.
+fn deps_besides_holdings(api: &Api<FnPhase>) -> Box<dyn Iterator<Item = &QualifiedName> + '_> {
+    match api {
+        Api::ConcreteType {
+            constructor_and_allocator_deps,
+            ..
+        } => Box::new(constructor_and_allocator_deps.iter()),
+        _ => api.deps(),
+    }
 }
 
 /// Keeps what each surviving standard container's iteration, and each

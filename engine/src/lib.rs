@@ -96,7 +96,8 @@ pub use builder::{
     BuilderSuccess,
 };
 pub use output_generators::{generate_rs_archive, generate_rs_single, RsOutput};
-pub use parse_file::{parse_file, shared_glue_warnings, ParseError, ParsedFile};
+pub use parse_file::{parse_file, shared_glue, ParseError, ParsedFile};
+pub use shared_glue::SharedGlue;
 
 pub use cxx_gen::HEADER;
 
@@ -308,6 +309,9 @@ struct GenerationResults {
     #[allow(dead_code)]
     inc_dirs: Vec<PathBuf>,
     cxxgen_header_name: String,
+    /// The bridge names of the types generated only because a holder or a
+    /// map holds them.
+    held_only: Vec<String>,
 }
 enum State {
     NotGenerated,
@@ -930,21 +934,24 @@ impl IncludeCppEngine {
         }
     }
 
-    /// The types whose cxx smart-pointer support this block's bridge defines;
-    /// none before generation or for a `parse_only` block.
-    pub(crate) fn glue_types(&self) -> Vec<shared_glue::GlueType> {
+    /// The types and functions whose cxx support this block's bridge defines
+    /// under names another block's could share; none before generation or
+    /// for a `parse_only` block.
+    pub(crate) fn glue(&self) -> shared_glue::Glue {
         match &self.state {
-            State::Generated(gen_results) => {
-                shared_glue::glue_types(&gen_results.item_mod, |rust_name| {
+            State::Generated(gen_results) => shared_glue::glue_of(
+                &gen_results.item_mod,
+                |rust_name| {
                     self.config
                         .concretes
                         .0
                         .iter()
                         .find(|(_, id)| *id == rust_name)
                         .map(|(cpp, _)| cpp.clone())
-                })
-            }
-            State::NotGenerated | State::ParseOnly => Vec::new(),
+                },
+                |ident| gen_results.held_only.iter().any(|held| held == ident),
+            ),
+            State::NotGenerated | State::ParseOnly => shared_glue::Glue::default(),
         }
     }
 
@@ -1117,6 +1124,7 @@ impl IncludeCppEngine {
             cpp: conversion.cpp,
             inc_dirs,
             cxxgen_header_name: conversion.cxxgen_header_name,
+            held_only: conversion.held_only,
         }));
         Ok(())
     }

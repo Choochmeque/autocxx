@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::shared_glue::{shared_glue, BlockGlue, SharedGlue};
+
 /// A file this module writes into each generation directory it records. A
 /// record can then tell the directory it describes from a different directory
 /// which has since been made under the same path - which is what a test
@@ -64,6 +66,9 @@ struct GenDirRecord {
     /// asked for: on a filesystem which ignores case, two spellings are one
     /// file.
     written: BTreeMap<PathBuf, GeneratedFile>,
+    /// The blocks generated so far, with what their bridges define under
+    /// names another block's could share.
+    blocks: Vec<BlockGlue>,
 }
 
 struct GeneratedFile {
@@ -137,6 +142,7 @@ impl OutputRegistry {
                 marker_written: std::fs::write(&marker, RUN_MARKER_CONTENTS).is_ok(),
                 taken: BTreeSet::new(),
                 written: BTreeMap::new(),
+                blocks: Vec::new(),
             });
         Self {
             gen_dir,
@@ -204,6 +210,33 @@ impl OutputRegistry {
         Ok(())
     }
 
+    /// What `blocks` define alike with each other or with the blocks earlier
+    /// builders recorded for this directory. A recorded block of the same
+    /// name is the same block generated again: two different ones would
+    /// share their files, which [`Self::record`] refuses.
+    pub(crate) fn shared_glue(&self, blocks: &[BlockGlue]) -> SharedGlue {
+        let generated = lock();
+        let mut all: Vec<BlockGlue> = generated
+            .get(&self.gen_dir)
+            .map(|record| earlier_blocks(record, blocks))
+            .unwrap_or_default();
+        let first_new = all.len();
+        all.extend_from_slice(blocks);
+        shared_glue(&all, first_new)
+    }
+
+    /// Records `blocks` for the builders after this one, once this one has
+    /// written everything it generated.
+    pub(crate) fn record_glue(&self, blocks: Vec<BlockGlue>) {
+        let mut generated = lock();
+        let Some(record) = generated.get_mut(&self.gen_dir) else {
+            return;
+        };
+        let mut all = earlier_blocks(record, &blocks);
+        all.extend(blocks);
+        record.blocks = all;
+    }
+
     /// Drops the record of a write which then failed, so that a caller which
     /// handles the failure and writes the file again is not refused by the
     /// record of its own unfinished attempt. The name stays claimed: another
@@ -223,6 +256,16 @@ impl OutputRegistry {
             record.written.remove(&destination);
         }
     }
+}
+
+/// The blocks `record` holds other than those named as one of `blocks`.
+fn earlier_blocks(record: &GenDirRecord, blocks: &[BlockGlue]) -> Vec<BlockGlue> {
+    record
+        .blocks
+        .iter()
+        .filter(|earlier| !blocks.iter().any(|b| b.mod_name == earlier.mod_name))
+        .cloned()
+        .collect()
 }
 
 fn hash_of(content: &[u8]) -> u64 {
@@ -296,6 +339,7 @@ fn canonical(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{OutputRegistry, GENERATED};
+    use crate::shared_glue::{block_generating, SharedGlue};
     use std::path::{Path, PathBuf};
 
     /// A generation directory of its own for each test: the record this
@@ -576,5 +620,70 @@ mod tests {
             .filter(|key| key.starts_with(super::canonical(&gendir.dir)))
             .count();
         assert_eq!(entries, 1);
+    }
+
+    /// A class one builder generated is refused to the next, and is a
+    /// warning where the next only holds it in a map or a holder.
+    #[test]
+    fn a_class_an_earlier_builder_generated_is_reported() {
+        let gendir = Gendir::new();
+        let first = gendir.builder("first.rs");
+        first.record_glue(vec![block_generating("ffi_a", "first.rs", "Foo", false)]);
+        let second = gendir.builder("second.rs");
+        let refused = second.shared_glue(&[block_generating("ffi_b", "second.rs", "Foo", false)]);
+        assert_eq!(refused.errors.len(), 1, "{refused:?}");
+        assert!(
+            refused.errors[0].contains("blocks ffi_a (first.rs) and ffi_b (second.rs)"),
+            "{refused:?}"
+        );
+        let warned = second.shared_glue(&[block_generating("ffi_b", "second.rs", "Foo", true)]);
+        assert!(warned.errors.is_empty(), "{warned:?}");
+        assert_eq!(warned.warnings.len(), 1, "{warned:?}");
+    }
+
+    /// Checking records nothing: a builder which fails after its check must
+    /// not leave its blocks behind, nor take another block's record away.
+    #[test]
+    fn only_a_finished_builder_is_recorded() {
+        let gendir = Gendir::new();
+        let first = gendir.builder("first.rs");
+        first.record_glue(vec![block_generating("ffi", "first.rs", "Foo", false)]);
+        let failed = gendir.builder("other.rs");
+        assert_eq!(
+            failed.shared_glue(&[block_generating("ffi", "other.rs", "Bar", false)]),
+            SharedGlue::default()
+        );
+        let third = gendir.builder("third.rs");
+        assert_eq!(
+            third
+                .shared_glue(&[block_generating("ffi_c", "third.rs", "Foo", false)])
+                .errors
+                .len(),
+            1
+        );
+        assert_eq!(
+            third.shared_glue(&[block_generating("ffi_c", "third.rs", "Bar", false)]),
+            SharedGlue::default()
+        );
+    }
+
+    /// A block generated again under its name replaces its own record.
+    #[test]
+    fn a_block_generated_again_is_not_compared_with_itself() {
+        let gendir = Gendir::new();
+        let first = gendir.builder("first.rs");
+        let block = || vec![block_generating("ffi", "first.rs", "Foo", false)];
+        first.record_glue(block());
+        let again = gendir.builder("first.rs");
+        assert_eq!(again.shared_glue(&block()), SharedGlue::default());
+        again.record_glue(block());
+        let later = gendir.builder("later.rs");
+        assert_eq!(
+            later
+                .shared_glue(&[block_generating("ffi_b", "later.rs", "Foo", false)])
+                .errors
+                .len(),
+            1
+        );
     }
 }

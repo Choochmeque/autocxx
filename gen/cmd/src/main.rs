@@ -308,13 +308,16 @@ fn main() -> miette::Result<()> {
         )?;
     }
 
-    // A warning, not an error: some linkers accept the duplicates.
-    for warning in autocxx_engine::shared_glue_warnings(
+    let shared = autocxx_engine::shared_glue(
         parsed_files
             .iter()
             .map(|(input, file)| (input.as_str(), file)),
-    ) {
+    );
+    for warning in &shared.warnings {
         eprintln!("warning: {warning}");
+    }
+    if !shared.errors.is_empty() {
+        return Err(miette::miette!("{}", shared.errors.join("\n")));
     }
 
     // Finally start to write the C++ and Rust out.
