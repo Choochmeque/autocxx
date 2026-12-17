@@ -98152,6 +98152,7 @@ fn test_override_inherited_refusals() {
         };
         struct oe_C1 : oe_A1 {
             using oe_A1::dup;
+            uint32_t dup(uint32_t v) const { return v; }
         };
         struct oe_C2 : oe_C1 {
             using oe_C1::dup;
