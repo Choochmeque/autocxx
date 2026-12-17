@@ -1,0 +1,30 @@
+Subject: Generate a constant only for a variable C++ may not assign
+
+bindgen writes a constant for any variable whose initializer clang
+evaluates, `const` or not. A variable C++ may assign holds its initial value
+only until it is assigned, so `inline int n = 3;`, or `static inline int
+n = 3;` in a class, reached the output as `pub const n: i32 = 3` and every
+later write from C++ went unseen.
+
+Write a constant only for a variable whose type is `const`, directly or
+through a typedef, and declare any other as the `extern` static a variable
+without a known value already is.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -828,8 +828,14 @@
+         // the qualifier survives on the type and a consumer can act on it.
+         let is_volatile = ctx.options().use_volatile_newtype_wrapper &&
+             ctx.resolve_type(var_ty).is_volatile();
++        // Nor is a variable C++ may assign, although clang evaluates the
++        // initializer of any variable: `int n = 3;` holds 3 only until it is
++        // assigned. `typedef const int ci;` puts the qualifier on the alias's
++        // target.
++        let is_const = self.is_const() ||
++            ctx.resolve_type(var_ty).is_const_through_aliases(ctx);
+ 
+-        if let Some(val) = self.val().filter(|_| !is_volatile) {
++        if let Some(val) = self.val().filter(|_| is_const && !is_volatile) {
+             utils::call_discovered_item_callback(ctx, item, || {
+                 DiscoveredItem::Constant {
+                     final_name: canonical_name.clone(),
