@@ -31738,6 +31738,30 @@ fn test_inline_variables_only_rust_reads() {
     );
 }
 
+/// A variable declared and defined nowhere still links while Rust does not
+/// read it.
+#[test]
+fn test_variable_defined_nowhere_links_unread() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern int32_t g_nowhere;
+        inline int32_t g_here = 2;
+    "};
+    let rs = quote! {
+        let here = unsafe { ffi::g_here };
+        assert_eq!(here, 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["g_nowhere", "g_here"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
 /// A static data member pointing at a string literal is a pointer C++ may
 /// reassign, read through its getter.
 #[test]
