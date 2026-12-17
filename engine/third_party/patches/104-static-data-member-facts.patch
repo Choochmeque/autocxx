@@ -12,12 +12,18 @@ Report each static data member through an additive
 generated under, its C++ name, whether it is public and whether it is
 `const`. The last matters because bindgen writes a constant for any member
 whose initializer clang evaluates, so `static inline int n = 3;` reaches the
-output as `pub const S_n` although C++ may assign to it. The generated code
-is unchanged.
+output as `pub const S_n` although C++ may assign to it.
+
+bindgen generates nothing for a static data member of a class template,
+there being one variable for each instantiation and no telling which exist.
+Report each through an additive
+`ParseCallbacks::denote_template_static_data_member`, with the same facts
+and the Rust type its static would be declared with, where that type is the
+same for every instantiation. The generated code is unchanged.
 
 --- a/callbacks.rs
 +++ b/callbacks.rs
-@@ -772,6 +772,24 @@ pub trait ParseCallbacks: fmt::Debug {
+@@ -772,6 +772,40 @@
      ) {
      }
  
@@ -39,13 +45,31 @@ is unchanged.
 +    ) {
 +    }
 +
++    /// Report a static data member of a class template, or of a class
++    /// declared inside one.
++    ///
++    /// bindgen generates nothing for such a member: there is one variable for
++    /// each instantiation, and it cannot tell which instantiations exist. A
++    /// consumer which writes C++ naming the member of a chosen instantiation
++    /// has to be told it is there.
++    ///
++    /// `class` is the class template the member belongs to.
++    fn denote_template_static_data_member(
++        &self,
++        _class: DiscoveredItemId,
++        _member: TemplateStaticDataMemberInfo<'_>,
++    ) {
++    }
++
      /// Report the class-key C++ defined a struct, class or union with.
      ///
      /// bindgen generates a `struct` for a C++ `class` and a C++ `struct`
-@@ -1155,6 +1173,30 @@ pub struct DataMemberInfo<'a> {
+@@ -1153,6 +1187,53 @@
+     /// this does. `None` where the type is no specialization of a class
+     /// template, or where the template is declared other than in a namespace.
      pub instantiated_template: Option<&'a str>,
- }
- 
++}
++
 +/// What [`ParseCallbacks::denote_static_data_member`] reports about one static
 +/// data member.
 +#[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,12 +94,33 @@ is unchanged.
 +    pub is_const: bool,
 +}
 +
++/// What [`ParseCallbacks::denote_template_static_data_member`] reports about
++/// one static data member of a class template.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub struct TemplateStaticDataMemberInfo<'a> {
++    /// The member itself.
++    pub id: DiscoveredItemId,
++
++    /// The member's name as C++ spells it, without its class.
++    pub cpp_name: &'a str,
++
++    /// Whether C++ declared the member `public`.
++    pub is_public: bool,
++
++    /// Whether C++ qualified the member's own type `const`.
++    pub is_const: bool,
++
++    /// The Rust type bindgen would declare the member's static with, where it
++    /// is the same for every instantiation: `None` where the type names one
++    /// of the template's parameters, or the class template itself.
++    pub ty: Option<&'a str>,
+ }
+ 
  /// What [`ParseCallbacks::denote_using_declaration`] reports about one
- /// class-scope using-declaration.
- #[derive(Debug, Clone, Copy)]
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -787,6 +787,24 @@ impl CodeGenerator for Var {
+@@ -787,6 +787,24 @@
              return;
          }
  
@@ -100,9 +145,55 @@ is unchanged.
          let mut attrs = vec![];
          if let Some(comment) = item.comment(ctx) {
              attrs.push(attributes::doc(&comment));
+@@ -9300,6 +9318,45 @@
+         ctx.set_reporting_members_of(Some(item.id()));
+         report_members(ctx, item, comp, parent);
+         ctx.set_reporting_members_of(None);
++        report_template_static_data_members(ctx, comp, parent);
++    }
++
++    /// Report each static data member of a class template through
++    /// [`crate::callbacks::ParseCallbacks::denote_template_static_data_member`].
++    fn report_template_static_data_members(
++        ctx: &BindgenContext,
++        comp: &CompInfo,
++        parent: DiscoveredItemId,
++    ) {
++        for id in comp.inner_vars() {
++            let var_item = ctx.resolve_item(*id);
++            if !var_item.is_enabled_for_codegen(ctx) ||
++                var_item.is_blocklisted(ctx)
++            {
++                continue;
++            }
++            let Some(var) = var_item.kind().as_var() else {
++                continue;
++            };
++            // Measured against the member rather than the class, so that the
++            // class's own name counts as naming its parameters.
++            let rendered = (!names_template_parameter(ctx, var.ty(), var_item))
++                .then(|| var.ty().to_rust_ty_or_opaque(ctx, &()))
++                .map(|ty| ty.to_token_stream().to_string());
++            let member = crate::callbacks::TemplateStaticDataMemberInfo {
++                id: DiscoveredItemId::new(var_item.id().as_usize()),
++                cpp_name: var.name(),
++                is_public: var.is_public(),
++                // `typedef const int ci;` puts the qualifier on the alias's
++                // target.
++                is_const: var.is_const() ||
++                    ctx.resolve_type(var.ty()).is_const_through_aliases(ctx),
++                ty: rendered.as_deref(),
++            };
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_template_static_data_member(parent, member);
++            });
++        }
+     }
+ 
+     fn report_members(
 --- a/ir/var.rs
 +++ b/ir/var.rs
-@@ -65,6 +65,9 @@ pub(crate) struct Var {
+@@ -65,6 +65,9 @@
      is_const: bool,
      /// The linkage of a variable C++ declared, as opposed to a macro.
      linkage: Option<VariableLinkage>,
@@ -112,7 +203,7 @@ is unchanged.
  }
  
  impl Var {
-@@ -87,6 +90,7 @@ impl Var {
+@@ -87,6 +90,7 @@
              val,
              is_const,
              linkage,
@@ -120,7 +211,7 @@ is unchanged.
          }
      }
  
-@@ -124,6 +128,11 @@ impl Var {
+@@ -124,6 +128,11 @@
      pub(crate) fn linkage(&self) -> Option<VariableLinkage> {
          self.linkage
      }
@@ -132,7 +223,7 @@ is unchanged.
  }
  
  impl DotAttributes for Var {
-@@ -398,7 +407,7 @@ impl ClangSubItemParser for Var {
+@@ -398,7 +407,7 @@
                      CXLinkage_Internal => VariableLinkage::Internal,
                      _ => VariableLinkage::None,
                  };
@@ -141,7 +232,7 @@ is unchanged.
                      name,
                      mangling,
                      link_name,
-@@ -407,6 +416,7 @@ impl ClangSubItemParser for Var {
+@@ -407,6 +416,7 @@
                      is_const,
                      Some(linkage),
                  );

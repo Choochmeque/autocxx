@@ -8,12 +8,12 @@ either fails to link or reads the wrong object.
 
 Record `clang_getCursorTLSKind` on `Var` and report a thread-local variable
 through an additive `ParseCallbacks::denote_thread_local_variable`, whether
-bindgen writes it as a constant or as a static. The generated code is
-unchanged.
+bindgen writes it as a constant or as a static, or reports it as a static
+data member of a class template. The generated code is unchanged.
 
 --- a/callbacks.rs
 +++ b/callbacks.rs
-@@ -790,6 +790,19 @@ pub trait ParseCallbacks: fmt::Debug {
+@@ -806,6 +806,22 @@
      ) {
      }
  
@@ -27,7 +27,10 @@ unchanged.
 +    /// reach the variable some other way, or not at all.
 +    ///
 +    /// Called for each such variable codegen writes out, whether as a
-+    /// constant or as a static, before it is written.
++    /// constant or as a static, before it is written, and for each static
++    /// data member of a class template reported through
++    /// [`ParseCallbacks::denote_template_static_data_member`], after it is
++    /// reported.
 +    fn denote_thread_local_variable(&self, _id: DiscoveredItemId) {}
 +
      /// Report the class-key C++ defined a struct, class or union with.
@@ -35,7 +38,7 @@ unchanged.
      /// bindgen generates a `struct` for a C++ `class` and a C++ `struct`
 --- a/clang.rs
 +++ b/clang.rs
-@@ -1184,6 +1184,12 @@ impl Cursor {
+@@ -1184,6 +1184,12 @@
          unsafe { clang_getCursorVisibility(self.x) }
      }
  
@@ -50,7 +53,7 @@ unchanged.
      ///
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -801,6 +801,12 @@ impl CodeGenerator for Var {
+@@ -804,6 +804,12 @@
                  cb.denote_static_data_member(id, member);
              });
          }
@@ -63,9 +66,19 @@ unchanged.
  
          let mut attrs = vec![];
          if let Some(comment) = item.comment(ctx) {
+@@ -9354,6 +9360,9 @@
+             };
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_template_static_data_member(parent, member);
++                if var.is_thread_local() {
++                    cb.denote_thread_local_variable(member.id);
++                }
+             });
+         }
+     }
 --- a/ir/var.rs
 +++ b/ir/var.rs
-@@ -68,6 +68,8 @@ pub(crate) struct Var {
+@@ -68,6 +68,8 @@
      /// Whether C++ code outside the variable's class may name it: `false` for
      /// a `private` or `protected` static data member.
      is_public: bool,
@@ -74,7 +87,7 @@ unchanged.
  }
  
  impl Var {
-@@ -91,6 +93,7 @@ impl Var {
+@@ -91,6 +93,7 @@
              is_const,
              linkage,
              is_public: true,
@@ -82,7 +95,7 @@ unchanged.
          }
      }
  
-@@ -133,6 +136,11 @@ impl Var {
+@@ -133,6 +136,11 @@
      pub(crate) fn is_public(&self) -> bool {
          self.is_public
      }
@@ -94,7 +107,7 @@ unchanged.
  }
  
  impl DotAttributes for Var {
-@@ -417,6 +425,7 @@ impl ClangSubItemParser for Var {
+@@ -417,6 +425,7 @@
                      Some(linkage),
                  );
                  var.is_public = cursor.public_accessible();
