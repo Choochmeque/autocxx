@@ -56,11 +56,11 @@ use crate::{
     conversion::{
         analysis::fun::{
             cpp_signature, declared_parameter_name, describe_arg, find_named,
-            function_wrapper::{CppFunctionBody, CppFunctionKind},
-            overload_ambiguity::ParamPassing,
+            function_wrapper::{CppFunctionBody, CppFunctionKind, MemberSignature},
+            overload_ambiguity::{ParamPassing, ReferenceKind},
             signature_check::{declaration_scope, member_key, DeclarationScope},
             ArgumentAnalysis, FnAnalysis, FnAnalyzer, FnKind, FnPrePhase3, MethodKind,
-            TypeConversionSophistication,
+            ReceiverMutability, TypeConversionSophistication,
         },
         api::{Api, ApiName, FuncToConvert, NullPhase, Provenance},
         apivec::ApiVec,
@@ -106,7 +106,26 @@ impl Arity {
 struct ParamIdentity {
     ty: Option<String>,
     kind: ParamKind,
+    /// Whether it binds by reference, which a pointer passed by value does
+    /// not.
     reference: bool,
+    mutable_reference: bool,
+    category: Category,
+}
+
+/// Which of some groups of types, between which C++ has no implicit
+/// conversion but those [`ParamIdentity::may_convert_to`] allows, a
+/// parameter's type is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Category {
+    /// An arithmetic type or `bool`.
+    Arithmetic,
+    /// `std::string`.
+    CxxString,
+    FunctionPointer,
+    VoidPointer,
+    /// Any other type, a class or enum among them.
+    Other,
 }
 
 /// Which of some kinds of type, no two of which are one C++ type, a
@@ -159,10 +178,12 @@ const INTEGER_TYPES: &[&str] = &[
 impl ParamIdentity {
     /// `classes` are the classes, unions and enums autocxx generates.
     fn of(param: &ArgumentAnalysis, classes: &HashSet<QualifiedName>) -> Self {
-        let (spelled, reference) = match &param.passing {
-            ParamPassing::Value(spelled) => (Some(spelled), false),
-            ParamPassing::Reference(spelled, _) => (Some(spelled), true),
-            ParamPassing::Other(_) => (None, true),
+        let (spelled, reference, mutable_reference) = match &param.passing {
+            ParamPassing::Value(spelled) => (Some(spelled), false, false),
+            ParamPassing::Reference(spelled, kind) => {
+                (Some(spelled), true, matches!(kind, ReferenceKind::Mutable))
+            }
+            ParamPassing::Other(_) => (None, false, false),
         };
         let kind = if param.conversion.function_pointer_cpp().is_some() {
             ParamKind::FunctionPointer
@@ -175,6 +196,13 @@ impl ParamIdentity {
                     ParamKind::NoPointer
                 }
                 _ => ParamKind::Unknown,
+            }
+        };
+        let category = match kind {
+            ParamKind::FunctionPointer => Category::FunctionPointer,
+            ParamKind::VoidPointer => Category::VoidPointer,
+            ParamKind::NoPointer | ParamKind::Unknown => {
+                spelled.map_or(Category::Other, |spelled| category_of(spelled))
             }
         };
         let ty = spelled.map(|spelled| {
@@ -195,6 +223,8 @@ impl ParamIdentity {
             ty,
             kind,
             reference,
+            mutable_reference,
+            category,
         }
     }
 
@@ -208,6 +238,67 @@ impl ParamIdentity {
                     || other.kind == ParamKind::Unknown
             }
         }
+    }
+}
+
+impl ParamIdentity {
+    /// Whether an argument of this type may convert implicitly to `param`'s,
+    /// as far as their categories tell: `false` only where C++ has no such
+    /// conversion.
+    fn may_convert_to(&self, param: &Self) -> bool {
+        if self.may_match(param) {
+            return true;
+        }
+        let to_bool = param.ty.as_deref() == Some("bool");
+        match (self.category, param.category) {
+            // A temporary of another type does not bind a non-`const` lvalue
+            // reference.
+            (Category::Arithmetic, Category::Arithmetic) => !param.mutable_reference,
+            // Only a pointer converts to `bool`, and none to another number.
+            (Category::FunctionPointer | Category::VoidPointer, Category::Arithmetic) => {
+                to_bool && !param.mutable_reference
+            }
+            (
+                Category::Arithmetic,
+                Category::FunctionPointer | Category::VoidPointer | Category::CxxString,
+            )
+            | (
+                Category::CxxString,
+                Category::Arithmetic | Category::FunctionPointer | Category::VoidPointer,
+            )
+            | (Category::FunctionPointer | Category::VoidPointer, Category::CxxString)
+            | (Category::VoidPointer, Category::FunctionPointer) => false,
+            _ => true,
+        }
+    }
+}
+
+/// The [`Category`] of a parameter's Rust spelling.
+fn category_of(spelled: &str) -> Category {
+    let Ok(syn::Type::Path(p)) = syn::parse_str::<syn::Type>(spelled) else {
+        return Category::Other;
+    };
+    let Some(last) = p.path.segments.last() else {
+        return Category::Other;
+    };
+    let cpp = p
+        .path
+        .segments
+        .first()
+        .is_some_and(|first| first.ident == "root" || first.ident == "output");
+    if p.qself.is_some() || !last.arguments.is_none() {
+        Category::Other
+    } else if last.ident == "CxxString" && !cpp {
+        Category::CxxString
+    } else if !cpp
+        && (INTEGER_TYPES.iter().any(|integer| last.ident == integer)
+            || last.ident == "bool"
+            || last.ident == "f32"
+            || last.ident == "f64")
+    {
+        Category::Arithmetic
+    } else {
+        Category::Other
     }
 }
 
@@ -302,7 +393,8 @@ impl Overload {
     /// ([over.ics.rank]). So this may be selected, or tie, where every
     /// argument's type may match; and where some does not, may still make
     /// the call ambiguous by being better at an argument both bind by
-    /// reference.
+    /// reference, provided it is viable at all: every argument converts to
+    /// its parameter here.
     fn may_take(&self, args: &[ParamIdentity]) -> bool {
         if !self.arity.accepts(args.len()) {
             return false;
@@ -316,7 +408,9 @@ impl Overload {
         }
         let pairs = || args.iter().zip(params.iter());
         pairs().all(|(arg, param)| arg.may_match(param))
-            || pairs().any(|(arg, param)| arg.may_match(param) && arg.reference && param.reference)
+            || (pairs()
+                .any(|(arg, param)| arg.may_match(param) && arg.reference && param.reference)
+                && pairs().all(|(arg, param)| arg.may_convert_to(param)))
     }
 }
 
@@ -353,7 +447,7 @@ impl Overloads {
             else {
                 continue;
             };
-            if !matches!(fun.provenance, Provenance::Bindgen)
+            if !(matches!(fun.provenance, Provenance::Bindgen) || is_instantiation_member(fun))
                 || name.cpp_name_if_present().is_none()
             {
                 continue;
@@ -376,6 +470,15 @@ impl Overloads {
         }
         Self(overloads, classes)
     }
+}
+
+/// Whether `fun` is a member a class template declares, bound on an
+/// instantiation of it.
+const fn is_instantiation_member(fun: &FuncToConvert) -> bool {
+    matches!(
+        fun.synthetic_cpp,
+        Some((CppFunctionBody::InstantiationMemberCall { .. }, _))
+    )
 }
 
 /// The parameters C++ declares, without bindgen's `this`.
@@ -480,6 +583,9 @@ struct Candidate {
 
 /// What [`FnAnalyzer::reaching_overload`] asks about one form.
 struct OverloadQuestion {
+    /// Whether the function is a member imported from the base the call is
+    /// made on, whose own declaration there is not another one.
+    inherited: bool,
     key: (DeclarationScope, String),
     kept: usize,
     omitted: usize,
@@ -529,8 +635,17 @@ impl FnAnalyzer<'_> {
                         ))));
                         continue;
                     }
-                    let refusal =
-                        self.omission_refusal(name, fun, analysis, kept, omitted, &overloads);
+                    let scope = call
+                        .1
+                        .lookup_scope()
+                        .unwrap_or_else(|| declaration_scope(name, fun));
+                    let refusal = self
+                        .omission_refusal(name, fun, analysis, omitted, &scope, &overloads)
+                        .or_else(|| {
+                            self.overloaded_instantiation_member(
+                                &call.1, name, fun, analysis, omitted,
+                            )
+                        });
                     let (form_name, form) =
                         shortened(name, fun, analysis, &call, keep, omitted, &rust_name);
                     let without_callback = matches!(
@@ -546,7 +661,8 @@ impl FnAnalyzer<'_> {
                         full_refused: analysis.ignore_reason.is_err(),
                         refusal,
                         overloads: OverloadQuestion {
-                            key: (declaration_scope(name, fun), member_key(name, fun)),
+                            inherited: call.1.is_inherited(),
+                            key: (scope, member_key(name, fun)),
                             kept,
                             omitted,
                             full_rust_name: analysis.rust_name.clone(),
@@ -633,11 +749,12 @@ impl FnAnalyzer<'_> {
         name: &ApiName,
         fun: &FuncToConvert,
         analysis: &FnAnalysis,
-        kept: usize,
         omitted: usize,
+        scope: &DeclarationScope,
         overloads: &Overloads,
     ) -> Option<ConvertErrorFromCpp> {
         let full = analysis.rust_name.clone();
+        let kept = declared_parameters(fun) - omitted;
         // The inputs the form keeps, receiver included.
         let keep = kept + fun.inputs.len() - declared_parameters(fun);
         // By the index `cpp_param_names` has them at, receiver included. Only
@@ -663,7 +780,6 @@ impl FnAnalyzer<'_> {
                 left_out: last(omitted),
             });
         }
-        let scope = declaration_scope(name, fun);
         let key_name = member_key(name, fun);
         // Every declaration clang counts has to have been analysed, or its
         // types are unknown: the counts below are unequal and the form
@@ -672,7 +788,7 @@ impl FnAnalyzer<'_> {
             .0
             .get(&(scope.clone(), key_name.clone()))
             .map_or(0, Vec::len);
-        let unseen = match &scope {
+        let unseen = match scope {
             DeclarationScope::Namespace(ns) => {
                 let found = self
                     .parse_callback_results
@@ -682,6 +798,8 @@ impl FnAnalyzer<'_> {
                     || found.declarations != declarations
             }
             DeclarationScope::Class(class) => {
+                // An instantiation's declarations are its class template's.
+                let class = self.instantiated_templates.get(class).unwrap_or(class);
                 self.parse_callback_results
                     .member_address_facts(class, &key_name)
                     .is_none_or(|facts| facts.declarations != declarations)
@@ -691,6 +809,35 @@ impl FnAnalyzer<'_> {
         unseen.then(
             || ConvertErrorFromCpp::OmittedArgumentsReachHiddenDeclarations {
                 full,
+                left_out: last(omitted),
+            },
+        )
+    }
+}
+
+impl FnAnalyzer<'_> {
+    /// Why a form of a class template's member may not be called by name on
+    /// the instantiation: the template declares others of its name, which the
+    /// check beside the call would refuse to compile.
+    fn overloaded_instantiation_member(
+        &self,
+        call: &Call,
+        name: &ApiName,
+        fun: &FuncToConvert,
+        analysis: &FnAnalysis,
+        omitted: usize,
+    ) -> Option<ConvertErrorFromCpp> {
+        let Call::Instantiation { class, .. } = call else {
+            return None;
+        };
+        let template = self.instantiated_templates.get(class)?;
+        let sole = self
+            .parse_callback_results
+            .member_address_facts(template, &member_key(name, fun))
+            .is_some_and(|facts| facts.declarations == 1);
+        (!sole).then(
+            || ConvertErrorFromCpp::OmittedArgumentsOfOverloadedInstantiationMember {
+                full: analysis.rust_name.clone(),
                 left_out: last(omitted),
             },
         )
@@ -714,11 +861,15 @@ fn reaching_overload(
         .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
         .map(|param| ParamIdentity::of(param, &overloads.1))
         .collect();
-    let other = overloads
-        .0
-        .get(&question.key)?
-        .iter()
-        .find(|other| other.api != full_name.name && other.may_take(&args))?;
+    let other = overloads.0.get(&question.key)?.iter().find(|other| {
+        other.api != full_name.name
+                // A member imported from a base is called there, where its
+                // own declaration is the one with its signature.
+                && !(question.inherited
+                    && other.signature.is_some()
+                    && other.signature == question.full_signature)
+                && other.may_take(&args)
+    })?;
     let accepts = format!("which accepts {}", count_of_arguments(question.kept));
     let other = other.signature.as_ref().map_or_else(
         || format!(", bound as {}, {accepts}", other.rust_name),
@@ -740,8 +891,61 @@ fn reaching_overload(
 enum Call {
     Function,
     Method,
-    Static(Ident),
+    /// A static member, called on `class`: the class declaring it, or for one
+    /// an instantiation's derived class inherits, the instantiation.
+    Static {
+        class: QualifiedName,
+        inherited: bool,
+    },
     Constructor(Ident),
+    /// A member of a class template on an instantiation, called by name
+    /// beside a check that the instantiation declares only the member of
+    /// `signature` under that name.
+    Instantiation {
+        class: QualifiedName,
+        method: CppEffectiveName,
+        is_static: bool,
+        signature: Box<MemberSignature>,
+    },
+    /// A member a class inherits, called on the receiver cast to the base
+    /// declaring it, so that C++ looks the name up there.
+    Base {
+        base: QualifiedName,
+        base_cpp_spelling: String,
+        receiver_mutability: ReceiverMutability,
+    },
+}
+
+impl Call {
+    /// The scope a call by name looks the function up in, where that is not
+    /// the one it is declared in as bound.
+    fn lookup_scope(&self) -> Option<DeclarationScope> {
+        match self {
+            Self::Base { base, .. }
+            | Self::Static {
+                class: base,
+                inherited: true,
+            } => Some(DeclarationScope::Class(base.clone())),
+            Self::Function
+            | Self::Method
+            | Self::Static { .. }
+            | Self::Constructor(_)
+            | Self::Instantiation { .. } => None,
+        }
+    }
+
+    /// Whether the call reaches a member of a base, where the function's own
+    /// declaration is the one with its signature.
+    const fn is_inherited(&self) -> bool {
+        matches!(
+            self,
+            Self::Base { .. }
+                | Self::Static {
+                    inherited: true,
+                    ..
+                }
+        )
+    }
 }
 
 /// What the function's forms call, by name, or `None` where it has no forms:
@@ -752,27 +956,111 @@ fn omittable<'a>(
     fun: &FuncToConvert,
     analysis: &FnAnalysis,
 ) -> Option<(&'a CppOriginalName, Call)> {
-    let call = match &analysis.kind {
-        FnKind::Function => Call::Function,
-        FnKind::Method {
-            impl_for,
-            method_kind: MethodKind::Constructor { .. },
-        } => Call::Constructor(impl_for.get_final_ident()),
-        FnKind::Method {
-            impl_for,
-            method_kind: MethodKind::Static,
-        } => Call::Static(impl_for.get_final_ident()),
-        FnKind::Method {
-            method_kind: MethodKind::Normal | MethodKind::Virtual(_) | MethodKind::PureVirtual(_),
-            ..
-        } => Call::Method,
-        FnKind::TraitMethod { .. } => return None,
+    let inherited = match &fun.synthetic_cpp {
+        Some((
+            CppFunctionBody::BaseClassMethodCall {
+                base,
+                base_cpp_spelling,
+                receiver_mutability,
+                ..
+            }
+            | CppFunctionBody::InheritedOverloadCall {
+                base,
+                base_cpp_spelling,
+                receiver_mutability,
+                ..
+            },
+            CppFunctionKind::Method,
+        )) if fun.synthesized_this_type.is_some() => Some(Call::Base {
+            base: base.clone(),
+            base_cpp_spelling: base_cpp_spelling.clone(),
+            receiver_mutability: *receiver_mutability,
+        }),
+        _ => None,
     };
-    let ordinary = matches!(fun.provenance, Provenance::Bindgen)
+    // As bound, with the signature its analysis filled in.
+    let instantiation = match (
+        &fun.synthetic_cpp,
+        analysis
+            .cpp_wrapper
+            .as_ref()
+            .map(|wrapper| &wrapper.payload),
+    ) {
+        (
+            Some((CppFunctionBody::InstantiationMemberCall { class, .. }, _)),
+            Some(CppFunctionBody::InstantiationMemberCall {
+                method,
+                is_static,
+                signature: Some(signature),
+                by_name: false,
+                ..
+            }),
+        ) if fun.self_ty.as_ref() == Some(class) => Some(Call::Instantiation {
+            class: class.clone(),
+            method: method.clone(),
+            is_static: *is_static,
+            signature: signature.clone(),
+        }),
+        _ => None,
+    };
+    let call = match (&analysis.kind, inherited, instantiation) {
+        (_, None, Some(instantiation)) => instantiation,
+        (
+            FnKind::Method {
+                method_kind:
+                    MethodKind::Normal | MethodKind::Virtual(_) | MethodKind::PureVirtual(_),
+                ..
+            },
+            Some(inherited),
+            _,
+        ) => inherited,
+        (kind, _, _) => match kind {
+            FnKind::Function => Call::Function,
+            FnKind::Method {
+                impl_for,
+                method_kind: MethodKind::Constructor { .. },
+            } => Call::Constructor(impl_for.get_final_ident()),
+            FnKind::Method {
+                impl_for,
+                method_kind: MethodKind::Static,
+            } => match &fun.synthetic_cpp {
+                Some((CppFunctionBody::InstantiationMemberCall { class, .. }, _))
+                    if class != impl_for =>
+                {
+                    Call::Static {
+                        class: class.clone(),
+                        inherited: true,
+                    }
+                }
+                _ => Call::Static {
+                    class: impl_for.clone(),
+                    inherited: false,
+                },
+            },
+            FnKind::Method {
+                method_kind:
+                    MethodKind::Normal | MethodKind::Virtual(_) | MethodKind::PureVirtual(_),
+                ..
+            } => Call::Method,
+            FnKind::TraitMethod { .. } => return None,
+        },
+    };
+    // A member imported from a base is bindgen's declaration in the base. A
+    // class template's member is called by name only beside its own binding,
+    // whose pointer to member fails to compile for an instantiation declaring
+    // it otherwise.
+    let declared = if matches!(call, Call::Base { .. }) {
+        matches!(fun.provenance, Provenance::SynthesizedOther)
+    } else if is_instantiation_member(fun) {
+        analysis.ignore_reason.is_ok()
+    } else {
+        matches!(fun.provenance, Provenance::Bindgen)
+            && fun.synthetic_cpp.is_none()
+            && fun.synthesized_this_type.is_none()
+    };
+    let ordinary = declared
         && fun.defaulted_parameters > 0
-        && fun.synthetic_cpp.is_none()
         && fun.add_to_trait.is_none()
-        && fun.synthesized_this_type.is_none()
         && fun.conversion_target.is_none()
         && !fun.variadic
         && !fun.explicit_object
@@ -846,8 +1134,8 @@ impl FnAnalyzer<'_> {
         fun: &FuncToConvert,
         analysis: &FnAnalysis,
     ) -> Option<Vec<usize>> {
-        let (index, _) = analysis.callback_requests.first()?;
-        let (_, request) = self.config.callback_requests().iter().nth(*index)?;
+        let reach = analysis.callback_requests.first()?;
+        let (_, request) = self.config.callback_requests().iter().nth(reach.request)?;
         let declared: Vec<usize> = fun
             .inputs
             .iter()
@@ -942,12 +1230,48 @@ fn shortened(
             CppFunctionBody::PlacementNew(ns, class.clone()),
             CppFunctionKind::Constructor,
         ),
-        Call::Static(class) => (
-            CppFunctionBody::StaticMethodCall(ns, class.clone(), callee),
+        Call::Static { class, .. } => (
+            CppFunctionBody::StaticMethodCall(
+                class.get_namespace().clone(),
+                class.get_final_ident(),
+                callee,
+            ),
             CppFunctionKind::Function,
         ),
         Call::Method => (
             CppFunctionBody::FunctionCall(ns, callee),
+            CppFunctionKind::Method,
+        ),
+        Call::Instantiation {
+            class,
+            method,
+            is_static,
+            signature,
+        } => (
+            CppFunctionBody::InstantiationMemberCall {
+                class: class.clone(),
+                method: method.clone(),
+                is_static: *is_static,
+                signature: Some(signature.clone()),
+                by_name: true,
+            },
+            if *is_static {
+                CppFunctionKind::Function
+            } else {
+                CppFunctionKind::Method
+            },
+        ),
+        Call::Base {
+            base,
+            base_cpp_spelling,
+            receiver_mutability,
+        } => (
+            CppFunctionBody::BaseClassMethodCall {
+                base: base.clone(),
+                base_cpp_spelling: base_cpp_spelling.clone(),
+                method: callee,
+                receiver_mutability: *receiver_mutability,
+            },
             CppFunctionKind::Method,
         ),
     };
@@ -976,6 +1300,14 @@ fn shortened(
         method_kind: MethodKind::Virtual(_) | MethodKind::PureVirtual(_),
     } = &analysis.kind
     {
+        let impl_for = match call {
+            Call::Base { base, .. } => base,
+            Call::Function
+            | Call::Method
+            | Call::Static { .. }
+            | Call::Constructor(_)
+            | Call::Instantiation { .. } => impl_for,
+        };
         form.doc_attrs
             .extend(minisynize_vec(make_doc_attrs(&format!(
                 " {} `{}` declares, whichever override the call reaches.",

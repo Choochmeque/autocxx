@@ -339,6 +339,11 @@ pub struct TemplateMemberFunction {
     /// anyone outside the template can write for it, because the parameter has
     /// no meaning there and bindgen has no instantiation to substitute.
     pub(crate) signature: Option<TemplateMemberSignature>,
+    /// How many trailing parameters C++ gives default arguments.
+    pub(crate) defaulted_parameters: usize,
+    /// The C++ name of each parameter, `None` where it has none, without the
+    /// receiver.
+    pub(crate) parameter_names: Vec<Option<String>>,
 }
 
 /// Which operator a class template's member is, where bindgen reports it
@@ -1907,6 +1912,8 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                     return_type: signature.return_type.map(str::to_string),
                     is_variadic: signature.is_variadic,
                 }),
+                defaulted_parameters: member.defaulted_parameters,
+                parameter_names: member.parameter_names.to_vec(),
             });
     }
 

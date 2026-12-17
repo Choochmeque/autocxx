@@ -1215,6 +1215,8 @@ struct CallbackOutcome {
     /// The declaration's own name, which a later pass refusing it keeps.
     declaration: QualifiedName,
     function: String,
+    /// The C++ member it is, shared by the copies classes inherit.
+    declared: String,
     refusal: Option<ConvertErrorFromCpp>,
 }
 
@@ -1230,10 +1232,11 @@ fn callback_outcomes<P: api::AnalysisPhase<FunAnalysis = analysis::fun::FnAnalys
             analysis
                 .callback_requests
                 .iter()
-                .map(|(request, function)| CallbackOutcome {
-                    request: *request,
+                .map(|reach| CallbackOutcome {
+                    request: reach.request,
                     declaration: name.name.clone(),
-                    function: function.clone(),
+                    function: reach.function.clone(),
+                    declared: reach.declared.clone(),
                     refusal: analysis.ignore_reason.clone().err().map(|err| err.0),
                 })
         })
@@ -1295,7 +1298,15 @@ fn confirm_callback_directives_obeyed(
             .map(|outcome| outcome.function.as_str())
             .unique()
             .collect();
-        if functions.len() > 1 {
+        // One function under several names is the copies classes inherit of
+        // one member; several under one name is one class's overload set,
+        // which may hold members it imports.
+        let declared = reached
+            .iter()
+            .map(|outcome| outcome.declared.as_str())
+            .unique()
+            .count();
+        if functions.len() > 1 && declared > 1 {
             return Err(ConvertErrorFromCpp::CallbackDirectiveAmbiguous {
                 request: request.to_string(),
                 functions: functions.join(", "),

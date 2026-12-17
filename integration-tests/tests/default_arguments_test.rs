@@ -1413,6 +1413,55 @@ fn test_omit_default_arguments_function_pointer_beside_other_kinds() {
     );
 }
 
+/// Where the form's first argument binds by reference both here and in
+/// another declaration of the name, a pointer the form passes may convert to
+/// that declaration's `bool`, and a class to its other class: each form is
+/// withheld.
+#[test]
+fn test_omit_default_arguments_beside_overloads_it_may_convert_to() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Name {
+            int32_t id;
+        };
+        struct Other {
+            int32_t id;
+        };
+        struct Third {
+            int32_t id;
+        };
+        inline int32_t flag(const Name& n, void* p, int32_t step = 0) { return n.id + (p ? 1 : 2) + step; }
+        inline int32_t flag(const Name& n, bool b) { return n.id + (b ? 10 : 20); }
+        inline int32_t mix(const Name& n, const Other& o, int32_t step = 0) { return n.id + o.id + step; }
+        inline int32_t mix(const Name& n, const Third& t) { return n.id + 100 + t.id; }
+    "};
+    let rs = quote! {
+        let name = ffi::Name { id: 1 };
+        assert_eq!(unsafe { ffi::flag(&name, ::std::ptr::null_mut(), 1) }, 4);
+        assert_eq!(ffi::flag1(&name, true), 11);
+        assert_eq!(ffi::mix(&name, &ffi::Other { id: 2 }, 1), 4);
+        assert_eq!(ffi::mix1(&name, &ffi::Third { id: 3 }), 104);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate_pod!("Name")
+            generate_pod!("Other")
+            generate_pod!("Third")
+            generate!("flag")
+            generate!("mix")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("flag_omit1"),
+            make_error_finder("mix_omit1"),
+        ])),
+        None,
+    );
+}
+
 /// Overloads which may take what a form keeping a function pointer passes:
 /// another function pointer, and an object pointer, whose kind autocxx does
 /// not tell from a function pointer's. Each form is withheld.
@@ -1451,6 +1500,121 @@ fn test_omit_default_arguments_function_pointer_beside_pointers() {
             make_error_finder("twin_omit1"),
             make_error_finder("vague_omit1"),
         ])),
+        None,
+    );
+}
+
+/// A form is bound beside a declaration of the name which accepts as many
+/// arguments where that declaration cannot take them: a function pointer is
+/// passed by value, so the declaration is no better at it, and at another
+/// argument it takes a type the form's argument does not convert to - a
+/// mutable reference to a class for an integer, `bool` for a `std::string`.
+#[test]
+fn test_omit_default_arguments_beside_a_declaration_which_cannot_take_them() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        typedef int32_t (*dv_usage_t)(int32_t);
+        struct dv_Opts { int32_t v; };
+        inline int32_t dv_run(dv_usage_t u, int32_t a, int32_t b = 2) { return u(a) + b; }
+        inline int32_t dv_run(dv_usage_t u, dv_Opts& o, int32_t b = 3) { return u(o.v) + b; }
+        inline int32_t dv_path(const std::string& s, const std::string& t, bool b = true) {
+            return static_cast<int32_t>(s.size() + t.size()) + (b ? 1 : 0);
+        }
+        inline int32_t dv_path(const std::string& s, bool b = true) {
+            return static_cast<int32_t>(s.size()) + (b ? 10 : 0);
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::dv_run_omit1(|x: i32| 2 * x, 5), 12);
+        cxx::let_cxx_string!(s = "ab");
+        cxx::let_cxx_string!(t = "c");
+        assert_eq!(ffi::dv_path_omit1(&s, &t), 4);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["dv_run", "dv_path"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A form stays withheld where the other declaration is viable and better at
+/// an argument both take by reference: a non-`const` lvalue reference binds
+/// the form's argument better than its own `const` one, and the other
+/// argument converts.
+#[test]
+fn test_omit_default_arguments_withheld_where_the_call_is_ambiguous() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct da_Thing { int32_t v; };
+        inline int32_t da_use(const da_Thing& t, int32_t a, int32_t b = 1) { return t.v + a + b; }
+        inline int32_t da_use(da_Thing& t, double a, int32_t b = 2) { return t.v + static_cast<int32_t>(a) + b; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["da_use", "da_Thing"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            MAY_NOT_SELECT.to_string()
+        ])])),
+        None,
+    );
+}
+
+/// A member a class inherits from a base has the forms the base's own member
+/// has, each calling it on the receiver cast to the base, where C++ supplies
+/// the base's defaults: a lone member, one of an overload set and a virtual
+/// one. A form the base withholds is withheld on the deriving class too: an
+/// `amb_omit1` would not compile, `amb(a)` being ambiguous in C++.
+#[test]
+fn test_omit_default_arguments_of_inherited_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class ia_Base {
+        public:
+            ia_Base() {}
+            virtual ~ia_Base() {}
+            int32_t get(int32_t a, int32_t b = 2) const { return a + b; }
+            int32_t pick(int32_t a, int32_t b = 3) const { return a * b; }
+            int32_t pick(const char*) const { return 99; }
+            virtual int32_t scaled(int32_t by = 4) const { return by; }
+            int32_t amb(int32_t a, int32_t b = 1) const { return a + b; }
+            int32_t amb(int32_t a) const { return a; }
+        };
+        class ia_Derived : public ia_Base {
+        public:
+            ia_Derived() {}
+            int32_t scaled(int32_t by = 5) const override { return by * 100; }
+        };
+        class ia_Leaf : public ia_Base {
+        public:
+            ia_Leaf() {}
+        };
+    "};
+    let rs = quote! {
+        let leaf = ffi::ia_Leaf::new().within_unique_ptr();
+        assert_eq!(leaf.get_omit1(5), 7);
+        assert_eq!(leaf.pick_omit1(2), 6);
+        assert_eq!(leaf.scaled_omit1(), 4);
+        let derived = ffi::ia_Derived::new().within_unique_ptr();
+        assert_eq!(derived.get_omit1(1), 3);
+        assert_eq!(derived.scaled_omit1(), 500);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["ia_Base", "ia_Derived", "ia_Leaf"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            MAY_NOT_SELECT.to_string()
+        ])])),
         None,
     );
 }

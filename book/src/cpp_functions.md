@@ -223,6 +223,15 @@ For a virtual function the defaults are the ones the class you call it on
 declares, as in C++: calling `scaled_omit1` on a `Shape` uses `Shape`'s
 default even where the object is a `Square` whose override declares another.
 
+A member a class inherits gets the forms on the class too, each calling the
+member on the base which declares it, with that base's defaults. So does a
+member of a class template on an instantiation named by `instantiable!`,
+static ones included, and on a class deriving from that instantiation. On the
+instantiation, a member gets forms only where the class template declares no
+other member of its name, and an instantiation which declares others, an
+explicit specialization say, fails the C++ build rather than letting the call
+select one of them.
+
 A form is left out, with a note in its place, where a C++ call leaving out
 those arguments might not reach the function:
 

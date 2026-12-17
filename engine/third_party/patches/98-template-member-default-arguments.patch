@@ -1,0 +1,66 @@
+Report a class template member's default arguments and parameter names
+
+`denote_default_arguments` and `denote_parameter_names` say, of a
+function bindgen generates, how many trailing parameters have a default
+argument and what each parameter is called. A consumer calling a member
+of a class template on one instantiation, from what
+`denote_template_member_function` reports, needs the same two facts: to
+call the member leaving out what C++ supplies, and to name a parameter
+the way the header does. Neither callback is made for these members,
+bindgen generating no function for them.
+
+`TemplateMemberFunctionInfo` now carries both, read off the same IR
+function the rest of the report is: `defaulted_parameters`, counted as
+`denote_default_arguments` counts it, and `parameter_names`, in the
+order of the reported signature's arguments and without the receiver.
+
+`TemplateMemberFunctionInfo` is `#[non_exhaustive]`, so the change is
+additive. The generated code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index b282a82..88be064 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1216,6 +1216,18 @@ pub struct TemplateMemberFunctionInfo<'a> {
+     /// may also be declared under, and not what C++ calls the member. `None`
+     /// for any other member, whatever its name.
+     pub operator: Option<MemberOperator<'a>>,
++
++    /// How many of the member's parameters, counting back from the last, have
++    /// a default argument, as
++    /// [`ParseCallbacks::denote_default_arguments`] reports it for a function
++    /// bindgen generates.
++    pub defaulted_parameters: usize,
++
++    /// The C++ name of each parameter, `None` for one declared without, in the
++    /// order of the reported signature's arguments and without the receiver,
++    /// as [`ParseCallbacks::denote_parameter_names`] reports them for a
++    /// function bindgen generates.
++    pub parameter_names: &'a [Option<String>],
+ }
+ 
+ /// An operator bindgen generates a method for under an identifier of its own,
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 35a2c25..2df64af 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -9227,6 +9227,10 @@ pub(crate) mod utils {
+                     arguments.clone().all(|(_, ty)| {
+                         !names_template_parameter(ctx, *ty, item)
+                     });
++            let parameter_names: Vec<Option<String>> = arguments
++                .clone()
++                .map(|(name, _)| name.clone())
++                .collect();
+             let rendered_arguments: Vec<String> = if writable {
+                 fnsig_arguments_iter(ctx, arguments, false)
+                     .into_iter()
+@@ -9270,6 +9274,8 @@ pub(crate) mod utils {
+                     },
+                 ),
+                 operator: function.operator(),
++                defaulted_parameters: function.defaulted_parameters(),
++                parameter_names: &parameter_names,
+             };
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_template_member_function(parent, member);

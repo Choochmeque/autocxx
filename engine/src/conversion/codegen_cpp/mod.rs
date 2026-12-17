@@ -154,6 +154,10 @@ static FOREIGN_EXCEPTION_MESSAGE: &str = "C++ threw an exception which is not a 
 /// The local a wrapper which calls through a typed pointer keeps it in.
 static TYPED_CALLEE: &str = "autocxx_callee";
 
+/// A pointer to a member formed from its name alone, which compiles only
+/// where the class declares nothing else of that name.
+static SOLE_CALLEE: &str = "autocxx_sole_callee";
+
 /// The class `name` whose static member functions a signature check reads a
 /// function's types with: `name::param_is<N, T>(p)` and
 /// `name::return_is<T>(p)` say whether parameter `N`, or the return type, of
@@ -2163,6 +2167,7 @@ impl<'a> CppCodeGenerator<'a> {
                 method,
                 is_static,
                 signature,
+                by_name,
             } => {
                 let signature =
                     signature
@@ -2171,9 +2176,39 @@ impl<'a> CppCodeGenerator<'a> {
                             "its signature was not analyzed".to_string(),
                         ))?;
                 let class = self.namespaced_name(class);
-                if *is_static {
+                let method_name = method.to_string_for_cpp_generation();
+                if *by_name {
+                    callee_declaration = if *is_static {
+                        self.typed_function_pointer(
+                            &format!("{class}::{method_name}"),
+                            signature,
+                            ConvertErrorFromCpp::InstantiationMemberInexact,
+                        )?
+                    } else {
+                        self.typed_member_pointer(
+                            &class,
+                            method,
+                            signature,
+                            ConvertErrorFromCpp::InstantiationMemberInexact,
+                        )?
+                    };
+                    callee_declaration.push_str(&format!(
+                        "auto const {SOLE_CALLEE} = &::{class}::{method_name}; \
+                         static_cast<void>({TYPED_CALLEE}); static_cast<void>({SOLE_CALLEE}); "
+                    ));
+                    let call = if *is_static {
+                        format!("::{class}::{method_name}({arg_list})")
+                    } else {
+                        let receiver =
+                            receiver.ok_or(ConvertErrorFromCpp::InstantiationMemberInexact(
+                                "it has no receiver".to_string(),
+                            ))?;
+                        format!("({receiver}).{method_name}({arg_list})")
+                    };
+                    (call, String::new(), false)
+                } else if *is_static {
                     callee_declaration = self.typed_function_pointer(
-                        &format!("{class}::{}", method.to_string_for_cpp_generation()),
+                        &format!("{class}::{method_name}"),
                         signature,
                         ConvertErrorFromCpp::InstantiationMemberInexact,
                     )?;

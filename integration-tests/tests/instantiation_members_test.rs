@@ -9,7 +9,7 @@
 //! Instantiations of class templates: their names and their members.
 
 use crate::code_checkers::{make_checks, make_rust_code_finder};
-use autocxx_integration_tests::{run_test, run_test_ex};
+use autocxx_integration_tests::{run_test, run_test_ex, run_test_expect_fail_with_errors_ex};
 use indoc::indoc;
 use quote::quote;
 
@@ -214,5 +214,104 @@ fn test_members_naming_other_instantiations_are_refused() {
             stub("swapped"),
         ])])),
         None,
+    );
+}
+
+/// A member of a class template with default arguments gets the forms leaving
+/// them out on an instantiation, static ones included, and so does a class
+/// deriving from the instantiation. A form whose call another member of the
+/// name may take, or one no binding stands for, is withheld, as for an
+/// ordinary class.
+#[test]
+fn test_default_arguments_of_instantiation_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Dflt {
+            T v{};
+            int32_t get(int32_t base, int32_t extra = 2) const { return base + extra; }
+            void set(int32_t value, int32_t scale = 10) { v = static_cast<T>(value * scale); }
+            int32_t value() const { return static_cast<int32_t>(v); }
+            static int32_t scaled(int32_t a, int32_t b = 5, int32_t c = 1) { return a * b * c; }
+            int32_t amb(int32_t a) const { return a; }
+            int32_t amb(int32_t a, int32_t b = 1) const { return a + b; }
+            int32_t pick(int32_t a, int32_t b = 1) const { return a + b; }
+            template <typename U> int32_t pick(U a) const { return static_cast<int32_t>(a) * 100; }
+        };
+        struct DfltDerived : Dflt<int32_t> {};
+    "};
+    let rs = quote! {
+        let mut d = ffi::DfltInt::new();
+        assert_eq!(d.get_omit1(3), 5);
+        assert_eq!(d.get(3, 4), 7);
+        d.pin_mut().set_omit1(4);
+        assert_eq!(d.value(), 40);
+        assert_eq!(ffi::DfltInt::scaled_omit2(3), 15);
+        assert_eq!(ffi::DfltInt::scaled_omit1(3, 2), 6);
+        assert_eq!(d.amb(3), 3);
+        assert_eq!(d.amb1(3, 4), 7);
+        assert_eq!(d.pick(3, 4), 7);
+
+        let mut e = ffi::DfltDerived::new().within_unique_ptr();
+        assert_eq!(e.get_omit1(3), 5);
+        e.pin_mut().set_omit1(2);
+        assert_eq!(e.value(), 20);
+        assert_eq!(ffi::DfltDerived::scaled_omit2(3), 15);
+        assert_eq!(ffi::DfltDerived::scaled_omit1(3, 2), 6);
+        assert_eq!(e.amb1(3, 4), 7);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            concrete!("Dflt<int32_t>", DfltInt)
+            instantiable!("DfltInt")
+            generate!("DfltDerived")
+        },
+        None,
+        Some(make_checks(vec![make_rust_code_finder(vec![
+            quote! {
+                const fn amb1_omit1(_uhoh: autocxx::BindingGenerationFailure) {}
+            },
+            quote! {
+                const fn pick_omit1(_uhoh: autocxx::BindingGenerationFailure) {}
+            },
+        ])])),
+        None,
+    );
+}
+
+/// A form leaving out a default argument is called by name, and an explicit
+/// specialization declaring other members of that name fails the C++ build
+/// rather than letting the call select one of them.
+#[test]
+fn test_default_arguments_of_a_specialization_declaring_more_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Spec {
+            T v{};
+            int32_t f(int32_t a, int32_t b = 1) const { return a + b; }
+        };
+        template <> struct Spec<int32_t> {
+            int32_t v{};
+            int32_t f(int32_t a, int32_t b) const { return a * b; }
+            int32_t f(int32_t a) const { return -a; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            concrete!("Spec<int32_t>", SpecInt)
+            instantiable!("SpecInt")
+        },
+        None,
+        // MSVC reports the failed deduction without naming the variable.
+        &[if cfg!(target_env = "msvc") {
+            "overloaded-function"
+        } else {
+            "autocxx_sole_callee"
+        }],
     );
 }
