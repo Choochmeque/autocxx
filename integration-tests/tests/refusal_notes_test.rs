@@ -100,3 +100,33 @@ fn test_opaque_blob_note_points_at_the_book() {
         None,
     );
 }
+
+/// A form leaving out a defaulted argument of a function refused for a type
+/// it depends on is refused for the same type, and its note points at the
+/// full function's rather than repeating it.
+#[test]
+fn test_omitted_argument_form_of_refused_function_points_at_it() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct om__Inner { int32_t v; };
+        typedef om__Inner OmReserved;
+        struct OmHolder {
+            int32_t take(const OmReserved* r, int32_t extra = 1) const { return r ? extra : 0; }
+            int32_t value() const { return 4; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::OmHolder::new().within_unique_ptr().value(), 4);
+        },
+        quote! { generate!("OmHolder") },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "This form of take, leaving out arguments C++ has defaults for, depends on OmReserved"
+                .to_string(),
+        ])])),
+        None,
+    );
+}
