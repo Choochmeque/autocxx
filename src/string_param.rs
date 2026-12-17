@@ -143,6 +143,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "calls into the C++ runtime")]
     #[test]
     fn rust_strings_are_str_and_cxx_strings_are_cxx() {
         cxx::let_cxx_string!(s = "a\0b");
@@ -158,6 +159,7 @@ mod tests {
         assert_eq!(form(&mut s).as_deref(), Some(&b"a\0b"[..]));
     }
 
+    #[cfg_attr(miri, ignore = "calls into the C++ runtime")]
     #[test]
     #[should_panic(expected = "null")]
     fn a_null_unique_ptr_panics() {

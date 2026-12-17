@@ -438,6 +438,7 @@ mod tests {
     /// A null [`CppUniquePtrPin`] has no object for C++ to take by value, so
     /// it has to fail as loudly as a null [`UniquePtr`] does rather than hand
     /// C++ a null pointer to move out of.
+    #[cfg_attr(miri, ignore = "calls into the C++ runtime")]
     #[test]
     #[should_panic(expected = "Passed a NULL CppUniquePtrPin")]
     fn null_cpp_unique_ptr_pin_is_rejected() {

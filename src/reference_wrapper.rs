@@ -607,6 +607,7 @@ mod unique_ptr_pin_tests {
     /// A C++ reference can't be null, so asking a null-holding
     /// [`CppUniquePtrPin`] for one has to keep failing loudly rather than
     /// handing back a null pointer for C++ to dereference.
+    #[cfg_attr(miri, ignore = "calls into the C++ runtime")]
     #[test]
     #[should_panic(expected = "UniquePtr was null")]
     fn as_ptr_rejects_null() {

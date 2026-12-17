@@ -643,10 +643,11 @@ pub(crate) mod test {
 
     #[test]
     fn forgettable_box() {
-        let mut x = Box::new(5);
-
-        // Save the pointer for later, so that we can free it to make Miri happy.
-        let ptr = x.as_mut() as *mut i32;
+        // Kept to free the leak with. A pointer taken through the `Box` would be
+        // invalidated when the `Box` is moved below.
+        let ptr = Box::into_raw(Box::new(5));
+        // SAFETY: `ptr` came from `Box::into_raw` and nothing else owns it.
+        let x = unsafe { Box::from_raw(ptr) };
 
         moveit!(let y: MoveRef<i32> = &move *x);
 
@@ -656,16 +657,17 @@ pub(crate) mod test {
         // Free the leaked pointer; Miri will notice if this turns out to be a
         // double-free.
         unsafe {
-            alloc::dealloc(ptr as *mut u8, Layout::new::<i32>());
+            alloc::dealloc(ptr.cast::<u8>(), Layout::new::<i32>());
         }
     }
 
     #[test]
     fn forgettable_box_temporary() {
-        let mut x = Box::new(5);
-
-        // Save the pointer for later, so that we can free it to make Miri happy.
-        let ptr = x.as_mut() as *mut i32;
+        // Kept to free the leak with. A pointer taken through the `Box` would be
+        // invalidated when the `Box` is moved below.
+        let ptr = Box::into_raw(Box::new(5));
+        // SAFETY: `ptr` came from `Box::into_raw` and nothing else owns it.
+        let x = unsafe { Box::from_raw(ptr) };
 
         // This should leak but be otherwise safe.
         mem::forget(moveit!(&move *x));
@@ -673,7 +675,7 @@ pub(crate) mod test {
         // Free the leaked pointer; Miri will notice if this turns out to be a
         // double-free.
         unsafe {
-            alloc::dealloc(ptr as *mut u8, Layout::new::<i32>());
+            alloc::dealloc(ptr.cast::<u8>(), Layout::new::<i32>());
         }
     }
 
