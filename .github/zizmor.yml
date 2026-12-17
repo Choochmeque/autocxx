@@ -1,0 +1,12 @@
+# GitHub's own actions may follow a release tag; every other action is pinned
+# to a commit, with the release it is in noted beside it for dependabot.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "actions/*": ref-pin
+        "*": hash-pin
+  # The `$/` form this audit asks for is rejected by actionlint (1.7.12, the
+  # latest), so the reusable workflow calls keep `./` until it is accepted.
+  self-repository:
+    disable: true

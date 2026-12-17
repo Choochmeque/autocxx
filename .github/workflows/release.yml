@@ -52,13 +52,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           # Showing the tag is on main needs main's history, not the tagged
           # commit alone.
           fetch-depth: 0
       # Stable rather than the runner's default: publishing more than one crate
       # in one invocation, with the inter-crate dependencies resolved against
       # the tarballs, is Cargo 1.90 and later.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Tag is on main
         if: github.event_name == 'push'
@@ -75,8 +78,8 @@ jobs:
         # silently left out of the release.
         if: github.event_name == 'push'
         run: |
-          # shellcheck disable=SC2086 # PACKAGES is a word list on purpose
-          listed=$(printf '%s\n' $PACKAGES | grep -vx -- -p | sort | paste -sd ' ' -)
+          read -ra packages <<< "$PACKAGES"
+          listed=$(printf '%s\n' "${packages[@]}" | grep -vx -- -p | sort | paste -sd ' ' -)
           declared=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '[.packages[] | select(.publish != []) | .name] | sort | join(" ")')
           if [ "$declared" != "$listed" ]; then
@@ -135,8 +138,9 @@ jobs:
         # order, resolving the inter-crate dependencies against the tarballs
         # rather than against crates.io. Everything the real publish does except
         # the upload.
-        # shellcheck disable=SC2086
-        run: cargo publish --dry-run --allow-dirty $PACKAGES
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          cargo publish --dry-run --allow-dirty "${packages[@]}"
 
       - uses: actions/upload-artifact@v7
         # Handed to the publish job rather than regenerated there, so that the
@@ -169,7 +173,11 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       # The submodule is deliberately not initialised: `include` ships
       # `third_party/bindgen-src`, and `build.rs` is never run here.
       - uses: actions/download-artifact@v8
@@ -190,7 +198,7 @@ jobs:
 
       # Last step before the upload, because the token it mints lasts thirty
       # minutes. Its post step revokes the token when the job ends.
-      - uses: rust-lang/crates-io-auth-action@v1
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
 
       - name: Publish
@@ -199,8 +207,9 @@ jobs:
         # Repeating it here would put seven cold builds inside the thirty-minute
         # token, and a token expiring mid-publish leaves a partially published
         # release which cannot be undone.
-        # shellcheck disable=SC2086
-        run: cargo publish --allow-dirty --no-verify $PACKAGES
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          cargo publish --allow-dirty --no-verify "${packages[@]}"
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
@@ -212,6 +221,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Create the release
         # An annotated tag's message is the hand-written part of the notes and
         # goes first; the generated pull request list, shaped by

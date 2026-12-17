@@ -33,7 +33,9 @@ jobs:
       # cargo-audit works from the lockfile, so neither the submodules nor a
       # build of anything are needed here.
       - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@v2
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
           tool: cargo-audit
       # What fails the job is in .cargo/audit.toml rather than in flags here,

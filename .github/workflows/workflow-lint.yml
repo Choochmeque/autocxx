@@ -1,0 +1,70 @@
+# Lints the workflows themselves: actionlint for syntax, expressions and the
+# shell in `run` steps, zizmor for their security (template injection,
+# persisted credentials, unpinned actions; its policy is .github/zizmor.yml).
+name: Workflow lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # zizmor's online audits (advisories against the pinned actions, commits a
+  # pin names which are not in the action's repository) can start failing with
+  # no change here. Weekly, offset from the other crons.
+  schedule: [cron: "50 2 * * 1"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Not packaged for install-action: the release archive, checked against
+      # the digest its release publishes.
+      - name: Install actionlint
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="actionlint_${VERSION}_linux_amd64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/${archive}"
+          echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+      # actionlint checks `run` scripts only when shellcheck is on PATH, and
+      # says nothing when it is not.
+      - name: actionlint
+        run: |
+          shellcheck --version
+          "$RUNNER_TEMP/actionlint"
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: zizmor@1.32.0
+          fallback: none
+      - name: zizmor
+        # The token is for the online audits, which read public repositories.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --format=github .github/workflows
+
+  # Opens an issue while scheduled or main runs are red and closes it on the
+  # next green one. Manual and pull request runs are watched by whoever
+  # started them.
+  red-alarm:
+    needs: [lint]
+    if: always() && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/red-alarm.yml
+    with:
+      workflow-name: ${{ github.workflow }}
+      result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'skipped') && 'skipped' || 'success' }}
