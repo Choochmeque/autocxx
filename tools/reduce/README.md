@@ -18,7 +18,8 @@ From Chromium,
 The end-to-end tests here run real reductions, which take minutes at best, so
 they only run when `AUTOCXX_RUN_REDUCTION_TESTS` is set - otherwise a plain
 `cargo test --workspace` on any machine that happens to have creduce installed
-sits silently in them. CI sets it in the same step that installs creduce.
+sits silently in them. CI's nightly and manually started runs set it in the
+step that installs creduce.
 
 ```
   AUTOCXX_RUN_REDUCTION_TESTS=1 cargo test -p autocxx-reduce

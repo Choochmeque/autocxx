@@ -149,14 +149,15 @@ jobs:
       # rather than part of everyone's `cargo test --workspace`. Setting it
       # here, in the step that installs creduce, keeps the two together - the
       # legs which have creduce run the reductions, and no others. Of a sharded
-      # leg, only shard 1 runs tests outside the integration suite.
+      # leg, only shard 1 runs tests outside the integration suite. Pushes and
+      # pull requests skip both: the nightly and manual runs carry them.
       - name: Install creduce (Linux)
-        if: matrix.os == '' && (!matrix.shards || matrix.shard == 1)
+        if: matrix.os == '' && (!matrix.shards || matrix.shard == 1) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         run: |
           sudo apt-get install creduce
           echo AUTOCXX_RUN_REDUCTION_TESTS=1 >> "$GITHUB_ENV"
       - name: Install creduce (MacOS)
-        if: matrix.os == 'macOS' && (!matrix.shards || matrix.shard == 1)
+        if: matrix.os == 'macOS' && (!matrix.shards || matrix.shard == 1) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         run: |
           brew install creduce
           echo AUTOCXX_RUN_REDUCTION_TESTS=1 >> "$GITHUB_ENV"
