@@ -3674,8 +3674,9 @@ fn multimap_insert_shims(
 }
 
 /// An operator applied to its operands as C++ code writes it: prefix for a
-/// unary operator, postfix for a postfix increment or decrement, a subscript
-/// in brackets, and a binary operator between its operands.
+/// unary operator, postfix for a postfix increment or decrement, and a binary
+/// operator between its operands. A subscript is never one: C++ declares
+/// `operator[]` a member, and a member is called by name.
 fn operator_expression(
     operator: OverloadedOperator,
     name: &str,
@@ -3687,7 +3688,6 @@ fn operator_expression(
         (OverloadedOperator::PostIncrement | OverloadedOperator::PostDecrement, _) => {
             format!("({first}){token}")
         }
-        (OverloadedOperator::Subscript, Some(second)) => format!("({first})[{second}]"),
         (_, Some(second)) => format!("({first}) {token} ({second})"),
         (_, None) => format!("{token}({first})"),
     }

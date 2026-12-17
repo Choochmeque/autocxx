@@ -5577,7 +5577,8 @@ impl<'a> FnAnalyzer<'a> {
                     // one borrows from the mutable ones, which alone C++ hands
                     // out a mutable reference into without a `const_cast`.
                     let returns_mutable = return_analysis.was_mutable_reference;
-                    let sources = operand_borrow_sources(&param_details, &params, returns_mutable)
+                    let operands = operand_borrow_sources(&param_details, &params, returns_mutable);
+                    let sources = Some(operands)
                         .filter(|sources| {
                             matches!(
                                 undirected,
@@ -9954,30 +9955,28 @@ const THREE_WAY_COMPARISON_RUST_NAME: &str = "operator_cmp";
 
 /// Each parameter taken by reference, or by mutable reference where
 /// `mutable_only`, as a borrow source naming it: the receiver, and the others
-/// by position. `None` where one has no position to name it by.
+/// by position. The slot a value is returned into is none.
 fn operand_borrow_sources(
     param_details: &[ArgumentAnalysis],
     params: &Punctuated<FnArg, Comma>,
     mutable_only: bool,
-) -> Option<Vec<BorrowSource>> {
+) -> Vec<BorrowSource> {
     let mut position = 0;
     let mut sources = Vec::new();
     for (pd, _) in param_details.iter().zip(params.iter()) {
-        let declared = pd.self_type.is_none() && !pd.is_placement_return_destination;
-        if pd.has_lifetime && (pd.is_mutable_reference || !mutable_only) {
-            sources.push(if pd.self_type.is_some() {
-                BorrowSource::Receiver
-            } else if declared {
-                BorrowSource::Position(position)
-            } else {
-                return None;
-            });
-        }
-        if declared {
+        let borrowed = pd.has_lifetime && (pd.is_mutable_reference || !mutable_only);
+        if pd.self_type.is_some() {
+            if borrowed {
+                sources.push(BorrowSource::Receiver);
+            }
+        } else if !pd.is_placement_return_destination {
+            if borrowed {
+                sources.push(BorrowSource::Position(position));
+            }
             position += 1;
         }
     }
-    Some(sources)
+    sources
 }
 
 /// The name an operator bindgen named for its operator asks for, before it

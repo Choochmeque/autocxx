@@ -309,7 +309,10 @@ pub(super) fn withhold_uncopyable_receivers(
                             }
                         )
                     });
-                if let (true, FnKind::Method { impl_for, .. }) = (by_value, &analysis.kind) {
+                // Every such body is an operator's.
+                if let (true, FnKind::Method { impl_for, .. }, Some(operator)) =
+                    (by_value, &analysis.kind, fun.operator)
+                {
                     let copyable = all_items_found.get(impl_for).is_some_and(|found| {
                         matches!(
                             found.const_copy_constructor,
@@ -320,10 +323,7 @@ pub(super) fn withhold_uncopyable_receivers(
                     if !copyable {
                         analysis.ignore_reason = Err(ConvertErrorWithContext(
                             ConvertErrorFromCpp::OperatorWithheld {
-                                operator: fun.operator.map_or_else(
-                                    || analysis.rust_name.clone(),
-                                    |operator| operator.cpp_name().to_string(),
-                                ),
+                                operator: operator.cpp_name().to_string(),
                                 reason: OperatorWithheld::ReceiverNotCopyable,
                             },
                             Some(ErrorContext::new_for_method(
