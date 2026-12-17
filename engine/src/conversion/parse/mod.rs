@@ -15,6 +15,7 @@ mod parse_foreign_mod;
 mod ref_qualifier;
 mod shadowed_types;
 mod specializations;
+mod static_members;
 
 pub use function_signatures::{
     closure_referent, is_scalar as is_signature_scalar, read_and_strip_function_signatures,

@@ -20,8 +20,8 @@ use crate::vendored_bindgen::callbacks::{
     MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
     OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction, RefQualifier,
     SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-    TemplateMemberFunctionInfo, TypeLayout, UngeneratedOverloadedOperator, UsingDeclarationInfo,
-    VariableLinkage, Visibility,
+    StaticDataMemberInfo, TemplateMemberFunctionInfo, TypeLayout, UngeneratedOverloadedOperator,
+    UsingDeclarationInfo, VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{
     IntKind, ItemInfo, ItemKind, ParseCallbacks, SourceLocation, Token, TokenKind,
@@ -297,6 +297,32 @@ pub struct DataMember {
     /// The qualified name of the class template the member's type is a
     /// specialization of, through aliases, cv-qualifiers and arrays.
     pub(crate) instantiated_template: Option<String>,
+}
+
+/// A static data member, which bindgen generates beside its class under a name
+/// joining the two.
+#[derive(Debug, Clone)]
+pub struct StaticDataMember {
+    /// The class the member belongs to.
+    pub(crate) class: QualifiedName,
+    /// The member's name as C++ spells it, without its class.
+    pub(crate) cpp_name: String,
+    /// Whether C++ declared the member `public`.
+    pub(crate) is_public: bool,
+    /// Whether C++ declared the member's own type `const`.
+    pub(crate) is_const: bool,
+    /// Whether C++ declared the member `thread_local`.
+    pub(crate) is_thread_local: bool,
+}
+
+/// What bindgen reported about a static data member, by the class's id.
+#[derive(Debug, Clone)]
+struct ReportedStaticDataMember {
+    class: DiscoveredItemId,
+    final_name: String,
+    cpp_name: String,
+    is_public: bool,
+    is_const: bool,
 }
 
 /// One member function of a class template, as bindgen reported it.
@@ -676,6 +702,8 @@ pub struct UnindexedParseCallbackResults {
     /// name.
     variable_names: HashMap<DiscoveredItemId, String>,
     variable_linkages: HashMap<DiscoveredItemId, VariableLinkage>,
+    static_data_members: HashMap<DiscoveredItemId, ReportedStaticDataMember>,
+    thread_local_variables: HashSet<DiscoveredItemId>,
     class_keys: HashMap<DiscoveredItemId, ClassKey>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
@@ -793,6 +821,37 @@ impl UnindexedParseCallbackResults {
                 ))
             })
             .collect();
+        // A member is filed under the name bindgen generated it as, in the
+        // module enclosing its class, which is where that name is declared.
+        let static_data_members = self
+            .static_data_members
+            .iter()
+            .filter_map(|(id, member)| {
+                Some((
+                    NameAndParent {
+                        parent: *self.mods_for_items.get(&member.class)?,
+                        name: member.final_name.clone(),
+                    },
+                    StaticDataMember {
+                        class: self.qualified_name(member.class)?,
+                        cpp_name: member.cpp_name.clone(),
+                        is_public: member.is_public,
+                        is_const: member.is_const,
+                        is_thread_local: self.thread_local_variables.contains(id),
+                    },
+                ))
+            })
+            .collect();
+        let thread_local_variables = self
+            .thread_local_variables
+            .iter()
+            .filter_map(|id| {
+                Some(NameAndParent {
+                    parent: *self.mods_for_items.get(id)?,
+                    name: self.variable_names.get(id)?.clone(),
+                })
+            })
+            .collect();
 
         let bases = self
             .bases
@@ -890,6 +949,8 @@ impl UnindexedParseCallbackResults {
             exception_specifications_are_part_of_the_type,
             index,
             variable_linkages,
+            static_data_members,
+            thread_local_variables,
             class_keys,
             final_classes,
             bases,
@@ -969,6 +1030,9 @@ pub struct ParseCallbackResults {
     exception_specifications_are_part_of_the_type: bool,
     index: HashMap<NameAndParent, DiscoveredItemId>,
     variable_linkages: HashMap<NameAndParent, VariableLinkage>,
+    static_data_members: HashMap<NameAndParent, StaticDataMember>,
+    /// The `thread_local` variables at namespace scope.
+    thread_local_variables: HashSet<NameAndParent>,
     class_keys: HashMap<NameAndParent, ClassKey>,
     /// The classes C++ declared `final`.
     final_classes: HashSet<NameAndParent>,
@@ -1262,6 +1326,43 @@ impl ParseCallbackResults {
                 name: name.get_final_item().to_string(),
             })
             .copied()
+    }
+
+    /// The static data member bindgen generated as `name`, if it is one.
+    pub(crate) fn static_data_member(&self, name: &QualifiedName) -> Option<&StaticDataMember> {
+        let parent = self.mod_id_by_namespace(name.get_namespace())?;
+        self.static_data_members.get(&NameAndParent {
+            parent,
+            name: name.get_final_item().to_string(),
+        })
+    }
+
+    /// Whether `class` has a public static data member `cpp_name`, whose
+    /// getter is an associated function of that name.
+    pub(crate) fn has_public_static_data_member(
+        &self,
+        class: &QualifiedName,
+        cpp_name: &str,
+    ) -> bool {
+        self.static_data_members
+            .values()
+            .any(|member| member.is_public && member.class == *class && member.cpp_name == cpp_name)
+    }
+
+    /// Whether the variable bindgen generated as `name` is `thread_local`.
+    pub(crate) fn is_thread_local_variable(&self, name: &QualifiedName) -> bool {
+        self.static_data_member(name).map_or_else(
+            || {
+                self.mod_id_by_namespace(name.get_namespace())
+                    .is_some_and(|parent| {
+                        self.thread_local_variables.contains(&NameAndParent {
+                            parent,
+                            name: name.get_final_item().to_string(),
+                        })
+                    })
+            },
+            |member| member.is_thread_local,
+        )
     }
 
     /// The ref-qualifier C++ declared a member function with, where it wrote
@@ -1876,6 +1977,23 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .borrow_mut()
             .variable_linkages
             .insert(id, linkage);
+    }
+
+    fn denote_static_data_member(&self, id: DiscoveredItemId, member: StaticDataMemberInfo<'_>) {
+        self.results.borrow_mut().static_data_members.insert(
+            id,
+            ReportedStaticDataMember {
+                class: member.class,
+                final_name: member.final_name.to_string(),
+                cpp_name: member.cpp_name.to_string(),
+                is_public: member.is_public,
+                is_const: member.is_const,
+            },
+        );
+    }
+
+    fn denote_thread_local_variable(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().thread_local_variables.insert(id);
     }
 
     fn denote_ref_qualifier(&self, id: DiscoveredItemId, ref_qualifier: RefQualifier) {

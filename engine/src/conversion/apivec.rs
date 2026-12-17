@@ -348,6 +348,7 @@ mod tests {
             name: name(id),
             cpp_ty: None,
             name_is_cpp_name: true,
+            member: None,
         }
     }
 

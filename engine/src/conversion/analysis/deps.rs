@@ -44,6 +44,11 @@ impl HasDependencies for Api<FnPrePhase1> {
             Self::RustSubclassFn { details, .. } => Box::new(details.dependencies.iter()),
             Self::RustFn { deps, .. } => Box::new(deps.iter()),
             Self::Static { cpp_ty, .. } => Box::new(cpp_ty.iter()),
+            // An associated constant needs its class to hang off.
+            Self::Const {
+                member: Some(member),
+                ..
+            } => Box::new(std::iter::once(&member.class)),
             Self::ConcreteType {
                 holder_surface,
                 constructor_and_allocator_deps,
@@ -105,6 +110,11 @@ impl HasDependencies for Api<FnPhase> {
             Self::RustSubclassFn { details, .. } => Box::new(details.dependencies.iter()),
             Self::RustFn { deps, .. } => Box::new(deps.iter()),
             Self::Static { cpp_ty, .. } => Box::new(cpp_ty.iter()),
+            // An associated constant needs its class to hang off.
+            Self::Const {
+                member: Some(member),
+                ..
+            } => Box::new(std::iter::once(&member.class)),
             Self::ConcreteType {
                 holder_surface,
                 constructor_and_allocator_deps,

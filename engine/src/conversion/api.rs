@@ -1967,6 +1967,25 @@ pub enum Provenance {
     SynthesizedSubclassConstructor(Box<SubclassConstructorDetails>),
 }
 
+/// A static data member of a class, which bindgen generates beside the class
+/// under a name joining the two, and which autocxx presents as part of the
+/// class instead.
+#[derive(Clone, Debug)]
+pub struct StaticMember {
+    /// The class C++ declares the member in.
+    pub class: QualifiedName,
+    /// The member's name as C++ spells it.
+    pub cpp_name: String,
+    /// The name bindgen generated the member under, beside its class.
+    pub generated: QualifiedName,
+    /// bindgen's type for the member, `const` marker included.
+    pub ty: Box<crate::minisyn::Type>,
+    /// Whether C++ may assign to the member.
+    pub mutable: bool,
+    /// Why a member C++ may assign has no setter: its name is taken.
+    pub withheld_setter: Option<String>,
+}
+
 /// A C++ function for which we need to generate bindings, but haven't
 /// yet analyzed in depth. This is little more than a `ForeignItemFn`
 /// broken down into its constituent parts, plus some metadata from the
@@ -2445,6 +2464,9 @@ pub enum Api<T: AnalysisPhase> {
         /// as its integer, since nothing outside the bindgen mod names the
         /// enum.
         written: bool,
+        /// The static data member this is, presented as an associated
+        /// constant of its class rather than under bindgen's name for it.
+        member: Option<Box<StaticMember>>,
     },
     /// A variable with static storage duration: either a C++ variable at
     /// namespace scope, or a static data member of a class. `bindgen`
@@ -2467,6 +2489,9 @@ pub enum Api<T: AnalysisPhase> {
         /// carries the mangled symbol - but the getter we generate for a
         /// variable of non-POD type has to write the name out.
         name_is_cpp_name: bool,
+        /// The static data member this is, reached through accessors on its
+        /// class rather than under bindgen's name for it.
+        member: Option<Box<StaticMember>>,
     },
     /// A typedef found in the bindgen output which we wish
     /// to pass on in our output

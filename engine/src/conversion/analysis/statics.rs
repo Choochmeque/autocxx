@@ -15,25 +15,28 @@ use crate::{
     conversion::{
         api::{
             Api, ApiName, ConcreteProvenance, CppVisibility, FuncToConvert, HolderSurface,
-            NullPhase, Provenance, TypeKind,
+            NullPhase, Provenance, StaticMember, TypeKind,
         },
         apivec::ApiVec,
         codegen_cpp::type_to_cpp::CppNameMap,
+        convert_error::ErrorContext,
         error_reporter::convert_item_apis,
         parse::CppRefQualifier,
         parse::{FunctionSignatures, ParamSignature, Passing},
+        type_helpers::strip_const_markers,
         ConvertErrorFromCpp, CppOriginalName,
     },
     known_types::known_types,
-    minisyn::{Attribute, Type},
+    minisyn::Type,
     types::{make_ident, Namespace, NamespaceSpellings, QualifiedName},
 };
 
 use super::{
-    fun::function_wrapper::{CppFunctionBody, CppFunctionKind},
+    fun::function_wrapper::{CppFunctionBody, CppFunctionKind, CppVariable},
     pod::{PodAnalysis, PodPhase},
+    type_converter::TypeConverter,
 };
-use crate::vendored_bindgen::callbacks::ExceptionSpecification;
+use crate::vendored_bindgen::callbacks::{ExceptionSpecification, MethodKind as CppMethodKind};
 
 /// Expose each [`Api::Static`] - a C++ variable with static storage duration -
 /// in the shape its type allows.
@@ -60,6 +63,9 @@ use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 /// `Pin<&mut>` receiver, and an answer to what makes that sound for an object
 /// any thread may be touching - and #94 asks for neither, so a mutable global
 /// is exposed for reading like every other one.
+///
+/// A static data member presented as part of its class gets accessors on the
+/// class instead, whatever its type; see [`member_accessors`].
 pub fn expose_statics(
     apis: ApiVec<PodPhase>,
     namespace_spellings: &NamespaceSpellings,
@@ -70,7 +76,7 @@ pub fn expose_statics(
     // Every concrete type autocxx already has, so that two variables of one
     // type share a holder, and so do a holder of ours and one the type
     // converter goes on to want for the same C++ type.
-    let mut holders: HashMap<String, Option<QualifiedName>> = apis
+    let mut existing: HashMap<String, Option<QualifiedName>> = apis
         .iter()
         .filter_map(|api| match api {
             // `None` for one whose surface is not ours: it is the same C++
@@ -91,43 +97,57 @@ pub fn expose_statics(
     let mut names_taken: HashSet<QualifiedName> =
         apis.iter().map(|api| api.name().clone()).collect();
     let holdable = holdable_static_types(&apis);
+    let member_types = MemberTypes {
+        representable: &representable,
+        enums: apis
+            .iter()
+            .filter(|api| matches!(api, Api::Enum { .. }))
+            .map(|api| api.name().clone())
+            .collect(),
+        holdable: &holdable,
+        alias_targets: TypeConverter::find_alias_targets(&apis),
+    };
     let mut new_holders = ApiVec::new();
+    let mut holders = Holders {
+        name_map: &name_map,
+        holdable: &holdable,
+        holders: &mut existing,
+        names_taken: &mut names_taken,
+        new_holders: &mut new_holders,
+    };
     let mut results = ApiVec::new();
     convert_item_apis(apis, &mut results, |api| {
-        let needs_getter = matches!(&api,
-            Api::Static { cpp_ty: Some(cpp_ty), .. } if !representable.contains(cpp_ty));
-        if !needs_getter {
-            return Ok(Box::new(std::iter::once(api)));
-        }
-        let Api::Static {
-            name,
-            cpp_ty: Some(cpp_ty),
-            name_is_cpp_name,
-        } = api
-        else {
-            unreachable!("just matched the same shape")
+        let (name, cpp_ty) = match api {
+            Api::Static {
+                name,
+                cpp_ty,
+                member: Some(member),
+                ..
+            } => {
+                let shape = cpp_ty.map_or(MemberShape::Copied { class: false }, |cpp_ty| {
+                    member_types.shape(cpp_ty)
+                });
+                let accessors = member_accessors(name, shape, &member, &mut holders);
+                return Ok(Box::new(accessors.into_iter()));
+            }
+            Api::Static {
+                name,
+                cpp_ty: Some(cpp_ty),
+                name_is_cpp_name,
+                member: None,
+            } if !representable.contains(&cpp_ty) => {
+                if !name_is_cpp_name {
+                    return Err(ConvertErrorFromCpp::StaticDataWithUnknownCppName(name.name));
+                }
+                (name, cpp_ty)
+            }
+            api => return Ok(Box::new(std::iter::once(api))),
         };
-        if !name_is_cpp_name {
-            return Err(ConvertErrorFromCpp::StaticDataWithUnknownCppName(name.name));
-        }
-        // Asked before `holdable`, which answers yes for every known type: a
-        // holder over a `std::string_view` would have accessors naming a Rust
-        // type there is none of, and the reason is the one the view's own
-        // diagnostic gives rather than anything about holders.
-        if known_types().is_string_view(&cpp_ty) {
-            return Err(ConvertErrorFromCpp::StringViewOutOfCpp);
-        }
-        if !holdable.contains(&cpp_ty) {
-            return Err(ConvertErrorFromCpp::StaticDataOfUnholdableType(cpp_ty));
-        }
-        let holder = holder_for(
-            &cpp_ty,
-            &name_map,
-            &mut holders,
-            &mut names_taken,
-            &mut new_holders,
-        )?;
-        Ok(Box::new(std::iter::once(getter(name, &holder))))
+        let holder = holders.holder(&cpp_ty)?;
+        let variable = CppVariable::Namespaced(name.name.clone());
+        Ok(Box::new(std::iter::once(holder_getter(
+            name, variable, None, &holder,
+        ))))
     });
     results.append(&mut new_holders);
     results
@@ -180,6 +200,203 @@ fn holdable_static_types(apis: &ApiVec<PodPhase>) -> HashSet<QualifiedName> {
         // declares such a type whether or not Rust may hold one by value.
         .chain(known_types().get_pod_safe_types().map(|(tn, _)| tn))
         .collect()
+}
+
+/// What making the holders of variables' getters needs, gathered once for
+/// every variable.
+struct Holders<'a> {
+    name_map: &'a CppNameMap,
+    holdable: &'a HashSet<QualifiedName>,
+    holders: &'a mut HashMap<String, Option<QualifiedName>>,
+    names_taken: &'a mut HashSet<QualifiedName>,
+    new_holders: &'a mut ApiVec<PodPhase>,
+}
+
+impl Holders<'_> {
+    /// The holder a getter of a variable of type `cpp_ty` returns, or why
+    /// there is none.
+    fn holder(&mut self, cpp_ty: &QualifiedName) -> Result<QualifiedName, ConvertErrorFromCpp> {
+        // Asked before `holdable`, which answers yes for every known type: a
+        // holder over a `std::string_view` would have accessors naming a Rust
+        // type there is none of, and the reason is the one the view's own
+        // diagnostic gives rather than anything about holders.
+        if known_types().is_string_view(cpp_ty) {
+            return Err(ConvertErrorFromCpp::StringViewOutOfCpp);
+        }
+        if !self.holdable.contains(cpp_ty) {
+            return Err(ConvertErrorFromCpp::StaticDataOfUnholdableType(
+                cpp_ty.clone(),
+            ));
+        }
+        holder_for(
+            cpp_ty,
+            self.name_map,
+            self.holders,
+            self.names_taken,
+            self.new_holders,
+        )
+    }
+}
+
+/// How a static data member reaches Rust.
+enum MemberShape {
+    /// Through a holder over this type, which Rust cannot be handed by value.
+    Held(QualifiedName),
+    /// As a copy. `class` says it is a copy of a class, which C++ may write a
+    /// `mutable` member of however `const` the member is, and which is assigned
+    /// through an operator that may be deleted.
+    Copied { class: bool },
+}
+
+/// What deciding a static data member's [`MemberShape`] needs to know about
+/// every type.
+struct MemberTypes<'a> {
+    representable: &'a HashSet<QualifiedName>,
+    enums: HashSet<QualifiedName>,
+    holdable: &'a HashSet<QualifiedName>,
+    alias_targets: HashMap<QualifiedName, syn::Type>,
+}
+
+impl MemberTypes<'_> {
+    /// The shape of a member of type `cpp_ty`, seen through aliases. One whose
+    /// type is none of the kinds here is held, which refuses it.
+    fn shape(&self, cpp_ty: QualifiedName) -> MemberShape {
+        let mut ty = cpp_ty.clone();
+        // An alias chain longer than this is a cycle bindgen left behind.
+        for _ in 0..32 {
+            if self.enums.contains(&ty) || known_types().copyable_from_volatile(&ty) {
+                return MemberShape::Copied { class: false };
+            }
+            if self.representable.contains(&ty) {
+                return MemberShape::Copied { class: true };
+            }
+            if self.holdable.contains(&ty) {
+                return MemberShape::Held(ty);
+            }
+            match self.alias_targets.get(&ty).map(strip_const_markers) {
+                // A name with template arguments loses them in a `QualifiedName`.
+                Some(syn::Type::Path(target))
+                    if target.qself.is_none()
+                        && target
+                            .path
+                            .segments
+                            .iter()
+                            .all(|seg| seg.arguments.is_empty()) =>
+                {
+                    ty = QualifiedName::from_type_path(target);
+                }
+                Some(syn::Type::Ptr(_)) => return MemberShape::Copied { class: false },
+                _ => break,
+            }
+        }
+        MemberShape::Held(cpp_ty)
+    }
+}
+
+/// The accessors of a static data member, as associated functions of its
+/// class, or the refusal documented on the class where there are none.
+///
+/// A member Rust cannot be handed by value is read through a getter returning
+/// a holder, as a variable is, and has no setter. Any other is read as a copy
+/// and, where C++ may assign to it and it is no class, assigned by
+/// `set_<member>`. Both are `unsafe` where C++ may write the member: nothing
+/// orders them against C++ on another thread.
+fn member_accessors(
+    name: ApiName,
+    shape: MemberShape,
+    member: &StaticMember,
+    holders: &mut Holders,
+) -> Vec<Api<PodPhase>> {
+    let variable = CppVariable::Member {
+        class: member.class.clone(),
+        name: member.cpp_name.clone(),
+    };
+    let copies_class = match shape {
+        MemberShape::Held(cpp_ty) => {
+            return vec![match holders.holder(&cpp_ty) {
+                Ok(holder) => holder_getter(name, variable, Some(member), &holder),
+                Err(err) => member_refusal(name, member, err),
+            }];
+        }
+        MemberShape::Copied { class } => class,
+    };
+    let ty = strip_const_markers(&member.ty);
+    let cpp_name = format!(
+        "{}::{}",
+        member.class.to_cpp_name_for_diagnostics(),
+        member.cpp_name
+    );
+    let read = getter_doc(
+        format!("Reads the C++ static data member `{cpp_name}`."),
+        member,
+    );
+    let mut accessors = vec![Api::Function {
+        fun: Box::new(
+            variable_accessor(
+                name.name.get_final_ident(),
+                &read,
+                parse_quote! {},
+                parse_quote! { -> #ty },
+                CppFunctionBody::VariableRead {
+                    name: variable.clone(),
+                    unsynchronized: member.mutable || copies_class,
+                },
+                Vec::new(),
+                None,
+            )
+            .member_of(&member.class),
+        ),
+        name: ApiName::new_from_qualified_name_and_cpp_name(
+            name.name,
+            Some(CppOriginalName::from_data_member_name(&member.cpp_name)),
+        ),
+        analysis: (),
+    }];
+    if member.mutable && member.withheld_setter.is_none() && !copies_class {
+        let setter = member_setter_name(member);
+        let write = format!("Writes the C++ static data member `{cpp_name}`.");
+        accessors.push(Api::Function {
+            fun: Box::new(
+                variable_accessor(
+                    setter.get_final_ident(),
+                    &write,
+                    parse_quote! { value: #ty },
+                    parse_quote! {},
+                    CppFunctionBody::VariableWrite(variable),
+                    Vec::new(),
+                    None,
+                )
+                .member_of(&member.class),
+            ),
+            name: ApiName::new_from_qualified_name_and_cpp_name(
+                setter,
+                Some(CppOriginalName::of_data_member_setter(&member.cpp_name)),
+            ),
+            analysis: (),
+        });
+    }
+    accessors
+}
+
+/// What the API carrying a static data member's setter is named after:
+/// `<generated>_autocxx_static_setter`.
+const STATIC_SETTER_ROLE: &str = "static_setter";
+
+/// The stub documenting on its class why a static data member has no
+/// accessors.
+fn member_refusal<P: crate::conversion::api::AnalysisPhase>(
+    name: ApiName,
+    member: &StaticMember,
+    err: ConvertErrorFromCpp,
+) -> Api<P> {
+    Api::IgnoredItem {
+        name,
+        err,
+        ctx: Some(ErrorContext::new_for_method(
+            member.class.get_final_ident(),
+            make_ident(&member.cpp_name),
+        )),
+    }
 }
 
 /// The opaque holder standing for a `const` reference to a variable of type
@@ -245,65 +462,52 @@ fn holder_for(
     Ok(name)
 }
 
-/// The getter itself, which the user calls by the variable's own name.
+/// The getter of a variable whose type reaches Rust as an opaque one, which
+/// hands back the holder referring to it.
 ///
-/// It takes the variable's `ApiName`, so a `generate!` directive naming the
-/// variable is answered by this and the user writes `ffi::BOB()` where a POD
-/// variable would have been `ffi::BOB`.
-fn getter(name: ApiName, holder: &QualifiedName) -> Api<PodPhase> {
-    let variable = name.name.clone();
+/// A variable's getter takes the variable's `ApiName`, so a `generate!`
+/// directive naming the variable is answered by this and the user writes
+/// `ffi::BOB()` where a POD variable would have been `ffi::BOB`. A static data
+/// member's is an associated function of its class instead, `Anna::BOB()`.
+fn holder_getter(
+    name: ApiName,
+    variable: CppVariable,
+    member: Option<&StaticMember>,
+    holder: &QualifiedName,
+) -> Api<PodPhase> {
     let holder_path = holder.to_type_path();
     let doc = format!(
         "Reads the C++ variable `{}`. autocxx generated this getter because \
          the variable's type reaches Rust as an opaque one, which Rust cannot \
          be handed by value; what comes back refers to the variable rather \
          than copying it.",
-        variable.to_cpp_name()
+        variable.to_cpp_name_for_diagnostics()
     );
-    let doc: syn::Attribute = parse_quote! { #[doc = #doc] };
-    let doc: Attribute = doc.into();
+    let fun = variable_accessor(
+        name.name.get_final_ident(),
+        &doc,
+        parse_quote! {},
+        parse_quote! { -> #holder_path },
+        CppFunctionBody::VariableRead {
+            name: variable,
+            unsynchronized: false,
+        },
+        Vec::new(),
+        None,
+    );
+    let fun = match member {
+        Some(member) => fun.member_of(&member.class),
+        None => fun,
+    };
+    let name = match member {
+        Some(member) => ApiName::new_from_qualified_name_and_cpp_name(
+            name.name,
+            Some(CppOriginalName::from_data_member_name(&member.cpp_name)),
+        ),
+        None => name,
+    };
     Api::Function {
-        fun: Box::new(FuncToConvert {
-            provenance: Provenance::SynthesizedOther,
-            ident: variable.get_final_ident(),
-            doc_attrs: vec![doc],
-            inputs: syn::punctuated::Punctuated::default(),
-            variadic: false,
-            output: parse_quote! { -> #holder_path },
-            vis: parse_quote! { pub },
-            virtualness: None,
-            cpp_vis: CppVisibility::Public,
-            special_member: None,
-            method_kind: None,
-            original_name: None,
-            self_ty: None,
-            synthesized_this_type: None,
-            add_to_trait: None,
-            synthetic_cpp: Some((
-                CppFunctionBody::VariableRead {
-                    name: variable,
-                    unsynchronized: false,
-                },
-                CppFunctionKind::Function,
-            )),
-            is_deleted: None,
-            deprecation: None,
-            ref_qualifier: CppRefQualifier::None,
-            exception_specification: ExceptionSpecification::None,
-            explicit_object: false,
-            is_consteval: false,
-            is_volatile: false,
-            is_final: false,
-            conversion_target: None,
-            is_call_operator: false,
-            operator: None,
-            default_calling_convention: true,
-            defaulted_parameters: 0,
-            omitted_argument_form_of: None,
-            cpp_param_names: Vec::new(),
-            function_type_params: Vec::new(),
-            function_type_return: None,
-        }),
+        fun: Box::new(fun),
         name,
         analysis: (),
     }
@@ -326,91 +530,206 @@ pub fn function_pointer_variables(
             name,
             cpp_ty,
             name_is_cpp_name,
+            member,
         } = api
         else {
             results.push(api);
             continue;
         };
-        let ns = name.name.get_namespace().clone();
-        let Some((signature, mutable)) = signatures.at_static(&ns, name.name.get_final_item())
+        // A static data member's signature is recorded under the name bindgen
+        // generated it as.
+        let generated = member
+            .as_ref()
+            .map_or(&name.name, |member| &member.generated);
+        let Some((signature, mutable)) =
+            signatures.at_static(generated.get_namespace(), generated.get_final_item())
         else {
             results.push(Api::Static {
                 name,
                 cpp_ty,
                 name_is_cpp_name,
+                member,
             });
             continue;
         };
         if !name_is_cpp_name {
             let err = ConvertErrorFromCpp::StaticDataWithUnknownCppName(name.name.clone());
-            let ctx = Some(
-                crate::conversion::convert_error::ErrorContext::new_for_item(
-                    name.name.get_final_ident(),
-                ),
-            );
+            let ctx = Some(ErrorContext::new_for_item(name.name.get_final_ident()));
             results.push(Api::IgnoredItem { name, err, ctx });
             continue;
         }
-        let variable = name.name.clone();
         let function_type = ParamSignature {
             signature: signature.clone(),
             passing: Passing::Value,
             function_value: false,
             non_null: false,
         };
-        let read = format!(
-            "Reads the C++ variable `{}`, a function pointer.",
-            variable.to_cpp_name()
-        );
-        results.push(Api::Function {
-            fun: Box::new(variable_accessor(
-                variable.get_final_ident(),
-                &read,
-                parse_quote! {},
-                parse_quote! { -> *mut ::std::os::raw::c_void },
-                CppFunctionBody::VariableRead {
-                    name: variable.clone(),
-                    unsynchronized: mutable,
-                },
-                Vec::new(),
-                Some(function_type.clone()),
-            )),
-            name,
-            analysis: (),
-        });
-        if mutable {
-            let setter = make_ident(format!("set_{}", variable.get_final_item()));
-            let write = format!(
-                "Writes the C++ variable `{}`, a function pointer.",
-                variable.to_cpp_name()
-            );
-            results.push(Api::Function {
-                name: ApiName::new(&ns, setter.clone()),
-                fun: Box::new(
-                    variable_accessor(
-                        setter,
-                        &write,
-                        parse_quote! { value: *mut ::std::os::raw::c_void },
-                        parse_quote! {},
-                        CppFunctionBody::VariableWrite(variable.clone()),
-                        vec![Some(ParamSignature {
-                            function_value: true,
-                            ..function_type
-                        })],
-                        None,
-                    )
-                    .answering_to(&variable),
-                ),
-                analysis: (),
-            });
+        let accessors = match member {
+            Some(member) => member_function_pointer_accessors(name, &member, &function_type),
+            None => variable_function_pointer_accessors(name, mutable, &function_type),
+        };
+        for accessor in accessors {
+            results.push(accessor);
         }
     }
     results
 }
 
+/// The getter and, where C++ may write it, the setter of a variable of
+/// function pointer type at namespace scope.
+fn variable_function_pointer_accessors(
+    name: ApiName,
+    mutable: bool,
+    function_type: &ParamSignature,
+) -> Vec<Api<NullPhase>> {
+    let ns = name.name.get_namespace().clone();
+    let variable = name.name.clone();
+    let read = format!(
+        "Reads the C++ variable `{}`, a function pointer.",
+        variable.to_cpp_name()
+    );
+    let mut accessors = vec![Api::Function {
+        fun: Box::new(variable_accessor(
+            variable.get_final_ident(),
+            &read,
+            parse_quote! {},
+            parse_quote! { -> *mut ::std::os::raw::c_void },
+            CppFunctionBody::VariableRead {
+                name: CppVariable::Namespaced(variable.clone()),
+                unsynchronized: mutable,
+            },
+            Vec::new(),
+            Some(function_type.clone()),
+        )),
+        name,
+        analysis: (),
+    }];
+    if mutable {
+        let setter = make_ident(generated_names::field_setter(variable.get_final_item()));
+        let write = format!(
+            "Writes the C++ variable `{}`, a function pointer.",
+            variable.to_cpp_name()
+        );
+        accessors.push(Api::Function {
+            name: ApiName::new(&ns, setter.clone()),
+            fun: Box::new(
+                variable_accessor(
+                    setter,
+                    &write,
+                    parse_quote! { value: *mut ::std::os::raw::c_void },
+                    parse_quote! {},
+                    CppFunctionBody::VariableWrite(CppVariable::Namespaced(variable.clone())),
+                    vec![Some(ParamSignature {
+                        function_value: true,
+                        ..function_type.clone()
+                    })],
+                    None,
+                )
+                .answering_to(&variable),
+            ),
+            analysis: (),
+        });
+    }
+    accessors
+}
+
+/// The same for a static data member of function pointer type, as associated
+/// functions of its class.
+fn member_function_pointer_accessors(
+    name: ApiName,
+    member: &StaticMember,
+    function_type: &ParamSignature,
+) -> Vec<Api<NullPhase>> {
+    let variable = CppVariable::Member {
+        class: member.class.clone(),
+        name: member.cpp_name.clone(),
+    };
+    let read = getter_doc(
+        format!(
+            "Reads the C++ static data member `{}`, a function pointer.",
+            variable.to_cpp_name_for_diagnostics()
+        ),
+        member,
+    );
+    let mut accessors = vec![Api::Function {
+        fun: Box::new(
+            variable_accessor(
+                name.name.get_final_ident(),
+                &read,
+                parse_quote! {},
+                parse_quote! { -> *mut ::std::os::raw::c_void },
+                CppFunctionBody::VariableRead {
+                    name: variable.clone(),
+                    unsynchronized: member.mutable,
+                },
+                Vec::new(),
+                Some(function_type.clone()),
+            )
+            .member_of(&member.class),
+        ),
+        name: ApiName::new_from_qualified_name_and_cpp_name(
+            name.name,
+            Some(CppOriginalName::from_data_member_name(&member.cpp_name)),
+        ),
+        analysis: (),
+    }];
+    if member.mutable && member.withheld_setter.is_none() {
+        let setter = member_setter_name(member);
+        let write = format!(
+            "Writes the C++ static data member `{}`, a function pointer.",
+            variable.to_cpp_name_for_diagnostics()
+        );
+        accessors.push(Api::Function {
+            fun: Box::new(
+                variable_accessor(
+                    setter.get_final_ident(),
+                    &write,
+                    parse_quote! { value: *mut ::std::os::raw::c_void },
+                    parse_quote! {},
+                    CppFunctionBody::VariableWrite(variable),
+                    vec![Some(ParamSignature {
+                        function_value: true,
+                        ..function_type.clone()
+                    })],
+                    None,
+                )
+                .member_of(&member.class),
+            ),
+            name: ApiName::new_from_qualified_name_and_cpp_name(
+                setter,
+                Some(CppOriginalName::of_data_member_setter(&member.cpp_name)),
+            ),
+            analysis: (),
+        });
+    }
+    accessors
+}
+
+/// `read`, and why there is no setter where one is withheld.
+fn getter_doc(read: String, member: &StaticMember) -> String {
+    match &member.withheld_setter {
+        Some(withheld) if member.mutable => format!("{read}\n\n{withheld}"),
+        _ => read,
+    }
+}
+
+/// The name of the API carrying a static data member's setter.
+fn member_setter_name(member: &StaticMember) -> QualifiedName {
+    QualifiedName::new(
+        member.generated.get_namespace(),
+        make_ident(generated_names::companion(
+            member.generated.get_final_item(),
+            STATIC_SETTER_ROLE,
+        )),
+    )
+}
+
 trait AnswersTo {
     /// This accessor, kept by a directive naming `variable`.
     fn answering_to(self, variable: &QualifiedName) -> Self;
+
+    /// This accessor, as a static member function of `class`.
+    fn member_of(self, class: &QualifiedName) -> Self;
 }
 
 impl AnswersTo for FuncToConvert {
@@ -418,6 +737,12 @@ impl AnswersTo for FuncToConvert {
         self.original_name = Some(CppOriginalName::from_data_member_name(
             variable.get_final_item(),
         ));
+        self
+    }
+
+    fn member_of(mut self, class: &QualifiedName) -> Self {
+        self.self_ty = Some(class.clone());
+        self.method_kind = Some(CppMethodKind::Static);
         self
     }
 }

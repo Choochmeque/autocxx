@@ -88,7 +88,7 @@ use autocxx_parser::{
     UnsafePolicy,
 };
 use function_wrapper::{
-    ClosureGlue, ContextGlue, CppExceptionSpecification, CppFunction, CppFunctionBody,
+    ClosureGlue, ContextGlue, CppExceptionSpecification, CppFunction, CppFunctionBody, CppVariable,
     DeclaredCppType, InexactSignature, MemberSignature, NonMemberComparisonCall,
     NonMemberComparisonRefusal, OperatorCall, OperatorReceiver, TypeConversionPolicy,
     RECEIVER_ARG_NAME,
@@ -707,7 +707,7 @@ pub struct FnAnalyzer<'a> {
     specialization_by_rvalue_reference: Option<CanonicalTemplate>,
     /// The variable the function being analyzed reads or writes, if it is
     /// one of a function pointer variable's accessors.
-    accessed_variable: Option<QualifiedName>,
+    accessed_variable: Option<CppVariable>,
     /// The `_super` helpers made for each virtual method, each with the
     /// superclass whose peer class calls it.
     super_helpers: HashMap<QualifiedName, Vec<(QualifiedName, QualifiedName)>>,
@@ -5669,13 +5669,15 @@ impl<'a> FnAnalyzer<'a> {
             set_ignore_reason(ConvertErrorFromCpp::CallbackManualInPlace);
         }
 
+        // Nothing orders an access to a variable C++ may write against one
+        // on another thread.
         let requires_unsafe = if matches!(
             fun.synthetic_cpp,
             Some((
                 CppFunctionBody::VariableRead {
                     unsynchronized: true,
                     ..
-                },
+                } | CppFunctionBody::VariableWrite(_),
                 _
             ))
         ) {
@@ -7770,7 +7772,7 @@ impl<'a> FnAnalyzer<'a> {
                 ConvertErrorFromCpp::UnsupportedFunctionPointerSignature(reason)
                 | ConvertErrorFromCpp::UnsupportedFunctionPointerReturnSignature(reason),
             ) => ConvertErrorFromCpp::UnsupportedFunctionPointerVariable {
-                variable: variable.to_cpp_name(),
+                variable: variable.to_cpp_name_for_diagnostics(),
                 written: written.to_string(),
                 reason,
             },
@@ -10707,6 +10709,12 @@ impl Api<FnPhase> {
                 }
             },
             Self::RustSubclassFn { subclass, .. } => subclass.0.name.clone(),
+            // A static data member's associated constant is part of its
+            // class, as a method is.
+            Self::Const {
+                member: Some(member),
+                ..
+            } => member.class.clone(),
             Self::IgnoredItem {
                 name,
                 ctx: Some(ctx),
