@@ -217,6 +217,42 @@ fn test_members_naming_other_instantiations_are_refused() {
     );
 }
 
+/// A conversion operator of a non-type template instantiation to a function
+/// pointer, whose type autocxx cannot name the operator by, is noted.
+#[test]
+fn test_conversion_operator_of_an_instantiation_to_a_function_pointer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef int32_t (*hook_t)(int32_t);
+        inline int32_t hook_inc(int32_t v) { return v + 1; }
+        template <int N> class Hook {
+        public:
+            Hook() : v(N) {}
+            int32_t get() const { return v; }
+            operator hook_t() const { return &hook_inc; }
+        private:
+            int32_t v;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Hook2::new().get(), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            concrete!("Hook<2>", Hook2)
+            instantiable!("Hook2")
+        },
+        None,
+        Some(make_checks(vec![make_rust_code_finder(vec![quote! {
+            fn to_hook_t(_uhoh: autocxx::BindingGenerationFailure)
+        }])])),
+        None,
+    );
+}
+
 /// A member of a class template with default arguments gets the forms leaving
 /// them out on an instantiation, static ones included, and so does a class
 /// deriving from the instantiation. A form whose call another member of the
