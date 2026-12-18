@@ -62212,59 +62212,17 @@ fn test_bitfield_accessors_of_unions_and_qualified_fields_compile_without_transm
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the offsets bindgen writes into these accessors are not \
-              libclang's. libclang, asked for either Windows triple, reports \
-              Microsoft layout for this struct - `plain_unsigned` and \
-              `plain_int` at bits 0 and 4, then fresh allocation units at bits \
-              32, 64 and 128 as the declared type size changes from `unsigned` \
-              to `uint8_t` to `Shade` to `size_t` - which is exactly what \
-              cl.exe and mingw g++ produce, and `clang_Cursor_getOffsetOfField` \
-              hands those numbers straight to bindgen. bindgen throws them away \
-              for bitfields: `bitfields_to_allocation_units` in its `ir/comp.rs` \
-              groups bitfields into units by running its own packing algorithm, \
-              and that algorithm is Itanium's, hardcoded - `const is_ms_struct: \
-              bool = false`, under a comment wondering whether it ought to \
-              check whether the target is MSVC. So every field here lands in \
-              one four-byte unit at bits 0, 4, 8, 11, 14, 15, 17 and 21, the \
-              layout a Linux compiler would give it, and `fixed_unsigned` \
-              onwards are read from bytes Microsoft layout never writes. The \
-              struct still comes out 24 bytes, because the tail is padded to \
-              the size libclang reports, so nothing fails to compile and the \
-              fields before the first change of type size agree. Fixing it \
-              means either teaching bindgen the Microsoft rule - a new \
-              allocation unit whenever the declared type's size changes - or, \
-              better, making it honour the offsets libclang already gives it, \
-              which would be right for every ABI rather than one more. Either \
-              changes every Windows binding that mixes bitfield type sizes, and \
-              wants its own change and its own testing."
-)]
 /// A bitfield struct which mixes declared type sizes, pinning the layout the
 /// C++ compiler and libclang have to agree about. This is the shape
 /// `test_bitfield_accessors_do_not_transmute_unnecessarily` deliberately
 /// avoids: the conversions it exercises are the same ones, so nothing about
-/// the lint fix rests on this test, and it is here to keep the platform
-/// divergence visible rather than forgotten.
+/// the lint fix rests on this test.
 ///
-/// The fix belongs in the bindgen patch series, not in the flags autocxx
-/// passes: no clang flag changes the answer, because clang is already right.
-/// `-mms-bitfields` is what makes the mingw triple use Microsoft bitfields
-/// (its C++ ABI is Itanium, so bindgen's existing `ABIKind`, which keys off
-/// `msvc` in the triple, is the wrong predicate to reuse). Two routes, in
-/// preference order:
-/// make `bitfields_to_allocation_units` group units from the per-field offsets
-/// clang already put in `RawField::offset`, and teach
-/// `codegen/struct_layout.rs::saw_bitfield_unit` to pad up to a unit's offset
-/// the way `saw_field` does for data members - that is ABI-agnostic and also
-/// covers `#pragma pack` and `__attribute__((ms_struct))`; or set
-/// `is_ms_struct` from the target and rewrite bindgen's existing (and also
-/// wrong) MS branch, which flushes a unit only when a field will not fit and
-/// has no notion of the declared type's size changing. Whichever is done,
-/// re-enabling layout tests would not have caught this: bindgen's layout tests
-/// skip `Field::Bitfields` entirely, and the tail padding hides the size.
-/// Whoever does it should be able to delete the `cfg_attr` above and find this
-/// passing.
+/// Microsoft's layout starts a new allocation unit wherever the declared
+/// type's size changes, which puts `fixed_unsigned` at bit 32 rather than 8.
+/// bindgen places each bitfield at the bit libclang reports for it, so the
+/// accessors follow that layout on Windows, and the generated layout
+/// assertion holds them to it.
 fn test_bitfield_mixing_declared_type_sizes() {
     let hdr = indoc! {"
         #include <cstdint>
