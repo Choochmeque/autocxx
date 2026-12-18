@@ -229,3 +229,39 @@ fn test_member_typedefs_of_two_instantiations_bind() {
         None,
     );
 }
+
+const MEMBER_CLASS_OF_INSTANTIATION: &str = indoc! {"
+    template <class T> struct TbW { struct Node { int x; }; T v; };
+    inline const TbW<int>::Node& tb_v5() { static TbW<int>::Node n{5}; return n; }
+    inline int tb_other() { return 3; }
+"};
+
+/// A function naming a member class of an instantiation is refused with a
+/// note; the rest of the block binds.
+#[test]
+fn test_member_class_of_instantiation_is_noted() {
+    run_test_ex(
+        "",
+        MEMBER_CLASS_OF_INSTANTIATION,
+        quote! { assert_eq!(ffi::tb_other(), autocxx::c_int(3)); },
+        quote! { generate_all!() },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "This class is declared in a class template instantiation".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// Asked for by name, a function naming one is an error saying why.
+#[test]
+fn test_member_class_of_instantiation_is_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        MEMBER_CLASS_OF_INSTANTIATION,
+        quote! {},
+        quote! { generate!("tb_v5") generate!("tb_other") },
+        None,
+        &["ClassInInstantiation"],
+    );
+}
