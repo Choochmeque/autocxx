@@ -371,6 +371,13 @@ pub enum ConvertErrorFromCpp {
     DeriveDirectiveMatchedNothing(String),
     #[error("The 'smart_pointer' directive for '{0}' matched no template instantiation. Name the class template - 'smart_pointer!(\"MyPtr\")', not 'MyPtr<Widget>' - and check that something autocxx generates uses an instantiation of it; a directive which matches nothing would leave you without the accessor you asked for.")]
     SmartPointerDirectiveMatchedNothing(String),
+    #[error("The 'instantiable' directive for '{request}' names {cpp_definition}, which first appears in a function signature, after the point at which autocxx gives the instantiations an 'instantiable' directive names their constructors and members. Declare a typedef for it in the header, such as `typedef {cpp_definition} MyInstantiation;`, and name the typedef in the directive instead.")]
+    InstantiableDirectiveOnSignatureInstantiation {
+        /// The spelling the directive named the instantiation by.
+        request: String,
+        /// The instantiation as C++ spells it.
+        cpp_definition: String,
+    },
     #[error("The 'instantiable' directive for '{request}' names {cpp_definition}, which autocxx reaches only by reference or through a smart pointer, so it can give it neither a constructor nor the class template's members. bindgen did not write this instantiation out: it drops a type parameter nothing in the class template's data members uses, and autocxx knows a few standard templates by their arguments alone. Remove the directive and make one in C++, handing it to Rust in a std::unique_ptr, or give the parameter a use in a data member - a pointer to it is enough.")]
     InstantiableDirectiveOnCompletedSpecialization {
         /// The spelling the directive named the instantiation by.
