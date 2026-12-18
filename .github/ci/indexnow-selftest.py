@@ -63,6 +63,7 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 here = f"http://127.0.0.1:{server.server_port}"
 indexnow.ENDPOINT = f"{here}/indexnow"
 indexnow.SERVED_EVERY = 0.01
+indexnow.SUBMIT_EVERY = 0.01
 site = "https://example.test/"
 urls = [f"{site}a.html"]
 

@@ -40,9 +40,11 @@ KEY = "3a87ea9fa84a451a98ae86fd1d580fe3"
 ENDPOINT = "https://api.indexnow.org/indexnow"
 USER_AGENT = "indexnow-submit"
 # How long GitHub Pages is given to serve a deployment, and how often to look.
-SERVED_WITHIN = 900
-SERVED_EVERY = 15
+# Its build waits for a runner like any job: over 20 minutes on a busy day.
+SERVED_WITHIN = 3600
+SERVED_EVERY = 30
 SUBMIT_ATTEMPTS = 3
+SUBMIT_EVERY = 15
 REQUEST_TIMEOUT = 30
 
 
@@ -115,7 +117,7 @@ def submit(site, urls):
         if lasting or attempt == SUBMIT_ATTEMPTS:
             raise Fail(f"{ENDPOINT} answered {status}: {answer}")
         print(f"indexnow: attempt {attempt}: {status}: {answer}")
-        time.sleep(SERVED_EVERY)
+        time.sleep(SUBMIT_EVERY)
 
 
 def main(book_toml, html_dir, live_dir, dry_run):
