@@ -153,3 +153,37 @@ fn test_subclass_refused_for_pure_virtual_hidden_by_overload() {
         ],
     );
 }
+
+/// A class reaching a base through two paths which meet at a virtual base
+/// holds one subobject of it, as abstractness already counted, so the base's
+/// members are bound on the class.
+#[test]
+fn test_member_of_shared_virtual_base_is_bound_on_diamond() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct DmTop {
+            virtual ~DmTop() {}
+            virtual int32_t v() const { return 7; }
+            int32_t x = 1;
+        };
+        struct DmLeft : virtual DmTop { int32_t l = 2; };
+        struct DmRight : virtual DmTop { int32_t r = 3; };
+        struct DmBottom : DmLeft, DmRight { int32_t d = 4; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::DmBottom::new().within_unique_ptr().v(), 7);
+        },
+        quote! {
+            generate!("DmTop")
+            generate!("DmLeft")
+            generate!("DmRight")
+            generate!("DmBottom")
+        },
+        None,
+        None,
+        None,
+    );
+}

@@ -846,6 +846,9 @@ struct Ancestry {
     /// The subset C++ inherits publicly, which is the only ancestry a member
     /// can actually be *called* through from outside the class.
     public_bases: HashSet<QualifiedName>,
+    /// The subset C++ inherits virtually: one base subobject however many
+    /// paths reach it.
+    virtual_bases: HashSet<QualifiedName>,
     /// Whether bindgen reported a base it could not name - a template
     /// instantiation, which it announces through no callback. Such a base may
     /// declare anything and lead anywhere, so nothing here can be counted.
@@ -1668,6 +1671,7 @@ impl<'a> FnAnalyzer<'a> {
                         PodAnalysis {
                             bases,
                             public_bases,
+                            virtual_bases,
                             has_unnamed_base,
                             ..
                         },
@@ -1677,6 +1681,7 @@ impl<'a> FnAnalyzer<'a> {
                     Ancestry {
                         bases: bases.clone(),
                         public_bases: public_bases.clone(),
+                        virtual_bases: virtual_bases.clone(),
                         has_unnamed_base: *has_unnamed_base,
                     },
                 )),
@@ -1703,10 +1708,8 @@ impl<'a> FnAnalyzer<'a> {
     ///   using-declaration name any base, direct or not, so the whole ancestry
     ///   is searched, but a class reached twice is two base subobjects and C++
     ///   rejects the conversion to it at the call rather than at the
-    ///   declaration. Two paths through a *virtual* base do share one
-    ///   subobject and would be callable; they are declined all the same,
-    ///   because bindgen reports which bases are virtual only for the class
-    ///   which declares them.
+    ///   declaration. Two paths meeting at a *virtual* base share one
+    ///   subobject, which counts once.
     /// - A name the base itself writes a using-declaration for is followed on
     ///   to the class that one names, on the same terms, and so on: `C`
     ///   writing `using B::foo;` over `B` writing `using A::foo;` imports
@@ -3358,12 +3361,11 @@ impl<'a> FnAnalyzer<'a> {
     ///   public inheritance. Those are two questions, and both are asked: a
     ///   second path is a second subobject, which C++ rejects the conversion
     ///   to however that path is inherited, and a path which is not public is
-    ///   not a conversion an outside caller may make at all. Two paths through
-    ///   a *virtual* base do share one subobject and would convert; they are
-    ///   declined all the same, because bindgen reports which bases are
-    ///   virtual only for the class which declares them. So is a path through
-    ///   a base bindgen could not name, which may lead to the same class again
-    ///   and would make the count an undercount rather than an answer.
+    ///   not a conversion an outside caller may make at all. Two paths meeting
+    ///   at a *virtual* base share one subobject, which counts once. A path
+    ///   through a base bindgen could not name is declined, which may lead to
+    ///   the same class again and would make the count an undercount rather
+    ///   than an answer.
     /// - the name resolves, by C++'s own member lookup, to this base and
     ///   nothing else. A member the deriving class declares hides the
     ///   inherited one; so does one an intermediate class declares; and a name
@@ -9385,17 +9387,19 @@ pub fn smart_pointer_bridged_by_value(ty: &Type) -> bool {
     )
 }
 
-/// Whether exactly one path runs from `derived` up to `ancestor` through the
-/// bases `inheritance` allows.
+/// Whether `derived` holds exactly one `ancestor` base subobject reached
+/// through the bases `inheritance` allows.
 ///
 /// A base a member is reached through need not be a direct one, so a direct
-/// base list does not answer whether `ancestor` is a base at all; and one path
-/// is what says the member can be called through `derived`, because two paths
-/// are two base subobjects and C++ rejects the conversion between them.
+/// base list does not answer whether `ancestor` is a base at all; and one
+/// subobject is what says the member can be called through `derived`, because
+/// two are two base subobjects and C++ rejects the conversion between them.
+/// Paths count as one subobject where they meet at a base inherited
+/// virtually, which C++ shares between every path reaching it.
 ///
 /// `false` where a class on the way has a base bindgen could not name - a
 /// template instantiation, which it announces through no callback. Such a base
-/// may lead to `ancestor` too, so a path count taken without it would be an
+/// may lead to `ancestor` too, so a count taken without it would be an
 /// undercount rather than an answer.
 fn reached_exactly_once(
     ancestry: &HashMap<QualifiedName, Ancestry>,
@@ -9403,49 +9407,65 @@ fn reached_exactly_once(
     ancestor: &QualifiedName,
     inheritance: Inheritance,
 ) -> bool {
-    /// More than one path, or a path which cannot be counted, are the same
-    /// answer here, so both stop the walk.
-    enum Paths {
-        None,
-        One,
-        Unusable,
-    }
+    /// A base subobject: the base inherited virtually which it is or sits in,
+    /// or else `derived`, then the bases inherited non-virtually down to it.
+    type Subobject = Vec<QualifiedName>;
 
+    /// Gathers the `ancestor` subobjects at or above `here`, `false` once
+    /// there is more than one or one cannot be counted.
     // C++ forbids an inheritance cycle, but this graph is what bindgen
     // reported rather than the compiler's own, so bound the walk by the number
     // of classes there are: no path can be longer than that.
     fn walk(
         ancestry: &HashMap<QualifiedName, Ancestry>,
-        derived: &QualifiedName,
+        here: (&QualifiedName, &Subobject),
         ancestor: &QualifiedName,
         inheritance: Inheritance,
         depth: usize,
-    ) -> Paths {
-        let Some(here) = ancestry.get(derived).filter(|_| depth > 0) else {
-            return Paths::None;
+        found: &mut HashSet<Subobject>,
+    ) -> bool {
+        let (class, subobject) = here;
+        let Some(here) = ancestry.get(class).filter(|_| depth > 0) else {
+            return true;
         };
         if here.has_unnamed_base {
-            return Paths::Unusable;
+            return false;
         }
-        let mut found = Paths::None;
         for base in here.bases(inheritance) {
-            let through_here = if base == ancestor {
-                Paths::One
+            let mut through = if here.virtual_bases.contains(base) {
+                Vec::new()
             } else {
-                walk(ancestry, base, ancestor, inheritance, depth - 1)
+                subobject.clone()
             };
-            found = match (found, through_here) {
-                (Paths::Unusable, _) | (_, Paths::Unusable) => return Paths::Unusable,
-                (Paths::None, other) | (other, Paths::None) => other,
-                (Paths::One, Paths::One) => return Paths::Unusable,
+            through.push(base.clone());
+            let usable = if base == ancestor {
+                found.insert(through);
+                found.len() == 1
+            } else {
+                walk(
+                    ancestry,
+                    (base, &through),
+                    ancestor,
+                    inheritance,
+                    depth - 1,
+                    found,
+                )
             };
+            if !usable {
+                return false;
+            }
         }
-        found
+        true
     }
-    matches!(
-        walk(ancestry, derived, ancestor, inheritance, ancestry.len()),
-        Paths::One
-    )
+    let mut found = HashSet::new();
+    walk(
+        ancestry,
+        (derived, &vec![derived.clone()]),
+        ancestor,
+        inheritance,
+        ancestry.len(),
+        &mut found,
+    ) && found.len() == 1
 }
 
 /// What C++ member name lookup finds for one name in one class.
@@ -9476,9 +9496,8 @@ enum MemberLookup {
 ///
 /// The one rule left out is domination through a virtual base, which would
 /// turn some of these `Ambiguous` answers into a class. It says nothing wrong,
-/// only less: bindgen reports which bases are virtual for the class declaring
-/// them alone, so the case cannot be recognised, and an inherited member left
-/// unbound is what happened before any of this existed.
+/// only less: an inherited member left unbound is what happened before any of
+/// this existed.
 fn look_up_member(
     ancestry: &HashMap<QualifiedName, Ancestry>,
     declared: &HashMap<QualifiedName, HashSet<String>>,
