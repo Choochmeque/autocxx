@@ -7,8 +7,10 @@
 // except according to those terms.
 
 //! Items whose names coincide with names bindgen or autocxx use for something
-//! else: helper methods, base-class fields and flattened nested types.
+//! else: helper methods, base-class fields, flattened nested types and
+//! operators.
 
+use crate::code_checkers::{make_checks, CppMatcher};
 use autocxx_integration_tests::{
     directives_from_lists, make_msvc_warning_scope, run_test, run_test_ex, BuilderModifier,
 };
@@ -368,5 +370,66 @@ fn test_class_named_with_the_function_rename_suffix() {
         },
         &["take"],
         &["Widget_bindgen_original"],
+    );
+}
+
+const MAP_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    inline std::unique_ptr<std::map<int, int>> make_map() {
+        return std::make_unique<std::map<int, int>>();
+    }
+"};
+
+/// A function whose name only starts like an operator's is checked as any
+/// other function is.
+#[test]
+fn test_function_named_like_an_operator_is_signature_checked() {
+    let hdr = format!(
+        "{MAP_HDR}inline uint32_t operatorCount(const std::map<int, int>& m) \
+         {{ return static_cast<uint32_t>(m.size()); }}\n"
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let m = ffi::make_map();
+            assert_eq!(ffi::operatorCount(&m), 0);
+        },
+        directives_from_lists(&["make_map", "operatorCount"], &[], None),
+        None,
+        Some(make_checks(vec![Box::new(CppMatcher::new(
+            &["decltype(&::operatorCount)"],
+            &[],
+        ))])),
+        None,
+    );
+}
+
+#[test]
+fn test_method_named_like_an_operator_is_signature_checked() {
+    let hdr = format!(
+        "{MAP_HDR}class Shelf {{\n\
+         public:\n\
+             uint32_t operatorCount(const std::map<int, int>& m) const \
+         {{ return static_cast<uint32_t>(m.size()); }}\n\
+         }};\n"
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let m = ffi::make_map();
+            let s = ffi::Shelf::new().within_unique_ptr();
+            assert_eq!(s.operatorCount(&m), 0);
+        },
+        directives_from_lists(&["make_map", "Shelf"], &[], None),
+        None,
+        Some(make_checks(vec![Box::new(CppMatcher::new(
+            &["decltype(&C::operatorCount)"],
+            &[],
+        ))])),
+        None,
     );
 }

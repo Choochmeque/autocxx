@@ -219,11 +219,19 @@ pub(super) fn receiver_class(fun: &FuncToConvert) -> Option<QualifiedName> {
 }
 
 /// Whether `name` can be spelled after `&ns::` as a plain identifier.
+///
+/// Operators are excluded by [`is_operator`], not by spelling: bindgen gives
+/// them identifiers a C++ function may also have.
 fn is_plain_name(name: &str) -> bool {
     !name.is_empty()
-        && !name.starts_with("operator")
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether bindgen generated `fun` for an operator, under an identifier of its
+/// own choosing rather than the operator's spelling.
+const fn is_operator(fun: &FuncToConvert) -> bool {
+    fun.operator.is_some() || fun.conversion_target.is_some() || fun.is_call_operator
 }
 
 /// The attributes, by the name bindgen reads off them, a function or its
@@ -313,7 +321,7 @@ impl FnAnalyzer<'_> {
             return None;
         }
         let cpp_name = name.cpp_name_if_present()?.for_validation();
-        if !is_plain_name(cpp_name) {
+        if is_operator(fun) || !is_plain_name(cpp_name) {
             return None;
         }
         let target = match kind {
@@ -602,7 +610,8 @@ mod tests {
     fn names_which_are_not_plain_identifiers_are_not_checked() {
         assert!(is_plain_name("count"));
         assert!(!is_plain_name("operator=="));
-        assert!(!is_plain_name("operator_thing"));
+        assert!(is_plain_name("operator_thing"));
+        assert!(is_plain_name("operatorCount"));
         assert!(!is_plain_name(""));
         assert!(!is_plain_name("~Map"));
     }
