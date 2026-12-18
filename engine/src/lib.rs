@@ -68,12 +68,7 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::{
-    fs::File,
-    io::prelude::*,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{fs::File, io::prelude::*, path::Path, process::Command};
 use tempfile::NamedTempFile;
 
 use quote::ToTokens;
@@ -1218,7 +1213,13 @@ impl IncludeCppEngine {
         let mut tf = NamedTempFile::new()?;
         write!(tf, "{input}")?;
         let tp = tf.into_temp_path();
-        run_preprocessor(clang, &tp, inc_dirs, extra_clang_args)
+        run_preprocessor(
+            clang,
+            &tp,
+            inc_dirs,
+            extra_clang_args,
+            &mut std::io::stderr(),
+        )
     }
 }
 
@@ -1409,7 +1410,8 @@ fn os_clang_args<'a>(
 /// # Errors
 ///
 /// Returns an I/O error when clang cannot be run, when it fails to preprocess
-/// the file or when `preprocess_path` cannot be created or written.
+/// the file (the error carries clang's diagnostics), when its warnings cannot
+/// be written to stderr or when `preprocess_path` cannot be created or written.
 pub fn preprocess(
     listing_path: &Path,
     preprocess_path: &Path,
@@ -1433,25 +1435,32 @@ fn preprocess_with(
     incs: &[PathBuf],
     extra_clang_args: &[&str],
 ) -> Result<(), std::io::Error> {
-    let preprocessed = run_preprocessor(clang, listing_path, incs, extra_clang_args)?;
+    let preprocessed = run_preprocessor(
+        clang,
+        listing_path,
+        incs,
+        extra_clang_args,
+        &mut std::io::stderr(),
+    )?;
     let mut file = File::create(preprocess_path)?;
     file.write_all(&preprocessed)?;
     Ok(())
 }
 
-/// What the clang named `clang` preprocesses `listing_path` to.
+/// What the clang named `clang` preprocesses `listing_path` to. What it
+/// reports on success goes to `warnings` unchanged.
 fn run_preprocessor(
     clang: &str,
     listing_path: &Path,
     incs: &[PathBuf],
     extra_clang_args: &[&str],
+    warnings: &mut dyn Write,
 ) -> Result<Vec<u8>, std::io::Error> {
     let mut cmd = Command::new(clang);
     cmd.arg("-E");
     cmd.arg("-C");
     cmd.args(os_clang_args(incs, extra_clang_args));
     cmd.arg(listing_path);
-    cmd.stderr(Stdio::inherit());
     let result = cmd.output().map_err(|err| {
         std::io::Error::new(
             err.kind(),
@@ -1463,12 +1472,33 @@ fn run_preprocessor(
     })?;
     if !result.status.success() {
         return Err(std::io::Error::other(format!(
-            "{clang} could not preprocess {} ({}); its diagnostics are above.",
+            "{clang} could not preprocess {} ({}){}",
             listing_path.display(),
-            result.status
+            result.status,
+            failure_diagnostics(&result.stderr)
         )));
     }
+    warnings.write_all(&result.stderr).map_err(|err| {
+        std::io::Error::new(
+            err.kind(),
+            format!(
+                "could not write the warnings {clang} gave for {}: {err}",
+                listing_path.display()
+            ),
+        )
+    })?;
     Ok(result.stdout)
+}
+
+/// The end of the error for a failed preprocessor which wrote `stderr`.
+fn failure_diagnostics(stderr: &[u8]) -> String {
+    let diagnostics = String::from_utf8_lossy(stderr);
+    let diagnostics = diagnostics.trim_end();
+    if diagnostics.is_empty() {
+        " and wrote no diagnostics.".to_string()
+    } else {
+        format!(":\n{diagnostics}")
+    }
 }
 
 /// Get the path to clang which is effective for any preprocessing
@@ -2551,7 +2581,9 @@ mod os_clang_args_tests {
 
 #[cfg(test)]
 mod preprocess_tests {
-    use super::{preprocess, preprocess_with};
+    use super::{
+        failure_diagnostics, get_clang_path, preprocess, preprocess_with, run_preprocessor,
+    };
     use std::path::Path;
 
     #[test]
@@ -2609,11 +2641,37 @@ mod preprocess_tests {
         )
         .expect_err("the program fails");
         let message = err.to_string();
+        let (header, diagnostics) = message
+            .split_once(":\n")
+            .expect("the error carries the program's diagnostics");
         assert!(
-            message.contains("could not preprocess listing.h"),
+            header.contains("could not preprocess listing.h"),
             "{message}"
         );
+        assert!(diagnostics.contains('E'), "{message}");
         assert!(!dir.path().join("out.h").exists());
+    }
+
+    #[test]
+    fn preprocessor_warnings_are_passed_on() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let listing = dir.path().join("listing.h");
+        std::fs::write(&listing, "#warning careful\nint value = 7;\n")
+            .expect("the listing can be written");
+        let mut warnings = Vec::new();
+        let preprocessed = run_preprocessor(&get_clang_path(), &listing, &[], &[], &mut warnings)
+            .expect("a warning does not fail preprocessing");
+        let preprocessed = String::from_utf8_lossy(&preprocessed);
+        assert!(preprocessed.contains("int value = 7;"), "{preprocessed}");
+        let warnings = String::from_utf8_lossy(&warnings);
+        assert!(warnings.contains("careful"), "{warnings}");
+    }
+
+    #[test]
+    fn failure_without_diagnostics_says_so() {
+        assert_eq!(failure_diagnostics(b""), " and wrote no diagnostics.");
+        assert_eq!(failure_diagnostics(b" \n"), " and wrote no diagnostics.");
+        assert_eq!(failure_diagnostics(b"error: bad\r\n"), ":\nerror: bad");
     }
 }
 
