@@ -18,9 +18,10 @@ use crate::vendored_bindgen::callbacks::{
     DiscoveredItemId, EnumRepresentation, EnumVariantValue, ExceptionSpecification,
     ExceptionSpecifications, Explicitness, InstantiationKind, MemberFunctionTemplateInfo,
     MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
-    OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction, RefQualifier,
-    SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-    StaticDataMemberInfo, TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
+    NamespaceScopeUsingInfo, NamespaceScopeUsingKind, OverloadSetMemberKind, OverloadedOperator,
+    OverloadedOperatorFunction, RefQualifier, SpecialMemberKind, SpecializedArgument,
+    StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
+    TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
     UngeneratedOverloadedOperator, UnsupportedCallingConvention, UsingDeclarationInfo,
     VariableLinkage, Visibility,
 };
@@ -818,6 +819,33 @@ pub struct UnindexedParseCallbackResults {
     /// Keyed by the named, non-inline namespaces the declarations are in,
     /// outermost first, and the name.
     namespace_scope_names: HashMap<(Vec<String>, String), NamespaceScopeName>,
+    namespace_scope_usings: Vec<NamespaceScopeUsing>,
+}
+
+/// A `using` written at namespace scope, which brings names of another scope
+/// into a namespace without declaring anything bindgen generates.
+#[derive(Debug, Clone)]
+pub(crate) struct NamespaceScopeUsing {
+    /// The named namespaces it is written in, outermost first, inline ones
+    /// left out as [`ParseCallbackResults::namespace_scope_name`] leaves them.
+    namespace: Vec<String>,
+    kind: NamespaceScopeUsingKind,
+    /// The names it brings in: its own for a using-declaration, and the
+    /// enumerators for a using-enum-declaration.
+    names: Vec<String>,
+    /// The qualified C++ names of what it names.
+    targets: Vec<String>,
+}
+
+/// Why nothing was generated under a name a `generate!` directive gave: a
+/// `using` brings the name into its namespace from elsewhere.
+pub(crate) enum UsingBehindName {
+    /// `using a::T;` brought in the name; the targets are what it names.
+    Declaration(Vec<String>),
+    /// `using enum a::E;` brought in the enumerator; the target is `a::E`.
+    Enum(String),
+    /// `using namespace a;` may have; each target is a nominated namespace.
+    Directive(Vec<String>),
 }
 
 impl UnindexedParseCallbackResults {
@@ -1948,6 +1976,35 @@ impl ParseCallbackResults {
             .unwrap_or_default()
     }
 
+    /// The `using` at namespace scope which brings `cpp_name` into its
+    /// namespace, where one does: a using-declaration or using-enum-declaration
+    /// naming it, and otherwise the using-directives written in the namespace.
+    pub(crate) fn using_behind_name(&self, cpp_name: &str) -> Option<UsingBehindName> {
+        let mut segments: Vec<String> = cpp_name.split("::").map(str::to_string).collect();
+        let name = segments.pop()?;
+        let usings = self
+            .results
+            .namespace_scope_usings
+            .iter()
+            .filter(|using| using.namespace == segments);
+        let mut directives = Vec::new();
+        for using in usings {
+            match using.kind {
+                NamespaceScopeUsingKind::Declaration if using.names.contains(&name) => {
+                    return Some(UsingBehindName::Declaration(using.targets.clone()));
+                }
+                NamespaceScopeUsingKind::Enum if using.names.contains(&name) => {
+                    return using.targets.first().cloned().map(UsingBehindName::Enum);
+                }
+                NamespaceScopeUsingKind::Directive => {
+                    directives.extend(using.targets.iter().cloned())
+                }
+                _ => {}
+            }
+        }
+        (!directives.is_empty()).then_some(UsingBehindName::Directive(directives))
+    }
+
     /// The types bindgen reported any base class for at all.
     pub(crate) fn types_with_bases(&self) -> impl Iterator<Item = &QualifiedName> {
         self.bases
@@ -2347,6 +2404,24 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         facts.in_unnamed_namespace |= member.namespaces.iter().any(|ns| ns.name.is_none());
         facts.attributes.extend(member.attributes.iter().cloned());
         facts.has_consteval |= member.is_consteval;
+    }
+
+    fn denote_namespace_scope_using(&self, using: NamespaceScopeUsingInfo<'_>) {
+        let namespace = using
+            .namespaces
+            .iter()
+            .filter(|ns| !ns.is_inline)
+            .filter_map(|ns| ns.name.clone())
+            .collect();
+        self.results
+            .borrow_mut()
+            .namespace_scope_usings
+            .push(NamespaceScopeUsing {
+                namespace,
+                kind: using.kind,
+                names: using.names.to_vec(),
+                targets: using.targets.to_vec(),
+            });
     }
 
     fn denote_using_declaration(&self, parent: DiscoveredItemId, using: UsingDeclarationInfo<'_>) {

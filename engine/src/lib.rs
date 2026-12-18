@@ -808,6 +808,9 @@ impl IncludeCppEngine {
             // using-declaration, which is what says whether `&ns::f` names
             // one function. See `analysis::fun::signature_check`.
             .report_namespace_scope_overload_set_members(true)
+            // What a namespace-scope `using` names, for a `generate!`
+            // directive naming something only a `using` brings in.
+            .report_namespace_scope_using(true)
             // A program's specialization of std::hash, std::less or
             // std::equal_to for an enum replaces what a map keyed by it
             // calls, so the map gets no get.
