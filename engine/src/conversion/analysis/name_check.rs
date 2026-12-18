@@ -15,7 +15,9 @@ use crate::{
         api::{AnalysisPhase, Api, ApiName, Provenance, SubclassName},
         apivec::ApiVec,
         error_reporter::convert_item_apis,
-        generated_names, ConvertErrorFromCpp,
+        generated_names,
+        name_index::NameIndex,
+        ConvertErrorFromCpp,
     },
     types::{validate_ident_ok_for_cxx, InvalidIdentError, NamespaceSpellings},
 };
@@ -26,7 +28,10 @@ use super::fun::FnPhase;
 /// Do some final checks that the names we've come up with can be represented
 /// within cxx, and settle on the name each type will go by inside the bridge
 /// mod, whose namespace is flat.
-pub fn check_names(apis: ApiVec<FnPhase>) -> (ApiVec<FnPhase>, BridgeTypeNames) {
+pub fn check_names(
+    apis: ApiVec<FnPhase>,
+    names: &mut NameIndex,
+) -> (ApiVec<FnPhase>, BridgeTypeNames) {
     // If any items have names which can't be represented by cxx,
     // abort. This check should ideally be done at the times we fill in the
     // `name` field of each `api` in the first place, at parse time, though
@@ -85,7 +90,7 @@ pub fn check_names(apis: ApiVec<FnPhase>) -> (ApiVec<FnPhase>, BridgeTypeNames) 
 
     // Give each type its own name within the bridge mod, which has a flat
     // namespace - see google/autocxx#486.
-    let (bridge_type_names, unnameable) = BridgeTypeNames::new(&intermediate);
+    let (bridge_type_names, unnameable) = BridgeTypeNames::new(&intermediate, names);
 
     // Anything which still shares a bridge name with something else at this
     // point is beyond our renaming, and would make `cxx` fail with "the name

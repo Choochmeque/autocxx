@@ -423,8 +423,6 @@ impl<'a> BridgeConverter<'a> {
                         index: &mut names,
                     },
                 );
-                // Nothing reads the index after this.
-                drop(names);
                 // A pure virtual method a Rust subclass cannot be given an
                 // override for leaves no subclass to generate, so that is
                 // settled before anything is made of what was analyzed.
@@ -466,7 +464,9 @@ impl<'a> BridgeConverter<'a> {
                 Self::dump_apis("ignoring ignorable fns", &analyzed_apis);
                 // Remove any APIs whose names are not compatible with cxx, and
                 // settle on the name each type goes by within the bridge mod.
-                let (analyzed_apis, bridge_type_names) = check_names(analyzed_apis);
+                let (analyzed_apis, bridge_type_names) = check_names(analyzed_apis, &mut names);
+                // Nothing reads the index after this.
+                drop(names);
                 // Before ignored items' dependents go, so that a mapped class
                 // which cannot be bound costs a std::map its `get` alone.
                 let analyzed_apis = analysis::map_lookup::settle_map_lookups(

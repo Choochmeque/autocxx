@@ -1894,7 +1894,7 @@ impl<'a> FnAnalyzer<'a> {
         ns: &Namespace,
     ) -> String {
         self.bridge_name_tracker
-            .get_unique_cxx_bridge_name(type_name, found_name, ns)
+            .get_unique_cxx_bridge_name(self.names, type_name, found_name, ns)
     }
 
     fn is_on_allowlist(&self, type_name: &QualifiedName) -> bool {
