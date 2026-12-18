@@ -17,6 +17,7 @@ mod integration_test;
 mod layout_test;
 mod macro_constants_test;
 mod name_clashes_test;
+mod name_index_test;
 mod operators_test;
 mod parameter_names_test;
 mod qualifiers_and_using_test;
