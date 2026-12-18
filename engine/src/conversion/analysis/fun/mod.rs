@@ -433,6 +433,12 @@ pub struct SubclassAnalysis {
     /// Whether C++ declared the superclass's destructor `final`, which no
     /// class may derive from either; the directive is refused.
     pub(crate) superclass_destructor_final: bool,
+    /// Whether the peer re-declares the superclass's assignment operators
+    /// with a using-declaration: one of them is virtual, which the peer's
+    /// implicit copy assignment operator would hide (GCC's
+    /// `-Woverloaded-virtual`), and none is private, which the
+    /// using-declaration could not name.
+    pub(crate) superclass_assignment_using: bool,
     /// Why an `override_inherited!` directive naming the superclass cannot be
     /// obeyed, if one cannot.
     pub(crate) override_inherited_refusal: Option<ConvertErrorFromCpp>,
@@ -879,6 +885,10 @@ struct ImportedMember {
     /// has on the base: widening a `protected` member is one of the things a
     /// using-declaration is for.
     visibility: CppVisibility,
+    /// The classes between, each taking the name by a using-declaration of
+    /// its own, where the declaration names one of them rather than the base
+    /// declaring the members.
+    through: Vec<QualifiedName>,
 }
 
 impl<'a> FnAnalyzer<'a> {
@@ -1670,8 +1680,11 @@ impl<'a> FnAnalyzer<'a> {
     ///   subobject and would be callable; they are declined all the same,
     ///   because bindgen reports which bases are virtual only for the class
     ///   which declares them.
-    /// - A name the base itself writes a using-declaration for, because the
-    ///   base's own `foo` is then a merged set too and passes the merge on.
+    /// - A name the base itself writes a using-declaration for is followed on
+    ///   to the class that one names, on the same terms, and so on: `C`
+    ///   writing `using B::foo;` over `B` writing `using A::foo;` imports
+    ///   `A::foo` into `C`. Whether `B` merges a `foo` of its own into the set
+    ///   is decided with the importer's own, see `ImportedMember::through`.
     ///
     /// Whether the *importer* declares a `foo` of its own is not decided here:
     /// that needs the analysis which [`Self::add_using_declaration_imports`]
@@ -1710,27 +1723,46 @@ impl<'a> FnAnalyzer<'a> {
                     .push(using);
             }
         }
+        // The class a using-declaration of `name` written in `importer` leads
+        // to, following those the classes it names write in turn, and the
+        // classes passed through.
+        let source =
+            |importer: &QualifiedName, name: &str| -> Option<(QualifiedName, Vec<QualifiedName>)> {
+                let mut class = importer;
+                let mut through = Vec::new();
+                while let Some(written) = declarations.get(&(class, name)) {
+                    let [using] = written.as_slice() else {
+                        return None;
+                    };
+                    let next = using.source_scope.as_ref().filter(|base| {
+                        reached_exactly_once(ancestry, class, base, Inheritance::Any)
+                    })?;
+                    if next == importer || through.contains(next) {
+                        return None;
+                    }
+                    if class != importer {
+                        through.push(class.clone());
+                    }
+                    class = next;
+                }
+                Some((class.clone(), through))
+            };
         let mut by_base: HashMap<QualifiedName, Vec<ImportedMember>> = HashMap::new();
         for ((importer, name), written) in &declarations {
             let [using] = written.as_slice() else {
                 continue;
             };
-            let Some(base) = using
-                .source_scope
-                .as_ref()
-                .filter(|base| reached_exactly_once(ancestry, importer, base, Inheritance::Any))
-                .filter(|base| !declarations.contains_key(&(*base, *name)))
-            else {
+            let Some((base, through)) = source(importer, name).filter(|(base, _)| {
+                reached_exactly_once(ancestry, importer, base, Inheritance::Any)
+            }) else {
                 continue;
             };
-            by_base
-                .entry(base.clone())
-                .or_default()
-                .push(ImportedMember {
-                    importer: (*importer).clone(),
-                    name: (*name).to_string(),
-                    visibility: using.visibility,
-                });
+            by_base.entry(base).or_default().push(ImportedMember {
+                importer: (*importer).clone(),
+                name: (*name).to_string(),
+                visibility: using.visibility,
+                through,
+            });
         }
         by_base
     }
@@ -2233,6 +2265,39 @@ impl<'a> FnAnalyzer<'a> {
                 _ => None,
             })
             .collect();
+        // A virtual `operator=` reaches here as a function; any other only as
+        // one its class's details record.
+        let virtual_assignment_classes: HashSet<_> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::Struct { name, details, .. }
+                    if details.assignment_operators.iter().any(|o| o.is_virtual)
+                        && details
+                            .assignment_operators
+                            .iter()
+                            .all(|o| !matches!(o.visibility, CppVisibility::Private))
+                        && !self
+                            .parse_callback_results
+                            .member_function_templates(&name.name)
+                            .iter()
+                            .any(|t| {
+                                t.name == "operator="
+                                    && matches!(t.visibility, CppVisibility::Private)
+                            })
+                        && !self
+                            .parse_callback_results
+                            .using_declarations(&name.name)
+                            .iter()
+                            .any(|u| {
+                                u.name == "operator="
+                                    && matches!(u.visibility, CppVisibility::Private)
+                            }) =>
+                {
+                    Some(name.name.clone())
+                }
+                _ => None,
+            })
+            .collect();
         // Pre-assemble a list of superclass destructor visibility, to avoid
         // having to do a O(n^2) nested loop.
         let destructor_visibility_by_class: HashMap<_, _> = apis
@@ -2351,6 +2416,8 @@ impl<'a> FnAnalyzer<'a> {
                             .parse_callback_results
                             .is_final_class(&superclass),
                         superclass_destructor_final: final_destructors.contains(&superclass),
+                        superclass_assignment_using: virtual_assignment_classes
+                            .contains(&superclass),
                         override_inherited_refusal: self
                             .override_inherited_refusals
                             .get(&superclass)
@@ -2986,10 +3053,10 @@ impl<'a> FnAnalyzer<'a> {
     /// Only member *functions* are imported. A using-declaration may also name
     /// a static member, whose call needs no receiver and so needs a shim of a
     /// different shape, or a data member, which is not a function at all;
-    /// neither is bound, exactly as before. Nor does an import chain: a member
-    /// `B` imported from `A` is not imported onward by a `C` which writes
-    /// `using B::foo;`, because the import is made from what bindgen reported
-    /// and bindgen reports no member of `B` for it.
+    /// neither is bound, exactly as before. A chain - `C` writing
+    /// `using B::foo;` where `B` writes `using A::foo;` - imports `A`'s member
+    /// into `C` directly, as bindgen reports no member of `B` for it; see
+    /// [`Self::build_using_declarations_by_base`].
     fn add_using_declaration_imports(
         &mut self,
         apis: ApiVec<FnPrePhase1>,
@@ -3095,6 +3162,15 @@ impl<'a> FnAnalyzer<'a> {
                 .filter(|imported| using_declaration_names(&imported.name, name, fun))
             {
                 let importer = &imported.importer;
+                // A class between which declares a member of the name merges it
+                // into what it passes on, and that set is no single member.
+                if imported
+                    .through
+                    .iter()
+                    .any(|class| declared.contains_key(&(class.clone(), cpp_name.clone())))
+                {
+                    continue;
+                }
                 let Some(own) = declared.get(&(importer.clone(), cpp_name.clone())) else {
                     let import = import_member_into(importer, imported.visibility, name, fun, None);
                     self.using_declared_bases
@@ -4745,6 +4821,7 @@ impl<'a> FnAnalyzer<'a> {
             .partition(Result::is_ok);
         let (mut params, mut param_details): (Punctuated<_, Comma>, Vec<_>) =
             param_details.into_iter().map(Result::unwrap).unzip();
+        disambiguate_parameter_names(&mut params, &mut param_details);
 
         let params_deps: HashSet<_> = param_details
             .iter()
@@ -5658,7 +5735,7 @@ impl<'a> FnAnalyzer<'a> {
         if return_analysis.was_reference && !is_assignment_operator {
             let undirected = undirected_reference_refusal(
                 &param_details,
-                &rust_name,
+                &directive_name_for(&kind, &diagnostic_name),
                 return_analysis.was_mutable_reference,
             );
             let has_no_source = matches!(
@@ -8888,6 +8965,7 @@ impl<'a> FnAnalyzer<'a> {
                         operator: None,
                         default_calling_convention: true,
                         defaulted_parameters: 0,
+                        omitted_argument_form_of: None,
                         cpp_param_names: Vec::new(),
                         function_type_params: Vec::new(),
                         function_type_return: None,
@@ -9354,6 +9432,7 @@ fn function_value_member(
         operator: None,
         default_calling_convention: true,
         defaulted_parameters: 0,
+        omitted_argument_form_of: None,
         cpp_param_names: Vec::new(),
         function_type_params: Vec::new(),
         function_type_return: None,
@@ -9411,6 +9490,7 @@ fn function_value_from_pointer(
         operator: None,
         default_calling_convention: true,
         defaulted_parameters: 0,
+        omitted_argument_form_of: None,
         cpp_param_names: Vec::new(),
         function_type_params: vec![Some(ParamSignature {
             signature: pointer,
@@ -9604,6 +9684,7 @@ fn template_member_function(
         },
         default_calling_convention: true,
         defaulted_parameters: member.defaulted_parameters,
+        omitted_argument_form_of: None,
         // By input, the receiver's first.
         cpp_param_names: (!is_static)
             .then_some(None)
@@ -10739,17 +10820,17 @@ fn return_type_is_reference(output: &crate::minisyn::ReturnType) -> bool {
 /// there's ambiguity here so won't allow it.
 fn undirected_reference_refusal(
     param_details: &[ArgumentAnalysis],
-    rust_name: &str,
+    cpp_name: &str,
     returns_mutable_reference: bool,
 ) -> Option<ConvertErrorFromCpp> {
     let mut refusal = None;
     let num_input_references = param_details.iter().filter(|pd| pd.has_lifetime).count();
     if num_input_references == 0 {
-        refusal = Some(ConvertErrorFromCpp::NoInputReference(rust_name.to_string()));
+        refusal = Some(ConvertErrorFromCpp::NoInputReference(cpp_name.to_string()));
     }
     if num_input_references > 1 {
         refusal = Some(ConvertErrorFromCpp::MultipleInputReferences(
-            rust_name.to_string(),
+            cpp_name.to_string(),
         ));
     }
     if returns_mutable_reference {
@@ -10759,12 +10840,12 @@ fn undirected_reference_refusal(
             .count();
         if num_input_mutable_references == 0 {
             refusal = Some(ConvertErrorFromCpp::NoMutableInputReference(
-                rust_name.to_string(),
+                cpp_name.to_string(),
             ));
         }
         if num_input_mutable_references > 1 {
             refusal = Some(ConvertErrorFromCpp::MultipleMutableInputReferences(
-                rust_name.to_string(),
+                cpp_name.to_string(),
             ));
         }
     }
@@ -10934,6 +11015,55 @@ fn find_named(
                 .into_iter()
                 .find(|index| named(rust_names, *index))
         })
+}
+
+/// Gives each parameter after the first of a Rust name a numbered one, as
+/// bindgen spells C++'s `type` as `type_`, which another parameter may be
+/// called. Directives find parameters by their C++ names, which stay.
+fn disambiguate_parameter_names(
+    params: &mut Punctuated<FnArg, Comma>,
+    details: &mut [ArgumentAnalysis],
+) {
+    fn ident_of(param: &mut FnArg) -> Option<&mut Ident> {
+        match &mut param.0 {
+            syn::FnArg::Typed(pt) => match &mut *pt.pat {
+                syn::Pat::Ident(pp) => Some(&mut pp.ident),
+                _ => None,
+            },
+            syn::FnArg::Receiver(_) => None,
+        }
+    }
+    let mut taken: HashSet<String> = params
+        .iter_mut()
+        .filter_map(|param| ident_of(param).map(|ident| ident.to_string()))
+        .collect();
+    let mut seen = HashSet::new();
+    for (param, detail) in params.iter_mut().zip(details.iter_mut()) {
+        let Some(ident) = ident_of(param) else {
+            continue;
+        };
+        let name = ident.to_string();
+        if seen.insert(name.clone()) {
+            continue;
+        }
+        let mut n = 1;
+        let mut unique = format!("{name}{n}");
+        while taken.contains(&unique) {
+            n += 1;
+            unique = format!("{name}{n}");
+        }
+        *ident = Ident::new(&unique, ident.span());
+        detail.name = syn::Pat::Ident(syn::PatIdent {
+            attrs: Vec::new(),
+            by_ref: None,
+            mutability: None,
+            ident: ident.clone(),
+            subpat: None,
+        })
+        .into();
+        taken.insert(unique.clone());
+        seen.insert(unique);
+    }
 }
 
 /// The name a directive would have been written with to reach this function,

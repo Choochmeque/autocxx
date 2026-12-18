@@ -130,6 +130,7 @@ fn create_cast(from: &QualifiedName, to: &QualifiedName, mutable: CastMutability
             operator: None,
             default_calling_convention: true,
             defaulted_parameters: 0,
+            omitted_argument_form_of: None,
             cpp_param_names: Vec::new(),
             function_type_params: Vec::new(),
             function_type_return: None,

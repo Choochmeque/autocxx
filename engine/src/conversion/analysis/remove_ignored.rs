@@ -101,19 +101,34 @@ pub fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> ApiVec<Fn
                     // that a chain of items which merely depended on each other
                     // does not bury the original problem.
                     ignored_items.insert(api.name().clone(), reason.clone());
-                    create_ignore_item(
-                        api,
-                        ConvertErrorFromCpp::IgnoredDependent {
+                    // The full function keeps every parameter a form does, so
+                    // it is refused too, and its note gives the reason.
+                    let err = match omitted_argument_form_of(&api) {
+                        Some(full) => ConvertErrorFromCpp::OmittedArgumentFormDependent {
+                            full: full.to_string(),
+                            culprit,
+                        },
+                        None => ConvertErrorFromCpp::IgnoredDependent {
                             deps: ignored_dependents,
                             culprit,
                             reason: Box::new(reason),
                         },
-                    )
+                    };
+                    create_ignore_item(api, err)
                 }
             })
             .collect();
     }
     apis
+}
+
+/// The Rust name of the function `api` is a form of, leaving out arguments
+/// C++ has defaults for, if it is one.
+fn omitted_argument_form_of(api: &Api<FnPhase>) -> Option<&str> {
+    match api {
+        Api::Function { fun, .. } => fun.omitted_argument_form_of.as_deref(),
+        _ => None,
+    }
 }
 
 fn create_ignore_item(api: Api<FnPhase>, err: ConvertErrorFromCpp) -> Api<FnPhase> {

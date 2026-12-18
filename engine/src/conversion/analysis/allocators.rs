@@ -118,6 +118,7 @@ fn create_alloc_and_free(ty_name: &QualifiedName) -> impl Iterator<Item = Api<Po
                     operator: None,
                     default_calling_convention: true,
                     defaulted_parameters: 0,
+                    omitted_argument_form_of: None,
                     cpp_param_names: Vec::new(),
                     function_type_params: Vec::new(),
                     function_type_return: None,

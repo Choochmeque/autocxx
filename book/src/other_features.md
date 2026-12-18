@@ -28,10 +28,11 @@ assert_eq!(ffi::VERSION, b"2.1\0");  // &[u8; 4], with its terminating NUL
 
 * An integer's type comes from its value: `u32` where it fits and is not
   negative, `i32` where it is negative and a 64-bit integer where it needs the
-  width. A suffix such as `u` or `LL` is not looked at, and a value above the
-  largest signed 64-bit integer does not survive: `0xffffffffffffffffULL`
-  arrives as `-1`. Bind a `constexpr` variable for such a value. A character
-  is a `u8`.
+  width. A suffix such as `u` or `LL` is not looked at. A single literal above
+  the largest signed 64-bit integer, such as `0xffffffffffffffffULL`, is a
+  `u64`; an expression whose value is, such as `(1ULL << 63)`, arrives
+  wrapped to a negative `i64`. Bind a `constexpr` variable for such a value. A
+  character is a `u8`.
 * A string is a byte array with a terminating NUL added, so it converts with
   [`CStr::from_bytes_with_nul`](https://doc.rust-lang.org/std/ffi/struct.CStr.html#method.from_bytes_with_nul)
   unless it holds a NUL of its own. A wide string (`L"..."`, `u"..."`) arrives

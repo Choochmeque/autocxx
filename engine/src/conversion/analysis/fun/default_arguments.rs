@@ -1281,6 +1281,7 @@ fn shortened(
     form.cpp_param_names.truncate(keep);
     form.function_type_params.truncate(keep);
     form.defaulted_parameters = 0;
+    form.omitted_argument_form_of = Some(analysis.rust_name.clone());
     form.provenance = Provenance::SynthesizedOther;
     form.synthetic_cpp = Some(body);
     form.doc_attrs

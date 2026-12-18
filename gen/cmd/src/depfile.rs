@@ -50,13 +50,13 @@ impl Depfile {
         let dependency_list = self
             .dependencies
             .iter()
-            .map(|dependency| self.relativize(dependency))
+            .map(|dependency| self.relativize(dependency).and_then(|p| escape(&p)))
             .collect::<std::io::Result<Vec<_>>>()?
             .join(" \\\n  ");
         let outputs = self
             .outputs
             .iter()
-            .map(|output| self.relativize(output))
+            .map(|output| self.relativize(output).and_then(|p| escape(&p)))
             .collect::<std::io::Result<Vec<_>>>()?;
         for output in outputs {
             self.file
@@ -114,9 +114,50 @@ impl Depfile {
             // together. A Windows extended-length prefix would survive into
             // the depfile as `//?/C:/...`, which is better than the panic this
             // replaces without being a spelling every consumer parses.
-            None => Ok(utf8(path.as_os_str())?.replace('\\', "/")),
+            // On Windows only: elsewhere a backslash is part of a file name.
+            None if cfg!(windows) => Ok(utf8(path.as_os_str())?.replace('\\', "/")),
+            None => utf8(path.as_os_str()),
         }
     }
+}
+
+/// Spells `path` as one word of a depfile, as GCC's `-MD` does: a space is
+/// preceded by a backslash and the backslashes before it are doubled, `#` is
+/// preceded by a backslash and `$` is doubled.
+fn escape(path: &str) -> std::io::Result<String> {
+    let mut escaped = String::with_capacity(path.len());
+    let mut backslashes = 0;
+    for c in path.chars() {
+        match c {
+            '\\' => {
+                backslashes += 1;
+                continue;
+            }
+            '\n' | '\r' | '\t' => return Err(unspellable(path, "contains a line break or a tab")),
+            ' ' => escaped.extend(std::iter::repeat_n('\\', 2 * backslashes + 1)),
+            '#' => escaped.extend(std::iter::repeat_n('\\', backslashes + 1)),
+            '$' => {
+                escaped.extend(std::iter::repeat_n('\\', backslashes));
+                escaped.push('$');
+            }
+            _ => escaped.extend(std::iter::repeat_n('\\', backslashes)),
+        }
+        backslashes = 0;
+        escaped.push(c);
+    }
+    // Make reads one before the separating space as escaping it, and one
+    // before the line's end as itself: no spelling suits both.
+    if backslashes > 0 {
+        return Err(unspellable(path, "ends with a backslash"));
+    }
+    Ok(escaped)
+}
+
+fn unspellable(path: &str, why: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("Cannot write the depfile: '{path}' {why}"),
+    )
 }
 
 /// Lexically: a depfile records the paths a build read, not what they point at
@@ -214,5 +255,68 @@ mod tests {
             named_relatively.split_once(": ").unwrap().1,
             named_absolutely
         );
+    }
+
+    fn written(output: &str, dependency: &str) -> std::io::Result<String> {
+        let tmp_dir = tempdir().expect("a temporary directory");
+        let f = tmp_dir.path().join("depfile.d");
+        let mut df = Depfile::new(&f)?;
+        df.add_output(&tmp_dir.path().join(output));
+        df.add_dependency(&tmp_dir.path().join(dependency));
+        df.write()?;
+        let mut contents = String::new();
+        File::open(&f)?.read_to_string(&mut contents)?;
+        Ok(contents)
+    }
+
+    /// Make and Ninja split words at spaces, start a comment at `#` and
+    /// expand `$`.
+    #[test]
+    fn test_special_characters_are_escaped() {
+        assert_eq!(
+            written("out dir/gen#0.cc", "My Headers/$x.h").expect("a depfile"),
+            "out\\ dir/gen\\#0.cc: My\\ Headers/$$x.h\n\n"
+        );
+    }
+
+    /// A backslash run before a space is doubled, so it stays literal; one
+    /// before `#` is kept as it is, as GCC writes it.
+    #[cfg(unix)]
+    #[test]
+    fn test_backslashes_before_escapes_stay_literal() {
+        assert_eq!(
+            written("a\\ b", "c\\#d").expect("a depfile"),
+            "a\\\\\\ b: c\\\\#d\n\n"
+        );
+    }
+
+    /// A backslash run before `$` or before any other character is kept as
+    /// it is.
+    #[cfg(unix)]
+    #[test]
+    fn test_other_backslashes_stay_as_they_are() {
+        assert_eq!(
+            written("a\\b", "c\\$d").expect("a depfile"),
+            "a\\b: c\\$$d\n\n"
+        );
+    }
+
+    /// A trailing backslash reads differently before a space and at the end
+    /// of a line.
+    #[cfg(unix)]
+    #[test]
+    fn test_trailing_backslash_is_an_error() {
+        let err = written("out", "c\\").expect_err("an unspellable path");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    /// Neither Make nor Ninja can spell a newline, carriage return or tab in
+    /// a path.
+    #[test]
+    fn test_unwritable_characters_are_an_error() {
+        for name in ["a\nb", "a\rb", "a\tb"] {
+            let err = written("out", name).expect_err("an unspellable path");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        }
     }
 }

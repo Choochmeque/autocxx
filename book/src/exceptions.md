@@ -1025,6 +1025,11 @@ fn run() -> Result<u32, autocxx::Exception> {
   whatever `throws!` says, as [What a designation covers](#what-a-designation-covers)
   explains, so one which throws terminates the process.
 
+* **Allocation failure in generated container methods**: the container
+  methods and iterators `autocxx` generates are `noexcept`. Where one of them
+  allocates and `std::bad_alloc` is thrown, the process terminates. `throws!`
+  does not change this: it names your C++ functions, not these methods.
+
 * **Virtual methods of a class named in `subclass!`**: `autocxx` forwards these
   through traits whose methods return plain values, so an exception thrown from
   one terminates the process. A wildcard passes over them. Naming one in
