@@ -658,6 +658,26 @@ pub enum ConvertErrorFromCpp {
         /// The base's C++ spelling.
         base: String,
     },
+    #[error("This class inherits {base}'s constructors through a using-declaration, and autocxx binds no constructor that way: only the class's own constructors are bound, the ones it declares and the ones C++ gives it implicitly. Declare the constructors you need in this class, or bind a C++ function of your own which constructs it.")]
+    InheritingConstructors {
+        /// The base's C++ spelling.
+        base: String,
+    },
+    #[error("This class's using-declaration brings in {base}'s member functions of this name, and {base} declares more than one. Which of them a call selects is C++'s overload resolution to decide, so autocxx binds none of them on this class. Call them on a reference to {base} instead, or bind a C++ function of your own which takes this class and calls the one you want.")]
+    UsingDeclaredOverloadSet {
+        /// The base's C++ spelling.
+        base: String,
+    },
+    #[error("This class's using-declaration names a member of {base} which is no member function autocxx binds on this class: a data member, a static member, a member type, an enumerator or a member function template, or a member of a base autocxx did not generate. Use it through {base} instead.")]
+    UsingDeclaredNonFunction {
+        /// The base's C++ spelling.
+        base: String,
+    },
+    #[error("This class's using-declaration names a member of {base} which autocxx does not bind on this class. That is so for a static member, for a member of a base reached more than once and for a name more than one using-declaration brings in, here or in {base}. Use it through {base} instead, or bind a C++ function of your own which takes this class and uses it.")]
+    UsingDeclarationNotFollowed {
+        /// The base's C++ spelling.
+        base: String,
+    },
     #[error("This member function takes a C++23 explicit object parameter (`this Self& self`), which autocxx does not bind: bindgen reports the object parameter as an ordinary one, and a binding made from that would pass the object twice. Bind a C++ function of your own which takes the class and calls the member there.")]
     ExplicitObjectMemberFunction,
     #[error("This member function is declared `volatile`, which autocxx does not bind: bindgen does not report the qualifier, so a binding would treat the member as one which is not `volatile`. Beside an overload of the same name which is not `volatile` it would call that overload instead, and on its own the C++ generated for it may not compile. Bind a C++ function of your own which takes the class and calls the member there.")]

@@ -3081,8 +3081,12 @@ impl<'a> FnAnalyzer<'a> {
     ) -> (ApiVec<FnPrePhase1>, BesideOwnMembers) {
         let mut beside_own_members = BesideOwnMembers::default();
         if self.using_declarations_by_base.is_empty() {
+            beside_own_members.notes = unanswered_using_notes(&apis, &HashSet::new());
             return (apis, beside_own_members);
         }
+        // Each (importer, name) given an import or a note here, so that every
+        // other public using-declaration gets a note of its own afterwards.
+        let mut answered: HashSet<(QualifiedName, String)> = HashSet::new();
 
         // The member functions each class declares for itself, by name.
         let mut declared: HashMap<(QualifiedName, String), Vec<HidingKey>> = HashMap::new();
@@ -3189,6 +3193,7 @@ impl<'a> FnAnalyzer<'a> {
                 {
                     continue;
                 }
+                answered.insert((importer.clone(), imported.name.clone()));
                 let Some(own) = declared.get(&(importer.clone(), cpp_name.clone())) else {
                     let import = import_member_into(importer, imported.visibility, name, fun, None);
                     self.using_declared_bases
@@ -3237,6 +3242,9 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
+        beside_own_members
+            .notes
+            .extend(unanswered_using_notes(&apis, &answered));
         let mut results = apis;
         for (name, fun) in imports {
             self.analyze_and_add(
@@ -10126,6 +10134,132 @@ fn template_member_rust_names(
 /// is absent altogether: it is one C++ hid - a private nested class, say -
 /// whose public members stay callable on a derived object that nothing outside
 /// may cast.
+/// A note for each public using-declaration in a class which brought nothing
+/// into it and which `answered` holds no import or note for: one inheriting
+/// constructors, one naming an overload set, a data member, a static member, a
+/// member type or a member function template, and one the chain of
+/// using-declarations cannot be followed through. A name a `block_functions!`
+/// directive withheld on the base gets none.
+fn unanswered_using_notes(
+    apis: &ApiVec<FnPrePhase1>,
+    answered: &HashSet<(QualifiedName, String)>,
+) -> Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> {
+    let spellings = cpp_spellings_of_classes(apis);
+    let spelling = |class: &QualifiedName| {
+        spellings
+            .get(class)
+            .cloned()
+            .unwrap_or_else(|| class.to_cpp_name())
+    };
+    let mut notes = Vec::new();
+    for api in apis.iter() {
+        let Api::Struct {
+            name: class,
+            analysis: PodAnalysis {
+                using_declarations, ..
+            },
+            ..
+        } = api
+        else {
+            continue;
+        };
+        let class = &class.name;
+        // Two using-declarations of one name in a class get one note.
+        let mut noted = HashSet::new();
+        for using in using_declarations {
+            if !matches!(using.visibility, CppVisibility::Public)
+                || answered.contains(&(class.clone(), using.name.clone()))
+                || !noted.insert(using.name.as_str())
+            {
+                continue;
+            }
+            let base = using
+                .source_scope
+                .as_ref()
+                .map_or_else(|| "its base".to_string(), spelling);
+            // Named after the base, as C++ names what it inherits: the
+            // constructors are synthesized later and take `new` before this.
+            if using.name == class.get_final_item() {
+                let inherited = using
+                    .source_scope
+                    .as_ref()
+                    .map_or(using.name.as_str(), QualifiedName::get_final_item);
+                notes.push((
+                    class.clone(),
+                    inherited.to_string(),
+                    CppOriginalName::from_data_member_name(inherited),
+                    ConvertErrorFromCpp::InheritingConstructors { base },
+                ));
+                continue;
+            }
+            let mut members = 0usize;
+            let mut blocked = false;
+            // The first member's own names, which an operator's note needs:
+            // its C++ spelling is no identifier.
+            let mut first = None;
+            for api in apis.iter() {
+                if let Api::Function {
+                    name,
+                    fun,
+                    analysis:
+                        FnAnalysis {
+                            kind: FnKind::Method { impl_for, .. },
+                            ignore_reason,
+                            ..
+                        },
+                } = api
+                {
+                    if Some(impl_for) == using.source_scope.as_ref()
+                        && using_declaration_names(&using.name, name, fun)
+                    {
+                        members += 1;
+                        first = first.or_else(|| {
+                            name.cpp_name_if_present().map(|cpp_name| {
+                                (name.name.get_final_item().to_string(), cpp_name.clone())
+                            })
+                        });
+                        blocked |= matches!(
+                            ignore_reason,
+                            Err(ConvertErrorWithContext(
+                                ConvertErrorFromCpp::FunctionBlocked,
+                                _
+                            ))
+                        );
+                    }
+                }
+            }
+            // The base takes the name by a using-declaration of its own, which
+            // the chain could not be followed through.
+            let chained = apis.iter().any(|api| {
+                matches!(
+                    api,
+                    Api::Struct {
+                        name,
+                        analysis: PodAnalysis { using_declarations, .. },
+                        ..
+                    } if Some(&name.name) == using.source_scope.as_ref()
+                        && using_declarations.iter().any(|own| own.name == using.name)
+                )
+            });
+            let err = match members {
+                _ if blocked => continue,
+                _ if chained => ConvertErrorFromCpp::UsingDeclarationNotFollowed { base },
+                0 => ConvertErrorFromCpp::UsingDeclaredNonFunction { base },
+                1 => ConvertErrorFromCpp::UsingDeclarationNotFollowed { base },
+                _ => ConvertErrorFromCpp::UsingDeclaredOverloadSet { base },
+            };
+            let (ident, cpp_name) = first.unwrap_or_else(|| {
+                (
+                    using.name.clone(),
+                    CppOriginalName::from_data_member_name(&using.name),
+                )
+            });
+            notes.push((class.clone(), ident, cpp_name, err));
+        }
+    }
+    notes
+}
+
 fn cpp_spellings_of_classes<P: AnalysisPhase>(apis: &ApiVec<P>) -> HashMap<&QualifiedName, String> {
     apis.iter()
         .filter_map(|api| match api {

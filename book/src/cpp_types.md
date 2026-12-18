@@ -1352,6 +1352,13 @@ being no cast to a private base to make. A chain of them, `using Mid::foo;`
 naming a class which took `foo` by `using Base::foo;` itself, is followed to
 `Base`, unless a class on the way declares a `foo` of its own beside it.
 
+A public using-declaration which binds nothing on the class leaves a note in its
+place, a method named after what it names: one inheriting constructors
+(`using Base::Base;`), one naming a member function the base overloads or a
+static member, a data member, a member type or a member function template. The
+class gets only its own constructors, the ones it declares and the ones C++
+gives it implicitly.
+
 A class whose base is an instantiation of a class template, such as
 `class B : public S<A>`, binds its own members and any constructor it writes
 out in the C++ source. What it inherits from `S<A>` is bound only once an
