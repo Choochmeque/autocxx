@@ -4864,7 +4864,8 @@ impl<'a> RsCodeGenerator<'a> {
         layout_assertions: &HashMap<QualifiedName, LayoutAssertion>,
     ) {
         for (name, assertion) in layout_assertions {
-            if !assertion.assert_rust || assertion.fields.is_empty() {
+            if !assertion.assert_rust || (assertion.fields.is_empty() && assertion.bases.is_empty())
+            {
                 continue;
             }
             let id = name.get_final_ident();
@@ -4882,6 +4883,23 @@ impl<'a> RsCodeGenerator<'a> {
                 .filter_map(|field| field.ident.as_ref().map(ToString::to_string))
                 .collect();
             let cpp_name = name.to_cpp_name();
+            let base_checks = assertion
+                .bases
+                .iter()
+                .filter(|base| field_names.contains(&base.rust_name))
+                .map(|base| {
+                    let rust_field = make_ident(&base.rust_name);
+                    let base_name = base.base.to_cpp_name();
+                    let offset = base.offset;
+                    quote! {
+                        autocxx::layout::assert_base_offset(
+                            #cpp_name,
+                            #base_name,
+                            ::core::mem::offset_of!(#id, #rust_field),
+                            #offset,
+                        );
+                    }
+                });
             let checks: Vec<_> = assertion
                 .fields
                 .iter()
@@ -4899,6 +4917,7 @@ impl<'a> RsCodeGenerator<'a> {
                         );
                     }
                 })
+                .chain(base_checks)
                 .collect();
             if !checks.is_empty() {
                 items.push(Item::Verbatim(quote! {
