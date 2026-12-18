@@ -25,6 +25,19 @@ coverage:
         # anything worse: the base is recomputed without the removed lines.
         removed_code_behavior: adjust_base
         only_pulls: true
+        # The runtime crate has its own status below.
+        paths:
+          - "!src/"
+      # The runtime crate, measured by the workspace's own tests: most of it
+      # runs inside the integration suite's fixture programs, which are not
+      # instrumented.
+      runtime:
+        target: auto
+        threshold: 0.02%
+        removed_code_behavior: adjust_base
+        only_pulls: true
+        paths:
+          - "src/"
     patch:
       default:
         target: auto
@@ -55,9 +68,7 @@ comment:
 ignore:
   # The vendored bindgen and generated code are not ours to measure.
   - "engine/third_party/"
-  # The runtime crate runs mostly inside fixture programs, which are not
-  # instrumented, and a proc macro runs inside rustc.
-  - "src/"
+  # A proc macro runs inside rustc.
   - "macro/"
   # Test harnesses, examples and tooling.
   - "integration-tests/"
