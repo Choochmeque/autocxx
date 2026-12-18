@@ -8,7 +8,10 @@
 
 //! Class template instantiations in the positions a signature can name them.
 
-use crate::code_checkers::{make_checks, make_string_finder};
+use crate::builder_modifiers::make_cpp17_adder;
+use crate::code_checkers::{
+    make_checks, make_checks_without_building, make_string_absence_finder, make_string_finder,
+};
 use autocxx_integration_tests::{run_test_ex, run_test_expect_fail_with_errors_ex};
 use indoc::indoc;
 use quote::quote;
@@ -143,6 +146,59 @@ fn test_vector_of_set_binds() {
         },
         None,
         None,
+        None,
+    );
+}
+
+const STD_ARRAY_USES: &str = indoc! {"
+    #include <array>
+    inline const std::array<int, 3>& tg_g1() { static std::array<int, 3> a{{1, 2, 3}}; return a; }
+    inline std::array<int, 3> tg_g2() { return {{4, 5, 6}}; }
+    inline int tg_g3(const std::array<int, 3>& a) { return a[0] + a[2]; }
+"};
+
+/// A `std::array` instantiation binds as a Rust array under `generate!`.
+#[test]
+fn test_std_array_binds_under_generate() {
+    run_test_ex(
+        "",
+        STD_ARRAY_USES,
+        quote! {
+            assert_eq!(ffi::tg_g3(unsafe { ffi::tg_g1() }), autocxx::c_int(4));
+            assert_eq!(ffi::tg_g2()[1], autocxx::c_int(5));
+        },
+        quote! {
+            generate!("tg_g1")
+            generate!("tg_g2")
+            generate!("tg_g3")
+        },
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// Under `generate_all!` the same functions bind, with no note refusing any.
+#[test]
+fn test_std_array_binds_under_generate_all() {
+    run_test_ex(
+        "",
+        STD_ARRAY_USES,
+        quote! {},
+        quote! { generate_all!() },
+        make_cpp17_adder(),
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "tg_g1".to_string(),
+                "tg_g2".to_string(),
+                "tg_g3".to_string(),
+            ]),
+            make_string_absence_finder(vec![
+                "pub struct tg_g1 ;".to_string(),
+                "pub struct tg_g2 ;".to_string(),
+                "pub struct tg_g3 ;".to_string(),
+            ]),
+        ])),
         None,
     );
 }
