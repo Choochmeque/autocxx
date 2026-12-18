@@ -81,7 +81,7 @@ use crate::cpp_operators::{
     OperatorRefusal, OperatorWithheld,
 };
 use crate::vendored_bindgen::callbacks::{
-    ComparisonOperator, ExceptionSpecification, UngeneratedOperatorReason,
+    ComparisonOperator, ExceptionSpecification, InstantiationKind, UngeneratedOperatorReason,
     UngeneratedOverloadedOperator,
 };
 use autocxx_parser::{
@@ -131,7 +131,7 @@ use self::{
 };
 
 use super::{
-    abstract_types::InstantiationPureVirtual,
+    abstract_types::InstantiationVirtual,
     depth_first::HasFieldsAndBases,
     doc_label::make_doc_attrs,
     pod::{pod_safe_types, PodAnalysis, PodPhase},
@@ -455,6 +455,10 @@ pub struct SubclassAnalysis {
     /// implementation which no `override_inherited!` directive names, and so
     /// stay C++'s.
     pub(crate) inherited_virtuals_left_out: Vec<String>,
+    /// The virtual methods of the superclass, its own or inherited, which
+    /// no Rust subclass may override and which the superclass implements, by
+    /// Rust name, each with why. Pure virtual ones refuse the subclass instead.
+    pub(crate) virtuals_not_overridable: Vec<(String, ConvertErrorFromCpp)>,
 }
 
 /// A generated override of a pure virtual method.
@@ -583,7 +587,7 @@ pub struct PublicConstructors {
     /// one of a class template instantiation among its bases with no override
     /// found. Filled in by
     /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
-    pub(crate) abstract_through_instantiation: Option<InstantiationPureVirtual>,
+    pub(crate) abstract_through_instantiation: Option<InstantiationVirtual>,
     /// Whether the class has virtual functions, a public destructor and no
     /// virtual destructor found for it, and Rust may come to own an object
     /// of a derived class through it: a derived class has an upcast to it,
@@ -739,6 +743,9 @@ pub struct FnAnalyzer<'a> {
     /// For each superclass, why an `override_inherited!` directive naming it
     /// cannot be obeyed.
     override_inherited_refusals: HashMap<QualifiedName, ConvertErrorFromCpp>,
+    /// For each superclass, its implemented virtual methods no Rust subclass
+    /// may override: see [`SubclassAnalysis::virtuals_not_overridable`].
+    virtuals_not_overridable: HashMap<QualifiedName, Vec<(String, ConvertErrorFromCpp)>>,
     /// For each superclass, the `override_inherited!` directives obeyed, with
     /// the items made for each.
     override_inherited_grants: HashMap<QualifiedName, Vec<override_inherited::Grant>>,
@@ -993,6 +1000,7 @@ impl<'a> FnAnalyzer<'a> {
             inherited_override_refusals: HashMap::new(),
             inherited_virtual_overrides: HashMap::new(),
             override_inherited_refusals: HashMap::new(),
+            virtuals_not_overridable: HashMap::new(),
             override_inherited_grants: HashMap::new(),
             inherited_virtuals_left_out: HashMap::new(),
             closure_holders: HashMap::new(),
@@ -2471,6 +2479,11 @@ impl<'a> FnAnalyzer<'a> {
                             .flatten()
                             .cloned()
                             .collect(),
+                        virtuals_not_overridable: self
+                            .virtuals_not_overridable
+                            .get(&superclass)
+                            .cloned()
+                            .unwrap_or_default(),
                     },
                     superclass,
                 })))
@@ -2543,6 +2556,24 @@ impl<'a> FnAnalyzer<'a> {
             self.unoverridable_pure_virtuals
                 .entry(sup.clone())
                 .or_insert(unoverridable);
+        }
+        if let (
+            FnKind::Method {
+                impl_for: sup,
+                method_kind: MethodKind::Virtual(_),
+                ..
+            },
+            Some(err),
+        ) = (&analysis.kind, &override_refusal)
+        {
+            if !withheld_from_subclasses(&analysis)
+                && self.subclasses_by_superclass(sup).next().is_some()
+            {
+                self.virtuals_not_overridable
+                    .entry(sup.clone())
+                    .or_default()
+                    .push((analysis.rust_name.clone(), err.clone()));
+            }
         }
         let subclass_source = match &analysis.kind {
             FnKind::Method {
@@ -2865,13 +2896,21 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 }
                 if !is_pure && !requested {
-                    if !fun.is_final
-                        && matches!(&found.lookup, MemberLookup::Found(found) if found == base)
-                    {
-                        self.inherited_virtuals_left_out
-                            .entry(superclass.clone())
-                            .or_default()
-                            .insert(cpp_name.clone());
+                    if matches!(&found.lookup, MemberLookup::Found(found) if found == base) {
+                        if fun.is_final {
+                            self.virtuals_not_overridable
+                                .entry(superclass.clone())
+                                .or_default()
+                                .push((
+                                    analysis.rust_name.clone(),
+                                    ConvertErrorFromCpp::OverrideInheritedFinal(base.to_cpp_name()),
+                                ));
+                        } else {
+                            self.inherited_virtuals_left_out
+                                .entry(superclass.clone())
+                                .or_default()
+                                .insert(cpp_name.clone());
+                        }
                     }
                     continue;
                 }
@@ -2932,9 +2971,18 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
         }
-        let (refusals, grants) = requests.settle(|superclass, method| {
-            Self::unanswered_request(&lookup, &apis, superclass, method)
-        });
+        let (refusals, grants) =
+            requests.settle(|superclass, method| {
+                match Self::unanswered_request(&lookup, &apis, superclass, method) {
+                    override_inherited::Unanswered::Ambiguous => {
+                        self.instantiation_declaring(superclass, method).map_or(
+                            override_inherited::Unanswered::Ambiguous,
+                            override_inherited::Unanswered::ThroughInstantiation,
+                        )
+                    }
+                    unanswered => unanswered,
+                }
+            });
         self.override_inherited_refusals = refusals;
         self.override_inherited_grants = grants;
         apis.extend(results.into_iter());
@@ -3004,6 +3052,36 @@ impl<'a> FnAnalyzer<'a> {
             }
         };
         Some(refusal.map_or(Ok(()), Err))
+    }
+
+    /// How C++ spells a class template instantiation among the bases of
+    /// `superclass`, or of a class it derives from, whose template declares a
+    /// virtual member `method`.
+    fn instantiation_declaring(&self, superclass: &QualifiedName, method: &str) -> Option<String> {
+        self.ancestry
+            .iter()
+            .filter(|(class, ancestry)| {
+                ancestry.has_unnamed_base
+                    && (*class == superclass || reached_at_all(&self.ancestry, superclass, class))
+            })
+            .filter_map(|(class, _)| self.parse_callback_results.get_bases(class))
+            .flat_map(|bases| &bases.instantiations)
+            .filter(|base| matches!(base.kind, InstantiationKind::Implicit))
+            .find_map(|base| {
+                let template = base.template.as_ref()?;
+                self.parse_callback_results
+                    .template_member_functions(template)
+                    .iter()
+                    .any(|member| {
+                        member.name == method
+                            && matches!(member.kind, CppMethodKind::Virtual { .. })
+                    })
+                    .then(|| {
+                        base.spelling
+                            .clone()
+                            .unwrap_or_else(|| template.to_cpp_name())
+                    })
+            })
     }
 
     /// What C++ name lookup in `superclass` finds for `method`, an
@@ -3638,6 +3716,33 @@ impl<'a> FnAnalyzer<'a> {
                 // subobject sitting behind a private one. And the name has to
                 // resolve to the base.
                 if !inherits_name(derived, base, &cpp_name) {
+                    // A diamond: lookup finds the one class, and C++ the call
+                    // ambiguous between its subobjects.
+                    let several = derived != base
+                        && ancestor_subobjects(&self.ancestry, derived, base, Inheritance::Any)
+                            .is_some_and(|subobjects| subobjects > 1)
+                        && matches!(
+                            look_up_member(
+                                &self.ancestry,
+                                &declared_names,
+                                &flat_scope,
+                                derived,
+                                &cpp_name
+                            ),
+                            MemberLookup::Found(found) if found == *base
+                        );
+                    if let (true, Some(original)) = (several, name.cpp_name_if_present()) {
+                        if noted.insert((derived.clone(), original.clone())) {
+                            declined_notes.push((
+                                derived.clone(),
+                                name.name.get_final_item().to_string(),
+                                original.clone(),
+                                ConvertErrorFromCpp::InheritedFromSeveralSubobjects {
+                                    base: base_cpp_spelling.clone(),
+                                },
+                            ));
+                        }
+                    }
                     continue;
                 }
                 // Not imported: bindgen names every conversion function alike,
@@ -9394,25 +9499,36 @@ pub fn smart_pointer_bridged_by_value(ty: &Type) -> bool {
 /// base list does not answer whether `ancestor` is a base at all; and one
 /// subobject is what says the member can be called through `derived`, because
 /// two are two base subobjects and C++ rejects the conversion between them.
-/// Paths count as one subobject where they meet at a base inherited
-/// virtually, which C++ shares between every path reaching it.
-///
-/// `false` where a class on the way has a base bindgen could not name - a
-/// template instantiation, which it announces through no callback. Such a base
-/// may lead to `ancestor` too, so a count taken without it would be an
-/// undercount rather than an answer.
 fn reached_exactly_once(
     ancestry: &HashMap<QualifiedName, Ancestry>,
     derived: &QualifiedName,
     ancestor: &QualifiedName,
     inheritance: Inheritance,
 ) -> bool {
+    ancestor_subobjects(ancestry, derived, ancestor, inheritance) == Some(1)
+}
+
+/// How many `ancestor` base subobjects `derived` holds reached through the
+/// bases `inheritance` allows, counting no further than two. Paths count as
+/// one subobject where they meet at a base inherited virtually, which C++
+/// shares between every path reaching it.
+///
+/// `None` where a class on the way has a base bindgen could not name - a
+/// template instantiation, which it announces through no callback. Such a base
+/// may lead to `ancestor` too, so a count taken without it would be an
+/// undercount rather than an answer.
+fn ancestor_subobjects(
+    ancestry: &HashMap<QualifiedName, Ancestry>,
+    derived: &QualifiedName,
+    ancestor: &QualifiedName,
+    inheritance: Inheritance,
+) -> Option<usize> {
     /// A base subobject: the base inherited virtually which it is or sits in,
     /// or else `derived`, then the bases inherited non-virtually down to it.
     type Subobject = Vec<QualifiedName>;
 
-    /// Gathers the `ancestor` subobjects at or above `here`, `false` once
-    /// there is more than one or one cannot be counted.
+    /// Gathers the `ancestor` subobjects at or above `here`, stopping at two;
+    /// `false` where one cannot be counted.
     // C++ forbids an inheritance cycle, but this graph is what bindgen
     // reported rather than the compiler's own, so bound the walk by the number
     // of classes there are: no path can be longer than that.
@@ -9432,26 +9548,25 @@ fn reached_exactly_once(
             return false;
         }
         for base in here.bases(inheritance) {
+            if found.len() > 1 {
+                break;
+            }
             let mut through = if here.virtual_bases.contains(base) {
                 Vec::new()
             } else {
                 subobject.clone()
             };
             through.push(base.clone());
-            let usable = if base == ancestor {
+            if base == ancestor {
                 found.insert(through);
-                found.len() == 1
-            } else {
-                walk(
-                    ancestry,
-                    (base, &through),
-                    ancestor,
-                    inheritance,
-                    depth - 1,
-                    found,
-                )
-            };
-            if !usable {
+            } else if !walk(
+                ancestry,
+                (base, &through),
+                ancestor,
+                inheritance,
+                depth - 1,
+                found,
+            ) {
                 return false;
             }
         }
@@ -9465,7 +9580,8 @@ fn reached_exactly_once(
         inheritance,
         ancestry.len(),
         &mut found,
-    ) && found.len() == 1
+    )
+    .then_some(found.len())
 }
 
 /// What C++ member name lookup finds for one name in one class.
