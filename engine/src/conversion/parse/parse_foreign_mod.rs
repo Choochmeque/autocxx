@@ -36,7 +36,6 @@ use syn::{
     MetaNameValue, PathArguments, Stmt, Type, TypePath,
 };
 
-use super::parse_bindgen::api_name;
 use super::ref_qualifier::CppRefQualifier;
 use super::static_members::static_member_api;
 
@@ -141,7 +140,7 @@ impl<'a> ParseForeignMod<'a> {
                     output: item.sig.output.clone().into(),
                     vis: item.vis.clone().into(),
                     virtualness: self.parse_callback_results.get_virtualness(&qn),
-                    cpp_vis: self.parse_callback_results.get_cpp_visibility(&qn),
+                    cpp_vis: self.parse_callback_results.get_fn_cpp_visibility(&qn),
                     special_member: self.parse_callback_results.special_member_kind(&qn),
                     method_kind: self.parse_callback_results.get_method_kind(&qn),
                     original_name: self.parse_callback_results.get_fn_original_name(&qn),
@@ -203,7 +202,9 @@ impl<'a> ParseForeignMod<'a> {
                             )
                         })?;
                 self.statics.push(UnanalyzedApi::Static {
-                    name: api_name(&self.ns, item.ident.clone(), self.parse_callback_results),
+                    // Not `api_name`: what bindgen reported of a type or function
+                    // the variable's name is shared with is no fact of it.
+                    name: ApiName::new(&self.ns, item.ident.clone().into()),
                     cpp_ty,
                     name_is_cpp_name: cpp_name_is_the_rust_ident(
                         &item.attrs,

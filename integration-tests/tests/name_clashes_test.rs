@@ -6,8 +6,8 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Items whose names coincide with names bindgen uses for something else:
-//! helper methods and base-class fields.
+//! Items whose names coincide with names bindgen or autocxx use for something
+//! else: helper methods, base-class fields and flattened nested types.
 
 use autocxx_integration_tests::{
     directives_from_lists, make_msvc_warning_scope, run_test, run_test_ex, BuilderModifier,
@@ -279,5 +279,94 @@ fn test_base_and_member_named_as_base_field() {
         },
         &["read"],
         &["D", "B"],
+    );
+}
+
+/// `Outer::Inner` is flattened to `Outer_Inner`, which a function also has.
+/// The type keeps its C++ name; the function yields the Rust name to it, as
+/// any function sharing a type's name does.
+fn run_nested_type_and_function(hdr: &str) {
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::take(ffi::Outer_Inner { a: 3 }), autocxx::c_int(3));
+        },
+        &["take", "Outer_Inner"],
+        &["Outer_Inner"],
+    );
+}
+
+#[test]
+fn test_nested_type_then_function_of_its_flattened_name() {
+    run_nested_type_and_function(indoc! {"
+        struct Outer { struct Inner { int a; }; };
+        inline int Outer_Inner(int x) { return x + 1; }
+        inline int take(Outer::Inner i) { return i.a; }
+    "});
+}
+
+#[test]
+fn test_function_then_nested_type_of_its_name() {
+    run_nested_type_and_function(indoc! {"
+        inline int Outer_Inner(int x) { return x + 1; }
+        struct Outer { struct Inner { int a; }; };
+        inline int take(Outer::Inner i) { return i.a; }
+    "});
+}
+
+#[test]
+fn test_nested_type_and_function_in_a_namespace() {
+    let hdr = indoc! {"
+        namespace n {
+        struct Outer { struct Inner { int a; }; };
+        inline int Outer_Inner(int x) { return x + 1; }
+        inline int take(Outer::Inner i) { return i.a; }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::n::take(ffi::n::Outer_Inner { a: 3 }), autocxx::c_int(3));
+        },
+        &["n::take", "n::Outer_Inner"],
+        &["n::Outer_Inner"],
+    );
+}
+
+#[test]
+fn test_nested_enum_and_function_of_its_flattened_name() {
+    let hdr = indoc! {"
+        struct Outer { enum class Inner { A, B }; };
+        inline int Outer_Inner(int x) { return x + 1; }
+        inline int take(Outer::Inner i) { return i == Outer::Inner::B ? 2 : 1; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::take(ffi::Outer_Inner::B), autocxx::c_int(2));
+        },
+        &["take", "Outer_Inner"],
+        &[],
+    );
+}
+
+/// A class whose name ends as autocxx's rename of every function does.
+#[test]
+fn test_class_named_with_the_function_rename_suffix() {
+    let hdr = indoc! {"
+        struct Widget_bindgen_original { int a; };
+        inline int take(Widget_bindgen_original w) { return w.a; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::take(ffi::Widget_bindgen_original { a: 6 }), autocxx::c_int(6));
+        },
+        &["take"],
+        &["Widget_bindgen_original"],
     );
 }
