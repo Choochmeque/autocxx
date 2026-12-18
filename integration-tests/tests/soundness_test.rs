@@ -163,6 +163,67 @@ fn test_signed_rust_enum_bitfield_reads_negative_values() {
     );
 }
 
+const WCHAR_BITFIELD_HDR: &str = indoc! {"
+    #include <cstdint>
+    enum class Glyph : wchar_t { Low = 1, High = 3 };
+    struct Text {
+        wchar_t c : 4;
+        Glyph g : 2;
+        int32_t pad;
+    };
+    inline Text make_text(int32_t c, uint32_t g) {
+        Text t;
+        t.c = static_cast<wchar_t>(c);
+        t.g = static_cast<Glyph>(g);
+        t.pad = 0;
+        return t;
+    }
+    inline uint32_t c_of(const Text& t) { return static_cast<uint32_t>(t.c); }
+    inline uint32_t g_of(const Text& t) { return static_cast<uint32_t>(t.g); }
+"};
+
+/// Reads the two bitfields of `Text` holding -1 and `Glyph::High`, and
+/// checks them against what C++ reads and against `expected`.
+fn wchar_bitfield_check(expected: u32) -> proc_macro2::TokenStream {
+    quote! {
+        let text = ffi::make_text(-1, 3);
+        assert_eq!(text.c().0 as u32, ffi::c_of(&text));
+        assert_eq!(text.g().0 .0 as u32, ffi::g_of(&text));
+        assert_eq!(ffi::c_of(&text), #expected);
+        assert_eq!(ffi::g_of(&text), if #expected == 15 { 3 } else { #expected });
+    }
+}
+
+/// `wchar_t` is signed or unsigned as the target says, and a `wchar_t`
+/// bitfield, or one of an enum based on `wchar_t`, reads as C++ reads it:
+/// sign-extended where `wchar_t` is signed - x86-64 Linux, macOS - so -1
+/// reads back as -1, and zero-extended where it is not - Windows, where it is
+/// an unsigned 16-bit integer, and Arm outside Apple, NetBSD and OpenBSD - so
+/// the same four bits read back as 15. The targets are those of
+/// `autocxx::wchar_t`.
+#[test]
+fn test_wchar_bitfields_read_with_the_target_signedness() {
+    let unsigned = cfg!(any(
+        windows,
+        target_os = "cygwin",
+        target_os = "uefi",
+        target_os = "aix",
+        all(
+            any(target_arch = "arm", target_arch = "aarch64"),
+            not(target_vendor = "apple"),
+            not(any(target_os = "netbsd", target_os = "openbsd"))
+        )
+    ));
+    let expected: u32 = if unsigned { 15 } else { u32::MAX };
+    run_test(
+        "",
+        WCHAR_BITFIELD_HDR,
+        wchar_bitfield_check(expected),
+        &["make_text", "c_of", "g_of"],
+        &["Text"],
+    );
+}
+
 /// A narrow bitfield of a 128-bit type extends like any other. MSVC has no
 /// 128-bit integer.
 #[cfg(not(windows))]
