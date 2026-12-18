@@ -11,7 +11,7 @@
 //! Every test here is named `test_sync_subclass_*`, which is how the
 //! ThreadSanitizer job picks them out.
 
-use crate::code_checkers::{make_checks, CppMatcher};
+use crate::code_checkers::{make_checks, make_string_finder, CppMatcher};
 use autocxx_integration_tests::{
     do_run_test, do_run_test_manual, run_test_ex, run_test_expect_fail_with_errors_ex, CodeChecker,
 };
@@ -630,6 +630,126 @@ fn test_sync_subclass_fallible_constructors() {
     );
 }
 
+/// A `throws!` directive naming the peer's constructor, for a superclass whose
+/// constructor takes no arguments: autocxx writes no
+/// `CppPeerConstructorSync` impl and says so on the peer, and the author's
+/// impl makes subclasses which C++ calls from several threads.
+#[test]
+fn test_sync_subclass_fallible_default_constructor() {
+    let cxx = indoc! {"
+        static std::atomic<bool> fx_armed(false);
+        void fx_arm() { fx_armed.store(true); }
+        void fx_disarm() { fx_armed.store(false); }
+        fx_Touchy::fx_Touchy() {
+            if (fx_armed.load()) throw std::runtime_error(\"fx superclass objected\");
+        }
+    "};
+    let hdr = indoc! {"
+        #include <atomic>
+        #include <cstdint>
+        #include <stdexcept>
+        #include <thread>
+        #include <vector>
+        void fx_arm();
+        void fx_disarm();
+        class fx_Touchy {
+        public:
+            fx_Touchy();
+            virtual ~fx_Touchy() {}
+            virtual uint32_t foo() const = 0;
+        };
+        // Adds up what `foo` returns, called once from each of `threads`
+        // threads at once.
+        inline uint32_t fx_foo_from_threads(const fx_Touchy& t, uint32_t threads) {
+            std::atomic<uint32_t> total(0u);
+            std::vector<std::thread> workers;
+            for (uint32_t i = 0u; i < threads; ++i) {
+                workers.emplace_back([&t, &total]() { total.fetch_add(t.foo()); });
+            }
+            for (std::thread& w : workers) {
+                w.join();
+            }
+            return total.load();
+        }
+    "};
+    let note = [
+        "autocxx has not written a `CppPeerConstructorSync` implementation for this subclass, \
+         because a `throws!` directive names `TouchySubCpp`'s constructor",
+        "Write the `unsafe impl`, with `try_make_peer` calling `TouchySubCpp::new`",
+    ];
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            ffi::fx_disarm();
+            let sub = TouchySub::try_new_rust_owned(TouchySub::default())
+                .ok()
+                .expect("the superclass constructor was disarmed");
+            assert_eq!(ffi::fx_foo_from_threads((*sub).as_ref(), 4), 28);
+            assert_eq!(sub.calls.load(Ordering::SeqCst), 4);
+            let cpp_owned = TouchySub::as_fx_Touchy_unique_ptr(
+                TouchySub::try_new_cpp_owned(TouchySub::default())
+                    .ok()
+                    .expect("the superclass constructor was disarmed"),
+            );
+            assert_eq!(ffi::fx_foo_from_threads(&cpp_owned, 2), 14);
+            ffi::fx_arm();
+            let err = TouchySub::try_new_rust_owned(TouchySub::default())
+                .err()
+                .expect("the superclass constructor threw");
+            assert_eq!(err.what(), "fx superclass objected");
+            ffi::fx_disarm();
+        },
+        quote! {
+            subclass!("fx_Touchy", TouchySub, sync)
+            generate!("fx_arm")
+            generate!("fx_disarm")
+            generate!("fx_foo_from_threads")
+            throws!("TouchySubCpp::TouchySubCpp")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(
+            note.iter().map(ToString::to_string).collect(),
+        )])),
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            use ffi::fx_Touchy_sync_methods;
+            use std::sync::atomic::{AtomicU32, Ordering};
+
+            #[autocxx::subclass::subclass(sync)]
+            #[derive(Default)]
+            pub struct TouchySub {
+                calls: AtomicU32,
+            }
+
+            impl fx_Touchy_sync_methods for TouchySub {
+                fn foo(&self) -> u32 {
+                    self.calls.fetch_add(1, Ordering::SeqCst);
+                    7
+                }
+            }
+
+            // SAFETY: returns the peer made with `peer_holder`.
+            unsafe impl CppPeerConstructorSync<ffi::TouchySubCpp> for TouchySub {
+                fn make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolderSync<Self>,
+                ) -> cxx::UniquePtr<ffi::TouchySubCpp> {
+                    self.try_make_peer(peer_holder)
+                        .expect("the superclass constructor threw")
+                }
+
+                fn try_make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolderSync<Self>,
+                ) -> Result<cxx::UniquePtr<ffi::TouchySubCpp>, autocxx::Exception> {
+                    ffi::TouchySubCpp::new(peer_holder)
+                }
+            }
+        }),
+    );
+}
+
 /// Under the policy which makes every function unsafe, the traits' items are
 /// unsafe too.
 #[test]
@@ -738,6 +858,119 @@ fn test_sync_subclass_references_wrapped() {
             impl fx_Gauge_sync_methods for MyGauge {
                 fn bump(&self, v: u32) -> u32 {
                     fx_Gauge_sync_supers::bump_super(self, v) + 100
+                }
+            }
+        }),
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .expect("the test failed");
+}
+
+/// Under the policy which wraps references, the `_super` helpers and the
+/// superclass's own `sync` traits work from several threads at once, called
+/// both by C++ and by Rust.
+#[test]
+fn test_sync_subclass_references_wrapped_across_threads() {
+    if !rustversion::cfg!(nightly) {
+        // "unsafe_references_wrapped" requires arbitrary_self_types, which
+        // requires nightly.
+        return;
+    }
+    let hdr = indoc! {"
+        #include <atomic>
+        #include <cstdint>
+        #include <thread>
+        #include <vector>
+        class fx_Gauge {
+        public:
+            fx_Gauge() {}
+            fx_Gauge(const fx_Gauge&) = delete;
+            fx_Gauge& operator=(const fx_Gauge&) = delete;
+            virtual ~fx_Gauge() {}
+            virtual uint32_t read() const { return bumps.load(); }
+            virtual uint32_t bump(uint32_t v) { return bumps.fetch_add(v) + v; }
+        private:
+            std::atomic<uint32_t> bumps{0u};
+        };
+        // Bumps `g` by one and reads it, `calls` times from each of
+        // `threads` threads at once, then reads it again. A read which is
+        // not a multiple of ten adds a million.
+        inline uint32_t fx_bump_from_threads(const fx_Gauge& g, uint32_t threads, uint32_t calls) {
+            fx_Gauge* target = const_cast<fx_Gauge*>(&g);
+            std::atomic<uint32_t> odd(0u);
+            std::vector<std::thread> workers;
+            for (uint32_t t = 0u; t < threads; ++t) {
+                workers.emplace_back([target, &odd, calls]() {
+                    for (uint32_t i = 0u; i < calls; ++i) {
+                        target->bump(1u);
+                        if (target->read() % 10u != 0u) {
+                            odd.fetch_add(1000000u);
+                        }
+                    }
+                });
+            }
+            for (std::thread& w : workers) {
+                w.join();
+            }
+            return odd.load() + g.read();
+        }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let gauge = MyGauge::new_rust_owned(MyGauge {
+                bumps: AtomicU32::new(0),
+                cpp_peer: Default::default(),
+            });
+            let sup: &ffi::fx_Gauge = (*gauge).as_ref();
+            // C++'s calls reach `MyGauge`, whose `read` scales by ten.
+            assert_eq!(ffi::fx_bump_from_threads(autocxx::CppRef::from_ptr(sup), 4, 100), 4000);
+            // Through the superclass's own `sync` traits, from Rust threads.
+            let workers: Vec<_> = (0..4)
+                .map(|_| {
+                    let gauge = std::sync::Arc::clone(&gauge);
+                    std::thread::spawn(move || {
+                        let sup: &ffi::fx_Gauge = (*gauge).as_ref();
+                        for _ in 0..100 {
+                            fx_Gauge_sync_methods::bump(sup, 1);
+                            assert_eq!(fx_Gauge_sync_methods::read(sup) % 10, 0);
+                        }
+                    })
+                })
+                .collect();
+            for worker in workers {
+                worker.join().expect("worker");
+            }
+            assert_eq!(fx_Gauge_sync_methods::read(sup), 8000);
+            assert_eq!(gauge.bumps.load(Ordering::SeqCst), 800);
+        },
+        quote! {
+            generate!("fx_bump_from_threads")
+            subclass!("fx_Gauge", MyGauge, sync)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            use ffi::{fx_Gauge_sync_methods, fx_Gauge_sync_supers};
+            use std::sync::atomic::{AtomicU32, Ordering};
+
+            #[autocxx::subclass::subclass(sync)]
+            pub struct MyGauge {
+                bumps: AtomicU32,
+            }
+
+            impl fx_Gauge_sync_methods for MyGauge {
+                fn read(&self) -> u32 {
+                    fx_Gauge_sync_supers::read_super(self) * 10
+                }
+                fn bump(&self, v: u32) -> u32 {
+                    self.bumps.fetch_add(1, Ordering::SeqCst);
+                    fx_Gauge_sync_supers::bump_super(self, v)
                 }
             }
         }),
