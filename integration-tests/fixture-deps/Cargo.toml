@@ -27,8 +27,8 @@ build = "build.rs"
 # what `include_cpp!` expands to (a non-trivial type's constructors and
 # `emplace` come back through `autocxx::moveit`); `link-cplusplus` puts the C++
 # standard library on the link line for the fixture's own C++; and
-# `once_cell` and `static_assertions` are named directly by fixtures which
-# assert a trait is or is not implemented, or hold a `Lazy` across calls.
+# `static_assertions` is named directly by fixtures which assert a trait is or
+# is not implemented.
 #
 # `quote` is the surprising one, and it is here for a single fixture:
 # `test_tricky_destructors` declares a `macro_rules!` of its own and prints the
@@ -41,6 +41,5 @@ build = "build.rs"
 autocxx = { path = "../..", version = "=0.33.0" }
 cxx = { workspace = true }
 link-cplusplus = { workspace = true }
-once_cell = "1.7"
 quote = { workspace = true }
 static_assertions = { workspace = true }

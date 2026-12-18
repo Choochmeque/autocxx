@@ -229,8 +229,7 @@ impl OverloadTracker {
         cpp_method_name: String,
         original_name: Option<&str>,
     ) -> (String, Option<usize>) {
-        static EMPTY: once_cell::sync::Lazy<HashSet<String>> =
-            once_cell::sync::Lazy::new(HashSet::new);
+        static EMPTY: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(HashSet::new);
 
         let Self {
             fn_names,

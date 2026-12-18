@@ -152,7 +152,6 @@ dependencies = [
  "itertools",
  "log",
  "miette",
- "once_cell",
  "prettyplease",
  "proc-macro2",
  "quote",
@@ -176,7 +175,6 @@ dependencies = [
  "autocxx",
  "cxx",
  "link-cplusplus",
- "once_cell",
  "quote",
  "static_assertions",
 ]
@@ -213,7 +211,6 @@ dependencies = [
  "itertools",
  "link-cplusplus",
  "log",
- "once_cell",
  "proc-macro2",
  "quote",
  "rust_info",
@@ -270,7 +267,6 @@ version = "0.33.0"
 dependencies = [
  "indexmap",
  "itertools",
- "once_cell",
  "proc-macro2",
  "quote",
  "rustc-stable-hash",

@@ -122,12 +122,11 @@ use std::{
     process::Command,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Mutex, PoisonError,
+        Mutex, OnceLock, PoisonError,
     },
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use once_cell::sync::OnceCell;
 use sha2::{Digest, Sha256};
 use toml::{Table, Value};
 
@@ -225,7 +224,7 @@ fn store_dir(
 /// The store this process uses, opened on first use; `None` when the mode is
 /// off.
 fn store() -> Result<Option<&'static Store>, String> {
-    static STORE: OnceCell<Result<Option<Store>, String>> = OnceCell::new();
+    static STORE: OnceLock<Result<Option<Store>, String>> = OnceLock::new();
     STORE
         .get_or_init(|| {
             let dir = store_dir(

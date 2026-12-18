@@ -52143,42 +52143,42 @@ fn test_pv_subclass_allocation_not_self_owned() {
         "",
         hdr,
         quote! {
-            assert!(!Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().a_called);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().a_called);
 
             // Test when owned by C++
             let obs = MyTestObserver::new_cpp_owned(
                 MyTestObserver::new()
             );
-            assert!(Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
-            assert!(Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().a_called);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().a_called);
             let obs_superclass = obs.as_ref().unwrap(); // &subclass
             let obs_superclass = unsafe { core::mem::transmute::<&ffi::MyTestObserverCpp, &ffi::TestObserver>(obs_superclass) };
             ffi::TriggerTestObserverA(obs_superclass);
-            assert!(Lazy::force(&STATUS).lock().unwrap().a_called);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().a_called);
             core::mem::drop(obs);
-            Lazy::force(&STATUS).lock().unwrap().a_called = false;
-            assert!(!Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().a_called);
+            LazyLock::force(&STATUS).lock().unwrap().a_called = false;
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().a_called);
 
             // Test when owned by Rust
             let obs = MyTestObserver::new_rust_owned(
                 MyTestObserver::new()
             );
             //let cpp_peer_ptr = unsafe { obs.borrow_mut().peer_mut().get_unchecked_mut() as *mut ffi::MyTestObserverCpp };
-            assert!(Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
-            assert!(Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().a_called);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().a_called);
             ffi::TriggerTestObserverA(obs.as_ref().borrow().as_ref());
-            assert!(Lazy::force(&STATUS).lock().unwrap().a_called);
-            Lazy::force(&STATUS).lock().unwrap().a_called = false;
+            assert!(LazyLock::force(&STATUS).lock().unwrap().a_called);
+            LazyLock::force(&STATUS).lock().unwrap().a_called = false;
             core::mem::drop(obs);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().a_called);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().a_called);
         },
         quote! {
             generate!("TriggerTestObserverA")
@@ -52187,7 +52187,7 @@ fn test_pv_subclass_allocation_not_self_owned() {
         None,
         None,
         Some(quote! {
-            use once_cell::sync::Lazy;
+            use std::sync::LazyLock;
             use std::sync::Mutex;
 
             use autocxx::subclass::CppSubclass;
@@ -52212,12 +52212,12 @@ fn test_pv_subclass_allocation_not_self_owned() {
 
             #[no_mangle]
             pub fn mark_allocated() {
-                Lazy::force(&STATUS).lock().unwrap().cpp_allocated = true;
+                LazyLock::force(&STATUS).lock().unwrap().cpp_allocated = true;
             }
 
             #[no_mangle]
             pub fn mark_freed() {
-                Lazy::force(&STATUS).lock().unwrap().cpp_allocated = false;
+                LazyLock::force(&STATUS).lock().unwrap().cpp_allocated = false;
             }
 
             #[derive(Default)]
@@ -52227,26 +52227,26 @@ fn test_pv_subclass_allocation_not_self_owned() {
                 a_called: bool,
             }
 
-            static STATUS: Lazy<Mutex<Status>> = Lazy::new(|| Mutex::new(Status::default()));
+            static STATUS: LazyLock<Mutex<Status>> = LazyLock::new(|| Mutex::new(Status::default()));
 
             pub struct ExternalEngine;
 
             impl ExternalEngine {
                 fn do_something(&self) {
-                    Lazy::force(&STATUS).lock().unwrap().a_called = true;
+                    LazyLock::force(&STATUS).lock().unwrap().a_called = true;
                 }
             }
 
             impl Default for ExternalEngine {
                 fn default() -> Self {
-                    Lazy::force(&STATUS).lock().unwrap().rust_allocated = true;
+                    LazyLock::force(&STATUS).lock().unwrap().rust_allocated = true;
                     ExternalEngine
                 }
             }
 
             impl Drop for ExternalEngine {
                 fn drop(&mut self) {
-                    Lazy::force(&STATUS).lock().unwrap().rust_allocated = false;
+                    LazyLock::force(&STATUS).lock().unwrap().rust_allocated = false;
                 }
             }
         }),
@@ -52278,43 +52278,43 @@ fn test_pv_subclass_allocation_self_owned() {
         "",
         hdr,
         quote! {
-            assert!(!Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().a_called);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().a_called);
 
             // Test when owned by C++
             let obs = MyTestObserver::new_cpp_owned(
                 MyTestObserver::new(false)
             );
-            assert!(Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
-            assert!(Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().a_called);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().a_called);
             let obs_superclass = obs.as_ref().unwrap(); // &subclass
             let obs_superclass = unsafe { core::mem::transmute::<&ffi::MyTestObserverCpp, &ffi::TestObserver>(obs_superclass) };
 
             ffi::TriggerTestObserverA(obs_superclass);
-            assert!(Lazy::force(&STATUS).lock().unwrap().a_called);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().a_called);
             core::mem::drop(obs);
-            Lazy::force(&STATUS).lock().unwrap().a_called = false;
-            assert!(!Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().a_called);
+            LazyLock::force(&STATUS).lock().unwrap().a_called = false;
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().a_called);
 
             // Test when owned by Rust
             let obs = MyTestObserver::new_rust_owned(
                 MyTestObserver::new(false)
             );
-            assert!(Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
-            assert!(Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().a_called);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().a_called);
             ffi::TriggerTestObserverA(obs.as_ref().borrow().as_ref());
 
-            assert!(Lazy::force(&STATUS).lock().unwrap().a_called);
-            Lazy::force(&STATUS).lock().unwrap().a_called = false;
+            assert!(LazyLock::force(&STATUS).lock().unwrap().a_called);
+            LazyLock::force(&STATUS).lock().unwrap().a_called = false;
             core::mem::drop(obs);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().a_called);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().a_called);
 
             // Test when self-owned
             let obs = MyTestObserver::new_self_owned(
@@ -52324,14 +52324,14 @@ fn test_pv_subclass_allocation_self_owned() {
             // Retain just a pointer on the Rust side, so there is no Rust-side
             // ownership.
             core::mem::drop(obs);
-            assert!(Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
-            assert!(Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().a_called);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().a_called);
             ffi::TriggerTestObserverA(unsafe { obs_superclass_ptr.as_ref().unwrap() });
 
-            assert!(Lazy::force(&STATUS).lock().unwrap().a_called);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().rust_allocated);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().cpp_allocated);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().a_called);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().rust_allocated);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().cpp_allocated);
         },
         quote! {
             generate!("TriggerTestObserverA")
@@ -52340,7 +52340,7 @@ fn test_pv_subclass_allocation_self_owned() {
         None,
         None,
         Some(quote! {
-            use once_cell::sync::Lazy;
+            use std::sync::LazyLock;
             use std::sync::Mutex;
 
             use autocxx::subclass::CppSubclass;
@@ -52371,12 +52371,12 @@ fn test_pv_subclass_allocation_self_owned() {
 
             #[no_mangle]
             pub fn mark_allocated() {
-                Lazy::force(&STATUS).lock().unwrap().cpp_allocated = true;
+                LazyLock::force(&STATUS).lock().unwrap().cpp_allocated = true;
             }
 
             #[no_mangle]
             pub fn mark_freed() {
-                Lazy::force(&STATUS).lock().unwrap().cpp_allocated = false;
+                LazyLock::force(&STATUS).lock().unwrap().cpp_allocated = false;
             }
 
             #[derive(Default)]
@@ -52386,26 +52386,26 @@ fn test_pv_subclass_allocation_self_owned() {
                 a_called: bool,
             }
 
-            static STATUS: Lazy<Mutex<Status>> = Lazy::new(|| Mutex::new(Status::default()));
+            static STATUS: LazyLock<Mutex<Status>> = LazyLock::new(|| Mutex::new(Status::default()));
 
             pub struct ExternalEngine;
 
             impl ExternalEngine {
                 fn do_something(&self) {
-                    Lazy::force(&STATUS).lock().unwrap().a_called = true;
+                    LazyLock::force(&STATUS).lock().unwrap().a_called = true;
                 }
             }
 
             impl Default for ExternalEngine {
                 fn default() -> Self {
-                    Lazy::force(&STATUS).lock().unwrap().rust_allocated = true;
+                    LazyLock::force(&STATUS).lock().unwrap().rust_allocated = true;
                     ExternalEngine
                 }
             }
 
             impl Drop for ExternalEngine {
                 fn drop(&mut self) {
-                    Lazy::force(&STATUS).lock().unwrap().rust_allocated = false;
+                    LazyLock::force(&STATUS).lock().unwrap().rust_allocated = false;
                 }
             }
         }),
@@ -52476,40 +52476,40 @@ fn test_pv_subclass_calls() {
             );
             ffi::register_observer(obs.as_ref().borrow_mut().pin_mut());
             assert_eq!(ffi::call_a(1), 2);
-            assert!(Lazy::force(&STATUS).lock().unwrap().sub_a_called);
-            *Lazy::force(&STATUS).lock().unwrap() = Default::default();
+            assert!(LazyLock::force(&STATUS).lock().unwrap().sub_a_called);
+            *LazyLock::force(&STATUS).lock().unwrap() = Default::default();
 
             assert_eq!(ffi::call_b(1), 3);
-            assert!(Lazy::force(&STATUS).lock().unwrap().sub_b_called);
-            *Lazy::force(&STATUS).lock().unwrap() = Default::default();
+            assert!(LazyLock::force(&STATUS).lock().unwrap().sub_b_called);
+            *LazyLock::force(&STATUS).lock().unwrap() = Default::default();
 
             assert_eq!(ffi::call_c(1), 4);
-            assert!(Lazy::force(&STATUS).lock().unwrap().sub_c_called);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().super_c_called);
-            *Lazy::force(&STATUS).lock().unwrap() = Default::default();
+            assert!(LazyLock::force(&STATUS).lock().unwrap().sub_c_called);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().super_c_called);
+            *LazyLock::force(&STATUS).lock().unwrap() = Default::default();
 
             assert_eq!(ffi::call_d(1), 5);
-            assert!(Lazy::force(&STATUS).lock().unwrap().sub_d_called);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().super_d_called);
-            *Lazy::force(&STATUS).lock().unwrap() = Default::default();
+            assert!(LazyLock::force(&STATUS).lock().unwrap().sub_d_called);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().super_d_called);
+            *LazyLock::force(&STATUS).lock().unwrap() = Default::default();
 
             assert_eq!(ffi::call_e(1), 0);
-            assert!(Lazy::force(&STATUS).lock().unwrap().sub_e_called);
-            assert!(Lazy::force(&STATUS).lock().unwrap().super_e_called);
-            *Lazy::force(&STATUS).lock().unwrap() = Default::default();
+            assert!(LazyLock::force(&STATUS).lock().unwrap().sub_e_called);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().super_e_called);
+            *LazyLock::force(&STATUS).lock().unwrap() = Default::default();
 
             assert_eq!(ffi::call_f(1), 0);
-            assert!(Lazy::force(&STATUS).lock().unwrap().sub_f_called);
-            assert!(Lazy::force(&STATUS).lock().unwrap().super_f_called);
-            *Lazy::force(&STATUS).lock().unwrap() = Default::default();
+            assert!(LazyLock::force(&STATUS).lock().unwrap().sub_f_called);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().super_f_called);
+            *LazyLock::force(&STATUS).lock().unwrap() = Default::default();
 
             assert_eq!(ffi::call_g(1), 0);
-            assert!(Lazy::force(&STATUS).lock().unwrap().super_g_called);
-            *Lazy::force(&STATUS).lock().unwrap() = Default::default();
+            assert!(LazyLock::force(&STATUS).lock().unwrap().super_g_called);
+            *LazyLock::force(&STATUS).lock().unwrap() = Default::default();
 
             assert_eq!(ffi::call_h(1), 0);
-            assert!(Lazy::force(&STATUS).lock().unwrap().super_h_called);
-            *Lazy::force(&STATUS).lock().unwrap() = Default::default();
+            assert!(LazyLock::force(&STATUS).lock().unwrap().super_h_called);
+            *LazyLock::force(&STATUS).lock().unwrap() = Default::default();
         },
         quote! {
             generate!("register_observer")
@@ -52526,7 +52526,7 @@ fn test_pv_subclass_calls() {
         None,
         None,
         Some(quote! {
-            use once_cell::sync::Lazy;
+            use std::sync::LazyLock;
             use std::sync::Mutex;
 
             use autocxx::subclass::CppSubclass;
@@ -52539,31 +52539,31 @@ fn test_pv_subclass_calls() {
 
                 // a and b are pure virtual
                 fn a(&self, param: u32) -> u32 {
-                    Lazy::force(&STATUS).lock().unwrap().sub_a_called = true;
+                    LazyLock::force(&STATUS).lock().unwrap().sub_a_called = true;
                     param + 1
                 }
                 fn b(&mut self, param: u32) -> u32 {
-                    Lazy::force(&STATUS).lock().unwrap().sub_b_called = true;
+                    LazyLock::force(&STATUS).lock().unwrap().sub_b_called = true;
                     param + 2
                 }
 
                 // c and d we override the superclass
                 fn c(&self, param: u32) -> u32 {
-                    Lazy::force(&STATUS).lock().unwrap().sub_c_called = true;
+                    LazyLock::force(&STATUS).lock().unwrap().sub_c_called = true;
                     param + 3
                 }
                 fn d(&mut self, param: u32) -> u32 {
-                    Lazy::force(&STATUS).lock().unwrap().sub_d_called = true;
+                    LazyLock::force(&STATUS).lock().unwrap().sub_d_called = true;
                     param + 4
                 }
 
                 // e and f we call through to the superclass
                 fn e(&self, param: u32) -> u32 {
-                    Lazy::force(&STATUS).lock().unwrap().sub_e_called = true;
+                    LazyLock::force(&STATUS).lock().unwrap().sub_e_called = true;
                     self.peer().e_super(param)
                 }
                 fn f(&mut self, param: u32) -> u32 {
-                    Lazy::force(&STATUS).lock().unwrap().sub_f_called = true;
+                    LazyLock::force(&STATUS).lock().unwrap().sub_f_called = true;
                     self.peer_mut().f_super(param)
                 }
 
@@ -52573,27 +52573,27 @@ fn test_pv_subclass_calls() {
 
             #[no_mangle]
             pub fn mark_c_called() {
-                Lazy::force(&STATUS).lock().unwrap().super_c_called = true;
+                LazyLock::force(&STATUS).lock().unwrap().super_c_called = true;
             }
             #[no_mangle]
             pub fn mark_d_called() {
-                Lazy::force(&STATUS).lock().unwrap().super_d_called = true;
+                LazyLock::force(&STATUS).lock().unwrap().super_d_called = true;
             }
             #[no_mangle]
             pub fn mark_e_called() {
-                Lazy::force(&STATUS).lock().unwrap().super_e_called = true;
+                LazyLock::force(&STATUS).lock().unwrap().super_e_called = true;
             }
             #[no_mangle]
             pub fn mark_f_called() {
-                Lazy::force(&STATUS).lock().unwrap().super_f_called = true;
+                LazyLock::force(&STATUS).lock().unwrap().super_f_called = true;
             }
             #[no_mangle]
             pub fn mark_g_called() {
-                Lazy::force(&STATUS).lock().unwrap().super_g_called = true;
+                LazyLock::force(&STATUS).lock().unwrap().super_g_called = true;
             }
             #[no_mangle]
             pub fn mark_h_called() {
-                Lazy::force(&STATUS).lock().unwrap().super_h_called = true;
+                LazyLock::force(&STATUS).lock().unwrap().super_h_called = true;
             }
 
             #[derive(Default)]
@@ -52612,7 +52612,7 @@ fn test_pv_subclass_calls() {
                 sub_f_called: bool,
             }
 
-            static STATUS: Lazy<Mutex<Status>> = Lazy::new(|| Mutex::new(Status::default()));
+            static STATUS: LazyLock<Mutex<Status>> = LazyLock::new(|| Mutex::new(Status::default()));
         }),
     );
 }
@@ -52641,11 +52641,11 @@ fn test_pv_subclass_as_superclass() {
                 MyTestObserver::default()
             );
             let obs = MyTestObserver::as_TestObserver_unique_ptr(obs);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().dropped);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().dropped);
             ffi::call_observer(obs);
-            assert!(Lazy::force(&STATUS).lock().unwrap().sub_a_called);
-            assert!(Lazy::force(&STATUS).lock().unwrap().dropped);
-            *Lazy::force(&STATUS).lock().unwrap() = Default::default();
+            assert!(LazyLock::force(&STATUS).lock().unwrap().sub_a_called);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().dropped);
+            *LazyLock::force(&STATUS).lock().unwrap() = Default::default();
         },
         quote! {
             generate!("call_observer")
@@ -52654,7 +52654,7 @@ fn test_pv_subclass_as_superclass() {
         None,
         None,
         Some(quote! {
-            use once_cell::sync::Lazy;
+            use std::sync::LazyLock;
             use std::sync::Mutex;
 
             use ffi::TestObserver_methods;
@@ -52664,13 +52664,13 @@ fn test_pv_subclass_as_superclass() {
             }
             impl TestObserver_methods for MyTestObserver {
                 fn a(&self) {
-                    assert!(!Lazy::force(&STATUS).lock().unwrap().dropped);
-                    Lazy::force(&STATUS).lock().unwrap().sub_a_called = true;
+                    assert!(!LazyLock::force(&STATUS).lock().unwrap().dropped);
+                    LazyLock::force(&STATUS).lock().unwrap().sub_a_called = true;
                 }
             }
             impl Drop for MyTestObserver {
                 fn drop(&mut self) {
-                    Lazy::force(&STATUS).lock().unwrap().dropped = true;
+                    LazyLock::force(&STATUS).lock().unwrap().dropped = true;
                 }
             }
 
@@ -52680,7 +52680,7 @@ fn test_pv_subclass_as_superclass() {
                 dropped: bool,
             }
 
-            static STATUS: Lazy<Mutex<Status>> = Lazy::new(|| Mutex::new(Status::default()));
+            static STATUS: LazyLock<Mutex<Status>> = LazyLock::new(|| Mutex::new(Status::default()));
         }),
     );
 }
@@ -81827,13 +81827,13 @@ fn test_subclass_peer_destroyed_during_ownership_removal() {
             // pointer, with no strong reference left on the Rust side.
             let peer: *const ffi::MyTestObserverCpp = obs.as_ref().borrow().peer();
             core::mem::drop(obs);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().rust_dropped);
-            assert!(!Lazy::force(&STATUS).lock().unwrap().cpp_freed);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().rust_dropped);
+            assert!(!LazyLock::force(&STATUS).lock().unwrap().cpp_freed);
             // The peer holds the last strong reference and the subclass owns
             // the peer, so this destroys both, the peer during the call.
             unsafe { (*peer).relinquish_ownership() };
-            assert!(Lazy::force(&STATUS).lock().unwrap().rust_dropped);
-            assert!(Lazy::force(&STATUS).lock().unwrap().cpp_freed);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().rust_dropped);
+            assert!(LazyLock::force(&STATUS).lock().unwrap().cpp_freed);
         },
         quote! {
             subclass!("TestObserver", MyTestObserver)
@@ -81841,7 +81841,7 @@ fn test_subclass_peer_destroyed_during_ownership_removal() {
         None,
         None,
         Some(quote! {
-            use once_cell::sync::Lazy;
+            use std::sync::LazyLock;
             use std::sync::Mutex;
 
             use autocxx::subclass::{CppSubclass, CppSubclassCppPeer, CppSubclassSelfOwned};
@@ -81853,7 +81853,7 @@ fn test_subclass_peer_destroyed_during_ownership_removal() {
             }
             impl Drop for MyTestObserver {
                 fn drop(&mut self) {
-                    Lazy::force(&STATUS).lock().unwrap().rust_dropped = true;
+                    LazyLock::force(&STATUS).lock().unwrap().rust_dropped = true;
                 }
             }
 
@@ -81862,7 +81862,7 @@ fn test_subclass_peer_destroyed_during_ownership_removal() {
             // convention the destructor above uses to reach it.
             #[no_mangle]
             pub extern "C" fn mark_freed() {
-                Lazy::force(&STATUS).lock().unwrap().cpp_freed = true;
+                LazyLock::force(&STATUS).lock().unwrap().cpp_freed = true;
             }
 
             #[derive(Default)]
@@ -81871,7 +81871,7 @@ fn test_subclass_peer_destroyed_during_ownership_removal() {
                 rust_dropped: bool,
             }
 
-            static STATUS: Lazy<Mutex<Status>> = Lazy::new(|| Mutex::new(Status::default()));
+            static STATUS: LazyLock<Mutex<Status>> = LazyLock::new(|| Mutex::new(Status::default()));
         }),
     );
 }

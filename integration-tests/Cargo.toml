@@ -31,7 +31,6 @@ rust_info = "0.3.1"
 # diagnostics are recovered - see `build_cpp`.
 cc = "1.0.89"
 quote = { workspace = true }
-once_cell = "1.7"
 # To read `cargo metadata` and `cargo build --message-format=json` - see
 # `workspace_dirs` and `fixture.rs`.
 serde_json = { workspace = true }
