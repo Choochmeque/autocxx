@@ -12,9 +12,28 @@ use crate::builder_modifiers::make_cpp17_adder;
 use crate::code_checkers::{
     make_checks, make_checks_without_building, make_string_absence_finder, make_string_finder,
 };
-use autocxx_integration_tests::{run_test_ex, run_test_expect_fail_with_errors_ex};
+use autocxx_integration_tests::{
+    run_test_ex, run_test_expect_fail_with_errors_ex, CodeCheckerFns, TestError,
+};
 use indoc::indoc;
-use quote::quote;
+use quote::{quote, ToTokens};
+
+/// Insists the generated Rust holds `.0` exactly `.1` times.
+struct Occurs(&'static str, usize);
+
+impl CodeCheckerFns for Occurs {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let found = rs.to_token_stream().to_string().matches(self.0).count();
+        if found == self.1 {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "found '{}' {found} times, not {}",
+                self.0, self.1
+            )))
+        }
+    }
+}
 
 const ALIAS_WITH_NON_TYPE_PARAMETER: &str = indoc! {"
     template <class T> struct AtW { T v; };
@@ -263,5 +282,51 @@ fn test_member_class_of_instantiation_is_refused() {
         quote! { generate!("tb_v5") generate!("tb_other") },
         None,
         &["ClassInInstantiation"],
+    );
+}
+
+const NAMESPACE_TEMPLATES: &str = indoc! {"
+    template <class T> T td_twice(T t) { return t + t; }
+    template int td_twice<int>(int);
+    template <class T> constexpr T td_pi = T(3);
+    namespace tdn {
+        template <class T> T td_thrice(T t) { return t * 3; }
+    }
+    inline int td_other() { return 1; }
+"};
+
+/// Function templates and variable templates are noted, in the namespace
+/// declaring them; the rest of the block binds.
+#[test]
+fn test_function_and_variable_templates_are_noted() {
+    run_test_ex(
+        "",
+        NAMESPACE_TEMPLATES,
+        quote! { assert_eq!(ffi::td_other(), autocxx::c_int(1)); },
+        quote! { generate_all!() },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "This is a function template.".to_string(),
+                "This is a variable template.".to_string(),
+                "pub struct td_twice".to_string(),
+                "pub struct td_pi".to_string(),
+            ]),
+            Box::new(Occurs("This is a function template.", 2)),
+        ])),
+        None,
+    );
+}
+
+/// Asked for by name, a function template is an error saying why.
+#[test]
+fn test_function_template_is_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        NAMESPACE_TEMPLATES,
+        quote! {},
+        quote! { generate!("td_twice") generate!("td_other") },
+        None,
+        &["FunctionTemplate"],
     );
 }
