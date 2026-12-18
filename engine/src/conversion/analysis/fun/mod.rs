@@ -107,6 +107,7 @@ use syn::{
 use crate::{
     conversion::{
         api::{AnalysisPhase, Api, TypeKind},
+        name_index::{self, Because, Entry, Kind, NameIndex, Phase, Scope},
         ConvertErrorFromCpp,
     },
     types::{is_std_function, make_ident, validate_ident_ok_for_cxx, Namespace, QualifiedName},
@@ -697,6 +698,13 @@ struct FunctionValueSignature {
     ret: Option<crate::minisyn::Type>,
 }
 
+/// The names function analysis gives out, and those it settles concrete types
+/// by.
+pub struct Naming<'a> {
+    pub concrete: &'a ConcreteNames,
+    pub index: &'a mut NameIndex,
+}
+
 pub struct FnAnalyzer<'a> {
     unsafe_policy: &'a UnsafePolicy,
     extra_apis: ApiVec<NullPhase>,
@@ -707,7 +715,9 @@ pub struct FnAnalyzer<'a> {
     /// Instantiations another block names, which this block imports.
     imported_instantiations: HashSet<QualifiedName>,
     config: &'a IncludeCppConfig,
-    overload_trackers_by_mod: HashMap<Namespace, OverloadTracker>,
+    /// Every name the conversion gives out.
+    names: &'a mut NameIndex,
+    overloads: OverloadTracker,
     subclasses_by_superclass: HashMap<QualifiedName, Vec<SubclassName>>,
     nested_type_name_map: HashMap<QualifiedName, String>,
     nested_cpp_names: NestedCppNames<'a>,
@@ -955,14 +965,18 @@ impl<'a> FnAnalyzer<'a> {
         unsafe_policy: &'a UnsafePolicy,
         config: &'a IncludeCppConfig,
         parse_callback_results: &'a ParseCallbackResults,
-        concrete_names: &'a ConcreteNames,
         build: BuildFacts,
         callbacks: CallbackFacts,
+        naming: Naming<'a>,
     ) -> ApiVec<FnPrePhase3> {
         let BuildFacts {
             force_wrapper_generation,
             msvc_target,
         } = build;
+        let Naming {
+            concrete: concrete_names,
+            index: names,
+        } = naming;
         let CallbackFacts {
             named_function_types: function_type_directives,
             pod_function_pointer_fields,
@@ -970,6 +984,7 @@ impl<'a> FnAnalyzer<'a> {
         let apis = comparison_operators::attach_non_member_comparison_operators(
             apis,
             parse_callback_results,
+            names,
         );
         let ancestry = Self::build_ancestry(&apis);
         let scoped_enums = apis
@@ -992,7 +1007,8 @@ impl<'a> FnAnalyzer<'a> {
             ),
             bridge_name_tracker: BridgeNameTracker::new(),
             config,
-            overload_trackers_by_mod: HashMap::new(),
+            names,
+            overloads: OverloadTracker::default(),
             pod_safe_types: pod_safe_types(&apis),
             moveit_safe_types: Self::build_correctly_sized_type_set(&apis),
             imported_instantiations: apis
@@ -3913,10 +3929,8 @@ impl<'a> FnAnalyzer<'a> {
     /// Reserve `name` among the methods of `class`, so that no overload
     /// numbered there takes it.
     fn reserve_on(&mut self, class: &QualifiedName, name: &str) {
-        self.overload_trackers_by_mod
-            .entry(class.get_namespace().clone())
-            .or_default()
-            .reserve(Some(class.get_final_item()), name);
+        let entry = Entry::from_cpp(Kind::Method, Phase::Functions, name, Some(name));
+        self.names.reserve(&Scope::members_of(class), name, entry);
     }
 
     /// Every member name each class declares, which is what hides an inherited
@@ -4215,22 +4229,10 @@ impl<'a> FnAnalyzer<'a> {
         results: &mut ApiVec<FnPrePhase1>,
         notes: Vec<(QualifiedName, String, ConvertErrorFromCpp)>,
     ) {
-        let mut taken: HashSet<QualifiedName> = results
-            .iter()
-            .map(|api| api.name().clone())
-            .chain(self.extra_apis.iter().map(|api| api.name().clone()))
-            .collect();
+        self.note_items(results);
         for (derived, rust_name, err) in notes {
             let stem = generated_names::member_item(derived.get_final_item(), &rust_name);
-            let mut ident = stem.clone();
-            let mut suffix = 1;
-            while !taken.insert(QualifiedName::new(
-                derived.get_namespace(),
-                make_ident(&ident),
-            )) {
-                ident = generated_names::numbered(&stem, suffix);
-                suffix += 1;
-            }
+            let item = self.allocate_note_item(derived.get_namespace(), &stem);
             let (rust_name, _) = self.get_overload_name(
                 derived.get_namespace(),
                 derived.get_final_item(),
@@ -4239,7 +4241,7 @@ impl<'a> FnAnalyzer<'a> {
             );
             let ctx = self.error_context_for_method(&derived, &rust_name);
             results.push(Api::IgnoredItem {
-                name: ApiName::new(derived.get_namespace(), make_ident(ident)),
+                name: ApiName::new_from_qualified_name(item),
                 err,
                 ctx: Some(ctx),
             });
@@ -4255,26 +4257,14 @@ impl<'a> FnAnalyzer<'a> {
         results: &mut ApiVec<FnPrePhase1>,
         declined_notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
     ) {
-        let mut taken: HashSet<QualifiedName> = results
-            .iter()
-            .map(|api| api.name().clone())
-            .chain(self.extra_apis.iter().map(|api| api.name().clone()))
-            .collect();
+        self.note_items(results);
         for (derived, base_method_ident, cpp_name, err) in declined_notes {
             let Some(rust_name) = note_rust_name(&cpp_name) else {
                 continue;
             };
             let stem =
                 generated_names::member_item(derived.get_final_item(), &base_method_ident.clone());
-            let mut ident = stem.clone();
-            let mut suffix = 1;
-            while !taken.insert(QualifiedName::new(
-                derived.get_namespace(),
-                make_ident(&ident),
-            )) {
-                ident = generated_names::numbered(&stem, suffix);
-                suffix += 1;
-            }
+            let item = self.allocate_note_item(derived.get_namespace(), &stem);
             // No declaration key: the note stands for a whole family of the
             // name, not any one declaration of it.
             let (rust_name, _) = self.get_overload_name(
@@ -4285,11 +4275,7 @@ impl<'a> FnAnalyzer<'a> {
             );
             let ctx = self.error_context_for_method(&derived, &rust_name);
             results.push(Api::IgnoredItem {
-                name: ApiName::new_with_cpp_name(
-                    derived.get_namespace(),
-                    make_ident(ident),
-                    Some(cpp_name),
-                ),
+                name: ApiName::new_from_qualified_name_and_cpp_name(item, Some(cpp_name)),
                 err,
                 ctx: Some(ctx),
             });
@@ -4347,7 +4333,8 @@ impl<'a> FnAnalyzer<'a> {
         let mut members_to_add = Vec::new();
         let mut operator_names = Vec::new();
         let mut withheld_operators = Vec::new();
-        let mut taken: HashSet<QualifiedName> = apis.iter().map(|api| api.name().clone()).collect();
+        self.names.forget_items();
+        self.names.note_items(apis.iter(), Phase::Functions);
         for api in apis.iter() {
             let Api::ConcreteType {
                 name,
@@ -4404,7 +4391,7 @@ impl<'a> FnAnalyzer<'a> {
                 if withheld.contains(&index) {
                     withheld_operators.push(api_name.name.clone());
                 }
-                taken.insert(api_name.name.clone());
+                give_member_item(self.names, &api_name);
                 members_to_add.push(
                     match template_member_function(&name.name, &name.name, member, ident, &cpp_name)
                     {
@@ -4441,7 +4428,7 @@ impl<'a> FnAnalyzer<'a> {
                         fun
                     }
                     Err(err) => {
-                        taken.insert(api_name.name.clone());
+                        give_member_item(self.names, &api_name);
                         members_to_add.push(Member::Refuse(
                             api_name,
                             name.name.clone(),
@@ -4466,7 +4453,7 @@ impl<'a> FnAnalyzer<'a> {
                     operator,
                     &instantiation,
                     &HashSet::new(),
-                    &mut taken,
+                    self.names,
                     Some(lookup),
                 );
                 if matches!(fun.synthetic_cpp, Some((_, CppFunctionKind::Function))) {
@@ -4501,10 +4488,7 @@ impl<'a> FnAnalyzer<'a> {
                 Member::Bind(_, _, self_ty, rust_name)
                 | Member::Refuse(_, self_ty, rust_name, _) => (self_ty, rust_name),
             };
-            self.overload_trackers_by_mod
-                .entry(self_ty.get_namespace().clone())
-                .or_default()
-                .reserve(Some(self_ty.get_final_item()), rust_name);
+            self.reserve_on(self_ty, rust_name);
         }
 
         let mut results = apis;
@@ -4613,11 +4597,7 @@ impl<'a> FnAnalyzer<'a> {
         // one would collide with it. `ApiVec::push` replaces a pair of
         // same-named APIs with one error, so a collision costs both the note
         // and whatever it landed on.
-        let mut taken: HashSet<QualifiedName> = apis
-            .iter()
-            .map(|api| api.name().clone())
-            .chain(self.extra_apis.iter().map(|api| api.name().clone()))
-            .collect();
+        self.note_items(&apis);
         let mut notes = Vec::new();
         for (self_ty, declarer) in owners {
             let Some(members) = self.member_function_templates.get(&declarer) else {
@@ -4639,20 +4619,14 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 let stem =
                     generated_names::member_item(self_ty.get_final_item(), &member.name.clone());
-                let mut ident = stem.clone();
-                let mut suffix = 1;
-                while !taken.insert(QualifiedName::new(
+                // The field, not a method of `self`: `members` borrows another.
+                let item = self.names.allocate_item(
                     self_ty.get_namespace(),
-                    make_ident(&ident),
-                )) {
-                    ident = generated_names::numbered(&stem, suffix);
-                    suffix += 1;
-                }
-                let api_name = ApiName::new_with_cpp_name(
-                    self_ty.get_namespace(),
-                    make_ident(ident),
-                    Some(cpp_name.clone()),
+                    &stem,
+                    Entry::generated(Kind::Note, Phase::Functions),
                 );
+                let api_name =
+                    ApiName::new_from_qualified_name_and_cpp_name(item, Some(cpp_name.clone()));
                 notes.push((
                     api_name,
                     self_ty.clone(),
@@ -4761,11 +4735,7 @@ impl<'a> FnAnalyzer<'a> {
         // Every name already spoken for, for the reason
         // `add_member_function_template_notes` gathers the same set: a note
         // which took one costs both itself and whatever it landed on.
-        let mut taken: HashSet<QualifiedName> = apis
-            .iter()
-            .map(|api| api.name().clone())
-            .chain(self.extra_apis.iter().map(|api| api.name().clone()))
-            .collect();
+        self.note_items(&apis);
         // The conversion functions which arrived as methods.
         let methods: HashSet<(&QualifiedName, &str)> = apis
             .iter()
@@ -4926,16 +4896,9 @@ impl<'a> FnAnalyzer<'a> {
         let mut results = apis;
         for (self_ty, stem_name, err) in notes {
             let stem = generated_names::member_item(self_ty.get_final_item(), stem_name);
-            let mut ident = stem.clone();
-            let mut suffix = 1;
-            while !taken.insert(QualifiedName::new(
-                self_ty.get_namespace(),
-                make_ident(&ident),
-            )) {
-                ident = generated_names::numbered(&stem, suffix);
-                suffix += 1;
-            }
-            let name = ApiName::new(self_ty.get_namespace(), make_ident(ident));
+            let name = ApiName::new_from_qualified_name(
+                self.allocate_note_item(self_ty.get_namespace(), &stem),
+            );
             // A synthesized note ident, not a C++ declaration: no key, so it
             // cannot shift a real declaration's ordinal.
             let (rust_name, _) = self.get_overload_name(
@@ -4952,20 +4915,12 @@ impl<'a> FnAnalyzer<'a> {
             });
         }
         for function in reported.unsupported_convention_functions() {
-            let stem = function.get_final_item();
-            let mut ident = stem.to_string();
-            let mut suffix = 1;
-            while !taken.insert(QualifiedName::new(
-                function.get_namespace(),
-                make_ident(&ident),
-            )) {
-                ident = generated_names::numbered(stem, suffix);
-                suffix += 1;
-            }
+            let name = self.allocate_note_item(function.get_namespace(), function.get_final_item());
+            let ctx = ErrorContext::new_for_item(make_ident(name.get_final_item()));
             results.push(Api::IgnoredItem {
-                name: ApiName::new(function.get_namespace(), make_ident(&ident)),
+                name: ApiName::new_from_qualified_name(name),
                 err: ConvertErrorFromCpp::UnsupportedCallingConvention,
-                ctx: Some(ErrorContext::new_for_item(make_ident(ident))),
+                ctx: Some(ctx),
             });
         }
         results
@@ -5097,7 +5052,7 @@ impl<'a> FnAnalyzer<'a> {
         self.refuses_volatile_object_rvalue = false;
         let (mut params, mut param_details): (Punctuated<_, Comma>, Vec<_>) =
             param_details.into_iter().map(Result::unwrap).unzip();
-        disambiguate_parameter_names(&mut params, &mut param_details);
+        disambiguate_parameter_names(self.names, &name.name, &mut params, &mut param_details);
 
         let params_deps: HashSet<_> = param_details
             .iter()
@@ -7065,11 +7020,19 @@ impl<'a> FnAnalyzer<'a> {
                 // mirroring how names are later assigned, so a real
                 // name on one type cannot perturb numbering on an
                 // unrelated type.
-                let type_scope = fun
-                    .self_ty
-                    .as_ref()
-                    .map(|ty| ty.get_final_item().to_string());
-                let tracker = self.overload_trackers_by_mod.entry(ns).or_default();
+                let scope = fun.self_ty.as_ref().map_or_else(
+                    || Scope::Values(ns.clone()),
+                    |ty| Scope::Members(ns.clone(), ty.get_final_item().to_string()),
+                );
+                let cpp_name = name
+                    .cpp_name_if_present()
+                    .map(CppOriginalName::for_validation);
+                let kind = if fun.self_ty.is_some() || fun.synthetic_cpp.is_some() {
+                    Kind::Method
+                } else {
+                    Kind::Function
+                };
+                let entry = Entry::from_cpp(kind, Phase::Functions, &bare, cpp_name);
                 // A field accessor has no `self_ty` and is a method all the
                 // same, so it reserves no free function's name. A setter
                 // reserves among its class's methods. A getter reserves
@@ -7079,28 +7042,29 @@ impl<'a> FnAnalyzer<'a> {
                 match &fun.synthetic_cpp {
                     Some((CppFunctionBody::FieldWrite(_), _)) => {
                         if let Some(class) = signature_check::receiver_class(fun) {
-                            tracker.reserve(Some(class.get_final_item()), &bare);
+                            self.names.reserve(&Scope::members_of(&class), &bare, entry);
                         }
                         continue;
                     }
                     Some((CppFunctionBody::FieldRead(_), _)) => continue,
                     _ => {}
                 }
-                tracker.reserve(type_scope.as_deref(), &bare);
-                if let (Some(type_scope), Some(cpp_name)) =
-                    (type_scope.as_deref(), name.cpp_name_if_present())
-                {
-                    let is_constructor =
-                        matches!(fun.method_kind, Some(CppMethodKind::Constructor));
-                    let requested = if is_constructor { "new" } else { bare.as_str() };
-                    tracker.note_member(
-                        type_scope,
+                self.names.reserve(&scope, &bare, entry);
+                let is_constructor = matches!(fun.method_kind, Some(CppMethodKind::Constructor));
+                let requested = if is_constructor { "new" } else { bare.as_str() };
+                let is_keyword_escape = !is_constructor
+                    && name
+                        .cpp_name_if_present()
+                        .is_some_and(|cpp| validate_ident_ok_for_rust(cpp).is_err());
+                let was_named_by_bindgen = fun.ident.to_string().ends_with('_')
+                    && cpp_name.is_some_and(|cpp| cpp.ends_with('_'));
+                if fun.self_ty.is_some() && cpp_name.is_some() {
+                    self.overloads.note_member(
+                        &scope,
                         requested,
                         NotedMember {
-                            was_named_by_bindgen: fun.ident.to_string().ends_with('_')
-                                && cpp_name.for_validation().ends_with('_'),
-                            is_keyword_escape: !is_constructor
-                                && validate_ident_ok_for_rust(cpp_name).is_err(),
+                            was_named_by_bindgen,
+                            is_keyword_escape,
                             arity: fun.inputs.len(),
                         },
                     );
@@ -7117,13 +7081,15 @@ impl<'a> FnAnalyzer<'a> {
                     .chain(&item.aliases)
                     .map(ToString::to_string)
                     .collect();
-                let type_scope = name.name.get_final_item().to_string();
-                let tracker = self
-                    .overload_trackers_by_mod
-                    .entry(name.name.get_namespace().clone())
-                    .or_default();
+                let scope = Scope::members_of(&name.name);
                 for enumerator in enumerators {
-                    tracker.occupy(&type_scope, &enumerator);
+                    let entry = Entry::from_cpp(
+                        Kind::Variable,
+                        Phase::Functions,
+                        &enumerator,
+                        Some(&enumerator),
+                    );
+                    self.names.give(&scope, &enumerator, entry);
                 }
             }
         }
@@ -7288,6 +7254,22 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Record the key of every item analysis holds, `apis` and those it made,
+    /// and no other.
+    fn note_items<P: AnalysisPhase>(&mut self, apis: &ApiVec<P>) {
+        self.names.forget_items();
+        self.names.note_items(apis.iter(), Phase::Functions);
+        self.names
+            .note_items(self.extra_apis.iter(), Phase::Functions);
+    }
+
+    /// The key of a note filed in `ns`: `stem` or its first free numbered
+    /// form.
+    fn allocate_note_item(&mut self, ns: &Namespace, stem: &str) -> QualifiedName {
+        self.names
+            .allocate_item(ns, stem, Entry::generated(Kind::Note, Phase::Functions))
+    }
+
     /// The Rust name for a method, and the declaration ordinal
     /// [`OverloadTracker`] reports alongside it. `cpp_declared_name` is what
     /// C++ calls the declaration, or `None` where there is no declaration -
@@ -7300,8 +7282,9 @@ impl<'a> FnAnalyzer<'a> {
         rust_name: String,
         cpp_declared_name: Option<&str>,
     ) -> (String, Option<usize>) {
-        let overload_tracker = self.overload_trackers_by_mod.entry(ns.clone()).or_default();
-        overload_tracker.get_method_real_name(type_ident, rust_name, cpp_declared_name)
+        let scope = Scope::Members(ns.clone(), type_ident.to_string());
+        self.overloads
+            .get_name(self.names, &scope, rust_name, cpp_declared_name)
     }
 
     /// Determine if this synthetic function should actually result in the implementation
@@ -7428,8 +7411,12 @@ impl<'a> FnAnalyzer<'a> {
         ideal_rust_name: String,
         cpp_declared_name: Option<&str>,
     ) -> (String, Option<usize>) {
-        let overload_tracker = self.overload_trackers_by_mod.entry(ns.clone()).or_default();
-        overload_tracker.get_function_real_name(ideal_rust_name, cpp_declared_name)
+        self.overloads.get_name(
+            self.names,
+            &Scope::Values(ns.clone()),
+            ideal_rust_name,
+            cpp_declared_name,
+        )
     }
 
     fn subclasses_by_superclass(&self, sup: &QualifiedName) -> impl Iterator<Item = SubclassName> {
@@ -10801,15 +10788,25 @@ fn operator_override_refusal(fun: &FuncToConvert) -> Option<ConvertErrorFromCpp>
     }
 }
 
+/// Record the key of a member filed as an item of its own.
+fn give_member_item(names: &mut NameIndex, name: &ApiName) {
+    let entry = Entry::from_cpp(
+        Kind::Method,
+        Phase::Functions,
+        name.name.get_final_item(),
+        name.cpp_name_if_present()
+            .map(CppOriginalName::for_validation),
+    );
+    names.give(
+        &Scope::Items(name.name.get_namespace().clone()),
+        name.name.get_final_item(),
+        entry,
+    );
+}
+
 /// `stem`, or its first numbered form not in `taken`, which it then joins.
 fn free_name(stem: &str, taken: &mut HashSet<String>) -> String {
-    let name = (0..)
-        .map(|n| match n {
-            0 => stem.to_string(),
-            n => generated_names::numbered(stem, n),
-        })
-        .find(|candidate| !taken.contains(candidate))
-        .expect("an unbounded range of candidates");
+    let (name, _) = name_index::first_free(stem, 0, |candidate| taken.contains(candidate));
     taken.insert(name.clone());
     name
 }
@@ -10828,15 +10825,10 @@ fn names_given_to(requested: &[String]) -> HashSet<String> {
             given.insert(name.clone());
             continue;
         }
-        let mut n = (*count - 1).max(1);
-        loop {
-            let candidate = generated_names::numbered(name, n);
-            if !reserved.contains(&candidate) && !given.contains(&candidate) {
-                given.insert(candidate);
-                break;
-            }
-            n += 1;
-        }
+        let (candidate, _) = name_index::first_free(name, (*count - 1).max(1), |candidate| {
+            reserved.contains(&candidate.to_string()) || given.contains(candidate)
+        });
+        given.insert(candidate);
     }
     given
 }
@@ -11770,6 +11762,8 @@ fn find_named(
 /// bindgen spells C++'s `type` as `type_`, which another parameter may be
 /// called. Directives find parameters by their C++ names, which stay.
 fn disambiguate_parameter_names(
+    names: &mut NameIndex,
+    function: &QualifiedName,
     params: &mut Punctuated<FnArg, Comma>,
     details: &mut [ArgumentAnalysis],
 ) {
@@ -11782,25 +11776,15 @@ fn disambiguate_parameter_names(
             syn::FnArg::Receiver(_) => None,
         }
     }
-    let mut taken: HashSet<String> = params
+    let given: Vec<Option<String>> = params
         .iter_mut()
-        .filter_map(|param| ident_of(param).map(|ident| ident.to_string()))
+        .map(|param| ident_of(param).map(|ident| ident.to_string()))
         .collect();
-    let mut seen = HashSet::new();
-    for (param, detail) in params.iter_mut().zip(details.iter_mut()) {
-        let Some(ident) = ident_of(param) else {
+    let renamed = unique_parameter_names(names, function, &given);
+    for ((param, detail), unique) in params.iter_mut().zip(details.iter_mut()).zip(renamed) {
+        let (Some(ident), Some(unique)) = (ident_of(param), unique) else {
             continue;
         };
-        let name = ident.to_string();
-        if seen.insert(name.clone()) {
-            continue;
-        }
-        let mut n = 1;
-        let mut unique = format!("{name}{n}");
-        while taken.contains(&unique) {
-            n += 1;
-            unique = format!("{name}{n}");
-        }
         *ident = Ident::new(&unique, ident.span());
         detail.name = syn::Pat::Ident(syn::PatIdent {
             attrs: Vec::new(),
@@ -11810,9 +11794,38 @@ fn disambiguate_parameter_names(
             subpat: None,
         })
         .into();
-        taken.insert(unique.clone());
-        seen.insert(unique);
     }
+}
+
+/// The new name of each parameter of `function` whose Rust name an earlier
+/// parameter holds. The parameters' scope is dropped once they are named:
+/// nothing reads it afterwards.
+fn unique_parameter_names(
+    names: &mut NameIndex,
+    function: &QualifiedName,
+    given: &[Option<String>],
+) -> Vec<Option<String>> {
+    let scope = Scope::Params(
+        function.get_namespace().clone(),
+        function.get_final_item().to_string(),
+    );
+    let spelled = |name: &str| Entry::from_cpp(Kind::Parameter, Phase::Functions, name, Some(name));
+    for name in given.iter().flatten() {
+        names.reserve(&scope, name, spelled(name));
+    }
+    let renamed = given
+        .iter()
+        .map(|name| {
+            let name = name.as_deref()?;
+            if names.give(&scope, name, spelled(name)) {
+                return None;
+            }
+            let entry = spelled(name).numbered(name, Because::Taken);
+            Some(names.allocate_numbered(&scope, name, 1, entry))
+        })
+        .collect();
+    names.forget(&scope);
+    renamed
 }
 
 /// The name a directive would have been written with to reach this function,
@@ -11953,7 +11966,23 @@ fn describe_arg(arg: &syn::FnArg) -> String {
 
 #[cfg(test)]
 mod parameter_name_tests {
-    use super::find_named;
+    use super::{find_named, unique_parameter_names};
+    use crate::conversion::name_index::{NameIndex, Scope};
+    use crate::types::{make_ident, Namespace, QualifiedName};
+
+    /// A later parameter of a name an earlier one holds is numbered, and the
+    /// parameters' scope is gone once they are named.
+    #[test]
+    fn test_parameter_names_leave_no_scope_behind() {
+        let mut index = NameIndex::default();
+        let function = QualifiedName::new(&Namespace::new(), make_ident("f"));
+        let given = names(&[Some("type_"), None, Some("type_")]);
+        assert_eq!(
+            unique_parameter_names(&mut index, &function, &given),
+            names(&[None, None, Some("type_1")])
+        );
+        assert!(!index.holds_scope(&Scope::Params(Namespace::new(), "f".to_string())));
+    }
 
     fn names(names: &[Option<&str>]) -> Vec<Option<String>> {
         names.iter().map(|n| n.map(str::to_string)).collect()

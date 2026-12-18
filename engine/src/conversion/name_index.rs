@@ -1,0 +1,505 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! Every name one conversion gives out, by the scope it has to be unique in.
+//!
+//! Names C++ spells are reserved as soon as they are known; names the
+//! conversion makes up are allocated from candidates, skipping whatever is
+//! given or reserved. One rule decides a contest in any scope: a name spelled
+//! in C++ outranks one derived from C++ (a keyword's escape, a flattened
+//! nested name) and one the conversion generated; between equals, the one
+//! declared first keeps it. The loser is numbered, and its entry says from
+//! which stem and why.
+
+use indexmap::map::IndexMap as HashMap;
+
+use crate::types::{make_ident, Namespace, QualifiedName};
+
+use super::{
+    api::{AnalysisPhase, Api},
+    generated_names,
+};
+
+/// A set of names which must not repeat.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// The key every item of a namespace is filed under while the
+    /// conversion runs, whichever Rust namespace it ends up in.
+    Items(Namespace),
+    /// The type namespace of the Rust module standing for a C++ namespace.
+    Types(Namespace),
+    /// The value namespace of that module: functions, variables, constants.
+    Values(Namespace),
+    /// The associated items of the type of that name in that namespace.
+    Members(Namespace, String),
+    /// The parameters of the function of that name in that namespace.
+    Params(Namespace, String),
+}
+
+impl std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Items(ns) => write!(f, "items of `{}`", ns.to_cpp_path()),
+            Self::Types(ns) => write!(f, "types of `{}`", ns.to_cpp_path()),
+            Self::Values(ns) => write!(f, "values of `{}`", ns.to_cpp_path()),
+            Self::Members(ns, ty) => write!(f, "members of `{}`", qualified(ns, ty)),
+            Self::Params(ns, function) => {
+                write!(f, "parameters of `{}`", qualified(ns, function))
+            }
+        }
+    }
+}
+
+impl Scope {
+    /// The associated items of `ty`.
+    #[must_use]
+    pub fn members_of(ty: &QualifiedName) -> Self {
+        Self::Members(ty.get_namespace().clone(), ty.get_final_item().to_string())
+    }
+}
+
+fn qualified(ns: &Namespace, item: &str) -> String {
+    if ns.is_empty() {
+        item.to_string()
+    } else {
+        format!("{}::{item}", ns.to_cpp_path())
+    }
+}
+
+/// Where a name comes from, in rising rank: a spelled name outranks the
+/// others in a contest for one name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Origin {
+    /// Made up by the conversion: a stub, an accessor, a holder.
+    Generated,
+    /// Made from a C++ name by a rule: a keyword's escape, a flattened
+    /// nested name.
+    Derived,
+    /// Spelled in C++.
+    Spelled,
+}
+
+/// What kind of item holds a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Type,
+    Function,
+    Method,
+    Variable,
+    /// Documentation standing in for an item which was not generated.
+    Note,
+    /// A type the conversion made to hand something out through.
+    Holder,
+    /// A getter or setter of a data member.
+    Accessor,
+    Parameter,
+    /// Anything else filed in a namespace.
+    Item,
+}
+
+/// Why a name is not the one asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Because {
+    /// Earlier declarations of the same C++ name hold the stem; `ordinal`
+    /// counts them, where this one has a C++ declaration.
+    Overload { ordinal: Option<usize> },
+    /// A name spelled in C++ outranks this one, which was derived.
+    Outranked,
+    /// Something else already holds the stem.
+    Taken,
+}
+
+/// How a name was arrived at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Derivation {
+    /// The name asked for.
+    AsRequested,
+    /// The first free numbered form of `stem`.
+    Numbered { stem: String, because: Because },
+}
+
+/// The pass which gave a name out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Statics,
+    Accessors,
+    Functions,
+}
+
+/// What the index knows about one name in one scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub kind: Kind,
+    pub origin: Origin,
+    /// The C++ name of the item, where it has one.
+    pub cpp_name: Option<String>,
+    pub derivation: Derivation,
+    pub phase: Phase,
+}
+
+impl Entry {
+    /// A name the conversion made up.
+    #[must_use]
+    pub const fn generated(kind: Kind, phase: Phase) -> Self {
+        Self {
+            kind,
+            origin: Origin::Generated,
+            cpp_name: None,
+            derivation: Derivation::AsRequested,
+            phase,
+        }
+    }
+
+    /// A name `cpp_name` gives its item: spelled where it is that name,
+    /// derived from it where it is not.
+    #[must_use]
+    pub fn from_cpp(kind: Kind, phase: Phase, rust_name: &str, cpp_name: Option<&str>) -> Self {
+        let origin = match cpp_name {
+            Some(cpp) if cpp == rust_name => Origin::Spelled,
+            Some(_) => Origin::Derived,
+            None => Origin::Generated,
+        };
+        Self {
+            kind,
+            origin,
+            cpp_name: cpp_name.map(ToString::to_string),
+            derivation: Derivation::AsRequested,
+            phase,
+        }
+    }
+
+    /// This entry, for a name numbered from `stem`.
+    #[must_use]
+    pub fn numbered(self, stem: &str, because: Because) -> Self {
+        Self {
+            derivation: Derivation::Numbered {
+                stem: stem.to_string(),
+                because,
+            },
+            ..self
+        }
+    }
+}
+
+/// The names of one scope.
+#[derive(Default)]
+struct Table {
+    given: HashMap<String, Entry>,
+    /// Names items which have not come through yet will ask for.
+    reserved: HashMap<String, Entry>,
+}
+
+/// The names of one conversion. See the module documentation.
+#[derive(Default)]
+pub struct NameIndex {
+    scopes: HashMap<Scope, Table>,
+}
+
+impl NameIndex {
+    /// Note that an item which has not come through yet will ask for `name`,
+    /// so that nothing generated takes it first. The first reservation of a
+    /// name stands.
+    pub fn reserve(&mut self, scope: &Scope, name: &str, entry: Entry) {
+        self.table(scope)
+            .reserved
+            .entry(name.to_string())
+            .or_insert(entry);
+    }
+
+    /// Give `name` to an item, whether or not it is free: `false` where it was
+    /// given already, in which case the first entry stands.
+    pub fn give(&mut self, scope: &Scope, name: &str, entry: Entry) -> bool {
+        let given = &mut self.table(scope).given;
+        if given.contains_key(name) {
+            return false;
+        }
+        given.insert(name.to_string(), entry);
+        true
+    }
+
+    /// Give `stem` or, where that is given or reserved, its first numbered
+    /// form from `stem1` on which is neither.
+    pub fn allocate(&mut self, scope: &Scope, stem: &str, entry: Entry) -> String {
+        self.allocate_avoiding(scope, &[], stem, entry)
+    }
+
+    /// Give `stem` or its first numbered form which is neither given nor
+    /// reserved in `scope` and is given in none of `others`.
+    pub fn allocate_avoiding(
+        &mut self,
+        scope: &Scope,
+        others: &[Scope],
+        stem: &str,
+        entry: Entry,
+    ) -> String {
+        let (name, numbered) = first_free(stem, 0, |candidate| {
+            self.is_taken(scope, candidate)
+                || others.iter().any(|other| self.is_given(other, candidate))
+        });
+        let entry = if numbered {
+            let because = if self
+                .entry(scope, stem)
+                .is_some_and(|holder| holder.origin > entry.origin)
+            {
+                Because::Outranked
+            } else {
+                Because::Taken
+            };
+            entry.numbered(stem, because)
+        } else {
+            entry
+        };
+        self.give(scope, &name, entry);
+        name
+    }
+
+    /// Give the first numbered form of `stem`, from the `first`th on, which is
+    /// neither given nor reserved. `entry` says why it is numbered.
+    pub fn allocate_numbered(
+        &mut self,
+        scope: &Scope,
+        stem: &str,
+        first: usize,
+        entry: Entry,
+    ) -> String {
+        let (name, _) = first_free(stem, first.max(1), |candidate| {
+            self.is_taken(scope, candidate)
+        });
+        self.give(scope, &name, entry);
+        name
+    }
+
+    /// Give the key of an item filed in `ns`: `stem`, or its first numbered
+    /// form which is free.
+    pub fn allocate_item(&mut self, ns: &Namespace, stem: &str, entry: Entry) -> QualifiedName {
+        let name = self.allocate(&Scope::Items(ns.clone()), stem, entry);
+        QualifiedName::new(ns, make_ident(name))
+    }
+
+    /// Record the key of each of `apis`, which keep a key already given.
+    pub fn note_items<'b, P: AnalysisPhase + 'b>(
+        &mut self,
+        apis: impl IntoIterator<Item = &'b Api<P>>,
+        phase: Phase,
+    ) {
+        for api in apis {
+            let name = api.name();
+            let rust_name = name.get_final_item();
+            let cpp_name = api
+                .name_info()
+                .cpp_name_if_present()
+                .map(|cpp| cpp.for_validation());
+            let entry = Entry::from_cpp(kind_of(api), phase, rust_name, cpp_name);
+            self.give(
+                &Scope::Items(name.get_namespace().clone()),
+                rust_name,
+                entry,
+            );
+        }
+    }
+
+    /// Drop every item key, which a pass is about to note afresh from the
+    /// items it holds: a key an item has since given up is free again.
+    pub fn forget_items(&mut self) {
+        self.scopes
+            .retain(|scope, _| !matches!(scope, Scope::Items(_)));
+    }
+
+    /// Drop every name of `scope`.
+    pub fn forget(&mut self, scope: &Scope) {
+        self.scopes.shift_remove(scope);
+    }
+
+    /// Whether the index keeps a table for `scope`.
+    #[cfg(test)]
+    pub fn holds_scope(&self, scope: &Scope) -> bool {
+        self.scopes.contains_key(scope)
+    }
+
+    /// Whether an item holds `name`.
+    #[must_use]
+    pub fn is_given(&self, scope: &Scope, name: &str) -> bool {
+        self.scopes
+            .get(scope)
+            .is_some_and(|table| table.given.contains_key(name))
+    }
+
+    /// Whether `name` is given or reserved.
+    #[must_use]
+    pub fn is_taken(&self, scope: &Scope, name: &str) -> bool {
+        self.entry(scope, name).is_some()
+    }
+
+    /// What holds `name`, or failing that, what reserved it.
+    #[must_use]
+    pub fn entry(&self, scope: &Scope, name: &str) -> Option<&Entry> {
+        let table = self.scopes.get(scope)?;
+        table.given.get(name).or_else(|| table.reserved.get(name))
+    }
+
+    /// How many reserved names of `scope` are `stem` followed by a number.
+    #[must_use]
+    pub fn reserved_numbered_forms(&self, scope: &Scope, stem: &str) -> usize {
+        self.scopes.get(scope).map_or(0, |table| {
+            table
+                .reserved
+                .keys()
+                .filter(|name| {
+                    name.strip_prefix(stem)
+                        .is_some_and(|n| n.parse::<usize>().is_ok())
+                })
+                .count()
+        })
+    }
+
+    fn table(&mut self, scope: &Scope) -> &mut Table {
+        self.scopes.entry(scope.clone()).or_default()
+    }
+}
+
+/// The first of `stem` (where `first` is 0) and its numbered forms from the
+/// `first`th on which is not `taken`, and whether that is a numbered form.
+/// Every name the conversion numbers is numbered here.
+pub fn first_free(stem: &str, first: usize, taken: impl Fn(&str) -> bool) -> (String, bool) {
+    (first..)
+        .map(|n| match n {
+            0 => (stem.to_string(), false),
+            n => (generated_names::numbered(stem, n), true),
+        })
+        .find(|(candidate, _)| !taken(candidate))
+        .unwrap_or_else(|| (generated_names::numbered(stem, usize::MAX), true))
+}
+
+/// What kind of item `api` is.
+const fn kind_of<P: AnalysisPhase>(api: &Api<P>) -> Kind {
+    match api {
+        Api::Function { .. } | Api::RustFn { .. } | Api::RustSubclassFn { .. } => Kind::Function,
+        Api::Const { .. } | Api::Static { .. } => Kind::Variable,
+        Api::IgnoredItem { .. } => Kind::Note,
+        Api::ConcreteType {
+            holder_surface: Some(_),
+            ..
+        } => Kind::Holder,
+        Api::ForwardDeclaration { .. }
+        | Api::OpaqueTypedef { .. }
+        | Api::ConcreteType { .. }
+        | Api::Typedef { .. }
+        | Api::Enum { .. }
+        | Api::Struct { .. }
+        | Api::CType { .. }
+        | Api::RustType { .. }
+        | Api::Subclass { .. }
+        | Api::ExternCppType { .. } => Kind::Type,
+        Api::StringConstructor { .. } | Api::SubclassTraitItem { .. } => Kind::Item,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Because, Derivation, Entry, Kind, NameIndex, Origin, Phase, Scope};
+    use crate::types::{make_ident, Namespace, QualifiedName};
+
+    fn values() -> Scope {
+        Scope::Values(Namespace::new())
+    }
+
+    fn generated() -> Entry {
+        Entry::generated(Kind::Note, Phase::Functions)
+    }
+
+    #[test]
+    fn test_allocate_takes_the_stem_while_it_is_free() {
+        let mut index = NameIndex::default();
+        assert_eq!(index.allocate(&values(), "f", generated()), "f");
+        assert_eq!(index.allocate(&values(), "f", generated()), "f1");
+        assert_eq!(index.allocate(&values(), "f", generated()), "f2");
+        assert_eq!(
+            index.entry(&values(), "f2").map(|entry| &entry.derivation),
+            Some(&Derivation::Numbered {
+                stem: "f".into(),
+                because: Because::Taken
+            })
+        );
+    }
+
+    #[test]
+    fn test_allocate_skips_reserved_names() {
+        let mut index = NameIndex::default();
+        let spelled = Entry::from_cpp(Kind::Function, Phase::Statics, "f1", Some("f1"));
+        index.reserve(&values(), "f1", spelled);
+        index.give(&values(), "f", generated());
+        assert_eq!(index.allocate(&values(), "f", generated()), "f2");
+        assert!(index.is_taken(&values(), "f1"));
+        assert!(!index.is_given(&values(), "f1"));
+        assert_eq!(index.reserved_numbered_forms(&values(), "f"), 1);
+    }
+
+    #[test]
+    fn test_forget_items_keeps_other_scopes() {
+        let ns = Namespace::new();
+        let mut index = NameIndex::default();
+        index.give(&Scope::Items(ns.clone()), "a", generated());
+        index.give(&values(), "a", generated());
+        index.forget_items();
+        assert!(!index.is_given(&Scope::Items(ns), "a"));
+        assert!(index.is_given(&values(), "a"));
+    }
+
+    #[test]
+    fn test_scopes_are_apart() {
+        let ns = Namespace::new();
+        let mut index = NameIndex::default();
+        let class = Scope::members_of(&QualifiedName::new(&ns, make_ident("A")));
+        index.give(&Scope::Types(ns.clone()), "A", generated());
+        assert!(!index.is_taken(&Scope::Values(ns.clone()), "A"));
+        assert!(!index.is_taken(&class, "A"));
+        assert_eq!(index.allocate(&Scope::Values(ns), "A", generated()), "A");
+        assert_eq!(index.allocate(&class, "A", generated()), "A");
+        assert_eq!(class.to_string(), "members of `A`");
+    }
+
+    #[test]
+    fn test_give_keeps_the_first_entry() {
+        let mut index = NameIndex::default();
+        assert!(index.give(&values(), "x", generated()));
+        let spelled = Entry::from_cpp(Kind::Variable, Phase::Statics, "x", Some("x"));
+        assert!(!index.give(&values(), "x", spelled));
+        assert_eq!(
+            index.entry(&values(), "x").map(|entry| entry.origin),
+            Some(Origin::Generated)
+        );
+    }
+
+    #[test]
+    fn test_origin_ranks_spelled_first() {
+        assert!(Origin::Spelled > Origin::Derived);
+        assert!(Origin::Derived > Origin::Generated);
+        let escaped = Entry::from_cpp(Kind::Function, Phase::Statics, "type_", Some("type"));
+        assert_eq!(escaped.origin, Origin::Derived);
+        let genuine = Entry::from_cpp(Kind::Function, Phase::Statics, "type_", Some("type_"));
+        assert_eq!(genuine.origin, Origin::Spelled);
+    }
+
+    #[test]
+    fn test_a_derived_name_numbered_beside_a_spelled_one_is_outranked() {
+        let mut index = NameIndex::default();
+        let genuine = Entry::from_cpp(Kind::Variable, Phase::Statics, "type_", Some("type_"));
+        index.give(&values(), "type_", genuine);
+        let escaped = Entry::from_cpp(Kind::Variable, Phase::Statics, "type_", Some("type"));
+        assert_eq!(index.allocate(&values(), "type_", escaped), "type_1");
+        assert_eq!(
+            index
+                .entry(&values(), "type_1")
+                .map(|entry| &entry.derivation),
+            Some(&Derivation::Numbered {
+                stem: "type_".into(),
+                because: Because::Outranked
+            })
+        );
+    }
+}

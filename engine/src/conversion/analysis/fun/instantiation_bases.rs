@@ -39,6 +39,7 @@ use crate::{
         api::{Api, ApiName, FuncToConvert, TypeKind},
         apivec::ApiVec,
         convert_error::InstantiationMemberWithheld,
+        name_index::Scope,
         ConvertErrorFromCpp, CppOriginalName,
     },
     cpp_operators::overloaded_operator_cpp_name,
@@ -733,9 +734,7 @@ impl FnAnalyzer<'_> {
     }
 
     fn is_method_name_taken(&self, class: &QualifiedName, name: &str) -> bool {
-        self.overload_trackers_by_mod
-            .get(class.get_namespace())
-            .is_some_and(|tracker| tracker.is_method_name_taken(class.get_final_item(), name))
+        self.names.is_taken(&Scope::members_of(class), name)
     }
 }
 

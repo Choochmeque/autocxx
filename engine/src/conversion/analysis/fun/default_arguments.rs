@@ -65,7 +65,9 @@ use crate::{
         api::{Api, ApiName, FuncToConvert, NullPhase, Provenance},
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
-        generated_names, ConvertErrorFromCpp, CppEffectiveName, CppOriginalName,
+        generated_names,
+        name_index::{Entry, Kind, NameIndex, Phase, Scope},
+        ConvertErrorFromCpp, CppEffectiveName, CppOriginalName,
     },
     minisyn::{minisynize_vec, Attribute, Ident},
     types::{make_ident, Namespace, QualifiedName},
@@ -490,76 +492,89 @@ fn is_this(arg: &syn::FnArg) -> bool {
     matches!(arg, syn::FnArg::Typed(pt) if matches!(&*pt.pat, syn::Pat::Ident(i) if i.ident == "this"))
 }
 
-/// The Rust names already given in each scope a form could be bound in.
-struct TakenNames {
-    /// Methods and method stubs, by class.
-    methods: HashSet<(QualifiedName, String)>,
-    /// Everything named in a namespace.
-    items: HashSet<QualifiedName>,
+/// Records in `names` every Rust name already given in each scope a form could
+/// be bound in: methods and method stubs by class, and everything named in a
+/// namespace, its modules included.
+fn note_taken_names(
+    names: &mut NameIndex,
+    apis: &ApiVec<FnPrePhase3>,
+    extra_apis: &ApiVec<NullPhase>,
+) {
+    names.forget_items();
+    names.note_items(extra_apis.iter(), Phase::Functions);
+    names.note_items(apis.iter(), Phase::Functions);
+    for api in apis.iter() {
+        let ns = api.name().get_namespace();
+        // Each namespace is a module, whose name a note's stub would meet.
+        let mut parent = Namespace::new();
+        for segment in ns.iter() {
+            names.give(
+                &Scope::Types(parent.clone()),
+                segment,
+                Entry::from_cpp(Kind::Item, Phase::Functions, segment, Some(segment)),
+            );
+            parent = parent.push(segment.to_string());
+        }
+        let generated = Entry::generated(Kind::Method, Phase::Functions);
+        match api {
+            Api::Function { analysis, .. } => match &analysis.kind {
+                FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => {
+                    names.give(&Scope::members_of(impl_for), &analysis.rust_name, generated);
+                }
+                FnKind::Function => {
+                    names.give(&Scope::Values(ns.clone()), &analysis.rust_name, generated);
+                }
+            },
+            Api::IgnoredItem { ctx: Some(ctx), .. } => {
+                if let ErrorContextType::Method { self_ty, method } = ctx.get_type() {
+                    names.give(
+                        &Scope::Members(ns.clone(), self_ty.to_string()),
+                        &method.to_string(),
+                        generated,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
-impl TakenNames {
-    fn new(apis: &ApiVec<FnPrePhase3>, extra_apis: &ApiVec<NullPhase>) -> Self {
-        let mut methods = HashSet::new();
-        let mut items: HashSet<QualifiedName> =
-            extra_apis.iter().map(|api| api.name().clone()).collect();
-        for api in apis.iter() {
-            let ns = api.name().get_namespace();
-            items.insert(api.name().clone());
-            // Each namespace is a module, whose name a note's stub would meet.
-            let mut parent = Namespace::new();
-            for segment in ns.iter() {
-                items.insert(QualifiedName::new(&parent, make_ident(segment)));
-                parent = parent.push(segment.to_string());
-            }
-            match api {
-                Api::Function { analysis, .. } => match &analysis.kind {
-                    FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => {
-                        methods.insert((impl_for.clone(), analysis.rust_name.clone()));
-                    }
-                    FnKind::Function => {
-                        items.insert(QualifiedName::new(ns, make_ident(&analysis.rust_name)));
-                    }
-                },
-                Api::IgnoredItem { ctx: Some(ctx), .. } => {
-                    if let ErrorContextType::Method { self_ty, method } = ctx.get_type() {
-                        methods
-                            .insert((QualifiedName::new(ns, self_ty.clone()), method.to_string()));
-                    }
-                }
-                _ => {}
-            }
-        }
-        Self { methods, items }
-    }
+/// The scopes a free function's name in `ns` must be free in: the module's
+/// items, its values and its modules.
+fn item_scopes(ns: &Namespace) -> [Scope; 3] {
+    [
+        Scope::Items(ns.clone()),
+        Scope::Values(ns.clone()),
+        Scope::Types(ns.clone()),
+    ]
+}
 
-    /// Takes `rust_name` in the scope of `kind`, `false` where it was taken.
-    fn take(&mut self, kind: &FnKind, ns_of: &QualifiedName, rust_name: &str) -> bool {
-        match kind {
-            FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => self
-                .methods
-                .insert((impl_for.clone(), rust_name.to_string())),
-            FnKind::Function => self.items.insert(QualifiedName::new(
-                ns_of.get_namespace(),
-                make_ident(rust_name),
-            )),
+/// Takes `rust_name` in the scope of `kind`, `false` where it was taken.
+fn take_name(names: &mut NameIndex, kind: &FnKind, ns_of: &QualifiedName, rust_name: &str) -> bool {
+    let entry = Entry::generated(Kind::Function, Phase::Functions);
+    match kind {
+        FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => {
+            names.give(&Scope::members_of(impl_for), rust_name, entry)
         }
-    }
-
-    /// A name for a note's own item, `stem` or the first numbered form of it
-    /// which is free.
-    fn item_for_note(&mut self, ns_of: &QualifiedName, stem: &str) -> QualifiedName {
-        let mut ident = stem.to_string();
-        let mut suffix = 1;
-        loop {
-            let name = QualifiedName::new(ns_of.get_namespace(), make_ident(&ident));
-            if self.items.insert(name.clone()) {
-                return name;
+        FnKind::Function => {
+            let scopes = item_scopes(ns_of.get_namespace());
+            if scopes.iter().any(|scope| names.is_given(scope, rust_name)) {
+                return false;
             }
-            ident = generated_names::numbered(stem, suffix);
-            suffix += 1;
+            let [items, values, _] = scopes;
+            names.give(&items, rust_name, entry.clone());
+            names.give(&values, rust_name, entry)
         }
     }
+}
+
+/// A name for a note's own item, `stem` or the first numbered form of it which
+/// is free.
+fn item_for_note(names: &mut NameIndex, ns_of: &QualifiedName, stem: &str) -> QualifiedName {
+    let [items, values, modules] = item_scopes(ns_of.get_namespace());
+    let entry = Entry::generated(Kind::Note, Phase::Functions);
+    let name = names.allocate_avoiding(&items, &[values, modules], stem, entry);
+    QualifiedName::new(ns_of.get_namespace(), make_ident(name))
 }
 
 /// A form to analyse, with what deciding on it needs of the full function.
@@ -602,7 +617,7 @@ impl FnAnalyzer<'_> {
         &mut self,
         apis: ApiVec<FnPrePhase3>,
     ) -> ApiVec<FnPrePhase3> {
-        let mut taken = TakenNames::new(&apis, &self.extra_apis);
+        note_taken_names(self.names, &apis, &self.extra_apis);
         let overloads = Overloads::new(&apis);
         let mut candidates = Vec::new();
         let mut results = ApiVec::new();
@@ -628,7 +643,7 @@ impl FnAnalyzer<'_> {
                     let omitted = index + 1;
                     let rust_name =
                         generated_names::omitted_arguments(&analysis.rust_name, omitted);
-                    if !taken.take(&analysis.kind, &name.name, &rust_name) {
+                    if !take_name(self.names, &analysis.kind, &name.name, &rust_name) {
                         fun.doc_attrs.extend(minisynize_vec(make_doc_attrs(&format!(
                             " No `{rust_name}` leaves out the {} of this function: another binding already has that name.",
                             last(omitted)
@@ -688,7 +703,7 @@ impl FnAnalyzer<'_> {
             } = candidate;
             if !full_refused {
                 if let Some(err) = refusal {
-                    notes.push(note(&full_name, &full_kind, &rust_name, err, &mut taken));
+                    notes.push(note(&full_name, &full_kind, &rust_name, err, self.names));
                     continue;
                 }
             }
@@ -712,7 +727,7 @@ impl FnAnalyzer<'_> {
             let refusal =
                 refusal.or_else(|| reaching_overload(&overloads, &question, &full_name, &analysis));
             if let Some(err) = refusal {
-                notes.push(note(&full_name, &full_kind, &rust_name, err, &mut taken));
+                notes.push(note(&full_name, &full_kind, &rust_name, err, self.names));
                 continue;
             }
             if full_refused && !analysis.callback_requests.is_empty() {
@@ -1334,11 +1349,12 @@ fn note(
     kind: &FnKind,
     rust_name: &str,
     err: ConvertErrorFromCpp,
-    taken: &mut TakenNames,
+    names: &mut NameIndex,
 ) -> Api<FnPrePhase3> {
     let (item, ctx) = match kind {
         FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => (
-            taken.item_for_note(
+            item_for_note(
+                names,
                 &name.name,
                 &generated_names::member_item(impl_for.get_final_item(), rust_name),
             ),
