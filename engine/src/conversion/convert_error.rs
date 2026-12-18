@@ -466,6 +466,8 @@ pub enum ConvertErrorFromCpp {
     UnusedTemplateParam,
     #[error("This is a C++ alias template: C++ declared {declared} template parameter(s) for it, of which {type_params} are type parameters. bindgen represents no other kind, so it emitted the alias as a plain typedef - but naming the alias in C++ requires the template arguments that typedef has lost, so autocxx cannot generate C++ which uses it. Naming the type the alias points at in a 'generate!' directive is usually what was wanted.")]
     AliasTemplate { declared: usize, type_params: usize },
+    #[error("bindgen wrote this type as the class template {0} with no template arguments, which names no type. It writes one so where C++ named it through an alias template with a non-type parameter, such as `IW<7>` for `template<int N> using IW = W<int>`. Spell the instantiation in the signature directly or through a typedef instead.")]
+    ClassTemplateWithoutArguments(QualifiedName),
     #[error("{}", VA_LIST_ADVICE)]
     UnsupportedVaList,
     #[error("{}", STD_FUNCTION_ADVICE)]
