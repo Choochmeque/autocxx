@@ -11,8 +11,9 @@ on:
 permissions:
   contents: read
 
-# One deployment at a time: each tells search engines what it changed since
-# the one before.
+# One deployment at a time: two pushing gh-pages at once would race. Search
+# engines hear of what a deployment changed once GitHub Pages has published
+# it; see indexnow.yml.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'deploy' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -68,14 +69,12 @@ jobs:
       - run: python3 .github/ci/indexnow-selftest.py
 
       - name: Fetch the published site
-        # What is live now, to tell which pages this build changes. A run
-        # tried again has deployed already: then, what was live before it did.
+        # What gh-pages holds, to list the pages this change touches.
+        if: ${{ github.ref != 'refs/heads/main' }}
         run: |
-          git fetch --depth=50 origin gh-pages
-          deployed=$(git log --format=%H --fixed-strings --grep="deploy: $GITHUB_SHA" FETCH_HEAD | tail -n 1)
-          before=${deployed:+$deployed^}
+          git fetch --depth=1 origin gh-pages
           mkdir "$RUNNER_TEMP/live"
-          git archive "${before:-FETCH_HEAD}" | tar -x -C "$RUNNER_TEMP/live"
+          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/live"
 
       - name: List changed pages
         if: ${{ github.ref != 'refs/heads/main' }}
@@ -88,10 +87,6 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./book/build/html
           cname: autocxx.dev
-
-      - name: Tell search engines which pages changed
-        if: ${{ github.ref == 'refs/heads/main' }}
-        run: python3 .github/ci/indexnow.py book/book.toml book/build/html "$RUNNER_TEMP/live"
 
   # Opens an issue while runs on main are red and closes it on the next green
   # one. Pull request runs are watched by whoever started them.
