@@ -16,15 +16,16 @@
 name = "autocxx-moveit-cxx-tests"
 version = "0.0.0"
 authors = ["Miguel Young de la Sota <mcyoung@google.com>"]
-edition = "2021"
-repository = "https://github.com/Choochmeque/autocxx"
-license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
 description = "Tests of autocxx::moveit against C++ objects"
 publish = false
 
 [dependencies]
 autocxx = { path = "../..", version = "=0.33.0", default-features = false }
-cxx = "1.0.161"
+cxx = { workspace = true }
 
 [build-dependencies]
-cxx-build = "1.0.161"
+cxx-build = { workspace = true }
