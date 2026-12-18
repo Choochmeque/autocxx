@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 class MessageProducer {
@@ -25,8 +26,18 @@ public:
     virtual ~MessageDisplayer() {};
 };
 
+// Told about messages from whichever thread delivers them.
+class MessageCounter {
+public:
+    virtual void count_message(const std::string& message) = 0;
+    virtual ~MessageCounter() {};
+};
+
 void register_cpp_thingies();
 void register_producer(const MessageProducer& producer);
 void register_displayer(const MessageDisplayer& displayer);
 
 void run_demo();
+
+// Delivers a few messages to `counter` from each of `threads` threads at once.
+void count_on_threads(const MessageCounter& counter, uint32_t threads);

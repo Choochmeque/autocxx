@@ -366,6 +366,138 @@ Older releases did not write that impl. If you filled the gap with an
 `impl Dinosaur_methods for Dinosaur` of your own, delete it when you upgrade:
 Rust rejects the two together with `E0119`, conflicting implementations.
 
+## Subclasses shared between threads
+
+A plain subclass lives in an `Rc<RefCell<..>>` and must only be called from
+one thread. Add `sync` to both the `subclass!` directive and the `#[subclass]`
+attribute for a subclass which C++ may call from any thread:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <cstdint>
+#include <thread>
+#include <vector>
+
+class Sensor {
+public:
+    virtual ~Sensor() {}
+    virtual void reading(uint32_t value) = 0;
+    virtual uint32_t scale() const { return 1u; }
+};
+
+// Four threads deliver a hundred readings each.
+inline void sample_on_threads(const Sensor& sensor) {
+    Sensor& target = const_cast<Sensor&>(sensor);
+    std::vector<std::thread> workers;
+    for (uint32_t t = 0u; t < 4u; ++t) {
+        workers.emplace_back([&target]() {
+            for (uint32_t i = 0u; i < 100u; ++i) {
+                target.reading(target.scale());
+            }
+        });
+    }
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+}
+",
+{
+use autocxx::prelude::*;
+use autocxx::subclass::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("sample_on_threads")
+    subclass!("Sensor", Tally, sync)
+}
+
+use ffi::*;
+
+#[subclass(sync)]
+#[derive(Default)]
+pub struct Tally {
+    total: AtomicU32,
+}
+
+impl Sensor_sync_methods for Tally {
+    // Not `const` in C++, but `&self` all the same.
+    fn reading(&self, value: u32) {
+        self.total.fetch_add(value, Ordering::Relaxed);
+    }
+    fn scale(&self) -> u32 {
+        Sensor_sync_supers::scale_super(self) * 2
+    }
+}
+
+fn main() {
+    let tally = Tally::default_rust_owned(); // an Arc<Tally>
+    sample_on_threads((*tally).as_ref());
+    assert_eq!(tally.total.load(Ordering::Relaxed), 800);
+}
+}
+)
+```
+
+What changes:
+
+* The subclass lives in an `Arc`. `new_rust_owned` and `default_rust_owned`
+  hand back an `Arc<Self>`, and `new_cpp_owned`, `new_self_owned` and the
+  `try_new_*` forms work as they do for any subclass. The traits are
+  [`CppSubclassSync`](https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclassSync.html)
+  and its companions, all in `autocxx::subclass::prelude`.
+* The subclass has to be `Send + Sync + 'static`. A field such as an `Rc` or a
+  `Cell` is refused where the struct is declared, naming the field's type.
+* Every virtual method takes `&self`, whether or not C++ declares it `const`,
+  so keep mutable state in atomics or a `Mutex` of your own. You implement
+  `<superclass>_sync_methods` and call the superclass through
+  `<superclass>_sync_supers`, which is also how to reach a superclass method
+  which is not `const`.
+* C++ may call several methods at once on several threads and may call back
+  into the object from inside one of its own methods.
+* A call in progress keeps the object alive. If its last owner lets go of it
+  meanwhile, it is destroyed when the call returns, on that call's thread.
+
+A plain subclass and a `sync` one may derive from the same superclass: each
+has its own pair of traits. The superclass implements its own
+`<superclass>_sync_methods` too, so a function generic over that trait takes a
+`&Sensor` as readily as a `&Tally`, under the same condition as the plain
+trait: every virtual method needs a binding of the superclass's own. If the directive and the attribute disagree
+about `sync`, the build stops and says so.
+
+Handing the object to C++:
+
+* A function taking `const Sensor&` takes `(*tally).as_ref()`, as in the
+  example above. One taking `const Sensor*` takes that reference as a pointer.
+* A function taking a `Sensor&` which is not `const` can't take an object in an
+  `Arc`. Rust hands out `Pin<&mut>` only to something no one else can reach,
+  and other threads may hold this one. Make that object C++-owned instead:
+  `Tally::as_Sensor_unique_ptr(Tally::new_cpp_owned(..))` gives a
+  `UniquePtr<Sensor>`, and its `pin_mut()` is what such a function takes. That
+  conversion exists when the superclass's destructor is public and virtual. C++
+  code may call any method of the object, `const` or not, whichever way it got
+  it.
+
+Writing `sync` is your statement that the C++ superclass is safe to call from
+several threads. autocxx checks nothing about the C++ class and takes the
+statement the same way under every `safety!` policy, and with none.
+
+Some things stay your responsibility:
+
+* Don't hand the object to C++ before its constructor has returned. A call
+  into it before then aborts the process.
+* C++ must stop calling the object before it destroys it.
+* The object, and the C++ half with it, is destroyed on whichever thread drops
+  its last reference, so its `Drop` and the superclass destructor may run on
+  any thread.
+* The C++ superclass itself has to be safe to call from several threads in
+  the ways your program does: `sync` says that it is.
+* A panic in a virtual method still aborts the process, and `throws!` still
+  can't name a virtual method a subclass overrides.
+
 ## Callbacks
 
 A C++ function which takes a callback takes it as a `std::function` or as a
