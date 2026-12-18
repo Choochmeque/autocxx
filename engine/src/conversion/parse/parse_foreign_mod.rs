@@ -223,23 +223,28 @@ impl<'a> ParseForeignMod<'a> {
 
     /// Record information from impl blocks encountered in bindgen
     /// output.
+    ///
+    /// A method is evidence only through the `extern` function its body
+    /// calls. Its own name is in the type's namespace, not the module's: the
+    /// helper types bindgen writes for bitfields, unions and flexible array
+    /// members have methods such as `get`, `set` and `as_ptr` which call
+    /// nothing, and reading those names would make a free function of the
+    /// same name their method.
     pub(crate) fn convert_impl_items(&mut self, imp: ItemImpl) {
-        let ty_id = match *imp.self_ty {
-            Type::Path(typ) => typ.path.segments.last().unwrap().ident.clone(),
-            _ => return,
+        let Type::Path(typ) = *imp.self_ty else {
+            return;
+        };
+        let Some(ty_id) = typ.path.segments.last().map(|segment| &segment.ident) else {
+            return;
         };
         for i in imp.items {
             if let ImplItem::Fn(itm) = i {
-                let effective_fun_name = match get_called_function(&itm.block) {
-                    Some(id) => id.clone(),
-                    None => itm.sig.ident,
-                };
-                let effective_fun_name =
-                    strip_bindgen_original_suffix_from_ident(&effective_fun_name);
-                self.method_receivers.insert(
-                    effective_fun_name,
-                    QualifiedName::new(&self.ns, ty_id.clone().into()),
-                );
+                if let Some(called) = get_called_function(&itm.block) {
+                    self.method_receivers.insert(
+                        strip_bindgen_original_suffix_from_ident(called),
+                        QualifiedName::new(&self.ns, ty_id.clone().into()),
+                    );
+                }
             }
         }
     }
@@ -639,7 +644,11 @@ fn is_default_calling_convention(abi: &syn::Abi) -> bool {
 
 #[cfg(test)]
 mod test {
-    use super::{cpp_name_is_the_rust_ident, get_called_function, is_default_calling_convention};
+    use super::{
+        cpp_name_is_the_rust_ident, get_called_function, is_default_calling_convention,
+        ParseForeignMod,
+    };
+    use crate::parse_callbacks::UnindexedParseCallbackResults;
     use crate::types::Namespace;
     use syn::parse_quote;
     use syn::{Attribute, Block, Ident};
@@ -738,6 +747,39 @@ mod test {
             get_called_function(&b).unwrap().to_string(),
             "Type_Type_bindgen_original"
         );
+    }
+
+    /// Only a method's call to an `extern` function says which function is
+    /// a method: the helper types bindgen writes have methods which call
+    /// nothing, under names a free function may have.
+    #[test]
+    fn test_only_called_functions_are_methods() {
+        let results = UnindexedParseCallbackResults::with_only_a_root_mod().index(true);
+        let mut converter = ParseForeignMod::new(Namespace::new(), &results);
+        converter.convert_impl_items(parse_quote! {
+            impl<Storage> __BindgenBitfieldUnit<Storage> {
+                pub fn get(&self, index: usize) -> bool {
+                    let byte = self.storage.as_ref()[index / 8];
+                    byte != 0
+                }
+                pub fn set(&mut self, index: usize, val: bool) {
+                    self.storage.as_mut()[index / 8] = u8::from(val);
+                }
+            }
+        });
+        converter.convert_impl_items(parse_quote! {
+            impl Bits {
+                pub unsafe fn get(&self) -> c_int {
+                    Bits_get_bindgen_original(self)
+                }
+            }
+        });
+        let receivers: Vec<(String, String)> = converter
+            .method_receivers
+            .iter()
+            .map(|(function, class)| (function.to_string(), class.to_cpp_name()))
+            .collect();
+        assert_eq!(receivers, [("Bits_get".to_owned(), "Bits".to_owned())]);
     }
 
     /// A qualified call is never one of `bindgen`'s thunks, which all live in
