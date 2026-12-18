@@ -1,0 +1,112 @@
+Subject: Report a class with a data member its struct misplaces
+
+bindgen tells #pragma pack from its effect on the class's alignment, and
+an alignment attribute on the class can raise that back:
+`#pragma pack(1) struct alignas(4) S { char c; int i; }` measures 8 bytes
+aligned to 4, as it would unpacked. bindgen writes the struct unpacked,
+with `i` at offset 4, while C++ puts it at offset 1, and no layout
+assertion notices because size and alignment agree.
+`struct __attribute__((packed, aligned(4)))` is written
+`repr(C, packed(4))`, which places `i` at offset 4 as well. Rust has no
+rendering of either, since `repr(packed)` and `repr(align)` exclude each
+other.
+
+Report such a class through a new callback,
+`denote_misaligned_data_member`, when a data member's offset as clang
+gives it is not a multiple of the alignment the written struct gives the
+member: its own, or the `N` of the struct's `repr(packed(N))` where that
+is lower. Rust puts each field at the first offset past the one before
+which that alignment divides, and bindgen pads up to a field C++ puts
+further on, so the first member C++ puts anywhere else is caught.
+Bitfields and members without an offset are not looked at. Nothing
+generated changes.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -846,6 +846,23 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// needs to know.
+     fn denote_final(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report a class with a data member at an offset the struct bindgen
++    /// writes for it does not give the member: one its alignment, or the `N`
++    /// of the struct's `repr(packed(N))` where that is lower, does not divide.
++    ///
++    /// bindgen tells packing from the class's alignment, which an alignment
++    /// attribute on the class can raise back: `#pragma pack(1) struct
++    /// alignas(4) S { char c; int i; }` measures 8 bytes aligned to 4, as
++    /// unpacked, so the struct is written unpacked and `i` lands at offset 4
++    /// in Rust and at offset 1 in C++; `struct __attribute__((packed,
++    /// aligned(4)))` is written `repr(packed(4))`, with the same result. Rust
++    /// has no rendering of such a class, as `repr(packed)` and `repr(align)`
++    /// exclude each other. A consumer which reads the class's fields from
++    /// Rust needs to know.
++    ///
++    /// A bitfield is not looked at, nor is a member clang gives no offset.
++    fn denote_misaligned_data_member(&self, _id: DiscoveredItemId) {}
++
+     /// Report one declaration that qualified name lookup at namespace scope
+     /// finds under a function's name: a function, a function template or a
+     /// using-declaration.
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -2477,6 +2477,32 @@ fn member_written_as_measured(
+     }
+ }
+ 
++/// Whether a data member sits at an offset which the alignment the struct
++/// written for `comp` gives it does not divide: `packed_to` is the `N` of its
++/// `repr(packed(N))`, if it has one.
++///
++/// Rust places each field at the first offset past the one before which that
++/// alignment divides, and bindgen pads up to a field C++ puts further on, so
++/// the first field C++ puts somewhere else is one this finds.
++fn misplaces_a_data_member(
++    ctx: &BindgenContext,
++    comp: &CompInfo,
++    packed_to: Option<usize>,
++) -> bool {
++    comp.fields().iter().any(|field| match field {
++        Field::DataMember(data) => {
++            data.offset().zip(field.layout(ctx)).is_some_and(
++                |(offset, layout)| {
++                    let align =
++                        packed_to.map_or(layout.align, |n| layout.align.min(n));
++                    align > 0 && offset % (align * 8) != 0
++                },
++            )
++        }
++        Field::Bitfields(_) => false,
++    })
++}
++
+ /// `written`, held to what a packed class gives a member of it.
+ ///
+ /// A packed class aligns each of its members to the smaller of the member's own
+@@ -4387,12 +4413,12 @@ impl CodeGenerator for CompInfo {
+ 
+         // if a type has both a "packed" attribute and an "align(N)" attribute, then check if the
+         // "packed" attr is redundant, and do not include it if so.
+-        if packed &&
++        let packed_to = (packed &&
+             !is_opaque &&
+             !(explicit_align.is_some() &&
+-                self.already_packed(ctx).unwrap_or(false))
+-        {
+-            let n = layout.map_or(1, |l| l.align);
++                self.already_packed(ctx).unwrap_or(false)))
++        .then(|| layout.map_or(1, |l| l.align));
++        if let Some(n) = packed_to {
+             let packed_repr = if n == 1 {
+                 "packed".to_string()
+             } else {
+@@ -4402,6 +4428,10 @@ impl CodeGenerator for CompInfo {
+         } else {
+             attributes.push(attributes::repr("C"));
+         }
++        if misplaces_a_data_member(ctx, self, packed_to) {
++            ctx.options()
++                .for_each_callback(|cb| cb.denote_misaligned_data_member(id));
++        }
+         if unused_template_params {
+             ctx.options()
+                 .for_each_callback(|cb| cb.denote_discards_template_param(id));
