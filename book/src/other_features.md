@@ -391,6 +391,13 @@ Any other pointee is left exactly as it was rather than turned down, because
 where C++ performs the access, handing it the address is already right - a copy
 constructor taking `const volatile T&` binds as it always did.
 
+Inside the signature of a `std::function` or of a function pointer, a pointee
+or referent qualified `volatile` is refused, because a closure has no place for
+the handle: it would be handed the plain pointer. The one exception is a
+function pointer's pointer to a `volatile` class, enumeration or `void`, which
+binds as the plain pointer a parameter of that type gets. Reading through it
+from Rust is an ordinary load rather than a volatile one.
+
 A qualifier written on a type alias is read as if it were written at the use.
 With `typedef volatile uint32_t Reg;`, a `Reg*` or a `Reg&` is handed over as
 the `VolatilePtr<u32>` the written-out form gets, and so is a parameter of type

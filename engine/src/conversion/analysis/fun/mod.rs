@@ -8000,6 +8000,11 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 let annotated =
                     self.convert_boxed_type(Box::new(parse_quote! { *mut #referent }), ns)?;
+                if Self::closure_loses_volatile(&annotated, signature.is_function_pointer()) {
+                    return Err(refuse(
+                        UnsupportedSignature::VolatileParameter(index).to_string(),
+                    ));
+                }
                 deps.extend(annotated.types_encountered.iter().cloned());
                 spellings.push(None);
                 converted_params.push((*annotated.ty).clone().into());
@@ -8013,6 +8018,11 @@ impl<'a> FnAnalyzer<'a> {
                 ));
             }
             let annotated = self.convert_boxed_type(Box::new(param.ty.clone()), ns)?;
+            if Self::closure_loses_volatile(&annotated, signature.is_function_pointer()) {
+                return Err(refuse(
+                    UnsupportedSignature::VolatileParameter(index).to_string(),
+                ));
+            }
             let fits = match (param.kind, annotated.ty.as_ref()) {
                 (SignatureTypeKind::Scalar | SignatureTypeKind::Named, Type::Path(_))
                 | (SignatureTypeKind::Pointer, Type::Ptr(_)) => true,
@@ -8038,6 +8048,9 @@ impl<'a> FnAnalyzer<'a> {
                     return Err(refuse(UnsupportedSignature::ClassByValueReturn.to_string()));
                 }
                 let annotated = self.convert_boxed_type(Box::new(ret.ty.clone()), ns)?;
+                if Self::closure_loses_volatile(&annotated, signature.is_function_pointer()) {
+                    return Err(refuse(UnsupportedSignature::VolatileReturn.to_string()));
+                }
                 if !matches!(
                     (ret.kind, annotated.ty.as_ref()),
                     (
@@ -8073,6 +8086,24 @@ impl<'a> FnAnalyzer<'a> {
             key,
             identity,
         })
+    }
+
+    /// Whether a closure's parameter or return type, converted to `annotated`,
+    /// had a `volatile` which an alias hid from `function_signatures`: by its
+    /// rule, any but a function pointer's pointer to a `volatile` class or
+    /// enum.
+    fn closure_loses_volatile(annotated: &Annotated<Box<Type>>, function_pointer: bool) -> bool {
+        if annotated.unwritten_volatile != type_converter::UnwrittenVolatile::Nowhere {
+            return true;
+        }
+        if !annotated.has_volatile_pointee {
+            return false;
+        }
+        let carried = function_pointer
+            && matches!(annotated.ty.as_ref(), Type::Ptr(ptr)
+                if matches!(ptr.elem.as_ref(), Type::Path(_))
+                    && !Self::readable_by_rust_out_of_volatile(&ptr.elem));
+        !carried
     }
 
     /// The opaque type a `std::function` of this signature is in Rust,
