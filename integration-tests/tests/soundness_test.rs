@@ -8,7 +8,10 @@
 
 //! Safe Rust which used to reach undefined behaviour through generated code.
 
-use autocxx_integration_tests::{run_test, run_test_ex, run_test_expect_fail_with_error};
+use autocxx_integration_tests::{
+    directives_from_lists, make_msvc_warning_scope, run_test, run_test_ex,
+    run_test_expect_fail_with_error,
+};
 use indoc::indoc;
 use quote::quote;
 
@@ -572,4 +575,164 @@ fn test_pod_keeps_member_named_like_a_base_field() {
         assert_eq!(holder.z, 3);
     };
     run_test("", hdr, rs, &["make_holder"], &["Holder"]);
+}
+
+const MISALIGNED_MESSAGE: &str = "could not be POD because packing puts one of its data members \
+                                  at an offset the member's alignment does not divide";
+
+/// An alignment attribute on a packed class restores the size and alignment
+/// packing took away, which hides the packing from both.
+#[test]
+fn test_pod_refuses_packed_class_with_its_own_alignment() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #pragma pack(push, 1)
+        struct alignas(4) Moved {
+            int8_t b;
+            int32_t x;
+        };
+        #pragma pack(pop)
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["Moved"],
+        &format!("Type Moved {MISALIGNED_MESSAGE}"),
+    );
+}
+
+/// The same with the moved member after a base.
+#[test]
+fn test_pod_refuses_packed_class_with_its_own_alignment_and_a_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Byte {
+            int8_t b;
+        };
+        #pragma pack(push, 1)
+        struct alignas(4) Moved : Byte {
+            int32_t x;
+        };
+        #pragma pack(pop)
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["Moved"],
+        &format!("Type Moved {MISALIGNED_MESSAGE}"),
+    );
+}
+
+/// `packed` and `aligned` together are written `repr(packed(4))`, which
+/// lets a member keep an alignment of four the packing took away.
+#[cfg(not(target_env = "msvc"))]
+#[test]
+fn test_pod_refuses_class_both_packed_and_aligned() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct __attribute__((packed, aligned(4))) Moved {
+            int8_t b;
+            int32_t x;
+        };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["Moved"],
+        &format!("Type Moved {MISALIGNED_MESSAGE}"),
+    );
+}
+
+/// The same with a base before the member, where the struct is written
+/// without `repr(packed)` at all.
+#[cfg(not(target_env = "msvc"))]
+#[test]
+fn test_pod_refuses_class_both_packed_and_aligned_with_a_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Byte {
+            int8_t b;
+        };
+        struct __attribute__((packed, aligned(8))) Moved : Byte {
+            int32_t x;
+        };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["Moved"],
+        &format!("Type Moved {MISALIGNED_MESSAGE}"),
+    );
+}
+
+/// Packing which moves no member leaves the class as Rust lays it out.
+#[test]
+fn test_pod_keeps_packed_class_whose_members_stay_aligned() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #pragma pack(push, 1)
+        struct alignas(4) Kept {
+            int32_t x;
+            int8_t b;
+        };
+        #pragma pack(pop)
+        inline Kept make_kept() {
+            Kept k;
+            k.x = 42;
+            k.b = 7;
+            return k;
+        }
+    "};
+    let rs = quote! {
+        let k = ffi::make_kept();
+        assert_eq!(k.x, 42);
+        assert_eq!(k.b, 7);
+    };
+    // cl.exe says (C4324) that `Kept` is padded to its alignment, which is
+    // the shape under test.
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["make_kept"], &["Kept"], None),
+        make_msvc_warning_scope(&[4324]),
+        None,
+        None,
+    );
+}
+
+/// A packed class with no alignment of its own is written `repr(packed)`,
+/// which puts its members where C++ does.
+#[test]
+fn test_pod_keeps_packed_class_without_its_own_alignment() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #pragma pack(push, 1)
+        struct Packed {
+            int8_t b;
+            int32_t x;
+        };
+        #pragma pack(pop)
+        inline Packed make_packed() {
+            Packed p;
+            p.b = 7;
+            p.x = 42;
+            return p;
+        }
+    "};
+    let rs = quote! {
+        let p = ffi::make_packed();
+        let x = p.x;
+        assert_eq!(x, 42);
+        assert_eq!(p.b, 7);
+    };
+    run_test("", hdr, rs, &["make_packed"], &["Packed"]);
 }
