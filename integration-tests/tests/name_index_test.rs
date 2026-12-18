@@ -1099,3 +1099,135 @@ fn test_function_outranked_by_a_variable_says_why() {
         None,
     );
 }
+
+/// An accessor numbered away from a numbered overload says why.
+#[test]
+fn test_numbered_accessor_says_why() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        struct S {
+            std::string keep;
+            uint32_t foo1 = 5;
+            uint32_t foo() const { return 1; }
+            uint32_t foo(uint32_t a) const { return a; }
+        };
+        inline std::unique_ptr<S> make() { return std::make_unique<S>(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let s = ffi::make();
+            assert_eq!(s.foo11(), 5);
+            assert_eq!(s.foo1(7), 7);
+        },
+        quote! {
+            generate!("S")
+            generate!("make")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            " C++: `foo1`, numbered because another item holds `foo1`.".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A stub numbered away from a name a C++ item holds says why.
+#[test]
+fn test_numbered_stub_says_why() {
+    let hdr = indoc! {"
+        struct foo_autocxx_hidden { int z; };
+        struct foo { int y; };
+        inline void foo() {}
+        inline int take_foo(const struct foo& f) { return f.y; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::take_foo(&ffi::foo { y: 7 }), autocxx::c_int(7));
+        },
+        quote! {
+            generate!("take_foo")
+            generate_pod!("foo")
+            generate_pod!("foo_autocxx_hidden")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "This note is numbered because another item holds `foo_autocxx_hidden`.".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A concrete type named otherwise because a class C++ spells holds its name
+/// says why.
+#[test]
+fn test_renamed_concrete_type_says_why() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        template<typename T> struct Crate { T t; };
+        struct Crate_uint32_t_AutocxxConcrete { uint32_t x; };
+        inline std::unique_ptr<Crate<uint32_t>> make() {
+            return std::make_unique<Crate<uint32_t>>(Crate<uint32_t>{3});
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert!(!ffi::make().is_null());
+        },
+        quote! {
+            generate!("make")
+            generate_pod!("Crate_uint32_t_AutocxxConcrete")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            " C++: `Crate<uint32_t>`, named otherwise because another item holds `Crate_uint32_t_AutocxxConcrete`.".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// Nested types bindgen numbered beside a class spelled as their flattened
+/// name say why.
+#[test]
+fn test_numbered_nested_types_say_why() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct A {
+            struct B { uint32_t nested; };
+            using C = uint16_t;
+        };
+        struct A_B { uint32_t spelled; };
+        struct A_C { uint32_t spelled; };
+        inline uint32_t read_nested(const A::B& b) { return b.nested; }
+        inline A::C narrow(uint32_t x) { return static_cast<A::C>(x); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::read_nested(&ffi::A_B1 { nested: 2 }), 2);
+            assert_eq!(ffi::narrow(3), 3u16);
+        },
+        quote! {
+            generate_pod!("A_B")
+            generate_pod!("A_C")
+            generate_pod!("A::B")
+            generate!("read_nested")
+            generate!("narrow")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            " C++: `A::B`, numbered because another type is `A_B`.".to_string(),
+            " C++: `A::C`, numbered because another type is `A_C`.".to_string(),
+        ])])),
+        None,
+    );
+}
