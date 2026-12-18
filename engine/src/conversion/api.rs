@@ -2353,6 +2353,22 @@ impl SubclassName {
     pub(crate) fn get_supers_trait_name(superclass_name: &QualifiedName) -> QualifiedName {
         Self::with_qualified_name_suffix(superclass_name, "supers")
     }
+    /// The `_methods` trait of a `sync` subclass, or the plain one.
+    pub(crate) fn methods_trait_name(superclass_name: &QualifiedName, sync: bool) -> QualifiedName {
+        if sync {
+            Self::with_qualified_name_suffix(superclass_name, "sync_methods")
+        } else {
+            Self::get_methods_trait_name(superclass_name)
+        }
+    }
+    /// The `_supers` trait of a `sync` subclass, or the plain one.
+    pub(crate) fn supers_trait_name(superclass_name: &QualifiedName, sync: bool) -> QualifiedName {
+        if sync {
+            Self::with_qualified_name_suffix(superclass_name, "sync_supers")
+        } else {
+            Self::get_supers_trait_name(superclass_name)
+        }
+    }
 
     fn with_qualified_name_suffix(name: &QualifiedName, suffix: &str) -> QualifiedName {
         let id = make_ident(generated_names::member_item(name.get_final_item(), suffix));

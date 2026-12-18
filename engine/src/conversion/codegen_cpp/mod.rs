@@ -50,7 +50,8 @@ use super::{
     analysis::{
         fun::{
             function_wrapper::{
-                CppExceptionSpecification, CppFunction, CppFunctionBody, RECEIVER_ARG_NAME,
+                CppExceptionSpecification, CppFunction, CppFunctionBody, PassObsField,
+                RECEIVER_ARG_NAME,
             },
             CheckedPosition, DeclaredType, FnKind, FnPhase, PodAndDepAnalysis, Position,
             SignatureCheck, SignatureCheckTarget, SubclassAnalysis, TraitMethodKind,
@@ -1958,12 +1959,14 @@ impl<'a> CppCodeGenerator<'a> {
         if matches!(&details.payload, CppFunctionBody::ConstructSuperclass(_)) {
             arg_list.next();
         }
-        let arg_list = if details.pass_obs_field {
-            std::iter::once("*obs".to_string())
+        let arg_list = match details.pass_obs_field {
+            PassObsField::ByReference => std::iter::once("*obs".to_string())
                 .chain(arg_list)
-                .join(",")
-        } else {
-            arg_list.join(", ")
+                .join(","),
+            PassObsField::ByPointer => std::iter::once("obs.operator->()".to_string())
+                .chain(arg_list)
+                .join(","),
+            PassObsField::No => arg_list.join(", "),
         };
         // Whether we emit a global placement new, and therefore need <new> for
         // its declaration.
@@ -3542,7 +3545,7 @@ impl<'a> CppCodeGenerator<'a> {
             // And now the function to be called from Rust for default implementation (calls superclass in C++)
             if let Some(super_fn_name) = method.cpp_super_fn_name {
                 let mut super_method = method.fun.clone();
-                super_method.pass_obs_field = false;
+                super_method.pass_obs_field = PassObsField::No;
                 // `super_foo` is a new method on the subclass which we call
                 // from Rust on an ordinary lvalue, so it doesn't inherit the
                 // superclass method's ref-qualifier - nor its `override`, since
@@ -3669,12 +3672,26 @@ impl<'a> CppCodeGenerator<'a> {
             // means to call or supply a type quietly deduced from it. One that
             // is merely as good stops the build instead. Same reasoning as
             // `CppFunctionBody::FunctionCall`'s `::autocxx_move_or_copy`.
-            definition: Some(format!(
-                "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` must be valid whenever Rust code can run. Releasing `owning` - the\n// first of these to be destroyed - can destroy this object, so no statement\n// follows it.\n::rust::Box<::{holder}> replacement = ::{remove}(static_cast<const ::{holder}&>(*obs));\nconst ::rust::Box<::{holder}> owning = ::std::move(obs);\nobs = ::std::move(replacement);\n}}\n",
-                peer = subclass.cpp(),
-                cpp_remove = subclass.cpp_remove_ownership(),
-                remove = subclass.remove_ownership(),
-            )),
+            //
+            // A `sync` subclass's peer never writes `obs`, which other threads
+            // may be reading: the Rust side hands the strong reference out in
+            // a holder of its own - see
+            // `autocxx::subclass::CppSubclassRustPeerHolderSync::release_ownership`.
+            definition: Some(if self.config.is_sync_subclass(&subclass.id().to_string()) {
+                format!(
+                    "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` is never written: other threads may be reading it. Releasing\n// `owning` can destroy this object, so no statement follows it.\nconst ::rust::Box<::{holder}> owning = ::{remove}(static_cast<const ::{holder}&>(*obs));\n}}\n",
+                    peer = subclass.cpp(),
+                    cpp_remove = subclass.cpp_remove_ownership(),
+                    remove = subclass.remove_ownership(),
+                )
+            } else {
+                format!(
+                    "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` must be valid whenever Rust code can run. Releasing `owning` - the\n// first of these to be destroyed - can destroy this object, so no statement\n// follows it.\n::rust::Box<::{holder}> replacement = ::{remove}(static_cast<const ::{holder}&>(*obs));\nconst ::rust::Box<::{holder}> owning = ::std::move(obs);\nobs = ::std::move(replacement);\n}}\n",
+                    peer = subclass.cpp(),
+                    cpp_remove = subclass.cpp_remove_ownership(),
+                    remove = subclass.remove_ownership(),
+                )
+            }),
             cpp_headers: vec![Header::CxxgenH],
             ..Default::default()
         });

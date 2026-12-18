@@ -29,7 +29,7 @@ use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 use crate::{
     conversion::{
         analysis::fun::function_wrapper::{
-            CppExceptionSpecification, CppFunction, CppFunctionBody, CppFunctionKind,
+            CppExceptionSpecification, CppFunction, CppFunctionBody, CppFunctionKind, PassObsField,
             TypeConversionPolicy, WholeCppConversion,
         },
         api::{Api, ApiName},
@@ -242,6 +242,7 @@ pub(super) fn create_subclass_function(
     exception_specification: CppExceptionSpecification,
     cpp_super_fn_name: Option<Ident>,
     superclass_fn_is_deprecated: bool,
+    sync: bool,
 ) -> Api<FnPrePhase1> {
     let cpp = sub.cpp();
     let holder_name = sub.holder();
@@ -251,11 +252,23 @@ pub(super) fn create_subclass_function(
         name.name.get_final_item()
     );
     let holder_arg_name = holder_arg_name(analysis.params.iter().skip(1));
-    let params = std::iter::once(crate::minisyn::FnArg(parse_quote! {
-        #holder_arg_name: & #holder_name
-    }))
-    .chain(analysis.params.iter().skip(1).cloned())
-    .collect();
+    // A `sync` subclass's call can destroy the peer, and the holder with it,
+    // on whichever thread drops the last reference: so no reference to the
+    // holder may be live across it. See `PassObsField::ByPointer`.
+    let (holder_param, pass_obs_field): (FnArg, _) = if sync {
+        (
+            parse_quote! { #holder_arg_name: *const #holder_name },
+            PassObsField::ByPointer,
+        )
+    } else {
+        (
+            parse_quote! { #holder_arg_name: & #holder_name },
+            PassObsField::ByReference,
+        )
+    };
+    let params = std::iter::once(crate::minisyn::FnArg(holder_param))
+        .chain(analysis.params.iter().skip(1).cloned())
+        .collect();
     let kind = if matches!(receiver_mutability, ReceiverMutability::Mutable) {
         CppFunctionKind::Method
     } else {
@@ -289,7 +302,7 @@ pub(super) fn create_subclass_function(
                 return_conversion: analysis.ret_conversion.clone(),
                 argument_conversion,
                 kind,
-                pass_obs_field: true,
+                pass_obs_field,
                 qualification: Some(cpp),
                 // This method overrides the superclass's, so if that one is
                 // ref-qualified then this one must be too - and if it promises
@@ -367,7 +380,7 @@ pub(super) fn create_subclass_constructor(
         return_conversion: None,
         argument_conversion: args.collect(),
         kind: CppFunctionKind::SynthesizedConstructor,
-        pass_obs_field: false,
+        pass_obs_field: PassObsField::No,
         qualification: Some(cpp.clone()),
         original_cpp_name: CppEffectiveName::from_fully_qualified_name_for_subclass(
             &cpp.to_cpp_name(),
