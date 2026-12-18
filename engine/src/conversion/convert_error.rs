@@ -79,6 +79,8 @@ pub enum ConvertErrorFromCpp {
     BorrowSourceIsConst { function: String, parameter: String },
     #[error("The 'returns_borrow_from' directive for {function} names the parameter '{parameter}', and what C++ receives there is a temporary the generated wrapper builds from the caller's argument, not the caller's own reference - a 'const std::string_view&' parameter, say, arrives as anything viewable as bytes and C++ is lent a view built over them for the call. That temporary is gone when the call returns, so the returned reference cannot take a lifetime from it.")]
     BorrowSourceIsConverted { function: String, parameter: String },
+    #[error("The 'returns_borrow_from' directive for {function} names the parameter '{parameter}', which refers to something `volatile`. The bridge receives that parameter as an address, which carries no lifetime, so the returned reference cannot take one from it. Return the reference from a function whose source parameter is not `volatile`.")]
+    BorrowSourceIsVolatile { function: String, parameter: String },
     #[error("Two 'returns_borrow_from' directives reach {function} and disagree about which parameter it borrows from: one says '{first}' and the other '{second}'. A name a directive is written with claims every function answering to it, so one of these reaches further than it was meant to.")]
     ConflictingBorrowSources {
         function: String,
@@ -183,7 +185,7 @@ pub enum ConvertErrorFromCpp {
     /// the spelling bindgen gave it there, spelled otherwise from its own.
     #[error("A map's specialization in another map's arguments is spelled `{marker}` there and `{own}` from its own arguments, and autocxx names it by both. It will not name it while the two differ.")]
     NestedSpecializationSpelling { marker: String, own: String },
-    #[error("This signature has an rvalue reference to something `volatile` - a `volatile T&&`. autocxx hands a `volatile` pointee over as an `autocxx::VolatilePtr<T>`, which is an address and says nothing about rvalue-ness, and there is nothing useful it could say: an rvalue reference exists to be moved out of, and moving out of `volatile` storage is not a thing C++ offers - it would be a read, which is what an ordinary `volatile T&` already expresses. Binding it previously dropped the qualifier silently. Declare the parameter `volatile T&` or `volatile T*` instead.")]
+    #[error("This signature has an rvalue reference to something `volatile` - a `volatile T&&`. autocxx hands a `volatile` pointee over as an address - an `autocxx::VolatilePtr<T>` for a built-in scalar, a plain pointer for a class - and an address says nothing about rvalue-ness. Nothing useful could: an rvalue reference exists to be moved out of, and moving out of `volatile` storage is not a thing C++ offers - it would be a read, which is what an ordinary `volatile T&` already expresses. Binding it without the qualifier would call an overload taking `T&&` where there is one. Declare the parameter `volatile T&` or `volatile T*` instead.")]
     VolatileRValueReference,
     #[error("Encountered static data whose type autocxx can't represent - only variables of POD type, or of a type which bindgen expresses directly in Rust, are supported")]
     StaticDataOfUnsupportedType,

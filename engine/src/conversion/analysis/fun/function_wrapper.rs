@@ -97,6 +97,10 @@ pub enum PointerCppConversion {
     /// `std::move(*p)`. A move constructor has a move constructor to call, so
     /// `std::move` says exactly what is meant here.
     FromPtrToMove,
+    /// `static_cast<T volatile&&>(*p)`: the source of a move constructor
+    /// declared `T(volatile T&&)`. `std::move` would leave the source
+    /// unqualified, which a constructor template taking `U&&` matches better.
+    FromPtrToVolatileMove,
     /// Ignored in the sense that it isn't passed into the C++ function: the
     /// pointer a placement-new return is constructed into.
     IgnoredPlacementPtrParameter,
@@ -152,7 +156,11 @@ impl PointerCppConversion {
             // call altogether, are things the wrapper does on the way into
             // C++. Neither describes a change of type which the way back could
             // undo, and neither has ever been asked to.
-            Self::FromPtrToMove | Self::IgnoredPlacementPtrParameter => return Option::None,
+            Self::FromPtrToMove
+            | Self::FromPtrToVolatileMove
+            | Self::IgnoredPlacementPtrParameter => {
+                return Option::None;
+            }
             // Casting a qualifier away has no opposite a wrapper could
             // perform: putting `volatile` back would be inventing a promise
             // about storage rather than restoring one. Asking yields

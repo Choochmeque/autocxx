@@ -391,8 +391,13 @@ Any other pointee - a class, an enumeration or a pointer - is one C++ reads,
 so a *parameter* of that kind binds as the plain pointer or reference it would
 be without the qualifier. Calling it is `unsafe`, since what Rust lends is an
 address. The generated C++ casts the qualifier back on before the call, so that
-an overload declared without it is not called instead. A copy constructor
-taking `const volatile T&` binds as it always did. A Rust subclass cannot
+an overload declared without it is not called instead. That holds for a copy
+constructor taking `const volatile T&` and a move constructor taking
+`volatile T&&` too: a copy or move calls them rather than a constructor
+template beside them. Any other rvalue reference to such a pointee is refused,
+since binding it without the qualifier would call an overload taking `T&&`.
+`returns_borrow_from!` cannot name such a parameter: the bridge receives it as
+an address, which carries no lifetime. A Rust subclass cannot
 override a virtual method with a `volatile` pointee or referent of any kind, as
 the override would be handed the object without the qualifier.
 

@@ -8,7 +8,10 @@
 
 //! `volatile` in the positions a plain parameter's rules do not reach.
 
-use autocxx_integration_tests::{run_test, run_test_ex, run_test_expect_fail_with_error};
+use crate::code_checkers::{make_checks, make_error_finder, make_string_finder};
+use autocxx_integration_tests::{
+    run_test, run_test_ex, run_test_expect_fail_with_error, run_test_expect_fail_with_error_ex,
+};
 use indoc::indoc;
 use quote::quote;
 
@@ -321,4 +324,141 @@ fn test_override_of_volatile_class_reference_parameter_is_passed_over() {
             }
         }),
     );
+}
+
+/// A function or constructor taking an rvalue reference to a `volatile`
+/// class is refused, a move constructor apart: binding it without the
+/// qualifier would call an overload taking `T&&` instead. That overload binds
+/// as usual.
+#[test]
+fn test_rvalue_reference_to_volatile_class_is_refused_beside_its_plain_overload() {
+    let cxx = indoc! {"
+        uint32_t take(Regs&&) { return 1; }
+        uint32_t take(volatile Regs&&) { return 2; }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Regs { uint32_t a; };
+        uint32_t take(Regs&& r);
+        uint32_t take(volatile Regs&& r);
+        struct Sink {
+            Sink(Regs&&) : which(1) {}
+            Sink(volatile Regs&&) : which(2) {}
+            uint32_t which;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::take(Box::pin(ffi::Regs { a: 0 })), 1);
+        let sink = ffi::Sink::new(Box::pin(ffi::Regs { a: 0 })).within_unique_ptr();
+        assert_eq!(sink.which(), 1);
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        quote! {
+            generate!("take")
+            generate!("Sink")
+            generate_pod!("Regs")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("take1"),
+            make_string_finder(vec![RVALUE_TO_VOLATILE.to_string()]),
+            make_string_finder(vec!["fn new1 (_uhoh".to_string()]),
+        ])),
+        None,
+    );
+    run_test_expect_fail_with_error(
+        "",
+        indoc! {"
+            #include <cstdint>
+            struct Regs { uint32_t a; };
+            uint32_t sink(volatile Regs&& r);
+        "},
+        quote! {},
+        &["sink"],
+        &["Regs"],
+        RVALUE_TO_VOLATILE,
+    );
+}
+
+/// The start of the note for an rvalue reference to something `volatile`.
+const RVALUE_TO_VOLATILE: &str = "rvalue reference to something `volatile`";
+
+/// A copy constructor taking `const volatile T&` is the one a copy calls,
+/// though a constructor template taking `const U&` is a better match for an
+/// unqualified source: the wrapper casts the qualifier onto the source.
+#[test]
+fn test_const_volatile_copy_constructor_beside_a_constructor_template() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Cv {
+            Cv() : which(0) {}
+            Cv(const volatile Cv&) : which(1) {}
+            template <class U> Cv(const U&) : which(2) {}
+            uint32_t which;
+        };
+    "};
+    let rs = quote! {
+        let cv = ffi::Cv::new().within_unique_ptr();
+        moveit! { let copied = autocxx::moveit::new::copy(cv); }
+        assert_eq!(copied.which(), 1);
+    };
+    run_test("", hdr, rs, &["Cv"], &[]);
+}
+
+/// A `returns_borrow_from!` directive naming a parameter which refers to a
+/// `volatile` class is refused: the bridge receives that parameter as an
+/// address, which carries no lifetime.
+#[test]
+fn test_borrow_from_a_volatile_class_reference_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Regs { uint32_t a; };
+        struct Tag { uint32_t id; };
+        const Tag& tag_of(const volatile Regs& r);
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("tag_of")
+            generate_pod!("Regs")
+            generate_pod!("Tag")
+            returns_borrow_from!("tag_of", "r")
+        },
+        "names the parameter 'r', which refers to something `volatile`",
+    );
+}
+
+/// A move constructor taking `volatile T&&` is the one a move calls, though a
+/// constructor template taking `U&&` is a better match for an unqualified
+/// source: the wrapper casts the qualifier onto the source.
+#[test]
+fn test_volatile_move_constructor_beside_a_constructor_template() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Mv {
+            Mv() : which(0) {}
+            Mv(volatile Mv&&) : which(1) {}
+            template <class U> Mv(U&&) : which(2) {}
+            uint32_t which;
+        };
+        struct MvOnly {
+            MvOnly() : which(0) {}
+            MvOnly(volatile MvOnly&&) : which(1) {}
+            uint32_t which;
+        };
+    "};
+    let rs = quote! {
+        let mv = ffi::Mv::new().within_box();
+        moveit! { let moved = autocxx::moveit::new::mov(mv); }
+        assert_eq!(moved.which(), 1);
+        let mv = ffi::MvOnly::new().within_box();
+        moveit! { let moved = autocxx::moveit::new::mov(mv); }
+        assert_eq!(moved.which(), 1);
+    };
+    run_test("", hdr, rs, &["Mv", "MvOnly"], &[]);
 }

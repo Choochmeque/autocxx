@@ -812,6 +812,10 @@ pub struct FnAnalyzer<'a> {
     /// out every parameter a `callback!` directive pairs, which the directive
     /// is not applied to.
     analysing_form_without_callback: bool,
+    /// Set while the parameters of a function which is no move constructor
+    /// are first analysed. A move constructor's source is analysed again
+    /// later and given its own cast.
+    refuses_volatile_object_rvalue: bool,
 }
 
 /// What one class's declaration says about where its members come from.
@@ -1031,6 +1035,7 @@ impl<'a> FnAnalyzer<'a> {
             operator_rust_names: HashMap::new(),
             withheld_operators: HashSet::new(),
             analysing_form_without_callback: false,
+            refuses_volatile_object_rvalue: false,
             bindgen_declarations: signature_check::bindgen_declaration_counts(
                 apis.iter().filter_map(|api| match api {
                     Api::Function { name, fun, .. } => Some((name, fun.as_ref())),
@@ -4863,6 +4868,8 @@ impl<'a> FnAnalyzer<'a> {
             _ => None,
         };
         let is_comparison = fun.operator.and_then(CppOperator::comparison).is_some();
+        self.refuses_volatile_object_rvalue =
+            !matches!(fun.special_member, Some(SpecialMemberKind::MoveConstructor));
         let (param_details, bads): (Vec<_>, Vec<_>) = fun
             .inputs
             .iter()
@@ -4899,6 +4906,7 @@ impl<'a> FnAnalyzer<'a> {
                 })
             })
             .partition(Result::is_ok);
+        self.refuses_volatile_object_rvalue = false;
         let (mut params, mut param_details): (Punctuated<_, Comma>, Vec<_>) =
             param_details.into_iter().map(Result::unwrap).unzip();
         disambiguate_parameter_names(&mut params, &mut param_details);
@@ -8303,14 +8311,18 @@ impl<'a> FnAnalyzer<'a> {
     /// [`PointerCppConversion::FromPointerToVolatilePointer`] gives: cxx's
     /// own declaration cannot spell it, and an implicit conversion would let
     /// an unqualified overload win. `None` for any other kind of parameter.
+    /// `bare_reference` keeps a reference a plain Rust reference whatever the
+    /// unsafety policy, as a copy constructor's source has to be.
     fn volatile_object_parameter_policy(
         &self,
         annotated: &Annotated<Box<Type>>,
+        bare_reference: bool,
     ) -> Option<TypeConversionPolicy> {
-        let reference = if matches!(
-            self.config.unsafe_policy,
-            UnsafePolicy::ReferencesWrappedAllFunctionsSafe
-        ) {
+        let reference = if !bare_reference
+            && matches!(
+                self.config.unsafe_policy,
+                UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+            ) {
             PointerRustConversion::FromReferenceWrapperToPointer
         } else {
             PointerRustConversion::FromReferenceToPointer
@@ -8479,8 +8491,21 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 return Ok(policy);
             }
-            if !rust_conversion_forced && !is_move_constructor {
-                if let Some(policy) = self.volatile_object_parameter_policy(annotated_type) {
+            // A copy constructor's source is forced to the identity, and
+            // takes the cast as well: without it a constructor template
+            // taking `const U&` is the better match for the source.
+            let bare_reference =
+                matches!(force_rust_conversion, Some(ForcedRustConversion::Identity));
+            if (bare_reference || !rust_conversion_forced) && !is_move_constructor {
+                // Only a move constructor's source is cast to an rvalue
+                // reference. Elsewhere an overload taking `T&&` would be
+                // called in its place.
+                if is_rvalue_ref && self.refuses_volatile_object_rvalue {
+                    return Err(ConvertErrorFromCpp::VolatileRValueReference);
+                }
+                if let Some(policy) =
+                    self.volatile_object_parameter_policy(annotated_type, bare_reference)
+                {
                     return Ok(policy);
                 }
             }
@@ -8570,7 +8595,11 @@ impl<'a> FnAnalyzer<'a> {
                 if is_move_constructor {
                     TypeConversionPolicy::pointer(
                         pointer,
-                        PointerCppConversion::FromPtrToMove,
+                        if annotated_type.has_volatile_pointee {
+                            PointerCppConversion::FromPtrToVolatileMove
+                        } else {
+                            PointerCppConversion::FromPtrToMove
+                        },
                         rust_conversion,
                     )
                 } else if is_rvalue_ref
@@ -11269,9 +11298,15 @@ fn resolve_borrow_source(
     // belong to by-value or rvalue parameters the check above already refused,
     // and the `PointerRustConversion`s arise only under
     // `unsafe_references_wrapped` (where the directive is inert), for
-    // pointers or for a reference to a `volatile` class, which the bridge
-    // takes as a pointer the directive's `'a` cannot mark. Asking "does the Rust side convert at all" covers every one of
-    // them, and whatever adapter is added next.
+    // pointers or for a reference to a `volatile` class. Asking "does the
+    // Rust side convert at all" covers every one of them, and whatever
+    // adapter is added next.
+    if pd.conversion.casts_volatile() {
+        return Err(ConvertErrorFromCpp::BorrowSourceIsVolatile {
+            function,
+            parameter: source.to_string(),
+        });
+    }
     if pd.conversion.rust_work_needed() {
         return Err(ConvertErrorFromCpp::BorrowSourceIsConverted {
             function,

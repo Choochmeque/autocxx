@@ -393,6 +393,7 @@ fn wrapper_argument(
             TypeConversionPolicy::Pointer {
                 cpp:
                     PointerCppConversion::FromPtrToMove
+                    | PointerCppConversion::FromPtrToVolatileMove
                     | PointerCppConversion::FromPointerToRValueReference,
                 pointer,
                 ..

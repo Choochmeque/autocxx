@@ -211,6 +211,14 @@ impl TypeConversionPolicy {
                 cpp: PointerCppConversion::FromPtrToMove,
                 ..
             } => Some(format!("std::move(*{var_name})")),
+            Self::Pointer {
+                pointer,
+                cpp: PointerCppConversion::FromPtrToVolatileMove,
+                ..
+            } => Some(format!(
+                "static_cast<{}>(*{var_name})",
+                volatile_pointee_type(pointer, cpp_name_map, "&&")?
+            )),
             // Whereas these two are handing an ordinary parameter over by
             // value out of storage the Rust side owns and is about to destroy,
             // so a move is merely an optimization and must give way to a copy
