@@ -484,7 +484,10 @@ pub fn validate_str_ok_for_rust(label: &str) -> Result<(), InvalidIdentError> {
 /// When we're given a name like `some_function_bindgen_original1` returns
 /// `some_function_autocxx_dedup_1`
 pub fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String {
-    let bindgen_original_re = regex_static::static_regex!(r"(.*)_bindgen_original(\d*)");
+    static BINDGEN_ORIGINAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(.*)_bindgen_original(\d*)").expect("a valid regex literal")
+    });
+    let bindgen_original_re = &*BINDGEN_ORIGINAL;
     bindgen_original_re
         .captures(effective_fun_name)
         .map_or_else(
@@ -524,8 +527,11 @@ pub fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String {
 /// overload tracker, which numbers within a scope and skips names
 /// belonging to real functions. The two agree only by coincidence.
 pub fn dedup_name_stem(name: &str) -> Option<&str> {
-    let dedup_re =
-        regex_static::static_regex!(r"^(?:(.*[^_])_autocxx|(.*_)autocxx_underscored)_dedup_\d+$");
+    static DEDUP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:(.*[^_])_autocxx|(.*_)autocxx_underscored)_dedup_\d+$")
+            .expect("a valid regex literal")
+    });
+    let dedup_re = &*DEDUP;
     dedup_re
         .captures(name)
         .map(|m| m.get(1).or_else(|| m.get(2)).unwrap().as_str())
@@ -668,6 +674,31 @@ mod tests {
         // Only a trailing marker counts, so a name which merely mentions
         // one isn't mistaken for an overload.
         assert_eq!(dedup_name_stem("foo_autocxx_dedup_1_bar"), None);
+        // Anchored at the start too, and the stem never ends in `_` on the
+        // `_autocxx` spelling.
+        assert_eq!(dedup_name_stem("\nfoo_autocxx_dedup_1"), None);
+        assert_eq!(dedup_name_stem("foo__autocxx_dedup_1"), None);
+        assert_eq!(dedup_name_stem("foo_autocxxunderscored_dedup_1"), None);
+        assert_eq!(
+            dedup_name_stem("foo_autocxx_underscored_dedup_3"),
+            Some("foo_")
+        );
+    }
+
+    #[test]
+    fn test_strip_takes_the_last_marker_and_its_digits_only() {
+        assert_eq!(
+            strip_bindgen_original_suffix("a_bindgen_original_b_bindgen_original"),
+            "a_bindgen_original_b"
+        );
+        assert_eq!(
+            strip_bindgen_original_suffix("foo_bindgen_original2bar"),
+            "foo_autocxx_dedup_2"
+        );
+        assert_eq!(
+            strip_bindgen_original_suffix("foo_bindgen_origina"),
+            "foo_bindgen_origina"
+        );
     }
 
     #[test]
