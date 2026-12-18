@@ -387,9 +387,14 @@ declarator rather than reading left to right, so `T* const volatile` is not
 `const volatile T*`, and the generated C++ cannot name it by putting the
 qualifiers in front.
 
-Any other pointee is left exactly as it was rather than turned down, because
-where C++ performs the access, handing it the address is already right - a copy
-constructor taking `const volatile T&` binds as it always did.
+Any other pointee - a class, an enumeration or a pointer - is one C++ reads,
+so a *parameter* of that kind binds as the plain pointer or reference it would
+be without the qualifier. Calling it is `unsafe`, since what Rust lends is an
+address. The generated C++ casts the qualifier back on before the call, so that
+an overload declared without it is not called instead. A copy constructor
+taking `const volatile T&` binds as it always did. A Rust subclass cannot
+override a virtual method with a `volatile` pointee or referent of any kind, as
+the override would be handed the object without the qualifier.
 
 Inside the signature of a `std::function` or of a function pointer, a pointee
 or referent qualified `volatile` is refused, because a closure has no place for

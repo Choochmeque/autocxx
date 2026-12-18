@@ -8,7 +8,7 @@
 
 //! `volatile` in the positions a plain parameter's rules do not reach.
 
-use autocxx_integration_tests::{run_test, run_test_expect_fail_with_error};
+use autocxx_integration_tests::{run_test, run_test_ex, run_test_expect_fail_with_error};
 use indoc::indoc;
 use quote::quote;
 
@@ -175,4 +175,114 @@ fn test_volatile_class_pointee_in_function_pointer_still_binds() {
         ffi::on_raw(|p: *mut autocxx::c_void| assert!(!p.is_null()));
     };
     run_test(cxx, hdr, rs, &["on_block", "on_raw", "Block"], &[]);
+}
+
+/// A parameter pointing or referring to a `volatile` class, or pointing to
+/// a `volatile` pointer, binds: Rust lends an address and the wrapper casts
+/// the qualifier back on before the call, so the overload C++ declared with
+/// it is the one called.
+#[test]
+fn test_pointer_or_reference_to_volatile_class_parameter_binds() {
+    let cxx = indoc! {"
+        void poke(volatile Regs* r) { r->a = 3; }
+        void poke_ref(volatile Regs& r) { r.a = 4; }
+        uint32_t peek(const volatile Regs& r) { return r.a; }
+        uint32_t pick(const Regs&) { return 1; }
+        uint32_t pick(const volatile Regs&) { return 2; }
+        void clear_slot(int32_t* volatile* slot) { *slot = nullptr; }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Regs { uint32_t a; };
+        void poke(volatile Regs* r);
+        void poke_ref(volatile Regs& r);
+        uint32_t peek(const volatile Regs& r);
+        uint32_t pick(const Regs& r);
+        uint32_t pick(const volatile Regs& r);
+        void clear_slot(int32_t* volatile* slot);
+    "};
+    let rs = quote! {
+        let mut regs = ffi::Regs { a: 0 };
+        unsafe { ffi::poke(&mut regs) };
+        assert_eq!(unsafe { ffi::peek(&regs) }, 3);
+        unsafe { ffi::poke_ref(std::pin::Pin::new(&mut regs)) };
+        assert_eq!(regs.a, 4);
+        assert_eq!(ffi::pick(&regs), 1);
+        assert_eq!(unsafe { ffi::pick1(&regs) }, 2);
+        let mut value = 5i32;
+        let mut slot: *mut i32 = &mut value;
+        unsafe { ffi::clear_slot(&mut slot) };
+        assert!(slot.is_null());
+    };
+    run_test(
+        cxx,
+        hdr,
+        rs,
+        &["poke", "poke_ref", "peek", "pick", "clear_slot"],
+        &["Regs"],
+    );
+}
+
+/// A reference returned from a function whose one reference parameter refers
+/// to a `volatile` class borrows from that parameter.
+#[test]
+fn test_reference_returned_beside_volatile_class_reference_binds() {
+    let cxx = indoc! {"
+        const Tag& tag_of(const volatile Regs&) { static Tag tag{7}; return tag; }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Regs { uint32_t a; };
+        struct Tag { uint32_t id; };
+        const Tag& tag_of(const volatile Regs& r);
+    "};
+    let rs = quote! {
+        let regs = ffi::Regs { a: 0 };
+        assert_eq!(unsafe { ffi::tag_of(&regs) }.id, 7);
+    };
+    run_test(cxx, hdr, rs, &["tag_of"], &["Regs", "Tag"]);
+}
+
+/// A virtual method taking a reference to a `volatile` class cannot be
+/// overridden from Rust, as C++ would have to hand Rust that object without
+/// its qualifier. The rest of the subclass still binds.
+#[test]
+fn test_override_of_volatile_class_reference_parameter_is_passed_over() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Regs { uint32_t a; };
+        class Device {
+        public:
+            virtual ~Device() {}
+            virtual void touch(volatile Regs&) const {}
+            virtual uint32_t id() const { return 1; }
+        };
+        inline uint32_t id_of(const Device& d) { return d.id(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sub = MyDevice::default_rust_owned();
+            assert_eq!(ffi::id_of(sub.borrow().as_ref()), 9);
+        },
+        quote! {
+            generate!("id_of")
+            generate_pod!("Regs")
+            subclass!("Device", MyDevice)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MyDevice;
+            impl ffi::Device_methods for MyDevice {
+                fn id(&self) -> u32 {
+                    9
+                }
+            }
+        }),
+    );
 }

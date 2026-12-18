@@ -2083,6 +2083,13 @@ impl<'a> FnAnalyzer<'a> {
             fun,
         )
         .or_else(|| self.wrapped_smart_pointer_rvalue_refusal(analysis))
+        .or_else(|| {
+            analysis
+                .param_details
+                .iter()
+                .any(|pd| pd.conversion.casts_volatile())
+                .then_some(ConvertErrorFromCpp::OverrideTakesVolatile)
+        })
         // Only an immediate function may override an immediate virtual.
         .or_else(|| {
             fun.is_consteval
@@ -8289,6 +8296,53 @@ impl<'a> FnAnalyzer<'a> {
         ))
     }
 
+    /// The policy for a parameter pointing or referring to a `volatile`
+    /// object Rust does not read: a class, an enumeration or a pointer. Rust
+    /// lends an address as it does for any such parameter, and the wrapper
+    /// puts the qualifier back with a cast before the call, for the reason
+    /// [`PointerCppConversion::FromPointerToVolatilePointer`] gives: cxx's
+    /// own declaration cannot spell it, and an implicit conversion would let
+    /// an unqualified overload win. `None` for any other kind of parameter.
+    fn volatile_object_parameter_policy(
+        &self,
+        annotated: &Annotated<Box<Type>>,
+    ) -> Option<TypeConversionPolicy> {
+        let reference = if matches!(
+            self.config.unsafe_policy,
+            UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+        ) {
+            PointerRustConversion::FromReferenceWrapperToPointer
+        } else {
+            PointerRustConversion::FromReferenceToPointer
+        };
+        let (pointee, is_mut, cpp, rust) = match (&annotated.kind, annotated.ty.as_ref()) {
+            (type_converter::TypeKind::Pointer, Type::Ptr(p)) => (
+                p.elem.as_ref(),
+                ptr_is_mut(&p.mutability),
+                PointerCppConversion::FromPointerToVolatilePointer,
+                PointerRustConversion::None,
+            ),
+            (type_converter::TypeKind::Reference, Type::Reference(r)) => (
+                r.elem.as_ref(),
+                false,
+                PointerCppConversion::FromPointerToVolatileReference,
+                reference,
+            ),
+            (type_converter::TypeKind::MutableReference, Type::Path(p)) => (
+                extract_pinned_mutable_reference_type(p)?,
+                true,
+                PointerCppConversion::FromPointerToVolatileReference,
+                reference,
+            ),
+            _ => return None,
+        };
+        Some(TypeConversionPolicy::pointer(
+            BridgePointer::to(pointee.clone(), is_mut),
+            cpp,
+            rust,
+        ))
+    }
+
     fn argument_conversion_details(
         &self,
         annotated_type: &Annotated<Box<Type>>,
@@ -8425,8 +8479,11 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 return Ok(policy);
             }
-            // Otherwise this is a pointee Rust never reads, and the branches
-            // below already treat it correctly.
+            if !rust_conversion_forced && !is_move_constructor {
+                if let Some(policy) = self.volatile_object_parameter_policy(annotated_type) {
+                    return Ok(policy);
+                }
+            }
         }
         Ok(match ty {
             Type::Path(p) => {
@@ -11206,8 +11263,9 @@ fn resolve_borrow_source(
     // `FromValueParamToPtr`, `FromRValueParamToPtr` and `ToBoxedUpHolder` all
     // belong to by-value or rvalue parameters the check above already refused,
     // and the `PointerRustConversion`s arise only under
-    // `unsafe_references_wrapped` (where the directive is inert) or for
-    // pointers. Asking "does the Rust side convert at all" covers every one of
+    // `unsafe_references_wrapped` (where the directive is inert), for
+    // pointers or for a reference to a `volatile` class, which the bridge
+    // takes as a pointer the directive's `'a` cannot mark. Asking "does the Rust side convert at all" covers every one of
     // them, and whatever adapter is added next.
     if pd.conversion.rust_work_needed() {
         return Err(ConvertErrorFromCpp::BorrowSourceIsConverted {

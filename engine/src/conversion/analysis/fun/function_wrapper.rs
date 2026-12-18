@@ -121,7 +121,7 @@ pub enum PointerCppConversion {
     /// The same for a `volatile T&` return, which reaches the bridge as the
     /// pointer standing for it: `const_cast<T*>(::std::addressof(r))`.
     FromVolatileReferenceToPointer,
-    /// `static_cast<volatile T*>(p)`, for a parameter. The qualifier would be
+    /// `static_cast<T volatile*>(p)`, for a parameter. The qualifier would be
     /// added back implicitly by the call, but only *after* overload resolution
     /// has chosen which function to call - so where a name has both a
     /// `volatile`-pointee overload and a plain one, the unqualified argument
@@ -129,7 +129,7 @@ pub enum PointerCppConversion {
     /// cast makes the choice before resolution sees it.
     FromPointerToVolatilePointer,
     /// The same for a `volatile T&` parameter:
-    /// `static_cast<volatile T&>(*p)`.
+    /// `static_cast<T volatile&>(*p)`.
     FromPointerToVolatileReference,
 }
 
@@ -189,6 +189,10 @@ pub enum PointerRustConversion {
     /// handle which only reads and writes volatilely.
     FromVolatilePtrToPointer,
     FromPointerToVolatilePtr,
+    /// `&T` or `Pin<&mut T>` in the wrapper's signature, the pointer standing
+    /// for it on the bridge, for a reference the wrapper's C++ has to cast
+    /// before the call: see [`PointerCppConversion::FromPointerToVolatileReference`].
+    FromReferenceToPointer,
 }
 
 /// A Rust-side conversion which the caller of `convert_fn_arg` insists on for
@@ -1098,6 +1102,33 @@ impl TypeConversionPolicy {
             self,
             Self::Pointer {
                 rust: PointerRustConversion::FromReferenceWrapperToPointer,
+                ..
+            }
+        )
+    }
+
+    /// Whether the C++ wrapper adds or removes a `volatile` qualifier, which
+    /// a call from C++ into Rust has no way to undo.
+    pub(crate) const fn casts_volatile(&self) -> bool {
+        matches!(
+            self,
+            Self::Pointer {
+                cpp: PointerCppConversion::FromVolatilePointerToPointer
+                    | PointerCppConversion::FromVolatileReferenceToPointer
+                    | PointerCppConversion::FromPointerToVolatilePointer
+                    | PointerCppConversion::FromPointerToVolatileReference,
+                ..
+            }
+        )
+    }
+
+    /// Whether this parameter is a Rust reference which the bridge receives
+    /// as a raw pointer.
+    pub(crate) const fn lends_reference_as_pointer(&self) -> bool {
+        matches!(
+            self,
+            Self::Pointer {
+                rust: PointerRustConversion::FromReferenceToPointer,
                 ..
             }
         )

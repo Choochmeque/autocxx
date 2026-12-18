@@ -24,7 +24,7 @@ use syn::{
 
 /// Function which can add explicit lifetime parameters to function signatures
 /// where necessary, based on analysis of parameters and return types.
-/// This is necessary in five cases:
+/// This is necessary in seven cases:
 /// 1) where the parameter is a Pin<&mut T>
 ///    and the return type is some kind of reference - because lifetime elision
 ///    is not smart enough to see inside a Pin.
@@ -40,6 +40,8 @@ use syn::{
 ///    references and given no directive has all of them marked instead.
 /// 6) the returned reference has no input to borrow from (`unbounded_return`),
 ///    so its lifetime is a parameter of its own which no input carries.
+/// 7) a reference parameter reaches the bridge as a raw pointer, which leaves
+///    the bridge's returned reference nothing to elide from.
 ///
 /// Case 5 is also the only one where the marked parameters alone are
 /// annotated rather than all of them, and case 6 annotates none. Everywhere else every reference
@@ -74,6 +76,9 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
     let any_param_is_cppref = param_details
         .iter()
         .any(|pd| pd.conversion.takes_reference_wrapper());
+    let any_param_lent_as_pointer = param_details
+        .iter()
+        .any(|pd| pd.conversion.lends_reference_as_pointer());
     let return_type_is_impl = return_type_is_impl(&ret_type);
     let return_type_is_cppref =
         ret_conversion.is_some_and(TypeConversionPolicy::returns_reference_wrapper);
@@ -97,6 +102,7 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
         || returning_impl_with_a_reference_param
         || return_type_is_cppref
         || any_param_is_cppref
+        || any_param_lent_as_pointer
         || !borrow_sources.is_empty()
         || unbounded_return)
     {

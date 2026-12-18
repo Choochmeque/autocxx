@@ -308,6 +308,8 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("This method is declared final, and C++ lets no subclass override it. A Rust subclass leaves it to the class declaring it.")]
     OverrideOfFinal,
+    #[error("This method has a parameter pointing or referring to something `volatile`. A Rust subclass would be handed that object through a type without the qualifier, so it leaves the method to the class declaring it.")]
+    OverrideTakesVolatile,
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} has its destructor declared final, and C++ lets no class derive from it.", .superclass.to_cpp_name_for_diagnostics())]
     SubclassOfClassWithFinalDestructor {
         subclass: String,
