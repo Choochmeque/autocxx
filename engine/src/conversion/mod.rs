@@ -177,6 +177,12 @@ impl<'a> BridgeConverter<'a> {
         }
     }
 
+    fn dump_names(label: &str, names: &NameIndex) {
+        if LOG_APIS {
+            log::info!("##### Names after {label}:\n{}", names.dump());
+        }
+    }
+
     /// Whether a `smart_pointer!` directive names the class template bindgen
     /// calls `template`, by its flattened or its reported C++ name.
     fn directed_template(
@@ -478,6 +484,7 @@ impl<'a> BridgeConverter<'a> {
                 // Remove any APIs whose names are not compatible with cxx, and
                 // settle on the name each type goes by within the bridge mod.
                 let (analyzed_apis, bridge_type_names) = check_names(analyzed_apis, &mut names);
+                Self::dump_names("checking names", &names);
                 // Nothing reads the index after this.
                 drop(names);
                 // Before ignored items' dependents go, so that a mapped class

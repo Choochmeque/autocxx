@@ -181,6 +181,22 @@ impl Entry {
         }
     }
 
+    /// The doc line for an item whose name is a numbered form of the one it
+    /// asked for: its C++ name and why. Overloads have notes of their own.
+    #[must_use]
+    pub fn rename_note(&self) -> Option<String> {
+        let Derivation::Numbered { stem, because } = &self.derivation else {
+            return None;
+        };
+        let why = match because {
+            Because::Outranked => format!("C++ spells another item `{stem}`"),
+            Because::Taken => format!("another item holds `{stem}`"),
+            Because::Overload { .. } => return None,
+        };
+        let cpp_name = self.cpp_name.as_deref().unwrap_or(stem);
+        Some(format!(" C++: `{cpp_name}`, numbered because {why}."))
+    }
+
     /// This entry, for a name numbered from `stem`.
     #[must_use]
     pub fn numbered(self, stem: &str, because: Because) -> Self {
@@ -309,6 +325,32 @@ impl NameIndex {
                 entry,
             );
         }
+    }
+
+    /// One line per name: its scope, the name and its entry.
+    #[must_use]
+    pub fn dump(&self) -> String {
+        let mut lines: Vec<String> = self
+            .scopes
+            .iter()
+            .flat_map(|(scope, table)| {
+                table
+                    .given
+                    .iter()
+                    .map(move |(name, entry)| format!("  {scope}: {name} {entry:?}"))
+                    .chain(
+                        table
+                            .reserved
+                            .iter()
+                            .filter(|(name, _)| !table.given.contains_key(*name))
+                            .map(move |(name, entry)| {
+                                format!("  {scope}: {name} (reserved) {entry:?}")
+                            }),
+                    )
+            })
+            .collect();
+        lines.sort();
+        lines.join("\n")
     }
 
     /// Drop every item key, which a pass is about to note afresh from the
@@ -548,6 +590,37 @@ mod tests {
         assert_eq!(escaped.origin, Origin::Derived);
         let genuine = Entry::from_cpp(Kind::Function, Phase::Statics, "type_", Some("type_"));
         assert_eq!(genuine.origin, Origin::Spelled);
+    }
+
+    #[test]
+    fn test_rename_note_says_why() {
+        let escaped = Entry::from_cpp(Kind::Variable, Phase::Parse, "type_", Some("type"));
+        assert_eq!(escaped.rename_note(), None);
+        let outranked = escaped.clone().numbered("type_", Because::Outranked);
+        assert_eq!(
+            outranked.rename_note().as_deref(),
+            Some(" C++: `type`, numbered because C++ spells another item `type_`.")
+        );
+        let taken = generated().numbered("f", Because::Taken);
+        assert_eq!(
+            taken.rename_note().as_deref(),
+            Some(" C++: `f`, numbered because another item holds `f`.")
+        );
+        let overload = escaped.numbered("type_", Because::Overload { ordinal: None });
+        assert_eq!(overload.rename_note(), None);
+    }
+
+    #[test]
+    fn test_dump_lists_given_and_reserved_names() {
+        let mut index = NameIndex::default();
+        index.give(&values(), "b", generated());
+        index.reserve(&values(), "a", generated());
+        index.reserve(&values(), "b", generated());
+        let dump = index.dump();
+        let lines: Vec<&str> = dump.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("  values of ``: a (reserved) Entry {"));
+        assert!(lines[1].starts_with("  values of ``: b Entry {"));
     }
 
     #[test]

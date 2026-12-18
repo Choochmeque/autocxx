@@ -17,7 +17,7 @@
 use autocxx_parser::IncludeCppConfig;
 use indexmap::IndexMap as HashMap;
 use itertools::Itertools;
-use syn::{ForeignItem, ForeignItemStatic, Item};
+use syn::{parse_quote, Attribute, ForeignItem, ForeignItemStatic, Item};
 
 use crate::{
     conversion::name_index::{Entry, Kind, NameIndex, Phase, Scope},
@@ -104,7 +104,9 @@ fn name_in_mod(
                     };
                     let ident = variable.ident.to_string();
                     match escaped_keyword(variable, ns) {
-                        Some(keyword) => escapes.push((&mut variable.ident, keyword)),
+                        Some(keyword) => {
+                            escapes.push((&mut variable.attrs, &mut variable.ident, keyword));
+                        }
                         None => {
                             names.give(&scope, &ident, spelled(&ident));
                         }
@@ -112,7 +114,7 @@ fn name_in_mod(
                 }
             }
             Item::Const(constant) => match kept_keywords.next().flatten() {
-                Some(keyword) => escapes.push((&mut constant.ident, keyword)),
+                Some(keyword) => escapes.push((&mut constant.attrs, &mut constant.ident, keyword)),
                 None => {
                     let ident = constant.ident.to_string();
                     names.give(&scope, &ident, spelled(&ident));
@@ -127,14 +129,17 @@ fn name_in_mod(
             _ => {}
         }
     }
-    for (ident, keyword) in escapes {
+    for (attrs, ident, keyword) in escapes {
         let escape = ident.to_string();
         let entry = Entry::from_cpp(Kind::Variable, Phase::Parse, &escape, Some(&keyword));
         let name = names.allocate(&scope, &escape, entry);
         if name != escape {
-            // A variable keeps the symbol it had, which bindgen wrote out
-            // because the escape is not it.
-            *ident = syn::Ident::new(&name, ident.span());
+            rename(
+                attrs,
+                ident,
+                &name,
+                names.entry(&scope, &name).and_then(Entry::rename_note),
+            );
         }
     }
 }
@@ -167,4 +172,14 @@ fn is_unrequested_spelled_escape(
 /// Whether a directive names `ident` in `ns` as it is spelled.
 fn is_requested(ns: &Namespace, ident: &str, config: &IncludeCppConfig) -> bool {
     config.is_on_allowlist(&ns.iter().chain(std::iter::once(ident)).join("::"))
+}
+
+/// Gives a variable or constant the Rust name `name`, with `note` saying why.
+/// A variable keeps the symbol it had, which bindgen wrote out because the
+/// escape is not it.
+fn rename(attrs: &mut Vec<Attribute>, ident: &mut syn::Ident, name: &str, note: Option<String>) {
+    if let Some(note) = note {
+        attrs.push(parse_quote! { #[doc = #note] });
+    }
+    *ident = syn::Ident::new(name, ident.span());
 }
