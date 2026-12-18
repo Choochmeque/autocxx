@@ -396,6 +396,13 @@ taking `const volatile T&` binds as it always did. A Rust subclass cannot
 override a virtual method with a `volatile` pointee or referent of any kind, as
 the override would be handed the object without the qualifier.
 
+A *return* of that kind is refused. What comes back is C++'s own `volatile`
+storage, which nothing Rust can hold keeps volatile: a Rust reference would
+promise the object does not change while it lives, a plain pointer would be
+read with ordinary loads and a member function called through either names the
+object without the qualifier, which C++ makes undefined. Bind a C++ function
+which performs the access itself.
+
 Inside the signature of a `std::function` or of a function pointer, a pointee
 or referent qualified `volatile` is refused, because a closure has no place for
 the handle: it would be handed the plain pointer. The one exception is a

@@ -223,6 +223,42 @@ fn test_pointer_or_reference_to_volatile_class_parameter_binds() {
     );
 }
 
+/// A pointer or reference to a `volatile` class, enum or pointer returned is
+/// refused: Rust would hold C++'s `volatile` storage through a type which
+/// drops the qualifier. A parameter of the same type binds, being an object
+/// Rust lends.
+#[test]
+fn test_pointer_or_reference_to_volatile_class_return_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Regs { uint32_t a; };
+        enum class Mode : uint32_t { Off, On };
+        const volatile Regs& status_block();
+        volatile Regs& control_block();
+        volatile Regs* control_regs();
+        volatile Mode* mode_register();
+        int32_t* volatile* slot_register();
+    "};
+    for name in [
+        "status_block",
+        "control_block",
+        "control_regs",
+        "mode_register",
+        "slot_register",
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            hdr,
+            quote! {},
+            &[name, "Regs", "Mode"],
+            &[],
+            &format!(
+                "The function {name} returns a pointer or reference to a `volatile` object of class type"
+            ),
+        );
+    }
+}
+
 /// A reference returned from a function whose one reference parameter refers
 /// to a `volatile` class borrows from that parameter.
 #[test]

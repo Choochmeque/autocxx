@@ -8845,6 +8845,11 @@ impl<'a> FnAnalyzer<'a> {
                 if volatile_pointee_conversion.is_some() && pointee_was_volatile_rvalue_reference {
                     return Err(ConvertErrorFromCpp::VolatileRValueReference);
                 }
+                if pointee_was_volatile && volatile_pointee_conversion.is_none() {
+                    return Err(ConvertErrorFromCpp::VolatileIndirectReturn(
+                        diagnostic_name.to_cpp_name(),
+                    ));
+                }
                 if let Some(conversion) = volatile_pointee_conversion {
                     return Ok(ReturnTypeAnalysis {
                         rt: ReturnType::Type(*rarrow, boxed_type.clone()),
