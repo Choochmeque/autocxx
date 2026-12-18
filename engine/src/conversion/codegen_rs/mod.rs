@@ -1868,6 +1868,17 @@ impl<'a> RsCodeGenerator<'a> {
                          your compiler may then refuse.",
                     ));
                 }
+                if constructors.polymorphic_without_virtual_destructor {
+                    doc_attrs.extend(make_doc_attrs(&format!(
+                        "This class has virtual functions and no virtual destructor was found \
+                         for it. If its destructor is not virtual, dropping a `UniquePtr<{name}>` \
+                         which holds an object of a class derived from it does not run that \
+                         class's destructor, which is undefined behaviour, as deleting the \
+                         object through a `{name}*` is in C++. Give the class a virtual \
+                         destructor if Rust is to own objects of derived classes through it.",
+                        name = name.to_cpp_name()
+                    )));
+                }
                 if let Some(pure) = &constructors.abstract_through_instantiation {
                     doc_attrs.extend(make_doc_attrs(&format!(
                         "autocxx has generated no way to create one of these. It inherits the \

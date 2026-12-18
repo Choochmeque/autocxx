@@ -584,6 +584,15 @@ pub struct PublicConstructors {
     /// found. Filled in by
     /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
     pub(crate) abstract_through_instantiation: Option<InstantiationPureVirtual>,
+    /// Whether the class has virtual functions, a public destructor and no
+    /// virtual destructor found for it, and Rust may come to own an object
+    /// of a derived class through it: a derived class has an upcast to it,
+    /// or a bound function passes or returns it in a `UniquePtr`. Deleting
+    /// such an object through it does not run the derived class's destructor
+    /// where the destructor really is not virtual. Only explained; nothing is
+    /// withheld. Filled in by
+    /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
+    pub(crate) polymorphic_without_virtual_destructor: bool,
     /// Set where destroying one of these is C++ a compiler will not accept:
     /// the class holds by value a template instantiation built on a type
     /// nothing defines, and declares no destructor of its own, so destroying
@@ -613,6 +622,7 @@ impl PublicConstructors {
             destructor_omitted_as_trivial,
             abstract_without_virtual_destructor: false,
             abstract_through_instantiation: None,
+            polymorphic_without_virtual_destructor: false,
             undestroyable_member,
         }
     }

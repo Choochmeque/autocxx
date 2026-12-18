@@ -20,6 +20,7 @@ use super::{
     },
     pod::PodAnalysis,
 };
+use crate::known_types::{known_types, CxxGenericType};
 use crate::{
     conversion::{
         analysis::{
@@ -30,6 +31,7 @@ use crate::{
         api::{ApiName, FuncToConvert, TypeKind},
         convert_error::{ConvertErrorWithContext, ErrorContextType},
         error_reporter::{convert_apis, convert_item_apis},
+        type_helpers::find_in_paths,
         ConvertErrorFromCpp, CppEffectiveName,
     },
     minisyn::FnArg,
@@ -182,6 +184,67 @@ fn instantiation_pure_virtuals(
         .collect()
 }
 
+/// The classes another class derives from publicly where autocxx gives it an
+/// upcast, and those a bound function passes or returns in a `UniquePtr`: the
+/// ones Rust may come to own an object of a derived class through. A
+/// `std::shared_ptr` keeps the deleter of the object it was made for.
+fn derived_from_or_owned(
+    apis: &ApiVec<FnPrePhase3>,
+    typedef_targets: &HashMap<QualifiedName, QualifiedName>,
+) -> HashSet<QualifiedName> {
+    let mut found = HashSet::new();
+    for api in apis.iter() {
+        match api {
+            Api::Struct { analysis, .. } => found.extend(
+                analysis
+                    .pod
+                    .castable_bases
+                    .iter()
+                    .map(|base| resolve_typedefs(typedef_targets, base)),
+            ),
+            Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => {
+                let params = analysis.params.iter().filter_map(|param| match &param.0 {
+                    syn::FnArg::Typed(typed) => Some(&*typed.ty),
+                    syn::FnArg::Receiver(_) => None,
+                });
+                let ret = match &analysis.ret_type.0 {
+                    syn::ReturnType::Type(_, ty) => Some(&**ty),
+                    syn::ReturnType::Default => None,
+                };
+                for ty in params.chain(ret) {
+                    find_in_paths(ty, &mut |path| {
+                        if let Some(payload) = unique_ptr_payload(path) {
+                            found.insert(resolve_typedefs(typedef_targets, &payload));
+                        }
+                        None::<()>
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The class a `UniquePtr` holds, where `path` is one.
+fn unique_ptr_payload(path: &syn::TypePath) -> Option<QualifiedName> {
+    if !matches!(
+        known_types().cxx_generic_behavior(&QualifiedName::from_type_path(path)),
+        CxxGenericType::CppUniquePtr
+    ) {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &path.path.segments.last()?.arguments else {
+        return None;
+    };
+    args.args.iter().find_map(|arg| match arg {
+        syn::GenericArgument::Type(syn::Type::Path(payload)) => {
+            Some(QualifiedName::from_type_path(payload))
+        }
+        _ => None,
+    })
+}
+
 /// Spot types with pure virtual functions and mark them abstract.
 pub fn mark_types_abstract(
     apis: ApiVec<FnPrePhase3>,
@@ -306,6 +369,14 @@ pub fn mark_types_abstract(
     // destructor is virtual looking as though it isn't. The answer is
     // therefore "no virtual destructor was found", not "the destructor is not
     // virtual", and everything generated from it says so.
+    //
+    // Whether a class has virtual functions at all, its own or a base's, is
+    // worked out alongside.
+    let mut polymorphic: HashSet<QualifiedName> = class_states
+        .iter()
+        .filter(|(_, state)| !state.defined.is_empty() || !state.undefined.is_empty())
+        .map(|(class, _)| class.clone())
+        .collect();
     loop {
         let mut found_more = false;
         for api in apis.iter() {
@@ -319,13 +390,15 @@ pub fn mark_types_abstract(
                 ..
             } = api
             {
-                if !virtual_destructors.contains(&name.name)
-                    && bases.iter().any(|base| {
-                        virtual_destructors.contains(&resolve_typedefs(&typedef_targets, base))
-                    })
-                {
-                    virtual_destructors.insert(name.name.clone());
-                    found_more = true;
+                for found in [&mut virtual_destructors, &mut polymorphic] {
+                    if !found.contains(&name.name)
+                        && bases
+                            .iter()
+                            .any(|base| found.contains(&resolve_typedefs(&typedef_targets, base)))
+                    {
+                        found.insert(name.name.clone());
+                        found_more = true;
+                    }
                 }
             }
         }
@@ -333,6 +406,7 @@ pub fn mark_types_abstract(
             break;
         }
     }
+    let derived_from_or_owned = derived_from_or_owned(&apis, &typedef_targets);
 
     // A `TypeKind::Opaque` class is left out, and so never becomes abstract
     // however many pure virtuals bindgen reported for it. That is what
@@ -481,6 +555,18 @@ pub fn mark_types_abstract(
                         !virtual_destructors.contains(&name.name);
                     analysis.constructors.abstract_through_instantiation =
                         abstract_through_instantiation.swap_remove(&name.name);
+                }
+                // A polymorphic class is the one a pointer to which may point at
+                // an object of a derived class, so owning one through a
+                // `UniquePtr` or `SharedPtr` destroys that object through the
+                // base unless the destructor is virtual.
+                Api::Struct { name, analysis, .. } => {
+                    analysis.constructors.polymorphic_without_virtual_destructor =
+                        analysis.constructors.destructor
+                            && !analysis.constructors.destructor_inaccessible
+                            && polymorphic.contains(&name.name)
+                            && !virtual_destructors.contains(&name.name)
+                            && derived_from_or_owned.contains(&name.name);
                 }
                 // The same set answers the subclass question, which is about
                 // the superclass rather than about this type; see
