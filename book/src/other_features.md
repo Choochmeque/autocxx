@@ -459,10 +459,12 @@ bind that instead of `f1`:
 inline int f_volatile(volatile int* const& p) { return f(p); }
 ```
 
-A volatile-qualified *method* (`void f() volatile`) is not bound: bindgen
-does not report the qualifier, so a binding would call a plain overload of the
-same name instead. Its documentation stub says so. Bind a C++ function of your
-own which takes the class and calls the method there.
+**Refused - a `volatile`-qualified method.** A member function declared
+`void f() volatile` or `void f() const volatile` is refused with a note:
+bindgen does not report the qualifier, so a binding would call a plain overload
+of the same name instead. An overload of the same name without the qualifier
+still binds on its own. Bind a C++ function which takes the object and calls
+the member there.
 
 ## String constants
 
