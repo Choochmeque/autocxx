@@ -197,6 +197,13 @@ impl Entry {
         Some(format!(" C++: `{cpp_name}`, numbered because {why}."))
     }
 
+    /// Whether C++ spells the name this entry holds: neither derived nor
+    /// numbered from one C++ spells.
+    #[must_use]
+    pub fn is_spelled_as_requested(&self) -> bool {
+        self.origin == Origin::Spelled && self.derivation == Derivation::AsRequested
+    }
+
     /// This entry, for a name numbered from `stem`.
     #[must_use]
     pub fn numbered(self, stem: &str, because: Because) -> Self {
@@ -266,10 +273,9 @@ impl NameIndex {
                 || others.iter().any(|other| self.is_given(other, candidate))
         });
         let entry = if numbered {
-            let because = if self
-                .entry(scope, stem)
-                .is_some_and(|holder| holder.origin > entry.origin)
-            {
+            let because = if self.entry(scope, stem).is_some_and(|holder| {
+                holder.is_spelled_as_requested() && holder.origin > entry.origin
+            }) {
                 Because::Outranked
             } else {
                 Because::Taken

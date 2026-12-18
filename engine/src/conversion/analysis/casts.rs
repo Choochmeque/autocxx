@@ -159,6 +159,8 @@ fn name_for_cast(
         CastMutability::MutToConst => "_to_const",
         CastMutability::MutToMut => "_mut",
     };
+    // Only the bridge declares a cast under this name, so a numbered one
+    // needs no note.
     let stem = generated_names::cast(from.get_final_item(), to.get_final_item(), suffix);
     let entry = Entry::generated(Kind::Function, Phase::Casts);
     names.allocate_item(from.get_namespace(), &stem, entry)

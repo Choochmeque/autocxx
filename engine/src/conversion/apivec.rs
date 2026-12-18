@@ -46,7 +46,7 @@ const fn is_displaced_function<P: AnalysisPhase>(api: &Api<P>) -> bool {
     matches!(
         api,
         Api::IgnoredItem {
-            err: ConvertErrorFromCpp::FunctionHiddenByType,
+            err: ConvertErrorFromCpp::FunctionHiddenByType { .. },
             ..
         }
     )
@@ -182,20 +182,19 @@ impl<P: AnalysisPhase> ApiVec<P> {
     /// naming-policy decision rather than a fix for this clash.
     fn record_displaced_function(&mut self, hidden: &QualifiedName) {
         let lookup = hidden.get_final_ident();
+        let stem = generated_names::companion(&lookup.to_string(), DISPLACED_ROLE);
         let filed_under = self.first_free_name(&QualifiedName::new(
             hidden.get_namespace(),
-            make_ident(generated_names::companion(
-                &lookup.to_string(),
-                DISPLACED_ROLE,
-            )),
+            make_ident(&stem),
         ));
+        let numbered_from = (filed_under.get_final_item() != stem).then_some(stem);
         log::info!(
             "Function {hidden} is hidden by a type of the same name; recording it as {filed_under}"
         );
         let display = filed_under.get_final_ident();
         self.insert(Api::IgnoredItem {
             name: ApiName::new_from_qualified_name(filed_under),
-            err: ConvertErrorFromCpp::FunctionHiddenByType,
+            err: ConvertErrorFromCpp::FunctionHiddenByType { numbered_from },
             ctx: Some(ErrorContext::new_for_displaced_item(lookup, display)),
         });
     }
@@ -427,7 +426,10 @@ mod tests {
             survivors[0]
         );
         let Api::IgnoredItem {
-            err: ConvertErrorFromCpp::FunctionHiddenByType,
+            err:
+                ConvertErrorFromCpp::FunctionHiddenByType {
+                    numbered_from: None,
+                },
             ctx: Some(ctx),
             ..
         } = survivors[1]

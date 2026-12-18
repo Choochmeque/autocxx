@@ -7791,6 +7791,9 @@ impl<'a> FnAnalyzer<'a> {
             &stem,
             Entry::generated(Kind::Holder, Phase::Functions),
         );
+        // Never numbered, so it needs no note: C++ names of this form are
+        // refused, and nothing else autocxx names takes the form.
+        debug_assert_eq!(holder, stem, "a closure holder's name was taken");
         self.closure_holders.insert(key.to_string(), holder.clone());
         holder
     }
@@ -11058,8 +11061,12 @@ fn rename_doc(
     index_note: Option<String>,
 ) -> Vec<Attribute> {
     if !matches!(provenance, Provenance::Bindgen) {
-        // autocxx synthesized this; there is no C++ declaration to point at.
-        return Vec::new();
+        // autocxx synthesized this; there is no C++ declaration to point at,
+        // only the index's reason where the name it asked for was taken.
+        return index_note
+            .map(|note| parse_quote! { #[doc = #note] })
+            .into_iter()
+            .collect();
     }
     let Some(cpp_name) = cpp_original_name.map(CppOriginalName::for_validation) else {
         return Vec::new();
