@@ -1,3 +1,5 @@
+<!-- description: Where a C++ object lives when Rust owns it: POD types go anywhere, non-POD types in a cxx::UniquePtr, a Box or on the stack. Which heap frees each one. -->
+
 # Storage - stack and heaps
 
 Ensure you understand the distinction between [POD and non-POD types described in the C++ types section before proceeding](cpp_types.md).

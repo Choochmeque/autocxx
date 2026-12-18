@@ -1,3 +1,5 @@
+<!-- description: More C++ that autocxx binds: preprocessor #define constants, global variables, static data members, volatile data, string constants and std::function. -->
+
 # Other C++ features
 
 You can make Rust subclasses of C++ classes - as these are mostly used to

@@ -1,3 +1,5 @@
+<!-- description: How include_cpp! decides what to bind: the generate! directives which name C++ types and functions, whole namespaces, POD types and the safety policy. -->
+
 # The allowlist and `include_cpp` syntax
 
 To include C++ in your Rust codebase using `autocxx`, you will need

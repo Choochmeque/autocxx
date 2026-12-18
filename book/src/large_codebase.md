@@ -1,3 +1,5 @@
+<!-- description: Split autocxx bindings across several include_cpp! blocks in a large codebase: extern_cpp_type! and using one C++ type or function from several blocks. -->
+
 # Structuring a large codebase
 
 If you have multiple modules, it may be inconvenient to generate all bindings in one `include_cpp!` invocation.

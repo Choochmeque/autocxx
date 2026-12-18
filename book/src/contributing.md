@@ -1,3 +1,5 @@
+<!-- description: How to contribute to autocxx: licensing, code review, tests, the directory structure, where to start reading the code and how releases are made. -->
+
 # How to Contribute
 
 We'd love to accept your patches and contributions to this project. There are
@@ -142,6 +144,11 @@ More examples in this manual are _very_ welcome!
 Because `autocxx` examples require both Rust and C++ code to be linked together,
 a custom preprocessor is used for this manual. See one of the existing examples
 such as in `index.md` to see how to do this.
+
+Each chapter opens with a comment, `<!-- description: ... -->`, which says in
+140 to 160 characters what the chapter covers. Search engines and link previews
+show it under the chapter's title, and it does not appear on the page. A new
+chapter needs one of its own.
 
 ## Maintenance responsibilities
 

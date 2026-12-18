@@ -1,3 +1,5 @@
+<!-- description: How C++ built-in types map to Rust in autocxx: integers of every width, character types, std::string and std::string_view, alone or in a unique_ptr. -->
+
 # Built-in types
 
 `autocxx` relies primarily on the [standard cxx types](https://cxx.rs/bindings.html).

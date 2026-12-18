@@ -1,3 +1,5 @@
+<!-- description: Day-to-day work with autocxx: see which bindings were generated, work around C++ it cannot bind, mix in hand-written cxx bridges and set up your IDE. -->
+
 # Workflow
 
 C++ is complex, and `autocxx` can't ingest everything.

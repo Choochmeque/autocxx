@@ -1,3 +1,5 @@
+<!-- description: The autocxx code of conduct: what is expected of everyone who takes part in issues, pull requests and reviews. How to report a problem and what follows. -->
+
 # Code of Conduct
 
 This project is a place to make Rust and C++ work together, and its issues,

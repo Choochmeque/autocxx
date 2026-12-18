@@ -1,3 +1,5 @@
+<!-- description: Let C++ call your Rust code with autocxx: Rust subclasses of C++ classes, closures passed as std::function, function pointers and context-pointer callbacks. -->
+
 # Callbacks into Rust
 
 `autocxx` is primarily to allow calls from Rust to C++, but like `cxx` it also allows you to expose Rust APIs to C++.

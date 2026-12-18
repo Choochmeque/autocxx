@@ -1,3 +1,5 @@
+<!-- description: Turn raw autocxx bindings into an API that feels like Rust: newtype wrappers which enforce the C++ invariants at compile time and extra impl blocks. -->
+
 # Using the generated bindings
 
 Congratulations, you've built some bindings using `autocxx`!

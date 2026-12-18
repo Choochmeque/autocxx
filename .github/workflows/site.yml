@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 
+# One deployment at a time: each tells search engines what it changed since
+# the one before.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Builds and checks the book everywhere; deploys it from main.
   book:
@@ -59,6 +65,22 @@ jobs:
           args: --offline --include-fragments --root-dir ${{ github.workspace }}/book/build/html 'book/build/html/**/*.html'
           fail: true
 
+      - run: python3 .github/ci/indexnow-selftest.py
+
+      - name: Fetch the published site
+        # What is live now, to tell which pages this build changes. A run
+        # tried again has deployed already: then, what was live before it did.
+        run: |
+          git fetch --depth=50 origin gh-pages
+          deployed=$(git log --format=%H --fixed-strings --grep="deploy: $GITHUB_SHA" FETCH_HEAD | tail -n 1)
+          before=${deployed:+$deployed^}
+          mkdir "$RUNNER_TEMP/live"
+          git archive "${before:-FETCH_HEAD}" | tar -x -C "$RUNNER_TEMP/live"
+
+      - name: List changed pages
+        if: ${{ github.ref != 'refs/heads/main' }}
+        run: python3 .github/ci/indexnow.py --dry-run book/book.toml book/build/html "$RUNNER_TEMP/live"
+
       - name: Deploy
         uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         if: ${{ github.ref == 'refs/heads/main' }}
@@ -66,6 +88,10 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./book/build/html
           cname: autocxx.dev
+
+      - name: Tell search engines which pages changed
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: python3 .github/ci/indexnow.py book/book.toml book/build/html "$RUNNER_TEMP/live"
 
   # Opens an issue while runs on main are red and closes it on the next green
   # one. Pull request runs are watched by whoever started them.

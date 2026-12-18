@@ -1,3 +1,5 @@
+<!-- description: Catch C++ exceptions in Rust with the autocxx throws! directive: Result return types, wildcards, throwing constructors, exception classes and thrown values. -->
+
 # C++ Exceptions
 
 C++ exceptions are supported via the `throws!` directive. When a function is marked

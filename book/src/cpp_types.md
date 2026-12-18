@@ -1,3 +1,5 @@
+<!-- description: How autocxx binds C++ structs, classes and enums: POD and non-POD types, construction, templates and concrete!, std::array, std::pair and smart pointers. -->
+
 # C++ structs, enums and classes
 
 If you add a C++ struct, class or enum to the [allowlist](allowlist.md), Rust bindings will be generated to that type and to any methods it has.

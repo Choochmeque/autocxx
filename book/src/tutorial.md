@@ -1,3 +1,5 @@
+<!-- description: A first autocxx project step by step: add the crates, write a build script, name a C++ header and its functions in include_cpp! and call them from Rust. -->
+
 # Tutorial
 
 If you're here, you want to call some C++ from Rust, right? (If you want to do things the other way round, read the [Rust calls](rust_calls.md) page.)

@@ -11,10 +11,12 @@
 
     book-seo.py BOOK_TOML HTML_DIR
 
-Every chapter gets a canonical URL and a description taken from its opening
-paragraph, in place of the book-wide one mdBook repeats on every page. The
+Every chapter gets a canonical URL and a description of its own, in place of
+the book-wide one mdBook repeats on every page. A chapter's source gives it
+in a comment, `<!-- description: ... -->`, which is taken out of the page. The
 front page keeps the book's description and is titled with the book's title
-alone. Pages that are not chapters are marked noindex. A sitemap.xml and a
+alone. A description is DESCRIPTION_LENGTH characters long and no two pages
+share one. Pages that are not chapters are marked noindex. A sitemap.xml and a
 robots.txt naming it are written next to the pages.
 
 Every chapter also gets the Open Graph and Twitter tags a link preview is
@@ -42,14 +44,14 @@ import json
 import re
 import sys
 import tomllib
-from html.parser import HTMLParser
 from pathlib import Path
 
 # Pages mdBook writes that are not chapters.
 NOT_CHAPTERS = {"404.html", "print.html", "toc.html"}
-DESCRIPTION_MAX = 160
-# A shorter opening paragraph is joined with the ones after it.
-DESCRIPTION_MIN = 80
+# How a chapter's source gives its description. mdBook passes it through.
+DESCRIPTION_COMMENT = r"[ \t]*<!-- description: (.*?) -->\n?"
+# Long enough to say what the page covers, short enough to be shown whole.
+DESCRIPTION_LENGTH = range(140, 161)
 NOINDEX = '<meta name="robots" content="noindex">'
 # In book/src, so mdBook copies it next to the pages. 1200x630.
 SOCIAL_CARD = "social-card.png"
@@ -71,57 +73,12 @@ class Fail(Exception):
     pass
 
 
-class OpeningParagraphs(HTMLParser):
-    """Collects the text of the <p> elements directly inside <main>."""
-
-    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
-
-    def __init__(self):
-        super().__init__()
-        self.stack = []
-        self.paragraphs = []
-        # Length of the stack inside the paragraph being collected.
-        self.inside = None
-
-    def handle_starttag(self, tag, attrs):
-        if tag in self.VOID:
-            return
-        self.stack.append(tag)
-        if tag == "p" and self.stack[-2:-1] == ["main"] and self.inside is None:
-            self.paragraphs.append("")
-            self.inside = len(self.stack)
-
-    def handle_endtag(self, tag):
-        if tag in self.stack:
-            while self.stack.pop() != tag:
-                pass
-        if self.inside is not None and len(self.stack) < self.inside:
-            self.inside = None
-
-    def handle_data(self, data):
-        if self.inside is not None:
-            self.paragraphs[-1] += data
-
-
-def describe(page):
-    """A description of at most DESCRIPTION_MAX characters from the page's
-    opening paragraphs, or None if it has none."""
-    parser = OpeningParagraphs()
-    parser.feed(page)
-    text = ""
-    for paragraph in parser.paragraphs:
-        text = " ".join((text + " " + paragraph).split())
-        if len(text) >= DESCRIPTION_MIN:
-            break
-    if not text:
-        return None
-    if len(text) <= DESCRIPTION_MAX:
-        return text
-    cut = text[: DESCRIPTION_MAX + 1]
-    sentence = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
-    if sentence >= DESCRIPTION_MIN:
-        return cut[: sentence + 1]
-    return cut[: cut.rfind(" ", 0, DESCRIPTION_MAX)].rstrip(",;:") + "…"
+def take_description(page, name):
+    """The description in the page's comment, and the page without it."""
+    found = re.findall(DESCRIPTION_COMMENT, page)
+    if len(found) != 1:
+        raise Fail(f"{name}: expected one description comment, found {len(found)}")
+    return found[0].strip(), re.sub(DESCRIPTION_COMMENT, "", page)
 
 
 def replace_once(page, pattern, replacement, name, what):
@@ -206,6 +163,8 @@ def main(book_toml, html_dir):
 
     toc = contents(html_dir)
     urls = []
+    # Description to the page it is on.
+    described = {}
     mermaid_scripts = 0
     for name in names:
         path = html_dir / name
@@ -229,6 +188,8 @@ def main(book_toml, html_dir):
             # A redirect stub or the like: nothing to describe.
             raise Fail(f"{name}: no <head>")
         if name in NOT_CHAPTERS:
+            # print.html holds every chapter, comments and all.
+            page = re.sub(DESCRIPTION_COMMENT, "", page)
             if NOINDEX not in page:
                 page = add_to_head(page, [NOINDEX], name)
             path.write_text(page, encoding="utf-8")
@@ -243,14 +204,22 @@ def main(book_toml, html_dir):
         ]
         if name == "index.html":
             description = book_description
+            if re.search(DESCRIPTION_COMMENT, page):
+                raise Fail(f"{name}: the front page is described by {book_toml}")
             page = replace_once(
                 page, r"<title>.*?</title>", f"<title>{html.escape(title)}</title>", name, "<title>"
             )
             tags.append(structured_data(site, description, repository))
         else:
-            description = describe(page)
-            if description is None:
-                raise Fail(f"{name}: no opening paragraph to describe it by")
+            description, page = take_description(page, name)
+        if len(description) not in DESCRIPTION_LENGTH:
+            raise Fail(
+                f"{name}: its description is {len(description)} characters, not "
+                f"{DESCRIPTION_LENGTH.start} to {DESCRIPTION_LENGTH.stop - 1}"
+            )
+        if description in described:
+            raise Fail(f"{name}: has the description of {described[description]}")
+        described[description] = name
         page = replace_once(
             page,
             r'<meta name="description" content="[^"]*">',

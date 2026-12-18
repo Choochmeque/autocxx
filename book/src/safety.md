@@ -1,3 +1,5 @@
+<!-- description: What autocxx asks you to promise about C++ code: the safety! policies, when calls need unsafe blocks, soundness of the bindings and thread safety. -->
+
 # Safety
 
 ## Unsafety policies

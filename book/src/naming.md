@@ -1,3 +1,5 @@
+<!-- description: How autocxx names C++ items in Rust: namespaces as modules, anonymous namespaces, nested types, overloaded functions and names ending in an underscore. -->
+
 # Naming
 
 ## Namespaces
