@@ -284,7 +284,7 @@ fn idents_in(tokens: TokenStream, idents: &mut HashSet<String>) {
 /// another, by import, in a macro, or anywhere outside the bindgen mod.
 /// bindgen's methods go from every type, a re-exported one included: autocxx
 /// binds each member it can through cxx, and refuses the others with a note.
-/// Variables are kept.
+/// Variables are left to [`remove_unused_variables`].
 pub(super) fn remove_unused_functions(bindgen_mod: &mut ItemMod, outside: &NamedOutside) {
     let mut declared = HashSet::new();
     declarations_in(bindgen_mod, &mut Vec::new(), &mut declared);
@@ -327,8 +327,139 @@ pub(super) fn allow_improper_ctypes_on_variables(item_mod: &mut ItemMod) {
     }
 }
 
-/// A function in a module, by the module's path within the bindgen module.
+/// Removes the variables and constants bindgen declares at module scope which
+/// nothing in the generated code names, as [`remove_unused_functions`] does
+/// for functions. A directive naming one re-exports it, which names it; the
+/// accessors of a static data member reach it through cxx.
+///
+/// The `pub use .. as` aliases bindgen writes for typedefs of enums go the same
+/// way: the bindgen mod is private, so rustc reports one nothing names as an
+/// unused import.
+pub(super) fn remove_unused_variables(bindgen_mod: &mut ItemMod, outside: &NamedOutside) {
+    // A constant or alias may be named only by another which goes.
+    loop {
+        let mut declared = HashSet::new();
+        variables_in(bindgen_mod, &mut Vec::new(), &mut declared);
+        let names: HashSet<String> = declared.iter().map(|(_, name)| name.clone()).collect();
+        let mut used = HashSet::new();
+        uses_in(bindgen_mod, &mut Vec::new(), &names, &mut used);
+        uses_in_declarations(bindgen_mod, &mut Vec::new(), &names, &mut used);
+        declared.retain(|variable @ (_, name)| {
+            !outside.idents.contains(name) && !used.contains(variable)
+        });
+        if declared.is_empty() {
+            return;
+        }
+        remove_variables(bindgen_mod, &mut Vec::new(), &declared);
+    }
+}
+
+/// An item in a module, by the module's path within the bindgen module.
 type Scoped = (Vec<String>, String);
+
+/// The `static`s, named `const`s and enum aliases each module declares.
+fn variables_in(item_mod: &ItemMod, scope: &mut Vec<String>, found: &mut HashSet<Scoped>) {
+    for item in item_mod.content.iter().flat_map(|(_, items)| items) {
+        match item {
+            Item::Use(item_use) => {
+                if let Some(alias) = alias_of(item_use) {
+                    found.insert((scope.clone(), alias.to_string()));
+                }
+            }
+            Item::ForeignMod(foreign) => {
+                for foreign_item in &foreign.items {
+                    if let syn::ForeignItem::Static(s) = foreign_item {
+                        found.insert((scope.clone(), s.ident.to_string()));
+                    }
+                }
+            }
+            Item::Const(c) if c.ident != "_" => {
+                found.insert((scope.clone(), c.ident.to_string()));
+            }
+            Item::Mod(m) => {
+                scope.push(m.ident.to_string());
+                variables_in(m, scope, found);
+                scope.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn remove_variables(item_mod: &mut ItemMod, scope: &mut Vec<String>, unused: &HashSet<Scoped>) {
+    let Some((_, items)) = &mut item_mod.content else {
+        return;
+    };
+    items.retain_mut(|item| match item {
+        Item::ForeignMod(foreign) => {
+            let before = foreign.items.len();
+            foreign.items.retain(|foreign_item| match foreign_item {
+                syn::ForeignItem::Static(s) => {
+                    !unused.contains(&(scope.clone(), s.ident.to_string()))
+                }
+                _ => true,
+            });
+            before == 0 || !foreign.items.is_empty()
+        }
+        Item::Const(c) => !unused.contains(&(scope.clone(), c.ident.to_string())),
+        Item::Use(item_use) => alias_of(item_use)
+            .is_none_or(|alias| !unused.contains(&(scope.clone(), alias.to_string()))),
+        Item::Mod(m) => {
+            scope.push(m.ident.to_string());
+            remove_variables(m, scope, unused);
+            scope.pop();
+            true
+        }
+        _ => true,
+    });
+}
+
+/// The name a `pub use .. as` binds, which is how bindgen writes a typedef of
+/// an enum.
+fn alias_of(item_use: &syn::ItemUse) -> Option<&Ident> {
+    if !matches!(item_use.vis, syn::Visibility::Public(_)) {
+        return None;
+    }
+    let mut tree = &item_use.tree;
+    while let UseTree::Path(path) = tree {
+        tree = &path.tree;
+    }
+    let UseTree::Rename(rename) = tree else {
+        return None;
+    };
+    Some(&rename.rename)
+}
+
+/// Notes what the items of extern blocks name: a kept static's type may name
+/// an alias.
+fn uses_in_declarations(
+    item_mod: &mut ItemMod,
+    scope: &mut Vec<String>,
+    names: &HashSet<String>,
+    used: &mut HashSet<Scoped>,
+) {
+    let Some((_, items)) = &mut item_mod.content else {
+        return;
+    };
+    for item in items {
+        match item {
+            Item::ForeignMod(foreign) => {
+                for foreign_item in &mut foreign.items {
+                    syn::visit_mut::VisitMut::visit_foreign_item_mut(
+                        &mut Uses { scope, names, used },
+                        foreign_item,
+                    );
+                }
+            }
+            Item::Mod(m) => {
+                scope.push(m.ident.to_string());
+                uses_in_declarations(m, scope, names, used);
+                scope.pop();
+            }
+            _ => {}
+        }
+    }
+}
 
 fn declarations_in(item_mod: &ItemMod, scope: &mut Vec<String>, found: &mut HashSet<Scoped>) {
     let Some((_, items)) = &item_mod.content else {
@@ -2289,6 +2420,118 @@ mod tests {
         assert_eq!(rendered.matches("improper_ctypes").count(), 1, "{rendered}");
         assert!(
             rendered.contains("# [allow (improper_ctypes)] pub static mut COUNT"),
+            "{rendered}"
+        );
+    }
+
+    fn variables(m: &ItemMod) -> Vec<String> {
+        let mut found = HashSet::new();
+        variables_in(m, &mut Vec::new(), &mut found);
+        let mut all: Vec<String> = found
+            .into_iter()
+            .map(|(scope, name)| format!("{}::{name}", scope.join("::")))
+            .collect();
+        all.sort();
+        all
+    }
+
+    fn variables_mod() -> ItemMod {
+        parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    use self::super::root;
+                    unsafe extern "C" {
+                        pub static mut Used_cnt: u32;
+                        pub static mut TOTAL: u32;
+                    }
+                    pub const Used_K: u32 = 3;
+                    pub const LEN: usize = 4;
+                    pub const DERIVED: u32 = root::BASE + 1;
+                    pub const BASE: u32 = 1;
+                    pub const _: () = ();
+                    #[repr(C)]
+                    pub struct Cells {
+                        pub data: [u8; LEN],
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn variables_nothing_names_are_removed() {
+        let outside: Vec<Item> = vec![parse_quote! { pub use bindgen::root::TOTAL; }];
+        let mut m = variables_mod();
+        remove_unused_variables(&mut m, &NamedOutside::of(&outside));
+        assert_eq!(variables(&m), vec!["root::LEN", "root::TOTAL"]);
+        let rendered = m.to_token_stream().to_string();
+        assert!(rendered.contains("const _"), "{rendered}");
+    }
+
+    #[test]
+    fn a_constant_named_only_by_a_named_one_is_kept() {
+        let outside: Vec<Item> = vec![parse_quote! { pub use bindgen::root::DERIVED; }];
+        let mut m = variables_mod();
+        remove_unused_variables(&mut m, &NamedOutside::of(&outside));
+        assert_eq!(
+            variables(&m),
+            vec!["root::BASE", "root::DERIVED", "root::LEN"]
+        );
+        // Without the extern block's statics, the block goes.
+        assert!(!m.to_token_stream().to_string().contains("extern"));
+    }
+
+    fn aliases_mod() -> ItemMod {
+        parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    #[allow(unused_imports)]
+                    use self::super::root;
+                    pub struct Mode(pub u32);
+                    pub use self::super::root::Mode as Cls_mode;
+                    pub use self::super::root::Mode as Cls_state;
+                    pub use self::super::root::Mode as Cls_kept;
+                    pub use self::super::root::Mode as Cls_chained;
+                    pub use self::super::root::Cls_chained as Cls_outer;
+                    pub use self::super::root::Mode as Cls_named;
+                    unsafe extern "C" {
+                        pub static Cls_in: root::Cls_mode;
+                        pub static Cls_out: root::Cls_kept;
+                    }
+                    #[repr(C)]
+                    pub struct Cls {
+                        state: root::Cls_state,
+                    }
+                }
+            }
+        }
+    }
+
+    /// An enum alias goes with the variables which alone named it, and stays
+    /// where a field, a kept static, another kept alias or the code outside
+    /// names it.
+    #[test]
+    fn enum_aliases_go_with_what_alone_named_them() {
+        let outside: Vec<Item> = vec![parse_quote! {
+            pub use bindgen::root::{Cls_named, Cls_out, Cls_outer};
+        }];
+        let mut m = aliases_mod();
+        remove_unused_variables(&mut m, &NamedOutside::of(&outside));
+        assert_eq!(
+            variables(&m),
+            vec![
+                "root::Cls_chained",
+                "root::Cls_kept",
+                "root::Cls_named",
+                "root::Cls_out",
+                "root::Cls_outer",
+                "root::Cls_state",
+            ]
+        );
+        // The private import of `root` is not an alias.
+        let rendered = m.to_token_stream().to_string();
+        assert!(
+            rendered.contains("use self :: super :: root ;"),
             "{rendered}"
         );
     }
