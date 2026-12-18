@@ -1868,6 +1868,17 @@ impl<'a> RsCodeGenerator<'a> {
                          your compiler may then refuse.",
                     ));
                 }
+                if let Some(pure) = &constructors.abstract_through_instantiation {
+                    doc_attrs.extend(make_doc_attrs(&format!(
+                        "autocxx has generated no way to create one of these. It inherits the \
+                         pure virtual function `{}` from `{}`, a class template instantiation, \
+                         and autocxx found no override of it with the same name, constness and \
+                         number of parameters, so it takes the class to be abstract. A class \
+                         template's members are matched that way because their parameters may \
+                         name the template's own.",
+                        pure.method, pure.base
+                    )));
+                }
                 if constructors.destructor_inaccessible {
                     // Say so on the type itself, because for a type with no
                     // public constructor there'd otherwise be nothing at all

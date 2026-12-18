@@ -131,6 +131,7 @@ use self::{
 };
 
 use super::{
+    abstract_types::InstantiationPureVirtual,
     depth_first::HasFieldsAndBases,
     doc_label::make_doc_attrs,
     pod::{pod_safe_types, PodAnalysis, PodPhase},
@@ -578,6 +579,11 @@ pub struct PublicConstructors {
     /// which is where abstractness and destructor virtualness are both worked
     /// out; `from_items_found` leaves it `false`.
     pub(crate) abstract_without_virtual_destructor: bool,
+    /// The pure virtual function which makes the class abstract, where it is
+    /// one of a class template instantiation among its bases with no override
+    /// found. Filled in by
+    /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
+    pub(crate) abstract_through_instantiation: Option<InstantiationPureVirtual>,
     /// Set where destroying one of these is C++ a compiler will not accept:
     /// the class holds by value a template instantiation built on a type
     /// nothing defines, and declares no destructor of its own, so destroying
@@ -606,6 +612,7 @@ impl PublicConstructors {
             why_no_constructors: items_found.why_no_constructors.clone(),
             destructor_omitted_as_trivial,
             abstract_without_virtual_destructor: false,
+            abstract_through_instantiation: None,
             undestroyable_member,
         }
     }

@@ -398,7 +398,7 @@ impl<'a> BridgeConverter<'a> {
                 // to generate UniquePtr implementations for the type, since it can't
                 // be instantiated.
                 Self::dump_apis("analyze fns", &analyzed_apis);
-                let analyzed_apis = mark_types_abstract(analyzed_apis);
+                let analyzed_apis = mark_types_abstract(analyzed_apis, parse_callback_results);
                 Self::dump_apis("marking abstract", &analyzed_apis);
                 // Similarly, if a type's destructor turned out to be
                 // inaccessible, Rust must never own one, so withdraw the

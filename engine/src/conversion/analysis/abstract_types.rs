@@ -6,7 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::vendored_bindgen::callbacks::{Virtualness, Visibility as CppVisibility};
+use crate::vendored_bindgen::callbacks::{
+    InstantiationKind, MethodKind as CppMethodKind, Virtualness, Visibility as CppVisibility,
+};
 use indexmap::map::IndexMap as HashMap;
 use syn::{punctuated::Punctuated, token::Comma};
 
@@ -31,7 +33,7 @@ use crate::{
         ConvertErrorFromCpp, CppEffectiveName,
     },
     minisyn::FnArg,
-    parse_callbacks::CppOriginalName,
+    parse_callbacks::{CppOriginalName, ParseCallbackResults},
 };
 use crate::{
     conversion::{api::Api, apivec::ApiVec},
@@ -111,8 +113,80 @@ struct PureVirtual {
     signature: Signature,
 }
 
+/// A pure virtual function of a class template, reached through an
+/// instantiation of the template among a class's bases.
+///
+/// Its parameters may name the template's own, which nothing here can
+/// substitute, so a definition settles it by name, receiver constness and
+/// number of parameters. An operator, or a member with an explicit object
+/// parameter, is never taken as settled.
+#[derive(Hash, PartialEq, Eq, Clone, Debug)]
+pub struct InstantiationPureVirtual {
+    /// The base, as C++ spells it.
+    pub(crate) base: String,
+    /// The C++ name of the function.
+    pub(crate) method: String,
+    constness: ReceiverMutability,
+    arity: usize,
+    matchable: bool,
+}
+
+impl InstantiationPureVirtual {
+    fn settled_by(&self, definition: &Signature) -> bool {
+        self.matchable
+            && definition.conversion_to.is_none()
+            && definition.name.to_string_for_cpp_generation() == self.method
+            && definition.constness == self.constness
+            && definition.args.len() == self.arity
+    }
+}
+
+/// The pure virtual functions `class` takes from the class template
+/// instantiations among its bases, where each is instantiated from the primary
+/// template, whose members are the ones bindgen reports.
+fn instantiation_pure_virtuals(
+    parse_callback_results: &ParseCallbackResults,
+    class: &QualifiedName,
+) -> Vec<InstantiationPureVirtual> {
+    let Some(reported) = parse_callback_results.get_bases(class) else {
+        return Vec::new();
+    };
+    reported
+        .instantiations
+        .iter()
+        .filter(|base| matches!(base.kind, InstantiationKind::Implicit))
+        .filter_map(|base| Some((base, base.template.as_ref()?)))
+        .flat_map(|(base, template)| {
+            let spelling = base
+                .spelling
+                .clone()
+                .unwrap_or_else(|| template.to_cpp_name());
+            parse_callback_results
+                .template_member_functions(template)
+                .iter()
+                .filter(|member| {
+                    matches!(member.kind, CppMethodKind::Virtual { pure_virtual: true })
+                })
+                .map(move |member| InstantiationPureVirtual {
+                    base: spelling.clone(),
+                    method: member.name.clone(),
+                    constness: if member.is_const {
+                        ReceiverMutability::Const
+                    } else {
+                        ReceiverMutability::Mutable
+                    },
+                    arity: member.parameter_names.len(),
+                    matchable: member.operator.is_none() && !member.explicit_object,
+                })
+        })
+        .collect()
+}
+
 /// Spot types with pure virtual functions and mark them abstract.
-pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
+pub fn mark_types_abstract(
+    apis: ApiVec<FnPrePhase3>,
+    parse_callback_results: &ParseCallbackResults,
+) -> ApiVec<FnPrePhase3> {
     #[derive(Default, Debug, Clone)]
     struct ClassAbstractState {
         /// Pure virtuals with no overrider, declared here or reached through a
@@ -136,12 +210,17 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
         /// through a *non*-virtual base is not among them at all, because it
         /// settles only that class's own copy of the base.
         overrides_through_virtual_base: HashSet<PureVirtual>,
+        /// Pure virtuals with no overrider found, reached through a class
+        /// template instantiation among the bases of this class or of a base.
+        undefined_through_instantiation: HashSet<InstantiationPureVirtual>,
     }
     let typedef_targets = typedef_targets(&apis);
     let mut class_states: HashMap<QualifiedName, ClassAbstractState> = HashMap::new();
     let mut abstract_classes = HashSet::new();
     let mut pure_virtual_destructors: HashSet<QualifiedName> = HashSet::new();
     let mut virtual_destructors: HashSet<QualifiedName> = HashSet::new();
+    let mut abstract_through_instantiation: HashMap<QualifiedName, InstantiationPureVirtual> =
+        HashMap::new();
 
     for api in apis.iter() {
         match api {
@@ -269,6 +348,7 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
                         PodAnalysis {
                             bases,
                             virtual_bases,
+                            has_unnamed_base,
                             kind: TypeKind::Pod | TypeKind::NonPod,
                             ..
                         },
@@ -280,6 +360,14 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
         {
             // resolve virtuals for a class: start with new pure virtuals in this class
             let mut self_cs = class_states.get(&name.name).cloned().unwrap_or_default();
+            if *has_unnamed_base {
+                self_cs
+                    .undefined_through_instantiation
+                    .extend(instantiation_pure_virtuals(
+                        parse_callback_results,
+                        &name.name,
+                    ));
+            }
 
             // then add pure virtuals of bases
             for base in bases {
@@ -305,6 +393,9 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
                     self_cs
                         .overrides_through_virtual_base
                         .extend(base_cs.overrides_through_virtual_base.iter().cloned());
+                    self_cs
+                        .undefined_through_instantiation
+                        .extend(base_cs.undefined_through_instantiation.iter().cloned());
                 }
             }
 
@@ -330,6 +421,9 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
             self_cs
                 .undefined_through_virtual_base
                 .retain(|und| !self_cs.overrides_through_virtual_base.contains(und));
+            self_cs
+                .undefined_through_instantiation
+                .retain(|und| !self_cs.defined.iter().any(|def| und.settled_by(def)));
 
             // if there are undefined functions, mark as virtual
             //
@@ -346,6 +440,9 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
                 || pure_virtual_destructors.contains(&name.name)
             {
                 abstract_classes.insert(name.name.clone());
+            } else if let Some(pure) = self_cs.undefined_through_instantiation.first() {
+                abstract_classes.insert(name.name.clone());
+                abstract_through_instantiation.insert(name.name.clone(), pure.clone());
             }
 
             // store it back so child classes can read it properly
@@ -382,6 +479,8 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
                     // [`PublicConstructors::abstract_without_virtual_destructor`].
                     analysis.constructors.abstract_without_virtual_destructor =
                         !virtual_destructors.contains(&name.name);
+                    analysis.constructors.abstract_through_instantiation =
+                        abstract_through_instantiation.swap_remove(&name.name);
                 }
                 // The same set answers the subclass question, which is about
                 // the superclass rather than about this type; see
