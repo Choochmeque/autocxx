@@ -8,7 +8,7 @@
 
 //! Safe Rust which used to reach undefined behaviour through generated code.
 
-use autocxx_integration_tests::run_test;
+use autocxx_integration_tests::{run_test, run_test_ex};
 use indoc::indoc;
 use quote::quote;
 
@@ -98,5 +98,102 @@ fn test_construction_ignores_user_placement_new() {
         rs,
         &["Pool", "pool_news", "pool_value", "make_pool"],
         &[],
+    );
+}
+
+const SIGNED_ENUM_BITFIELD_HDR: &str = indoc! {"
+    #include <cstdint>
+    enum Mode { Off = -1, On = 1 };
+    struct Cfg {
+        Mode m : 2;
+        int32_t pad;
+    };
+    inline Cfg make_cfg(Mode m) {
+        Cfg cfg;
+        cfg.m = m;
+        cfg.pad = 0;
+        return cfg;
+    }
+    inline int32_t mode_of(Cfg cfg) { return static_cast<int32_t>(cfg.m); }
+"};
+
+/// A bitfield of an enum whose values go negative reads back sign-extended,
+/// as C++ reads it.
+#[test]
+fn test_signed_enum_bitfield_reads_negative_values() {
+    let rs = quote! {
+        let off = ffi::make_cfg(ffi::Mode::Off);
+        assert!(off.m() == ffi::Mode::Off);
+        let on = ffi::make_cfg(ffi::Mode::On);
+        assert!(on.m() == ffi::Mode::On);
+        let mut set = ffi::make_cfg(ffi::Mode::On);
+        set.set_m(ffi::Mode::Off);
+        assert_eq!(ffi::mode_of(set), -1);
+    };
+    run_test(
+        "",
+        SIGNED_ENUM_BITFIELD_HDR,
+        rs,
+        &["make_cfg", "mode_of"],
+        &["Cfg"],
+    );
+}
+
+/// The same for a Rust enum, where reading the bits zero-extended would
+/// produce a value which is none of its variants.
+#[test]
+fn test_signed_rust_enum_bitfield_reads_negative_values() {
+    let rs = quote! {
+        assert!(matches!(ffi::make_cfg(ffi::Mode::Off).m(), ffi::Mode::Off));
+        assert!(matches!(ffi::make_cfg(ffi::Mode::On).m(), ffi::Mode::On));
+    };
+    run_test_ex(
+        "",
+        SIGNED_ENUM_BITFIELD_HDR,
+        rs,
+        quote! {
+            generate!("make_cfg")
+            generate!("mode_of")
+            generate_pod!("Cfg")
+            enum_style!(RustifiedEnum, "Mode")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A narrow bitfield of a 128-bit type extends like any other. MSVC has no
+/// 128-bit integer.
+#[cfg(not(windows))]
+#[test]
+fn test_signed_bitfield_of_128_bit_type_reads_negative_values() {
+    use crate::builder_modifiers::make_cpp17_adder;
+    use autocxx_integration_tests::directives_from_lists;
+    let hdr = indoc! {"
+        struct Wide {
+            __int128 x : 3;
+            __int128 y;
+        };
+        inline Wide make_wide(int v) {
+            Wide wide;
+            wide.x = v;
+            wide.y = 0;
+            return wide;
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::make_wide(autocxx::c_int(-1)).x(), -1);
+        assert_eq!(ffi::make_wide(autocxx::c_int(3)).x(), 3);
+    };
+    // C++17, for the aligned `operator new` a 16-byte-aligned class needs.
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["make_wide"], &["Wide"], None),
+        make_cpp17_adder(),
+        None,
+        None,
     );
 }
