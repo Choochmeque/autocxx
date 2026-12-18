@@ -65,6 +65,8 @@ jobs:
           args: --offline --include-fragments --root-dir ${{ github.workspace }}/book/build/html 'book/build/html/**/*.html'
           fail: true
 
+      - run: python3 .github/ci/indexnow-selftest.py
+
       - name: Fetch the published site
         # What is live now, to tell which pages this build changes. A run
         # tried again has deployed already: then, what was live before it did.
