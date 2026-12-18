@@ -118,7 +118,10 @@ fn skew_between(cxx_header: &str, cxx_gen_mangling: &Mangling) -> Option<CxxVers
 /// `cxx-gen` mangling `$199$`, which is a guaranteed link failure. A major
 /// version other than 1 is uncharted: no claim is made.
 fn cxx_patch_level(cxx_version: &str) -> Option<u32> {
-    let one_x = regex_static::static_regex!(r"^1\.(\d+)\.(\d+)$");
+    static ONE_X: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^1\.(\d+)\.(\d+)$").expect("a valid regex literal")
+    });
+    let one_x = &*ONE_X;
     let caps = one_x.captures(cxx_version)?;
     let minor: u32 = caps.get(1)?.as_str().parse().ok()?;
     let patch: u32 = caps.get(2)?.as_str().parse().ok()?;
@@ -140,8 +143,11 @@ fn cxx_patch_level(cxx_version: &str) -> Option<u32> {
 /// version nothing in it has. Anything that is not the registry shape yields
 /// `None` rather than a guess.
 fn cxx_version_from_header_path(cxx_header: &str) -> Option<String> {
-    let registry_layout =
-        regex_static::static_regex!(r"(?:^|[/\\])cxx-(\d+\.\d+\.\d+)[/\\]include[/\\]cxx\.h$");
+    static REGISTRY_LAYOUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|[/\\])cxx-(\d+\.\d+\.\d+)[/\\]include[/\\]cxx\.h$")
+            .expect("a valid regex literal")
+    });
+    let registry_layout = &*REGISTRY_LAYOUT;
     Some(
         registry_layout
             .captures(cxx_header)?
@@ -184,7 +190,11 @@ fn cxx_gen_mangling() -> Option<&'static Mangling> {
 
 /// Reads the probe function's symbol out of generated C++.
 fn mangling_of_probe_symbol(generated_cc: &str) -> Option<Mangling> {
-    let symbol = regex_static::static_regex!(r"cxxbridge1\$(\d+\$)?autocxx_cxx_version_probe\b");
+    static SYMBOL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"cxxbridge1\$(\d+\$)?autocxx_cxx_version_probe\b")
+            .expect("a valid regex literal")
+    });
+    let symbol = &*SYMBOL;
     let captures = symbol.captures(generated_cc)?;
     Some(captures.get(1).map_or(Mangling::Unversioned, |patch| {
         Mangling::Versioned(patch.as_str().trim_end_matches('$').to_string())

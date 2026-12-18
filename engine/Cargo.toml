@@ -81,7 +81,6 @@ serde_json = { workspace = true, optional = true }
 miette = { workspace = true }
 thiserror = "2"
 regex = "1.5.3" # the floor the vendored bindgen asks for
-regex_static = "0.1"
 indexmap = { workspace = true }
 prettyplease = { version = "0.3", features = ["verbatim"] }
 rustversion = { workspace = true }
