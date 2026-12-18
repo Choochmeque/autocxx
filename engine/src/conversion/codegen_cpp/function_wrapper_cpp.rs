@@ -153,6 +153,18 @@ impl TypeConversionPolicy {
                 cpp: PointerCppConversion::FromPointerToRValueReference,
                 ..
             } => rvalue_reference_type(pointer, cpp_name_map),
+            // What the cast produces: the pointer or reference with the
+            // qualifier the underlying function declared.
+            Self::Pointer {
+                pointer,
+                cpp: PointerCppConversion::FromPointerToVolatilePointer,
+                ..
+            } => volatile_pointee_type(pointer, cpp_name_map, "*"),
+            Self::Pointer {
+                pointer,
+                cpp: PointerCppConversion::FromPointerToVolatileReference,
+                ..
+            } => volatile_pointee_type(pointer, cpp_name_map, "&"),
             _ => self.unwrapped_type_as_string(cpp_name_map),
         }
     }

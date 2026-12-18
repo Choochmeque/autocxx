@@ -462,3 +462,59 @@ fn test_volatile_move_constructor_beside_a_constructor_template() {
     };
     run_test("", hdr, rs, &["Mv", "MvOnly"], &[]);
 }
+
+/// A subclass of a class whose constructor takes a reference to a `volatile`
+/// class forwards it to that constructor with the qualifier, as the class's
+/// own binding passes it, and the subclass's peer can be made through it.
+#[test]
+fn test_subclass_constructor_forwards_a_volatile_class_reference() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Regs { uint32_t a; };
+        class Dev {
+        public:
+            explicit Dev(volatile Regs& r) : n(r.a) {}
+            explicit Dev(Regs&) : n(0) {}
+            virtual ~Dev() {}
+            virtual uint32_t id() const { return n; }
+        private:
+            uint32_t n;
+        };
+        inline uint32_t id_of(const Dev& d) { return d.id(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut regs = ffi::Regs { a: 5 };
+            let dev = unsafe { ffi::Dev::new(std::pin::Pin::new(&mut regs)) }.within_unique_ptr();
+            assert_eq!(dev.id(), 5);
+            let sub = MyDev::new_rust_owned(MyDev { cpp_peer: Default::default() });
+            assert_eq!(ffi::id_of(sub.borrow().as_ref()), 7);
+        },
+        quote! {
+            generate!("id_of")
+            generate!("Dev")
+            generate_pod!("Regs")
+            subclass!("Dev", MyDev)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MyDev;
+            impl ffi::Dev_methods for MyDev {}
+            impl CppPeerConstructor<ffi::MyDevCpp> for MyDev {
+                fn make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> cxx::UniquePtr<ffi::MyDevCpp> {
+                    let mut regs = ffi::Regs { a: 7 };
+                    unsafe { ffi::MyDevCpp::new(peer_holder, std::pin::Pin::new(&mut regs)) }
+                }
+            }
+        }),
+    );
+}
