@@ -581,3 +581,147 @@ fn test_user_type_named_result_beside_a_fallible_function() {
         None,
     );
 }
+
+/// A nested class `A::B`, which Rust calls `A_B`, beside a class C++ spells
+/// `A_B`: the spelled one keeps the name and the nested one is numbered.
+#[test]
+fn test_nested_class_beside_a_class_of_its_flattened_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct A {
+            struct B { uint32_t nested; };
+        };
+        struct A_B { uint32_t spelled; };
+        inline uint32_t read_nested(const A::B& b) { return b.nested; }
+        inline uint32_t read_spelled(const A_B& b) { return b.spelled; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::read_spelled(&ffi::A_B { spelled: 1 }), 1);
+            assert_eq!(ffi::read_nested(&ffi::A_B1 { nested: 2 }), 2);
+        },
+        quote! {
+            generate_pod!("A_B")
+            generate_pod!("A::B")
+            generate!("read_nested")
+            generate!("read_spelled")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A nested typedef `A::B`, which Rust calls `A_B`, beside a class C++
+/// spells `A_B`: the class keeps the name and the typedef is numbered.
+#[test]
+fn test_nested_typedef_beside_a_class_of_its_flattened_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct A {
+            using B = uint16_t;
+        };
+        struct A_B { uint32_t spelled; };
+        inline A::B narrow(uint32_t x) { return static_cast<A::B>(x); }
+        inline uint32_t read_spelled(const A_B& b) { return b.spelled; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let narrowed: ffi::A_B1 = ffi::narrow(3);
+            assert_eq!(narrowed, 3u16);
+            assert_eq!(ffi::read_spelled(&ffi::A_B { spelled: 1 }), 1);
+        },
+        quote! {
+            generate_pod!("A_B")
+            generate!("narrow")
+            generate!("read_spelled")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Nested types numbered in two groups take different names: `A::B` passes
+/// the classes spelled `A_B1` to `A_B10`, and `A::B1` passes what it took.
+#[test]
+fn test_nested_types_numbered_in_two_groups_stay_apart() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct A {
+            struct B { uint32_t b; };
+            struct B1 { uint32_t b1; };
+        };
+        #define SPELLED(n) struct A_B##n { uint32_t s; };
+        struct A_B { uint32_t s; };
+        SPELLED(1) SPELLED(2) SPELLED(3) SPELLED(4) SPELLED(5)
+        SPELLED(6) SPELLED(7) SPELLED(8) SPELLED(9) SPELLED(10)
+        inline uint32_t read_b(const A::B& v) { return v.b; }
+        inline uint32_t read_b1(const A::B1& v) { return v.b1; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::read_b(&ffi::A_B11 { b: 1 }), 1);
+            assert_eq!(ffi::read_b1(&ffi::A_B12 { b1: 2 }), 2);
+        },
+        quote! {
+            generate_pod!("A::B")
+            generate_pod!("A::B1")
+            generate_pod!("A_B")
+            generate_pod!("A_B1")
+            generate_pod!("A_B2")
+            generate_pod!("A_B3")
+            generate_pod!("A_B4")
+            generate_pod!("A_B5")
+            generate_pod!("A_B6")
+            generate_pod!("A_B7")
+            generate_pod!("A_B8")
+            generate_pod!("A_B9")
+            generate_pod!("A_B10")
+            generate!("read_b")
+            generate!("read_b1")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A nested type is numbered past a namespace of the numbered name.
+#[test]
+fn test_nested_type_numbered_past_a_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct A {
+            struct B { uint32_t b; };
+        };
+        struct A_B { uint32_t s; };
+        namespace A_B1 { struct C { uint32_t c; }; }
+        inline uint32_t read_b(const A::B& v) { return v.b; }
+        inline uint32_t read_c(const A_B1::C& v) { return v.c; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::read_b(&ffi::A_B2 { b: 1 }), 1);
+            assert_eq!(ffi::read_c(&ffi::A_B1::C { c: 2 }), 2);
+        },
+        quote! {
+            generate_pod!("A::B")
+            generate_pod!("A_B")
+            generate_pod!("A_B1::C")
+            generate!("read_b")
+            generate!("read_c")
+        },
+        None,
+        None,
+        None,
+    );
+}
