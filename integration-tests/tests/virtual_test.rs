@@ -8,7 +8,9 @@
 
 //! Virtual functions, abstract classes and what a Rust subclass can override.
 
-use crate::code_checkers::{make_checks, make_string_finder};
+use crate::code_checkers::{
+    make_checks, make_checks_without_building, make_string_absence_finder, make_string_finder,
+};
 use autocxx_integration_tests::run_test_ex;
 use indoc::indoc;
 use quote::quote;
@@ -56,6 +58,60 @@ fn test_pure_virtual_inherited_from_instantiation_is_abstract() {
         Some(make_checks(vec![make_string_finder(vec![
             "It inherits the pure virtual function `take` from `PvBase<int>`".to_string(),
         ])])),
+        None,
+    );
+}
+
+/// A class with virtual functions and no virtual destructor is noted where
+/// Rust may come to own an object of a derived class through it: a derived
+/// class has an upcast to it, or a function hands one out in a `UniquePtr`.
+/// One with a virtual destructor is not.
+///
+/// Not built: clang and g++ both warn on the `delete` cxx's `UniquePtr` glue
+/// instantiates for such a class, which is what the note explains.
+#[test]
+fn test_polymorphic_class_without_virtual_destructor_is_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        struct NvBase {
+            virtual int32_t f() const { return 1; }
+        };
+        struct NvDerived : NvBase {
+            int32_t f() const override { return 2; }
+        };
+        struct NvOwned {
+            virtual int32_t g() const { return 3; }
+        };
+        inline std::unique_ptr<NvOwned> nv_make() { return std::make_unique<NvOwned>(); }
+        struct NvSafe {
+            virtual ~NvSafe() {}
+            virtual int32_t h() const { return 4; }
+        };
+        struct NvSafeDerived : NvSafe {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("NvBase")
+            generate!("NvDerived")
+            generate!("nv_make")
+            generate!("NvSafe")
+            generate!("NvSafeDerived")
+        },
+        None,
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "dropping a `UniquePtr<NvBase>` which holds an object".to_string(),
+                "dropping a `UniquePtr<NvOwned>` which holds an object".to_string(),
+            ]),
+            make_string_absence_finder(vec![
+                "`UniquePtr<NvSafe>` which holds".to_string(),
+                "`UniquePtr<NvDerived>` which holds".to_string(),
+            ]),
+        ])),
         None,
     );
 }
