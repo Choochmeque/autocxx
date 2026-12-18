@@ -710,6 +710,116 @@ fn test_using_enum_of_a_globally_qualified_name_names_the_global_enumeration() {
     );
 }
 
+/// `using enum` of an alias names the enumeration the alias denotes, through
+/// an alias of an alias and from another namespace as well.
+#[test]
+fn test_using_enum_of_an_alias_names_the_aliased_enumeration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace al {
+            enum class Colour : uint32_t { Red, Green };
+            using Hue = Colour;
+            typedef Hue Tint;
+        }
+        namespace other {
+            using Shade = al::Colour;
+        }
+        namespace m1 {
+            using enum al::Hue;
+        }
+        namespace m2 {
+            using enum al::Tint;
+        }
+        namespace m3 {
+            using enum other::Shade;
+        }
+    "};
+    for enumerator in ["m1::Red", "m2::Green", "m3::Red"] {
+        run_test_expect_fail_with_error(
+            "",
+            hdr,
+            quote! {},
+            &[enumerator],
+            &[],
+            &format!(
+                "'{enumerator}' is an enumerator a using-enum-declaration brings into its namespace from 'al::Colour'"
+            ),
+        );
+    }
+}
+
+/// `using enum` finds an empty enumeration through an alias, rather than an
+/// enumeration of the same name further out, and stops at an alias template
+/// whose pattern depends on its parameters in the same way; a specialization
+/// of any other alias template names the enumeration the template denotes;
+/// an alias of an unnamed enumeration names the alias written.
+#[test]
+fn test_using_enum_of_an_empty_unnamed_or_alias_template_enumeration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class Wrong : uint32_t { wrong };
+        using E = Wrong;
+        namespace ne {
+            enum class Empty : uint32_t {};
+            using E = Empty;
+            using enum E;
+        }
+        namespace n2 {
+            enum : uint32_t { value };
+            using A = decltype(value);
+            using A2 = A;
+        }
+        namespace n3 {
+            using enum n2::A2;
+        }
+        namespace at {
+            enum class E : uint32_t { Value };
+        }
+        template <class T> using AliasOf = at::E;
+        namespace m4 {
+            using enum AliasOf<int>;
+        }
+        template <bool> using Flag = at::E;
+        namespace m5 {
+            using enum Flag<(1 < 2)>;
+        }
+        enum class Dep : uint32_t { outer };
+        struct Holder {
+            enum class E : uint32_t { inner };
+        };
+        namespace nd {
+            template <class T> using Dep = typename T::E;
+            using enum Dep<Holder>;
+        }
+    "};
+    for unknown in ["ne::wrong", "nd::outer"] {
+        run_test_expect_fail_with_error(
+            "",
+            hdr,
+            quote! {},
+            &[unknown],
+            &[],
+            &format!("DidNotGenerateAnything(\"{unknown}\")"),
+        );
+    }
+    for (enumerator, enumeration) in [
+        ("n3::value", "n2::A2"),
+        ("m4::Value", "at::E"),
+        ("m5::Value", "at::E"),
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            hdr,
+            quote! {},
+            &[enumerator],
+            &[],
+            &format!(
+                "'{enumerator}' is an enumerator a using-enum-declaration brings into its namespace from '{enumeration}'"
+            ),
+        );
+    }
+}
+
 /// Each public using-declaration in a class which brings nothing into it
 /// leaves a note: inherited constructors, an overload set, a data member, a
 /// member type, a static member and an overloaded operator. A single member
