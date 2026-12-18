@@ -654,11 +654,6 @@ fn safety_text(sig: &syn::Signature, every_call_unsafe: bool) -> String {
             _ => None,
         })
         .collect();
-    let by_bindgen = sig
-        .ident
-        .to_string()
-        .trim_end_matches(|c: char| c.is_ascii_digit())
-        .ends_with("_bindgen_original");
     let arguments = match pointers.as_slice() {
         [] => String::new(),
         [only] => format!(" (raw pointer {only} included)"),
@@ -666,8 +661,6 @@ fn safety_text(sig: &syn::Signature, every_call_unsafe: bool) -> String {
     };
     let reason = if !pointers.is_empty() {
         ""
-    } else if by_bindgen {
-        " It is bindgen's binding, which autocxx does not use."
     } else if every_call_unsafe {
         " The `safety!` policy makes every C++ call `unsafe`."
     } else {
@@ -1214,7 +1207,7 @@ mod tests {
                     pub mod root {
                         impl Flags {
                             pub unsafe fn a_raw(this: *const Self) -> u32 { 0 }
-                            pub unsafe fn get_bindgen_original_bindgen_original(&self) -> u32 { 0 }
+                            pub unsafe fn get(&self) -> u32 { 0 }
                         }
                         impl __BindgenBitfieldUnit<S> {
                             pub unsafe fn raw_get(this: *const Self) -> u64 { 0 }
@@ -1227,10 +1220,6 @@ mod tests {
         document_unsafe_fns(&mut items, false);
         let out = items[0].to_token_stream().to_string();
         assert_eq!(out.matches("# Safety").count(), 2, "{out}");
-        assert!(
-            out.contains("It is bindgen's binding, which autocxx does not use."),
-            "{out}"
-        );
         assert!(out.contains("> { pub unsafe fn raw_get"), "{out}");
     }
 
