@@ -18,6 +18,14 @@ use std::{
 
 use cxx::{memory::UniquePtrTarget, UniquePtr};
 
+mod sync;
+
+pub use sync::{
+    CppPeerConstructorSync, CppSubclassCppPeerHolderSync, CppSubclassCppPeerSync,
+    CppSubclassRustPeerHolderSync, CppSubclassSync, CppSubclassSyncDefault,
+    CppSubclassSyncSelfOwned, CppSubclassSyncSelfOwnedDefault,
+};
+
 /// Declare a Rust subclass of a C++ class.
 /// You can use this in two ways:
 /// * As an attribute macro on a struct which is to be a subclass.
@@ -50,6 +58,10 @@ use cxx::{memory::UniquePtrTarget, UniquePtr};
 /// See [`CppSubclass`] for information about the
 /// multiple steps you need to take to be able to make Rust
 /// subclasses of a C++ class.
+///
+/// A subclass which C++ may call from any thread takes `sync` in both
+/// places, `#[subclass(superclass("MyCppSuperclass"), sync)]` and
+/// `subclass!("MyCppSuperclass", Bar, sync)`: see [`CppSubclassSync`].
 pub use autocxx_macro::subclass;
 
 /// Deprecated - use [`subclass`] instead.
@@ -64,8 +76,10 @@ pub use autocxx_macro::subclass as is_subclass;
 /// ```
 pub mod prelude {
     pub use super::{
-        is_subclass, subclass, CppPeerConstructor, CppSubclass, CppSubclassDefault,
-        CppSubclassRustPeerHolder, CppSubclassSelfOwned, CppSubclassSelfOwnedDefault,
+        is_subclass, subclass, CppPeerConstructor, CppPeerConstructorSync, CppSubclass,
+        CppSubclassDefault, CppSubclassRustPeerHolder, CppSubclassRustPeerHolderSync,
+        CppSubclassSelfOwned, CppSubclassSelfOwnedDefault, CppSubclassSync, CppSubclassSyncDefault,
+        CppSubclassSyncSelfOwned, CppSubclassSyncSelfOwnedDefault,
     };
 }
 
@@ -358,9 +372,9 @@ pub trait CppPeerConstructor<CppPeer: CppSubclassCppPeer>: Sized {
 ///   [this issue](https://github.com/google/autocxx/issues/622).
 ///
 /// * *Thread safety*. The subclass object is not thread-safe and shouldn't
-///   be passed to different threads in C++. A future version of this code
-///   will give the option to use `Arc` and `Mutex` internally rather than
-///   `Rc` and `RefCell`, solving this problem.
+///   be passed to different threads in C++. Declare the subclass `sync` to
+///   get one which is: see [`CppSubclassSync`]. The same goes for the
+///   re-entrancy above.
 ///
 /// * *Protected methods.* We don't do anything clever here - they're public.
 ///

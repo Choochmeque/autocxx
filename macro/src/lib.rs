@@ -55,13 +55,30 @@ fn subclass_impl(attr: TokenStream, item: TokenStream) -> Result<proc_macro2::To
             "Rust subclasses of C++ types must be public",
         ));
     }
+    let subclass_attrs: SubclassAttrs = syn::parse(attr)
+        .map_err(|_| Error::new(Span::call_site(), "Unable to parse attributes"))?;
     let id = &s.ident;
     let cpp_ident = Ident::new(&format!("{id}Cpp"), Span::call_site());
+    let (holder, subclass_trait, self_owned_trait, unsafe_token) = if subclass_attrs.sync {
+        (
+            quote! { CppSubclassCppPeerHolderSync },
+            quote! { CppSubclassSync },
+            quote! { CppSubclassSyncSelfOwned },
+            quote! { unsafe },
+        )
+    } else {
+        (
+            quote! { CppSubclassCppPeerHolder },
+            quote! { CppSubclass },
+            quote! { CppSubclassSelfOwned },
+            quote! {},
+        )
+    };
     let input = quote! {
-        cpp_peer: autocxx::subclass::CppSubclassCppPeerHolder<ffi:: #cpp_ident>
+        cpp_peer: autocxx::subclass::#holder<ffi:: #cpp_ident>
     };
     let parser = syn::Field::parse_named;
-    let new_field = parser.parse2(input).unwrap();
+    let new_field = parser.parse2(input)?;
     s.fields = match &mut s.fields {
         Fields::Named(fields) => {
             fields.named.push(new_field);
@@ -74,11 +91,9 @@ fn subclass_impl(attr: TokenStream, item: TokenStream) -> Result<proc_macro2::To
         }),
         Fields::Unnamed(_) => return Err(Error::new(Span::call_site(), "Expect a struct with named fields - use struct A{} or struct A; as opposed to struct A()")),
     };
-    let subclass_attrs: SubclassAttrs = syn::parse(attr)
-        .map_err(|_| Error::new(Span::call_site(), "Unable to parse attributes"))?;
     let self_owned_bit = if subclass_attrs.self_owned {
         Some(quote! {
-            impl autocxx::subclass::CppSubclassSelfOwned<ffi::#cpp_ident> for #id {}
+            impl autocxx::subclass::#self_owned_trait<ffi::#cpp_ident> for #id {}
         })
     } else {
         None
@@ -86,11 +101,13 @@ fn subclass_impl(attr: TokenStream, item: TokenStream) -> Result<proc_macro2::To
     Ok(quote! {
         #s
 
-        impl autocxx::subclass::CppSubclass<ffi::#cpp_ident> for #id {
-            fn peer_holder_mut(&mut self) -> &mut autocxx::subclass::CppSubclassCppPeerHolder<ffi::#cpp_ident> {
+        // SAFETY: both return the field added above, which only the
+        // subclass's constructors fill in.
+        #unsafe_token impl autocxx::subclass::#subclass_trait<ffi::#cpp_ident> for #id {
+            fn peer_holder_mut(&mut self) -> &mut autocxx::subclass::#holder<ffi::#cpp_ident> {
                 &mut self.cpp_peer
             }
-            fn peer_holder(&self) -> &autocxx::subclass::CppSubclassCppPeerHolder<ffi::#cpp_ident> {
+            fn peer_holder(&self) -> &autocxx::subclass::#holder<ffi::#cpp_ident> {
                 &self.cpp_peer
             }
         }
