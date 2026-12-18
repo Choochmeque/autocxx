@@ -57,6 +57,7 @@ use self::{
     analysis::{
         abstract_types::{discard_ignored_functions, mark_types_abstract},
         allocators::create_alloc_and_frees,
+        assignment::add_assignment_operators,
         bridge_type_names::BridgeTypeNames,
         casts::add_casts,
         check_names,
@@ -351,6 +352,7 @@ impl<'a> BridgeConverter<'a> {
                     parse_callback_results,
                     &function_signatures,
                 );
+                let analyzed_apis = add_assignment_operators(analyzed_apis, self.config);
                 let analyzed_apis = create_alloc_and_frees(analyzed_apis, self.config);
                 // Next, figure out how we materialize different functions.
                 // Some will be simple entries in the cxx::bridge module; others will
@@ -786,6 +788,11 @@ impl CppEffectiveName {
     /// function take part as a surrogate call function.
     pub(crate) fn of_call_operator() -> Self {
         Self(crate::parse_callbacks::CALL_OPERATOR.to_string())
+    }
+
+    /// `operator=`, what a pointer to an assignment operator names.
+    pub(crate) fn of_assignment_operator() -> Self {
+        Self(crate::parse_callbacks::ASSIGNMENT_OPERATOR.to_string())
     }
 
     /// An operator's name, `operator==`, `operator+` and the like: what

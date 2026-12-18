@@ -67,7 +67,8 @@ use crate::{
     minisyn::{minisynize_punctuated, FnArg},
     parse_callbacks::{
         comparison_operator_cpp_name, CallOperator, ConversionFunction, MemberFunctionTemplate,
-        TemplateMemberFunction, TemplateMemberOperator, UsingDeclaration, CALL_OPERATOR,
+        TemplateMemberFunction, TemplateMemberOperator, UsingDeclaration, ASSIGNMENT_OPERATOR,
+        CALL_OPERATOR,
     },
     types::validate_ident_ok_for_rust,
 };
@@ -4787,6 +4788,14 @@ impl<'a> FnAnalyzer<'a> {
             (Some(target), _) => conversion_names::conversion_function_names(target),
             (None, _) if fun.is_call_operator => vec![CALL_OPERATOR.to_string()],
             (None, Some(operator)) => vec![operator.cpp_name().to_string()],
+            (None, None)
+                if matches!(
+                    fun.synthetic_cpp,
+                    Some((CppFunctionBody::Assignment { .. }, _))
+                ) =>
+            {
+                vec![ASSIGNMENT_OPERATOR.to_string()]
+            }
             (None, None) => vec![diagnostic_name.get_final_item().to_string()],
         };
 
@@ -5397,6 +5406,12 @@ impl<'a> FnAnalyzer<'a> {
             // treat it as an assignment operator, but anything below we still consider when
             // deciding which other C++ special member functions are implicitly defined.
             set_ignore_reason(ConvertErrorFromCpp::AssignmentOperator);
+        } else if matches!(
+            fun.synthetic_cpp,
+            Some((CppFunctionBody::Assignment { .. }, _))
+        ) && matches!(fun.is_deleted, Some(Explicitness::Defaulted))
+        {
+            set_ignore_reason(ConvertErrorFromCpp::DefaultedAssignmentOperator);
         } else if return_type_is_reference(&fun.output) {
             set_ignore_reason(ConvertErrorFromCpp::RValueReturn);
         } else if matches!(fun.ref_qualifier, CppRefQualifier::RValue) {
@@ -5770,12 +5785,13 @@ impl<'a> FnAnalyzer<'a> {
                     unbounded_reference_return = true;
                 }
                 BorrowSourceMatch::None => {
-                    // A reference an overloaded operator returns, beside more
-                    // than one reference it takes, is taken to borrow from all
-                    // of them, unless a directive says which: C++ does not
-                    // say, and no operator's convention is binding. A mutable
-                    // one borrows from the mutable ones, which alone C++ hands
-                    // out a mutable reference into without a `const_cast`.
+                    // A reference an overloaded operator, `operator=` among
+                    // them, returns beside more than one reference it takes
+                    // is taken to borrow from all of them, unless a directive
+                    // says which: C++ does not say, and no operator's
+                    // convention is binding. A mutable one borrows from the
+                    // mutable ones, which alone C++ hands out a mutable
+                    // reference into without a `const_cast`.
                     let returns_mutable = return_analysis.was_mutable_reference;
                     let operands = operand_borrow_sources(&param_details, &params, returns_mutable);
                     let sources = Some(operands)
@@ -5786,7 +5802,11 @@ impl<'a> FnAnalyzer<'a> {
                                     ConvertErrorFromCpp::MultipleInputReferences(_)
                                         | ConvertErrorFromCpp::MultipleMutableInputReferences(_)
                                 )
-                            ) && fun.operator.and_then(CppOperator::overloaded).is_some()
+                            ) && (fun.operator.and_then(CppOperator::overloaded).is_some()
+                                || matches!(
+                                    fun.synthetic_cpp,
+                                    Some((CppFunctionBody::Assignment { .. }, _))
+                                ))
                                 && !sources.is_empty()
                                 && self
                                     .borrow_source_on_subclassed_virtual(
@@ -6443,6 +6463,21 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             // The pointer's type is this function's own, as converted here.
+            if let Some((
+                CppFunctionBody::Assignment {
+                    signature: signature @ None,
+                    ..
+                },
+                _,
+            )) = &mut synthetic_cpp
+            {
+                match &member_signature {
+                    Ok(exact) => *signature = Some(Box::new(exact.clone())),
+                    Err(inexact) => set_ignore_reason(ConvertErrorFromCpp::AssignmentInexact(
+                        inexact.to_string(),
+                    )),
+                }
+            }
             if let Some((
                 CppFunctionBody::InheritedOverloadCall {
                     signature: signature @ None,

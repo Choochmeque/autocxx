@@ -59,6 +59,25 @@ pub struct CppOriginalName(String);
 /// The C++ name of every call operator.
 pub const CALL_OPERATOR: &str = "operator()";
 
+/// What bindgen reported of an `operator=`.
+#[derive(Debug, Clone, Copy)]
+pub struct AssignmentOperatorFacts {
+    pub(crate) explicitness: Option<Explicitness>,
+    pub(crate) visibility: Visibility,
+    pub(crate) is_virtual: bool,
+    pub(crate) ref_qualifier: Option<RefQualifier>,
+    pub(crate) is_consteval: bool,
+    pub(crate) is_volatile: bool,
+    pub(crate) exception_specification: ExceptionSpecification,
+}
+
+/// The C++ name of every assignment operator.
+pub const ASSIGNMENT_OPERATOR: &str = "operator=";
+
+/// The Rust name of the method an `operator=` is bound as, numbered where a
+/// class declares several.
+pub const ASSIGNMENT_RUST_NAME: &str = "operator_assign";
+
 /// How C++ names a comparison operator.
 pub const fn comparison_operator_cpp_name(operator: ComparisonOperator) -> &'static str {
     match operator {
@@ -194,6 +213,12 @@ impl CppOriginalName {
     /// of a call operator.
     pub(crate) fn of_operator(operator: CppOperator) -> Self {
         Self(operator.cpp_name().to_string())
+    }
+
+    /// The name of the method autocxx synthesizes for an `operator=`, which
+    /// is no C++ name: the shim spells the assignment itself.
+    pub(crate) fn of_assignment() -> Self {
+        Self(ASSIGNMENT_RUST_NAME.to_string())
     }
 
     /// Work out what to call a Rust-side API given a C++-side name.
@@ -1231,14 +1256,12 @@ impl ParseCallbackResults {
     }
 
     /// What bindgen reported of the `operator=` it declared as `ident` in
-    /// namespace `ns`: whether it is `= delete`d or `= default`ed, its
-    /// access and whether it is virtual. `None` where `ident` is no such
-    /// declaration.
+    /// namespace `ns`. `None` where `ident` is no such declaration.
     pub(crate) fn assignment_operator(
         &self,
         ns: &Namespace,
         ident: &str,
-    ) -> Option<(Option<Explicitness>, Visibility, bool)> {
+    ) -> Option<AssignmentOperatorFacts> {
         let parent = self.mod_id_by_namespace(ns)?;
         let id =
             self.get_item_by_parentage(NameKind::Function, parent, assignment_operator_key(ident))?;
@@ -1246,16 +1269,29 @@ impl ParseCallbackResults {
             self.results.special_member_kinds.get(&id),
             Some(SpecialMemberKind::AssignmentOperator)
         )
-        .then(|| {
-            (
-                self.results.explicitness.get(&id).copied(),
-                self.results
-                    .visibility
-                    .get(&id)
-                    .copied()
-                    .unwrap_or(Visibility::Public),
-                self.results.virtuals.contains_key(&id),
-            )
+        .then(|| AssignmentOperatorFacts {
+            explicitness: self.results.explicitness.get(&id).copied(),
+            visibility: self
+                .results
+                .visibility
+                .get(&id)
+                .copied()
+                .unwrap_or(Visibility::Public),
+            is_virtual: self.results.virtuals.contains_key(&id),
+            ref_qualifier: self.results.ref_qualifiers.get(&id).copied(),
+            is_consteval: self.results.consteval_functions.contains(&id),
+            is_volatile: self.results.volatile_members.contains(&id),
+            exception_specification: self
+                .results
+                .exception_specifications
+                .get(&id)
+                .copied()
+                .map_or(ExceptionSpecification::None, |specifications| {
+                    resolve_exception_specification(
+                        specifications,
+                        self.exception_specifications_are_part_of_the_type,
+                    )
+                }),
         })
     }
 
@@ -2625,7 +2661,12 @@ mod tests {
             .index(true);
         assert!(matches!(
             results.assignment_operator(&Namespace::new(), "A_operator_equals"),
-            Some((Some(Explicitness::Defaulted), Visibility::Protected, false))
+            Some(super::AssignmentOperatorFacts {
+                explicitness: Some(Explicitness::Defaulted),
+                visibility: Visibility::Protected,
+                is_virtual: false,
+                ..
+            })
         ));
         assert_eq!(
             results.special_member_kind(&QualifiedName::new_from_cpp_name("A_operator_equals")),

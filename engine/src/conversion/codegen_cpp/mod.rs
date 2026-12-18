@@ -2478,6 +2478,25 @@ impl<'a> CppCodeGenerator<'a> {
                 String::new(),
                 false,
             ),
+            CppFunctionBody::Assignment { class, signature } => {
+                let signature = signature.as_deref().ok_or_else(|| {
+                    ConvertErrorFromCpp::AssignmentInexact(
+                        "its signature was not analyzed".to_string(),
+                    )
+                })?;
+                callee_declaration = self.typed_member_pointer(
+                    &self.namespaced_name(class),
+                    &CppEffectiveName::of_assignment_operator(),
+                    signature,
+                    ConvertErrorFromCpp::AssignmentInexact,
+                )?;
+                let receiver = receiver.ok_or(ConvertErrorFromCpp::UnsupportedReceiver)?;
+                (
+                    format!("(({receiver}).*{TYPED_CALLEE})({arg_list})"),
+                    String::new(),
+                    false,
+                )
+            }
             // The variable itself. The return conversion wraps this in
             // whatever gets it to Rust - for a non-POD type, construction of
             // the holder which refers to it.
