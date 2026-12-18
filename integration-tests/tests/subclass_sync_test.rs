@@ -118,15 +118,15 @@ fn counter_rust() -> TokenStream {
     quote! {
         use autocxx::subclass::prelude::*;
         use ffi::{fx_Listener_sync_methods, fx_Listener_sync_supers};
-        use once_cell::sync::Lazy;
+        use std::sync::LazyLock;
         use std::sync::atomic::{AtomicU32, Ordering};
         use std::sync::{Barrier, Mutex};
         use std::thread::ThreadId;
 
         static DROPS: AtomicU32 = AtomicU32::new(0);
         static DROP_THREAD: Mutex<Option<ThreadId>> = Mutex::new(None);
-        static ENTERED: Lazy<Barrier> = Lazy::new(|| Barrier::new(2));
-        static RELEASED: Lazy<Barrier> = Lazy::new(|| Barrier::new(2));
+        static ENTERED: LazyLock<Barrier> = LazyLock::new(|| Barrier::new(2));
+        static RELEASED: LazyLock<Barrier> = LazyLock::new(|| Barrier::new(2));
 
         fn drops() -> u32 {
             DROPS.load(Ordering::SeqCst)
