@@ -769,6 +769,8 @@ pub struct UnindexedParseCallbackResults {
     volatile_members: HashSet<DiscoveredItemId>,
     /// The classes and member functions C++ declared `final`.
     finals: HashSet<DiscoveredItemId>,
+    /// The classes with a data member packing moved off its alignment.
+    misaligned_members: HashSet<DiscoveredItemId>,
     default_arguments: HashMap<DiscoveredItemId, usize>,
     parameter_names: HashMap<DiscoveredItemId, Vec<Option<String>>>,
     /// The methods bindgen generated for conversion functions, with what each
@@ -1099,6 +1101,12 @@ impl UnindexedParseCallbackResults {
             }
         }
 
+        let misaligned_members = self
+            .misaligned_members
+            .iter()
+            .filter_map(|id| self.qualified_name(*id))
+            .collect();
+
         ParseCallbackResults {
             results: self,
             exception_specifications_are_part_of_the_type,
@@ -1108,6 +1116,7 @@ impl UnindexedParseCallbackResults {
             template_static_data_members,
             thread_local_variables,
             initialized_variables,
+            misaligned_members,
             bases,
             using_declarations,
             template_member_functions,
@@ -1226,6 +1235,7 @@ pub struct ParseCallbackResults {
     thread_local_variables: HashSet<NameAndParent>,
     /// The variables generated as statics whose initializers clang evaluated.
     initialized_variables: HashSet<NameAndParent>,
+    misaligned_members: HashSet<QualifiedName>,
     bases: HashMap<QualifiedName, BaseClasses>,
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -1777,6 +1787,12 @@ impl ParseCallbackResults {
         self.bases.get(name)
     }
 
+    /// Whether a data member of the class sits at an offset its type's
+    /// alignment does not divide (116-misaligned-data-member.patch).
+    pub(crate) fn has_misaligned_data_member(&self, name: &QualifiedName) -> bool {
+        self.misaligned_members.contains(name)
+    }
+
     /// The types which inherit at least one base virtually, so are laid out
     /// differently from the fields bindgen shows for them.
     pub(crate) fn types_inheriting_virtually(&self) -> impl Iterator<Item = &QualifiedName> {
@@ -2227,6 +2243,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_final(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().finals.insert(id);
+    }
+
+    fn denote_misaligned_data_member(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().misaligned_members.insert(id);
     }
 
     fn denote_default_arguments(&self, id: DiscoveredItemId, count: usize) {

@@ -109,6 +109,8 @@ pub struct ByValueChecker {
     member_fields: HashMap<QualifiedName, HashSet<String>>,
     /// How many direct bases each class with bases has, empty ones included.
     base_counts: HashMap<QualifiedName, usize>,
+    /// Classes with a data member packing moved off its alignment.
+    misaligned_members: HashSet<QualifiedName>,
 }
 
 impl ByValueChecker {
@@ -132,6 +134,7 @@ impl ByValueChecker {
             alignments: HashMap::new(),
             member_fields: HashMap::new(),
             base_counts: HashMap::new(),
+            misaligned_members: HashSet::new(),
         }
     }
 
@@ -164,6 +167,12 @@ impl ByValueChecker {
                 let bases = parse_callback_results.get_bases(name)?;
                 Some((name.clone(), bases.count))
             })
+            .collect();
+        byvalue_checker.misaligned_members = apis
+            .iter()
+            .map(Api::name)
+            .filter(|name| parse_callback_results.has_misaligned_data_member(name))
+            .cloned()
             .collect();
         byvalue_checker.member_fields = byvalue_checker
             .has_bases
@@ -517,6 +526,18 @@ impl ByValueChecker {
         }
         if Self::has_vtable(def) {
             let reason = format!("Type {shown} could not be POD because it has virtual functions.");
+            field_safety_problem = PodState::UnsafeToBePod(reason);
+        }
+        if self.misaligned_members.contains(&tyname) {
+            // An alignment attribute on the class can restore the size and
+            // alignment packing took away, so bindgen writes the struct
+            // unpacked and the moved member lands elsewhere in Rust.
+            let reason = format!(
+                "Type {shown} could not be POD because packing puts one of its data members at \
+                 an offset the member's alignment does not divide, and Rust cannot lay out a \
+                 class which is both packed and given an alignment of its own. `generate!` \
+                 still binds {shown}; only holding it by value is out."
+            );
             field_safety_problem = PodState::UnsafeToBePod(reason);
         }
         if self.has_bases.contains(&tyname) && Self::bases_are_opaque_bytes(def) {
