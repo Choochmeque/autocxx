@@ -1284,7 +1284,7 @@ fn test_vector_of_pointers_cpprefs() {
         make_checks(vec![make_rust_code_finder(vec![
             // The element as a raw pointer coming out...
             quote! {
-                pub fn get (& self , pos : usize) -> Option < * mut output :: fx_Goat >
+                pub fn get (& self , pos : :: core :: primitive :: usize) -> :: core :: option :: Option < * mut output :: fx_Goat >
             },
             // ...and `unsafe` demanded of anything taking one back in. The
             // parameter is part of the pattern so that this cannot be

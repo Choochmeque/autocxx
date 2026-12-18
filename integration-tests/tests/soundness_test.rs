@@ -833,3 +833,82 @@ fn test_reference_return_beside_string_view_by_value() {
         None,
     );
 }
+
+const PRELUDE_NAMES_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <functional>
+    #include <stdexcept>
+    #include <string_view>
+    #include <vector>
+    class Fn { public: uint32_t len() const { return 6; } };
+    class Send { public: uint32_t len() const { return 7; } };
+    class Sync { public: uint32_t len() const { return 8; } };
+    namespace n {
+    struct Item { uint32_t v; uint32_t value() const { return v; } };
+    class Vec { public: uint32_t len() const { return 1; } };
+    class Box { public: uint32_t len() const { return 2; } };
+    class Option { public: uint32_t len() const { return 3; } };
+    class Result { public: uint32_t len() const { return 4; } };
+    class Some { public: uint32_t len() const { return 5; } };
+    inline uint32_t view_len(std::string_view s) { return static_cast<uint32_t>(s.size()); }
+    inline uint32_t checked(uint32_t v) {
+        if (v == 0) throw std::runtime_error(\"zero\");
+        return v;
+    }
+    inline std::vector<Item*> items() { static Item a{6}; return { &a }; }
+    inline int32_t calls_twice(std::function<int32_t(int32_t)> f) { return f(f(1)); }
+    inline int32_t apply(int32_t (*f)(int32_t), int32_t v) { return f(v); }
+    } // namespace n
+"};
+
+/// Generated code spells the standard library types it uses in full, so a
+/// C++ type named after one of them, in the namespace whose module the code
+/// lands in or at the root, leaves it working.
+#[test]
+fn test_cpp_types_named_after_prelude_items() {
+    use crate::builder_modifiers::make_cpp17_adder;
+    let rs = quote! {
+        assert_eq!(ffi::n::view_len("abcd"), 4);
+        assert_eq!(ffi::n::view_len(::std::vec![1u8, 2u8]), 2);
+        assert_eq!(ffi::n::view_len(::std::string::String::from("ab")), 2);
+        assert_eq!(ffi::n::checked(7).ok(), ::core::option::Option::Some(7));
+        assert!(ffi::n::checked(0).is_err());
+        let items = ffi::n::items();
+        assert_eq!(unsafe { (*items.get(0).expect("one item")).value() }, 6);
+        assert_eq!(ffi::n::calls_twice(|x| x + 2), 5);
+        assert_eq!(ffi::n::apply(|x| x * 3, 2), 6);
+        assert_eq!(ffi::Fn::new().within_unique_ptr().len(), 6);
+        assert_eq!(ffi::Send::new().within_unique_ptr().len(), 7);
+        assert_eq!(ffi::Sync::new().within_unique_ptr().len(), 8);
+        assert_eq!(ffi::n::Vec::new().within_unique_ptr().len(), 1);
+        assert_eq!(ffi::n::Box::new().within_unique_ptr().len(), 2);
+        assert_eq!(ffi::n::Option::new().within_unique_ptr().len(), 3);
+        assert_eq!(ffi::n::Result::new().within_unique_ptr().len(), 4);
+        assert_eq!(ffi::n::Some::new().within_unique_ptr().len(), 5);
+    };
+    run_test_ex(
+        "",
+        PRELUDE_NAMES_HDR,
+        rs,
+        quote! {
+            generate!("n::view_len")
+            generate!("n::checked")
+            throws!("checked")
+            generate!("n::items")
+            generate!("n::calls_twice")
+            generate!("n::apply")
+            generate!("Fn")
+            generate!("Send")
+            generate!("Sync")
+            generate!("n::Item")
+            generate!("n::Vec")
+            generate!("n::Box")
+            generate!("n::Option")
+            generate!("n::Result")
+            generate!("n::Some")
+        },
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}

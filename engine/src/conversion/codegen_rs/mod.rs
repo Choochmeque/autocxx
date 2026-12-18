@@ -223,14 +223,14 @@ fn get_string_items() -> Vec<Item> {
             }
         }),
         Item::Impl(parse_quote! {
-            impl ToCppString for String {
+            impl ToCppString for ::std::string::String {
                 fn into_cpp(self) -> cxx::UniquePtr<cxx::CxxString> {
                     make_string(&self)
                 }
             }
         }),
         Item::Impl(parse_quote! {
-            impl ToCppString for &String {
+            impl ToCppString for &::std::string::String {
                 fn into_cpp(self) -> cxx::UniquePtr<cxx::CxxString> {
                     make_string(self)
                 }
@@ -274,21 +274,21 @@ fn get_string_items() -> Vec<Item> {
         Item::Impl(parse_quote! {
             impl AsCppStringView for &str {
                 fn as_string_view_bytes(&self) -> &[u8] {
-                    str::as_bytes(self)
+                    ::core::primitive::str::as_bytes(self)
                 }
             }
         }),
         Item::Impl(parse_quote! {
-            impl AsCppStringView for String {
+            impl AsCppStringView for ::std::string::String {
                 fn as_string_view_bytes(&self) -> &[u8] {
-                    str::as_bytes(self)
+                    ::core::primitive::str::as_bytes(self)
                 }
             }
         }),
         Item::Impl(parse_quote! {
-            impl AsCppStringView for &String {
+            impl AsCppStringView for &::std::string::String {
                 fn as_string_view_bytes(&self) -> &[u8] {
-                    str::as_bytes(self)
+                    ::core::primitive::str::as_bytes(self)
                 }
             }
         }),
@@ -300,7 +300,7 @@ fn get_string_items() -> Vec<Item> {
             }
         }),
         Item::Impl(parse_quote! {
-            impl AsCppStringView for Vec<u8> {
+            impl AsCppStringView for ::std::vec::Vec<u8> {
                 fn as_string_view_bytes(&self) -> &[u8] {
                     self
                 }
@@ -2388,7 +2388,7 @@ impl<'a> RsCodeGenerator<'a> {
             fn #as_mut_id(self: Pin<&mut #cpp_id>) -> Pin<&mut #super_cxxxbridge_id>;
         });
         output_mod_items.push(parse_quote! {
-            impl AsRef<#super_path> for super::#id {
+            impl ::core::convert::AsRef<#super_path> for super::#id {
                 fn as_ref(&self) -> &cxxbridge::#super_cxxxbridge_id {
                     use autocxx::subclass::#subclass_trait;
                     self.peer().#as_id()
@@ -2454,8 +2454,8 @@ impl<'a> RsCodeGenerator<'a> {
         };
         global_items.push(parse_quote! {
             #[allow(non_snake_case)]
-            pub #unsafe_token fn #remove_ownership(me: &#holder) -> Box<#holder> {
-                Box::new(#holder(#remaining))
+            pub #unsafe_token fn #remove_ownership(me: &#holder) -> ::std::boxed::Box<#holder> {
+                ::std::boxed::Box::new(#holder(#remaining))
             }
         });
         RsCodegenResult {
@@ -2691,7 +2691,7 @@ impl<'a> RsCodeGenerator<'a> {
         let items = vec![
             parse_quote! {
                 #[doc(hidden)]
-                pub struct #holder(Box<dyn Fn(#(#params),*) #ret + Send + Sync>);
+                pub struct #holder(::std::boxed::Box<dyn ::core::ops::Fn(#(#params),*) #ret + ::core::marker::Send + ::core::marker::Sync>);
             },
             parse_quote! {
                 #unsafe_token fn #trampoline(holder: &#holder, #(#args: #params),*) #ret {
@@ -2732,7 +2732,9 @@ impl<'a> RsCodeGenerator<'a> {
         let args: Vec<_> = (0..params.len())
             .map(|i| make_ident(format!("arg{i}")))
             .collect();
-        let bound = quote! { Fn(#(#params),*) #ret + Send + Sync + 'static };
+        let bound = quote! {
+            ::core::ops::Fn(#(#params),*) #ret + ::core::marker::Send + ::core::marker::Sync + 'static
+        };
         vec![
             parse_quote! {
                 #[doc(hidden)]
@@ -2806,13 +2808,15 @@ impl<'a> RsCodeGenerator<'a> {
             .filter(|(index, _)| *index != glue.slot)
             .map(|(_, arg)| arg)
             .collect();
-        let callable = quote! { Fn(#(#visible),*) #ret };
+        let callable = quote! { ::core::ops::Fn(#(#visible),*) #ret };
         let bound = match glue.scope {
             CallbackScope::Call => callable,
             CallbackScope::Notified | CallbackScope::Forever | CallbackScope::Manual => {
-                quote! { #callable + Send + Sync + 'static }
+                quote! { #callable + ::core::marker::Send + ::core::marker::Sync + 'static }
             }
-            CallbackScope::Once => quote! { FnOnce(#(#visible),*) #ret + Send + 'static },
+            CallbackScope::Once => {
+                quote! { ::core::ops::FnOnce(#(#visible),*) #ret + ::core::marker::Send + 'static }
+            }
         };
         let trampoline_type = quote! { unsafe extern "C" fn(#(#all_params),*) #ret };
         let mut items = Vec::new();
@@ -3439,7 +3443,7 @@ impl<'a> RsCodeGenerator<'a> {
                 }
 
                 #[doc = #len_doc]
-                pub fn len(&self) -> usize {
+                pub fn len(&self) -> ::core::primitive::usize {
                     cxxbridge::#len_id(self)
                 }
 
@@ -3449,12 +3453,12 @@ impl<'a> RsCodeGenerator<'a> {
                 }
 
                 #[doc = #get_unchecked_doc]
-                pub unsafe fn get_unchecked(&self, pos: usize) -> #element {
+                pub unsafe fn get_unchecked(&self, pos: ::core::primitive::usize) -> #element {
                     cxxbridge::#get_unchecked_id(self, pos)
                 }
 
                 #[doc = #get_doc]
-                pub fn get(&self, pos: usize) -> Option<#element> {
+                pub fn get(&self, pos: ::core::primitive::usize) -> ::core::option::Option<#element> {
                     if pos < self.len() {
                         // Safe: the bound was just read from the vector, and
                         // nothing between there and here can have changed it -
@@ -3462,14 +3466,14 @@ impl<'a> RsCodeGenerator<'a> {
                         // other thread mutating a vector Rust holds a
                         // reference to is already a data race the caller owes
                         // us against.
-                        Some(unsafe { self.get_unchecked(pos) })
+                        ::core::option::Option::Some(unsafe { self.get_unchecked(pos) })
                     } else {
-                        None
+                        ::core::option::Option::None
                     }
                 }
 
                 #[doc = #iter_doc]
-                pub fn iter(&self) -> impl Iterator<Item = #element> + '_ {
+                pub fn iter(&self) -> impl ::core::iter::Iterator<Item = #element> + '_ {
                     (0usize..).map_while(move |pos| self.get(pos))
                 }
             }

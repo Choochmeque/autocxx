@@ -89,14 +89,14 @@ pub(super) fn context_closure_bound(glue: &ContextGlue) -> Type {
     match glue.scope {
         CallbackScope::Call => {
             let ret = glue.glue.ret.as_ref().map(|ret| quote! { -> #ret });
-            parse_quote! { impl Fn(#(#params),*) #ret }
+            parse_quote! { impl ::core::ops::Fn(#(#params),*) #ret }
         }
         CallbackScope::Notified | CallbackScope::Forever | CallbackScope::Manual => {
             closure_bound(&params, glue.glue.ret.as_ref())
         }
         CallbackScope::Once => {
             let ret = glue.glue.ret.as_ref().map(|ret| quote! { -> #ret });
-            parse_quote! { impl FnOnce(#(#params),*) #ret + Send + 'static }
+            parse_quote! { impl ::core::ops::FnOnce(#(#params),*) #ret + ::core::marker::Send + 'static }
         }
     }
 }
@@ -116,7 +116,7 @@ pub(super) fn closure_bound(
     ret: Option<&crate::minisyn::Type>,
 ) -> Type {
     let ret = ret.map(|ret| quote! { -> #ret });
-    parse_quote! { impl Fn(#(#params),*) #ret + Send + Sync + 'static }
+    parse_quote! { impl ::core::ops::Fn(#(#params),*) #ret + ::core::marker::Send + ::core::marker::Sync + 'static }
 }
 
 impl TypeConversionPolicy {
@@ -267,7 +267,7 @@ impl TypeConversionPolicy {
                     ty,
                     local_variables: Vec::new(),
                     conversion: quote! {
-                        Box::new(#holder_type(#var))
+                        ::std::boxed::Box::new(#holder_type(#var))
                     },
                     conversion_requires_unsafe: false,
                 }
@@ -281,7 +281,7 @@ impl TypeConversionPolicy {
                     ty: closure_bound(&glue.params, glue.ret.as_ref()),
                     local_variables: Vec::new(),
                     conversion: quote! {
-                        Box::new(output::#holder(Box::new(#var)))
+                        ::std::boxed::Box::new(output::#holder(::std::boxed::Box::new(#var)))
                     },
                     conversion_requires_unsafe: false,
                 }
