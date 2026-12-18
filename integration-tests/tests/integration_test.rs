@@ -37899,8 +37899,8 @@ fn test_non_volatile_pointer_and_reference_unaffected() {
 /// candidate at all - which is what defines the enclosing constructor as
 /// deleted ([class.copy.ctor]/10.1).
 ///
-/// autocxx synthesizes a copy constructor as a placement new, `::new (this)
-/// Outer((*other))`, so claiming one here emitted C++ which would not compile:
+/// autocxx synthesizes a copy constructor as a placement new, `::new
+/// (static_cast<void*>(this)) Outer((*other))`, so claiming one here emitted C++ which would not compile:
 /// "call to implicitly-deleted copy constructor of 'Outer'".
 ///
 /// The default constructor and the destructor are untouched by the qualifier,
@@ -55653,7 +55653,8 @@ fn test_emplace_with_only_an_aligned_new_is_refused() {
 
 // https://github.com/google/autocxx/issues/1342
 // A class-specific operator new hides the global placement form, so the
-// generated C++ must say `::new (ptr) T(...)` rather than `new (ptr) T(...)`.
+// generated C++ must say `::new (static_cast<void*>(ptr)) T(...)` rather than
+// `new (ptr) T(...)`.
 #[test]
 fn test_ctor_with_class_specific_operator_new() {
     let hdr = indoc! {"
@@ -64853,9 +64854,9 @@ fn test_defaulted_copy_constructor_which_is_deleted() {
         Some(make_checks_without_building(vec![Box::new(
             CppMatcher::new(
                 // The default constructor is fine and stays...
-                &["::new (autocxx_gen_this) DefaultedButDeletedCopy()"],
+                &["::new (static_cast<void*>(autocxx_gen_this)) DefaultedButDeletedCopy()"],
                 // ...whereas the copy constructor C++ deleted must not be called.
-                &["::new (autocxx_gen_this) DefaultedButDeletedCopy(arg1)"],
+                &["::new (static_cast<void*>(autocxx_gen_this)) DefaultedButDeletedCopy(arg1)"],
             ),
         )])),
         None,
@@ -64925,7 +64926,7 @@ fn test_defaulted_default_constructor_which_is_deleted() {
         Some(make_checks_without_building(vec![
             Box::new(CppMatcher::new(
                 &[],
-                &["::new (autocxx_gen_this) DefaultedButDeletedDefault()"],
+                &["::new (static_cast<void*>(autocxx_gen_this)) DefaultedButDeletedDefault()"],
             )),
             // `new()` is a name the user would have reached for, so it leaves
             // a documented stub rather than vanishing.

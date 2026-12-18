@@ -2024,9 +2024,12 @@ impl<'a> CppCodeGenerator<'a> {
                 // placement one, so unqualified `new (ptr) T(...)` would either
                 // fail to compile or call the wrong operator.
                 // https://github.com/google/autocxx/issues/1342
+                // The `void*` keeps a global `operator new(std::size_t, T*)`
+                // from being a better match than the placement form.
                 need_placement_new = true;
+                let receiver = receiver.ok_or(ConvertErrorFromCpp::UnsupportedReceiver)?;
                 (
-                    format!("::new ({}) {}({})", receiver.unwrap(), ty_id, arg_list),
+                    format!("::new (static_cast<void*>({receiver})) {ty_id}({arg_list})"),
                     String::new(),
                     false,
                 )
@@ -2598,7 +2601,7 @@ impl<'a> CppCodeGenerator<'a> {
                     let tyname = self.original_name_map.type_to_cpp(&ret.cxxbridge_type())?;
                     // `::new` for the same reason as in `PlacementNew` above.
                     need_placement_new = true;
-                    format!("::new({placement_param}) {tyname}({call_itself})")
+                    format!("::new (static_cast<void*>({placement_param})) {tyname}({call_itself})")
                 }
                 None => format!("return {call_itself}"),
             };
