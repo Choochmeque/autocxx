@@ -777,6 +777,7 @@ comparison operators are:
 |---|---|
 | `a + b`, `a - b`, `a * b`, `a / b`, `a % b` | `operator_add`, `operator_sub`, `operator_mul`, `operator_div`, `operator_rem` |
 | `a & b`, `a \| b`, `a ^ b`, `a << b`, `a >> b` | `operator_bitand`, `operator_bitor`, `operator_bitxor`, `operator_shl`, `operator_shr` |
+| `a = b` | `operator_assign` |
 | `a += b` and the other compound assignments | `operator_add_assign`, `operator_bitor_assign` and so on |
 | `-a`, `+a`, `!a`, `~a`, `*a` | `operator_neg`, `operator_pos`, `operator_not`, `operator_compl`, `operator_deref` |
 | `++a`, `--a` | `operator_inc`, `operator_dec` |
@@ -844,6 +845,11 @@ As with comparisons, no trait is implemented for you; an `impl Add` or
 `impl Display` calling these methods is yours to write where the operator means
 what the trait does.
 
+`operator_assign` is bound for each `operator=` the class declares, on a POD
+type as on any other, and runs the C++ operator where a Rust assignment of a
+POD value would copy its bytes. It returns what the operator returns, as the
+compound assignments do.
+
 The postfix `operator++(int)` and `operator--(int)` take no `int`: their
 bindings pass C++ the `0` that tells them from the prefix forms. A
 reference an operator returns beside several references it takes borrows
@@ -893,7 +899,9 @@ an operator autocxx does not bind:
 * a hidden friend which only the operands of another class find, or which
   another declaration of the same operator over the same types competes with;
 * a compound assignment whose first operand is no class, which has no
-  reflected form.
+  reflected form;
+* an `operator=` declared `= default`, which C++ defines as deleted where a
+  member or base cannot be assigned, or declared by a class template.
 
 An operator a class template declares, as a member or as a friend, is bound on
 an [`instantiable!`](cpp_types.md#generic-templated-types) instantiation of it
