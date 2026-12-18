@@ -10,6 +10,7 @@
 //! called instead.
 
 use crate::builder_modifiers::make_cpp17_adder;
+use crate::code_checkers::{make_checks, make_string_finder};
 use autocxx_integration_tests::{
     run_test_ex, run_test_expect_fail_with_error, run_test_expect_fail_with_errors_ex,
 };
@@ -1033,6 +1034,68 @@ fn test_typedef_spelled_as_an_instantiation_is_named() {
         },
         None,
         None,
+        None,
+    );
+}
+
+/// A variable numbered away from the name it asked for says its C++ name and
+/// why.
+#[test]
+fn test_numbered_variable_says_why() {
+    let cxx = indoc! {"
+        int32_t type = 1;
+        int32_t type_ = 2;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern int32_t type;
+        extern int32_t type_;
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            assert_eq!(unsafe { ffi::type_1 }, 1);
+        },
+        quote! {
+            generate!("type")
+            generate!("type_")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            " C++: `type`, numbered because C++ spells another item `type_`.".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A function numbered away from its escape by a variable C++ spells that way
+/// says so.
+#[test]
+fn test_function_outranked_by_a_variable_says_why() {
+    let cxx = indoc! {"
+        int32_t type_ = 2;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern int32_t type_;
+        inline uint32_t type() { return 9; }
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            assert_eq!(unsafe { ffi::type_ }, 2);
+            assert_eq!(ffi::type_1(), 9);
+        },
+        quote! {
+            generate!("type")
+            generate!("type_")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            " C++: `type`, numbered because C++ spells another item `type_`.".to_string(),
+        ])])),
         None,
     );
 }
