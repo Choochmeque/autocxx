@@ -332,8 +332,14 @@ fn test_sync_subclass_default_constructors() {
             assert_eq!(drops(), 2);
 
             let counter = Counter::default_self_owned();
+            counter.delete_on.store(3, Ordering::SeqCst);
+            let listener: *const ffi::fx_Listener = (*counter).as_ref();
             drop(counter);
             assert_eq!(drops(), 2);
+            // SAFETY: the pair owns itself until `on_event(3)`.
+            let listener = unsafe { &*listener };
+            ffi::fx_call_once_on_thread(listener, 3);
+            assert_eq!(drops(), 3);
         },
         None,
     );
