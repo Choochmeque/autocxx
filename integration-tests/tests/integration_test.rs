@@ -7387,26 +7387,34 @@ fn test_map_identity_member_class_value_reaches_its_function_beside_flattened_de
 }
 
 /// A member class and the class declared under its flattened name, both
-/// generated: bindgen names both `Outer_Value`, so neither is bound, and
-/// neither is a map over the other.
+/// generated: the member class is numbered `Outer_Value1`, so each map is
+/// over its own class.
 #[test]
-fn test_map_identity_member_class_value_beside_a_generated_flattened_decoy_is_refused() {
+fn test_map_identity_member_class_value_beside_a_generated_flattened_decoy_stays_apart() {
     let hdr = indoc! {"
         #include <cstddef>
         #include <cstdint>
         #include <map>
+        #include <memory>
         struct Outer { struct Value { int a; }; };
         struct Outer_Value { int b; };
+        inline std::unique_ptr<std::map<int, Outer::Value>> make_nested() { return std::make_unique<std::map<int, Outer::Value>>(); }
+        inline std::unique_ptr<std::map<int, Outer_Value>> make_flat() { return std::make_unique<std::map<int, Outer_Value>>(); }
         inline uint32_t nested(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
         inline uint32_t flat(const std::map<int, Outer_Value>& m) { return static_cast<uint32_t>(m.size() + 2); }
     "};
-    run_test_expect_fail_with_errors(
-        "",
+    run_map_test(
         hdr,
-        quote! {},
-        &["nested", "flat"],
-        &[],
-        &["directive for 'nested' did not result in any usable code"],
+        &["make_nested", "make_flat", "nested", "flat"],
+        &quote! {
+            assert_eq!(ffi::nested(&ffi::make_nested()), 1);
+            assert_eq!(ffi::flat(&ffi::make_flat()), 2);
+        },
+        &[
+            "typedef std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>",
+            "typedef std::map<int, Outer_Value, std::less<int>, std::allocator<std::pair<const int, Outer_Value>>>",
+        ],
+        Vec::new,
     );
 }
 
