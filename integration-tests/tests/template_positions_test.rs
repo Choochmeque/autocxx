@@ -249,6 +249,33 @@ fn test_member_typedefs_of_two_instantiations_bind() {
     );
 }
 
+/// So does a member typedef of a class nested in an explicit specialization.
+#[test]
+fn test_member_typedef_of_class_nested_in_specialization_binds() {
+    let hdr = indoc! {"
+        template <class T> struct TfS;
+        template <> struct TfS<int> { struct Node { typedef short value_type; }; };
+        template <class T> struct TfU { typedef T value_type; };
+        inline TfS<int>::Node::value_type tf_n1() { return 6; }
+        inline TfU<char>::value_type tf_u1() { return 7; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::tf_n1(), autocxx::c_short(6));
+            assert_eq!(ffi::tf_u1(), 7);
+        },
+        quote! {
+            generate!("tf_n1")
+            generate!("tf_u1")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 const MEMBER_CLASS_OF_INSTANTIATION: &str = indoc! {"
     template <class T> struct TbW { struct Node { int x; }; T v; };
     inline const TbW<int>::Node& tb_v5() { static TbW<int>::Node n{5}; return n; }
@@ -269,6 +296,25 @@ fn test_member_class_of_instantiation_is_noted() {
             "This class is declared in a class template instantiation".to_string(),
         ])])),
         None,
+    );
+}
+
+/// A class nested in a member class of an explicit specialization is
+/// refused as well.
+#[test]
+fn test_class_nested_in_member_of_specialization_is_refused() {
+    let hdr = indoc! {"
+        template <class T> struct TbS;
+        template <> struct TbS<int> { struct Node { struct Deep { int d; }; }; };
+        inline const TbS<int>::Node::Deep& tb_deep() { static TbS<int>::Node::Deep d{1}; return d; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("tb_deep") },
+        None,
+        &["ClassInInstantiation"],
     );
 }
 
@@ -328,5 +374,36 @@ fn test_function_template_is_refused() {
         quote! { generate!("td_twice") generate!("td_other") },
         None,
         &["FunctionTemplate"],
+    );
+}
+
+/// A deduction guide and an operator template are passed over, and a function
+/// template named as a bound overload is numbered does not take its name.
+#[test]
+fn test_templates_named_otherwise_or_like_an_overload_are_not_noted() {
+    let hdr = indoc! {"
+        template <class T> struct TdX { TdX(T) {} T v; };
+        template <class T> TdX(T) -> TdX<T>;
+        struct TdV { int x; };
+        template <class T> bool operator+(const TdV&, T) { return true; }
+        inline TdV td_f(int) { return TdV{1}; }
+        inline TdV td_f(float) { return TdV{2}; }
+        template <class T> void td_f1(T) {}
+        inline int td_kept() { return 5; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::td_kept(), autocxx::c_int(5));
+            let _ = ffi::td_f(autocxx::c_int(1));
+            let _ = ffi::td_f1(1.0f32);
+        },
+        quote! { generate_all!() },
+        make_cpp17_adder(),
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "pub struct td_f1".to_string(),
+        ])])),
+        None,
     );
 }
