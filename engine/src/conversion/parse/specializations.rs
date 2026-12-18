@@ -659,9 +659,10 @@ fn mentions(ty: &Type, marker: &str) -> bool {
 
 /// Whether the arguments of `typ` are uses of their own: those of anything
 /// outside the bindgen mod - another marker bindgen wraps a type in, or the
-/// `Option` round a function pointer - and the payload of a `std::unique_ptr`
-/// or `std::shared_ptr`. A class template's arguments, `std::vector`'s
-/// included, are named by writing them out as bindgen wrote them.
+/// `Option` round a function pointer - and the payload of a `std::unique_ptr`,
+/// `std::shared_ptr` or `std::vector`, which cxx names as a type of its own.
+/// Another class template's arguments are named by writing them out as
+/// bindgen wrote them.
 fn holds_a_use(typ: &TypePath) -> bool {
     let in_the_bindgen_mod = typ
         .path
@@ -671,7 +672,7 @@ fn holds_a_use(typ: &TypePath) -> bool {
     !in_the_bindgen_mod
         || matches!(
             known_types().cxx_generic_behavior(&QualifiedName::from_type_path(typ)),
-            CxxGenericType::CppUniquePtr | CxxGenericType::CppSharedPtr
+            CxxGenericType::CppUniquePtr | CxxGenericType::CppSharedPtr | CxxGenericType::CppVector
         )
 }
 

@@ -109,3 +109,40 @@ fn test_instantiable_through_typedef_reaches_instantiation_in_a_signature() {
         None,
     );
 }
+
+/// A `std::vector` of a `std::set` binds, as other holders of one do.
+#[test]
+fn test_vector_of_set_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <set>
+        #include <vector>
+        inline const std::vector<std::set<int>>& te_vs() {
+            static std::vector<std::set<int>> v{{1, 2}, {3}};
+            return v;
+        }
+        inline size_t te_len(const std::vector<std::set<int>>& v) { return v.size(); }
+        inline const std::set<std::set<int>>& te_ss() {
+            static std::set<std::set<int>> s{{1}};
+            return s;
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let v = unsafe { ffi::te_vs() };
+            assert_eq!(ffi::te_len(v), 2);
+            assert_eq!(v.len(), 2);
+            let _ = unsafe { ffi::te_ss() };
+        },
+        quote! {
+            generate!("te_vs")
+            generate!("te_len")
+            generate!("te_ss")
+        },
+        None,
+        None,
+        None,
+    );
+}
