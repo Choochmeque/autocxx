@@ -2833,6 +2833,34 @@ impl<'a> FnAnalyzer<'a> {
             for superclass in superclasses.iter().filter(|superclass| *superclass != base) {
                 let requested = !is_pure && requests.is_requested(superclass, &cpp_name);
                 let found = lookup.find(superclass, &cpp_name);
+                // A pure virtual the superclass inherits unsettled from here
+                // refuses the subclass, and the reason is the hiding.
+                if let (true, MemberLookup::Found(hidden_by), None, None) = (
+                    is_pure,
+                    &found.lookup,
+                    &found.through_using,
+                    &found.unfollowed_using,
+                ) {
+                    if hidden_by != base && reached_at_all(&self.ancestry, superclass, base) {
+                        self.inherited_override_refusals
+                            .entry(superclass.clone())
+                            .or_default()
+                            .push((
+                                base.clone(),
+                                UnoverridablePureVirtual {
+                                    method: name
+                                        .cpp_name()
+                                        .to_string_for_cpp_generation()
+                                        .to_string(),
+                                    err: ConvertErrorFromCpp::InheritedPureVirtualHidden {
+                                        class: base.to_cpp_name(),
+                                        hidden_by: hidden_by.to_cpp_name(),
+                                    },
+                                },
+                            ));
+                        continue;
+                    }
+                }
                 if !is_pure && !requested {
                     if !fun.is_final
                         && matches!(&found.lookup, MemberLookup::Found(found) if found == base)
