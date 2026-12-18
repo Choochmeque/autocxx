@@ -518,3 +518,95 @@ fn test_subclass_constructor_forwards_a_volatile_class_reference() {
         }),
     );
 }
+
+/// A constructor taking `const volatile A&` beside a converting constructor
+/// template is the one called: the argument is cast to the declared type.
+#[test]
+fn test_volatile_class_reference_constructor_beside_a_constructor_template() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct A { uint32_t x = 0; };
+        struct B {
+            B(const volatile A&) : v(1) {}
+            template <class X> B(const X&) : v(2) {}
+            uint32_t v;
+            uint32_t get() const { return v; }
+        };
+    "};
+    let rs = quote! {
+        let a = ffi::A::new().within_unique_ptr();
+        let b = unsafe { ffi::B::new(&a) }.within_unique_ptr();
+        assert_eq!(b.get(), 1);
+    };
+    run_test("", hdr, rs, &["A", "B"], &[]);
+}
+
+/// Methods and a free function taking a reference or pointer to a `volatile`
+/// class are the ones called beside a template or a sibling without the
+/// qualifier: member `const volatile A&` and `volatile A&` beside member
+/// templates, member `volatile A&` beside `A&`, and free functions taking
+/// `const volatile A&` or `volatile A*` beside function templates, the last
+/// two otherwise called by cxx directly.
+#[test]
+fn test_volatile_class_referent_beside_a_template_or_plain_sibling() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct A { uint32_t x = 0; };
+        struct C {
+            uint32_t f(const volatile A&) const { return 1; }
+            template <class X> uint32_t f(const X&) const { return 2; }
+            uint32_t g(volatile A&) { return 1; }
+            uint32_t g(A&) { return 2; }
+            uint32_t h(volatile A&) { return 1; }
+            template <class X> uint32_t h(X&) { return 2; }
+        };
+        inline uint32_t free_f(const volatile A&) { return 1; }
+        template <class X> uint32_t free_f(const X&) { return 2; }
+        inline uint32_t cp(volatile A*) { return 1; }
+        template <class X> uint32_t cp(X*) { return 2; }
+    "};
+    let rs = quote! {
+        let mut a = ffi::A::new().within_unique_ptr();
+        let mut c = ffi::C::new().within_unique_ptr();
+        assert_eq!(unsafe { c.f(&a) }, 1);
+        assert_eq!(unsafe { c.pin_mut().h(a.pin_mut()) }, 1);
+        assert_eq!(unsafe { c.pin_mut().g(a.pin_mut()) }, 1);
+        assert_eq!(c.pin_mut().g1(a.pin_mut()), 2);
+        assert_eq!(unsafe { ffi::free_f(&a) }, 1);
+        assert_eq!(unsafe { ffi::cp(a.as_mut_ptr()) }, 1);
+    };
+    run_test("", hdr, rs, &["A", "C", "free_f", "cp"], &[]);
+}
+
+/// A method taking `volatile A&&` beside one taking `A&&` is refused, and the
+/// plain one is called.
+#[test]
+fn test_volatile_class_rvalue_method_beside_its_plain_overload_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct A { uint32_t x = 0; };
+        struct D {
+            uint32_t k(A&&) { return 1; }
+            uint32_t k(volatile A&&) { return 2; }
+        };
+    "};
+    let rs = quote! {
+        let mut d = ffi::D::new().within_unique_ptr();
+        assert_eq!(d.pin_mut().k(ffi::A::new().within_unique_ptr()), 1);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("A")
+            generate!("D")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "fn k1 (_uhoh".to_string(),
+            RVALUE_TO_VOLATILE.to_string(),
+        ])])),
+        None,
+    );
+}
