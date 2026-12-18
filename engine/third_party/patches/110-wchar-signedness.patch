@@ -1,0 +1,104 @@
+Subject: Sign-extend a wchar_t bitfield where the target's wchar_t is signed
+
+`IntKind::WChar` records no signedness: clang has no signed and unsigned
+kinds of `wchar_t` as it has of `char`, and `IntKind::is_signed` calls it
+unsigned. The target decides. `wchar_t` is a signed 32-bit integer on
+x86-64 Linux and on macOS, an unsigned 32-bit one on Arm Linux and an
+unsigned 16-bit one on Windows. So a `wchar_t` bitfield, or one of an enum
+whose underlying type is `wchar_t`, read back zero-extended where C++
+reads it sign-extended: `wchar_t c : 4` holding -1 came back as 15.
+
+Ask clang. The first such bitfield parses a one-line translation unit,
+`constexpr bool __bindgen_wchar_is_signed = static_cast<wchar_t>(-1) < 0;`,
+under the arguments the input was parsed with, minus the input headers,
+and evaluates the variable; the answer is kept for the rest of the run.
+The getter sign-extends exactly when the answer is true. Should that parse
+fail, the field reads zero-extended as before and a warning names it.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3487,7 +3487,18 @@ impl<'a> FieldCodegen<'a> for Bitfield {
+             }),
+             _ => None,
+         }
+-        .filter(IntKind::is_signed);
++        .filter(|int_kind| match int_kind {
++            IntKind::WChar => match ctx.wchar_is_signed() {
++                Some(is_signed) => is_signed,
++                None => {
++                    warn!(
++                        "could not tell whether wchar_t is signed; `{getter_name}` reads it zero-extended"
++                    );
++                    false
++                }
++            },
++            int_kind => int_kind.is_signed(),
++        });
+         // The shift is arithmetic only in a signed type, which `c_char` need
+         // not be: its signedness follows the Rust target, not clang.
+         let signed_ty = match bitfield_ty_layout.size {
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -436,6 +436,9 @@ pub(crate) struct BindgenContext {
+     /// The translation unit for macro fallback parsing.
+     fallback_tu: Option<clang::FallbackTranslationUnit>,
+ 
++    /// Whether `wchar_t` is signed on the target, once something asked.
++    wchar_is_signed: std::cell::OnceCell<Option<bool>>,
++
+     /// Target information that can be useful for some stuff.
+     target_info: clang::TargetInfo,
+ 
+@@ -707,6 +710,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             namespace_scope_facts: None,
+             redeclared_default_arguments: None,
+             fallback_tu: None,
++            wchar_is_signed: std::cell::OnceCell::new(),
+             target_info,
+             options,
+             generated_bindgen_complex: Cell::new(false),
+@@ -2740,6 +2744,44 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+ 
+     /// Initialize fallback translation unit if it does not exist and
+     /// then return a mutable reference to the fallback translation unit.
++    /// Whether `wchar_t` is signed on the target. `IntKind::WChar` cannot
++    /// say: clang has no signed and unsigned kinds of `wchar_t` as it has of
++    /// `char`, and the answer differs between targets - signed on most
++    /// Unix-like ones, unsigned on Windows and on Arm Linux. So clang is asked
++    /// to evaluate `wchar_t(-1) < 0` under the same arguments, without the
++    /// input headers. `None` where that parse fails.
++    pub(crate) fn wchar_is_signed(&self) -> Option<bool> {
++        *self.wchar_is_signed.get_or_init(|| {
++            const FILE: &str = "__bindgen_wchar_signedness.cpp";
++            const PROBE: &str = "__bindgen_wchar_is_signed";
++            let contents = format!(
++                "constexpr bool {PROBE} = static_cast<wchar_t>(-1) < 0;\n"
++            );
++            let index = clang::Index::new(false, false);
++            let tu = clang::TranslationUnit::parse(
++                &index,
++                FILE,
++                &self.options.fallback_clang_args,
++                &[clang::UnsavedFile::new(FILE, &contents)],
++                clang_sys::CXTranslationUnit_None,
++            )?;
++            let mut answer = None;
++            tu.cursor().visit(|cur| {
++                if cur.kind() == clang_sys::CXCursor_VarDecl &&
++                    cur.spelling() == PROBE
++                {
++                    answer = cur
++                        .evaluate()
++                        .and_then(|result| result.as_int())
++                        .map(|value| value != 0);
++                    return clang_sys::CXChildVisit_Break;
++                }
++                clang_sys::CXChildVisit_Continue
++            });
++            answer
++        })
++    }
++
+     pub(crate) fn try_ensure_fallback_translation_unit(
+         &mut self,
+     ) -> Option<&mut clang::FallbackTranslationUnit> {

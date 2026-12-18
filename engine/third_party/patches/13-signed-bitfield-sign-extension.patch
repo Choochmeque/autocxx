@@ -19,8 +19,9 @@ there too. The arithmetic shift happens in the primitive signed integer of the
 declared type's width, `i8` to `i128`, rather than in the type's own Rust
 spelling: `c_char` takes its signedness from the Rust target and `IntKind::Char`
 from clang, so on a target where the two disagree a shift in `c_char` would be
-logical. The primitive needs no `--ctypes-prefix` either. `wchar_t` is the one
-kind left zero-extended, because `IntKind::WChar` records no signedness.
+logical. The primitive needs no `--ctypes-prefix` either. `IntKind::WChar`
+records no signedness, so `wchar_t` is left to
+110-wchar-signedness.patch, which asks the target.
 
 Widths above 64 are out of scope: `__BindgenBitfieldUnit` reads and writes
 through a `u64` and asserts as much, so a bitfield wider than that is already
@@ -32,8 +33,7 @@ that type does: `enum class Mode : signed char { Off = -1, On = 1 };` in a
 two-bit field stores `Off` as `0b11`, and the getter has to hand
 `mem::transmute` the byte `0xff` rather than `3`, which is no enumerator and,
 for a Rust enum, not a valid value at all. An enum whose underlying type the IR
-does not record, or whose underlying type is `wchar_t`, is read zero-extended,
-as before.
+does not record is read zero-extended, as before.
 
 Fixes #1160.
 
