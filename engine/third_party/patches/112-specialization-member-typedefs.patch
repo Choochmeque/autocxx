@@ -1,0 +1,62 @@
+Subject: Write a typedef declared in a class template specialization as its target
+
+bindgen announces no item for a class template specialization, so a typedef
+declared in one - `std::set<int>::value_type`, `W<int>::value_type` - is
+named in the module of the specialization's template by its member name
+alone. Two specializations declaring a member typedef of the same name, of
+the same template or of two, then generate two items called `value_type` in
+one module, and a function naming either names both.
+
+Write such a typedef, and one declared in a class nested in a specialization,
+as the type it names, as a typedef which names its own declaration already
+is. It is the same C++ type, and nothing outside the specialization could
+name the alias by the name it was given.
+
+--- a/clang.rs
++++ b/clang.rs
+@@ -392,6 +392,25 @@
+         self.specialized().is_some()
+     }
+ 
++    /// Is the referent declared in a class template specialization, or in a
++    /// class nested in one at any depth?
++    pub(crate) fn is_in_class_template_specialization(&self) -> bool {
++        let mut scope = self.fallible_semantic_parent();
++        while let Some(class) = scope {
++            if !matches!(
++                class.kind(),
++                CXCursor_StructDecl | CXCursor_ClassDecl | CXCursor_UnionDecl
++            ) {
++                return false;
++            }
++            if class.is_template_specialization() {
++                return true;
++            }
++            scope = class.fallible_semantic_parent();
++        }
++        false
++    }
++
+     /// Is the referent a fully specialized template specialization without any
+     /// remaining free template arguments?
+     pub(crate) fn is_fully_specialized_template(&self) -> bool {
+--- a/ir/ty.rs
++++ b/ir/ty.rs
+@@ -1561,7 +1561,16 @@
+                         (cursor.usr(), inner.declaration().usr()),
+                         (Some(outer), Some(inner)) if outer == inner
+                     );
+-                    if same_underlying_decl {
++                    // A typedef declared in a class template specialization,
++                    // or in a class nested in one, has no item for its parent:
++                    // bindgen announces none for a specialization. Written as
++                    // an alias it would be named in the parent's module by its
++                    // member name alone, where `set<int>::value_type` and
++                    // `W<int>::value_type` are both `value_type`. Write it as
++                    // the type it names, which is the same C++ type.
++                    if same_underlying_decl ||
++                        cursor.is_in_class_template_specialization()
++                    {
+                         return Self::from_clang_ty(
+                             potential_id,
+                             &inner,
