@@ -38,6 +38,7 @@ use syn::{
 
 use super::parse_bindgen::api_name;
 use super::ref_qualifier::CppRefQualifier;
+use super::static_members::static_member_api;
 
 /// Parses a given bindgen-generated 'mod' into suitable
 /// [Api]s. In bindgen output, a given mod concerns
@@ -179,15 +180,28 @@ impl<'a> ParseForeignMod<'a> {
                 // already declared it for us within the mod which we emit
                 // verbatim, so all we need to do is note it as an API so that
                 // we re-export it - see google/autocxx#93.
-                let linkage = self
+                let generated = QualifiedName::new(&self.ns, item.ident.clone().into());
+                let linkage = self.parse_callback_results.get_variable_linkage(&generated);
+                if let Some(member) = static_member_api(
+                    &generated,
+                    &item.ty,
+                    None,
+                    None,
+                    self.parse_callback_results,
+                ) {
+                    self.statics.push(member);
+                }
+                let thread_local = self
                     .parse_callback_results
-                    .get_variable_linkage(&QualifiedName::new(&self.ns, item.ident.clone().into()));
-                let cpp_ty = analyze_static(linkage, &item.ty, &item.ident).map_err(|e| {
-                    ConvertErrorWithContext(
-                        e,
-                        Some(ErrorContext::new_for_item(item.ident.clone().into())),
-                    )
-                })?;
+                    .is_thread_local_variable(&generated);
+                let cpp_ty =
+                    analyze_static(linkage, thread_local, &item.ty, &item.ident.to_string())
+                        .map_err(|e| {
+                            ConvertErrorWithContext(
+                                e,
+                                Some(ErrorContext::new_for_item(item.ident.clone().into())),
+                            )
+                        })?;
                 self.statics.push(UnanalyzedApi::Static {
                     name: api_name(&self.ns, item.ident.clone(), self.parse_callback_results),
                     cpp_ty,
@@ -196,6 +210,7 @@ impl<'a> ParseForeignMod<'a> {
                         &self.ns,
                         &item.ident,
                     ),
+                    member: None,
                 });
                 Ok(())
             }
@@ -318,49 +333,27 @@ fn this_class(
 /// bindgen writes for either is a marker aliasing a type of the right width
 /// and the wrong kind. See [`ConvertErrorFromCpp::LongDouble`] and
 /// [`ConvertErrorFromCpp::Float128`].
-fn analyze_static(
+///
+/// `thread_local` says whether C++ declared the variable so: each thread has
+/// an object of its own, which no `extern` static can name.
+pub(super) fn analyze_static(
     linkage: Option<VariableLinkage>,
+    thread_local: bool,
     ty: &Type,
-    ident: &Ident,
+    display: &str,
 ) -> Result<Option<QualifiedName>, ConvertErrorFromCpp> {
-    if mentions_long_double(ty) {
-        return Err(ConvertErrorFromCpp::LongDouble);
-    }
-    if mentions_float128(ty) {
-        return Err(ConvertErrorFromCpp::Float128);
-    }
-    if mentions_data_member_pointer(ty) {
-        return Err(ConvertErrorFromCpp::DataMemberPointer);
-    }
-    if mentions_nullptr(ty) {
-        return Err(ConvertErrorFromCpp::NullPtr);
-    }
-    // The variable's own type, not anything it points at: a `volatile int *`
-    // variable is an ordinary pointer, and reading it is an ordinary read.
-    // `const volatile` is the case which matters most, and the check looks
-    // through the `const` marker to find it. bindgen has already emitted the
-    // declaration, so a refusal here is what stops autocxx re-exporting it.
-    if is_volatile_qualified(ty) {
-        return Err(ConvertErrorFromCpp::VolatileVariable(ident.to_string()));
-    }
-    // A function pointer variable whose signature names a type in an
-    // anonymous namespace has internal linkage for that reason, which is the
-    // one worth saying.
-    if matches!(strip_const_markers(ty), Type::Path(typ) if unwrap_function_pointer(typ).is_some())
-    {
-        if let Some(anonymous) = find_in_paths(ty, &mut |path| {
-            Some(QualifiedName::from_type_path(path))
-                .filter(QualifiedName::is_in_anonymous_namespace)
-        }) {
-            return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous));
-        }
+    refuse_unrepresentable_variable(ty, display)?;
+    if thread_local {
+        return Err(ConvertErrorFromCpp::ThreadLocalVariable(
+            display.to_string(),
+        ));
     }
     if matches!(
         linkage,
         Some(VariableLinkage::Internal | VariableLinkage::UniqueExternal)
     ) {
         return Err(ConvertErrorFromCpp::StaticDataWithInternalLinkage(
-            ident.to_string(),
+            display.to_string(),
         ));
     }
     // A `const` variable arrives wrapped in bindgen's const marker, which says
@@ -377,7 +370,7 @@ fn analyze_static(
                 .is_some() =>
         {
             Err(ConvertErrorFromCpp::ReferenceVariable(
-                ident.to_string(),
+                display.to_string(),
                 reference_spelling(typ).unwrap_or_else(|| "a reference".to_string()),
             ))
         }
@@ -408,8 +401,63 @@ fn analyze_static(
                 None
             })
         }
+        // Re-exported as bindgen declares it, where nothing it points at is a
+        // type of bindgen's own, which Rust would see in place of ours.
+        Type::Ptr(ptr)
+            if find_in_paths(&ptr.elem, &mut |path| {
+                path.path
+                    .segments
+                    .first()
+                    .is_some_and(|seg| seg.ident == "root")
+                    .then_some(())
+            })
+            .is_none() =>
+        {
+            Ok(None)
+        }
         _ => Err(ConvertErrorFromCpp::StaticDataOfUnsupportedType),
     }
+}
+
+/// The refusals of a variable whose type nothing could bind, however the
+/// variable is reached.
+pub(super) fn refuse_unrepresentable_variable(
+    ty: &Type,
+    display: &str,
+) -> Result<(), ConvertErrorFromCpp> {
+    if mentions_long_double(ty) {
+        return Err(ConvertErrorFromCpp::LongDouble);
+    }
+    if mentions_float128(ty) {
+        return Err(ConvertErrorFromCpp::Float128);
+    }
+    if mentions_data_member_pointer(ty) {
+        return Err(ConvertErrorFromCpp::DataMemberPointer);
+    }
+    if mentions_nullptr(ty) {
+        return Err(ConvertErrorFromCpp::NullPtr);
+    }
+    // The variable's own type, not anything it points at: a `volatile int *`
+    // variable is an ordinary pointer, and reading it is an ordinary read.
+    // `const volatile` is the case which matters most, and the check looks
+    // through the `const` marker to find it. bindgen has already emitted the
+    // declaration, so a refusal here is what stops autocxx re-exporting it.
+    if is_volatile_qualified(ty) {
+        return Err(ConvertErrorFromCpp::VolatileVariable(display.to_string()));
+    }
+    // A function pointer variable whose signature names a type in an
+    // anonymous namespace has internal linkage for that reason, which is the
+    // one worth saying.
+    if matches!(strip_const_markers(ty), Type::Path(typ) if unwrap_function_pointer(typ).is_some())
+    {
+        if let Some(anonymous) = find_in_paths(ty, &mut |path| {
+            Some(QualifiedName::from_type_path(path))
+                .filter(QualifiedName::is_in_anonymous_namespace)
+        }) {
+            return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous));
+        }
+    }
+    Ok(())
 }
 
 /// The C++ spelling of the reference type bindgen marked `typ`, where its

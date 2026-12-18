@@ -142,19 +142,23 @@ pub fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
                 name,
                 const_item,
                 written,
+                member,
             } => Ok(Box::new(std::iter::once(Api::Const {
                 name,
                 const_item,
                 written,
+                member,
             }))),
             Api::Static {
                 name,
                 cpp_ty,
                 name_is_cpp_name,
+                member,
             } => Ok(Box::new(std::iter::once(Api::Static {
                 name,
                 cpp_ty,
                 name_is_cpp_name,
+                member,
             }))),
             Api::CType { name, typename } => {
                 Ok(Box::new(std::iter::once(Api::CType { name, typename })))

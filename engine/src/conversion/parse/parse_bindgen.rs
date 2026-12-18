@@ -42,6 +42,7 @@ use syn::{parse_quote, Fields, Ident, ImplItem, Item, Type, TypePath, UseTree};
 
 use super::opaque_constants::OpaqueTypedConstants;
 use super::parse_foreign_mod::ParseForeignMod;
+use super::static_members::static_member_api;
 
 /// Parses a bindgen mod in order to understand the APIs within it.
 pub struct ParseBindgen<'a> {
@@ -664,7 +665,17 @@ impl<'a> ParseBindgen<'a> {
                     }
                 }
                 let name = api_name(ns, const_item.ident.clone(), self.parse_callback_results);
-                if self.opaque_constants.contains(&name.name) {
+                let opaque = self.opaque_constants.contains(&name.name);
+                if let Some(member) = static_member_api(
+                    &name.name,
+                    &const_item.ty,
+                    Some(const_item),
+                    opaque.then_some(ConvertErrorFromCpp::ConstantOfOpaqueType),
+                    self.parse_callback_results,
+                ) {
+                    self.apis.push(member);
+                }
+                if opaque {
                     return Err(ConvertErrorWithContext(
                         ConvertErrorFromCpp::ConstantOfOpaqueType,
                         Some(ErrorContext::new_for_item(const_item.ident.clone().into())),
@@ -675,12 +686,14 @@ impl<'a> ParseBindgen<'a> {
                         name,
                         const_item: const_item.clone().into(),
                         written: false,
+                        member: None,
                     });
                 } else if let Some(const_item) = self.anonymous_enumerator(ns, const_item) {
                     self.apis.push(UnanalyzedApi::Const {
                         name,
                         const_item: const_item.into(),
                         written: true,
+                        member: None,
                     });
                 }
                 Ok(())

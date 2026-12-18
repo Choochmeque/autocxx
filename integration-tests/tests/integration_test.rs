@@ -2417,8 +2417,9 @@ fn test_overload_names_member_overload_keeps_name_of_field_getter() {
 
 /// Members C++ cannot assign, or which a setter would have to take by
 /// reference, get none: a `const` member (through an alias too), a reference,
-/// an array, a class-typed member, a `std::nullptr_t`, a function pointer, a
-/// bitfield and a static member.
+/// an array, a class-typed member, a `std::nullptr_t`, a function pointer and a
+/// bitfield. A static member's setter is an associated function of its own;
+/// see `test_static_member_mutable_scalar_accessors`.
 #[test]
 fn test_field_setter_not_generated_for_other_members() {
     let hdr = indoc! {"
@@ -2440,7 +2441,6 @@ fn test_field_setter_not_generated_for_other_members() {
             std::nullptr_t nothing;
             void (*callback)(uint32_t);
             uint32_t bits : 3;
-            static uint32_t shared_total;
         };
     "};
     run_test_ex(
@@ -2459,7 +2459,6 @@ fn test_field_setter_not_generated_for_other_members() {
                 "set_inner_pod",
                 "set_nothing",
                 "set_callback",
-                "set_shared_total",
                 "no setter",
             ]
             .map(std::string::ToString::to_string)
@@ -30379,7 +30378,7 @@ fn test_string_make_unique() {
 fn test_string_constant() {
     let hdr = indoc! {"
         #include <cstdint>
-        const char* STRING = \"Foo\";
+        const char* const STRING = \"Foo\";
     "};
     let rs = quote! {
         let a = core::str::from_utf8(ffi::STRING).unwrap().trim_end_matches(char::from(0));
@@ -30835,6 +30834,1105 @@ fn test_non_pod_class_static_is_refused() {
         &["Anna_HELD", "Anna::Held"],
         &[],
         "static data member",
+    );
+}
+
+/// A static data member whose value C++ fixes is an associated constant of its
+/// class, with no directive of its own: integers, an integer behind a typedef,
+/// floating point, `bool`, `char` and a string literal's bytes.
+#[test]
+fn test_static_member_constants_are_associated_constants() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef int32_t Count;
+        struct Anna {
+            uint32_t a;
+            static const int SIZE = 4;
+            static const uint32_t USIZE = 5;
+            static constexpr int64_t BIG = -6000000000;
+            static constexpr Count COUNT = 7;
+            static constexpr double PI = 3.5;
+            static constexpr float HALF = 0.5f;
+            static constexpr bool FLAG = true;
+            static constexpr char LETTER = 'x';
+            static constexpr const char* NAME = \"anna\";
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Anna::SIZE, 4);
+        assert_eq!(ffi::Anna::USIZE, 5u32);
+        assert_eq!(ffi::Anna::BIG, -6_000_000_000i64);
+        assert_eq!(ffi::Anna::COUNT, 7);
+        assert_eq!(ffi::Anna::PI, 3.5);
+        assert_eq!(ffi::Anna::HALF, 0.5f32);
+        const FLAG: bool = ffi::Anna::FLAG;
+        assert!(FLAG);
+        assert_eq!(ffi::Anna::LETTER, b'x' as std::os::raw::c_char);
+        assert_eq!(ffi::Anna::NAME, b"anna\0");
+    };
+    run_test("", hdr, rs, &["Anna"], &[]);
+}
+
+/// The same for a class in a namespace, a nested class, and a POD class.
+#[test]
+fn test_static_member_constants_of_namespaced_nested_and_pod_classes() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace outer {
+        struct Bob {
+            uint32_t a;
+            static constexpr int K = 7;
+            struct Inner {
+                static constexpr int DEPTH = 2;
+            };
+        };
+        struct Plain {
+            uint32_t a;
+            static constexpr uint32_t LIMIT = 9;
+        };
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::outer::Bob::K, 7);
+        assert_eq!(ffi::outer::Bob_Inner::DEPTH, 2);
+        assert_eq!(ffi::outer::Plain::LIMIT, 9);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["outer::Bob", "outer::Bob::Inner"],
+        &["outer::Plain"],
+    );
+}
+
+/// A static data member C++ may assign is read and written through `unsafe`
+/// accessors on its class, and each call reaches the object itself: a write
+/// from either side is seen by the other. `ICOUNT` has an initializer clang
+/// evaluates, which makes it no constant.
+#[test]
+fn test_static_member_mutable_scalar_accessors() {
+    let cxx = indoc! {"
+        int Anna::counter = 1;
+        double Anna::ratio = 0.25;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna {
+            uint32_t a;
+            static int counter;
+            static double ratio;
+            static inline int ICOUNT = 3;
+        };
+        inline void bump() { Anna::counter += 10; Anna::ICOUNT += 10; }
+        inline int seen() { return Anna::counter + Anna::ICOUNT; }
+    "};
+    let rs = quote! {
+        use autocxx::c_int;
+        unsafe {
+            assert_eq!(ffi::Anna::counter(), c_int(1));
+            assert_eq!(ffi::Anna::ratio(), 0.25);
+            assert_eq!(ffi::Anna::ICOUNT(), c_int(3));
+            ffi::bump();
+            assert_eq!(ffi::Anna::counter(), c_int(11));
+            assert_eq!(ffi::Anna::ICOUNT(), c_int(13));
+            ffi::Anna::set_counter(c_int(100));
+            ffi::Anna::set_ICOUNT(c_int(200));
+            ffi::Anna::set_ratio(2.5);
+            assert_eq!(ffi::Anna::ratio(), 2.5);
+        }
+        assert_eq!(ffi::seen(), c_int(300));
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        directives_from_lists(&["Anna", "bump", "seen"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// A `const` member whose value clang does not evaluate - an enumeration, one
+/// initialized out of line - is read through a safe getter: C++ may not
+/// assign it.
+#[test]
+fn test_static_member_const_without_a_known_value() {
+    let cxx = indoc! {"
+        const int Anna::LATER = 8;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna {
+            enum class Shade : int32_t { Light, Dark };
+            uint32_t a;
+            static constexpr Shade SHADE = Shade::Dark;
+            static const int LATER;
+        };
+    "};
+    let rs = quote! {
+        assert!(ffi::Anna::SHADE() == ffi::Anna_Shade::Dark);
+        assert_eq!(ffi::Anna::LATER(), autocxx::c_int(8));
+    };
+    run_test(cxx, hdr, rs, &["Anna"], &[]);
+}
+
+/// A static data member of pointer type, which C++ rewrites between two reads
+/// from Rust, and which Rust sets.
+#[test]
+fn test_static_member_pointer_accessors() {
+    let cxx = indoc! {"
+        Anna* Anna::instance = nullptr;
+        const char* Anna::label = \"first\";
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna {
+            uint32_t a;
+            static Anna* instance;
+            static const char* label;
+        };
+        inline Anna* the_anna() { static Anna anna{7}; return &anna; }
+        inline void install() { Anna::instance = the_anna(); }
+        inline uint32_t instance_value() { return Anna::instance ? Anna::instance->a : 0u; }
+    "};
+    let rs = quote! {
+        assert!(unsafe { ffi::Anna::instance() }.is_null());
+        ffi::install();
+        assert_eq!(unsafe { ffi::Anna::instance() }, ffi::the_anna());
+        assert_eq!(ffi::instance_value(), 7);
+        unsafe { ffi::Anna::set_instance(std::ptr::null_mut()) };
+        assert_eq!(ffi::instance_value(), 0);
+        let label = unsafe { std::ffi::CStr::from_ptr(ffi::Anna::label()) };
+        assert_eq!(label.to_str().expect("UTF-8"), "first");
+    };
+    run_test(
+        cxx,
+        hdr,
+        rs,
+        &["Anna", "the_anna", "install", "instance_value"],
+        &[],
+    );
+}
+
+/// A static data member of POD class type is copied out, including one of its
+/// own class's type. Reading one is `unsafe` even where it is `const`, since
+/// C++ may write a `mutable` member of it, and nothing assigns it from Rust:
+/// assigning a class calls an operator which may be deleted.
+#[test]
+fn test_static_member_of_pod_type_by_value() {
+    let cxx = indoc! {"
+        Point Anna::origin = Point { 1, 2 };
+        const Point Anna::unit = Point { 1, 1 };
+        const Point Point::zero = Point { 0, 0 };
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Point { int32_t x; int32_t y; static const Point zero; };
+        struct Anna {
+            uint32_t a;
+            static Point origin;
+            static const Point unit;
+        };
+        inline void move_origin(int32_t x) { Anna::origin.x = x; }
+    "};
+    let rs = quote! {
+        let zero = unsafe { ffi::Point::zero() };
+        assert_eq!((zero.x, zero.y), (0, 0));
+        let unit = unsafe { ffi::Anna::unit() };
+        assert_eq!((unit.x, unit.y), (1, 1));
+        let origin = unsafe { ffi::Anna::origin() };
+        assert_eq!((origin.x, origin.y), (1, 2));
+        ffi::move_origin(5);
+        assert_eq!(unsafe { ffi::Anna::origin() }.x, 5);
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        directives_from_lists(&["Anna", "move_origin"], &["Point"], None),
+        None,
+        Some(make_string_absence_finder(
+            vec!["fn set_origin".to_string()],
+        )),
+        None,
+    );
+}
+
+/// A static data member whose type is an alias of a scalar is read and
+/// assigned as the scalar is. One whose alias names a template specialization
+/// is refused, as a variable of that type is.
+#[test]
+fn test_static_member_of_aliased_scalar_type() {
+    let cxx = indoc! {"
+        Anna::Count Anna::count = 1;
+        const Tally Anna::LIMIT = 9;
+        Anna::Level Anna::level = 2;
+        Anna::Numbers Anna::numbers;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <vector>
+        typedef uint64_t Tally;
+        struct Anna {
+            using Count = int32_t;
+            using Level = int;
+            using Numbers = std::vector<int>;
+            uint32_t a;
+            static Count count;
+            static const Tally LIMIT;
+            static Level level;
+            static Numbers numbers;
+        };
+        inline int32_t read_count() { return Anna::count; }
+    "};
+    let rs = quote! {
+        assert_eq!(unsafe { ffi::Anna::count() }, 1);
+        unsafe { ffi::Anna::set_count(4) };
+        assert_eq!(ffi::read_count(), 4);
+        assert_eq!(ffi::Anna::LIMIT(), 9);
+        unsafe { ffi::Anna::set_level(autocxx::c_int(3)) };
+        assert_eq!(unsafe { ffi::Anna::level() }, autocxx::c_int(3));
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        directives_from_lists(&["Anna", "read_count"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "which is not one autocxx can hand back".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A static data member of a type Rust cannot hold by value is read through a
+/// getter returning a holder which refers to it, as a variable of such a type
+/// at namespace scope is - here a class of its own, nested in the class, and a
+/// `std::string`. Nothing is copied: a later write is seen through a holder
+/// taken before it. google/autocxx#94 asked for this of constants.
+#[test]
+fn test_static_member_of_non_pod_type_through_a_holder() {
+    let cxx = indoc! {"
+        const Anna::Held Anna::HELD(4);
+        std::string Anna::greeting = \"hello\";
+    "};
+    let hdr = indoc! {"
+        #include <string>
+        struct Anna {
+            struct Held {
+                int v;
+                explicit Held(int v) : v(v) {}
+                Held(const Held&) = delete;
+                int peek() const { return v; }
+            };
+            static const Held HELD;
+            static std::string greeting;
+        };
+        inline void change_greeting() { Anna::greeting = \"goodbye\"; }
+    "};
+    let rs = quote! {
+        let held = ffi::Anna::HELD();
+        let held = unsafe { &*held.as_ref().expect("a holder").get() };
+        assert_eq!(held.peek(), autocxx::c_int(4));
+        let greeting = ffi::Anna::greeting();
+        let greeting = unsafe { &*greeting.as_ref().expect("a holder").get() };
+        assert_eq!(greeting.to_str().expect("UTF-8"), "hello");
+        ffi::change_greeting();
+        assert_eq!(greeting.to_str().expect("UTF-8"), "goodbye");
+    };
+    run_test(
+        cxx,
+        hdr,
+        rs,
+        &["Anna", "Anna::Held", "change_greeting"],
+        &[],
+    );
+}
+
+/// A static data member of function pointer type is read and written as a
+/// variable of that type at namespace scope is, through accessors on its
+/// class.
+#[test]
+fn test_function_pointer_static_data_member_accessors() {
+    let rs = quote! {
+        let registered = unsafe { ffi::fv::Registry::registered() }.expect("a function");
+        assert_eq!(unsafe { registered(4) }, 8);
+        unsafe { ffi::fv::Registry::set_registered(None) };
+        assert!(unsafe { ffi::fv::Registry::registered() }.is_none());
+    };
+    run_test(
+        FNPTR_VALUES_CPP,
+        FNPTR_VALUES_HDR,
+        rs,
+        &["fv::Registry"],
+        &[],
+    );
+}
+
+/// Members of two classes may share a name; each class has its own.
+#[test]
+fn test_static_members_of_one_name_in_two_classes() {
+    let cxx = indoc! {"
+        int Anna::count = 1;
+        int Bob::count = 2;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna { uint32_t a; static int count; static constexpr int LIMIT = 3; };
+        struct Bob { uint32_t b; static int count; static constexpr int LIMIT = 4; };
+    "};
+    let rs = quote! {
+        assert_eq!(unsafe { ffi::Anna::count() }, autocxx::c_int(1));
+        assert_eq!(unsafe { ffi::Bob::count() }, autocxx::c_int(2));
+        assert_eq!(ffi::Anna::LIMIT + ffi::Bob::LIMIT, 7);
+    };
+    run_test(cxx, hdr, rs, &["Anna", "Bob"], &[]);
+}
+
+/// A member function already called `set_<member>` keeps its name, and the
+/// member gets no setter, as a data member's setter is withheld.
+#[test]
+fn test_static_member_setter_withheld_beside_a_member_function_of_its_name() {
+    let cxx = indoc! {"
+        int Anna::count = 1;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna {
+            uint32_t a;
+            static int count;
+            static int set_count(int v) { count = v * 2; return count; }
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Anna::set_count(autocxx::c_int(5)), autocxx::c_int(10));
+        assert_eq!(unsafe { ffi::Anna::count() }, autocxx::c_int(10));
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        directives_from_lists(&["Anna"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "autocxx generated no setter: `Anna` already has a member called `set_count`."
+                .to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A member `const` only through its type's alias is `const` all the same: it
+/// is read safely and gets no setter.
+#[test]
+fn test_static_member_const_through_an_alias() {
+    let cxx = indoc! {"
+        const Fixed Anna::fixed = 7;
+        const int Anna::target = 8;
+        const Anna::Pinned Anna::pinned = &Anna::target;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef const int Fixed;
+        struct Anna {
+            using Pinned = const int* const;
+            uint32_t a;
+            static Fixed fixed;
+            static const int target;
+            static Pinned pinned;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Anna::fixed(), autocxx::c_int(7));
+        assert_eq!(unsafe { *ffi::Anna::pinned() }, autocxx::c_int(8));
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        directives_from_lists(&["Anna"], &[], None),
+        None,
+        Some(make_string_absence_finder(vec![
+            "fn set_fixed".to_string(),
+            "fn set_pinned".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A static data member called `set_<member>` keeps its getter, and the
+/// member gets no setter.
+#[test]
+fn test_static_member_setter_withheld_beside_a_static_member_of_its_name() {
+    let cxx = indoc! {"
+        int Anna::count = 1;
+        int Anna::set_count = 2;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna {
+            uint32_t a;
+            static int count;
+            static int set_count;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(unsafe { ffi::Anna::count() }, autocxx::c_int(1));
+        assert_eq!(unsafe { ffi::Anna::set_count() }, autocxx::c_int(2));
+        unsafe { ffi::Anna::set_set_count(autocxx::c_int(3)) };
+        assert_eq!(unsafe { ffi::Anna::set_count() }, autocxx::c_int(3));
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        directives_from_lists(&["Anna"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "autocxx generated no setter: `Anna` already has a member called `set_count`."
+                .to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A member C++ code outside the class may not name is passed over, as a data
+/// member which is not public is.
+#[test]
+fn test_non_public_static_members_are_passed_over() {
+    let cxx = indoc! {"
+        int Anna::hidden = 1;
+        int Anna::guarded = 2;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Anna {
+        public:
+            uint32_t a;
+            static constexpr int SHOWN = 3;
+        protected:
+            static int guarded;
+        private:
+            static int hidden;
+            static constexpr int SECRET = 4;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Anna::SHOWN, 3);
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        directives_from_lists(&["Anna"], &[], None),
+        None,
+        Some(make_string_absence_finder(vec![
+            "fn hidden".to_string(),
+            "fn guarded".to_string(),
+            "const SECRET".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// Each static data member autocxx binds nothing for is documented on its
+/// class, saying why.
+#[test]
+fn test_static_members_without_accessors_are_documented() {
+    let cxx = indoc! {"
+        int Anna::table[3] = { 1, 2, 3 };
+        thread_local int Anna::per_thread = 0;
+        int Anna::target = 0;
+        int& Anna::alias = Anna::target;
+        volatile int Anna::flag = 0;
+        std::vector<int> Anna::values;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <vector>
+        struct Anna {
+            uint32_t a;
+            static int table[3];
+            static thread_local int per_thread;
+            static int target;
+            static int& alias;
+            static volatile int flag;
+            static std::vector<int> values;
+        };
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {},
+        directives_from_lists(&["Anna"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "Anna::table is an array".to_string(),
+            "Anna::per_thread is `thread_local`".to_string(),
+            "Anna::alias is a reference".to_string(),
+            "fn flag (_uhoh".to_string(),
+            "fn values (_uhoh".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// So is a member whose type is an array through a typedef, a function pointer
+/// member whose signature autocxx cannot carry, and, at C++17, a
+/// `std::string_view` member.
+#[test]
+fn test_more_static_members_without_accessors_are_documented() {
+    let cxx = indoc! {"
+        int32_t Anna::triple[3] = { 1, 2, 3 };
+        void (*Anna::sink)(const char*, ...) = nullptr;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string_view>
+        struct Anna {
+            using Triple = int32_t[3];
+            uint32_t a;
+            static Triple triple;
+            static void (*sink)(const char*, ...);
+            static constexpr std::string_view VIEW = \"v\";
+        };
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {},
+        directives_from_lists(&["Anna"], &[], None),
+        make_cpp17_adder(),
+        Some(make_string_finder(vec![
+            "Anna::triple is an array".to_string(),
+            "The C++ variable Anna::sink holds a pointer to a function".to_string(),
+            "A std::string_view would have to be handed to Rust here".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A function pointer member C++ may not assign has a getter and no setter,
+/// and so does one whose setter's name a member function has.
+#[test]
+fn test_function_pointer_static_members_without_setters() {
+    let cxx = indoc! {"
+        int32_t (*const Anna::fixed)(int32_t) = &anna_double;
+        int32_t (*Anna::hook)(int32_t) = &anna_double;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t anna_double(int32_t v) { return v * 2; }
+        struct Anna {
+            uint32_t a;
+            static int32_t (*const fixed)(int32_t);
+            static int32_t (*hook)(int32_t);
+            static int32_t set_hook(int32_t v) { return v; }
+        };
+    "};
+    let rs = quote! {
+        let fixed = ffi::Anna::fixed().expect("a function");
+        assert_eq!(unsafe { fixed(3) }, 6);
+        let hook = unsafe { ffi::Anna::hook() }.expect("a function");
+        assert_eq!(unsafe { hook(4) }, 8);
+        assert_eq!(ffi::Anna::set_hook(5), 5);
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        directives_from_lists(&["Anna"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "`Anna` already has a member called `set_hook`".to_string()
+            ]),
+            make_string_absence_finder(vec!["fn set_fixed".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A static data member named after a Rust keyword is escaped as a method of
+/// that name is, and numbered beside a member already spelled as the escape,
+/// which keeps its name.
+#[test]
+fn test_static_member_named_as_a_keyword_beside_its_escape() {
+    let cxx = indoc! {"
+        int32_t Anna::match = 3;
+        int32_t Anna::match_ = 4;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna {
+            uint32_t a;
+            static const int32_t type = 1;
+            static const int32_t type_ = 2;
+            static const int32_t loop = 5;
+            static int32_t match;
+            static int32_t match_;
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Anna::type_, 2);
+        assert_eq!(ffi::Anna::type_1, 1);
+        assert_eq!(ffi::Anna::loop_, 5);
+        unsafe {
+            assert_eq!(ffi::Anna::match_(), 4);
+            assert_eq!(ffi::Anna::match_1(), 3);
+        }
+    };
+    run_test(cxx, hdr, rs, &["Anna"], &[]);
+}
+
+/// A variable at namespace scope whose type is a typedef - of a scalar, an
+/// enumeration, a POD class or a pointer to a scalar - is re-exported as one of
+/// the type it names is.
+#[test]
+fn test_variables_of_typedefd_type() {
+    let cxx = indoc! {"
+        Count counter = 7;
+        Label label = nullptr;
+        Spot spot = { 3 };
+        Hue hue = Shade::Light;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef int32_t Count;
+        typedef const char* Label;
+        struct Point { int32_t x; };
+        typedef Point Spot;
+        enum class Shade : int32_t { Light, Dark };
+        typedef Shade Hue;
+        extern Count counter;
+        extern Label label;
+        extern Spot spot;
+        extern Hue hue;
+        inline void bump() { counter += 1; label = \"set\"; spot.x += 1; hue = Shade::Dark; }
+    "};
+    let rs = quote! {
+        ffi::bump();
+        unsafe {
+            let (counter, spot_x, hue) = (ffi::counter, ffi::spot.x, ffi::hue);
+            assert_eq!(counter, 8);
+            assert!(!ffi::label.is_null());
+            assert_eq!(spot_x, 4);
+            assert!(hue == ffi::Shade::Dark);
+        }
+    };
+    run_test(
+        cxx,
+        hdr,
+        rs,
+        &["counter", "label", "spot", "hue", "bump", "Shade"],
+        &["Point"],
+    );
+}
+
+/// A typedef of a pointer to a class other than a POD one is not re-exported:
+/// Rust would see bindgen's type for the class in place of autocxx's.
+#[test]
+fn test_variable_of_typedefd_pointer_to_a_class_is_refused() {
+    let cxx = indoc! {"
+        Handle handle = nullptr;
+    "};
+    let hdr = indoc! {"
+        #include <string>
+        struct Opaque { std::string s; };
+        typedef Opaque* Handle;
+        extern Handle handle;
+    "};
+    run_test_expect_fail_with_error(cxx, hdr, quote! {}, &["handle", "Opaque"], &[], "Handle");
+}
+
+/// So is a pointer to such a class, typedef or not.
+#[test]
+fn test_variable_of_pointer_to_a_class_is_refused() {
+    let cxx = indoc! {"
+        Opaque* handle = nullptr;
+    "};
+    let hdr = indoc! {"
+        #include <string>
+        struct Opaque { std::string s; };
+        extern Opaque* handle;
+    "};
+    run_test_expect_fail_with_error(
+        cxx,
+        hdr,
+        quote! {},
+        &["handle", "Opaque"],
+        &[],
+        "static data whose type autocxx can't represent",
+    );
+}
+
+/// A static data member asked for by its joined name keeps it, and one of a
+/// class in an inline namespace is numbered beside a variable of that name
+/// outside it.
+#[test]
+fn test_static_member_by_its_joined_name_and_in_an_inline_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Ella {
+            uint32_t a;
+            static constexpr int32_t Q = 11;
+        };
+        inline namespace v1 {
+            struct Dora {
+                uint32_t a;
+                static const int32_t P = 9;
+            };
+        }
+        const int32_t Dora_P = 10;
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Ella_Q, 11);
+        assert_eq!(ffi::Dora_P, 10);
+        assert_eq!(ffi::Dora_P1, 9);
+    };
+    run_test("", hdr, rs, &["Ella_Q", "Dora_P", "Dora_P1"], &[]);
+}
+
+/// A static data member and a variable named as bindgen joins the class's name
+/// to the member's are two things, in either order, and so are two members
+/// whose joined names meet.
+#[test]
+fn test_static_member_beside_a_variable_of_its_joined_name() {
+    let cxx = indoc! {"
+        int32_t Anna::M = 5;
+        int32_t Anna_M = 6;
+        int32_t Bob_K = 4;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna {
+            uint32_t a;
+            static const int32_t N = 1;
+            static int32_t M;
+        };
+        const int32_t Anna_N = 2;
+        extern int32_t Anna_M;
+        extern int32_t Bob_K;
+        struct Bob {
+            uint32_t a;
+            static const int32_t K = 3;
+        };
+        struct Carl {
+            uint32_t a;
+            static const int32_t Dee_E = 7;
+            struct Dee {
+                static const int32_t E = 8;
+            };
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Carl::Dee_E, 7);
+        assert_eq!(ffi::Carl_Dee::E, 8);
+        assert_eq!(ffi::Anna::N, 1);
+        assert_eq!(ffi::Anna_N, 2);
+        assert_eq!(ffi::Bob::K, 3);
+        unsafe {
+            let (bob_k, anna_m) = (ffi::Bob_K, ffi::Anna_M);
+            assert_eq!(bob_k, 4);
+            assert_eq!(ffi::Anna::M(), 5);
+            assert_eq!(anna_m, 6);
+        }
+    };
+    run_test(
+        cxx,
+        hdr,
+        rs,
+        &[
+            "Anna",
+            "Bob",
+            "Carl",
+            "Carl::Dee",
+            "Anna_N",
+            "Anna_M",
+            "Bob_K",
+        ],
+        &[],
+    );
+}
+
+/// A variable C++ may assign is no constant, whatever its initializer: a write
+/// from C++ is seen through the name bindgen gives it, at namespace scope and
+/// joined to its class's name alike. A `const` one stays a constant.
+#[test]
+fn test_mutable_variables_with_initializers_are_not_constants() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t g_count = 3;
+        inline const char* g_label = \"x\";
+        const int32_t g_fixed = 4;
+        struct Anna {
+            uint32_t a;
+            static inline int32_t ICOUNT = 3;
+        };
+        inline void bump() { g_count += 10; Anna::ICOUNT += 10; g_label = \"yz\"; }
+    "};
+    let rs = quote! {
+        const FIXED: i32 = ffi::g_fixed;
+        assert_eq!(FIXED, 4);
+        ffi::bump();
+        unsafe {
+            assert_eq!(std::ffi::CStr::from_ptr(ffi::g_label).to_str(), Ok("yz"));
+            let (count, icount) = (ffi::g_count, ffi::Anna_ICOUNT);
+            assert_eq!(count, 13);
+            assert_eq!(icount, 13);
+            assert_eq!(ffi::Anna::ICOUNT(), 13);
+        }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "g_count",
+                "g_label",
+                "g_fixed",
+                "Anna",
+                "Anna_ICOUNT",
+                "bump",
+            ],
+            &[],
+            None,
+        ),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// An `inline` variable C++ may assign and only Rust reads is still defined
+/// for Rust to read, as is an `inline` static data member.
+#[test]
+fn test_inline_variables_only_rust_reads() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t g_alone = 5;
+        struct Bea {
+            uint32_t a;
+            static inline int32_t ALONE = 6;
+        };
+    "};
+    let rs = quote! {
+        unsafe {
+            let alone = ffi::g_alone;
+            assert_eq!(alone, 5);
+            assert_eq!(ffi::Bea::ALONE(), 6);
+        }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["g_alone", "Bea"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// A variable declared and defined nowhere still links while Rust does not
+/// read it.
+#[test]
+fn test_variable_defined_nowhere_links_unread() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern int32_t g_nowhere;
+        inline int32_t g_here = 2;
+    "};
+    let rs = quote! {
+        let here = unsafe { ffi::g_here };
+        assert_eq!(here, 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["g_nowhere", "g_here"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// A static data member pointing at a string literal is a pointer C++ may
+/// reassign, read through its getter.
+#[test]
+fn test_static_member_pointing_at_a_string_literal() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Anna {
+            uint32_t a;
+            static inline const char* label = \"x\";
+        };
+        inline void relabel() { Anna::label = \"yz\"; }
+    "};
+    let rs = quote! {
+        unsafe {
+            let read = || std::ffi::CStr::from_ptr(ffi::Anna::label()).to_str().map(str::to_owned);
+            assert_eq!(read(), Ok("x".to_string()));
+            ffi::relabel();
+            assert_eq!(read(), Ok("yz".to_string()));
+        }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Anna", "relabel"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// The static data members of a class template are bound on an
+/// `instantiable!` instantiation, read and written there as a plain class's
+/// are. A `const` one is read through a getter rather than as a constant: a
+/// specialization may give it a value of its own.
+#[test]
+fn test_static_members_of_an_instantiation() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Crate {
+            T v{};
+            static int32_t count;
+            static const int32_t SIZE = 4;
+            static constexpr double RATIO = 0.5;
+        };
+        template <typename T> int32_t Crate<T>::count = 1;
+        inline void bump_box() { Crate<int32_t>::count += 10; }
+    "};
+    let rs = quote! {
+        unsafe {
+            assert_eq!(ffi::CrateInt::count(), 1);
+            ffi::bump_box();
+            assert_eq!(ffi::CrateInt::count(), 11);
+            ffi::CrateInt::set_count(5);
+            assert_eq!(ffi::CrateInt::count(), 5);
+            assert_eq!(ffi::CrateInt::SIZE(), 4);
+            assert_eq!(ffi::CrateInt::RATIO(), 0.5);
+        }
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            concrete!("Crate<int32_t>", CrateInt)
+            instantiable!("CrateInt")
+            generate!("bump_box")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An explicit specialization may declare a `const` static data member of its
+/// class template without `const`, so reading the member of an instantiation
+/// is `unsafe` either way: C++ may be writing it.
+#[test]
+fn test_const_static_member_of_an_instantiation_is_read_unsafely() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Shelf {
+            T v{};
+            static const int32_t n;
+        };
+        template <typename T> const int32_t Shelf<T>::n = 1;
+        template <> struct Shelf<int32_t> {
+            int32_t v{};
+            static int32_t n;
+        };
+        inline void bump_shelf() { Shelf<int32_t>::n += 10; }
+    "};
+    let rs = quote! {
+        unsafe {
+            ffi::bump_shelf();
+            assert_eq!(ffi::ShelfInt::n(), 13);
+        }
+    };
+    run_test_ex(
+        "int32_t Shelf<int32_t>::n = 3;",
+        hdr,
+        rs,
+        quote! {
+            concrete!("Shelf<int32_t>", ShelfInt)
+            instantiable!("ShelfInt")
+            generate!("bump_shelf")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "unsafe fn n ()".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A static data member of a class template whose type names the template's
+/// parameters, or the class itself, is documented on the instantiation, and so
+/// is a `thread_local` one. A setter whose name a member function of the
+/// template takes is withheld, and a member which is not public is passed
+/// over.
+#[test]
+fn test_static_members_of_an_instantiation_without_accessors_are_documented() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Holder {
+            T v{};
+            static T zero;
+            static Holder* last;
+            static thread_local int32_t per_thread;
+            static int32_t total;
+            void set_total(int32_t) {}
+            static int32_t level;
+            static int32_t set_level;
+            static int32_t (*hook)(int32_t);
+        private:
+            static int32_t hidden;
+        };
+        template <typename T> T Holder<T>::zero = T();
+        template <typename T> Holder<T>* Holder<T>::last = nullptr;
+        template <typename T> thread_local int32_t Holder<T>::per_thread = 0;
+        template <typename T> int32_t Holder<T>::total = 2;
+        template <typename T> int32_t Holder<T>::level = 4;
+        template <typename T> int32_t Holder<T>::set_level = 5;
+        template <typename T> int32_t (*Holder<T>::hook)(int32_t) = nullptr;
+        template <typename T> int32_t Holder<T>::hidden = 3;
+    "};
+    let rs = quote! {
+        assert_eq!(unsafe { ffi::HolderInt::total() }, 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            concrete!("Holder<int32_t>", HolderInt)
+            instantiable!("HolderInt")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "static data member HolderInt::zero belongs to a class template".to_string(),
+                "static data member HolderInt::last belongs to a class template".to_string(),
+                "HolderInt::per_thread is `thread_local`".to_string(),
+                "`HolderInt` already has a member called `set_total`".to_string(),
+                "`HolderInt` already has a member called `set_level`".to_string(),
+                "HolderInt::hook belongs to a class template and its type has a function pointer"
+                    .to_string(),
+            ]),
+            make_string_absence_finder(vec!["fn hidden".to_string()]),
+        ])),
+        None,
     );
 }
 

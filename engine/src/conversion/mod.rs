@@ -82,8 +82,8 @@ use self::{
     codegen_rs::RsCodeGenerator,
     concrete_probe::{ConcreteNames, ConcreteProbes},
     parse::{
-        find_shadowed_types, items_for_analysis, strip_specialization_markers, ParseBindgen,
-        TemplateFacts,
+        add_instantiation_static_members, find_shadowed_types, items_for_analysis,
+        strip_specialization_markers, ParseBindgen, TemplateFacts,
     },
 };
 
@@ -327,6 +327,11 @@ impl<'a> BridgeConverter<'a> {
                 // we expose exactly as bindgen declared it, which we only know
                 // once POD analysis is complete; anything else gets a getter
                 // instead, and the holder its getter hands back.
+                let analyzed_apis = add_instantiation_static_members(
+                    analyzed_apis,
+                    self.config,
+                    parse_callback_results,
+                );
                 let analyzed_apis =
                     expose_statics(analyzed_apis, &parse_observations.namespace_spellings);
                 Self::dump_apis("static data", &analyzed_apis);
@@ -530,6 +535,20 @@ impl<'a> BridgeConverter<'a> {
                     self.config,
                     parse_callback_results,
                 );
+                let initialized_variables: HashSet<QualifiedName> = analyzed_apis
+                    .iter()
+                    .filter_map(|api| match api {
+                        Api::Static {
+                            name,
+                            name_is_cpp_name: true,
+                            member: None,
+                            ..
+                        } if parse_callback_results.is_initialized_variable(&name.name) => {
+                            Some(name.name.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 let cpp = CppCodeGenerator::generate_cpp_code(
                     inclusions,
                     &analyzed_apis,
@@ -545,6 +564,7 @@ impl<'a> BridgeConverter<'a> {
                         iterables: &iterables,
                         namespace_spellings: &parse_observations.namespace_spellings,
                         parsed_cpp_names: &parse_observations.parsed_cpp_names,
+                        initialized_variables: &initialized_variables,
                     },
                 )
                 .map_err(ConvertError::Cpp)?;
@@ -622,6 +642,9 @@ pub struct CppCodegenInputs<'a> {
     pub(crate) namespace_spellings: &'a NamespaceSpellings,
     /// See [`ParseObservations::parsed_cpp_names`].
     pub(crate) parsed_cpp_names: &'a HashMap<QualifiedName, CppOriginalName>,
+    /// The variables re-exported to Rust whose initializers clang evaluated:
+    /// C++ defines one which is `inline` only where something uses it.
+    pub(crate) initialized_variables: &'a HashSet<QualifiedName>,
 }
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.

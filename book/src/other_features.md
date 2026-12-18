@@ -75,13 +75,17 @@ feature, print `cargo:rustc-cfg=foo` from `build.rs`, with
 
 ## Variables and constants
 
-A C++ variable whose value the compiler knows - `const int kMax = 4;`,
-`constexpr double kPi = 3.14;`, or a `static const int` member of a class -
-appears as a Rust `const`, so you can use it anywhere.
+A `const` C++ variable whose value the compiler knows - `const int kMax = 4;`
+or `constexpr double kPi = 3.14;` - appears as a Rust `const`, so you can use
+it anywhere. A variable C++ may assign is never a constant, whatever it was
+initialized with: `inline int count = 3;` holds 3 only until C++ assigns it.
+Static data members of a class are described [below](#static-data-members).
 
-A variable which instead lives at some address, such as one of
-[POD](cpp_types.md) struct type, appears as a Rust `static`. Reading it is
-`unsafe`, because C++ may be changing it at the same time:
+A variable which instead lives at some address, such as one C++ may assign or
+one of [POD](cpp_types.md) struct type, appears as a Rust `static`. So does one
+of a pointer to a built-in type such as `const char*`, and one whose type is
+a typedef of a type which would appear this way. Reading it is `unsafe`,
+because C++ may be changing it at the same time:
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -139,20 +143,102 @@ let bob = unsafe { &*bob.as_ref().unwrap().get() };
 assert_eq!(bob.get().as_ref().unwrap().to_str().unwrap(), "hello");
 ```
 
-A static data member of a class works too, and needs no `extern` because
-defining it gives it external linkage anyway. Its name is flattened into the
-enclosing namespace, so `struct Anna { static Point ORIGIN; };` asks for
-`generate!("Anna_ORIGIN")` and appears as `ffi::Anna_ORIGIN`. It must be POD:
-the flattened name is not one C++ has, so there is nothing for the getter a
-non-POD variable needs to call it by, and `autocxx` says so rather than
-generating C++ which does not compile.
-
 One assumption comes with the `unsafe`. Rust requires that an object does not
 change while Rust holds a reference to it, and `autocxx` has no way to enforce
 that on the C++ side. Reading a variable which C++ mutates concurrently is
 undefined behaviour, and so is reading one whose value C++ changes through a
 `mutable` member of an otherwise `const` object - legal C++, but not something
 you can expose this way. Use a getter function for anything C++ writes to.
+
+A `thread_local` variable is not bound: every thread has an object of its own,
+which `autocxx` cannot name the way it names a variable. Write a C++ function
+which reads it, or which returns a pointer to the calling thread's object, and
+bind that.
+
+### Static data members
+
+The public static data members of a class come with the class: naming the
+class in `generate!` or `generate_pod!` is enough.
+
+* A `const` member whose value the compiler knows - `static constexpr int SIZE
+  = 4;`, `static const int LIMIT = 9;` - is an associated constant,
+  `ffi::Anna::SIZE`.
+* Any other member is read through an associated function of its own name,
+  `ffi::Anna::counter()`. A member of a scalar, enumeration, pointer or POD
+  type comes back as a copy; a member of any other type comes back as the same
+  holder a non-POD variable's function returns, referring to the member itself.
+  Reaching the member through that holder's `get()` is `unsafe`.
+* A member of a scalar, enumeration or pointer type which C++ may assign also
+  has `set_counter(value)`. A POD class member has no setter, since assigning
+  one calls an operator which may be deleted.
+* Copying or assigning a member C++ may write is `unsafe`, since C++ may be
+  writing it on another thread. Copying a POD class member is `unsafe` even
+  where it is `const`, as C++ may write a `mutable` member of it. Copying a
+  `const` scalar, enumeration or pointer member is safe.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"
+int Anna::counter = 1;
+",
+"#include <cstdint>
+
+struct Anna {
+    uint32_t a;
+    static constexpr int SIZE = 4;
+    static int counter;
+};
+
+inline int read_counter() { return Anna::counter; }
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Anna")
+    generate!("read_counter")
+}
+
+fn main() {
+    assert_eq!(ffi::Anna::SIZE, 4);
+    unsafe {
+        assert_eq!(ffi::Anna::counter(), c_int(1));
+        ffi::Anna::set_counter(c_int(2));
+    }
+    assert_eq!(ffi::read_counter(), c_int(2));
+}
+}
+)
+```
+
+A member C++ code outside the class may not name - `private` or `protected` -
+is left out. One `autocxx` cannot bind - an array, a reference, a `volatile` or
+`thread_local` member, or one whose type has no Rust counterpart - is listed on
+the class with the reason.
+
+A member named after a Rust keyword takes the name with an underscore
+appended, as a method does: `static const int type` is `ffi::Anna::type_`.
+Where the class has a member spelled `type_` as well, that one keeps the name
+and the keyword's becomes `type_1`.
+
+bindgen also generates each member beside its class under a joined name,
+`Anna_SIZE`, and `generate!("Anna_SIZE")` still binds that name as a variable
+at namespace scope, with the limits a variable there has. Where a variable at
+namespace scope, or another member, already has the joined name, the member's
+is numbered, `Anna_SIZE1`, and `Anna_SIZE` is the other one.
+
+The static data members of a class template come with an instantiation named
+by [`instantiable!`](cpp_types.md#generic-templated-types), on the same terms:
+`ffi::BoxInt::count()`. A `const` member is read through a getter rather than
+as an associated constant, and the getter is `unsafe` as a mutable member's
+is, since an explicit specialization may give the member a value of its own or
+declare it without `const`. As for the template's member functions, the
+directive is your word that the instantiation declares each member as the
+class template does. A member whose type names the template's parameters,
+`static T zero;`, or the template itself, is listed on the instantiation with
+the reason, and so is one whose type has a function pointer in it.
 
 ## `volatile`
 
@@ -358,7 +444,7 @@ volatile-qualified overload of one name, both bind to the plain one.
 
 ## String constants
 
-Whether from a preprocessor symbol or from a C++ `char*` constant,
+Whether from a preprocessor symbol or from a C++ `const char* const` constant,
 strings appear as `[u8]` with a null terminator. To get a Rust string,
 do this:
 

@@ -1139,7 +1139,7 @@ fn passing_of(ty: &Type) -> Passing {
 }
 
 /// Whether a marker appears anywhere in `ty`.
-fn contains_marker(ty: &Type) -> bool {
+pub(crate) fn contains_marker(ty: &Type) -> bool {
     let text = ty.to_token_stream().to_string();
     text.contains(MARKER) || text.contains(POINTER_MARKER)
 }

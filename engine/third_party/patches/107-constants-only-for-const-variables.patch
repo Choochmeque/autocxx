@@ -1,0 +1,62 @@
+Subject: Generate a constant only for a variable C++ may not assign
+
+bindgen writes a constant for any variable whose initializer clang
+evaluates, `const` or not. A variable C++ may assign holds its initial value
+only until it is assigned, so `inline int n = 3;`, or `static inline int
+n = 3;` in a class, reached the output as `pub const n: i32 = 3` and every
+later write from C++ went unseen.
+
+Write a constant only for a variable whose type is `const`, directly or
+through a typedef, and declare any other as the `extern` static a variable
+without a known value already is.
+
+Report each variable generated as a static whose initializer clang
+evaluated through an additive `ParseCallbacks::denote_initialized_variable`,
+since one may be `inline`, which C++ defines only where something uses it.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -822,6 +822,12 @@
+     /// reported.
+     fn denote_thread_local_variable(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report a variable generated as a static whose initializer clang
++    /// evaluated: one C++ may assign, or a `volatile` one. Such a variable may
++    /// be `inline`, which C++ defines only where something uses it, so a
++    /// consumer reading it from elsewhere may have to use it from C++ first.
++    fn denote_initialized_variable(&self, _id: DiscoveredItemId) {}
++
+     /// Report the class-key C++ defined a struct, class or union with.
+     ///
+     /// bindgen generates a `struct` for a C++ `class` and a C++ `struct`
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -828,8 +828,14 @@
+         // the qualifier survives on the type and a consumer can act on it.
+         let is_volatile = ctx.options().use_volatile_newtype_wrapper &&
+             ctx.resolve_type(var_ty).is_volatile();
++        // Nor is a variable C++ may assign, although clang evaluates the
++        // initializer of any variable: `int n = 3;` holds 3 only until it is
++        // assigned. `typedef const int ci;` puts the qualifier on the alias's
++        // target.
++        let is_const = self.is_const() ||
++            ctx.resolve_type(var_ty).is_const_through_aliases(ctx);
+ 
+-        if let Some(val) = self.val().filter(|_| !is_volatile) {
++        if let Some(val) = self.val().filter(|_| is_const && !is_volatile) {
+             utils::call_discovered_item_callback(ctx, item, || {
+                 DiscoveredItem::Constant {
+                     final_name: canonical_name.clone(),
+@@ -943,6 +949,12 @@
+                 }
+             });
+             utils::callback_with_cpp_name(ctx, item, Some(self.name()));
++            if self.val().is_some() {
++                let id = DiscoveredItemId::new(item.id().as_usize());
++                ctx.options().for_each_callback(|cb| {
++                    cb.denote_initialized_variable(id);
++                });
++            }
+             if let Some(linkage) = self.linkage() {
+                 let id = DiscoveredItemId::new(item.id().as_usize());
+                 ctx.options().for_each_callback(|cb| {

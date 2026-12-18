@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+mod associated_consts;
 mod bindgen_sanitizer;
 mod captured_bindings;
 mod fun_codegen;
@@ -1755,6 +1756,17 @@ impl<'a> RsCodeGenerator<'a> {
                 },
                 self.exception_copies().as_ref(),
             ),
+            Api::Const {
+                const_item,
+                member: Some(member),
+                ..
+            } => RsCodegenResult {
+                impl_entry: Some(Box::new(associated_consts::associated_const(
+                    &member,
+                    &const_item,
+                ))),
+                ..Default::default()
+            },
             Api::Const {
                 const_item,
                 written: true,

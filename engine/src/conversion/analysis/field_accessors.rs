@@ -365,7 +365,7 @@ fn setter_for(
 }
 
 /// What already has, or may be given, the name a setter would take.
-enum SetterClash {
+pub enum SetterClash {
     /// A member of the class called `setter`.
     Member { setter: String },
     /// Members called `stem`, whose overloads are numbered into `setter`.
@@ -375,7 +375,7 @@ enum SetterClash {
 /// What `name` would collide with as the name of a setter of `class`: a member
 /// of that name, or members whose numbered overloads may take it. `set_x1`
 /// is the second overload of a `set_x`, so it is withheld beside one.
-fn setter_name_clash(
+pub fn setter_name_clash(
     class: &QualifiedName,
     name: &str,
     parse_callback_results: &ParseCallbackResults,
@@ -400,8 +400,9 @@ fn setter_name_clash(
 
 /// Whether `class` has a member `name` which becomes or hides a Rust method of
 /// that name: a member function, member function template or using-declaration
-/// of its own or of a base, or a data member of its own, whose getter is one.
-fn has_member(
+/// of its own or of a base, or a data member of its own, static or not, whose
+/// getter is one.
+pub fn has_member(
     class: &QualifiedName,
     name: &str,
     parse_callback_results: &ParseCallbackResults,
@@ -423,6 +424,14 @@ fn has_member(
                 .using_declarations(&current)
                 .iter()
                 .any(|using| using.name == name)
+            || parse_callback_results
+                .template_member_functions(&current)
+                .iter()
+                .any(|function| function.name == name)
+            || parse_callback_results
+                .template_static_data_members(&current)
+                .iter()
+                .any(|member| member.cpp_name == name)
         {
             return true;
         }
@@ -430,13 +439,14 @@ fn has_member(
             pending.extend(bases.named.iter().map(|base| base.name.clone()));
         }
     }
-    parse_callback_results
-        .data_members(class)
-        .unwrap_or_default()
-        .iter()
-        .any(|member| {
-            member.cpp_name.as_deref() == Some(name) || member.name.as_deref() == Some(name)
-        })
+    parse_callback_results.has_public_static_data_member(class, name)
+        || parse_callback_results
+            .data_members(class)
+            .unwrap_or_default()
+            .iter()
+            .any(|member| {
+                member.cpp_name.as_deref() == Some(name) || member.name.as_deref() == Some(name)
+            })
 }
 
 /// The synthesized setter, written as bindgen writes a non-`const` method so
@@ -473,17 +483,22 @@ fn setter(
 }
 
 fn withheld_setter_doc(self_ty: &QualifiedName, clash: &SetterClash) -> Attribute {
+    let doc = withheld_setter_text(self_ty, clash);
+    let attr: syn::Attribute = parse_quote! { #[doc = #doc] };
+    attr.into()
+}
+
+/// Why `self_ty` has no setter where `clash` took its name.
+pub fn withheld_setter_text(self_ty: &QualifiedName, clash: &SetterClash) -> String {
     let class_name = self_ty.to_cpp_name_for_diagnostics();
-    let doc = match clash {
+    match clash {
         SetterClash::Member { setter } => {
             format!("autocxx generated no setter: `{class_name}` already has a member called `{setter}`.")
         }
         SetterClash::NumberedOverload { setter, stem } => format!(
             "autocxx generated no setter: `{setter}` could be the name of a numbered overload of `{class_name}::{stem}`."
         ),
-    };
-    let attr: syn::Attribute = parse_quote! { #[doc = #doc] };
-    attr.into()
+    }
 }
 
 /// Every type an accessor may name: one the user asked for, and one autocxx

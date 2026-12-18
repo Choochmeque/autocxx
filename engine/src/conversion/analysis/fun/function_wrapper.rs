@@ -1272,6 +1272,30 @@ impl std::fmt::Display for InexactSignature {
     }
 }
 
+/// A C++ variable with static storage duration, as an accessor's body names
+/// it.
+#[derive(Clone, Debug)]
+pub enum CppVariable {
+    /// A variable at namespace scope, by the name bindgen gave it, which is
+    /// also its C++ name.
+    Namespaced(QualifiedName),
+    /// A static data member, by its class and its C++ name. bindgen's name for
+    /// it joins the two, which names nothing in C++.
+    Member { class: QualifiedName, name: String },
+}
+
+impl CppVariable {
+    /// The variable as a diagnostic names it.
+    pub fn to_cpp_name_for_diagnostics(&self) -> String {
+        match self {
+            Self::Namespaced(name) => name.to_cpp_name(),
+            Self::Member { class, name } => {
+                format!("{}::{name}", class.to_cpp_name_for_diagnostics())
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum CppFunctionBody {
     FunctionCall(Namespace, CppEffectiveName),
@@ -1415,14 +1439,14 @@ pub enum CppFunctionBody {
     /// body of the getter synthesized for one whose type Rust cannot be shown
     /// as bindgen declared it; see `analysis::statics`.
     VariableRead {
-        name: QualifiedName,
+        name: CppVariable,
         /// Whether C++ may write the variable, so that nothing orders the
         /// read against a write on another thread and it is `unsafe`.
         unsynchronized: bool,
     },
-    /// The body of the setter synthesized for a variable of function pointer
-    /// type which C++ may write; see `analysis::statics`.
-    VariableWrite(QualifiedName),
+    /// The body of the setter synthesized for a variable which C++ may write;
+    /// see `analysis::statics`.
+    VariableWrite(CppVariable),
     /// A function value type's `from_function_pointer`, whose argument, cast
     /// to the function pointer type, is what the `std::function` is built
     /// from.
