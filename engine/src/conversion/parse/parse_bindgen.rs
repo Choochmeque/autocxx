@@ -20,14 +20,17 @@ use crate::{
         check_for_fatal_attrs,
         concrete_probe::ConcreteNames,
         convert_error::LocatedConvertErrorFromRust,
+        name_index::{Derivation, NameIndex, Scope},
         type_helpers::type_is_reference,
         utilities::generate_utilities,
-        ConvertError, ConvertErrorFromCpp,
+        ConvertError, ConvertErrorFromCpp, CppOriginalName,
     },
     known_types, minisyn,
     parse_callbacks::UsingBehindName,
-    types::{Namespace, QualifiedName},
-    vendored_bindgen::callbacks::{EnumCharacterType, EnumRepresentation, NamespaceTemplateKind},
+    types::{make_ident, Namespace, QualifiedName},
+    vendored_bindgen::callbacks::{
+        EnumCharacterType, EnumRepresentation, NamespaceTemplateKind, VariableLinkage,
+    },
     ParseCallbackResults,
 };
 use crate::{
@@ -119,6 +122,7 @@ impl<'a> ParseBindgen<'a> {
         source_file_contents: &str,
         text_directives: &HashSet<String>,
         concrete_names: &ConcreteNames,
+        names: &NameIndex,
     ) -> Result<ParsedItems, ConvertError> {
         let items = Self::find_items_in_root(items);
         if !self.config.exclude_utilities() {
@@ -129,6 +133,7 @@ impl<'a> ParseBindgen<'a> {
         let root_ns = Namespace::new();
         self.parse_mod_items(items, &root_ns);
         self.note_namespace_templates();
+        self.note_variables_cpp_names(names);
         self.confirm_all_generate_directives_obeyed()
             .map_err(ConvertError::Cpp)?;
         self.replace_extern_cpp_types(concrete_names);
@@ -798,6 +803,88 @@ impl<'a> ParseBindgen<'a> {
         }
     }
 
+    /// Gives each variable whose Rust name is not its C++ one that C++ name,
+    /// which directives reach it by: the name the index has for it.
+    fn note_variables_cpp_names(&mut self, names: &NameIndex) {
+        let apis = std::mem::replace(&mut self.apis, ApiVec::new());
+        self.apis = apis
+            .into_iter()
+            .map(|api| match api {
+                Api::Static {
+                    name,
+                    cpp_ty,
+                    name_is_cpp_name,
+                    member: None,
+                } => {
+                    let ns = name.name.get_namespace().clone();
+                    let rust_name = name.name.get_final_item().to_string();
+                    let rust_name = rust_name.as_str();
+                    let Some(entry) = names.entry(&Scope::Values(ns.clone()), rust_name) else {
+                        return Api::Static {
+                            name,
+                            cpp_ty,
+                            name_is_cpp_name,
+                            member: None,
+                        };
+                    };
+                    let name = match entry.cpp_name.as_deref().filter(|cpp| *cpp != rust_name) {
+                        Some(cpp_name) => ApiName::new_from_qualified_name_and_cpp_name(
+                            name.name.clone(),
+                            Some(CppOriginalName::of_variable(cpp_name)),
+                        ),
+                        None => name,
+                    };
+                    let refusal = match &entry.derivation {
+                        Derivation::Numbered { stem, .. } => self.refusal_of_renamed_variable(
+                            &QualifiedName::new(&ns, make_ident(stem)),
+                            rust_name,
+                        ),
+                        Derivation::AsRequested => None,
+                    };
+                    match refusal {
+                        Some(err) => Api::IgnoredItem {
+                            ctx: Some(ErrorContext::new_for_item(make_ident(rust_name))),
+                            name,
+                            err,
+                        },
+                        None => Api::Static {
+                            name,
+                            cpp_ty,
+                            name_is_cpp_name,
+                            member: None,
+                        },
+                    }
+                }
+                api => api,
+            })
+            .collect();
+    }
+
+    /// Why a variable renamed from `bindgen_name` cannot be re-exported. Its
+    /// facts are filed under the name bindgen gave it, which it shares with
+    /// the variable C++ spells that way: either being `thread_local` refuses
+    /// both, and a linkage is the one filed last.
+    fn refusal_of_renamed_variable(
+        &self,
+        bindgen_name: &QualifiedName,
+        display: &str,
+    ) -> Option<ConvertErrorFromCpp> {
+        if self
+            .parse_callback_results
+            .is_thread_local_variable(bindgen_name)
+        {
+            return Some(ConvertErrorFromCpp::ThreadLocalVariable(
+                display.to_string(),
+            ));
+        }
+        matches!(
+            self.parse_callback_results
+                .get_variable_linkage(bindgen_name),
+            Some(VariableLinkage::Internal | VariableLinkage::UniqueExternal)
+        )
+        .then(|| ConvertErrorFromCpp::StaticDataWithInternalLinkage(display.to_string()))
+    }
+
     fn confirm_all_generate_directives_obeyed(&self) -> Result<(), ConvertErrorFromCpp> {
         let mut api_names: HashSet<String> = HashSet::new();
         // Names shared by the overloads which bindgen had to rename apart.
@@ -818,6 +905,11 @@ impl<'a> ParseBindgen<'a> {
             // Both spellings of a nested type, so that a directive naming one
             // the way C++ does isn't reported as having matched nothing.
             api_names.extend(api.name_info().cpp_spellings());
+            // And an item named after a keyword by the name C++ gives it.
+            if let Api::Static { name, .. } = api {
+                api_names.extend(name.renamed_cpp_spelling());
+            }
+            api_names.extend(api.name_info().keyword_cpp_spelling());
         }
         for generate_directive in self.config.must_generate_list() {
             if !api_names.contains(&generate_directive)
@@ -941,21 +1033,42 @@ impl ImplFacts {
 /// `BindgenContext::rust_mangle` does, and matches allowlist entries against
 /// the renamed path. The last segment is left alone: autocxx refuses an item
 /// of such a name whatever the directive says.
+/// The names bindgen escapes with a trailing `_`: Rust's keywords and the
+/// names of its primitive types.
+const BINDGEN_ESCAPED: &[&str] = &[
+    "abstract", "alignof", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "offsetof", "override",
+    "priv", "proc", "pub", "pure", "ref", "return", "Self", "self", "sizeof", "static", "struct",
+    "super", "trait", "true", "try", "type", "typeof", "unsafe", "unsized", "use", "virtual",
+    "where", "while", "yield", "str", "bool", "f32", "f64", "usize", "isize", "u128", "i128",
+    "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8",
+];
+
+/// The name C++ gave an identifier bindgen escaped: `type` for `type_`.
+pub fn unescaped_keyword(ident: &str) -> Option<String> {
+    ident
+        .strip_suffix('_')
+        .filter(|name| BINDGEN_ESCAPED.contains(name))
+        .map(ToString::to_string)
+}
+
+/// The name bindgen gives the variable a directive names by its C++ name,
+/// where that is a Rust keyword: bindgen allowlists a variable by the escape.
+#[must_use]
+pub fn escaped_variable_spelling(directive: &str) -> Option<String> {
+    let item = directive.rsplit("::").next()?;
+    BINDGEN_ESCAPED
+        .contains(&item)
+        .then(|| format!("{directive}_"))
+}
+
 fn bindgen_spelling(directive: &str) -> Option<String> {
-    const RENAMED: &[&str] = &[
-        "abstract", "alignof", "as", "async", "await", "become", "box", "break", "const",
-        "continue", "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for",
-        "gen", "if", "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut",
-        "offsetof", "override", "priv", "proc", "pub", "pure", "ref", "return", "Self", "self",
-        "sizeof", "static", "struct", "super", "trait", "true", "try", "type", "typeof", "unsafe",
-        "unsized", "use", "virtual", "where", "while", "yield", "str", "bool", "f32", "f64",
-        "usize", "isize", "u128", "i128", "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8",
-    ];
     let (namespaces, item) = directive.rsplit_once("::")?;
     let segments: Vec<String> = namespaces
         .split("::")
         .map(|segment| {
-            if RENAMED.contains(&segment) {
+            if BINDGEN_ESCAPED.contains(&segment) {
                 format!("{segment}_")
             } else {
                 segment.to_string()

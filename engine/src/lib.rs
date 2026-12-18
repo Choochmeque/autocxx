@@ -843,6 +843,9 @@ impl IncludeCppEngine {
                     .allowlist_function(&a)
                     .allowlist_function(format!("{a}_bindgen_original"))
                     .allowlist_var(&a);
+                if let Some(escape) = conversion::escaped_variable_spelling(&a) {
+                    builder = builder.allowlist_var(escape);
+                }
             }
             builder = builder
                 .allowlist_var(cpp_standard::PARSE_STANDARD_PROBE)

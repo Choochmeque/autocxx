@@ -7059,6 +7059,18 @@ impl<'a> FnAnalyzer<'a> {
                 // nothing: a numbered overload of its class has taken a
                 // getter's name since getters existed, and names users call
                 // depend on it.
+                // A namespace variable's getter takes the place of the
+                // variable, whose name it goes by.
+                if let Some((
+                    CppFunctionBody::VariableRead {
+                        name: CppVariable::Namespaced(_),
+                        ..
+                    },
+                    _,
+                )) = &fun.synthetic_cpp
+                {
+                    self.names.release(&scope, &bare, Kind::Variable);
+                }
                 match &fun.synthetic_cpp {
                     Some((CppFunctionBody::FieldWrite(_), _)) => {
                         if let Some(class) = signature_check::receiver_class(fun) {
@@ -11433,8 +11445,10 @@ impl Api<FnPhase> {
                 // so `to_cpp_name` left this one alone.
                 ErrorContextType::Method { .. } => {}
             },
+            Self::Static { name, .. } => names.extend(name.renamed_cpp_spelling()),
             _ => {}
         }
+        names.extend(self.name_info().keyword_cpp_spelling());
         names.into_iter()
     }
 

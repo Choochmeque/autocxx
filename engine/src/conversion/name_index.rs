@@ -126,7 +126,9 @@ pub enum Derivation {
 /// The pass which gave a name out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    Parse,
     Statics,
+    Casts,
     Accessors,
     Functions,
 }
@@ -310,6 +312,20 @@ impl NameIndex {
             .retain(|scope, _| !matches!(scope, Scope::Items(_)));
     }
 
+    /// Take `name` back from the `kind` of item holding it, whose place an
+    /// item about to be named is taking.
+    pub fn release(&mut self, scope: &Scope, name: &str, kind: Kind) {
+        if let Some(table) = self.scopes.get_mut(scope) {
+            if table
+                .given
+                .get(name)
+                .is_some_and(|entry| entry.kind == kind)
+            {
+                table.given.shift_remove(name);
+            }
+        }
+    }
+
     /// Drop every name of `scope`.
     pub fn forget(&mut self, scope: &Scope) {
         self.scopes.shift_remove(scope);
@@ -448,6 +464,18 @@ mod tests {
         index.forget_items();
         assert!(!index.is_given(&Scope::Items(ns), "a"));
         assert!(index.is_given(&values(), "a"));
+    }
+
+    #[test]
+    fn test_release_frees_only_the_kind_named() {
+        let mut index = NameIndex::default();
+        let variable = Entry::generated(Kind::Variable, Phase::Parse);
+        index.give(&values(), "v", variable);
+        index.give(&values(), "f", generated());
+        index.release(&values(), "v", Kind::Variable);
+        index.release(&values(), "f", Kind::Variable);
+        assert!(!index.is_given(&values(), "v"));
+        assert!(index.is_given(&values(), "f"));
     }
 
     #[test]

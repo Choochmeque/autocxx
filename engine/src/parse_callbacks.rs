@@ -203,6 +203,12 @@ impl CppOriginalName {
         Self(name.to_string())
     }
 
+    /// The C++ name of a variable whose Rust name is not that name: one
+    /// named after a keyword, which bindgen escapes.
+    pub(crate) fn of_variable(name: &str) -> Self {
+        Self(name.to_string())
+    }
+
     /// `operator()`, the C++ name of a call operator. bindgen reports one under
     /// the identifier it generated the method under, `operator_call`, so this
     /// is what says which C++ declaration such a method is. It is no

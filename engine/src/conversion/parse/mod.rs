@@ -16,6 +16,7 @@ mod ref_qualifier;
 mod shadowed_types;
 mod specializations;
 mod static_members;
+mod variable_names;
 
 pub use function_signatures::{
     closure_referent, is_scalar as is_signature_scalar, read_and_strip_function_signatures,
@@ -24,10 +25,11 @@ pub use function_signatures::{
 };
 pub use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
 pub use opaque_constants::OpaqueTypedConstants;
-pub use parse_bindgen::{ParseBindgen, ParsedItems};
+pub use parse_bindgen::{escaped_variable_spelling, ParseBindgen, ParsedItems};
 pub use ref_qualifier::CppRefQualifier;
 pub use shadowed_types::find_shadowed_types;
 pub use specializations::{
     cpp_name_parts, items_for_analysis, strip_specialization_markers, TemplateFacts,
 };
 pub use static_members::add_instantiation_static_members;
+pub use variable_names::name_variables;

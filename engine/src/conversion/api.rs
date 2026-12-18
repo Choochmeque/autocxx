@@ -2214,6 +2214,34 @@ impl ApiName {
             })
     }
 
+    /// The qualified C++ name of an item whose Rust name is not its C++ one:
+    /// a variable bindgen named after a keyword.
+    pub(crate) fn renamed_cpp_spelling(&self) -> Option<String> {
+        self.cpp_name
+            .as_ref()
+            .filter(|cpp_name| cpp_name.for_validation() != self.name.get_final_item())
+            .map(|cpp_name| {
+                self.name
+                    .get_namespace()
+                    .iter()
+                    .chain(std::iter::once(cpp_name.for_validation()))
+                    .join("::")
+            })
+    }
+
+    /// The qualified C++ name of an item bindgen named after a Rust keyword by
+    /// appending an underscore, which a directive may use for it.
+    pub(crate) fn keyword_cpp_spelling(&self) -> Option<String> {
+        self.renamed_cpp_spelling().filter(|_| {
+            self.cpp_name.as_ref().is_some_and(|cpp_name| {
+                let cpp_name = cpp_name.for_validation();
+                // The suffix first: a C++ name need not be ident-shaped.
+                self.name.get_final_item().strip_suffix('_') == Some(cpp_name)
+                    && crate::types::validate_str_ok_for_rust(cpp_name).is_err()
+            })
+        })
+    }
+
     pub(crate) fn cpp_spellings(&self) -> impl Iterator<Item = String> + '_ {
         std::iter::once(self.name.to_cpp_name()).chain(self.nested_cpp_spelling())
     }

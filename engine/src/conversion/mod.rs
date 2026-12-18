@@ -49,6 +49,7 @@ use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
 use name_index::NameIndex;
+pub use parse::escaped_variable_spelling;
 use syn::{Item, ItemMod};
 
 use crate::layout_rules::LayoutRules;
@@ -222,6 +223,11 @@ impl<'a> BridgeConverter<'a> {
             iterable_probe::read_raw_items(&mut bindgen_mod, &iterable_probe_names);
         let concrete_probes = ConcreteProbes::new(self.config);
         let concrete_outcomes = concrete_probes.outcomes(&bindgen_mod, self.config);
+        // Every name the conversion gives out.
+        let mut names = NameIndex::default();
+        if let Some((_, items)) = &mut bindgen_mod.content {
+            parse::name_variables(items, self.config, &mut names);
+        }
         let (mut analysis_items, written_identities) = match &bindgen_mod.content {
             None => return Err(ConvertError::NoContent),
             Some((_, items)) => {
@@ -270,8 +276,6 @@ impl<'a> BridgeConverter<'a> {
                 // variable or function of the same name hides them. This has to
                 // happen before parsing, which discards the hiding declaration.
                 let shadowed_types = find_shadowed_types(items);
-                // Every name the conversion gives out.
-                let mut names = NameIndex::default();
                 // Parse the bindgen mod.
                 let parser =
                     ParseBindgen::new(self.config, parse_callback_results, &opaque_constants);
@@ -284,6 +288,7 @@ impl<'a> BridgeConverter<'a> {
                     source_file_contents,
                     &text_directives,
                     &concrete_names,
+                    &names,
                 )?;
                 confirm_enum_style_directives_matched(
                     self.config,
@@ -370,7 +375,7 @@ impl<'a> BridgeConverter<'a> {
                     &iterable_requests,
                     &raw_iterable_items,
                 );
-                let analyzed_apis = add_casts(analyzed_apis);
+                let analyzed_apis = add_casts(analyzed_apis, &mut names);
                 let analyzed_apis = add_field_accessors(
                     analyzed_apis,
                     self.config,

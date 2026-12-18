@@ -518,7 +518,7 @@ fn reference_spelling(typ: &TypePath) -> Option<String> {
 /// accounts for - a symbol given by hand with `asm`, a mangling autocxx does
 /// not know - answers `false`, which costs a variable of non-POD type its
 /// getter and nothing else.
-fn cpp_name_is_the_rust_ident(attrs: &[Attribute], ns: &Namespace, ident: &Ident) -> bool {
+pub fn cpp_name_is_the_rust_ident(attrs: &[Attribute], ns: &Namespace, ident: &Ident) -> bool {
     let Some(link_name) = link_name_from_attrs(attrs) else {
         return true;
     };
@@ -594,7 +594,7 @@ fn is_abi_tags(mut tags: &str) -> bool {
 
 /// The mangled symbol name which bindgen recorded for an item, if it differed
 /// from the item's Rust name.
-fn link_name_from_attrs(attrs: &[Attribute]) -> Option<String> {
+pub fn link_name_from_attrs(attrs: &[Attribute]) -> Option<String> {
     attrs.iter().find_map(|attr| match &attr.meta {
         Meta::NameValue(MetaNameValue {
             path,

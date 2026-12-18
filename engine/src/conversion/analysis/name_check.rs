@@ -39,10 +39,16 @@ pub fn check_names(apis: ApiVec<FnPhase>) -> (ApiVec<FnPhase>, BridgeTypeNames) 
         | Api::ForwardDeclaration { ref name, .. }
         | Api::OpaqueTypedef { ref name, .. }
         | Api::Const { ref name, .. }
-        | Api::Static { ref name, .. }
         | Api::Enum { ref name, .. }
         | Api::Struct { ref name, .. } => {
             check_type_name(name)?;
+            Ok(Box::new(std::iter::once(api)))
+        }
+        // A variable's C++ name reaches C++ alone, never cxx, and may be a
+        // Rust keyword which the variable was renamed away from.
+        Api::Static { ref name, .. } => {
+            validate_all_segments_ok_for_cxx(name.name.segment_iter())?;
+            refuse_names_reserved_for_generated_ones(name)?;
             Ok(Box::new(std::iter::once(api)))
         }
         Api::Subclass {

@@ -297,6 +297,7 @@ impl ByValueChecker {
                 let name = api.name();
                 api.name_info()
                     .cpp_spellings()
+                    .chain(api.name_info().keyword_cpp_spelling())
                     .map(move |spelling| (spelling, name.clone()))
             })
             .collect();
