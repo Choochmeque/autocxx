@@ -331,6 +331,8 @@ fn compose_base_manifest(
     let mut fixture_workspace = Table::new();
     if let Some(Value::Table(mut ws)) = workspace.remove("workspace") {
         if let Some(Value::Table(mut ws_deps)) = ws.remove("dependencies") {
+            // cargo warns of each workspace dependency no package inherits.
+            ws_deps.retain(|name, _| inherits(&manifest, name));
             absolute_paths(&mut ws_deps, workspace_root)?;
             fixture_workspace.insert("dependencies".into(), Value::Table(ws_deps));
         }
@@ -358,6 +360,24 @@ fn fixture_manifest(mut base: Table, main: &Path) -> Result<String, String> {
     bin.insert("path".into(), Value::String(path_string(main)?));
     base.insert("bin".into(), Value::Array(vec![Value::Table(bin)]));
     Ok(base.to_string())
+}
+
+/// Whether a dependency of `manifest`, under any target, is the workspace's
+/// `name`.
+fn inherits(manifest: &Table, name: &str) -> bool {
+    let from_workspace = |deps: &Table| {
+        table(deps, name)
+            .and_then(|dep| dep.get("workspace"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let targets = table(manifest, "target")
+        .into_iter()
+        .flat_map(|targets| targets.values().filter_map(Value::as_table));
+    std::iter::once(manifest)
+        .chain(targets)
+        .filter_map(|t| table(t, "dependencies"))
+        .any(from_workspace)
 }
 
 fn table<'a>(t: &'a Table, key: &str) -> Option<&'a Table> {
@@ -415,12 +435,14 @@ mod tests {
         [dependencies]
         autocxx = { path = "../..", version = "=0.31.0" }
         cxx = "1.0.161"
+        shared = { workspace = true }
 
         [dev-dependencies]
         once_cell = "1.7"
 
         [target.'cfg(windows)'.dependencies]
         local = { path = "local" }
+        on_windows = { workspace = true }
     "#;
 
     const WORKSPACE: &str = r#"
@@ -429,6 +451,8 @@ mod tests {
 
         [workspace.dependencies]
         shared = { path = "shared" }
+        on_windows = "2"
+        unused = "1"
 
         [patch.crates-io]
         cxx = { path = "../cxx" }
@@ -474,6 +498,17 @@ mod tests {
             path(&["workspace", "dependencies", "shared", "path"]),
             root.join("shared")
         );
+    }
+
+    #[test]
+    fn only_inherited_workspace_dependencies_are_carried() {
+        let m = compose(DEPS).unwrap();
+        let carried: Vec<_> = get(&m, &["workspace", "dependencies"])
+            .as_table()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(carried, ["on_windows", "shared"]);
     }
 
     #[test]
