@@ -54966,6 +54966,71 @@ fn test_unbound_assignment_operators_are_noted() {
     );
 }
 
+/// An `operator=` taking a C++23 explicit object parameter is noted as any
+/// such member is.
+#[test]
+fn test_explicit_object_assignment_operator_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Explicit {
+            fx_Explicit& operator=(this fx_Explicit& self, uint32_t n) {
+                self.v = n;
+                return self;
+            }
+            uint32_t v;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["fx_Explicit"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(make_checks_without_building(vec![make_string_finder(
+            vec![
+                "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                UO_EXPLICIT_OBJECT.to_string(),
+            ],
+        )])),
+        None,
+    );
+}
+
+/// An `operator=` declared with a calling convention other than the default
+/// one is noted: the pointer to member autocxx calls it through has the
+/// default convention. MSVC has no spelling for either attribute.
+#[cfg(all(target_arch = "x86_64", not(target_env = "msvc")))]
+#[test]
+fn test_assignment_operator_with_its_own_calling_convention_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #ifdef _WIN32
+        #define FX_OTHER_ABI __attribute__((sysv_abi))
+        #else
+        #define FX_OTHER_ABI __attribute__((ms_abi))
+        #endif
+        struct fx_Abi {
+            fx_Abi& FX_OTHER_ABI operator=(uint32_t n) {
+                v = n;
+                return *this;
+            }
+            uint32_t v;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["fx_Abi"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "a calling convention of its own".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// `block_functions!` withholds every `operator=` of a class by its C++ name,
 /// leaving its note, and no C++ autocxx generates refers to one: how to leave
 /// out one C++ declares and never defines.
