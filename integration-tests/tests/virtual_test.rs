@@ -11,7 +11,7 @@
 use crate::code_checkers::{
     make_checks, make_checks_without_building, make_string_absence_finder, make_string_finder,
 };
-use autocxx_integration_tests::run_test_ex;
+use autocxx_integration_tests::{run_test_ex, run_test_expect_fail_with_errors_ex};
 use indoc::indoc;
 use quote::quote;
 
@@ -113,5 +113,43 @@ fn test_polymorphic_class_without_virtual_destructor_is_noted() {
             ]),
         ])),
         None,
+    );
+}
+
+/// A subclass of a class which declares one overload of an inherited pure
+/// virtual, hiding the other from C++ name lookup, is refused for the hiding.
+#[test]
+fn test_subclass_refused_for_pure_virtual_hidden_by_overload() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct HdBase {
+            virtual ~HdBase() {}
+            virtual void f(int32_t) = 0;
+            virtual void f(double) = 0;
+        };
+        struct HdMid : HdBase {
+            void f(int32_t) override {}
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("HdBase")
+            generate!("HdMid")
+            subclass!("HdMid", HdSub)
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct HdSub;
+            impl ffi::HdMid_methods for HdSub {}
+        }),
+        &[
+            "SubclassCannotOverridePureVirtual",
+            "It is declared by HdBase, a base of the superclass, and C++ name lookup in the superclass does not find it: the member of that name HdMid declares hides it.",
+        ],
     );
 }
