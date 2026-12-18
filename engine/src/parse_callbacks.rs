@@ -26,7 +26,8 @@ use crate::vendored_bindgen::callbacks::{
     VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{
-    IntKind, ItemInfo, ItemKind, ParseCallbacks, SourceLocation, Token, TokenKind,
+    IntKind, ItemInfo, ItemKind, NamespaceTemplateKind, ParseCallbacks, SourceLocation, Token,
+    TokenKind,
 };
 use crate::{conversion::CppEffectiveName, types::QualifiedName, RebuildDependencyRecorder};
 use indexmap::IndexMap as HashMap;
@@ -783,6 +784,9 @@ pub struct UnindexedParseCallbackResults {
     overridden_template_members: HashMap<DiscoveredItemId, HashSet<OverriddenTemplateMember>>,
     /// The classes declared in a class template specialization.
     classes_in_specializations: HashSet<DiscoveredItemId>,
+    /// The function and variable templates declared at namespace scope, by
+    /// their qualified C++ names.
+    namespace_templates: Vec<(String, NamespaceTemplateKind)>,
     default_arguments: HashMap<DiscoveredItemId, usize>,
     parameter_names: HashMap<DiscoveredItemId, Vec<Option<String>>>,
     /// The methods bindgen generated for conversion functions, with what each
@@ -1754,6 +1758,12 @@ impl ParseCallbackResults {
             .and_then(|id| self.results.layouts.get(&id).copied())
     }
 
+    /// The function and variable templates declared at namespace scope outside
+    /// a system header, by their qualified C++ names.
+    pub(crate) fn namespace_templates(&self) -> &[(String, NamespaceTemplateKind)] {
+        &self.results.namespace_templates
+    }
+
     /// Whether a class is declared in a class template specialization, which
     /// bindgen names by its member name alone.
     pub(crate) fn is_class_in_specialization(&self, name: &QualifiedName) -> bool {
@@ -2442,6 +2452,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_thread_local_variable(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().thread_local_variables.insert(id);
+    }
+
+    fn denote_namespace_template(&self, qualified_name: &str, kind: NamespaceTemplateKind) {
+        self.results
+            .borrow_mut()
+            .namespace_templates
+            .push((qualified_name.to_string(), kind));
     }
 
     fn denote_initialized_variable(&self, id: DiscoveredItemId) {

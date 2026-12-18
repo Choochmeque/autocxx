@@ -477,6 +477,10 @@ pub enum ConvertErrorFromCpp {
     ClassTemplateWithoutArguments(QualifiedName),
     #[error("This class is declared in a class template instantiation, such as `Node` in `W<int>::Node`, and bindgen names it by its member name alone, which names no type in C++. Declare the class outside the template, or reach it through a function which takes or returns the enclosing instantiation instead.")]
     ClassInInstantiation,
+    #[error("This is a function template. bindgen generates nothing for a function template, and C++ makes no function of one until it is called with its template arguments, so autocxx has nothing to bind. Declare a function which calls it with the arguments you want, and generate that instead.")]
+    FunctionTemplate,
+    #[error("This is a variable template. bindgen generates nothing for a variable template, and C++ makes no variable of one until it is named with its template arguments, so autocxx has nothing to bind. Declare a function which returns it with the arguments you want, and generate that instead.")]
+    VariableTemplate,
     #[error("{}", VA_LIST_ADVICE)]
     UnsupportedVaList,
     #[error("{}", STD_FUNCTION_ADVICE)]
