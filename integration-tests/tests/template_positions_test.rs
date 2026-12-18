@@ -202,3 +202,30 @@ fn test_std_array_binds_under_generate_all() {
         None,
     );
 }
+
+/// Member typedefs of the same name in two instantiations, of a standard
+/// template and of one of the header's, each bind as the type they name.
+#[test]
+fn test_member_typedefs_of_two_instantiations_bind() {
+    let hdr = indoc! {"
+        #include <set>
+        template <class T> struct TfW { typedef T value_type; T v; };
+        inline std::set<int>::value_type tf_v1() { return 1; }
+        inline TfW<long>::value_type tf_v4() { return 4; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::tf_v1(), autocxx::c_int(1));
+            assert_eq!(ffi::tf_v4(), autocxx::c_long(4));
+        },
+        quote! {
+            generate!("tf_v1")
+            generate!("tf_v4")
+        },
+        None,
+        None,
+        None,
+    );
+}
