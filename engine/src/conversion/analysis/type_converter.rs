@@ -2050,6 +2050,15 @@ impl<'a> TypeConverter<'a> {
         let mut extra_apis = ApiVec::new();
         let mut kind = TypeKind::Regular;
 
+        // A class template bindgen kept every parameter of, written bare.
+        if generic_behavior == CxxGenericType::Not
+            && Self::get_generic_args(&mut typ).is_none()
+            && self.class_templates.contains(&tn)
+            && !self.dropping_templates.contains_key(&tn)
+        {
+            return Err(ConvertErrorFromCpp::ClassTemplateWithoutArguments(tn));
+        }
+
         // Finally let's see if it's generic.
         if let Some(last_seg) = Self::get_generic_args(&mut typ) {
             let forward_declarations_ok = generic_behavior == CxxGenericType::Rust;

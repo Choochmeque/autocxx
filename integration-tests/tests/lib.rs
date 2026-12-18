@@ -23,6 +23,7 @@ mod refusal_notes_test;
 mod soundness_test;
 mod subclass_peer_test;
 mod subclass_sync_test;
+mod template_positions_test;
 mod thread_local_test;
 mod using_chains_test;
 mod vector_element_test;
