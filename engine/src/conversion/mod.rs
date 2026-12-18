@@ -1550,6 +1550,8 @@ pub fn fatal_attr_besides_a_dropped_parameter(
         Some(ConvertErrorFromCpp::UnsupportedStdFunction)
     } else if !is_accessible(callback_results, name) {
         Some(ConvertErrorFromCpp::NonPublicNestedType)
+    } else if callback_results.is_class_in_specialization(name) {
+        Some(ConvertErrorFromCpp::ClassInInstantiation)
     } else {
         None
     }
