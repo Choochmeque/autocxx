@@ -475,6 +475,8 @@ pub enum ConvertErrorFromCpp {
     AliasTemplate { declared: usize, type_params: usize },
     #[error("bindgen wrote this type as the class template {0} with no template arguments, which names no type. It writes one so where C++ named it through an alias template with a non-type parameter, such as `IW<7>` for `template<int N> using IW = W<int>`. Spell the instantiation in the signature directly or through a typedef instead.")]
     ClassTemplateWithoutArguments(QualifiedName),
+    #[error("This class is declared in a class template instantiation, such as `Node` in `W<int>::Node`, and bindgen names it by its member name alone, which names no type in C++. Declare the class outside the template, or reach it through a function which takes or returns the enclosing instantiation instead.")]
+    ClassInInstantiation,
     #[error("{}", VA_LIST_ADVICE)]
     UnsupportedVaList,
     #[error("{}", STD_FUNCTION_ADVICE)]

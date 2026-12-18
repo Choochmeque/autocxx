@@ -781,6 +781,8 @@ pub struct UnindexedParseCallbackResults {
     virtual_destructor_classes: HashSet<DiscoveredItemId>,
     /// The members of class template specializations each class overrides.
     overridden_template_members: HashMap<DiscoveredItemId, HashSet<OverriddenTemplateMember>>,
+    /// The classes declared in a class template specialization.
+    classes_in_specializations: HashSet<DiscoveredItemId>,
     default_arguments: HashMap<DiscoveredItemId, usize>,
     parameter_names: HashMap<DiscoveredItemId, Vec<Option<String>>>,
     /// The methods bindgen generated for conversion functions, with what each
@@ -1752,6 +1754,13 @@ impl ParseCallbackResults {
             .and_then(|id| self.results.layouts.get(&id).copied())
     }
 
+    /// Whether a class is declared in a class template specialization, which
+    /// bindgen names by its member name alone.
+    pub(crate) fn is_class_in_specialization(&self, name: &QualifiedName) -> bool {
+        self.type_id(name)
+            .is_some_and(|id| self.results.classes_in_specializations.contains(&id))
+    }
+
     pub(crate) fn discards_template_param(&self, name: &QualifiedName) -> bool {
         self.type_id(name)
             .is_some_and(|id| self.results.discards_template_param.contains(&id))
@@ -2359,6 +2368,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .entry(id)
             .or_default()
             .extend(members.iter().cloned());
+    }
+
+    fn denote_class_in_specialization(&self, id: DiscoveredItemId) {
+        self.results
+            .borrow_mut()
+            .classes_in_specializations
+            .insert(id);
     }
 
     fn denote_default_arguments(&self, id: DiscoveredItemId, count: usize) {
