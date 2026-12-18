@@ -441,7 +441,6 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
             .iter()
             .map(|s| &s[..])
             .collect::<Vec<_>>();
-        rust_version_check();
         cxx_version_check()?;
         let gen_location_strategy = match self.custom_gendir {
             None => FileLocationStrategy::new(),
@@ -679,13 +678,6 @@ fn write_to_file(
         BuilderError::FileWriteFail(e, path.clone())
     })?;
     Ok(path)
-}
-
-fn rust_version_check() {
-    assert!(
-        version_check::is_min_version("1.54.0").unwrap_or(false),
-        "Rust 1.54 or later is required."
-    );
 }
 
 /// Refuse to generate C++ which the `cxx` this build links could never link
