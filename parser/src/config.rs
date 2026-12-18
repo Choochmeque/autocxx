@@ -934,16 +934,23 @@ impl IncludeCppConfig {
                     )
                     .chain(self.active_utilities())
                     // A subclass needs the C++ peer class autocxx generates for
-                    // it, plus the superclass it derives from. The plain
-                    // subclass name is deliberately absent: that names a Rust
-                    // struct, and no C++ entity is ever emitted under it, so
-                    // allowlisting it could only ever match a user's own type
-                    // by coincidence.
-                    .chain(
-                        self.subclasses
-                            .iter()
-                            .flat_map(|sc| [format!("{}Cpp", sc.subclass), sc.superclass.clone()]),
-                    ),
+                    // it, plus the superclass it derives from. Its other
+                    // companions are named so that bindgen reports a C++ item
+                    // which already has one of their names, which the
+                    // subclass would then meet. The plain subclass name is
+                    // deliberately absent: that names a Rust struct, and no
+                    // C++ entity is ever emitted under it, so allowlisting it
+                    // could only ever match a user's own type by coincidence.
+                    .chain(self.subclasses.iter().flat_map(|sc| {
+                        [
+                            format!("{}Cpp", sc.subclass),
+                            format!("{}Holder", sc.subclass),
+                            format!("{}_remove_ownership", sc.subclass),
+                            format!("{}_methods", sc.superclass),
+                            format!("{}_supers", sc.superclass),
+                            sc.superclass.clone(),
+                        ]
+                    })),
             )),
             // `IncludeCppEngine::generate` settles the allowlist before
             // anything reads it.

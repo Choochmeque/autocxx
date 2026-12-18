@@ -83,7 +83,10 @@ use self::{
         type_converter::{enclosing_scopes, find_class_templates},
         vector_elements::refuse_vectors_of_unsupported_elements,
     },
-    api::{AnalysisPhase, Api, ApiName, EnumUnderlying, HolderSurface, NestedCppNames, NullPhase},
+    api::{
+        AnalysisPhase, Api, ApiName, EnumUnderlying, HolderSurface, NestedCppNames, NullPhase,
+        SubclassName,
+    },
     apivec::ApiVec,
     codegen_rs::RsCodeGenerator,
     concrete_probe::{ConcreteNames, ConcreteProbes},
@@ -441,6 +444,10 @@ impl<'a> BridgeConverter<'a> {
                 // to generate UniquePtr implementations for the type, since it can't
                 // be instantiated.
                 Self::dump_apis("analyze fns", &analyzed_apis);
+                // Before anything C++ declares under a subclass's names is
+                // garbage collected: C++ meets the declaration all the same.
+                confirm_subclass_names_free(&analyzed_apis, &mut names)
+                    .map_err(ConvertError::Cpp)?;
                 let analyzed_apis = mark_types_abstract(analyzed_apis, parse_callback_results);
                 Self::dump_apis("marking abstract", &analyzed_apis);
                 // Similarly, if a type's destructor turned out to be
@@ -982,6 +989,83 @@ fn note_discarded_pure_virtual_overrides(apis: ApiVec<FnPhase>) -> ApiVec<FnPhas
             api => api,
         })
         .collect()
+}
+
+/// Confirm that no C++ item has a name a `subclass!` directive's subclass
+/// needs: one of the companions named after it or its superclass, which the
+/// allowlist names so that bindgen reports a C++ declaration of any of them.
+/// The `#[subclass]` attribute and the user's code spell these, so none can be
+/// numbered away from an item; the directive is refused instead. The
+/// companions are reserved in the name index for the items generated later.
+fn confirm_subclass_names_free<P: AnalysisPhase>(
+    apis: &ApiVec<P>,
+    names: &mut NameIndex,
+) -> Result<(), ConvertErrorFromCpp> {
+    names.forget_items();
+    names.note_items(
+        apis.iter()
+            .filter(|api| !matches!(api, Api::Subclass { .. } | Api::SubclassTraitItem { .. })),
+        name_index::Phase::Functions,
+    );
+    for api in apis.iter() {
+        let Api::Subclass {
+            name, superclass, ..
+        } = api
+        else {
+            continue;
+        };
+        let root = name.0.name.get_namespace();
+        let super_ns = superclass.get_namespace();
+        let methods = SubclassName::get_methods_trait_name(superclass);
+        let supers = SubclassName::get_supers_trait_name(superclass);
+        let needed = [
+            (
+                "C++ peer class",
+                root,
+                name.cpp().get_final_item().to_string(),
+            ),
+            ("holder", root, name.holder().to_string()),
+            (
+                "peer's ownership helper",
+                root,
+                name.cpp_remove_ownership().to_string(),
+            ),
+            (
+                "ownership helper",
+                root,
+                name.remove_ownership().to_string(),
+            ),
+            (
+                "methods trait",
+                super_ns,
+                methods.get_final_item().to_string(),
+            ),
+            (
+                "supers trait",
+                super_ns,
+                supers.get_final_item().to_string(),
+            ),
+        ];
+        for (role, ns, needed_name) in needed {
+            let scope = name_index::Scope::Items(ns.clone());
+            // A function wrapped for C++ is filed under its wrapper's name;
+            // its Rust name is in the value namespace.
+            let values = name_index::Scope::Values(ns.clone());
+            if names.is_given(&scope, &needed_name) || names.is_given(&values, &needed_name) {
+                return Err(ConvertErrorFromCpp::SubclassNameTaken {
+                    subclass: name.id().to_string(),
+                    role,
+                    name: needed_name,
+                });
+            }
+            names.reserve(
+                &scope,
+                &needed_name,
+                name_index::Entry::generated(name_index::Kind::Item, name_index::Phase::Functions),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Confirm that each `subclass!` directive names a superclass a Rust subclass
