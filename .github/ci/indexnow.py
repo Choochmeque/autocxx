@@ -12,14 +12,15 @@ deployment changed:
 
     indexnow.py [--dry-run] BOOK_TOML HTML_DIR LIVE_DIR
 
-HTML_DIR is the book as just deployed, after book-seo.py, and LIVE_DIR the
-site as it was published before. A page in HTML_DIR's sitemap.xml counts as
+HTML_DIR is the book as published, after book-seo.py, and LIVE_DIR the site
+as it was published before. A page in HTML_DIR's sitemap.xml counts as
 changed if LIVE_DIR has no file of the same bytes. A page only LIVE_DIR's
 sitemap names is gone, which the engines are told as well.
 
 The pages are submitted once the site serves the new build and the key, since
-an engine may fetch a page the moment it hears of it. --dry-run stops after listing
-them.
+an engine may fetch a page the moment it hears of it. HTML_DIR is to be what
+GitHub Pages reports built: the site is then waited for only as long as its
+cache may hold the build before. --dry-run stops after listing them.
 
 The site's address is `output.html.cname` in BOOK_TOML. The key is public:
 the engines accept a submission because the site serves KEY in KEY.txt,
@@ -39,8 +40,9 @@ from pathlib import Path
 KEY = "3a87ea9fa84a451a98ae86fd1d580fe3"
 ENDPOINT = "https://api.indexnow.org/indexnow"
 USER_AGENT = "indexnow-submit"
-# How long GitHub Pages is given to serve a deployment, and how often to look.
-SERVED_WITHIN = 900
+# How long the site may serve a build GitHub Pages has replaced (it answers
+# with max-age=600), and how often to look.
+SERVED_WITHIN = 600
 SERVED_EVERY = 15
 SUBMIT_ATTEMPTS = 3
 REQUEST_TIMEOUT = 30
@@ -86,7 +88,7 @@ def wait_until_served(url, body):
         if (status == 404) if body is None else (status == 200 and served == body):
             return
         if time.monotonic() >= deadline:
-            raise Fail(f"{url}: the site did not serve the deployment within {SERVED_WITHIN} seconds")
+            raise Fail(f"{url}: the site did not serve the published build within {SERVED_WITHIN} seconds")
         time.sleep(SERVED_EVERY)
 
 
