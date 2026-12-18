@@ -1190,16 +1190,16 @@ generating a `make_unique` or `CopyNew` or `MoveNew` for a type which permits
 the corresponding operations in C++, make sure the types of all bases and
 members are analyzed or implement it explicitly.
 
-`autocxx` currently does not take member initializers (`const int x = 5`) into
-account when determining whether a default constructor
-exists[^member-initializers]. Explicitly declared default destructors still
-work though.
+A `const` member with a default member initializer (`const int x = 5;`)
+keeps the default constructor which C++ would otherwise delete, and `autocxx`
+binds it.
 
-Currently, `autocxx` assumes that an explicitly defaulted (`= default`) member
-function exists, although it is valid C++ for that to be
-deleted[^explicitly-defaulted]. Clang's
+A special member function declared `= default` which the C++ rules define as
+deleted - a member or base has no accessible version of it, or the class has a
+`const` or reference member with no initializer - is not bound; its
+documentation stub says why. Clang's
 [-Wdefaulted-function-deleted](https://clang.llvm.org/docs/DiagnosticsReference.html#wdefaulted-function-deleted)
-flag (enabled by default) will warn about types like this.
+flag (enabled by default) warns about such declarations too.
 
 A member whose type bindgen cannot represent is one `autocxx` cannot see
 inside. Which types those are depends on the standard library: with libc++
@@ -1260,10 +1260,6 @@ adding `const` or `volatile` qualifiers or extra arguments with defaults.
 `autocxx` avoids using any overloaded special members because choosing which
 one to call from Rust gets tricky.
 
-[^member-initializers]: Handling of member initializers is tracked
-[here](https://github.com/google/autocxx/issues/816).
-[^explicitly-defaulted]: Fix for explicitly defaulted special member functions
-that are deleted is tracked [here](https://github.com/google/autocxx/issues/815).
 [^inaccessible-destructor]: Until this was fixed, such a type could be
 constructed and put in a `Box` or on the stack, and its memory was then freed
 without running any C++ destructor - leaking whatever resources the C++

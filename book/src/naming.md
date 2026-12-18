@@ -5,9 +5,8 @@
 ## Namespaces
 
 The C++ namespace structure is reflected in mods within the generated
-ffi mod. However, at present there is an internal limitation that
-autocxx can't handle multiple types with the same identifier, even
-if they're in different namespaces. This will be fixed in future.
+ffi mod. Types and functions of the same name in different namespaces stay
+apart, each in the mod of its own namespace.
 
 A C++ namespace named `std` becomes `ffi::std`, which appears as soon as a
 bound signature mentions a type such as `std::ostream`. After `use ffi::*;` a
