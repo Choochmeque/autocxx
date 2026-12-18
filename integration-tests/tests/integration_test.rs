@@ -64035,6 +64035,289 @@ fn test_closure_through_typedef() {
     );
 }
 
+/// A `std::function` named through a `using` alias or typedef declared in a
+/// class works as one declared in a namespace: taken by value it takes a
+/// closure, by `const` reference the function value type, which the alias
+/// names, from the class's own members and constructor, another class's and a
+/// free function's. The constructor is the shape reported upstream as
+/// google/autocxx#1498.
+#[test]
+fn test_closure_through_class_scope_alias() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace ev {
+        inline int32_t& last() {
+            static int32_t v = 0;
+            return v;
+        }
+        inline int32_t last_seen() { return last(); }
+        class Listener {
+        public:
+            Listener() {}
+            using Callback = std::function<void(int32_t)>;
+            void on(Callback cb) { cb_ = std::move(cb); }
+            void on_ref(const Callback& cb) { cb_ = cb; }
+            void fire(int32_t v) const {
+                if (cb_) {
+                    cb_(v);
+                }
+            }
+            const Callback& handler() const { return cb_; }
+            Callback copy_handler() const { return cb_; }
+            static Callback recorder() {
+                return [](int32_t v) { last() = v; };
+            }
+        private:
+            Callback cb_;
+        };
+        class Relay {
+        public:
+            Relay() {}
+            void forward(Listener::Callback cb) const { cb(7); }
+        };
+        inline void call_with(Listener::Callback cb, int32_t v) { cb(v); }
+        inline void call_with_ref(const Listener::Callback& cb, int32_t v) { cb(v); }
+        class Sink {
+        public:
+            typedef std::function<void(int16_t)> CallbackType;
+            explicit Sink(const CallbackType& cb) : cb_(cb) {}
+            void fire(int16_t v) const { cb_(v); }
+            static CallbackType recorder() {
+                return [](int16_t v) { last() = v; };
+            }
+        private:
+            CallbackType cb_;
+        };
+        }
+    "};
+    let rs = quote! {
+        use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
+        use std::sync::Arc;
+        let seen = Arc::new(AtomicI32::new(0));
+        let mut listener = ffi::ev::Listener::new().within_unique_ptr();
+        let s = seen.clone();
+        listener.pin_mut().on(move |v| s.store(v, SeqCst));
+        listener.fire(3);
+        assert_eq!(seen.load(SeqCst), 3);
+        listener.handler().call(4).expect("the handler is set");
+        assert_eq!(seen.load(SeqCst), 4);
+        let copied: cxx::UniquePtr<ffi::ev::Listener_Callback> = listener.copy_handler();
+        copied.call(5).expect("the copy is set");
+        assert_eq!(seen.load(SeqCst), 5);
+        let recorder = ffi::ev::Listener::recorder();
+        listener.pin_mut().on_ref(&recorder);
+        listener.fire(6);
+        assert_eq!(ffi::ev::last_seen(), 6);
+        let s = seen.clone();
+        ffi::ev::Relay::new()
+            .within_unique_ptr()
+            .forward(move |v| s.store(v, SeqCst));
+        assert_eq!(seen.load(SeqCst), 7);
+        let s = seen.clone();
+        ffi::ev::call_with(move |v| s.store(v, SeqCst), 8);
+        assert_eq!(seen.load(SeqCst), 8);
+        ffi::ev::call_with_ref(&recorder, 9);
+        assert_eq!(ffi::ev::last_seen(), 9);
+        ffi::ev::call_with_fn(&recorder, 10).expect("the copy does not throw");
+        assert_eq!(ffi::ev::last_seen(), 10);
+        let sink_recorder: cxx::UniquePtr<ffi::ev::Sink_CallbackType> =
+            ffi::ev::Sink::recorder();
+        let sink = ffi::ev::Sink::new(&sink_recorder).within_unique_ptr();
+        sink.fire(12);
+        assert_eq!(ffi::ev::last_seen(), 12);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "ev::Listener",
+            "ev::Relay",
+            "ev::call_with",
+            "ev::call_with_ref",
+            "ev::Sink",
+            "ev::last_seen",
+        ],
+        &[],
+    );
+}
+
+/// Class-scope and namespace-scope aliases of one signature compete for the
+/// function value type's name as namespace-scope ones do, the first declared
+/// winning; the rest still take closures by value. An alias in a class nested
+/// in another works the same.
+#[test]
+fn test_closure_through_class_scope_alias_naming() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace ev {
+        inline int32_t& last() {
+            static int32_t v = 0;
+            return v;
+        }
+        inline int32_t last_seen() { return last(); }
+        class First {
+        public:
+            using Callback = std::function<void(int32_t)>;
+        };
+        using Handler = std::function<void(int32_t)>;
+        inline std::function<void(int32_t)> recorder() {
+            return [](int32_t v) { last() = v; };
+        }
+        using Earlier = std::function<int32_t(int32_t)>;
+        class Second {
+        public:
+            Second() {}
+            using Fn = std::function<int32_t(int32_t)>;
+            int32_t apply(Fn f, int32_t v) const { return f(v); }
+        };
+        class Outer {
+        public:
+            class Inner {
+            public:
+                Inner() {}
+                using Cb = std::function<void(int32_t)>;
+                void on(Cb cb) const { cb(11); }
+            };
+        };
+        }
+    "};
+    let rs = quote! {
+        let recorder: cxx::UniquePtr<ffi::ev::First_Callback> = ffi::ev::recorder();
+        recorder.call(3).expect("the recorder is set");
+        assert_eq!(ffi::ev::last_seen(), 3);
+        let second = ffi::ev::Second::new().within_unique_ptr();
+        assert_eq!(second.apply(|v| v + 1, 4), 5);
+        let inner = ffi::ev::Outer_Inner::new().within_unique_ptr();
+        inner.on(|v| assert_eq!(v, 11));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "ev::First",
+            "ev::recorder",
+            "ev::Second",
+            "ev::Outer_Inner",
+            "ev::last_seen",
+        ],
+        &[],
+    );
+}
+
+/// A private or protected alias, or a public one in a class out of reach,
+/// cannot be named by the C++ autocxx writes: a member taking it is refused,
+/// saying so, and the rest of the class is bound.
+#[test]
+fn test_closure_through_class_scope_alias_out_of_reach() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        class Hidden {
+            using Cb = std::function<void(int32_t)>;
+        public:
+            Hidden() {}
+            void on(Cb cb) const { cb(1); }
+            int32_t answer() const { return 42; }
+        };
+        class Guard {
+            class Secret {
+            public:
+                using Cb = std::function<void(int32_t)>;
+            };
+        protected:
+            using Shielded = std::function<void(int32_t)>;
+        public:
+            Guard() {}
+            void on_secret(Secret::Cb cb) const { cb(1); }
+            void on_shielded(Shielded cb) const { cb(2); }
+            int32_t answer() const { return 43; }
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Hidden::new().within_unique_ptr().answer(), 42);
+        assert_eq!(ffi::Guard::new().within_unique_ptr().answer(), 43);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Hidden", "Guard"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "Hidden_Cb could not be generated because: This type is nested within another \
+             struct/class with protected or private visibility"
+                .to_string(),
+            "Guard_Secret_Cb could not be generated because: This type is nested within \
+             another struct/class with protected or private visibility"
+                .to_string(),
+            "Guard_Shielded could not be generated because: This type is nested within \
+             another struct/class with protected or private visibility"
+                .to_string(),
+            "fn on (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn on_secret (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn on_shielded (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// The same refusal where `std::function` has the shape MSVC's library gives
+/// it: a class template bindgen names, rather than the blob libc++ and
+/// libstdc++ leave. The header declares that shape itself so that it is
+/// reached on every host.
+#[test]
+fn test_closure_through_class_scope_alias_out_of_reach_msvc_shape() {
+    let hdr = indoc! {"
+        namespace std {
+        template <class F> class function {
+        public:
+            function() {}
+        };
+        }
+        class Hidden {
+            using Cb = std::function<void(int)>;
+        public:
+            Hidden() {}
+            void on(Cb cb) const { (void) cb; }
+            int answer() const { return 42; }
+        };
+        class Guard {
+        protected:
+            using Shielded = std::function<void(int)>;
+        public:
+            Guard() {}
+            void on_shielded(Shielded cb) const { (void) cb; }
+            int answer() const { return 43; }
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Hidden::new().within_unique_ptr().answer(), autocxx::c_int(42));
+        assert_eq!(ffi::Guard::new().within_unique_ptr().answer(), autocxx::c_int(43));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Hidden", "Guard"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "Hidden_Cb could not be generated because: This type is nested within another \
+             struct/class with protected or private visibility"
+                .to_string(),
+            "Guard_Shielded could not be generated because: This type is nested within \
+             another struct/class with protected or private visibility"
+                .to_string(),
+            "fn on (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn on_shielded (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// The glue for one signature is per bridge, so two bridges taking closures
 /// of the same signature link.
 #[test]

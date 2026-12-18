@@ -614,6 +614,12 @@ pub struct UnindexedParseCallbackResults {
     virtuals: HashMap<DiscoveredItemId, Virtualness>,
     root_mod: Option<DiscoveredItemId>,
     visibility: HashMap<DiscoveredItemId, Visibility>,
+    /// Every typedef and alias bindgen reported.
+    aliases: HashSet<DiscoveredItemId>,
+    /// The access of each typedef declared private or protected in a class.
+    /// Apart from `visibility`: such a typedef is still bound where only Rust
+    /// names it.
+    alias_visibility: HashMap<DiscoveredItemId, Visibility>,
     special_member_kinds: HashMap<DiscoveredItemId, SpecialMemberKind>,
     method_kinds: HashMap<DiscoveredItemId, MethodKind>,
     alias_templates: HashMap<DiscoveredItemId, AliasTemplateParams>,
@@ -1085,6 +1091,12 @@ impl ParseCallbackResults {
         self.id_by_name(name)
             .and_then(|id| self.results.visibility.get(&id).copied())
             .unwrap_or(Visibility::Public)
+    }
+
+    /// Whether the typedef `name` is declared private or protected in a class.
+    pub(crate) fn is_non_public_alias(&self, name: &QualifiedName) -> bool {
+        self.id_by_name(name)
+            .is_some_and(|id| self.results.alias_visibility.contains_key(&id))
     }
 
     /// What bindgen reported of the `operator=` it declared as `ident` in
@@ -1749,12 +1761,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             }
             DiscoveredItem::Struct { final_name, .. }
             | DiscoveredItem::Enum { final_name, .. }
-            | DiscoveredItem::Union { final_name, .. }
-            | DiscoveredItem::Alias {
-                alias_name: final_name,
-                ..
-            } => {
+            | DiscoveredItem::Union { final_name, .. } => {
                 self.results.borrow_mut().names.insert(id, final_name);
+            }
+            DiscoveredItem::Alias { alias_name, .. } => {
+                let mut results = self.results.borrow_mut();
+                results.names.insert(id, alias_name);
+                results.aliases.insert(id);
             }
             DiscoveredItem::Variable { final_name } => {
                 self.results
@@ -1782,7 +1795,12 @@ impl ParseCallbacks for AutocxxParseCallbacks {
     fn denote_visibility(&self, id: DiscoveredItemId, visibility: Visibility) {
         if !matches!(visibility, Visibility::Public) {
             // Public is the default; no need to record
-            self.results.borrow_mut().visibility.insert(id, visibility);
+            let mut results = self.results.borrow_mut();
+            if results.aliases.contains(&id) {
+                results.alias_visibility.insert(id, visibility);
+            } else {
+                results.visibility.insert(id, visibility);
+            }
         }
     }
 

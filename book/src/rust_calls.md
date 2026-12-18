@@ -414,9 +414,26 @@ button.pin_mut().set_handler(|name| println!("{}", name.to_string_lossy()));
 ```
 
 A `std::function` named through a typedef takes a closure as well when it is
-taken by value. A `const` reference to such a typedef keeps what it had
-before: a binding as a reference to an opaque type on libc++ and libstdc++
-and a refusal on MSVC's library.
+taken by value, whether the `typedef` or `using` alias is declared at
+namespace scope or as a public member of a class:
+
+```cpp
+class Listener {
+public:
+    using Callback = std::function<void(int32_t)>;
+    void on(Callback callback);
+};
+void forward(Listener::Callback callback);
+```
+
+```rust,ignore
+listener.pin_mut().on(|v| println!("got {v}"));
+ffi::forward(|v| println!("got {v}"));
+```
+
+A `const` reference to such a typedef takes a reference to the function value
+type of its signature, as a `const` reference to a namespace-scope typedef
+does.
 
 The parameter is `impl Fn(Args) -> R + Send + Sync + 'static`, so a closure's
 parameters need no annotations and a named `fn` works too. Each argument has
@@ -455,7 +472,7 @@ closure runs on whichever thread C++ calls it on and its thread-local storage
 is that thread's, which may already be gone while the thread or the process
 is shutting down.
 
-Not supported yet, and refused with a note saying which part is the problem:
+Refused, with a note saying which part is the problem:
 
 * an enum which [keeps the checks](cpp_types.md#enums-which-keep-the-checks) -
   a native Rust enum, one over `bool` or `wchar_t`, or one imported from
@@ -469,6 +486,9 @@ Not supported yet, and refused with a note saying which part is the problem:
   `noexcept` and qualified function types;
 * a `std::function` taken by non-`const` reference, by rvalue reference or
   through a pointer, returned by non-`const` reference or read as a field;
+* a `std::function` named through a typedef which C++ declares private or
+  protected in a class, or in a class which is itself out of reach: the C++
+  autocxx writes could not name it;
 * other templates over a function type, such as `std::packaged_task` or a
   `Callback<void(int)>` of your own;
 * a member of an overload set reached through a derived class, which is
@@ -530,11 +550,13 @@ of these:
   ```
 
 * the name of the first typedef of a `std::function` of the same function
-  type the headers declare at namespace scope, such as `using Callback =
+  type the headers declare, such as `using Callback =
   std::function<void(int32_t)>;`. A function returning or taking a
   `Callback` then hands over or takes the same type as one spelling
-  `std::function<void(int32_t)>` out. Another typedef of that signature stays
-  an opaque type which is only referred to, as before;
+  `std::function<void(int32_t)>` out. A typedef declared in a class is named
+  as any type nested in a class is, `Listener_Callback` for
+  `Listener::Callback`. Another typedef of that signature stays an opaque
+  type which is only referred to, as before;
 * its C++ spelling, as other template instantiations autocxx makes are named:
   `std_function_int32_t_int32_t_int32_t_AutocxxConcrete` here.
 

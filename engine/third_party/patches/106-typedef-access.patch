@@ -1,0 +1,77 @@
+Subject: Report the access of a typedef declared in a class
+
+A typedef or alias declared in a class may be private or protected, and
+bindgen generates the same code for it as for a public one: `Type` keeps
+no access for an alias, and the `denote_visibility` callback is told about
+classes, enums and functions only. A consumer which names a nested type in
+C++ of its own - a wrapper taking `Outer::Alias` by reference - writes code
+the compiler rejects as soon as the alias is not public, and has no way to
+know in advance.
+
+Record the access of the typedef's declaration on its `Type`, and report it
+through `denote_visibility` when it is not public, after the alias itself is
+reported as discovered, so that a consumer can tell it from a class's. Types
+other than aliases, and aliases declared outside a class, keep `Public`.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -1192,6 +1192,16 @@ impl CodeGenerator for Type {
+                         ),
+                     }
+                 });
++                let visibility = self.alias_visibility();
++                if !matches!(
++                    visibility,
++                    crate::ir::function::Visibility::Public
++                ) {
++                    let id = DiscoveredItemId::new(item.id().as_usize());
++                    ctx.options().for_each_callback(|cb| {
++                        cb.denote_visibility(id, visibility);
++                    });
++                }
+                 if let TypeKind::TemplateAlias(_, ref params, declared_params) =
+                     *self.kind()
+                 {
+--- a/ir/ty.rs
++++ b/ir/ty.rs
+@@ -49,6 +49,9 @@ pub(crate) struct Type {
+     function_pointer: Option<FunctionPointerFacts>,
+     /// For a pointer to data member, the type as written.
+     data_member_pointer: Option<String>,
++    /// The access of a typedef or alias declared in a class: `Public` for
++    /// one declared elsewhere and for every other type.
++    alias_visibility: Visibility,
+ }
+ 
+ /// What clang says of a pointer or reference to a function, or of a pointer
+@@ -152,6 +155,7 @@ impl Type {
+             is_volatile: false,
+             function_pointer: None,
+             data_member_pointer: None,
++            alias_visibility: Visibility::Public,
+         }
+     }
+ 
+@@ -176,6 +180,12 @@ impl Type {
+         self.data_member_pointer.as_deref()
+     }
+ 
++    /// The access of this typedef or alias where it is declared in a class,
++    /// `Public` otherwise.
++    pub(crate) fn alias_visibility(&self) -> Visibility {
++        self.alias_visibility
++    }
++
+     /// Record that C++ qualified this type `volatile`.
+     ///
+     /// Separate from `new` because only the sites which build a `Type` out of
+@@ -1753,6 +1763,9 @@ impl Type {
+             .with_volatile(is_volatile)
+             .with_function_pointer(function_pointer);
+         ty.data_member_pointer = data_member_pointer;
++        if matches!(ty.kind, TypeKind::Alias(_)) {
++            ty.alias_visibility = Visibility::from(cursor.access_specifier());
++        }
+         // TODO: maybe declaration.canonical()?
+         Ok(ParseResult::New(ty, Some(cursor.canonical())))
+     }
