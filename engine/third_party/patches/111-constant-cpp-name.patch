@@ -1,0 +1,48 @@
+Subject: Report the C++ name of every constant bindgen emits
+
+`ParseCallbacks::denote_cpp_name` reports the original name and module of
+a variable declared as an extern static, and nothing for one bindgen emits
+as a `const`. A constant named after a Rust keyword is emitted under its
+escape, `type` as `type_`, which a constant C++ spells `type_` has too, and
+a consumer cannot tell the two apart.
+
+Report a constant's name and module through the same callback, once for
+each constant emitted and in the order they are emitted, so that the
+callbacks for one module line up with the constants in it. A constant
+whose value cannot be written is not reported. The generated code is
+unchanged.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -974,6 +974,7 @@ impl CodeGenerator for Var {
+                                 #(#attrs)*
+                                 pub const #canonical_ident: &#cstr_ty = #cstr;
+                             });
++                            utils::callback_with_cpp_name(ctx, item, Some(self.name()));
+                         } else {
+                             let bytes =
+                                 proc_macro2::Literal::byte_string(&cstr_bytes);
+@@ -984,6 +985,7 @@ impl CodeGenerator for Var {
+                                     #cstr_ty::from_bytes_with_nul_unchecked(#bytes)
+                                 };
+                             });
++                            utils::callback_with_cpp_name(ctx, item, Some(self.name()));
+                         }
+                     } else {
+                         // TODO: Here we ignore the type we just made up, probably
+@@ -999,6 +1001,7 @@ impl CodeGenerator for Var {
+                             #(#attrs)*
+                             pub const #canonical_ident: &#(#lifetime )*#array_ty = #bytes ;
+                         });
++                        utils::callback_with_cpp_name(ctx, item, Some(self.name()));
+                     }
+                     None
+                 }
+@@ -1030,6 +1033,7 @@ impl CodeGenerator for Var {
+                     #(#attrs)*
+                     pub const #canonical_ident : #ty = #val ;
+                 });
++                utils::callback_with_cpp_name(ctx, item, Some(self.name()));
+             }
+         } else {
+             utils::call_discovered_item_callback(ctx, item, || {
