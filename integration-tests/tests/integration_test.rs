@@ -54811,6 +54811,200 @@ fn test_instantiable_class_template_with_assignment_operators() {
     );
 }
 
+/// Each `operator=` a POD declares is a method, `operator_assign` numbered in
+/// declaration order, which runs the C++ operator rather than copying bytes.
+#[test]
+fn test_pod_assignment_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Pod {
+            fx_Pod() = default;
+            fx_Pod(const fx_Pod&) = default;
+            fx_Pod(fx_Pod&&) = default;
+            fx_Pod& operator=(const fx_Pod& o) {
+                v = o.v;
+                copies = o.copies + 1;
+                return *this;
+            }
+            fx_Pod& operator=(fx_Pod&& o) {
+                v = o.v + 100;
+                copies = o.copies;
+                return *this;
+            }
+            fx_Pod& operator=(uint32_t n) {
+                v = n;
+                return *this;
+            }
+            uint32_t v;
+            uint32_t copies;
+        };
+    "};
+    let rs = quote! {
+        let mut a = ffi::fx_Pod { v: 1, copies: 0 };
+        let b = ffi::fx_Pod { v: 7, copies: 3 };
+        std::pin::Pin::new(&mut a).operator_assign(&b);
+        assert_eq!((a.v, a.copies), (7, 4));
+        std::pin::Pin::new(&mut a).operator_assign1(Box::pin(ffi::fx_Pod { v: 5, copies: 9 }));
+        assert_eq!((a.v, a.copies), (105, 9));
+        std::pin::Pin::new(&mut a).operator_assign2(42);
+        assert_eq!((a.v, a.copies), (42, 9));
+    };
+    run_test("", hdr, rs, &[], &["fx_Pod"]);
+}
+
+/// An opaque class's `operator=` is a method on the pinned object, taking
+/// what C++ declares it with.
+#[test]
+fn test_class_assignment_operators() {
+    let hdr = indoc! {"
+        #include <string>
+        class fx_Text {
+        public:
+            fx_Text& operator=(const std::string& s) {
+                t = s;
+                return *this;
+            }
+            fx_Text& operator=(const fx_Text& o) {
+                t = o.t + \"!\";
+                return *this;
+            }
+            std::string get() const { return t; }
+        private:
+            std::string t;
+        };
+    "};
+    let rs = quote! {
+        let mut a = ffi::fx_Text::new().within_unique_ptr();
+        cxx::let_cxx_string!(s = "hi");
+        a.pin_mut().operator_assign(&s);
+        assert_eq!(a.get().to_str().expect("utf-8"), "hi");
+        let mut b = ffi::fx_Text::new().within_unique_ptr();
+        b.pin_mut().operator_assign1(&a);
+        assert_eq!(b.get().to_str().expect("utf-8"), "hi!");
+    };
+    run_test("", hdr, rs, &["fx_Text"], &[]);
+}
+
+/// Overloads C++ could not tell apart by the argument alone are each called
+/// through a pointer typed with its own signature, and one qualified `&&`,
+/// which only an rvalue may call, is noted rather than bound. Each returns
+/// what C++ returns.
+#[test]
+fn test_assignment_operators_selected_by_exact_signature() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Exact {
+            fx_Exact& operator=(int32_t n) {
+                v = n;
+                return *this;
+            }
+            fx_Exact& operator=(const int32_t& n) {
+                v = n + 10;
+                return *this;
+            }
+            fx_Exact& operator=(int64_t) && { return *this; }
+            int32_t v;
+        };
+    "};
+    let rs = quote! {
+        let mut a = ffi::fx_Exact { v: 0 };
+        assert_eq!(std::pin::Pin::new(&mut a).operator_assign(5).v, 5);
+        std::pin::Pin::new(&mut a).operator_assign1(&7);
+        assert_eq!(a.v, 17);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&[], &["fx_Exact"], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn operator_assign2 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// An `operator=` declared `= default` or `= delete` is not bound and leaves a
+/// note under the name its binding would have had.
+#[test]
+fn test_unbound_assignment_operators_are_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Defaulted {
+            fx_Defaulted& operator=(const fx_Defaulted&) = default;
+            fx_Defaulted& operator=(int32_t) = delete;
+            fx_Defaulted& operator=(uint32_t n) {
+                v = n;
+                return *this;
+            }
+            uint32_t v;
+        };
+    "};
+    let rs = quote! {
+        let mut a = ffi::fx_Defaulted { v: 1 };
+        std::pin::Pin::new(&mut a).operator_assign2(3);
+        assert_eq!(a.v, 3);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&[], &["fx_Defaulted"], None),
+        None,
+        Some(make_string_finder(
+            [
+                "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)",
+                "operator= declared =default",
+                "fn operator_assign1 (_uhoh : autocxx :: BindingGenerationFailure)",
+                "marked =delete",
+            ]
+            .map(String::from)
+            .to_vec(),
+        )),
+        None,
+    );
+}
+
+/// `block_functions!` withholds every `operator=` of a class by its C++ name,
+/// leaving its note, and no C++ autocxx generates refers to one: how to leave
+/// out one C++ declares and never defines.
+#[test]
+fn test_block_functions_withholds_assignment_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Blocked {
+            fx_Blocked& operator=(uint32_t);
+            uint32_t v;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let a = ffi::fx_Blocked { v: 2 };
+            assert_eq!(a.v, 2);
+        },
+        quote! {
+            generate_pod!("fx_Blocked")
+            block_functions!("fx_Blocked::operator=")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(
+                [
+                    "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)",
+                    "block_functions!",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+            Box::new(CppMatcher::new(&[], &["::fx_Blocked::operator="])),
+        ])),
+        None,
+    );
+}
+
 #[test]
 fn test_uniqueptr_moveit() {
     let hdr = indoc! {"
