@@ -132,6 +132,8 @@ impl<'a> ParseForeignMod<'a> {
                                 is_consteval: facts.is_consteval,
                                 is_volatile: facts.is_volatile,
                                 exception_specification: facts.exception_specification,
+                                explicit_object: facts.explicit_object,
+                                default_calling_convention: self.default_calling_convention,
                             },
                         ));
                     }

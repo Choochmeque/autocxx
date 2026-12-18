@@ -69,6 +69,7 @@ pub struct AssignmentOperatorFacts {
     pub(crate) is_consteval: bool,
     pub(crate) is_volatile: bool,
     pub(crate) exception_specification: ExceptionSpecification,
+    pub(crate) explicit_object: bool,
 }
 
 /// The C++ name of every assignment operator.
@@ -1281,6 +1282,7 @@ impl ParseCallbackResults {
             ref_qualifier: self.results.ref_qualifiers.get(&id).copied(),
             is_consteval: self.results.consteval_functions.contains(&id),
             is_volatile: self.results.volatile_members.contains(&id),
+            explicit_object: self.results.explicit_object_members.contains(&id),
             exception_specification: self
                 .results
                 .exception_specifications

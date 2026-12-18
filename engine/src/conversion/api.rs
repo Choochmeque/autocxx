@@ -1813,6 +1813,8 @@ pub struct DeclaredAssignmentOperator {
     pub(crate) is_consteval: bool,
     pub(crate) is_volatile: bool,
     pub(crate) exception_specification: ExceptionSpecification,
+    pub(crate) explicit_object: bool,
+    pub(crate) default_calling_convention: bool,
 }
 
 #[derive(Clone, Copy, Debug)]

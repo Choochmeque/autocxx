@@ -6472,6 +6472,13 @@ impl<'a> FnAnalyzer<'a> {
             )) = &mut synthetic_cpp
             {
                 match &member_signature {
+                    // Refused already, with a reason of their own.
+                    _ if fun.explicit_object || fun.is_volatile => {}
+                    Ok(_) if !fun.default_calling_convention => {
+                        set_ignore_reason(ConvertErrorFromCpp::AssignmentInexact(
+                            "it is declared with a calling convention of its own".to_string(),
+                        ));
+                    }
                     Ok(exact) => *signature = Some(Box::new(exact.clone())),
                     Err(inexact) => set_ignore_reason(ConvertErrorFromCpp::AssignmentInexact(
                         inexact.to_string(),
