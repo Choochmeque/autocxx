@@ -131,6 +131,8 @@ pub enum Derivation {
 pub enum Phase {
     Parse,
     Statics,
+    /// Types made for template instantiations.
+    Types,
     Casts,
     Accessors,
     Functions,
@@ -374,6 +376,16 @@ impl NameIndex {
     #[must_use]
     pub fn is_taken(&self, scope: &Scope, name: &str) -> bool {
         self.entry(scope, name).is_some()
+    }
+
+    /// Each name given in `scope`, with what holds it.
+    pub fn given(&self, scope: &Scope) -> impl Iterator<Item = (&str, &Entry)> {
+        self.scopes.get(scope).into_iter().flat_map(|table| {
+            table
+                .given
+                .iter()
+                .map(|(name, entry)| (name.as_str(), entry))
+        })
     }
 
     /// What holds `name`, or failing that, what reserved it.

@@ -1004,6 +1004,7 @@ impl<'a> FnAnalyzer<'a> {
                 &apis,
                 parse_callback_results,
                 concrete_names,
+                names,
             ),
             bridge_name_tracker: BridgeNameTracker::new(),
             config,

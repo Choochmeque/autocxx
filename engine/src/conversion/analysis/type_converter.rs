@@ -24,6 +24,7 @@ use crate::{
         concrete_probe::ConcreteNames,
         fatal_attr_besides_a_dropped_parameter,
         inner_type_traits::inner_types_required_of_params,
+        name_index::{Kind, NameIndex, Scope},
         parse::{
             cpp_name_parts, identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities,
         },
@@ -472,6 +473,9 @@ pub struct TypeConverter<'a> {
     concrete_names: &'a ConcreteNames,
     /// The identity of each concrete type made under a directive's name.
     directive_identities: HashMap<QualifiedName, InstantiationIdentity>,
+    /// The root items the name index held when this was made, which no
+    /// concrete type made here may take.
+    root_items: HashSet<String>,
 }
 
 /// What [`identity_of`] reads in the type converter: aliases are followed.
@@ -526,10 +530,21 @@ impl<'a> TypeConverter<'a> {
         apis: &ApiVec<A>,
         parse_callback_results: &ParseCallbackResults,
         concrete_names: &'a ConcreteNames,
+        names: &NameIndex,
     ) -> Self
     where
         A::TypedefAnalysis: TypedefTarget,
     {
+        // A root typedef keeps out of the way of the instantiations as
+        // before: one C++ names as autocxx would name its own target is
+        // refused as recursive.
+        let root_typedefs: HashSet<String> = apis
+            .iter()
+            .filter(|api| matches!(api, Api::Typedef { .. }))
+            .map(Api::name)
+            .filter(|name| name.get_namespace().is_empty())
+            .map(|name| name.get_final_item().to_string())
+            .collect();
         let mut me = Self {
             types_found: find_types(apis),
             typedefs: Self::find_typedefs(apis),
@@ -590,6 +605,11 @@ impl<'a> TypeConverter<'a> {
                 .with_namespace_spellings(parse_callback_results.namespace_spellings()),
             concrete_names,
             directive_identities: HashMap::new(),
+            root_items: names
+                .given(&Scope::Items(Namespace::new()))
+                .filter(|(name, entry)| entry.kind != Kind::Note && !root_typedefs.contains(*name))
+                .map(|(name, _)| name.to_string())
+                .collect(),
         };
         me.directive_identities = me
             .concrete_definitions
@@ -2891,10 +2911,11 @@ impl<'a> TypeConverter<'a> {
     ) -> String {
         let synthetic_ident = generated_names::concrete_type(cpp_definition);
         // Ensure we're not duplicating some existing concrete template name,
-        // nor taking a name a directive chose, whichever comes first. If so,
-        // we'll invent a name which is guaranteed to be unique.
+        // nor taking a name a directive chose or an item holds. If so, we'll
+        // invent a name which is guaranteed to be unique.
         let taken = |name: &str| {
             self.concrete_names.is_chosen(name)
+                || self.root_items.contains(name)
                 || self
                     .concrete_templates
                     .values()
@@ -2914,11 +2935,11 @@ impl<'a> TypeConverter<'a> {
                 unreachable!("a concrete! type is registered, never converted")
             }
         };
-        if taken(&retry) {
-            generated_names::concrete_type_hashed(cpp_definition)
-        } else {
-            retry
+        if !taken(&retry) {
+            return retry;
         }
+        let hashed = generated_names::concrete_type_hashed(cpp_definition);
+        crate::conversion::name_index::first_free(&hashed, 0, taken).0
     }
 
     /// The concrete type for the `std::function` C++ spells `cpp_definition`:

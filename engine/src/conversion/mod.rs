@@ -339,6 +339,7 @@ impl<'a> BridgeConverter<'a> {
                     apis,
                     parse_callback_results,
                     &concrete_names,
+                    &mut names,
                 );
                 let apis = concrete_probes
                     .settle(apis, &concrete_names)
@@ -350,9 +351,14 @@ impl<'a> BridgeConverter<'a> {
                 // POD really are POD, and duly mark any dependent types.
                 // This returns a new list of `Api`s, which will be parameterized with
                 // the analysis results.
-                let analyzed_apis =
-                    analyze_pod_apis(apis, self.config, parse_callback_results, &concrete_names)
-                        .map_err(ConvertError::Cpp)?;
+                let analyzed_apis = analyze_pod_apis(
+                    apis,
+                    self.config,
+                    parse_callback_results,
+                    &concrete_names,
+                    &mut names,
+                )
+                .map_err(ConvertError::Cpp)?;
                 Self::dump_apis("pod analysis", &analyzed_apis);
                 // A variable can only be re-exported if its type is one which
                 // we expose exactly as bindgen declared it, which we only know

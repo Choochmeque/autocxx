@@ -30,6 +30,7 @@ use crate::{
         concrete_probe::ConcreteNames,
         convert_error::{ConvertErrorWithContext, ErrorContext},
         error_reporter::convert_apis,
+        name_index::{NameIndex, Phase},
         std_containers::StdContainer,
         type_helpers::unwrap_function_pointer,
         ConvertErrorFromCpp,
@@ -85,9 +86,12 @@ pub fn convert_typedef_targets(
     apis: ApiVec<NullPhase>,
     parse_callback_results: &ParseCallbackResults,
     concrete_names: &ConcreteNames,
+    names: &mut NameIndex,
 ) -> ApiVec<TypedefPhase> {
+    names.forget_items();
+    names.note_items(apis.iter(), Phase::Types);
     let mut type_converter =
-        TypeConverter::new(config, &apis, parse_callback_results, concrete_names);
+        TypeConverter::new(config, &apis, parse_callback_results, concrete_names, names);
     let mut extra_apis = ApiVec::new();
     let mut results = ApiVec::new();
     convert_apis(
