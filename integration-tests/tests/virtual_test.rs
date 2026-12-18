@@ -11,14 +11,36 @@
 use crate::code_checkers::{
     make_checks, make_checks_without_building, make_string_absence_finder, make_string_finder,
 };
-use autocxx_integration_tests::{run_test_ex, run_test_expect_fail_with_errors_ex};
+use autocxx_integration_tests::{
+    make_msvc_warning_scope, run_test_ex, run_test_expect_fail_with_errors_ex, CodeChecker,
+    CodeCheckerFns, TestError,
+};
 use indoc::indoc;
-use quote::quote;
+use quote::{quote, ToTokens};
+
+/// Insists the generated Rust holds `.0` exactly `.1` times.
+struct Occurs(&'static str, usize);
+
+impl CodeCheckerFns for Occurs {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let found = rs.to_token_stream().to_string().matches(self.0).count();
+        if found == self.1 {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "found '{}' {found} times, not {}",
+                self.0, self.1
+            )))
+        }
+    }
+}
 
 /// A class inheriting a pure virtual function from a class template
 /// instantiation, and overriding nothing, is abstract: nothing creates one,
-/// and its note says why. One which overrides the function, directly or in a
-/// class between, is created as usual.
+/// and its note says why. One which overrides the function, itself or in a
+/// class between, is created as usual: an operator, and an override in one
+/// branch of a diamond meeting at the instantiation inherited virtually,
+/// included.
 #[test]
 fn test_pure_virtual_inherited_from_instantiation_is_abstract() {
     let hdr = indoc! {"
@@ -41,6 +63,27 @@ fn test_pure_virtual_inherited_from_instantiation_is_abstract() {
             void take(int32_t) override {}
             int32_t later() const { return 3; }
         };
+        struct PvLeaf : PvDone {
+            PvLeaf() {}
+            int32_t leaf() const { return 4; }
+        };
+        template <class T> struct PvCall {
+            virtual ~PvCall() {}
+            virtual T operator()(T) = 0;
+        };
+        struct PvCalled : PvCall<int32_t> {
+            PvCalled() {}
+            int32_t operator()(int32_t x) override { return x; }
+            int32_t called() const { return 5; }
+        };
+        struct PvSharedLeft : virtual PvBase<int32_t> {
+            void take(int32_t) override {}
+        };
+        struct PvSharedRight : virtual PvBase<int32_t> {};
+        struct PvShared : PvSharedLeft, PvSharedRight {
+            PvShared() {}
+            int32_t shared() const { return 6; }
+        };
     "};
     run_test_ex(
         "",
@@ -48,13 +91,24 @@ fn test_pure_virtual_inherited_from_instantiation_is_abstract() {
         quote! {
             assert_eq!(ffi::PvDone::new().within_unique_ptr().own(), 2);
             assert_eq!(ffi::PvLater::new().within_unique_ptr().later(), 3);
+            assert_eq!(ffi::PvLeaf::new().within_unique_ptr().leaf(), 4);
+            assert_eq!(ffi::PvCalled::new().within_unique_ptr().called(), 5);
+            assert_eq!(ffi::PvShared::new().within_unique_ptr().shared(), 6);
         },
         quote! {
             generate!("PvLeft")
             generate!("PvDone")
             generate!("PvLater")
+            generate!("PvLeaf")
+            generate!("PvCalled")
+            generate!("PvSharedLeft")
+            generate!("PvSharedRight")
+            generate!("PvShared")
         },
-        None,
+        // cl reports `C4250: 'PvShared': inherits 'PvSharedLeft::take' via
+        // dominance`, which is the override through a shared base this test
+        // asserts settles the pure virtual.
+        make_msvc_warning_scope(&[4250]),
         Some(make_checks(vec![make_string_finder(vec![
             "It inherits the pure virtual function `take` from `PvBase<int>`".to_string(),
         ])])),
@@ -185,5 +239,260 @@ fn test_member_of_shared_virtual_base_is_bound_on_diamond() {
         None,
         None,
         None,
+    );
+}
+
+/// The trait a Rust subclass implements says which virtual methods it has no
+/// items for because none may be overridden: one declared `final`, here or in
+/// a base, and an operator.
+#[test]
+fn test_subclass_trait_notes_virtuals_it_cannot_override() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct FnBase {
+            virtual ~FnBase() {}
+            virtual int32_t a() const { return 1; }
+            virtual int32_t b() const final { return 2; }
+            virtual bool operator==(const FnBase&) const { return true; }
+            virtual int32_t operator()(int32_t x) const { return x; }
+            virtual operator int32_t() const { return 5; }
+        };
+        struct FnMid : FnBase {
+            int32_t a() const override final { return 3; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::FnMid::new().within_unique_ptr().b(), 2);
+        },
+        quote! {
+            generate!("FnBase")
+            generate!("FnMid")
+            subclass!("FnBase", FnSubBase)
+            subclass!("FnMid", FnSubMid)
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "Virtual methods of `FnBase` which a Rust subclass cannot override".to_string(),
+            "* `b`: This method is declared final".to_string(),
+            "autocxx does not let a Rust subclass override a comparison operator".to_string(),
+            "autocxx does not let a Rust subclass override a call operator".to_string(),
+            "autocxx does not let a Rust subclass override a conversion operator".to_string(),
+            "Virtual methods of `FnMid` which a Rust subclass cannot override".to_string(),
+            "* `a`: This method is declared final".to_string(),
+            "* `b`: It is declared by FnBase, a base of the superclass, as final".to_string(),
+        ])])),
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct FnSubBase;
+            impl ffi::FnBase_methods for FnSubBase {}
+            #[subclass]
+            #[derive(Default)]
+            pub struct FnSubMid;
+            impl ffi::FnMid_methods for FnSubMid {}
+        }),
+    );
+}
+
+/// The trait a Rust subclass implements says which virtual methods the
+/// superclass inherits from a class template instantiation, which it has no
+/// items for.
+#[test]
+fn test_subclass_trait_notes_virtuals_of_instantiation_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct TvBase {
+            virtual ~TvBase() {}
+            virtual int32_t get(T) const { return 1; }
+        };
+        struct TvDerived : TvBase<int32_t> {
+            TvDerived() {}
+            int32_t own() const { return 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::TvDerived::new().within_unique_ptr().own(), 2);
+        },
+        quote! {
+            generate!("TvDerived")
+            subclass!("TvDerived", TvSub)
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "* `get`: It is declared by TvBase<int>, a class template instantiation the superclass inherits from".to_string(),
+        ])])),
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct TvSub;
+            impl ffi::TvDerived_methods for TvSub {}
+        }),
+    );
+}
+
+/// `override_inherited!` naming a virtual method inherited from a class
+/// template instantiation is refused saying so.
+#[test]
+fn test_override_inherited_of_instantiation_virtual_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct OtBase {
+            virtual ~OtBase() {}
+            virtual int32_t get(T) const { return 1; }
+        };
+        struct OtDerived : OtBase<int32_t> {
+            OtDerived() {}
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("OtDerived")
+            subclass!("OtDerived", OtSub)
+            override_inherited!("OtDerived", "get")
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct OtSub;
+            impl ffi::OtDerived_methods for OtSub {}
+        }),
+        &[
+            "OverrideOfInstantiationVirtual",
+            "It is declared by OtBase<int>, a class template instantiation the superclass inherits from",
+        ],
+    );
+}
+
+/// A subclass of a class left abstract by a pure virtual of a class template
+/// instantiation among its bases is refused, saying so.
+#[test]
+fn test_subclass_of_class_abstract_through_instantiation_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct PaBase {
+            virtual ~PaBase() {}
+            virtual void take(T) = 0;
+        };
+        struct PaDerived : PaBase<int32_t> {
+            PaDerived() {}
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("PaDerived")
+            subclass!("PaDerived", PaSub)
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct PaSub;
+            impl ffi::PaDerived_methods for PaSub {}
+        }),
+        &[
+            "SubclassCannotOverridePureVirtual",
+            "It is declared by PaBase<int>, a class template instantiation the superclass inherits from",
+        ],
+    );
+}
+
+/// A class holding two subobjects of a base, reached through two paths with
+/// no virtual base between or through one virtual and one non-virtual path,
+/// inherits none of its members, and says why.
+#[test]
+fn test_member_of_base_reached_twice_is_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct TwTop {
+            int32_t v() const { return 7; }
+        };
+        struct TwLeft : TwTop { int32_t l = 2; };
+        struct TwRight : TwTop { int32_t r = 3; };
+        struct TwBottom : TwLeft, TwRight { int32_t d = 4; };
+        struct TwShared : virtual TwTop { int32_t s = 5; };
+        struct TwMixed : TwShared, TwLeft { int32_t m = 6; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let bottom = ffi::TwBottom::new().within_unique_ptr();
+            let left: &ffi::TwLeft = bottom.as_ref().expect("bottom").as_ref();
+            let top: &ffi::TwTop = left.as_ref();
+            assert_eq!(top.v(), 7);
+        },
+        quote! {
+            generate!("TwTop")
+            generate!("TwLeft")
+            generate!("TwRight")
+            generate!("TwBottom")
+            generate!("TwShared")
+            generate!("TwMixed")
+        },
+        None,
+        Some(make_checks(vec![Box::new(Occurs(
+            "The class holds more than one TwTop base subobject, reached through different paths",
+            2,
+        )) as CodeChecker])),
+        None,
+    );
+}
+
+/// A class redeclaring pure a pure virtual it inherits from a class template
+/// instantiation can be subclassed: the override settles both.
+#[test]
+fn test_subclass_of_class_redeclaring_instantiation_pure_virtual() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct RpBase {
+            virtual ~RpBase() {}
+            virtual int32_t take(T) const = 0;
+        };
+        struct RpAgain : RpBase<int32_t> {
+            RpAgain() {}
+            int32_t take(int32_t) const override = 0;
+        };
+        inline int32_t rp_call(const RpAgain& a) { return a.take(3); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sub = RpSub::default_rust_owned();
+            assert_eq!(ffi::rp_call(sub.borrow().as_ref()), 4);
+        },
+        quote! {
+            generate!("RpAgain")
+            generate!("rp_call")
+            subclass!("RpAgain", RpSub)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct RpSub;
+            impl ffi::RpAgain_methods for RpSub {
+                fn take(&self, x: i32) -> i32 {
+                    x + 1
+                }
+            }
+        }),
     );
 }

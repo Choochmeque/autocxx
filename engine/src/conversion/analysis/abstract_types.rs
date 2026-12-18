@@ -20,7 +20,6 @@ use super::{
     },
     pod::PodAnalysis,
 };
-use crate::known_types::{known_types, CxxGenericType};
 use crate::{
     conversion::{
         analysis::{
@@ -34,8 +33,13 @@ use crate::{
         type_helpers::find_in_paths,
         ConvertErrorFromCpp, CppEffectiveName,
     },
+    cpp_operators::CppOperator,
+    known_types::{known_types, CxxGenericType},
     minisyn::FnArg,
-    parse_callbacks::{CppOriginalName, ParseCallbackResults},
+    parse_callbacks::{
+        CppOriginalName, ParseCallbackResults, TemplateMemberFunction, TemplateMemberOperator,
+        CALL_OPERATOR,
+    },
 };
 use crate::{
     conversion::{api::Api, apivec::ApiVec},
@@ -115,41 +119,95 @@ struct PureVirtual {
     signature: Signature,
 }
 
-/// A pure virtual function of a class template, reached through an
-/// instantiation of the template among a class's bases.
+/// A virtual function of a class template, reached through an instantiation
+/// of the template among a class's bases.
 ///
 /// Its parameters may name the template's own, which nothing here can
-/// substitute, so a definition settles it by name, receiver constness and
-/// number of parameters. An operator, or a member with an explicit object
-/// parameter, is never taken as settled.
+/// substitute, so a declaration settles it by name, receiver constness and
+/// number of parameters; a conversion function by its target type. One with an
+/// explicit object parameter, or a conversion function whose target libclang
+/// did not spell, is never taken as settled.
 #[derive(Hash, PartialEq, Eq, Clone, Debug)]
-pub struct InstantiationPureVirtual {
+pub struct InstantiationVirtual {
     /// The base, as C++ spells it.
     pub(crate) base: String,
     /// The C++ name of the function.
     pub(crate) method: String,
+    settled_by: SettledBy,
     constness: ReceiverMutability,
     arity: usize,
-    matchable: bool,
+    pure: bool,
+    /// Whether the base is inherited virtually, so that an override anywhere
+    /// settles it for every class sharing the base.
+    shared: bool,
 }
 
-impl InstantiationPureVirtual {
-    fn settled_by(&self, definition: &Signature) -> bool {
-        self.matchable
-            && definition.conversion_to.is_none()
-            && definition.name.to_string_for_cpp_generation() == self.method
-            && definition.constness == self.constness
-            && definition.args.len() == self.arity
+/// What a declaration overriding an [`InstantiationVirtual`] is recognised by.
+#[derive(Hash, PartialEq, Eq, Clone, Debug)]
+enum SettledBy {
+    /// The name, as [`Signature`] has it.
+    Name(String),
+    /// The canonical target type of a conversion function.
+    ConversionTo(String),
+    Nothing,
+}
+
+impl InstantiationVirtual {
+    fn settled_by(&self, declaration: &Signature) -> bool {
+        let named = match &self.settled_by {
+            SettledBy::Name(name) => {
+                declaration.conversion_to.is_none()
+                    && declaration.name.to_string_for_cpp_generation() == name
+            }
+            SettledBy::ConversionTo(target) => declaration.conversion_to.as_ref() == Some(target),
+            SettledBy::Nothing => false,
+        };
+        named && declaration.constness == self.constness && declaration.args.len() == self.arity
     }
 }
 
-/// The pure virtual functions `class` takes from the class template
-/// instantiations among its bases, where each is instantiated from the primary
-/// template, whose members are the ones bindgen reports.
-fn instantiation_pure_virtuals(
+/// How a declaration overriding `member` is recognised, with what C++ calls
+/// the member.
+fn recognised_by(member: &TemplateMemberFunction) -> (SettledBy, String) {
+    let named = |name: &str| (SettledBy::Name(name.to_string()), name.to_string());
+    match &member.operator {
+        _ if member.explicit_object => (SettledBy::Nothing, member.name.clone()),
+        None => named(&member.name),
+        Some(TemplateMemberOperator::Call) => named(CALL_OPERATOR),
+        Some(TemplateMemberOperator::Comparison(operator)) => {
+            named(CppOperator::Comparison(*operator).cpp_name())
+        }
+        Some(TemplateMemberOperator::Overloaded(operator)) => {
+            named(CppOperator::Overloaded(*operator).cpp_name())
+        }
+        Some(TemplateMemberOperator::Conversion {
+            target_type,
+            canonical_target_type,
+        }) => {
+            let spelled = target_type
+                .as_ref()
+                .or(canonical_target_type.as_ref())
+                .map_or_else(
+                    || member.name.clone(),
+                    |target| format!("operator {target}"),
+                );
+            (
+                canonical_target_type
+                    .clone()
+                    .map_or(SettledBy::Nothing, SettledBy::ConversionTo),
+                spelled,
+            )
+        }
+    }
+}
+
+/// The virtual functions `class` takes from the class template instantiations
+/// among its bases, where each is instantiated from the primary template, whose
+/// members are the ones bindgen reports.
+fn instantiation_virtuals(
     parse_callback_results: &ParseCallbackResults,
     class: &QualifiedName,
-) -> Vec<InstantiationPureVirtual> {
+) -> Vec<InstantiationVirtual> {
     let Some(reported) = parse_callback_results.get_bases(class) else {
         return Vec::new();
     };
@@ -166,19 +224,25 @@ fn instantiation_pure_virtuals(
             parse_callback_results
                 .template_member_functions(template)
                 .iter()
-                .filter(|member| {
-                    matches!(member.kind, CppMethodKind::Virtual { pure_virtual: true })
+                .filter_map(|member| match member.kind {
+                    CppMethodKind::Virtual { pure_virtual } => Some((member, pure_virtual)),
+                    _ => None,
                 })
-                .map(move |member| InstantiationPureVirtual {
-                    base: spelling.clone(),
-                    method: member.name.clone(),
-                    constness: if member.is_const {
-                        ReceiverMutability::Const
-                    } else {
-                        ReceiverMutability::Mutable
-                    },
-                    arity: member.parameter_names.len(),
-                    matchable: member.operator.is_none() && !member.explicit_object,
+                .map(move |(member, pure)| {
+                    let (settled_by, method) = recognised_by(member);
+                    InstantiationVirtual {
+                        base: spelling.clone(),
+                        method,
+                        settled_by,
+                        constness: if member.is_const {
+                            ReceiverMutability::Const
+                        } else {
+                            ReceiverMutability::Mutable
+                        },
+                        arity: member.parameter_names.len(),
+                        pure,
+                        shared: base.is_virtual,
+                    }
                 })
         })
         .collect()
@@ -275,14 +339,60 @@ pub fn mark_types_abstract(
         overrides_through_virtual_base: HashSet<PureVirtual>,
         /// Pure virtuals with no overrider found, reached through a class
         /// template instantiation among the bases of this class or of a base.
-        undefined_through_instantiation: HashSet<InstantiationPureVirtual>,
+        undefined_through_instantiation: HashSet<InstantiationVirtual>,
+        /// The same for the virtual functions which are not pure.
+        implemented_through_instantiation: HashSet<InstantiationVirtual>,
+        /// Those of either reached through a base inherited virtually which
+        /// this class or a base overrides, for every class sharing that base.
+        overridden_through_instantiation: HashSet<InstantiationVirtual>,
+    }
+    impl ClassAbstractState {
+        /// Drops the virtual functions reached through an instantiation which
+        /// `class`, whose state this is, or a class sharing their base
+        /// overrides. A declaration settles one, pure or not: a pure one
+        /// carries the obligation on as the class's own.
+        fn settle_instantiation_virtuals(&mut self, class: &QualifiedName) {
+            let declared: Vec<&Signature> = self
+                .defined
+                .iter()
+                .chain(
+                    self.undefined
+                        .iter()
+                        .filter(|pure| pure.declared_by == *class)
+                        .map(|pure| &pure.signature),
+                )
+                .collect();
+            let mut overridden = Vec::new();
+            for through in [
+                &mut self.undefined_through_instantiation,
+                &mut self.implemented_through_instantiation,
+            ] {
+                through.retain(|virtual_function| {
+                    let settled = declared
+                        .iter()
+                        .any(|declaration| virtual_function.settled_by(declaration));
+                    if settled && virtual_function.shared {
+                        overridden.push(virtual_function.clone());
+                    }
+                    !settled
+                });
+            }
+            self.overridden_through_instantiation.extend(overridden);
+            let overridden = &self.overridden_through_instantiation;
+            for through in [
+                &mut self.undefined_through_instantiation,
+                &mut self.implemented_through_instantiation,
+            ] {
+                through.retain(|virtual_function| !overridden.contains(virtual_function));
+            }
+        }
     }
     let typedef_targets = typedef_targets(&apis);
     let mut class_states: HashMap<QualifiedName, ClassAbstractState> = HashMap::new();
     let mut abstract_classes = HashSet::new();
     let mut pure_virtual_destructors: HashSet<QualifiedName> = HashSet::new();
     let mut virtual_destructors: HashSet<QualifiedName> = HashSet::new();
-    let mut abstract_through_instantiation: HashMap<QualifiedName, InstantiationPureVirtual> =
+    let mut abstract_through_instantiation: HashMap<QualifiedName, InstantiationVirtual> =
         HashMap::new();
 
     for api in apis.iter() {
@@ -435,12 +545,14 @@ pub fn mark_types_abstract(
             // resolve virtuals for a class: start with new pure virtuals in this class
             let mut self_cs = class_states.get(&name.name).cloned().unwrap_or_default();
             if *has_unnamed_base {
-                self_cs
-                    .undefined_through_instantiation
-                    .extend(instantiation_pure_virtuals(
-                        parse_callback_results,
-                        &name.name,
-                    ));
+                for virtual_function in instantiation_virtuals(parse_callback_results, &name.name) {
+                    if virtual_function.pure {
+                        &mut self_cs.undefined_through_instantiation
+                    } else {
+                        &mut self_cs.implemented_through_instantiation
+                    }
+                    .insert(virtual_function);
+                }
             }
 
             // then add pure virtuals of bases
@@ -470,6 +582,12 @@ pub fn mark_types_abstract(
                     self_cs
                         .undefined_through_instantiation
                         .extend(base_cs.undefined_through_instantiation.iter().cloned());
+                    self_cs
+                        .implemented_through_instantiation
+                        .extend(base_cs.implemented_through_instantiation.iter().cloned());
+                    self_cs
+                        .overridden_through_instantiation
+                        .extend(base_cs.overridden_through_instantiation.iter().cloned());
                 }
             }
 
@@ -495,9 +613,7 @@ pub fn mark_types_abstract(
             self_cs
                 .undefined_through_virtual_base
                 .retain(|und| !self_cs.overrides_through_virtual_base.contains(und));
-            self_cs
-                .undefined_through_instantiation
-                .retain(|und| !self_cs.defined.iter().any(|def| und.settled_by(def)));
+            self_cs.settle_instantiation_virtuals(&name.name);
 
             // if there are undefined functions, mark as virtual
             //
@@ -602,6 +718,35 @@ pub fn mark_types_abstract(
                             .filter(|pure| pure.declared_by != superclass)
                             .find(|pure| !overridden(pure))
                     });
+                    let through_instantiation = class_states.get(&superclass);
+                    if let Some(state) = through_instantiation {
+                        analysis.virtuals_not_overridable.extend(
+                            state.implemented_through_instantiation.iter().map(
+                                |virtual_function| {
+                                    (
+                                        virtual_function.method.clone(),
+                                        ConvertErrorFromCpp::OverrideOfInstantiationVirtual(
+                                            virtual_function.base.clone(),
+                                        ),
+                                    )
+                                },
+                            ),
+                        );
+                    }
+                    let pure_through_instantiation = through_instantiation
+                        .and_then(|state| state.undefined_through_instantiation.first());
+                    if let (None, None, Some(pure)) = (
+                        &analysis.unoverridable_pure_virtual,
+                        inherited,
+                        pure_through_instantiation,
+                    ) {
+                        analysis.unoverridable_pure_virtual = Some(UnoverridablePureVirtual {
+                            method: pure.method.clone(),
+                            err: ConvertErrorFromCpp::OverrideOfInstantiationVirtual(
+                                pure.base.clone(),
+                            ),
+                        });
+                    }
                     if let (None, Some(pure)) = (&analysis.unoverridable_pure_virtual, inherited) {
                         let method = pure
                             .signature

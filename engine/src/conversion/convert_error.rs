@@ -347,6 +347,8 @@ pub enum ConvertErrorFromCpp {
     OverrideInheritedFinal(String),
     #[error("C++ name lookup in the superclass does not find one declaration of it: two of its bases declare the name, or a base is a template instantiation autocxx cannot see into. An override could not say which it overrides.")]
     OverrideInheritedAmbiguous,
+    #[error("It is declared by {0}, a class template instantiation the superclass inherits from, and autocxx does not let a Rust subclass override what a class inherits from one: bindgen reports the class template's members, not the instantiation's, so autocxx cannot write the signature such an override would have.")]
+    OverrideOfInstantiationVirtual(String),
     #[error("C++ name lookup finds it through a private using-declaration in {0}, which a subclass cannot call it through.")]
     OverrideInheritedPrivateUsing(String),
     #[error("No override of it could be generated.")]
@@ -702,6 +704,8 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("autocxx cannot write the type this conversion operator converts to, {0}, in the C++ it generates: a pointer or reference to a function or an array, or a type in an unnamed namespace, cannot follow `operator` in a name qualified from the global namespace.")]
     ConversionTargetNotSpellable(String),
+    #[error("The class holds more than one {base} base subobject, reached through different paths, and {base} declares this member, so C++ finds a call of it on the class ambiguous. Call it on a reference to {base} reached through one of the paths instead.")]
+    InheritedFromSeveralSubobjects { base: String },
     #[error("The base class {base} declares a conversion operator to {target}, which autocxx binds on {base} and not on a class deriving from it. A const one is reachable through the AsRef impl which hands you a reference to {base}, where that base is generated too; for another, bind a C++ function of your own which takes the deriving class and converts it there.")]
     InheritedConversionOperator { base: String, target: String },
     #[error("autocxx does not let a Rust subclass override a conversion operator: the C++ peer class would have to declare it under its C++ name, `operator` and a type, which autocxx does not write. The subclass gets no override for it, and the superclass's own implementation stands where it has one.")]

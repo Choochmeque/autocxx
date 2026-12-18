@@ -147,6 +147,9 @@ struct SuperclassTraitContents {
     /// Whether some Rust subclass of it is `sync`, which takes the
     /// `_sync_methods` and `_sync_supers` traits as well.
     has_sync_subclass: bool,
+    /// The Rust names of the virtual methods no Rust subclass may override,
+    /// each with why.
+    not_overridable: Vec<(String, String)>,
 }
 
 /// The Rust names of the methods which codegen will really emit, grouped by
@@ -1570,6 +1573,13 @@ impl<'a> RsCodeGenerator<'a> {
                         for method in &analysis.inherited_virtuals_left_out {
                             if !contents.inherited_left_out.contains(method) {
                                 contents.inherited_left_out.push(method.clone());
+                            }
+                        }
+                        for (method, err) in &analysis.virtuals_not_overridable {
+                            if !contents.not_overridable.iter().any(|(m, _)| m == method) {
+                                contents
+                                    .not_overridable
+                                    .push((method.clone(), err.to_string()));
                             }
                         }
                     }
@@ -4375,7 +4385,8 @@ impl<'a> RsCodeGenerator<'a> {
             .unzip();
         let supers: Vec<_> = supers.into_iter().flatten().collect();
         let methods_name = SubclassName::methods_trait_name(name, sync).get_final_ident();
-        let docs = Self::inherited_left_out_docs(name, &contents.inherited_left_out);
+        let mut docs = Self::inherited_left_out_docs(name, &contents.inherited_left_out);
+        docs.extend(Self::not_overridable_docs(name, &contents.not_overridable));
         if supers.is_empty() {
             output_mod_items.push(parse_quote! {
                 #(#docs)*
@@ -4417,6 +4428,30 @@ impl<'a> RsCodeGenerator<'a> {
         .chain(methods.iter().map(|method| {
             format!(" * `{method}`: `override_inherited!(\"{superclass}\", \"{method}\")`")
         }))
+        .map(|line| parse_quote! { #[doc = #line] })
+        .collect()
+    }
+
+    /// The documentation of a superclass's `_methods` trait naming the
+    /// virtual methods it has no items for because no Rust subclass may
+    /// override them, each with why. None where there are none.
+    fn not_overridable_docs(
+        superclass: &QualifiedName,
+        methods: &[(String, String)],
+    ) -> Vec<Attribute> {
+        if methods.is_empty() {
+            return Vec::new();
+        }
+        let superclass = superclass.to_cpp_name();
+        std::iter::once(format!(
+            " Virtual methods of `{superclass}` which a Rust subclass cannot override, so which stay C++'s:"
+        ))
+        .chain(std::iter::once(String::new()))
+        .chain(
+            methods
+                .iter()
+                .map(|(method, why)| format!(" * `{method}`: {why}")),
+        )
         .map(|line| parse_quote! { #[doc = #line] })
         .collect()
     }
