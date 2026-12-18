@@ -49,3 +49,63 @@ fn test_function_through_alias_template_with_non_type_parameter_is_refused() {
         &["ClassTemplateWithoutArguments"],
     );
 }
+
+/// `instantiable!` naming an instantiation which first appears in a function
+/// signature is an error which names the typedef that makes it work.
+#[test]
+fn test_instantiable_on_instantiation_first_in_a_signature_is_an_error() {
+    let hdr = indoc! {"
+        template <class T> struct TcW {
+            TcW() : v(0) {}
+            T get() const { return v; }
+            T v;
+        };
+        inline TcW<int>& tc_r1() { static TcW<int> w; return w; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("tc_r1")
+            instantiable!("TcW<int>")
+        },
+        None,
+        &[
+            "first appears in a function signature",
+            "typedef TcW<int> MyInstantiation;",
+        ],
+    );
+}
+
+/// The typedef that error names gives the instantiation its constructor and
+/// members, the signature spelling it directly.
+#[test]
+fn test_instantiable_through_typedef_reaches_instantiation_in_a_signature() {
+    let hdr = indoc! {"
+        template <class T> struct TcV {
+            TcV() : v(4) {}
+            int value() const { return 4; }
+            T v;
+        };
+        typedef TcV<int> TcVI;
+        inline TcV<int>& tc_r2() { static TcV<int> w; return w; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let made = ffi::TcVI::new();
+            assert_eq!(made.value(), autocxx::c_int(4));
+            assert_eq!(unsafe { ffi::tc_r2() }.value(), autocxx::c_int(4));
+        },
+        quote! {
+            generate!("TcVI")
+            generate!("tc_r2")
+            instantiable!("TcVI")
+        },
+        None,
+        None,
+        None,
+    );
+}

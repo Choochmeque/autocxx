@@ -406,6 +406,9 @@ struct ConcreteInstantiation<'a> {
 #[derive(Default)]
 struct InstantiableVerdicts {
     instantiable: HashSet<QualifiedName>,
+    /// Each of `instantiable`, with the spelling a directive named it by and
+    /// its C++ expression.
+    requests: Vec<(QualifiedName, String, String)>,
     /// Each instantiation a directive named which is [`Applies::Inert`].
     inert: HashSet<QualifiedName>,
     /// Each instantiation a directive named which it cannot apply to, with
@@ -460,7 +463,9 @@ pub fn inert_instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = Type
 }
 
 /// Refuse an `instantiable!` directive naming an instantiation it can do
-/// nothing for, other than one [`Applies::Inert`] by design.
+/// nothing for, other than one [`Applies::Inert`] by design, and one naming
+/// an instantiation which first appeared after `before_functions`, the
+/// directive's verdicts as function analysis began, was taken.
 ///
 /// # Errors
 ///
@@ -470,14 +475,24 @@ pub fn confirm_instantiable_directives_apply<
 >(
     apis: &ApiVec<P>,
     config: &IncludeCppConfig,
+    before_functions: &HashSet<QualifiedName>,
 ) -> Result<(), ConvertErrorFromCpp> {
-    match instantiable_verdicts(apis, config)
-        .refused
-        .into_iter()
-        .next()
-    {
-        Some((request, cpp_definition)) => Err(
+    let verdicts = instantiable_verdicts(apis, config);
+    if let Some((request, cpp_definition)) = verdicts.refused.into_iter().next() {
+        return Err(
             ConvertErrorFromCpp::InstantiableDirectiveOnCompletedSpecialization {
+                request,
+                cpp_definition,
+            },
+        );
+    }
+    match verdicts
+        .requests
+        .into_iter()
+        .find(|(target, ..)| !before_functions.contains(target))
+    {
+        Some((_, request, cpp_definition)) => Err(
+            ConvertErrorFromCpp::InstantiableDirectiveOnSignatureInstantiation {
                 request,
                 cpp_definition,
             },
@@ -577,6 +592,11 @@ fn instantiable_verdicts<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
             match instantiation.applies {
                 Applies::Yes => {
                     verdicts.instantiable.insert(target.clone());
+                    verdicts.requests.push((
+                        target.clone(),
+                        request,
+                        instantiation.cpp_definition.to_string(),
+                    ));
                 }
                 Applies::Inert => {
                     verdicts.inert.insert(target.clone());
@@ -620,6 +640,9 @@ fn instantiable_verdicts<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
         }
     }
     verdicts.instantiable.retain(|name| !blocked.contains(name));
+    verdicts
+        .requests
+        .retain(|(name, ..)| !blocked.contains(name));
     verdicts
 }
 
