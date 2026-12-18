@@ -6,7 +6,8 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Items whose names coincide with names bindgen uses for something else.
+//! Items whose names coincide with names bindgen uses for something else:
+//! helper methods and base-class fields.
 
 use autocxx_integration_tests::{
     directives_from_lists, make_msvc_warning_scope, run_test, run_test_ex, BuilderModifier,
@@ -215,5 +216,68 @@ fn test_method_beside_bitfield_helpers_stays_a_method() {
         },
         &["get", "Bits"],
         &[],
+    );
+}
+
+const INNER: &str = indoc! {"
+    struct Inner { int a; };
+"};
+
+/// A member whose name only starts like bindgen's base-class fields.
+#[test]
+fn test_member_named_like_a_base_field_keeps_its_type() {
+    let hdr = format!(
+        "{INNER}struct S {{ Inner _baseline; int y; }};\n\
+         inline int read(const S& s) {{ return s._baseline.a + s.y; }}\n"
+    );
+    run_test(
+        "",
+        &hdr,
+        quote! {
+            let s = ffi::S { _baseline: ffi::Inner { a: 1 }, y: 2 };
+            assert_eq!(ffi::read(&s), autocxx::c_int(3));
+        },
+        &["read"],
+        &["S"],
+    );
+}
+
+/// Members C++ itself names exactly as bindgen names base-class fields, in a
+/// class with no bases.
+#[test]
+fn test_members_named_as_base_fields_keep_their_type() {
+    let hdr = format!(
+        "{INNER}struct S {{ Inner _base; Inner _base_1; int y; }};\n\
+         inline int read(const S& s) {{ return s._base.a + s._base_1.a + s.y; }}\n"
+    );
+    run_test(
+        "",
+        &hdr,
+        quote! {
+            let s = ffi::S { _base: ffi::Inner { a: 1 }, _base_1: ffi::Inner { a: 2 }, y: 4 };
+            assert_eq!(ffi::read(&s), autocxx::c_int(7));
+        },
+        &["read"],
+        &["S"],
+    );
+}
+
+/// A real base beside a member named like a later base's field.
+#[test]
+fn test_base_and_member_named_as_base_field() {
+    let hdr = format!(
+        "{INNER}struct B {{ int b; }};\n\
+         struct D : B {{ Inner _base_1; int y; }};\n\
+         inline int read(const D& d) {{ return d.b + d._base_1.a + d.y; }}\n"
+    );
+    run_test(
+        "",
+        &hdr,
+        quote! {
+            let d = ffi::D { _base: ffi::B { b: 1 }, _base_1: ffi::Inner { a: 2 }, y: 4 };
+            assert_eq!(ffi::read(&d), autocxx::c_int(7));
+        },
+        &["read"],
+        &["D", "B"],
     );
 }

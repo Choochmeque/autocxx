@@ -401,6 +401,7 @@ fn analyze_struct(
         type_converter,
         name.name.get_namespace(),
         &details.item,
+        data_members,
         extra_apis,
     );
     add_reported_field_facts(&mut field_info, data_members);
@@ -485,17 +486,22 @@ struct FieldFacts {
 }
 
 /// Whether bindgen's field `f` stands for a data member, rather than a base
-/// class or padding.
-fn is_member(f: &syn::Field) -> bool {
-    !f.ident.as_ref().is_some_and(|id| {
-        id.to_string().starts_with("_base") || id.to_string().starts_with("__bindgen_padding")
-    })
+/// class (see [`is_base_field`]) or padding.
+fn is_member(f: &syn::Field, data_members: &[DataMember]) -> bool {
+    let Some(name) = f.ident.as_ref().map(ToString::to_string) else {
+        return true;
+    };
+    if name.starts_with("__bindgen_padding") {
+        return false;
+    }
+    !is_base_field(&name, data_members)
 }
 
 fn get_struct_field_types(
     type_converter: &mut TypeConverter,
     ns: &Namespace,
     s: &ItemStruct,
+    data_members: &[DataMember],
     extra_apis: &mut ApiVec<NullPhase>,
 ) -> FieldFacts {
     let mut facts = FieldFacts {
@@ -522,7 +528,7 @@ fn get_struct_field_types(
                 // Only those: an `_address` byte, a vtable pointer and an
                 // opaque blob are recorded here, and `bindgen_opaque_data`
                 // below is read off the blob's entry.
-                if is_member(f) {
+                if is_member(f, data_members) {
                     facts.deps.extend(r.types_encountered);
                     if let Type::Path(typ) = array_element_type(&r.ty) {
                         // Later analyses need to know about the field
@@ -564,7 +570,7 @@ fn get_struct_field_types(
                 }
             }
             Err(e) => {
-                if is_member(f) {
+                if is_member(f, data_members) {
                     facts.unconverted.push(FieldInfo {
                         name: f.ident.as_ref().map(std::string::ToString::to_string),
                         ty: f.ty.clone(),
@@ -650,9 +656,7 @@ fn add_reported_field_facts(field_info: &mut [FieldInfo], data_members: &[DataMe
 /// both ways is described by the report, which knows the C++ access specifier
 /// rather than guessing it from the field's Rust visibility.
 ///
-/// A base field is one bindgen names as it names them (see
-/// [`is_base_field_name`]) and did not report as a data member, which a
-/// member C++ named the same way is.
+/// Only fields which [`is_base_field`] accepts are read.
 ///
 /// A base field whose type has generic arguments is a class template
 /// instantiation (or bindgen's opaque blob standing in for one), which the
@@ -674,11 +678,7 @@ fn get_bases(
         let Some(field_name) = field.ident.as_ref().map(ToString::to_string) else {
             continue;
         };
-        if !is_base_field_name(&field_name)
-            || data_members
-                .iter()
-                .any(|member| member.name.as_deref() == Some(field_name.as_str()))
-        {
+        if !is_base_field(&field_name, data_members) {
             continue;
         }
         if has_generic_arguments(typ) {
@@ -714,6 +714,16 @@ fn get_bases(
         has_unnamed_base: has_unnamed_base || reported.is_some_and(|bases| bases.any_unnamed),
         instantiation_bases,
     }
+}
+
+/// Whether bindgen's field `name` stands for a base class: named as bindgen
+/// names a base's (see [`is_base_field_name`]) and not reported as a data
+/// member, which a member C++ named the same way is.
+fn is_base_field(name: &str, data_members: &[DataMember]) -> bool {
+    is_base_field_name(name)
+        && !data_members
+            .iter()
+            .any(|member| member.name.as_deref() == Some(name))
 }
 
 /// Whether bindgen would name a base's field `name`: `_base` for the first
@@ -844,6 +854,7 @@ mod tests {
 
     use super::{
         describe_instantiation_bases, get_bases, instantiation_spelling, is_base_field_name,
+        is_member,
     };
     use crate::{
         parse_callbacks::{DataMember, UnindexedParseCallbackResults},
@@ -902,6 +913,38 @@ mod tests {
         assert!(is_base_field_name("_base_12"));
         assert!(!is_base_field_name("_base_"));
         assert!(!is_base_field_name("_based"));
+    }
+
+    /// The fields which stand for members are the ones `get_bases` does not
+    /// read as bases, and not padding.
+    #[test]
+    fn members_are_the_fields_which_are_no_base() {
+        let item: ItemStruct = parse_quote! {
+            pub struct D {
+                pub _base: root::B,
+                pub _base_1: root::M,
+                pub _baseline: root::N,
+                pub _base_x: root::N,
+                pub __bindgen_padding_0: [u8; 3usize],
+            }
+        };
+        let member = DataMember {
+            name: Some("_base_1".to_owned()),
+            cpp_name: Some("_base_1".to_owned()),
+            is_public: true,
+            is_const: false,
+            is_volatile: false,
+            is_bitfield: false,
+            has_default_member_initializer: false,
+            instantiated_template: None,
+        };
+        let members: Vec<String> = item
+            .fields
+            .iter()
+            .filter(|field| is_member(field, std::slice::from_ref(&member)))
+            .filter_map(|field| field.ident.as_ref().map(ToString::to_string))
+            .collect();
+        assert_eq!(members, ["_base_1", "_baseline", "_base_x"]);
     }
 
     #[test]
