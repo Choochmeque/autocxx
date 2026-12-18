@@ -8,13 +8,14 @@
 
 [package]
 name = "autocxx-fixture-deps"
-version = "0.33.0"
+version.workspace = true
 authors = ["Vladimir Pankratov <sollex.uz@gmail.com>"]
-license = "MIT OR Apache-2.0"
-edition = "2021"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 publish = false
 description = "The dependencies autocxx's test fixtures are built with"
-repository = "https://github.com/Choochmeque/autocxx"
+repository.workspace = true
 build = "build.rs"
 
 # Every dependency here is unused by this crate's own (empty) library and is
@@ -38,8 +39,8 @@ build = "build.rs"
 # time to compile it.
 [dependencies]
 autocxx = { path = "../..", version = "=0.33.0" }
-cxx = "1.0.161"
-link-cplusplus = "1.0"
+cxx = { workspace = true }
+link-cplusplus = { workspace = true }
 once_cell = "1.7"
-quote = "1.0"
-static_assertions = "1.1.0"
+quote = { workspace = true }
+static_assertions = { workspace = true }

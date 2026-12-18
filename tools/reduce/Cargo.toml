@@ -8,10 +8,11 @@
 
 [package]
 name = "autocxx-reduce"
-version = "0.33.0"
+version.workspace = true
 authors = ["adetaylor <adetaylor@chromium.org>", "Vladimir Pankratov <sollex.uz@gmail.com>"]
-license = "MIT OR Apache-2.0"
-edition = "2021"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 # Holds no crates.io name, and would have one created for it by a publish
 # which took the workspace rather than a named set.
 publish = false
@@ -19,25 +20,23 @@ publish = false
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-autocxx-engine = { version = "=0.33.0", path = "../../engine" }
-autocxx-parser = { version = "=0.33.0", path = "../../parser", features = [
-    "reproduction_case",
-] }
-clap = { version = "4", features = ["cargo", "string"] }
+autocxx-engine = { workspace = true }
+autocxx-parser = { workspace = true, features = ["reproduction_case"] }
+clap = { workspace = true, features = ["cargo", "string"] }
 tempfile = "3.20"
-indoc = "2.0"
+indoc = { workspace = true }
 itertools = "0.15"
-serde_json = "1.0"
-serde = "1.0"
+serde_json = { workspace = true }
+serde = { workspace = true }
 serde_derive = "1.0"
-syn = "3"
-quote = "1.0"
-cxx-gen = "0.7.161"
+syn = { workspace = true }
+quote = { workspace = true }
+cxx-gen = { workspace = true }
 regex = "1.5"
-indexmap = "2"
+indexmap = { workspace = true }
 
 [dev-dependencies]
-assert_cmd = "2"
+assert_cmd = { workspace = true }
 tempfile = "3.20"
-indoc = "2.0"
+indoc = { workspace = true }
 proc-macro2 = "1.0"
