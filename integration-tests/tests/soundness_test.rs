@@ -736,3 +736,100 @@ fn test_pod_keeps_packed_class_without_its_own_alignment() {
     };
     run_test("", hdr, rs, &["make_packed"], &["Packed"]);
 }
+const STRING_VIEW_REFERENCE_RETURN_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <string_view>
+    struct Table {
+        uint32_t cells[4];
+    };
+    inline const uint32_t& pick(const std::string_view& key) {
+        static uint32_t found = 0;
+        found = static_cast<uint32_t>(key.size());
+        return found;
+    }
+    inline const uint32_t& pick_from(const Table& table, const std::string_view& key) {
+        return table.cells[key.size() % 4];
+    }
+"};
+
+/// A `const std::string_view&` parameter is built from the caller's bytes
+/// for the one call, so a returned reference cannot borrow from it: with no
+/// other reference parameter the function is bound as one returning a
+/// reference to nothing it takes, and beside one the reference borrows from
+/// that.
+#[test]
+fn test_reference_return_beside_string_view_parameter() {
+    use crate::builder_modifiers::make_cpp17_adder;
+    use autocxx_integration_tests::directives_from_lists;
+    let rs = quote! {
+        let table = ffi::Table { cells: [10, 11, 12, 13] };
+        assert_eq!(*ffi::pick_from(&table, "ab"), 12);
+        // Safety: `pick` returns a reference to a static.
+        let found: &'static u32 = unsafe { ffi::pick("abc") };
+        assert_eq!(*found, 3);
+    };
+    run_test_ex(
+        "",
+        STRING_VIEW_REFERENCE_RETURN_HDR,
+        rs,
+        directives_from_lists(&["pick", "pick_from"], &["Table"], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+const STRING_VIEW_BY_VALUE_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <string_view>
+    struct Table {
+        uint32_t cells[4];
+    };
+    inline const uint32_t& pick_by_value(const Table& table, std::string_view key) {
+        return table.cells[key.size() % 4];
+    }
+    inline const uint32_t& pick_alone(std::string_view key) {
+        static uint32_t found = 0;
+        found = static_cast<uint32_t>(key.size());
+        return found;
+    }
+    inline const uint32_t& pick_over(const Table& table, uint32_t i) {
+        return table.cells[i % 4];
+    }
+    inline const uint32_t& pick_over(const Table& other, const std::string_view& key) {
+        return other.cells[key.size() % 4];
+    }
+"};
+
+/// A `std::string_view` by value crosses the bridge as borrowed bytes too,
+/// so it lends a returned reference no more than a `const&` one does; nor
+/// does one in an overload a `returns_borrow_from!` directive does not
+/// cover.
+#[test]
+fn test_reference_return_beside_string_view_by_value() {
+    use crate::builder_modifiers::make_cpp17_adder;
+    let rs = quote! {
+        let table = ffi::Table { cells: [10, 11, 12, 13] };
+        assert_eq!(*ffi::pick_by_value(&table, "ab"), 12);
+        // Safety: `pick_alone` returns a reference to a static.
+        let found: &'static u32 = unsafe { ffi::pick_alone("abc") };
+        assert_eq!(*found, 3);
+        assert_eq!(*ffi::pick_over(&table, 1), 11);
+        assert_eq!(*ffi::pick_over1(&table, "abc"), 13);
+    };
+    run_test_ex(
+        "",
+        STRING_VIEW_BY_VALUE_HDR,
+        rs,
+        quote! {
+            generate!("pick_by_value")
+            generate!("pick_alone")
+            generate!("pick_over")
+            generate_pod!("Table")
+            returns_borrow_from!("pick_over", "table")
+        },
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
