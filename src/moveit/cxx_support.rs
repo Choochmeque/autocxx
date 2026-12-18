@@ -103,6 +103,7 @@ impl<T: MakeCppStorage> Drop for DeallocateSpaceGuard<T> {
     }
 }
 
+/// Moving out of a null [`UniquePtr`] panics.
 impl<T> AsMove for UniquePtr<T>
 where
     T: UniquePtrTarget + MakeCppStorage,
@@ -117,8 +118,14 @@ where
     where
         Self: 'frame,
     {
-        let cast = DeallocateSpaceGuard(self.into_raw());
+        let ptr = self.into_raw();
+        // A null pointer has no object to move out of, and the guard below
+        // turns its pointer into a reference.
+        assert!(!ptr.is_null(), "Moved out of a NULL UniquePtr");
+        let cast = DeallocateSpaceGuard(ptr);
         let (storage, drop_flag) = storage.put(cast);
+        // SAFETY: the `UniquePtr` gave up the `T` at `ptr`, which nothing else
+        // owns now; the `MoveRef` drops it, and the guard then frees its storage.
         let this = unsafe { MoveRef::new_unchecked(storage.assume_init_mut(), drop_flag) };
         MoveRef::into_pin(this)
     }

@@ -19,6 +19,7 @@ mod name_clashes_test;
 mod operators_test;
 mod parameter_names_test;
 mod refusal_notes_test;
+mod soundness_test;
 mod subclass_peer_test;
 mod subclass_sync_test;
 mod thread_local_test;
