@@ -194,9 +194,27 @@ fn mangling_of_probe_symbol(generated_cc: &str) -> Option<Mangling> {
 #[cfg(test)]
 mod tests {
     use super::{
-        cxx_gen_mangling, cxx_version_from_header_path, mangling_of_probe_symbol, skew_between,
-        Mangling,
+        cxx_gen_mangling, cxx_patch_level, cxx_version_from_header_path, mangling_of_probe_symbol,
+        skew_between, Mangling,
     };
+
+    #[test]
+    fn the_patch_level_is_read_from_a_whole_1_x_version_only() {
+        assert_eq!(cxx_patch_level("1.0.190"), Some(190));
+        assert_eq!(cxx_patch_level("1.12.0"), Some(0));
+        assert_eq!(cxx_patch_level("2.0.190"), None);
+        assert_eq!(cxx_patch_level("1.0"), None);
+        assert_eq!(cxx_patch_level("1.0.190-rc1"), None);
+        assert_eq!(cxx_patch_level("v1.0.190"), None);
+    }
+
+    #[test]
+    fn the_probe_symbol_must_end_at_a_word_boundary() {
+        assert_eq!(
+            mangling_of_probe_symbol("cxxbridge1$autocxx_cxx_version_probe_other()"),
+            None
+        );
+    }
 
     /// If cxx ever stops putting the patch level in its symbols, or renames the
     /// scheme, this is where we find out - rather than by silently checking
