@@ -20,7 +20,7 @@ use crate::{
         check_for_fatal_attrs,
         concrete_probe::ConcreteNames,
         convert_error::LocatedConvertErrorFromRust,
-        name_index::{Derivation, NameIndex, Scope},
+        name_index::{NameIndex, Scope},
         type_helpers::type_is_reference,
         utilities::generate_utilities,
         ConvertError, ConvertErrorFromCpp, CppOriginalName,
@@ -28,9 +28,7 @@ use crate::{
     known_types, minisyn,
     parse_callbacks::UsingBehindName,
     types::{make_ident, Namespace, QualifiedName},
-    vendored_bindgen::callbacks::{
-        EnumCharacterType, EnumRepresentation, NamespaceTemplateKind, VariableLinkage,
-    },
+    vendored_bindgen::callbacks::{EnumCharacterType, EnumRepresentation, NamespaceTemplateKind},
     ParseCallbackResults,
 };
 use crate::{
@@ -58,6 +56,8 @@ pub struct ParseBindgen<'a> {
     blocked_enums: HashSet<QualifiedName>,
     newtype_enums: HashMap<QualifiedName, EnumUnderlying>,
     assignment_operators: HashMap<QualifiedName, Vec<DeclaredAssignmentOperator>>,
+    /// The C++ name of each variable at namespace scope, by its Rust name.
+    variable_cpp_names: HashMap<QualifiedName, String>,
 }
 
 /// What [`ParseBindgen::parse_items`] found.
@@ -108,6 +108,7 @@ impl<'a> ParseBindgen<'a> {
             blocked_enums: HashSet::new(),
             newtype_enums: HashMap::new(),
             assignment_operators: HashMap::new(),
+            variable_cpp_names: HashMap::new(),
         }
     }
 
@@ -130,6 +131,15 @@ impl<'a> ParseBindgen<'a> {
         }
         self.add_apis_from_config(source_file_contents, text_directives)
             .map_err(ConvertError::Rust)?;
+        self.variable_cpp_names = names
+            .variables()
+            .map(|(ns, name, cpp_name)| {
+                (
+                    QualifiedName::new(ns, make_ident(name)),
+                    cpp_name.to_string(),
+                )
+            })
+            .collect();
         let root_ns = Namespace::new();
         self.parse_mod_items(items, &root_ns);
         self.note_namespace_templates();
@@ -326,7 +336,14 @@ impl<'a> ParseBindgen<'a> {
     fn parse_mod_items(&mut self, items: Option<&Vec<Item>>, ns: &Namespace) {
         // This object maintains some state specific to this namespace, i.e.
         // this particular mod.
-        let mut mod_converter = ParseForeignMod::new(ns.clone(), self.parse_callback_results);
+        let variable_cpp_names = self
+            .variable_cpp_names
+            .iter()
+            .filter(|(name, _)| name.get_namespace() == ns)
+            .map(|(name, cpp_name)| (name.get_final_item().to_string(), cpp_name.clone()))
+            .collect();
+        let mut mod_converter =
+            ParseForeignMod::new(ns.clone(), self.parse_callback_results, variable_cpp_names);
         let mut more_apis = ApiVec::new();
         let empty_vec = vec![];
         let items = items.unwrap_or(&empty_vec);
@@ -816,73 +833,30 @@ impl<'a> ParseBindgen<'a> {
                     name_is_cpp_name,
                     member: None,
                 } => {
-                    let ns = name.name.get_namespace().clone();
-                    let rust_name = name.name.get_final_item().to_string();
-                    let rust_name = rust_name.as_str();
-                    let Some(entry) = names.entry(&Scope::Values(ns.clone()), rust_name) else {
-                        return Api::Static {
-                            name,
-                            cpp_ty,
-                            name_is_cpp_name,
-                            member: None,
-                        };
-                    };
-                    let name = match entry.cpp_name.as_deref().filter(|cpp| *cpp != rust_name) {
+                    let cpp_name = names
+                        .entry(
+                            &Scope::Values(name.name.get_namespace().clone()),
+                            name.name.get_final_item(),
+                        )
+                        .and_then(|entry| entry.cpp_name.as_deref())
+                        .filter(|cpp| *cpp != name.name.get_final_item());
+                    let name = match cpp_name {
                         Some(cpp_name) => ApiName::new_from_qualified_name_and_cpp_name(
                             name.name.clone(),
                             Some(CppOriginalName::of_variable(cpp_name)),
                         ),
                         None => name,
                     };
-                    let refusal = match &entry.derivation {
-                        Derivation::Numbered { stem, .. } => self.refusal_of_renamed_variable(
-                            &QualifiedName::new(&ns, make_ident(stem)),
-                            rust_name,
-                        ),
-                        Derivation::AsRequested => None,
-                    };
-                    match refusal {
-                        Some(err) => Api::IgnoredItem {
-                            ctx: Some(ErrorContext::new_for_item(make_ident(rust_name))),
-                            name,
-                            err,
-                        },
-                        None => Api::Static {
-                            name,
-                            cpp_ty,
-                            name_is_cpp_name,
-                            member: None,
-                        },
+                    Api::Static {
+                        name,
+                        cpp_ty,
+                        name_is_cpp_name,
+                        member: None,
                     }
                 }
                 api => api,
             })
             .collect();
-    }
-
-    /// Why a variable renamed from `bindgen_name` cannot be re-exported. Its
-    /// facts are filed under the name bindgen gave it, which it shares with
-    /// the variable C++ spells that way: either being `thread_local` refuses
-    /// both, and a linkage is the one filed last.
-    fn refusal_of_renamed_variable(
-        &self,
-        bindgen_name: &QualifiedName,
-        display: &str,
-    ) -> Option<ConvertErrorFromCpp> {
-        if self
-            .parse_callback_results
-            .is_thread_local_variable(bindgen_name)
-        {
-            return Some(ConvertErrorFromCpp::ThreadLocalVariable(
-                display.to_string(),
-            ));
-        }
-        matches!(
-            self.parse_callback_results
-                .get_variable_linkage(bindgen_name),
-            Some(VariableLinkage::Internal | VariableLinkage::UniqueExternal)
-        )
-        .then(|| ConvertErrorFromCpp::StaticDataWithInternalLinkage(display.to_string()))
     }
 
     fn confirm_all_generate_directives_obeyed(&self) -> Result<(), ConvertErrorFromCpp> {

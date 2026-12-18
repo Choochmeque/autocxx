@@ -326,6 +326,23 @@ impl NameIndex {
         }
     }
 
+    /// Each variable given a name at namespace scope, with that name and the
+    /// one C++ gives it.
+    pub fn variables(&self) -> impl Iterator<Item = (&Namespace, &str, &str)> {
+        self.scopes.iter().flat_map(|(scope, table)| {
+            let ns = match scope {
+                Scope::Values(ns) => Some(ns),
+                _ => None,
+            };
+            ns.into_iter().flat_map(move |ns| {
+                table.given.iter().filter_map(move |(name, entry)| {
+                    let cpp_name = entry.cpp_name.as_deref()?;
+                    (entry.kind == Kind::Variable).then_some((ns, name.as_str(), cpp_name))
+                })
+            })
+        })
+    }
+
     /// Drop every name of `scope`.
     pub fn forget(&mut self, scope: &Scope) {
         self.scopes.shift_remove(scope);

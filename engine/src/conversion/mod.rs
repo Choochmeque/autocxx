@@ -590,7 +590,16 @@ impl<'a> BridgeConverter<'a> {
                             name_is_cpp_name: true,
                             member: None,
                             ..
-                        } if parse_callback_results.is_initialized_variable(&name.name) => {
+                        } if parse_callback_results
+                            .namespace_variable(
+                                name.name.get_namespace(),
+                                name.name.get_final_item(),
+                            )
+                            .map_or_else(
+                                || parse_callback_results.is_initialized_variable(&name.name),
+                                |facts| facts.is_initialized,
+                            ) =>
+                        {
                             Some(name.name.clone())
                         }
                         _ => None,

@@ -584,6 +584,14 @@ struct NameAndParent {
     name: String,
 }
 
+/// What C++ says of a variable at namespace scope.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct VariableFacts {
+    pub(crate) is_thread_local: bool,
+    pub(crate) is_initialized: bool,
+    pub(crate) linkage: Option<VariableLinkage>,
+}
+
 /// Which sort of item a name is indexed for. C++ lets a function share its
 /// name with a type in one scope, and bindgen's flattening of `Outer::Inner`
 /// to `Outer_Inner` lets a nested type meet a function C++ kept apart from
@@ -1010,6 +1018,26 @@ impl UnindexedParseCallbackResults {
         };
         let thread_local_variables = variables(&self.thread_local_variables);
         let initialized_variables = variables(&self.initialized_variables);
+        // Each variable at namespace scope by the name C++ gives it, which a
+        // keyword's escape shares with no other: bindgen generates `type` and
+        // a variable C++ spells `type_` under one name.
+        let namespace_variables: HashMap<NameAndParent, VariableFacts> = self
+            .variable_names
+            .keys()
+            .filter(|id| !self.static_data_members.contains_key(*id))
+            .filter_map(|id| {
+                let key = NameAndParent {
+                    parent: *self.mods_for_items.get(id)?,
+                    name: self.original_names.get(id)?.0.clone(),
+                };
+                let facts = VariableFacts {
+                    is_thread_local: self.thread_local_variables.contains(id),
+                    is_initialized: self.initialized_variables.contains(id),
+                    linkage: self.variable_linkages.get(id).copied(),
+                };
+                Some((key, facts))
+            })
+            .collect();
 
         let bases = self
             .bases
@@ -1188,6 +1216,7 @@ impl UnindexedParseCallbackResults {
             thread_local_variables,
             initialized_variables,
             misaligned_members,
+            namespace_variables,
             bases,
             using_declarations,
             template_member_functions,
@@ -1307,6 +1336,8 @@ pub struct ParseCallbackResults {
     /// The variables generated as statics whose initializers clang evaluated.
     initialized_variables: HashSet<NameAndParent>,
     misaligned_members: HashSet<QualifiedName>,
+    /// What C++ says of each variable at namespace scope, by its C++ name.
+    namespace_variables: HashMap<NameAndParent, VariableFacts>,
     bases: HashMap<QualifiedName, BaseClasses>,
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -1687,6 +1718,22 @@ impl ParseCallbackResults {
                     name: name.get_final_item().to_string(),
                 })
             })
+    }
+
+    /// What C++ says of the variable it calls `cpp_name` in `ns`, where it is
+    /// one at namespace scope.
+    pub(crate) fn namespace_variable(
+        &self,
+        ns: &Namespace,
+        cpp_name: &str,
+    ) -> Option<VariableFacts> {
+        let parent = self.mod_id_by_namespace(ns)?;
+        self.namespace_variables
+            .get(&NameAndParent {
+                parent,
+                name: cpp_name.to_string(),
+            })
+            .copied()
     }
 
     /// Whether the variable bindgen generated as `name` is `thread_local`.
