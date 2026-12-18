@@ -310,10 +310,14 @@ impl NameIndex {
     }
 
     /// Drop every item key, which a pass is about to note afresh from the
-    /// items it holds: a key an item has since given up is free again.
+    /// items it holds: a key an item has since given up is free again. The
+    /// names reserved for items still to come stay.
     pub fn forget_items(&mut self) {
-        self.scopes
-            .retain(|scope, _| !matches!(scope, Scope::Items(_)));
+        for (scope, table) in &mut self.scopes {
+            if matches!(scope, Scope::Items(_)) {
+                table.given.clear();
+            }
+        }
     }
 
     /// Take `name` back from the `kind` of item holding it, whose place an
