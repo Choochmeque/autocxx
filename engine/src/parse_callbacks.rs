@@ -594,6 +594,8 @@ pub struct BaseClasses {
     pub(crate) instantiations: Vec<InstantiationBase>,
     /// Whether any unnamed base is not among `instantiations`.
     pub(crate) any_unnamed_other: bool,
+    /// How many direct bases there are, named or not.
+    pub(crate) count: usize,
 }
 
 /// A base class which is a class template specialization, as bindgen reported
@@ -940,7 +942,10 @@ impl UnindexedParseCallbackResults {
             .bases
             .iter()
             .filter_map(|(derived, reported)| {
-                let mut bases = BaseClasses::default();
+                let mut bases = BaseClasses {
+                    count: reported.len(),
+                    ..BaseClasses::default()
+                };
                 for base in reported {
                     bases.any_virtual |= base.is_virtual;
                     if let Some(name) = self.qualified_name(base.base) {

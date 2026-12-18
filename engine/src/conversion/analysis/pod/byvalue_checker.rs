@@ -107,6 +107,8 @@ pub struct ByValueChecker {
     /// The fields of each class with bases which are C++ data members, so
     /// that one spelled like a base field is not read as a base.
     member_fields: HashMap<QualifiedName, HashSet<String>>,
+    /// How many direct bases each class with bases has, empty ones included.
+    base_counts: HashMap<QualifiedName, usize>,
 }
 
 impl ByValueChecker {
@@ -129,6 +131,7 @@ impl ByValueChecker {
             class_templates: HashSet::new(),
             alignments: HashMap::new(),
             member_fields: HashMap::new(),
+            base_counts: HashMap::new(),
         }
     }
 
@@ -152,6 +155,14 @@ impl ByValueChecker {
                     .layout
                     .map(|layout| (api.name().clone(), layout.align)),
                 _ => None,
+            })
+            .collect();
+        byvalue_checker.base_counts = byvalue_checker
+            .has_bases
+            .iter()
+            .filter_map(|name| {
+                let bases = parse_callback_results.get_bases(name)?;
+                Some((name.clone(), bases.count))
             })
             .collect();
         byvalue_checker.member_fields = byvalue_checker
@@ -526,9 +537,18 @@ impl ByValueChecker {
             );
             field_safety_problem = PodState::UnsafeToBePod(reason);
         }
-        if let Some((earlier, later)) = self
-            .has_bases
-            .contains(&tyname)
+        let base_fields = if self.has_bases.contains(&tyname) {
+            self.base_types(&tyname, def).len()
+        } else {
+            0
+        };
+        let several_bases = base_fields > 0
+            && self
+                .base_counts
+                .get(&tyname)
+                .map_or(base_fields, |count| (*count).max(base_fields))
+                > 1;
+        if let Some((earlier, later)) = several_bases
             .then(|| self.base_in_tail_padding(&tyname, def))
             .flatten()
         {
@@ -543,6 +563,22 @@ impl ByValueChecker {
                  than the base class {earlier} before it. The C++ compiler may place {later} \
                  inside the tail padding of {earlier}, and autocxx cannot see whether it did, \
                  while a Rust field for {later} always follows the whole of {earlier}. \
+                 `generate!` still binds {shown}; only holding it by value is out."
+            );
+            field_safety_problem = PodState::UnsafeToBePod(reason);
+        } else if several_bases {
+            // Beside another base, a base with data sits where the target
+            // put it, which `#pragma pack`, `__attribute__((packed))`, an
+            // alignment specifier anywhere among the bases, reuse of tail
+            // padding or two empty subobjects of one type can each move,
+            // while hiding it from the class's size and alignment; libclang
+            // reports base offsets only from version 20.
+            let reason = format!(
+                "Type {shown} could not be POD because it has more than one base class and at \
+                 least one of them has data. The C++ compiler places such a base where the \
+                 target's layout rules put it, which packing, alignment specifiers, tail padding \
+                 reuse and empty bases of the same type can each move away from where a Rust \
+                 field of the base's type would be, and autocxx cannot see the offsets. \
                  `generate!` still binds {shown}; only holding it by value is out."
             );
             field_safety_problem = PodState::UnsafeToBePod(reason);
@@ -788,9 +824,21 @@ impl ByValueChecker {
         tyname: &QualifiedName,
         def: &ItemStruct,
     ) -> Option<(QualifiedName, QualifiedName)> {
+        self.base_types(tyname, def).windows(2).find_map(|pair| {
+            let [earlier, later] = pair else {
+                return None;
+            };
+            let earlier_align = self.alignments.get(earlier)?;
+            let later_align = self.alignments.get(later)?;
+            (later_align < earlier_align).then(|| (earlier.clone(), later.clone()))
+        })
+    }
+
+    /// The types of a class's base fields, in declaration order, through
+    /// typedefs. A C++ data member spelled like a base field is not one.
+    fn base_types(&self, tyname: &QualifiedName, def: &ItemStruct) -> Vec<QualifiedName> {
         let members = self.member_fields.get(tyname);
-        let bases: Vec<QualifiedName> = def
-            .fields
+        def.fields
             .iter()
             .filter(|f| {
                 f.ident.as_ref().is_some_and(|id| {
@@ -802,15 +850,7 @@ impl ByValueChecker {
                 Type::Path(p) => Some(self.resolve_alias(QualifiedName::from_type_path(p))),
                 _ => None,
             })
-            .collect();
-        bases.windows(2).find_map(|pair| {
-            let [earlier, later] = pair else {
-                return None;
-            };
-            let earlier_align = self.alignments.get(earlier)?;
-            let later_align = self.alignments.get(later)?;
-            (later_align < earlier_align).then(|| (earlier.clone(), later.clone()))
-        })
+            .collect()
     }
 
     /// The type `name` finally names, through the typedefs recorded so far.
