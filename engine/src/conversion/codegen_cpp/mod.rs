@@ -183,6 +183,30 @@ pub(crate) fn silence_deprecation(code: &str) -> String {
     )
 }
 
+/// Bracket generated C++ which applies `offsetof` to a class with a pragma
+/// silencing `-Winvalid-offsetof` for it, and nothing else.
+///
+/// `offsetof` on a class which is not standard-layout - one with members of
+/// mixed access, or with data in a base as well as its own - is conditionally
+/// supported, and clang and GCC warn about it by default. Both support it, and
+/// the offset of such a member is exactly what the assertion asks about, so
+/// the warning is inherent to the check rather than to anything wrong with
+/// it. MSVC does not warn. clang-cl defines `__clang__` and not `__GNUC__`.
+fn allow_offsetof_on_any_class(code: &str) -> String {
+    format!(
+        "{}\n{code}\n{}",
+        indoc! {"
+            #if defined(__GNUC__) || defined(__clang__)
+            #pragma GCC diagnostic push
+            #pragma GCC diagnostic ignored \"-Winvalid-offsetof\"
+            #endif"},
+        indoc! {"
+            #if defined(__GNUC__) || defined(__clang__)
+            #pragma GCC diagnostic pop
+            #endif"},
+    )
+}
+
 /// What a `throws!` function's wrapper throws in place of an exception which
 /// is not a `std::exception`, and so what Rust's `Err` says for one.
 static FOREIGN_EXCEPTION_MESSAGE: &str = "C++ threw an exception which is not a std::exception";
@@ -1564,6 +1588,11 @@ impl<'a> CppCodeGenerator<'a> {
                 let _ = write!(declaration, "\nstatic_assert({condition}, \"{message}\");");
                 headers.push(Header::System("type_traits"));
             }
+            let offsets = Self::field_offset_assertions(&cpp_name, assertion);
+            if !offsets.is_empty() {
+                let _ = write!(declaration, "\n{}", allow_offsetof_on_any_class(&offsets));
+                headers.push(Header::System("cstddef"));
+            }
             // Read by every translation unit, so that each compiler reading
             // the header is held to the layout.
             self.additional_functions.push(ExtraCpp {
@@ -1572,6 +1601,34 @@ impl<'a> CppCodeGenerator<'a> {
                 ..Default::default()
             });
         }
+    }
+
+    /// `static_assert`s holding this compiler to the offset clang measured for
+    /// each public member of a by-value type which Rust reads in place.
+    ///
+    /// The Rust half compares the generated struct with clang; this compares
+    /// clang with the compiler which builds the C++, which reads the header
+    /// under its own options and ABI. A private member cannot be named here.
+    fn field_offset_assertions(cpp_name: &str, assertion: &LayoutAssertion) -> String {
+        let mut code = String::new();
+        for field in assertion.fields.iter().filter(|field| field.is_public) {
+            let member = &field.cpp_name;
+            let offset = field.offset;
+            let message = format!(
+                "autocxx placed {member} of {cpp_name} at byte {offset}, which is \
+                 where clang put it when it read this header. This compiler puts \
+                 it somewhere else, and Rust reads and writes it in place. \
+                 {LAYOUT_REMEDY}"
+            );
+            if !code.is_empty() {
+                code.push('\n');
+            }
+            let _ = write!(
+                code,
+                "static_assert(offsetof({cpp_name}, {member}) == {offset}, \"{message}\");"
+            );
+        }
+        code
     }
 
     /// Hold each function which takes or returns a map specialization to the

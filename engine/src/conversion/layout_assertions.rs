@@ -57,6 +57,9 @@ pub struct FieldPlacement {
     pub(crate) cpp_name: String,
     /// The member's offset in bytes from the start of the object.
     pub(crate) offset: usize,
+    /// Whether C++ declared the member `public`, so that code outside the
+    /// class may name it.
+    pub(crate) is_public: bool,
 }
 
 /// The types to write a layout assertion for, and which halves each gets.
@@ -191,6 +194,7 @@ fn field_placements(
                     rust_name: rust_name.clone(),
                     cpp_name: member.cpp_name.clone().unwrap_or_else(|| rust_name.clone()),
                     offset,
+                    is_public: member.is_public,
                 })
         })
         .collect()
