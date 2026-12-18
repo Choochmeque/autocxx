@@ -6,11 +6,13 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! `volatile` in the positions a plain parameter's rules do not reach.
+//! `volatile` in the positions a plain parameter's rules do not reach, and the
+//! `using` forms autocxx binds nothing through.
 
 use crate::code_checkers::{make_checks, make_error_finder, make_string_finder};
 use autocxx_integration_tests::{
-    run_test, run_test_ex, run_test_expect_fail_with_error, run_test_expect_fail_with_error_ex,
+    directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error,
+    run_test_expect_fail_with_error_ex,
 };
 use indoc::indoc;
 use quote::quote;
@@ -608,5 +610,102 @@ fn test_volatile_class_rvalue_method_beside_its_plain_overload_is_refused() {
             RVALUE_TO_VOLATILE.to_string(),
         ])])),
         None,
+    );
+}
+
+/// Namespaces in which `using` brings in names declared in `a`.
+const NAMESPACE_USING_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace a {
+        struct T { uint32_t x; };
+        inline uint32_t f() { return 1; }
+        enum class EC : uint32_t { One, Two };
+    }
+    namespace b {
+        using a::T;
+        using a::f;
+    }
+    namespace d {
+        using namespace a;
+    }
+    namespace e {
+        using enum a::EC;
+    }
+    namespace a2 {
+        inline namespace v { struct T2 { uint32_t x; }; }
+    }
+    namespace b2 {
+        using a2::T2;
+    }
+    enum class GE : uint32_t { First };
+    namespace n {
+        enum class GE : uint32_t { Wrong };
+        using enum ::GE;
+    }
+"};
+
+/// A name a namespace-scope using-declaration brings in has nothing generated
+/// under it, and the error names what to generate instead.
+#[test]
+fn test_generate_of_a_using_declared_name_names_its_target() {
+    for (name, target) in [
+        ("b::T", "'a::T'"),
+        ("b::f", "'a::f'"),
+        ("b2::T2", "'a2::T2'"),
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            NAMESPACE_USING_HDR,
+            quote! {},
+            &[name],
+            &[],
+            &format!(
+                "directive for '{name}' did not result in any code being generated: a \
+                 using-declaration brings that name into its namespace, and declares nothing \
+                 autocxx generates. Name what it refers to instead: {target}."
+            ),
+        );
+    }
+}
+
+/// A name a using-directive makes visible is named in the namespace the
+/// directive nominates.
+#[test]
+fn test_generate_through_a_using_directive_names_the_nominated_namespace() {
+    run_test_expect_fail_with_error(
+        "",
+        NAMESPACE_USING_HDR,
+        quote! {},
+        &["d::T"],
+        &[],
+        "If the name is declared in the nominated namespace, name it there instead: 'a::T'.",
+    );
+}
+
+/// An enumerator a using-enum-declaration brings in is reached through its
+/// enumeration.
+#[test]
+fn test_generate_of_an_enumerator_brought_in_by_using_enum_names_the_enumeration() {
+    run_test_expect_fail_with_error(
+        "",
+        NAMESPACE_USING_HDR,
+        quote! {},
+        &["e::One"],
+        &[],
+        "'e::One' is an enumerator a using-enum-declaration brings into its namespace from 'a::EC'",
+    );
+}
+
+/// `using enum ::E;` names the global enumeration, not one of the same name
+/// in the enclosing namespace.
+#[test]
+fn test_using_enum_of_a_globally_qualified_name_names_the_global_enumeration() {
+    run_test_expect_fail_with_error(
+        "",
+        NAMESPACE_USING_HDR,
+        quote! {},
+        &["n::First"],
+        &[],
+        "'n::First' is an enumerator a using-enum-declaration brings into its namespace from 'GE'",
     );
 }
