@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bfaa46b7.js";
+            window.path_to_searchindex_js = "searchindex-e034396c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -276,10 +276,12 @@ fn main() {
 <p>A pointer member’s setter is <code>unsafe</code>, as every function taking a raw pointer
 is. A <code>volatile</code> member is written by a volatile store in C++.</p>
 <p>There is no setter for a <code>const</code> member, a reference, an array, a bitfield, a
-<code>std::nullptr_t</code>, a function pointer, a static member or a member of class type,
+<code>std::nullptr_t</code>, a function pointer or a member of class type,
 <code>std::string</code> included: assigning a class calls its assignment operator, which
 C++ may have deleted. A class deriving from another gets no setters for the
-base’s members; reach them through the base, as you reach their getters.</p>
+base’s members; reach them through the base, as you reach their getters. A
+static data member’s setter is an associated function of the class instead; see
+<a href="other_features.html#static-data-members">static data members</a>.</p>
 <p>Where the class already has something called <code>set_&lt;name&gt;</code> - a member function
 of its own or of a base, whatever its access, or another member whose getter
 has that name - that keeps the name and the member gets no setter. So does a
@@ -757,14 +759,18 @@ mean the instantiation the member is called on, so <code>bool same(const Boba&am
 parameter, as in <code>template &lt;int N&gt; class Point</code>, only the plain <code>Point</code> counts;
 a member naming <code>Point&lt;N&gt;</code> or <code>Point&lt;N + 1&gt;</code> is left out with a note. A
 conversion operator is bound as on a class, <code>operator bool</code> as <code>to_bool</code>, unless
-it converts to a template parameter. A class
-deriving from the instantiation gets those members and the constructor too;
+it converts to a template parameter. The class template’s static data members
+are bound on the instantiation too; see
+<a href="other_features.html#static-data-members">static data members</a>. A class
+deriving from the instantiation gets its member functions and the constructor
+too;
 see
 <a href="#inherited-member-functions">inherited member functions</a>. Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
 extract data or otherwise deal with them.</p>
 <p>If you already use <code>instantiable!</code>, note what it now does beyond the
-instantiation itself: a class deriving from an instantiation it names gets the
+instantiation itself: the instantiation gets the static data members of its
+class template, and a class deriving from an instantiation it names gets the
 member functions bound on the instantiation and, where the rules for inherited
 members allow, <code>new()</code>. The class gets no member the instantiation does not
 have bound, so your C++ build compiles the same member bodies as before. A
@@ -1122,6 +1128,26 @@ an opaque blob;</li>
 <li>an instantiation of a template a <code>smart_pointer!</code> directive names, which
 keeps the route that directive gives it.</li>
 </ul>
+<h3 id="types-bindgen-cannot-name"><a class="header" href="#types-bindgen-cannot-name">Types bindgen cannot name</a></h3>
+<p>Where <code>bindgen</code> cannot name a C++ type it writes an opaque blob of bytes of
+the same size and alignment instead. That is enough for a field, but in a
+signature it would compile and be the wrong function, so <code>autocxx</code> leaves out
+any function or method whose signature reaches such a type, and the note in
+its place says so. These are the types it happens to:</p>
+<ul>
+<li>an instantiation of a class template with a non-type parameter, such as
+<code>Buffer&lt;16&gt;</code>. <code>concrete!</code> binds the type itself and <code>instantiable!</code> beside
+it the member functions whose signatures do not depend on a template
+parameter, but no other signature reaches it. A C++ function of your own can
+do what the signature would have done;</li>
+<li>a type C++ reaches only through a <code>using</code> declaration <code>bindgen</code> could not
+follow. It follows one written at namespace scope for a type C++ declared;
+what is left is one written in a class, one whose target is not a declared
+type (an alias for a pointer, say) and a name several of them answer to.
+Spell the type in the header through the namespace which declares it;</li>
+<li><code>std::function</code> with libstdc++ or libc++, outside the forms
+<a href="rust_calls.html#callbacks">callbacks</a> describes.</li>
+</ul>
 <h2 id="your-own-smart-pointers"><a class="header" href="#your-own-smart-pointers">Your own smart pointers</a></h2>
 <p>A class template which holds a pointer to its argument - <code>scoped_refptr&lt;T&gt;</code>,
 <code>intrusive_ptr&lt;T&gt;</code>, whatever your codebase calls its own - is one of those
@@ -1359,7 +1385,9 @@ nothing and the member is bound as usual.</p>
 <p>A member a class re-exports with <code>using Base::foo;</code> is bound too, by a pass of
 its own. That is how C++ reaches a member of a <em>private</em> base and how it widens
 the access of a protected one, so its call is made on the object itself - there
-being no cast to a private base to make.</p>
+being no cast to a private base to make. A chain of them, <code>using Mid::foo;</code>
+naming a class which took <code>foo</code> by <code>using Base::foo;</code> itself, is followed to
+<code>Base</code>, unless a class on the way declares a <code>foo</code> of its own beside it.</p>
 <p>A class whose base is an instantiation of a class template, such as
 <code>class B : public S&lt;A&gt;</code>, binds its own members and any constructor it writes
 out in the C++ source. What it inherits from <code>S&lt;A&gt;</code> is bound only once an

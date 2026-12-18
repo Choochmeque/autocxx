@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bfaa46b7.js";
+            window.path_to_searchindex_js = "searchindex-e034396c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -703,10 +703,12 @@ fn main() {
 <p>A pointer member’s setter is <code>unsafe</code>, as every function taking a raw pointer
 is. A <code>volatile</code> member is written by a volatile store in C++.</p>
 <p>There is no setter for a <code>const</code> member, a reference, an array, a bitfield, a
-<code>std::nullptr_t</code>, a function pointer, a static member or a member of class type,
+<code>std::nullptr_t</code>, a function pointer or a member of class type,
 <code>std::string</code> included: assigning a class calls its assignment operator, which
 C++ may have deleted. A class deriving from another gets no setters for the
-base’s members; reach them through the base, as you reach their getters.</p>
+base’s members; reach them through the base, as you reach their getters. A
+static data member’s setter is an associated function of the class instead; see
+<a href="#static-data-members">static data members</a>.</p>
 <p>Where the class already has something called <code>set_&lt;name&gt;</code> - a member function
 of its own or of a base, whatever its access, or another member whose getter
 has that name - that keeps the name and the member gets no setter. So does a
@@ -1184,14 +1186,18 @@ mean the instantiation the member is called on, so <code>bool same(const Boba&am
 parameter, as in <code>template &lt;int N&gt; class Point</code>, only the plain <code>Point</code> counts;
 a member naming <code>Point&lt;N&gt;</code> or <code>Point&lt;N + 1&gt;</code> is left out with a note. A
 conversion operator is bound as on a class, <code>operator bool</code> as <code>to_bool</code>, unless
-it converts to a template parameter. A class
-deriving from the instantiation gets those members and the constructor too;
+it converts to a template parameter. The class template’s static data members
+are bound on the instantiation too; see
+<a href="#static-data-members">static data members</a>. A class
+deriving from the instantiation gets its member functions and the constructor
+too;
 see
 <a href="#inherited-member-functions">inherited member functions</a>. Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
 extract data or otherwise deal with them.</p>
 <p>If you already use <code>instantiable!</code>, note what it now does beyond the
-instantiation itself: a class deriving from an instantiation it names gets the
+instantiation itself: the instantiation gets the static data members of its
+class template, and a class deriving from an instantiation it names gets the
 member functions bound on the instantiation and, where the rules for inherited
 members allow, <code>new()</code>. The class gets no member the instantiation does not
 have bound, so your C++ build compiles the same member bodies as before. A
@@ -1549,6 +1555,26 @@ an opaque blob;</li>
 <li>an instantiation of a template a <code>smart_pointer!</code> directive names, which
 keeps the route that directive gives it.</li>
 </ul>
+<h3 id="types-bindgen-cannot-name"><a class="header" href="#types-bindgen-cannot-name">Types bindgen cannot name</a></h3>
+<p>Where <code>bindgen</code> cannot name a C++ type it writes an opaque blob of bytes of
+the same size and alignment instead. That is enough for a field, but in a
+signature it would compile and be the wrong function, so <code>autocxx</code> leaves out
+any function or method whose signature reaches such a type, and the note in
+its place says so. These are the types it happens to:</p>
+<ul>
+<li>an instantiation of a class template with a non-type parameter, such as
+<code>Buffer&lt;16&gt;</code>. <code>concrete!</code> binds the type itself and <code>instantiable!</code> beside
+it the member functions whose signatures do not depend on a template
+parameter, but no other signature reaches it. A C++ function of your own can
+do what the signature would have done;</li>
+<li>a type C++ reaches only through a <code>using</code> declaration <code>bindgen</code> could not
+follow. It follows one written at namespace scope for a type C++ declared;
+what is left is one written in a class, one whose target is not a declared
+type (an alias for a pointer, say) and a name several of them answer to.
+Spell the type in the header through the namespace which declares it;</li>
+<li><code>std::function</code> with libstdc++ or libc++, outside the forms
+<a href="#callbacks">callbacks</a> describes.</li>
+</ul>
 <h2 id="your-own-smart-pointers"><a class="header" href="#your-own-smart-pointers">Your own smart pointers</a></h2>
 <p>A class template which holds a pointer to its argument - <code>scoped_refptr&lt;T&gt;</code>,
 <code>intrusive_ptr&lt;T&gt;</code>, whatever your codebase calls its own - is one of those
@@ -1786,7 +1812,9 @@ nothing and the member is bound as usual.</p>
 <p>A member a class re-exports with <code>using Base::foo;</code> is bound too, by a pass of
 its own. That is how C++ reaches a member of a <em>private</em> base and how it widens
 the access of a protected one, so its call is made on the object itself - there
-being no cast to a private base to make.</p>
+being no cast to a private base to make. A chain of them, <code>using Mid::foo;</code>
+naming a class which took <code>foo</code> by <code>using Base::foo;</code> itself, is followed to
+<code>Base</code>, unless a class on the way declares a <code>foo</code> of its own beside it.</p>
 <p>A class whose base is an instantiation of a class template, such as
 <code>class B : public S&lt;A&gt;</code>, binds its own members and any constructor it writes
 out in the C++ source. What it inherits from <code>S&lt;A&gt;</code> is bound only once an
@@ -4756,8 +4784,8 @@ with your own. The three lines above are all it takes where the class’s
 <code>operator==</code> is the equality you want.</p>
 <p>A comparison operator declared outside the class - a friend, a hidden friend
 defined inside the class or a function at namespace scope - is bound as a
-method of the class its first parameter is, by reference, where that class is
-generated. Each binding calls exactly the declaration it is named for: a
+method of the class its first parameter is, by <code>const</code> reference or by value,
+where that class is generated. Each binding calls exactly the declaration it is named for: a
 member, or a function C++ also declares at namespace scope, through a pointer
 of its own type. A hidden friend has no name to take a pointer to, so its
 binding compares the two operands with the operator expression, <code>a != b</code>, as
@@ -4772,6 +4800,13 @@ a base.</li>
 </ul>
 <p>A comparison operator whose first parameter is anything else is not bound. Nor
 is one declared <code>consteval</code>, which only a constant expression may call.</p>
+<p>An operand a comparison operator takes by value - the class itself, another
+class, a POD or a <code>std::string</code> - is taken by reference in its binding, as
+one taken by <code>const</code> reference is: <code>bool operator==(Version o) const</code> and
+<code>friend bool operator&lt;(Version a, Version b)</code> are <code>a.operator_eq(&amp;b)</code> and
+<code>a.operator_lt(&amp;b)</code>. When the binding is called, C++ copies the argument into
+the parameter with the class’s copy constructor, and a first operand taken by
+value is copied from the object the method is called on.</p>
 <p>Several comparison operators of one kind in one class, such as <code>operator==</code>
 taking the class beside one taking an integer, are numbered as
 <a href="#overloads---and-identifiers-ending-in-digits">overloads</a> are: <code>operator_eq</code>,
@@ -4788,8 +4823,11 @@ such comparison. Only the operators C++ declares are bound: C++20 also rewrites 
 <ul>
 <li>under the name its binding would have had, for one autocxx cannot bind - a
 deleted or unavailable one, a <code>consteval</code> one, one declared <code>volatile</code>, one
-returning a reference beside a parameter taken by reference, one taking a
-class by value or a hidden friend autocxx cannot be certain to call - saying
+returning a reference beside a parameter taken by reference, one taking its
+first operand by rvalue reference, one taking by value a class with no
+public copy constructor, an abstract class, a class whose destructor is not
+public or an instantiation of a class template, whose copy constructor is
+not known, or a hidden friend autocxx cannot be certain to call - saying
 why;</li>
 <li>under the next free numbered name, for one whose name a method the class
 declares already has: a C++ method called <code>operator_eq</code> keeps its name;</li>
@@ -5901,6 +5939,12 @@ whatever <code>throws!</code> says, as <a href="#what-a-designation-covers">What
 explains, so one which throws terminates the process.</p>
 </li>
 <li>
+<p><strong>Allocation failure in generated container methods</strong>: the container
+methods and iterators <code>autocxx</code> generates are <code>noexcept</code>. Where one of them
+allocates and <code>std::bad_alloc</code> is thrown, the process terminates. <code>throws!</code>
+does not change this: it names your C++ functions, not these methods.</p>
+</li>
+<li>
 <p><strong>Virtual methods of a class named in <code>subclass!</code></strong>: <code>autocxx</code> forwards these
 through traits whose methods return plain values, so an exception thrown from
 one terminates the process. A wildcard passes over them. Naming one in
@@ -6095,7 +6139,8 @@ class. Nothing else is needed: the base which declares the method needs no
 <p>The trait then has an item for every overload of that name which C++ name
 lookup in the superclass finds, as it has for a virtual method the superclass
 declares. A using-declaration on the way, such as <code>using Base::on_event;</code> in a
-class between the two, is followed to the base it names. Each item has a
+class between the two, is followed to the base it names, and on through any
+using-declaration of the name that base writes in turn. Each item has a
 default which calls the inherited implementation through its <code>_super</code> helper.
 A private method has no <code>_super</code> helper, so every Rust
 subclass has to implement it. A protected one has a <code>_super</code> helper too, but
@@ -6294,9 +6339,20 @@ public:
 let sum = ffi::ui::apply(|a, b| a + b, 2, 3);
 button.pin_mut().set_handler(|name| println!("{}", name.to_string_lossy()));</code></pre>
 <p>A <code>std::function</code> named through a typedef takes a closure as well when it is
-taken by value. A <code>const</code> reference to such a typedef keeps what it had
-before: a binding as a reference to an opaque type on libc++ and libstdc++
-and a refusal on MSVC’s library.</p>
+taken by value, whether the <code>typedef</code> or <code>using</code> alias is declared at
+namespace scope or as a public member of a class:</p>
+<pre><code class="language-cpp">class Listener {
+public:
+    using Callback = std::function&lt;void(int32_t)&gt;;
+    void on(Callback callback);
+};
+void forward(Listener::Callback callback);
+</code></pre>
+<pre><code class="language-rust ignore">listener.pin_mut().on(|v| println!("got {v}"));
+ffi::forward(|v| println!("got {v}"));</code></pre>
+<p>A <code>const</code> reference to such a typedef takes a reference to the function value
+type of its signature, as a <code>const</code> reference to a namespace-scope typedef
+does.</p>
 <p>The parameter is <code>impl Fn(Args) -&gt; R + Send + Sync + 'static</code>, so a closure’s
 parameters need no annotations and a named <code>fn</code> works too. Each argument has
 the type a call into C++ would give that C++ type: <code>bool</code>, the fixed-width
@@ -6329,7 +6385,7 @@ is unloaded. Calling or destroying a stored closure after that is invalid. A
 closure runs on whichever thread C++ calls it on and its thread-local storage
 is that thread’s, which may already be gone while the thread or the process
 is shutting down.</p>
-<p>Not supported yet, and refused with a note saying which part is the problem:</p>
+<p>Refused, with a note saying which part is the problem:</p>
 <ul>
 <li>an enum which <a href="#enums-which-keep-the-checks">keeps the checks</a> -
 a native Rust enum, one over <code>bool</code> or <code>wchar_t</code>, or one imported from
@@ -6343,6 +6399,9 @@ reference or anything but a scalar, an enum or a raw pointer; C-variadic,
 <code>noexcept</code> and qualified function types;</li>
 <li>a <code>std::function</code> taken by non-<code>const</code> reference, by rvalue reference or
 through a pointer, returned by non-<code>const</code> reference or read as a field;</li>
+<li>a <code>std::function</code> named through a typedef which C++ declares private or
+protected in a class, or in a class which is itself out of reach: the C++
+autocxx writes could not name it;</li>
 <li>other templates over a function type, such as <code>std::packaged_task</code> or a
 <code>Callback&lt;void(int)&gt;</code> of your own;</li>
 <li>a member of an overload set reached through a derived class, which is
@@ -6394,10 +6453,12 @@ in the block uses the signature:</p>
 </li>
 <li>
 <p>the name of the first typedef of a <code>std::function</code> of the same function
-type the headers declare at namespace scope, such as <code>using Callback = std::function&lt;void(int32_t)&gt;;</code>. A function returning or taking a
+type the headers declare, such as <code>using Callback = std::function&lt;void(int32_t)&gt;;</code>. A function returning or taking a
 <code>Callback</code> then hands over or takes the same type as one spelling
-<code>std::function&lt;void(int32_t)&gt;</code> out. Another typedef of that signature stays
-an opaque type which is only referred to, as before;</p>
+<code>std::function&lt;void(int32_t)&gt;</code> out. A typedef declared in a class is named
+as any type nested in a class is, <code>Listener_Callback</code> for
+<code>Listener::Callback</code>. Another typedef of that signature stays an opaque
+type which is only referred to, as before;</p>
 </li>
 <li>
 <p>its C++ spelling, as other template instantiations autocxx makes are named:
@@ -6671,8 +6732,8 @@ the <code>Option&lt;unsafe extern "C" fn(A...) -&gt; R&gt;</code>. Where C++ may
 variable, the getter is <code>unsafe</code>, since nothing orders the read against a
 write on another thread, and an <code>unsafe fn set_&lt;name&gt;(..)</code> taking one
 writes it. A <code>const</code> variable’s getter is safe and it has no setter. A
-static data member of a class is refused, as one of any other type read
-through a getter is: autocxx cannot say what C++ calls it;</li>
+static data member of a class gets the same pair as associated functions
+of its class, <code>Registry::registered()</code> and <code>Registry::set_registered(..)</code>;</li>
 <li>a field of a class reaching Rust as an opaque type is read through its
 accessor, which returns the <code>Option</code>;</li>
 <li>a field of a <a href="#c-structs-enums-and-classes">POD</a> struct is the <code>Option</code> itself, as
@@ -7068,10 +7129,11 @@ assert_eq!(ffi::VERSION, b"2.1\0");  // &amp;[u8; 4], with its terminating NUL</
 <ul>
 <li>An integer’s type comes from its value: <code>u32</code> where it fits and is not
 negative, <code>i32</code> where it is negative and a 64-bit integer where it needs the
-width. A suffix such as <code>u</code> or <code>LL</code> is not looked at, and a value above the
-largest signed 64-bit integer does not survive: <code>0xffffffffffffffffULL</code>
-arrives as <code>-1</code>. Bind a <code>constexpr</code> variable for such a value. A character
-is a <code>u8</code>.</li>
+width. A suffix such as <code>u</code> or <code>LL</code> is not looked at. A single literal above
+the largest signed 64-bit integer, such as <code>0xffffffffffffffffULL</code>, is a
+<code>u64</code>; an expression whose value is, such as <code>(1ULL &lt;&lt; 63)</code>, arrives
+wrapped to a negative <code>i64</code>. Bind a <code>constexpr</code> variable for such a value. A
+character is a <code>u8</code>.</li>
 <li>A string is a byte array with a terminating NUL added, so it converts with
 <a href="https://doc.rust-lang.org/std/ffi/struct.CStr.html#method.from_bytes_with_nul"><code>CStr::from_bytes_with_nul</code></a>
 unless it holds a NUL of its own. A wide string (<code>L"..."</code>, <code>u"..."</code>) arrives
@@ -7104,12 +7166,16 @@ is written under <code>#[cfg(feature = "foo")]</code>. For a definition which is
 feature, print <code>cargo:rustc-cfg=foo</code> from <code>build.rs</code>, with
 <code>cargo:rustc-check-cfg=cfg(foo)</code> beside it.</p>
 <h2 id="variables-and-constants"><a class="header" href="#variables-and-constants">Variables and constants</a></h2>
-<p>A C++ variable whose value the compiler knows - <code>const int kMax = 4;</code>,
-<code>constexpr double kPi = 3.14;</code>, or a <code>static const int</code> member of a class -
-appears as a Rust <code>const</code>, so you can use it anywhere.</p>
-<p>A variable which instead lives at some address, such as one of
-<a href="#c-structs-enums-and-classes">POD</a> struct type, appears as a Rust <code>static</code>. Reading it is
-<code>unsafe</code>, because C++ may be changing it at the same time:</p>
+<p>A <code>const</code> C++ variable whose value the compiler knows - <code>const int kMax = 4;</code>
+or <code>constexpr double kPi = 3.14;</code> - appears as a Rust <code>const</code>, so you can use
+it anywhere. A variable C++ may assign is never a constant, whatever it was
+initialized with: <code>inline int count = 3;</code> holds 3 only until C++ assigns it.
+Static data members of a class are described <a href="#static-data-members">below</a>.</p>
+<p>A variable which instead lives at some address, such as one C++ may assign or
+one of <a href="#c-structs-enums-and-classes">POD</a> struct type, appears as a Rust <code>static</code>. So does one
+of a pointer to a built-in type such as <code>const char*</code>, and one whose type is
+a typedef of a type which would appear this way. Reading it is <code>unsafe</code>,
+because C++ may be changing it at the same time:</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
@@ -7155,19 +7221,90 @@ there.</p>
 <pre><code class="language-rust ignore">let bob = ffi::BOB();
 let bob = unsafe { &amp;*bob.as_ref().unwrap().get() };
 assert_eq!(bob.get().as_ref().unwrap().to_str().unwrap(), "hello");</code></pre>
-<p>A static data member of a class works too, and needs no <code>extern</code> because
-defining it gives it external linkage anyway. Its name is flattened into the
-enclosing namespace, so <code>struct Anna { static Point ORIGIN; };</code> asks for
-<code>generate!("Anna_ORIGIN")</code> and appears as <code>ffi::Anna_ORIGIN</code>. It must be POD:
-the flattened name is not one C++ has, so there is nothing for the getter a
-non-POD variable needs to call it by, and <code>autocxx</code> says so rather than
-generating C++ which does not compile.</p>
 <p>One assumption comes with the <code>unsafe</code>. Rust requires that an object does not
 change while Rust holds a reference to it, and <code>autocxx</code> has no way to enforce
 that on the C++ side. Reading a variable which C++ mutates concurrently is
 undefined behaviour, and so is reading one whose value C++ changes through a
 <code>mutable</code> member of an otherwise <code>const</code> object - legal C++, but not something
 you can expose this way. Use a getter function for anything C++ writes to.</p>
+<p>A <code>thread_local</code> variable is not bound: every thread has an object of its own,
+which <code>autocxx</code> cannot name the way it names a variable. Write a C++ function
+which reads it, or which returns a pointer to the calling thread’s object, and
+bind that.</p>
+<h3 id="static-data-members"><a class="header" href="#static-data-members">Static data members</a></h3>
+<p>The public static data members of a class come with the class: naming the
+class in <code>generate!</code> or <code>generate_pod!</code> is enough.</p>
+<ul>
+<li>A <code>const</code> member whose value the compiler knows - <code>static constexpr int SIZE = 4;</code>, <code>static const int LIMIT = 9;</code> - is an associated constant,
+<code>ffi::Anna::SIZE</code>.</li>
+<li>Any other member is read through an associated function of its own name,
+<code>ffi::Anna::counter()</code>. A member of a scalar, enumeration, pointer or POD
+type comes back as a copy; a member of any other type comes back as the same
+holder a non-POD variable’s function returns, referring to the member itself.
+Reaching the member through that holder’s <code>get()</code> is <code>unsafe</code>.</li>
+<li>A member of a scalar, enumeration or pointer type which C++ may assign also
+has <code>set_counter(value)</code>. A POD class member has no setter, since assigning
+one calls an operator which may be deleted.</li>
+<li>Copying or assigning a member C++ may write is <code>unsafe</code>, since C++ may be
+writing it on another thread. Copying a POD class member is <code>unsafe</code> even
+where it is <code>const</code>, as C++ may write a <code>mutable</code> member of it. Copying a
+<code>const</code> scalar, enumeration or pointer member is safe.</li>
+</ul>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+
+struct Anna {
+    uint32_t a;
+    static constexpr int SIZE = 4;
+    static int counter;
+};
+
+inline int read_counter() { return Anna::counter; }
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Anna")
+    generate!("read_counter")
+}
+
+fn main() {
+    assert_eq!(ffi::Anna::SIZE, 4);
+    unsafe {
+        assert_eq!(ffi::Anna::counter(), c_int(1));
+        ffi::Anna::set_counter(c_int(2));
+    }
+    assert_eq!(ffi::read_counter(), c_int(2));
+}
+</code></pre>
+<p>A member C++ code outside the class may not name - <code>private</code> or <code>protected</code> -
+is left out. One <code>autocxx</code> cannot bind - an array, a reference, a <code>volatile</code> or
+<code>thread_local</code> member, or one whose type has no Rust counterpart - is listed on
+the class with the reason.</p>
+<p>A member named after a Rust keyword takes the name with an underscore
+appended, as a method does: <code>static const int type</code> is <code>ffi::Anna::type_</code>.
+Where the class has a member spelled <code>type_</code> as well, that one keeps the name
+and the keyword’s becomes <code>type_1</code>.</p>
+<p>bindgen also generates each member beside its class under a joined name,
+<code>Anna_SIZE</code>, and <code>generate!("Anna_SIZE")</code> still binds that name as a variable
+at namespace scope, with the limits a variable there has. Where a variable at
+namespace scope, or another member, already has the joined name, the member’s
+is numbered, <code>Anna_SIZE1</code>, and <code>Anna_SIZE</code> is the other one.</p>
+<p>The static data members of a class template come with an instantiation named
+by <a href="#generic-templated-types"><code>instantiable!</code></a>, on the same terms:
+<code>ffi::BoxInt::count()</code>. A <code>const</code> member is read through a getter rather than
+as an associated constant, and the getter is <code>unsafe</code> as a mutable member’s
+is, since an explicit specialization may give the member a value of its own or
+declare it without <code>const</code>. As for the template’s member functions, the
+directive is your word that the instantiation declares each member as the
+class template does. A member whose type names the template’s parameters,
+<code>static T zero;</code>, or the template itself, is listed on the instantiation with
+the reason, and so is one whose type has a function pointer in it.</p>
 <h2 id="volatile"><a class="header" href="#volatile"><code>volatile</code></a></h2>
 <p>Rust has no <code>volatile</code> type. It has volatile <em>accesses</em> -
 <a href="https://doc.rust-lang.org/std/ptr/fn.read_volatile.html"><code>read_volatile</code></a> and
@@ -7332,7 +7469,7 @@ bind that instead of <code>f1</code>:</p>
 <code>libclang</code> exposes no way to ask, so where a class has both a plain and a
 volatile-qualified overload of one name, both bind to the plain one.</p>
 <h2 id="string-constants"><a class="header" href="#string-constants">String constants</a></h2>
-<p>Whether from a preprocessor symbol or from a C++ <code>char*</code> constant,
+<p>Whether from a preprocessor symbol or from a C++ <code>const char* const</code> constant,
 strings appear as <code>[u8]</code> with a null terminator. To get a Rust string,
 do this:</p>
 <pre><code class="language-cpp">#define BOB "Hello"
@@ -7353,7 +7490,8 @@ bind one; its function support stops at
 <a href="https://cxx.rs/binding/fn.html">function pointers</a>. So nothing else which
 takes or returns one is generated: not one taken by non-<code>const</code> or rvalue
 reference or through a pointer, nor one returned by non-<code>const</code> reference,
-nor one whose signature is beyond what a closure can take. Only those members
+nor one whose signature is beyond what a closure can take, nor one named
+through a typedef a class declares private or protected. Only those members
 are lost; the rest of the enclosing class is generated as usual.</p>
 <p>A plain function pointer parameter is passed a Rust function or a closure
 which captures nothing, and one returned arrives as an

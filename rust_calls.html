@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bfaa46b7.js";
+            window.path_to_searchindex_js = "searchindex-e034396c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -344,7 +344,8 @@ class. Nothing else is needed: the base which declares the method needs no
 <p>The trait then has an item for every overload of that name which C++ name
 lookup in the superclass finds, as it has for a virtual method the superclass
 declares. A using-declaration on the way, such as <code>using Base::on_event;</code> in a
-class between the two, is followed to the base it names. Each item has a
+class between the two, is followed to the base it names, and on through any
+using-declaration of the name that base writes in turn. Each item has a
 default which calls the inherited implementation through its <code>_super</code> helper.
 A private method has no <code>_super</code> helper, so every Rust
 subclass has to implement it. A protected one has a <code>_super</code> helper too, but
@@ -543,9 +544,20 @@ public:
 let sum = ffi::ui::apply(|a, b| a + b, 2, 3);
 button.pin_mut().set_handler(|name| println!("{}", name.to_string_lossy()));</code></pre>
 <p>A <code>std::function</code> named through a typedef takes a closure as well when it is
-taken by value. A <code>const</code> reference to such a typedef keeps what it had
-before: a binding as a reference to an opaque type on libc++ and libstdc++
-and a refusal on MSVC’s library.</p>
+taken by value, whether the <code>typedef</code> or <code>using</code> alias is declared at
+namespace scope or as a public member of a class:</p>
+<pre><code class="language-cpp">class Listener {
+public:
+    using Callback = std::function&lt;void(int32_t)&gt;;
+    void on(Callback callback);
+};
+void forward(Listener::Callback callback);
+</code></pre>
+<pre><code class="language-rust ignore">listener.pin_mut().on(|v| println!("got {v}"));
+ffi::forward(|v| println!("got {v}"));</code></pre>
+<p>A <code>const</code> reference to such a typedef takes a reference to the function value
+type of its signature, as a <code>const</code> reference to a namespace-scope typedef
+does.</p>
 <p>The parameter is <code>impl Fn(Args) -&gt; R + Send + Sync + 'static</code>, so a closure’s
 parameters need no annotations and a named <code>fn</code> works too. Each argument has
 the type a call into C++ would give that C++ type: <code>bool</code>, the fixed-width
@@ -578,7 +590,7 @@ is unloaded. Calling or destroying a stored closure after that is invalid. A
 closure runs on whichever thread C++ calls it on and its thread-local storage
 is that thread’s, which may already be gone while the thread or the process
 is shutting down.</p>
-<p>Not supported yet, and refused with a note saying which part is the problem:</p>
+<p>Refused, with a note saying which part is the problem:</p>
 <ul>
 <li>an enum which <a href="cpp_types.html#enums-which-keep-the-checks">keeps the checks</a> -
 a native Rust enum, one over <code>bool</code> or <code>wchar_t</code>, or one imported from
@@ -592,6 +604,9 @@ reference or anything but a scalar, an enum or a raw pointer; C-variadic,
 <code>noexcept</code> and qualified function types;</li>
 <li>a <code>std::function</code> taken by non-<code>const</code> reference, by rvalue reference or
 through a pointer, returned by non-<code>const</code> reference or read as a field;</li>
+<li>a <code>std::function</code> named through a typedef which C++ declares private or
+protected in a class, or in a class which is itself out of reach: the C++
+autocxx writes could not name it;</li>
 <li>other templates over a function type, such as <code>std::packaged_task</code> or a
 <code>Callback&lt;void(int)&gt;</code> of your own;</li>
 <li>a member of an overload set reached through a derived class, which is
@@ -643,10 +658,12 @@ in the block uses the signature:</p>
 </li>
 <li>
 <p>the name of the first typedef of a <code>std::function</code> of the same function
-type the headers declare at namespace scope, such as <code>using Callback = std::function&lt;void(int32_t)&gt;;</code>. A function returning or taking a
+type the headers declare, such as <code>using Callback = std::function&lt;void(int32_t)&gt;;</code>. A function returning or taking a
 <code>Callback</code> then hands over or takes the same type as one spelling
-<code>std::function&lt;void(int32_t)&gt;</code> out. Another typedef of that signature stays
-an opaque type which is only referred to, as before;</p>
+<code>std::function&lt;void(int32_t)&gt;</code> out. A typedef declared in a class is named
+as any type nested in a class is, <code>Listener_Callback</code> for
+<code>Listener::Callback</code>. Another typedef of that signature stays an opaque
+type which is only referred to, as before;</p>
 </li>
 <li>
 <p>its C++ spelling, as other template instantiations autocxx makes are named:
@@ -920,8 +937,8 @@ the <code>Option&lt;unsafe extern "C" fn(A...) -&gt; R&gt;</code>. Where C++ may
 variable, the getter is <code>unsafe</code>, since nothing orders the read against a
 write on another thread, and an <code>unsafe fn set_&lt;name&gt;(..)</code> taking one
 writes it. A <code>const</code> variable’s getter is safe and it has no setter. A
-static data member of a class is refused, as one of any other type read
-through a getter is: autocxx cannot say what C++ calls it;</li>
+static data member of a class gets the same pair as associated functions
+of its class, <code>Registry::registered()</code> and <code>Registry::set_registered(..)</code>;</li>
 <li>a field of a class reaching Rust as an opaque type is read through its
 accessor, which returns the <code>Option</code>;</li>
 <li>a field of a <a href="cpp_types.html">POD</a> struct is the <code>Option</code> itself, as

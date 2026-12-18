@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bfaa46b7.js";
+            window.path_to_searchindex_js = "searchindex-e034396c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1115,6 +1115,12 @@ designating even if you intend to treat the exception as fatal.</p>
 <p><strong>Copy and move constructors and destructors</strong>: these stay infallible
 whatever <code>throws!</code> says, as <a href="#what-a-designation-covers">What a designation covers</a>
 explains, so one which throws terminates the process.</p>
+</li>
+<li>
+<p><strong>Allocation failure in generated container methods</strong>: the container
+methods and iterators <code>autocxx</code> generates are <code>noexcept</code>. Where one of them
+allocates and <code>std::bad_alloc</code> is thrown, the process terminates. <code>throws!</code>
+does not change this: it names your C++ functions, not these methods.</p>
 </li>
 <li>
 <p><strong>Virtual methods of a class named in <code>subclass!</code></strong>: <code>autocxx</code> forwards these
