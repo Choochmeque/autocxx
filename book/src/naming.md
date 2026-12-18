@@ -171,10 +171,15 @@ constructor is `ffi::Range_::new()` and a method `size_()` is called as
 `size_()`.
 
 A C++ name which is a Rust keyword gets a trailing underscore instead, so a
-method `type()` is called as `type_()`. Where a class also has a member C++
-really calls `type_`, the keyword keeps `type_` and the other is numbered,
-`type_1`, whichever of the two the header declares first. Between two free
-functions so named, the one the header declares first keeps `type_`.
+method `type()` is called as `type_()`. Where a member, a free function or a
+variable C++ really calls `type_` sits beside it, that one keeps `type_`
+whichever of the two the header declares first. The keyword's takes the next
+free numbered name, `type_1`, or one after every overload of `type_` where
+there are several. A directive may name such an item as C++ does:
+`generate!("type")` reaches the item C++ calls `type` whatever Rust calls it.
+
+A variable or free function numbered away from its keyword's escape says why
+in its documentation, beside its C++ name.
 
 Where two overloads of a member ending in an underscore take the same number
 of arguments, the first one the header declares is numbered after the others: `bar_(uint32_t)`, `bar_(uint64_t)` and `bar_(uint16_t)` are
