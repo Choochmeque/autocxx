@@ -64265,6 +64265,59 @@ fn test_closure_through_class_scope_alias_out_of_reach() {
     );
 }
 
+/// The same refusal where `std::function` has the shape MSVC's library gives
+/// it: a class template bindgen names, rather than the blob libc++ and
+/// libstdc++ leave. The header declares that shape itself so that it is
+/// reached on every host.
+#[test]
+fn test_closure_through_class_scope_alias_out_of_reach_msvc_shape() {
+    let hdr = indoc! {"
+        namespace std {
+        template <class F> class function {
+        public:
+            function() {}
+        };
+        }
+        class Hidden {
+            using Cb = std::function<void(int)>;
+        public:
+            Hidden() {}
+            void on(Cb cb) const { (void) cb; }
+            int answer() const { return 42; }
+        };
+        class Guard {
+        protected:
+            using Shielded = std::function<void(int)>;
+        public:
+            Guard() {}
+            void on_shielded(Shielded cb) const { (void) cb; }
+            int answer() const { return 43; }
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Hidden::new().within_unique_ptr().answer(), autocxx::c_int(42));
+        assert_eq!(ffi::Guard::new().within_unique_ptr().answer(), autocxx::c_int(43));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Hidden", "Guard"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "Hidden_Cb could not be generated because: This type is nested within another \
+             struct/class with protected or private visibility"
+                .to_string(),
+            "Guard_Shielded could not be generated because: This type is nested within \
+             another struct/class with protected or private visibility"
+                .to_string(),
+            "fn on (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn on_shielded (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// The glue for one signature is per bridge, so two bridges taking closures
 /// of the same signature link.
 #[test]
