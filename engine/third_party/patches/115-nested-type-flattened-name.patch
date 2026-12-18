@@ -1,0 +1,190 @@
+Subject: Number a nested type whose flattened name is another type's
+
+A nested type is emitted under its classes' names joined to its own, so
+`A::B` and a class `A_B` of the same namespace both come out as `A_B`, a
+duplicate definition. Where that happens the type spelled so keeps the
+name and the nested ones are numbered, `A_B1`, in every reference, past
+the names of the module's types and modules and of earlier numberings.
+
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -18,7 +18,10 @@ use super::function::{
+     OverloadedOperatorDeclaration,
+ };
+ use super::int::IntKind;
+-use super::item::{IsOpaque, Item, ItemAncestors, ItemCanonicalPath, ItemSet};
++use super::item::{
++    flattened_type_renames, IsOpaque, Item, ItemAncestors, ItemCanonicalPath,
++    ItemSet,
++};
+ use super::item_kind::ItemKind;
+ use super::module::{Module, ModuleKind};
+ use super::template::{TemplateInstantiation, TemplateParameters};
+@@ -508,6 +511,10 @@ pub(crate) struct BindgenContext {
+     /// It's computed right after computing the allowlisted items.
+     codegen_items: Option<ItemSet>,
+ 
++    /// The name each nested type goes by where its flattened name is another
++    /// type's, worked out once the code to generate is known.
++    flattened_type_renames: HashMap<ItemId, String>,
++
+     /// Map from an item's ID to the set of template parameter items that it
+     /// uses. See `ir::named` for more details. Always `Some` during the codegen
+     /// phase.
+@@ -725,6 +732,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             allowlisted: None,
+             blocklisted_types_implement_traits: Default::default(),
+             codegen_items: None,
++            flattened_type_renames: Default::default(),
+             used_template_parameters: None,
+             need_bitfield_allocation: Default::default(),
+             enum_typedef_combos: None,
+@@ -3088,6 +3096,12 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         }
+     }
+ 
++    /// The name `id` goes by in place of its flattened one, where that is
++    /// another type's.
++    pub(crate) fn flattened_type_rename(&self, id: ItemId) -> Option<&str> {
++        self.flattened_type_renames.get(&id).map(String::as_str)
++    }
++
+     /// Get a reference to the set of items we should generate.
+     pub(crate) fn codegen_items(&self) -> &ItemSet {
+         assert!(self.in_codegen_phase());
+@@ -3359,6 +3373,15 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         self.allowlisted = Some(allowlisted);
+         self.codegen_items = Some(codegen_items);
+ 
++        let renames = flattened_type_renames(self);
++        if !renames.is_empty() {
++            // Names worked out while allowlisting are the flattened ones.
++            for item in self.items.iter_mut().flatten() {
++                item.forget_canonical_name();
++            }
++            self.flattened_type_renames = renames;
++        }
++
+         for item in self.options().allowlisted_functions.unmatched_items() {
+             unused_regex_diagnostic(item, "--allowlist-function", self);
+         }
+--- a/ir/item.rs
++++ b/ir/item.rs
+@@ -22,6 +22,7 @@ use crate::callbacks::ItemInfo;
+ use crate::clang;
+ use crate::parse::{ClangSubItemParser, ParseError, ParseResult};
+ 
++use crate::{HashMap, HashSet};
+ use std::cell::{Cell, OnceCell};
+ use std::collections::BTreeSet;
+ use std::fmt::Write;
+@@ -877,6 +878,25 @@ impl Item {
+         &self,
+         ctx: &BindgenContext,
+         opt: &NameOptions,
++    ) -> String {
++        let name = self.unnumbered_canonical_name(ctx, opt);
++        // A nested type's name joins its classes' to its own, which another
++        // type of the module may have: `A::B` and `A_B`. Within a module, as
++        // every reference spells it, the nested one is numbered.
++        if opt.within_namespaces && opt.user_mangled == UserMangled::Yes {
++            if let Some(renamed) =
++                ctx.flattened_type_rename(self.name_target(ctx))
++            {
++                return renamed.to_owned();
++            }
++        }
++        name
++    }
++
++    fn unnumbered_canonical_name(
++        &self,
++        ctx: &BindgenContext,
++        opt: &NameOptions,
+     ) -> String {
+         let target = ctx.resolve_item(self.name_target(ctx));
+ 
+@@ -2042,6 +2062,83 @@ impl Item {
+     }
+ }
+ 
++/// The name each type of the code to generate goes by where its name, as
++/// the names of the classes it is nested in joined to its own, is another
++/// type's of its module: a type spelled so keeps it, and the nested ones are
++/// numbered in the order they were parsed.
++pub(crate) fn flattened_type_renames(
++    ctx: &BindgenContext,
++) -> HashMap<ItemId, String> {
++    let mut by_name: HashMap<(ItemId, String), Vec<(bool, ItemId)>> =
++        HashMap::default();
++    // A module's name is in the same namespace as a type's.
++    let mut taken: HashSet<(ItemId, String)> = HashSet::default();
++    for &id in ctx.codegen_items() {
++        let item = ctx.resolve_item(id);
++        if item.is_module() && id != ItemId::from(ctx.root_module()) {
++            let name = item.unnumbered_canonical_name(
++                ctx,
++                &NameOptions::new(item, ctx).within_namespaces(),
++            );
++            taken.insert((item.parent_id(), name));
++            continue;
++        }
++        if item.as_type().is_none() ||
++            item.is_template_param(ctx, &()) ||
++            item.name_target(ctx) != id
++        {
++            continue;
++        }
++        // The root module is not among the ancestors.
++        let module = item
++            .ancestors(ctx)
++            .find(|ancestor| ctx.resolve_item(*ancestor).is_module())
++            .unwrap_or_else(|| ctx.root_module().into());
++        let name = item.unnumbered_canonical_name(
++            ctx,
++            &NameOptions::new(item, ctx).within_namespaces(),
++        );
++        if name.is_empty() {
++            continue;
++        }
++        let nested = !ctx.resolve_item(item.parent_id()).is_module();
++        by_name.entry((module, name)).or_default().push((nested, id));
++    }
++    taken.extend(by_name.keys().cloned());
++    let mut groups: Vec<_> = by_name.into_iter().collect();
++    groups.sort_by(|((module_a, name_a), _), ((module_b, name_b), _)| {
++        (module_a.as_usize(), name_a).cmp(&(module_b.as_usize(), name_b))
++    });
++    let mut renames = HashMap::default();
++    for ((module, name), mut items) in groups {
++        if items.len() < 2 || !items.iter().any(|(nested, _)| *nested) {
++            continue;
++        }
++        items.sort_by_key(|(nested, id)| (*nested, id.as_usize()));
++        let mut n = 0;
++        for (_, id) in items.into_iter().skip(1) {
++            let renamed = loop {
++                n += 1;
++                let candidate = format!("{name}{n}");
++                if !taken.contains(&(module, candidate.clone())) {
++                    break candidate;
++                }
++            };
++            // A later group must not number into it.
++            taken.insert((module, renamed.clone()));
++            renames.insert(id, renamed);
++        }
++    }
++    renames
++}
++
++impl Item {
++    /// Drops the name worked out for this item, to be worked out again.
++    pub(crate) fn forget_canonical_name(&mut self) {
++        self.canonical_name = OnceCell::new();
++    }
++}
++
+ impl ItemCanonicalName for Item {
+     fn canonical_name(&self, ctx: &BindgenContext) -> String {
+         debug_assert!(
