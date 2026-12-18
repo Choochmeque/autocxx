@@ -42,7 +42,7 @@ use crate::conversion::analysis::fun::function_wrapper::{
 };
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
-use crate::conversion::layout_assertions::layout_assertions;
+use crate::conversion::layout_assertions::LayoutAssertion;
 use crate::conversion::type_helpers::ptr_is_mut;
 use crate::minisyn::Ident;
 
@@ -505,7 +505,7 @@ impl<'a> CppCodeGenerator<'a> {
         for name in inputs.initialized_variables {
             gen.generate_variable_use(name);
         }
-        gen.generate_layout_assertions(apis);
+        gen.generate_layout_assertions(inputs.layout_assertions);
         gen.generate_signature_checks(apis);
         Ok(gen.generate())
     }
@@ -1481,12 +1481,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// reading the same declarations through its own options, its own standard
     /// library and its own ABI rules, none of which have to be the ones clang
     /// was given.
-    fn generate_layout_assertions(&mut self, apis: &ApiVec<FnPhase>) {
-        for (name, assertion) in layout_assertions(apis) {
+    fn generate_layout_assertions(&mut self, assertions: &HashMap<QualifiedName, LayoutAssertion>) {
+        for (name, assertion) in assertions {
             if !assertion.assert_cpp {
                 continue;
             }
-            let cpp_name = self.original_name_map.map(&name);
+            let cpp_name = self.original_name_map.map(name);
             let size = assertion.size;
             let align = assertion.align;
             let size_message = format!(

@@ -326,6 +326,9 @@ pub struct DataMember {
     /// The qualified name of the class template the member's type is a
     /// specialization of, through aliases, cv-qualifiers and arrays.
     pub(crate) instantiated_template: Option<String>,
+    /// Where clang placed the member, in bits from the start of the class;
+    /// for a bitfield, its own first bit. `None` where clang gave no offset.
+    pub(crate) offset_bits: Option<usize>,
 }
 
 /// A static data member, which bindgen generates beside its class under a name
@@ -2858,6 +2861,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                     .has_default_member_initializer
                     .unwrap_or(false),
                 instantiated_template: member.instantiated_template.map(str::to_string),
+                offset_bits: member.offset,
             });
     }
 }

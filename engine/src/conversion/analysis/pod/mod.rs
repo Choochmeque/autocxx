@@ -902,6 +902,7 @@ mod tests {
             is_bitfield: false,
             has_default_member_initializer: false,
             instantiated_template: None,
+            offset_bits: None,
         };
         let results = UnindexedParseCallbackResults::default().index(false);
         let name = QualifiedName::new(&Namespace::new(), parse_quote!(D));
@@ -937,6 +938,7 @@ mod tests {
             is_bitfield: false,
             has_default_member_initializer: false,
             instantiated_template: None,
+            offset_bits: None,
         };
         let members: Vec<String> = item
             .fields

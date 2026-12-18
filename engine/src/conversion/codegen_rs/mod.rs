@@ -46,7 +46,7 @@ use utils::{find_output_mod_root, generate_cxx_use_stmt, generate_cxx_use_stmt_f
 use crate::{
     conversion::array_witness::{array_element_witnesses, witness_name},
     conversion::codegen_rs::unqualify::{unqualify_params, unqualify_ret_type, unqualify_type},
-    conversion::layout_assertions::{layout_assertions, LayoutAssertion},
+    conversion::layout_assertions::LayoutAssertion,
     minisyn::minisynize_punctuated,
     types::{make_ident, Namespace, QualifiedName},
 };
@@ -342,6 +342,8 @@ pub struct RsCodeGenerator<'a> {
     iterables: &'a Iterables,
     /// See [`crate::conversion::RsCodegenInputs::memberless_instantiations`].
     memberless_instantiations: &'a HashMap<QualifiedName, QualifiedName>,
+    /// See [`crate::conversion::RsCodegenInputs::layout_assertions`].
+    layout_assertions: &'a HashMap<QualifiedName, LayoutAssertion>,
     /// See [`named_per_bridge`].
     named_per_bridge: HashSet<QualifiedName>,
     /// See [`function_value_types`].
@@ -381,6 +383,7 @@ impl<'a> RsCodeGenerator<'a> {
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
             memberless_instantiations: inputs.memberless_instantiations,
+            layout_assertions: inputs.layout_assertions,
             named_per_bridge,
             function_value_types: function_value_types(&all_apis).into_keys().collect(),
             constructed_into_rust_storage: constructed_into_rust_storage(&all_apis),
@@ -398,7 +401,7 @@ impl<'a> RsCodeGenerator<'a> {
         let concrete_typedefs = find_concrete_typedefs(&all_apis);
         let types_with_no_rust_storage = find_types_with_no_rust_storage(&all_apis);
         let array_element_witnesses = array_element_witnesses(&all_apis);
-        let layout_assertions = layout_assertions(&all_apis);
+        let layout_assertions = self.layout_assertions;
         let newtype_enum_fields = newtype_enum_fields(self.newtype_enums);
         let unbound_function_pointer_fields: HashMap<QualifiedName, Vec<(String, String)>> =
             all_apis
@@ -592,6 +595,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         bindgen_sanitizer::simplify_bitfield_transmutes(&mut self.bindgen_mod);
         bindgen_sanitizer::add_requested_derives(&mut self.bindgen_mod, self.derive_requests);
+        Self::add_field_offset_assertions(&mut self.bindgen_mod, layout_assertions);
         self.bindgen_mod.vis = parse_quote! {};
         tidy::wrap_unsafe_calls_in_bindgen_fns(&mut self.bindgen_mod);
         tidy::tidy_bitfield_unit(&mut self.bindgen_mod);
@@ -4848,6 +4852,64 @@ impl<'a> RsCodeGenerator<'a> {
         })
     }
 
+    /// Hold each field of a by-value type's generated struct to the offset
+    /// clang measured for the member it holds.
+    ///
+    /// Written into the bindgen mod beside the struct rather than beside the
+    /// size and alignment assertion, because `offset_of!` names the field and
+    /// a field C++ declared `private` is private to that mod. A type whose
+    /// struct is not there is left alone: nothing in Rust holds its fields.
+    fn add_field_offset_assertions(
+        bindgen_mod: &mut ItemMod,
+        layout_assertions: &HashMap<QualifiedName, LayoutAssertion>,
+    ) {
+        for (name, assertion) in layout_assertions {
+            if !assertion.assert_rust || assertion.fields.is_empty() {
+                continue;
+            }
+            let id = name.get_final_ident();
+            let Some(items) = bindgen_namespace_items(bindgen_mod, name) else {
+                continue;
+            };
+            let Some(fields) = items.iter().find_map(|item| match item {
+                Item::Struct(s) if s.ident == id.0 => Some(&s.fields),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let field_names: HashSet<String> = fields
+                .iter()
+                .filter_map(|field| field.ident.as_ref().map(ToString::to_string))
+                .collect();
+            let cpp_name = name.to_cpp_name();
+            let checks: Vec<_> = assertion
+                .fields
+                .iter()
+                .filter(|field| field_names.contains(&field.rust_name))
+                .map(|field| {
+                    let rust_field = make_ident(&field.rust_name);
+                    let member = &field.cpp_name;
+                    let offset = field.offset;
+                    quote! {
+                        autocxx::layout::assert_offset(
+                            #cpp_name,
+                            #member,
+                            ::core::mem::offset_of!(#id, #rust_field),
+                            #offset,
+                        );
+                    }
+                })
+                .collect();
+            if !checks.is_empty() {
+                items.push(Item::Verbatim(quote! {
+                    const _: () = {
+                        #(#checks)*
+                    };
+                }));
+            }
+        }
+    }
+
     fn generate_extern_type_impl(&self, type_kind: TypeKind, tyname: &QualifiedName) -> Vec<Item> {
         let tynamestring = self.original_name_map.map(tyname);
         let ty_ident = tyname.get_final_ident();
@@ -6088,6 +6150,22 @@ fn vector_iter_doc() -> String {
         .to_string()
 }
 
+/// The items of the module of the bindgen mod which holds `name`'s struct:
+/// `root`, then one module per namespace.
+fn bindgen_namespace_items<'m>(
+    bindgen_mod: &'m mut ItemMod,
+    name: &QualifiedName,
+) -> Option<&'m mut Vec<Item>> {
+    let mut items = &mut bindgen_mod.content.as_mut()?.1;
+    for segment in std::iter::once("root").chain(name.ns_segment_iter()) {
+        items = items.iter_mut().find_map(|item| match item {
+            Item::Mod(m) if m.ident == segment => m.content.as_mut().map(|(_, items)| items),
+            _ => None,
+        })?;
+    }
+    Some(items)
+}
+
 /// Snippets of code generated from a particular API.
 /// These are then concatenated together into the final generated code.
 #[derive(Default)]
@@ -6338,6 +6416,7 @@ mod map_surface_tests {
             exception_classes: &ExceptionClasses::default(),
             iterables: &Iterables::default(),
             memberless_instantiations: &indexmap::IndexMap::new(),
+            layout_assertions: &indexmap::IndexMap::new(),
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
@@ -6474,6 +6553,7 @@ mod map_surface_tests {
         let policy = UnsafePolicy::AllFunctionsUnsafe;
         let no_iterables = Iterables::default();
         let memberless = indexmap::IndexMap::new();
+        let no_layout_assertions = indexmap::IndexMap::new();
         let generator = |exception_classes| RsCodeGenerator {
             unsafe_policy: &policy,
             include_list: &[],
@@ -6488,6 +6568,7 @@ mod map_surface_tests {
             exception_classes,
             iterables: &no_iterables,
             memberless_instantiations: &memberless,
+            layout_assertions: &no_layout_assertions,
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
@@ -6587,6 +6668,7 @@ mod map_surface_tests {
             exception_classes: &entries,
             iterables: &Iterables::default(),
             memberless_instantiations: &indexmap::IndexMap::new(),
+            layout_assertions: &indexmap::IndexMap::new(),
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
