@@ -1,3 +1,5 @@
+<!-- description: Walk C++ ranges from Rust with autocxx: the iterable! directive, for loops over standard containers, key lookup, changing a container and what you promise. -->
+
 # Iterating C++ ranges
 
 A C++ class with `begin` and `end` can be walked from Rust. Name it in an

@@ -1,3 +1,5 @@
+<!-- description: Build autocxx bindings with Cargo or another build system: the build script, build errors, rebuilds, C++ standard versions and compiler flags. -->
+
 # Building
 
 ## Building if you're using cargo

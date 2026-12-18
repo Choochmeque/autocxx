@@ -1,3 +1,5 @@
+<!-- description: Use std::map and std::unordered_map from Rust with autocxx: which key and mapped types bind, the methods to read, walk and change a map and their limits. -->
+
 # Maps
 
 A `std::map` or `std::unordered_map` in a header you bind becomes an opaque

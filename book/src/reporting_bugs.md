@@ -1,3 +1,5 @@
+<!-- description: How to report an autocxx bug well: reduce the C++ to a minimal test case, check whether bindgen is at fault and capture a reproduction file if you cannot. -->
+
 # Reporting bugs
 
 If you've found a problem, and you're reading this, *thank you*! Your diligence

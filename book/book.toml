@@ -1,7 +1,7 @@
 [book]
 title = "autocxx: Rust and C++ interop"
 authors = ["Adrian Taylor", "Vladimir Pankratov"]
-description = "autocxx generates Rust bindings from existing C++ headers, combining the automation of bindgen with the safety model of cxx."
+description = "autocxx generates safe Rust bindings from your existing C++ headers. It combines the automation of bindgen with the safety model and smart pointers of cxx."
 
 [rust]
 edition = "2018"

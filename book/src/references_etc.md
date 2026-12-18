@@ -1,3 +1,5 @@
+<!-- description: How C++ values, references and pointers appear in Rust with autocxx, including pointers to pointers, returned references and tips for cxx::UniquePtr. -->
+
 # Pointers, references, values
 
 `autocxx` knows how to deal with C++ APIs which take C++ types:

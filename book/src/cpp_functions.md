@@ -1,6 +1,8 @@
+<!-- description: Call C++ functions and methods from Rust with autocxx: value and rvalue parameters, default arguments, overloads, operators and member function templates. -->
+
 # C++ functions
 
-Calling C++ functions is largly as you might expect.
+Calling C++ functions is largely as you might expect.
 
 ## Value and rvalue parameters
 

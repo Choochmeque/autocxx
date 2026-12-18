@@ -1,3 +1,5 @@
+<!-- description: Complete example projects that use autocxx: a minimal demo, containers, exceptions, callbacks, operators and bindings for parts of LLVM and S2 geometry. -->
+
 # Examples
 
 Complete projects in the repository that use `autocxx`, from a minimal demo to bindings for parts of LLVM and the S2 geometry library.
