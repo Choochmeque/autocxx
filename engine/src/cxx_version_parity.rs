@@ -33,7 +33,8 @@
 //! so they normally agree. A lockfile which updates one and not the other does
 //! not, and that is what this catches.
 
-use once_cell::sync::OnceCell;
+use std::sync::OnceLock;
+
 use quote::quote;
 
 /// The cxx release which began putting the patch level into symbol names, and
@@ -162,7 +163,7 @@ fn cxx_version_from_header_path(cxx_header: &str) -> Option<String> {
 /// read tells us nothing, whereas one which writes `cxxbridge1$f` has told us
 /// it predates symbol versioning.
 fn cxx_gen_mangling() -> Option<&'static Mangling> {
-    static MANGLING: OnceCell<Option<Mangling>> = OnceCell::new();
+    static MANGLING: OnceLock<Option<Mangling>> = OnceLock::new();
     MANGLING
         .get_or_init(|| {
             let probe = quote! {

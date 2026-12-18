@@ -11,7 +11,7 @@ use std::{
     fs::File,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Condvar, Mutex, PoisonError},
+    sync::{Condvar, Mutex, OnceLock, PoisonError},
 };
 
 use autocxx_engine::{
@@ -19,7 +19,6 @@ use autocxx_engine::{
     RebuildDependencyRecorder, HEADER,
 };
 use log::info;
-use once_cell::sync::OnceCell;
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, TokenStreamExt};
 use syn::Token;
@@ -138,7 +137,7 @@ impl BuilderModifierFns for DoctestStd {
 /// fixture build per test. Loud if rustc does not answer, because the spelling
 /// of every flag below depends on what it says.
 fn target_triple() -> &'static str {
-    static TRIPLE: OnceCell<String> = OnceCell::new();
+    static TRIPLE: OnceLock<String> = OnceLock::new();
     TRIPLE
         .get_or_init(|| {
             rust_info::get()
@@ -496,7 +495,7 @@ struct LanePool {
 /// never what guarded against it. Propagating it only replaces one real failure
 /// with a `PoisonError` from every test that follows.
 fn acquire_lane() -> Lane {
-    static POOL: OnceCell<LanePool> = OnceCell::new();
+    static POOL: OnceLock<LanePool> = OnceLock::new();
     let pool = POOL.get_or_init(|| LanePool {
         free: Mutex::new(LaneDirs::lanes()),
         freed: Condvar::new(),
@@ -677,7 +676,7 @@ struct WorkspaceDirs {
 }
 
 fn workspace_dirs() -> &'static WorkspaceDirs {
-    static DIRS: OnceCell<WorkspaceDirs> = OnceCell::new();
+    static DIRS: OnceLock<WorkspaceDirs> = OnceLock::new();
     DIRS.get_or_init(|| {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
         let output = std::process::Command::new(&cargo)

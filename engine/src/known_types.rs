@@ -9,7 +9,7 @@
 use crate::types::{make_ident, QualifiedName};
 use indexmap::map::IndexMap as HashMap;
 use indoc::indoc;
-use once_cell::sync::OnceCell;
+use std::sync::OnceLock;
 use syn::{parse_quote, TypePath};
 
 /// The class templates autocxx names by every argument of a specialization.
@@ -381,7 +381,7 @@ pub struct TypeDatabase {
 
 /// Returns a database of known types.
 pub fn known_types() -> &'static TypeDatabase {
-    static KNOWN_TYPES: OnceCell<TypeDatabase> = OnceCell::new();
+    static KNOWN_TYPES: OnceLock<TypeDatabase> = OnceLock::new();
     KNOWN_TYPES.get_or_init(create_type_database)
 }
 

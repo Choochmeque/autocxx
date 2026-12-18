@@ -8,11 +8,11 @@
 
 use indexmap::map::IndexMap as HashMap;
 
-use once_cell::sync::OnceCell;
 use proc_macro2::Ident;
 use proc_macro2::Span;
 #[cfg(feature = "reproduction_case")]
 use proc_macro2::TokenStream;
+use std::sync::OnceLock;
 
 #[cfg(feature = "reproduction_case")]
 use quote::{quote, ToTokens};
@@ -70,7 +70,7 @@ pub const CALLBACK: &str = "callback";
 /// The name of the `override_inherited!` directive.
 pub const OVERRIDE_INHERITED: &str = "override_inherited";
 
-static DIRECTIVES: OnceCell<DirectivesMap> = OnceCell::new();
+static DIRECTIVES: OnceLock<DirectivesMap> = OnceLock::new();
 
 pub fn get_directives() -> &'static DirectivesMap {
     DIRECTIVES.get_or_init(|| {

@@ -13,9 +13,9 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Output, Stdio},
+    sync::OnceLock,
 };
 
-use once_cell::sync::OnceCell;
 use toml::{Table, Value};
 
 use crate::{
@@ -238,7 +238,7 @@ fn run_failure_report(
 
 /// The fixture manifest less its binary, composed once per process.
 fn base_manifest() -> Result<&'static Table, String> {
-    static BASE: OnceCell<Result<Table, String>> = OnceCell::new();
+    static BASE: OnceLock<Result<Table, String>> = OnceLock::new();
     BASE.get_or_init(|| {
         let deps_dir = Path::new(FIXTURE_PACKAGE_DIR);
         let read = |path: &Path| {
