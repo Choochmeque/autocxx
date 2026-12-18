@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e034396c.js";
+            window.path_to_searchindex_js = "searchindex-bfc7857b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -6296,6 +6296,131 @@ instance - because there would be nothing for the implementation to call.)</p>
 <p>Older releases did not write that impl. If you filled the gap with an
 <code>impl Dinosaur_methods for Dinosaur</code> of your own, delete it when you upgrade:
 Rust rejects the two together with <code>E0119</code>, conflicting implementations.</p>
+<h2 id="subclasses-shared-between-threads"><a class="header" href="#subclasses-shared-between-threads">Subclasses shared between threads</a></h2>
+<p>A plain subclass lives in an <code>Rc&lt;RefCell&lt;..&gt;&gt;</code> and must only be called from
+one thread. Add <code>sync</code> to both the <code>subclass!</code> directive and the <code>#[subclass]</code>
+attribute for a subclass which C++ may call from any thread:</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">
+#include &lt;cstdint&gt;
+#include &lt;thread&gt;
+#include &lt;vector&gt;
+
+class Sensor {
+public:
+    virtual ~Sensor() {}
+    virtual void reading(uint32_t value) = 0;
+    virtual uint32_t scale() const { return 1u; }
+};
+
+// Four threads deliver a hundred readings each.
+inline void sample_on_threads(const Sensor&amp; sensor) {
+    Sensor&amp; target = const_cast&lt;Sensor&amp;&gt;(sensor);
+    std::vector&lt;std::thread&gt; workers;
+    for (uint32_t t = 0u; t &lt; 4u; ++t) {
+        workers.emplace_back([&amp;target]() {
+            for (uint32_t i = 0u; i &lt; 100u; ++i) {
+                target.reading(target.scale());
+            }
+        });
+    }
+    for (std::thread&amp; worker : workers) {
+        worker.join();
+    }
+}
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+use autocxx::subclass::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("sample_on_threads")
+    subclass!("Sensor", Tally, sync)
+}
+
+use ffi::*;
+
+#[subclass(sync)]
+#[derive(Default)]
+pub struct Tally {
+    total: AtomicU32,
+}
+
+impl Sensor_sync_methods for Tally {
+    // Not `const` in C++, but `&amp;self` all the same.
+    fn reading(&amp;self, value: u32) {
+        self.total.fetch_add(value, Ordering::Relaxed);
+    }
+    fn scale(&amp;self) -&gt; u32 {
+        Sensor_sync_supers::scale_super(self) * 2
+    }
+}
+
+fn main() {
+    let tally = Tally::default_rust_owned(); // an Arc&lt;Tally&gt;
+    sample_on_threads((*tally).as_ref());
+    assert_eq!(tally.total.load(Ordering::Relaxed), 800);
+}
+</code></pre>
+<p>What changes:</p>
+<ul>
+<li>The subclass lives in an <code>Arc</code>. <code>new_rust_owned</code> and <code>default_rust_owned</code>
+hand back an <code>Arc&lt;Self&gt;</code>, and <code>new_cpp_owned</code>, <code>new_self_owned</code> and the
+<code>try_new_*</code> forms work as they do for any subclass. The traits are
+<a href="https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclassSync.html"><code>CppSubclassSync</code></a>
+and its companions, all in <code>autocxx::subclass::prelude</code>.</li>
+<li>The subclass has to be <code>Send + Sync + 'static</code>. A field such as an <code>Rc</code> or a
+<code>Cell</code> is refused where the struct is declared, naming the field’s type.</li>
+<li>Every virtual method takes <code>&amp;self</code>, whether or not C++ declares it <code>const</code>,
+so keep mutable state in atomics or a <code>Mutex</code> of your own. You implement
+<code>&lt;superclass&gt;_sync_methods</code> and call the superclass through
+<code>&lt;superclass&gt;_sync_supers</code>, which is also how to reach a superclass method
+which is not <code>const</code>.</li>
+<li>C++ may call several methods at once on several threads and may call back
+into the object from inside one of its own methods.</li>
+<li>A call in progress keeps the object alive. If its last owner lets go of it
+meanwhile, it is destroyed when the call returns, on that call’s thread.</li>
+</ul>
+<p>A plain subclass and a <code>sync</code> one may derive from the same superclass: each
+has its own pair of traits. The superclass implements its own
+<code>&lt;superclass&gt;_sync_methods</code> too, so a function generic over that trait takes a
+<code>&amp;Sensor</code> as readily as a <code>&amp;Tally</code>, under the same condition as the plain
+trait: every virtual method needs a binding of the superclass’s own. If the directive and the attribute disagree
+about <code>sync</code>, the build stops and says so.</p>
+<p>Handing the object to C++:</p>
+<ul>
+<li>A function taking <code>const Sensor&amp;</code> takes <code>(*tally).as_ref()</code>, as in the
+example above. One taking <code>const Sensor*</code> takes that reference as a pointer.</li>
+<li>A function taking a <code>Sensor&amp;</code> which is not <code>const</code> can’t take an object in an
+<code>Arc</code>. Rust hands out <code>Pin&lt;&amp;mut&gt;</code> only to something no one else can reach,
+and other threads may hold this one. Make that object C++-owned instead:
+<code>Tally::as_Sensor_unique_ptr(Tally::new_cpp_owned(..))</code> gives a
+<code>UniquePtr&lt;Sensor&gt;</code>, and its <code>pin_mut()</code> is what such a function takes. That
+conversion exists when the superclass’s destructor is public and virtual. C++
+code may call any method of the object, <code>const</code> or not, whichever way it got
+it.</li>
+</ul>
+<p>Writing <code>sync</code> is your statement that the C++ superclass is safe to call from
+several threads. autocxx checks nothing about the C++ class and takes the
+statement the same way under every <code>safety!</code> policy, and with none.</p>
+<p>Some things stay your responsibility:</p>
+<ul>
+<li>Don’t hand the object to C++ before its constructor has returned. A call
+into it before then aborts the process.</li>
+<li>C++ must stop calling the object before it destroys it.</li>
+<li>The object, and the C++ half with it, is destroyed on whichever thread drops
+its last reference, so its <code>Drop</code> and the superclass destructor may run on
+any thread.</li>
+<li>The C++ superclass itself has to be safe to call from several threads in
+the ways your program does: <code>sync</code> says that it is.</li>
+<li>A panic in a virtual method still aborts the process, and <code>throws!</code> still
+can’t name a virtual method a subclass overrides.</li>
+</ul>
 <h2 id="callbacks"><a class="header" href="#callbacks">Callbacks</a></h2>
 <p>A C++ function which takes a callback takes it as a <code>std::function</code> or as a
 plain function pointer. Either is passed a Rust closure, through the same
