@@ -288,6 +288,63 @@ fn test_unrequested_constant_of_a_functions_escape_stays_out() {
     );
 }
 
+/// A variable `type` beside a `thread_local` one C++ spells `type_`: what C++
+/// says of each is its own, so `type` is bound.
+#[test]
+fn test_keyword_variable_beside_a_thread_local_escape() {
+    let cxx = indoc! {"
+        int32_t type = 1;
+        thread_local int32_t type_ = 2;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern int32_t type;
+        extern thread_local int32_t type_;
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            assert_eq!(unsafe { ffi::type_ }, 1);
+        },
+        quote! {
+            generate!("type")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A `thread_local` variable `type` beside one C++ spells `type_`: the
+/// `type_` C++ spells is bound, and the `thread_local` one is refused.
+#[test]
+fn test_thread_local_keyword_variable_beside_its_escape() {
+    let cxx = indoc! {"
+        thread_local int32_t type = 1;
+        int32_t type_ = 2;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern thread_local int32_t type;
+        extern int32_t type_;
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            assert_eq!(unsafe { ffi::type_ }, 2);
+        },
+        quote! {
+            generate!("type_")
+        },
+        None,
+        None,
+        None,
+    );
+    run_test_expect_fail_with_error(cxx, hdr, quote! {}, &["type"], &[], "is `thread_local`");
+}
+
 /// A directive reaches an item named after a Rust keyword by the name C++
 /// gives it as well as by its escape: a variable and a function.
 #[test]
