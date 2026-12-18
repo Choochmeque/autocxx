@@ -1790,7 +1790,8 @@ pub struct StructDetails {
     pub(crate) item: ItemStruct,
     pub(crate) has_rvalue_reference_fields: bool,
     /// The size and alignment bindgen laid this struct out to, where bindgen
-    /// reported them. Read only by [`crate::conversion::layout_assertions`].
+    /// reported them. Read by [`crate::conversion::layout_assertions`], and by
+    /// the POD analysis for the alignment of a base.
     pub(crate) layout: Option<TypeLayout>,
     /// Each `operator=` the struct declares, which the parse phase makes no
     /// function of: see [`DeclaredAssignmentOperator`].

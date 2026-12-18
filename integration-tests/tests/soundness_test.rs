@@ -8,7 +8,7 @@
 
 //! Safe Rust which used to reach undefined behaviour through generated code.
 
-use autocxx_integration_tests::{run_test, run_test_ex};
+use autocxx_integration_tests::{run_test, run_test_ex, run_test_expect_fail_with_error};
 use indoc::indoc;
 use quote::quote;
 
@@ -257,4 +257,127 @@ fn test_signed_bitfield_of_128_bit_type_reads_negative_values() {
         None,
         None,
     );
+}
+
+/// A base less aligned than the base before it may sit in that base's tail
+/// padding, which a Rust field of the earlier base's type leaves no room
+/// for, so the class is not POD.
+#[test]
+fn test_pod_refuses_base_which_may_reuse_tail_padding() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Wide {
+            Wide() : i(1), a(2), b(3), c(4) {}
+            int32_t i;
+            char a, b, c;
+        };
+        struct Narrow {
+            Narrow() : x(true), y(false) {}
+            bool x, y;
+        };
+        struct Both : Wide, Narrow {
+            Both() : z(5) {}
+            int32_t z;
+        };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["Both"],
+        "Type Both could not be POD because its base class Narrow is less aligned than the base \
+         class Wide before it",
+    );
+}
+
+/// Bases in order of rising alignment are where Rust puts them.
+#[test]
+fn test_pod_keeps_bases_in_rising_alignment() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Narrow {
+            Narrow() : x(true), y(false) {}
+            bool x, y;
+        };
+        struct Wide {
+            Wide() : i(1), a(2), b(3), c(4) {}
+            int32_t i;
+            char a, b, c;
+        };
+        struct Both : Narrow, Wide {
+            Both() : z(5) {}
+            int32_t z;
+        };
+        inline Both make_both() { return Both(); }
+    "};
+    let rs = quote! {
+        let both = ffi::make_both();
+        assert!(both._base.x);
+        assert!(!both._base.y);
+        assert_eq!(both._base_1.i, 1);
+        assert_eq!(both._base_1.c, 4);
+        assert_eq!(both.z, 5);
+    };
+    run_test("", hdr, rs, &["make_both"], &["Both"]);
+}
+
+/// The same, where the earlier base is named through an alias.
+#[test]
+fn test_pod_refuses_aliased_base_which_may_lend_tail_padding() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Wide {
+            Wide() : i(1), a(2), b(3), c(4) {}
+            int32_t i;
+            char a, b, c;
+        };
+        struct Narrow {
+            Narrow() : x(true), y(false) {}
+            bool x, y;
+        };
+        using WideAlias = Wide;
+        struct Both : WideAlias, Narrow {
+            Both() : z(5) {}
+            int32_t z;
+        };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["Both"],
+        "Type Both could not be POD because its base class Narrow is less aligned than the base \
+         class Wide before it",
+    );
+}
+
+/// A member which bindgen names like a base field is not a base.
+#[test]
+fn test_pod_keeps_member_named_like_a_base_field() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Word {
+            Word() : i(1) {}
+            int32_t i;
+        };
+        struct Byte {
+            Byte() : c(2) {}
+            char c;
+        };
+        struct Holder : Word {
+            Holder() : z(3) {}
+            Byte _base_1;
+            char z;
+        };
+        inline Holder make_holder() { return Holder(); }
+    "};
+    let rs = quote! {
+        let holder = ffi::make_holder();
+        assert_eq!(holder._base.i, 1);
+        assert_eq!(holder._base_1.c, 2);
+        assert_eq!(holder.z, 3);
+    };
+    run_test("", hdr, rs, &["make_holder"], &["Holder"]);
 }
