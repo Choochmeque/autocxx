@@ -13,14 +13,15 @@ use crate::cpp_operators::CppOperator;
 use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace, NamespaceSpellings};
 use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
-    BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonFunction, ComparisonOperator,
-    ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem,
-    DiscoveredItemId, EnumRepresentation, EnumVariantValue, ExceptionSpecification,
-    ExceptionSpecifications, Explicitness, InstantiationKind, MemberFunctionTemplateInfo,
-    MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
-    NamespaceScopeUsingInfo, NamespaceScopeUsingKind, OverloadSetMemberKind, OverloadedOperator,
-    OverloadedOperatorFunction, OverriddenTemplateMember, RefQualifier, SpecialMemberKind,
-    SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
+    BaseClassInfo, BaseKind, BitfieldAccessorInfo, CallOperatorInfo, ClassKey, ComparisonFunction,
+    ComparisonOperator, ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo,
+    Deprecation, DiscoveredItem, DiscoveredItemId, EnumRepresentation, EnumVariantValue,
+    ExceptionSpecification, ExceptionSpecifications, Explicitness, InstantiationKind,
+    MemberFunctionTemplateInfo, MemberOperator, MemberOverloadSetMemberInfo, MethodKind,
+    NamespaceScopeOverloadSetMemberInfo, NamespaceScopeUsingInfo, NamespaceScopeUsingKind,
+    OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction,
+    OverriddenTemplateMember, RefQualifier, SpecialMemberKind, SpecializedArgument,
+    StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
     TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
     UngeneratedOverloadedOperator, UnsupportedCallingConvention, UsingDeclarationInfo,
     VariableLinkage, Visibility,
@@ -329,6 +330,23 @@ pub struct DataMember {
     /// Where clang placed the member, in bits from the start of the class;
     /// for a bitfield, its own first bit. `None` where clang gave no offset.
     pub(crate) offset_bits: Option<usize>,
+}
+
+/// How the accessors bindgen generated for one bitfield read it.
+#[derive(Debug, Clone)]
+pub struct BitfieldAccessor {
+    /// The member as C++ spells it.
+    pub(crate) cpp_name: String,
+    /// The field holding the allocation unit the accessors read from.
+    pub(crate) unit_field: String,
+    /// The first bit they read, counted from the start of the unit.
+    pub(crate) offset_into_unit: usize,
+    /// How many bits they read.
+    pub(crate) width: u32,
+    /// Whether the getter sign-extends what it reads.
+    pub(crate) sign_extends: bool,
+    /// The size in bytes of the type the getter returns.
+    pub(crate) value_size: usize,
 }
 
 /// A static data member, which bindgen generates beside its class under a name
@@ -770,6 +788,7 @@ pub struct UnindexedParseCallbackResults {
     mods_for_items: HashMap<DiscoveredItemId, DiscoveredItemId>,
     bases: HashMap<DiscoveredItemId, Vec<ReportedBase>>,
     data_members: HashMap<DiscoveredItemId, Vec<DataMember>>,
+    bitfield_accessors: HashMap<DiscoveredItemId, Vec<BitfieldAccessor>>,
     deprecations: HashMap<DiscoveredItemId, Deprecation>,
     exception_specifications: HashMap<DiscoveredItemId, ExceptionSpecifications>,
     explicit_object_members: HashSet<DiscoveredItemId>,
@@ -1744,6 +1763,13 @@ impl ParseCallbackResults {
     pub(crate) fn data_members(&self, name: &QualifiedName) -> Option<&[DataMember]> {
         self.type_id(name)
             .and_then(|id| self.results.data_members.get(&id))
+            .map(Vec::as_slice)
+    }
+
+    /// How the accessors of each bitfield of a struct or union read it.
+    pub(crate) fn bitfield_accessors(&self, name: &QualifiedName) -> Option<&[BitfieldAccessor]> {
+        self.type_id(name)
+            .and_then(|id| self.results.bitfield_accessors.get(&id))
             .map(Vec::as_slice)
     }
 
@@ -2838,6 +2864,26 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 generated: operator.function.is_some(),
                 unsupported_convention: false,
                 function: operator.function,
+            });
+    }
+
+    fn denote_bitfield_accessor(
+        &self,
+        parent: DiscoveredItemId,
+        accessor: BitfieldAccessorInfo<'_>,
+    ) {
+        self.results
+            .borrow_mut()
+            .bitfield_accessors
+            .entry(parent)
+            .or_default()
+            .push(BitfieldAccessor {
+                cpp_name: accessor.cpp_name.to_string(),
+                unit_field: accessor.unit_field.to_string(),
+                offset_into_unit: accessor.offset_into_unit,
+                width: accessor.width,
+                sign_extends: accessor.sign_extends,
+                value_size: accessor.value_size,
             });
     }
 
