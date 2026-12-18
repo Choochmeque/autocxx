@@ -51,8 +51,9 @@ jobs:
   # Pull requests choose the heavy jobs with labels; every other job always
   # runs.
   #   ci:nightly ci:beta ci:stable ci:macos ci:windows  those legs of `test`
-  #   ci:libclang ci:examples ci:sanitizer ci:forced-wrappers
-  #                     test-libclang, examples, sanitizer, force-wrapper-generation
+  #   ci:libclang ci:examples ci:sanitizer ci:thread-sanitizer ci:forced-wrappers
+  #                     test-libclang, examples, sanitizer, thread-sanitizer,
+  #                     force-wrapper-generation
   #   ci:quick          none of them
   #   ci:all            all of them
   # Several labels run the union. Everything runs outside pull requests, for
@@ -72,6 +73,7 @@ jobs:
       test-libclang: ${{ steps.plan.outputs.test-libclang }}
       examples: ${{ steps.plan.outputs.examples }}
       sanitizer: ${{ steps.plan.outputs.sanitizer }}
+      thread-sanitizer: ${{ steps.plan.outputs.thread-sanitizer }}
       force-wrapper-generation: ${{ steps.plan.outputs.force-wrapper-generation }}
       test-matrix: ${{ steps.plan.outputs.test-matrix }}
       test-legs: ${{ steps.plan.outputs.test-legs }}
@@ -508,6 +510,43 @@ jobs:
       - name: moveit doctests under Miri
         run: cargo miri test -p autocxx --no-default-features --doc -- moveit
 
+  thread-sanitizer:
+    name: Thread Sanitizer
+    needs: [plan]
+    if: needs.plan.outputs.thread-sanitizer == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      # As in the `sanitizer` job: nightly for `-Z build-std`, rustfmt for
+      # the harness.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly
+          components: rust-src,rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The sync subclass runtime's own tests. This build of std also fetches
+      # the crates std depends on, which the fixtures below build offline.
+      - name: Sync subclass runtime with tsan
+        env:
+          RUSTFLAGS: -Zsanitizer=thread -Cdebuginfo=0
+          RUSTDOCFLAGS: -Zsanitizer=thread
+          TSAN_OPTIONS: "halt_on_error=1"
+          RUST_BACKTRACE: "1"
+        run: cargo -Z build-std test --target x86_64-unknown-linux-gnu -p autocxx --lib subclass::sync
+      # Fixtures whose C++ calls sync subclasses from threads of its own.
+      # AUTOCXX_TSAN instruments each fixture program: its C++, and its Rust
+      # with std. The test harness is built plain: it runs bindgen's libclang
+      # in process, which is not instrumented and is not under test.
+      - name: Sync subclass fixtures with tsan
+        env:
+          AUTOCXX_TSAN: 1
+          TSAN_OPTIONS: "halt_on_error=1"
+          RUST_BACKTRACE: "1"
+        run: cargo test -p autocxx-integration-tests --test integration_tests test_sync_subclass
+
   force-wrapper-generation:
     name: Test forcing wrapper generation (${{matrix.shard}}/${{matrix.shards}})
     needs: [plan]
@@ -729,6 +768,7 @@ jobs:
       - examples
       - sanitizer
       - miri
+      - thread-sanitizer
       - force-wrapper-generation
       - clippy
       - outdated

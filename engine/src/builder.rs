@@ -119,23 +119,25 @@ fn apply_msvc_flags(builder: &mut BuilderBuild, msvc_like: bool) {
     }
 }
 
-/// The C++ flags the `AUTOCXX_ASAN` build mode asks for, and none when it is
-/// off.
+/// The C++ flags the `AUTOCXX_ASAN` and `AUTOCXX_TSAN` build modes ask for,
+/// and none when both are off. Both at once ask for both, which compilers
+/// refuse, as they should.
 ///
 /// Split from [`add_sanitizer_flags`] so the decision can be tested without a
 /// test reaching into the process environment.
-const fn sanitizer_flags(asan: bool) -> &'static [&'static str] {
-    if asan {
-        // gcc, clang and clang-cl's spelling; cl.exe takes `-` for `/` and has
-        // had `/fsanitize=address` since VS 16.9.
-        &["-fsanitize=address"]
-    } else {
-        &[]
+const fn sanitizer_flags(asan: bool, tsan: bool) -> &'static [&'static str] {
+    // gcc, clang and clang-cl's spelling; cl.exe takes `-` for `/` and has
+    // had `/fsanitize=address` since VS 16.9. It has no thread sanitizer.
+    match (asan, tsan) {
+        (false, false) => &[],
+        (true, false) => &["-fsanitize=address"],
+        (false, true) => &["-fsanitize=thread"],
+        (true, true) => &["-fsanitize=address", "-fsanitize=thread"],
     }
 }
 
-/// Adds to `builder` the C++ flags the `AUTOCXX_ASAN` build mode asks for, and
-/// nothing when it is unset.
+/// Adds to `builder` the C++ flags the `AUTOCXX_ASAN` and `AUTOCXX_TSAN` build
+/// modes ask for, and nothing when both are unset.
 ///
 /// Shared rather than restated because autocxx's C++ is compiled through two
 /// builders - this crate's, and the one the integration harness makes for
@@ -157,11 +159,15 @@ const fn sanitizer_flags(asan: bool) -> &'static [&'static str] {
 /// The C++ comes out unchecked and the job reports success.
 #[cfg_attr(feature = "nightly", doc(cfg(feature = "build")))]
 pub fn add_sanitizer_flags(builder: &mut BuilderBuild) {
-    apply_sanitizer_flags(builder, std::env::var_os("AUTOCXX_ASAN").is_some());
+    apply_sanitizer_flags(
+        builder,
+        std::env::var_os("AUTOCXX_ASAN").is_some(),
+        std::env::var_os("AUTOCXX_TSAN").is_some(),
+    );
 }
 
-fn apply_sanitizer_flags(builder: &mut BuilderBuild, asan: bool) {
-    for flag in sanitizer_flags(asan) {
+fn apply_sanitizer_flags(builder: &mut BuilderBuild, asan: bool, tsan: bool) {
+    for flag in sanitizer_flags(asan, tsan) {
         builder.flag(flag);
     }
 }
@@ -756,7 +762,7 @@ mod flag_tests {
         }
     }
 
-    /// Instrumentation is the only thing `AUTOCXX_ASAN` is for, so it arrives on
+    /// Instrumentation is the only thing the sanitizer modes are for, so it arrives on
     /// the same terms: a build whose C++ went uninstrumented has to fail rather
     /// than pass having checked nothing.
     ///
@@ -764,11 +770,18 @@ mod flag_tests {
     #[test]
     fn the_sanitizer_flag_arrives_with_no_compiler_to_probe_with() {
         let args = args_with_no_compiler_to_probe_with("x86_64-unknown-linux-gnu", |b| {
-            apply_sanitizer_flags(b, true);
+            apply_sanitizer_flags(b, true, false);
         });
         assert!(
             args.iter().any(|a| a == "-fsanitize=address"),
             "-fsanitize=address missing from {args:?}"
+        );
+        let args = args_with_no_compiler_to_probe_with("x86_64-unknown-linux-gnu", |b| {
+            apply_sanitizer_flags(b, false, true);
+        });
+        assert!(
+            args.iter().any(|a| a == "-fsanitize=thread"),
+            "-fsanitize=thread missing from {args:?}"
         );
     }
 
@@ -778,12 +791,17 @@ mod flag_tests {
     #[test]
     fn each_condition_selects_exactly_its_own_flags() {
         assert_eq!(msvc_flags(true), ["/Zc:__cplusplus", "/EHsc"]);
-        assert_eq!(sanitizer_flags(true), ["-fsanitize=address"]);
+        assert_eq!(sanitizer_flags(true, false), ["-fsanitize=address"]);
+        assert_eq!(sanitizer_flags(false, true), ["-fsanitize=thread"]);
+        assert_eq!(
+            sanitizer_flags(true, true),
+            ["-fsanitize=address", "-fsanitize=thread"]
+        );
         // A build which did not ask for the sanitizer is not instrumented behind
         // the caller's back, and gcc and clang read `/Zc:__cplusplus` as the name
         // of a file to compile.
         assert_eq!(msvc_flags(false), [] as [&str; 0]);
-        assert_eq!(sanitizer_flags(false), [] as [&str; 0]);
+        assert_eq!(sanitizer_flags(false, false), [] as [&str; 0]);
     }
 }
 

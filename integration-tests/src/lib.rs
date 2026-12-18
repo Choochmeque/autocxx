@@ -652,7 +652,7 @@ impl LaneDirs {
                 generated_rs.file_name().unwrap().to_str().unwrap(),
             );
         }
-        let rustflags = fixture_rustflags(asan_requested());
+        let rustflags = fixture_rustflags(asan_requested(), tsan_requested());
         let rs_find_env = rs_find_env(rs_find_mode, self.temp_dir.path());
         fixture::FixtureBuild {
             rs_path,
@@ -719,9 +719,9 @@ fn workspace_dirs() -> &'static WorkspaceDirs {
 /// workspace builds, for reasons that hold here too: the file and line in a
 /// panic backtrace, which is how a fixture that builds and then fails at
 /// runtime says what went wrong, and a PDB on windows-msvc, without which those
-/// backtraces are bare addresses. The asan job picks `=0` for its own workspace
-/// build; its fixtures get `=1` like everyone else's, which only lets a
-/// sanitizer report name a line.
+/// backtraces are bare addresses. The sanitizer jobs pick `=0` for their own
+/// workspace builds; their fixtures get `=1` like everyone else's, which only
+/// lets a sanitizer report name a line.
 ///
 /// Every element here is the same for every fixture in every process, which is
 /// the property that matters: cargo fingerprints these flags, so anything that
@@ -734,18 +734,15 @@ fn workspace_dirs() -> &'static WorkspaceDirs {
 /// held to that standard asks with a crate-level attribute, which leaves these
 /// flags - and so every fixture's dependencies - alone. See
 /// `test_generated_code_is_warning_free`.
-fn fixture_rustflags(asan: bool) -> Vec<OsString> {
+fn fixture_rustflags(asan: bool, tsan: bool) -> Vec<OsString> {
     let mut flags = vec![OsString::from("-Cdebuginfo=1")];
-    if asan {
-        flags.extend(
-            [
-                "-Z",
-                "sanitizer=address",
-                "-Clinker=clang++",
-                "-Clink-arg=-fuse-ld=lld",
-            ]
-            .map(OsString::from),
-        );
+    for (requested, sanitizer) in [(asan, "sanitizer=address"), (tsan, "sanitizer=thread")] {
+        if requested {
+            flags.extend(["-Z", sanitizer].map(OsString::from));
+        }
+    }
+    if asan || tsan {
+        flags.extend(["-Clinker=clang++", "-Clink-arg=-fuse-ld=lld"].map(OsString::from));
     }
     flags.extend(["-A", "dead_code"].map(OsString::from));
     flags
@@ -1446,7 +1443,7 @@ pub fn do_run_test_manual(
     let pending = match fingerprint::lookup(&fingerprint::FixtureInputs {
         test_dir: tdir.path(),
         cc: b,
-        rustflags: &fixture_rustflags(asan_requested()),
+        rustflags: &fixture_rustflags(asan_requested(), tsan_requested()),
         wrappers_forced: wrappers_forced(),
     })
     .map_err(TestError::Fingerprint)?
@@ -1494,6 +1491,11 @@ fn build_and_run_fixture(
 /// Whether `AUTOCXX_ASAN` asks for sanitized fixtures.
 fn asan_requested() -> bool {
     std::env::var_os("AUTOCXX_ASAN").is_some()
+}
+
+/// Whether `AUTOCXX_TSAN` asks for fixtures under the thread sanitizer.
+fn tsan_requested() -> bool {
+    std::env::var_os("AUTOCXX_TSAN").is_some()
 }
 
 /// Whether `AUTOCXX_FORCE_WRAPPER_GENERATION` is set.
@@ -1594,8 +1596,8 @@ mod tests {
     /// request which introduced it.
     #[test]
     fn the_flags_name_no_path() {
-        for asan in [false, true] {
-            let args = decoded(&fixture_rustflags(asan));
+        for (asan, tsan) in [(false, false), (true, false), (false, true)] {
+            let args = decoded(&fixture_rustflags(asan, tsan));
             assert!(
                 !args.iter().any(|arg| arg == "-L"),
                 "a search path is back in the fixture's flags: {args:?}"
@@ -1611,15 +1613,27 @@ mod tests {
     #[test]
     fn the_flags_are_the_ones_a_fixture_always_built_with() {
         assert_eq!(
-            decoded(&fixture_rustflags(false)),
+            decoded(&fixture_rustflags(false, false)),
             ["-Cdebuginfo=1", "-A", "dead_code"]
         );
         assert_eq!(
-            decoded(&fixture_rustflags(true)),
+            decoded(&fixture_rustflags(true, false)),
             [
                 "-Cdebuginfo=1",
                 "-Z",
                 "sanitizer=address",
+                "-Clinker=clang++",
+                "-Clink-arg=-fuse-ld=lld",
+                "-A",
+                "dead_code"
+            ]
+        );
+        assert_eq!(
+            decoded(&fixture_rustflags(false, true)),
+            [
+                "-Cdebuginfo=1",
+                "-Z",
+                "sanitizer=thread",
                 "-Clinker=clang++",
                 "-Clink-arg=-fuse-ld=lld",
                 "-A",

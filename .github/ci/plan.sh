@@ -17,7 +17,8 @@
 # missing or not as expected, everything runs. Writes to $GITHUB_OUTPUT:
 #
 #   all            true or false
-#   test, test-libclang, examples, sanitizer, force-wrapper-generation
+#   test, test-libclang, examples, sanitizer, thread-sanitizer,
+#   force-wrapper-generation
 #                  true or false: whether the job runs
 #   test-matrix    the selected legs as a JSON array; one placeholder leg
 #                  when none is selected, as `include` must not be empty
@@ -57,8 +58,8 @@ fail() {
 }
 
 leg_groups="nightly beta stable macos windows"
-jobs="test test-libclang examples sanitizer force-wrapper-generation"
-known="ci:all ci:quick ci:nightly ci:beta ci:stable ci:macos ci:windows ci:libclang ci:examples ci:sanitizer ci:forced-wrappers"
+jobs="test test-libclang examples sanitizer thread-sanitizer force-wrapper-generation"
+known="ci:all ci:quick ci:nightly ci:beta ci:stable ci:macos ci:windows ci:libclang ci:examples ci:sanitizer ci:thread-sanitizer ci:forced-wrappers"
 
 nl='
 '
@@ -141,6 +142,7 @@ else
             libclang) selected_jobs="$selected_jobs test-libclang" ;;
             examples) selected_jobs="$selected_jobs examples" ;;
             sanitizer) selected_jobs="$selected_jobs sanitizer" ;;
+            thread-sanitizer) selected_jobs="$selected_jobs thread-sanitizer" ;;
             forced-wrappers) selected_jobs="$selected_jobs force-wrapper-generation" ;;
             quick) ;;
             *) fail "No rule for ci:$token" ;;

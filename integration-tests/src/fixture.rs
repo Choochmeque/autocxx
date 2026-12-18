@@ -68,11 +68,15 @@ impl FixtureBuild<'_> {
             return Err(cargo_failure("cargo clean failed", &clean));
         }
 
+        let mut build_args = vec!["build", "--bin", FIXTURE_NAME, "--message-format=json"];
+        // `-Zsanitizer=thread` is part of the ABI, so rustc will not link it
+        // against the prebuilt std: the fixture builds std with it too. The
+        // address sanitizer is not, and keeps the prebuilt std.
+        if crate::tsan_requested() {
+            build_args.push("-Zbuild-std");
+        }
         let build = self
-            .cargo(
-                &project,
-                &["build", "--bin", FIXTURE_NAME, "--message-format=json"],
-            )
+            .cargo(&project, &build_args)
             .output()
             .map_err(|err| format!("could not run cargo: {err}"))?;
         let messages = BuildMessages::parse(&String::from_utf8_lossy(&build.stdout));
