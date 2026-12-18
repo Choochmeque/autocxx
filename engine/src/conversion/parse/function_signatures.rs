@@ -538,33 +538,57 @@ impl FunctionSignatures {
     }
 
     /// A typedef of a `std::function` declared in a class as the opaque
-    /// stand-in one declared in a namespace is. Earlier phases refuse it,
-    /// unable to tell whether a nested opaque type is abstract; one carrying
-    /// this marker names a `std::function`, which is not. One generated C++
-    /// cannot name stays refused, saying so.
+    /// stand-in one declared in a namespace is. Earlier phases refuse it
+    /// where bindgen wrote a blob (libc++, libstdc++), unable to tell whether
+    /// a nested opaque type is abstract; one carrying this marker names a
+    /// `std::function`, which is not. Where bindgen named `std::function`
+    /// (MSVC's library) it already is a stand-in. Either way, one generated
+    /// C++ cannot name is refused, saying so.
     fn class_scope_stand_in<P: AnalysisPhase>(
         &self,
         api: Api<P>,
         callback_results: &ParseCallbackResults,
     ) -> Api<P> {
-        let Api::IgnoredItem { name, err, ctx } = api else {
-            return api;
+        let is_function = |name: &QualifiedName| {
+            self.at_typedef(name.get_namespace(), name.get_final_item())
+                .is_some_and(FunctionSignature::is_closure_target)
+        };
+        let out_of_reach = |name: &QualifiedName| {
+            callback_results.is_non_public_alias(name) || !is_accessible(callback_results, name)
+        };
+        let (name, err, ctx) = match api {
+            Api::OpaqueTypedef {
+                name,
+                forward_declaration: true,
+                reason: Some(reason),
+            } if name.cpp_name().is_nested()
+                && matches!(
+                    *reason.reason,
+                    ConvertErrorFromCpp::BindgenOpaqueBlob(_)
+                        | ConvertErrorFromCpp::UnsupportedStdFunction
+                )
+                && is_function(&name.name)
+                && out_of_reach(&name.name) =>
+            {
+                let ctx = Some(ErrorContext::new_for_item(name.name.get_final_ident()));
+                return Api::IgnoredItem {
+                    name,
+                    err: ConvertErrorFromCpp::NonPublicNestedType,
+                    ctx,
+                };
+            }
+            Api::IgnoredItem { name, err, ctx } => (name, err, ctx),
+            other => return other,
         };
         let reason = match err {
             ConvertErrorFromCpp::BindgenOpaqueBlob(_) => err.clone(),
             ConvertErrorFromCpp::NestedOpaqueTypedef => ConvertErrorFromCpp::UnsupportedStdFunction,
             _ => return Api::IgnoredItem { name, err, ctx },
         };
-        let is_function = name.cpp_name().is_nested()
-            && self
-                .at_typedef(name.name.get_namespace(), name.name.get_final_item())
-                .is_some_and(FunctionSignature::is_closure_target);
-        if !is_function {
+        if !name.cpp_name().is_nested() || !is_function(&name.name) {
             return Api::IgnoredItem { name, err, ctx };
         }
-        if callback_results.is_non_public_alias(&name.name)
-            || !is_accessible(callback_results, &name.name)
-        {
+        if out_of_reach(&name.name) {
             return Api::IgnoredItem {
                 name,
                 err: ConvertErrorFromCpp::NonPublicNestedType,
