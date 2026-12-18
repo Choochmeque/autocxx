@@ -2215,7 +2215,7 @@ impl ApiName {
     }
 
     /// The qualified C++ name of an item whose Rust name is not its C++ one:
-    /// a variable bindgen named after a keyword.
+    /// a variable or constant bindgen named after a keyword.
     pub(crate) fn renamed_cpp_spelling(&self) -> Option<String> {
         self.cpp_name
             .as_ref()

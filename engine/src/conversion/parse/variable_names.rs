@@ -6,39 +6,44 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! The Rust names of the variables bindgen declares.
+//! The Rust names of the variables and constants bindgen declares.
 //!
-//! bindgen escapes a variable named after a Rust keyword, `type` becoming
-//! `type_`, and does not number it apart from a variable C++ spells `type_`:
-//! its mod would declare two statics of one name. The one C++ spells keeps
+//! bindgen escapes a variable or constant named after a Rust keyword, `type`
+//! becoming `type_`, and does not number it apart from one C++ spells
+//! `type_`: its mod would declare two items of one name. The one C++ spells keeps
 //! the name and the escape is numbered, in the mod we emit as well as in the
 //! index, which keeps each one's C++ name for directives to find it by.
 
 use autocxx_parser::IncludeCppConfig;
+use indexmap::IndexMap as HashMap;
 use itertools::Itertools;
 use syn::{ForeignItem, ForeignItemStatic, Item};
 
 use crate::{
     conversion::name_index::{Entry, Kind, NameIndex, Phase, Scope},
+    parse_callbacks::ParseCallbackResults,
     types::{make_ident, Namespace},
 };
 
 use super::parse_bindgen::unescaped_keyword;
 use super::parse_foreign_mod::{cpp_name_is_the_rust_ident, link_name_from_attrs};
 
-/// Names the variables of every mod in bindgen's `items`, renaming a
-/// keyword's escape where C++ spells another variable that way.
+/// Names the variables and constants of every mod in bindgen's `items`,
+/// renaming a keyword's escape where C++ spells another item that way.
 ///
 /// A directive naming a keyword allowlists its escape with bindgen, which
 /// also brings a variable or constant C++ spells that way; one nothing asked
-/// for is dropped here, before it can collide with what was asked for. A
-/// constant's escape cannot be told from one C++ spells, so a constant is
-/// reached by its escape's name alone.
-pub fn name_variables(items: &mut [Item], config: &IncludeCppConfig, names: &mut NameIndex) {
+/// for is dropped here, before it can collide with what was asked for.
+pub fn name_variables(
+    items: &mut [Item],
+    config: &IncludeCppConfig,
+    results: &ParseCallbackResults,
+    names: &mut NameIndex,
+) {
     for item in items {
         if let Item::Mod(root_mod) = item {
             if let Some((_, items)) = &mut root_mod.content {
-                name_in_mod(items, &Namespace::new(), config, names);
+                name_in_mod(items, &Namespace::new(), config, results, names);
             }
         }
     }
@@ -48,18 +53,45 @@ fn name_in_mod(
     items: &mut Vec<Item>,
     ns: &Namespace,
     config: &IncludeCppConfig,
+    results: &ParseCallbackResults,
     names: &mut NameIndex,
 ) {
     let scope = Scope::Values(ns.clone());
     let spelled = |ident: &str| Entry::from_cpp(Kind::Variable, Phase::Parse, ident, Some(ident));
-    let mut escapes = Vec::new();
+    // The keyword each constant is the escape of, in the order of the items:
+    // bindgen emits the constants of one name in the order it reports them.
+    let mut emitted: HashMap<String, usize> = HashMap::new();
+    let mut constant_keywords = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Const(constant) => Some(constant.ident.to_string()),
+            _ => None,
+        })
+        .map(|ident| {
+            let nth = emitted.entry(ident.clone()).or_default();
+            let cpp_name = results.constant_cpp_names(ns, &ident).get(*nth);
+            *nth += 1;
+            unescaped_keyword(&ident).filter(|keyword| cpp_name == Some(keyword))
+        })
+        .collect::<Vec<_>>()
+        .into_iter();
+    let mut kept_keywords = Vec::new();
     items.retain(|item| {
         let Item::Const(constant) = item else {
             return true;
         };
+        let keyword = constant_keywords.next().flatten();
         let ident = constant.ident.to_string();
-        unescaped_keyword(&ident).is_none() || is_requested(ns, &ident, config)
+        let keep = keyword.is_some()
+            || unescaped_keyword(&ident).is_none()
+            || is_requested(ns, &ident, config);
+        if keep {
+            kept_keywords.push(keyword);
+        }
+        keep
     });
+    let mut kept_keywords = kept_keywords.into_iter();
+    let mut escapes = Vec::new();
     for item in items.iter_mut() {
         match item {
             Item::ForeignMod(foreign_mod) => {
@@ -72,32 +104,37 @@ fn name_in_mod(
                     };
                     let ident = variable.ident.to_string();
                     match escaped_keyword(variable, ns) {
-                        Some(keyword) => escapes.push((variable, keyword)),
+                        Some(keyword) => escapes.push((&mut variable.ident, keyword)),
                         None => {
                             names.give(&scope, &ident, spelled(&ident));
                         }
                     }
                 }
             }
-            Item::Const(constant) => {
-                let ident = constant.ident.to_string();
-                names.give(&scope, &ident, spelled(&ident));
-            }
+            Item::Const(constant) => match kept_keywords.next().flatten() {
+                Some(keyword) => escapes.push((&mut constant.ident, keyword)),
+                None => {
+                    let ident = constant.ident.to_string();
+                    names.give(&scope, &ident, spelled(&ident));
+                }
+            },
             Item::Mod(inner) => {
                 let inner_ns = ns.push(inner.ident.to_string());
                 if let Some((_, items)) = &mut inner.content {
-                    name_in_mod(items, &inner_ns, config, names);
+                    name_in_mod(items, &inner_ns, config, results, names);
                 }
             }
             _ => {}
         }
     }
-    for (variable, keyword) in escapes {
-        let escape = variable.ident.to_string();
+    for (ident, keyword) in escapes {
+        let escape = ident.to_string();
         let entry = Entry::from_cpp(Kind::Variable, Phase::Parse, &escape, Some(&keyword));
         let name = names.allocate(&scope, &escape, entry);
         if name != escape {
-            rename(variable, &name);
+            // A variable keeps the symbol it had, which bindgen wrote out
+            // because the escape is not it.
+            *ident = syn::Ident::new(&name, ident.span());
         }
     }
 }
@@ -130,10 +167,4 @@ fn is_unrequested_spelled_escape(
 /// Whether a directive names `ident` in `ns` as it is spelled.
 fn is_requested(ns: &Namespace, ident: &str, config: &IncludeCppConfig) -> bool {
     config.is_on_allowlist(&ns.iter().chain(std::iter::once(ident)).join("::"))
-}
-
-/// Gives `variable` the Rust name `name`. It keeps the symbol it had, which
-/// bindgen wrote out because the escape is not it.
-fn rename(variable: &mut ForeignItemStatic, name: &str) {
-    variable.ident = syn::Ident::new(name, variable.ident.span());
 }

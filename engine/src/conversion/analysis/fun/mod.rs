@@ -11445,7 +11445,9 @@ impl Api<FnPhase> {
                 // so `to_cpp_name` left this one alone.
                 ErrorContextType::Method { .. } => {}
             },
-            Self::Static { name, .. } => names.extend(name.renamed_cpp_spelling()),
+            Self::Static { name, .. } | Self::Const { name, .. } => {
+                names.extend(name.renamed_cpp_spelling());
+            }
             _ => {}
         }
         names.extend(self.name_info().keyword_cpp_spelling());

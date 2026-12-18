@@ -820,9 +820,25 @@ impl<'a> ParseBindgen<'a> {
         }
     }
 
-    /// Gives each variable whose Rust name is not its C++ one that C++ name,
-    /// which directives reach it by: the name the index has for it.
+    /// Gives each variable or constant whose Rust name is not its C++ one that
+    /// C++ name, which directives reach it by: the name the index has for it.
     fn note_variables_cpp_names(&mut self, names: &NameIndex) {
+        let with_cpp_name = |name: ApiName| {
+            let cpp_name = names
+                .entry(
+                    &Scope::Values(name.name.get_namespace().clone()),
+                    name.name.get_final_item(),
+                )
+                .and_then(|entry| entry.cpp_name.as_deref())
+                .filter(|cpp| *cpp != name.name.get_final_item());
+            match cpp_name {
+                Some(cpp_name) => ApiName::new_from_qualified_name_and_cpp_name(
+                    name.name.clone(),
+                    Some(CppOriginalName::of_variable(cpp_name)),
+                ),
+                None => name,
+            }
+        };
         let apis = std::mem::replace(&mut self.apis, ApiVec::new());
         self.apis = apis
             .into_iter()
@@ -832,28 +848,23 @@ impl<'a> ParseBindgen<'a> {
                     cpp_ty,
                     name_is_cpp_name,
                     member: None,
-                } => {
-                    let cpp_name = names
-                        .entry(
-                            &Scope::Values(name.name.get_namespace().clone()),
-                            name.name.get_final_item(),
-                        )
-                        .and_then(|entry| entry.cpp_name.as_deref())
-                        .filter(|cpp| *cpp != name.name.get_final_item());
-                    let name = match cpp_name {
-                        Some(cpp_name) => ApiName::new_from_qualified_name_and_cpp_name(
-                            name.name.clone(),
-                            Some(CppOriginalName::of_variable(cpp_name)),
-                        ),
-                        None => name,
-                    };
-                    Api::Static {
-                        name,
-                        cpp_ty,
-                        name_is_cpp_name,
-                        member: None,
-                    }
-                }
+                } => Api::Static {
+                    name: with_cpp_name(name),
+                    cpp_ty,
+                    name_is_cpp_name,
+                    member: None,
+                },
+                Api::Const {
+                    name,
+                    const_item,
+                    written,
+                    member: None,
+                } => Api::Const {
+                    name: with_cpp_name(name),
+                    const_item,
+                    written,
+                    member: None,
+                },
                 api => api,
             })
             .collect();
@@ -880,7 +891,7 @@ impl<'a> ParseBindgen<'a> {
             // the way C++ does isn't reported as having matched nothing.
             api_names.extend(api.name_info().cpp_spellings());
             // And an item named after a keyword by the name C++ gives it.
-            if let Api::Static { name, .. } = api {
+            if let Api::Static { name, .. } | Api::Const { name, .. } = api {
                 api_names.extend(name.renamed_cpp_spelling());
             }
             api_names.extend(api.name_info().keyword_cpp_spelling());

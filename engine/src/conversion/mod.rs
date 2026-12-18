@@ -226,7 +226,7 @@ impl<'a> BridgeConverter<'a> {
         // Every name the conversion gives out.
         let mut names = NameIndex::default();
         if let Some((_, items)) = &mut bindgen_mod.content {
-            parse::name_variables(items, self.config, &mut names);
+            parse::name_variables(items, self.config, parse_callback_results, &mut names);
         }
         let (mut analysis_items, written_identities) = match &bindgen_mod.content {
             None => return Err(ConvertError::NoContent),

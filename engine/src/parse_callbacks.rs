@@ -840,6 +840,8 @@ pub struct UnindexedParseCallbackResults {
     /// Kept apart from `names`: nothing is looked up through the index for a
     /// variable, whose facts are indexed by this name on their own.
     variable_names: HashMap<DiscoveredItemId, String>,
+    /// The name bindgen generated each constant under.
+    constant_names: HashMap<DiscoveredItemId, String>,
     variable_linkages: HashMap<DiscoveredItemId, VariableLinkage>,
     static_data_members: HashMap<DiscoveredItemId, ReportedStaticDataMember>,
     /// By the class template's id.
@@ -1021,6 +1023,24 @@ impl UnindexedParseCallbackResults {
         // Each variable at namespace scope by the name C++ gives it, which a
         // keyword's escape shares with no other: bindgen generates `type` and
         // a variable C++ spells `type_` under one name.
+        // The C++ names of the constants emitted under each name, in the
+        // order bindgen emitted them (110-constant-cpp-name.patch reports an
+        // emitted constant's C++ name after emitting it).
+        let mut constant_cpp_names: HashMap<NameAndParent, Vec<String>> = HashMap::new();
+        for (id, cpp_name) in &self.original_names {
+            let (Some(final_name), Some(parent)) =
+                (self.constant_names.get(id), self.mods_for_items.get(id))
+            else {
+                continue;
+            };
+            constant_cpp_names
+                .entry(NameAndParent {
+                    parent: *parent,
+                    name: final_name.clone(),
+                })
+                .or_default()
+                .push(cpp_name.0.clone());
+        }
         let namespace_variables: HashMap<NameAndParent, VariableFacts> = self
             .variable_names
             .keys()
@@ -1217,6 +1237,7 @@ impl UnindexedParseCallbackResults {
             initialized_variables,
             misaligned_members,
             namespace_variables,
+            constant_cpp_names,
             bases,
             using_declarations,
             template_member_functions,
@@ -1338,6 +1359,9 @@ pub struct ParseCallbackResults {
     misaligned_members: HashSet<QualifiedName>,
     /// What C++ says of each variable at namespace scope, by its C++ name.
     namespace_variables: HashMap<NameAndParent, VariableFacts>,
+    /// The C++ names of the constants bindgen emitted under each name, in the
+    /// order it emitted them.
+    constant_cpp_names: HashMap<NameAndParent, Vec<String>>,
     bases: HashMap<QualifiedName, BaseClasses>,
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -1734,6 +1758,20 @@ impl ParseCallbackResults {
                 name: cpp_name.to_string(),
             })
             .copied()
+    }
+
+    /// The C++ names of the constants bindgen emitted in `ns` as
+    /// `final_name`, in the order it emitted them.
+    pub(crate) fn constant_cpp_names(&self, ns: &Namespace, final_name: &str) -> &[String] {
+        self.mod_id_by_namespace(ns)
+            .and_then(|parent| {
+                self.constant_cpp_names.get(&NameAndParent {
+                    parent,
+                    name: final_name.to_string(),
+                })
+            })
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     /// Whether the variable bindgen generated as `name` is `thread_local`.
@@ -2348,6 +2386,12 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 self.results
                     .borrow_mut()
                     .variable_names
+                    .insert(id, final_name);
+            }
+            DiscoveredItem::Constant { final_name } => {
+                self.results
+                    .borrow_mut()
+                    .constant_names
                     .insert(id, final_name);
             }
             DiscoveredItem::Mod {
