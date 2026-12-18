@@ -9,7 +9,8 @@
 //! Which of two items asking for one Rust name gets it, and what the other is
 //! called instead.
 
-use autocxx_integration_tests::run_test_ex;
+use crate::builder_modifiers::make_cpp17_adder;
+use autocxx_integration_tests::{run_test_ex, run_test_expect_fail_with_error};
 use indoc::indoc;
 use quote::quote;
 
@@ -169,6 +170,305 @@ fn test_instantiation_member_named_as_a_keyword_beside_its_escape() {
             instantiable!("EscInt")
             generate!("make_kw")
             generate!("make_esc")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Namespace variables `type` and `type_`: the one C++ spells `type_` keeps
+/// that name, and the escape of `type` is numbered.
+#[test]
+fn test_variable_named_as_a_keyword_beside_its_escape() {
+    let cxx = indoc! {"
+        int32_t type = 1;
+        int32_t type_ = 2;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern int32_t type;
+        extern int32_t type_;
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            unsafe {
+                assert_eq!(ffi::type_, 2);
+                assert_eq!(ffi::type_1, 1);
+            }
+        },
+        quote! {
+            generate!("type")
+            generate!("type_")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A constant `type_` beside a variable `type`: the constant keeps its name
+/// and the variable's escape is numbered.
+#[test]
+fn test_variable_named_as_a_keyword_beside_a_constant_of_its_escape() {
+    let cxx = indoc! {"
+        int32_t type = 1;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern int32_t type;
+        constexpr int32_t type_ = 5;
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            assert_eq!(ffi::type_, 5);
+            assert_eq!(unsafe { ffi::type_1 }, 1);
+        },
+        quote! {
+            generate!("type")
+            generate!("type_")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A function `type` requested alone keeps its escape: a variable C++ spells
+/// `type_`, which nothing requested, does not take it.
+#[test]
+fn test_unrequested_variable_of_a_functions_escape_stays_out() {
+    let cxx = indoc! {"
+        int32_t type_ = 2;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern int32_t type_;
+        inline uint32_t type() { return 9; }
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            assert_eq!(ffi::type_(), 9);
+        },
+        quote! {
+            generate!("type")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Likewise a constant C++ spells `type_`.
+#[test]
+fn test_unrequested_constant_of_a_functions_escape_stays_out() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        constexpr int32_t type_ = 5;
+        inline uint32_t type() { return 9; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::type_(), 9);
+        },
+        quote! {
+            generate!("type")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A directive reaches an item named after a Rust keyword by the name C++
+/// gives it as well as by its escape: a variable and a function.
+#[test]
+fn test_directives_reach_keyword_items_by_their_cpp_names() {
+    let cxx = indoc! {"
+        int32_t match = 3;
+        int32_t loop = 4;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern int32_t match;
+        extern int32_t loop;
+        inline uint32_t move(uint32_t x) { return x + 1; }
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            unsafe {
+                assert_eq!(ffi::match_, 3);
+                assert_eq!(ffi::loop_, 4);
+            }
+            assert_eq!(ffi::move_(1), 2);
+        },
+        quote! {
+            generate!("match")
+            generate!("loop_")
+            generate!("move")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A class named after a Rust keyword cannot be bound, and a directive naming
+/// it as C++ does reaches it and says so, rather than finding nothing.
+#[test]
+fn test_directive_reaches_a_keyword_class_by_its_cpp_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct box { uint32_t v; };
+        inline uint32_t unbox(box b) { return b.v; }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["unbox"],
+        &["box"],
+        "The item name 'box' is a reserved word in Rust.",
+    );
+}
+
+/// A nested class `A::B`, which Rust calls `A_B`, beside a variable `A_B`:
+/// types and values are apart in Rust, so both keep the name.
+#[test]
+fn test_nested_class_beside_a_variable_of_its_flattened_name() {
+    let cxx = indoc! {"
+        int32_t A_B = 7;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct A {
+            struct B { uint32_t nested; };
+        };
+        extern int32_t A_B;
+        inline uint32_t read_nested(const A::B& b) { return b.nested; }
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            assert_eq!(ffi::read_nested(&ffi::A_B { nested: 2 }), 2);
+            assert_eq!(unsafe { ffi::A_B }, 7);
+        },
+        quote! {
+            generate_pod!("A::B")
+            generate!("A_B")
+            generate!("read_nested")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A class derived from two bases of one name in different namespaces casts
+/// to each.
+#[test]
+fn test_casts_to_two_bases_of_one_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace n1 { struct Base { uint32_t a = 1; }; }
+        namespace n2 { struct Base { uint32_t b = 2; }; }
+        struct D : n1::Base, n2::Base {
+            uint32_t d = 3;
+        };
+        inline uint32_t read_a(const n1::Base& base) { return base.a; }
+        inline uint32_t read_b(const n2::Base& base) { return base.b; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::D::new().within_unique_ptr();
+            let d: &ffi::D = d.as_ref().expect("a D");
+            let first: &ffi::n1::Base = d.as_ref();
+            let second: &ffi::n2::Base = d.as_ref();
+            assert_eq!(ffi::read_a(first), 1);
+            assert_eq!(ffi::read_b(second), 2);
+        },
+        quote! {
+            generate!("D")
+            generate!("n1::Base")
+            generate!("n2::Base")
+            generate!("read_a")
+            generate!("read_b")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A class of the user's called `Vec` beside the string views autocxx
+/// generates, which name the standard `Vec`.
+#[test]
+fn test_user_type_named_vec() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string_view>
+        struct Vec { uint32_t len; };
+        inline uint32_t length(std::string_view s) { return static_cast<uint32_t>(s.size()); }
+        inline uint32_t len_of(const Vec& v) { return v.len; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::length("four"), 4);
+            assert_eq!(ffi::len_of(&ffi::Vec { len: 3 }), 3);
+        },
+        quote! {
+            generate_pod!("Vec")
+            generate!("length")
+            generate!("len_of")
+        },
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// A class of the user's called `Result` beside a function which throws,
+/// whose binding returns the standard `Result`.
+#[test]
+fn test_user_type_named_result_beside_a_fallible_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        struct Result { uint32_t value; };
+        inline uint32_t checked(uint32_t x) {
+            if (x == 0) { throw std::runtime_error(\"zero\"); }
+            return x;
+        }
+        inline uint32_t value_of(const Result& r) { return r.value; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::checked(2).ok(), Some(2));
+            assert!(ffi::checked(0).is_err());
+            assert_eq!(ffi::value_of(&ffi::Result { value: 5 }), 5);
+        },
+        quote! {
+            generate_pod!("Result")
+            generate!("checked")
+            generate!("value_of")
+            throws!("checked")
         },
         None,
         None,
