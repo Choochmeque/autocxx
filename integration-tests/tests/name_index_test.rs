@@ -345,6 +345,55 @@ fn test_thread_local_keyword_variable_beside_its_escape() {
     run_test_expect_fail_with_error(cxx, hdr, quote! {}, &["type"], &[], "is `thread_local`");
 }
 
+/// Constants `type` and `type_`: the one C++ spells `type_` keeps that name,
+/// and the escape of `type` is numbered, as for variables.
+#[test]
+fn test_constant_named_as_a_keyword_beside_its_escape() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        constexpr int32_t type = 1;
+        constexpr int32_t type_ = 2;
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::type_, 2);
+            assert_eq!(ffi::type_1, 1);
+        },
+        quote! {
+            generate!("type")
+            generate!("type_")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A directive reaches a constant named after a Rust keyword by the name C++
+/// gives it.
+#[test]
+fn test_directive_reaches_a_keyword_constant_by_its_cpp_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        constexpr int32_t match = 3;
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::match_, 3);
+        },
+        quote! {
+            generate!("match")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 /// A directive reaches an item named after a Rust keyword by the name C++
 /// gives it as well as by its escape: a variable and a function.
 #[test]
