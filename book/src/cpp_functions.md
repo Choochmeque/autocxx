@@ -702,8 +702,8 @@ with your own. The three lines above are all it takes where the class's
 
 A comparison operator declared outside the class - a friend, a hidden friend
 defined inside the class or a function at namespace scope - is bound as a
-method of the class its first parameter is, by reference, where that class is
-generated. Each binding calls exactly the declaration it is named for: a
+method of the class its first parameter is, by `const` reference or by value,
+where that class is generated. Each binding calls exactly the declaration it is named for: a
 member, or a function C++ also declares at namespace scope, through a pointer
 of its own type. A hidden friend has no name to take a pointer to, so its
 binding compares the two operands with the operator expression, `a != b`, as
@@ -718,6 +718,14 @@ C++ code does. It is bound only where that expression is certain to call it:
 
 A comparison operator whose first parameter is anything else is not bound. Nor
 is one declared `consteval`, which only a constant expression may call.
+
+An operand a comparison operator takes by value - the class itself, another
+class, a POD or a `std::string` - is taken by reference in its binding, as
+one taken by `const` reference is: `bool operator==(Version o) const` and
+`friend bool operator<(Version a, Version b)` are `a.operator_eq(&b)` and
+`a.operator_lt(&b)`. When the binding is called, C++ copies the argument into
+the parameter with the class's copy constructor, and a first operand taken by
+value is copied from the object the method is called on.
 
 Several comparison operators of one kind in one class, such as `operator==`
 taking the class beside one taking an integer, are numbered as
@@ -737,8 +745,11 @@ The generated code carries a note where a comparison operator is not bound:
 
 * under the name its binding would have had, for one autocxx cannot bind - a
   deleted or unavailable one, a `consteval` one, one declared `volatile`, one
-  returning a reference beside a parameter taken by reference, one taking a
-  class by value or a hidden friend autocxx cannot be certain to call - saying
+  returning a reference beside a parameter taken by reference, one taking its
+  first operand by rvalue reference, one taking by value a class with no
+  public copy constructor, an abstract class, a class whose destructor is not
+  public or an instantiation of a class template, whose copy constructor is
+  not known, or a hidden friend autocxx cannot be certain to call - saying
   why;
 * under the next free numbered name, for one whose name a method the class
   declares already has: a C++ method called `operator_eq` keeps its name;

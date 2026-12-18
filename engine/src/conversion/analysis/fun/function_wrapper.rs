@@ -1165,10 +1165,10 @@ pub enum NonMemberComparisonCall {
 /// method of it.
 #[derive(Clone, Copy, Debug)]
 pub enum NonMemberComparisonRefusal {
-    /// Its first parameter is the class by value or by rvalue reference,
-    /// which a method's receiver, a reference to an object which stays where
-    /// it is, cannot be handed as.
-    FirstOperandNotAnLvalueReference,
+    /// Its first parameter is the class by rvalue reference, which a
+    /// method's receiver, a reference to an object which stays where it is,
+    /// cannot be handed as.
+    FirstOperandRValueReference,
     /// A hidden friend, which only `lhs == rhs` can call, beside another
     /// function of its comparison which that expression may find instead.
     Contested,
@@ -1326,10 +1326,13 @@ pub enum CppFunctionBody {
     },
     /// A call of a comparison operator C++ declares outside the receiver's
     /// class, with the receiver as its first operand and the argument as its
-    /// second. See [`NonMemberComparisonCall`].
+    /// second. See [`NonMemberComparisonCall`]. `receiver_by_value` says the
+    /// first operand is the class by value, which the call copies the
+    /// receiver into.
     NonMemberComparison {
         operator: ComparisonOperator,
         call: NonMemberComparisonCall,
+        receiver_by_value: bool,
     },
     /// A call of an overloaded operator other than a comparison which is
     /// not made as any other member's is: a non-member's, or a postfix

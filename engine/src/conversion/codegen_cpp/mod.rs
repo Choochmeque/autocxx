@@ -2318,7 +2318,11 @@ impl<'a> CppCodeGenerator<'a> {
             }
             // The analysis makes every such body a method's, so the operands
             // are the receiver and the one argument.
-            CppFunctionBody::NonMemberComparison { operator, call } => {
+            CppFunctionBody::NonMemberComparison {
+                operator,
+                call,
+                receiver_by_value,
+            } => {
                 let receiver = receiver.ok_or_else(|| {
                     ConvertErrorFromCpp::ComparisonOperatorInexact("it has no receiver".to_string())
                 })?;
@@ -2341,6 +2345,7 @@ impl<'a> CppCodeGenerator<'a> {
                             &target,
                             &self.namespaced_name(class),
                             signature,
+                            *receiver_by_value,
                         )?;
                         (
                             format!("{TYPED_CALLEE}({receiver}, {arg_list})"),
@@ -2751,19 +2756,24 @@ impl<'a> CppCodeGenerator<'a> {
     }
 
     /// As [`Self::typed_function_pointer`], a pointer to the comparison
-    /// operator `target`, whose first parameter is a reference to `class`,
-    /// `const` where `signature`'s receiver is, and whose others are
-    /// `signature`'s.
+    /// operator `target`, whose first parameter is `class` by value where
+    /// `receiver_by_value`, a reference to it otherwise, `const` where
+    /// `signature`'s receiver is, and whose others are `signature`'s.
     fn typed_non_member_comparison_pointer(
         &self,
         target: &str,
         class: &str,
         signature: &MemberSignature,
+        receiver_by_value: bool,
     ) -> Result<String, ConvertErrorFromCpp> {
         let (ret, params) =
             self.exact_signature_types(signature, ConvertErrorFromCpp::ComparisonOperatorInexact)?;
-        let constness = if signature.is_const { "const " } else { "" };
-        let params = std::iter::once(format!("{constness}::{class}&"))
+        let receiver = match (receiver_by_value, signature.is_const) {
+            (true, _) => format!("::{class}"),
+            (false, true) => format!("const ::{class}&"),
+            (false, false) => format!("::{class}&"),
+        };
+        let params = std::iter::once(receiver)
             .chain((!params.is_empty()).then_some(params))
             .join(", ");
         Ok(if returns_function_pointer(signature) {

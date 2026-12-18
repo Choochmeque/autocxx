@@ -41,8 +41,8 @@ use syn::Type;
 use crate::{
     conversion::{
         analysis::fun::{
-            function_wrapper::TypeConversionPolicy, FnAnalysis, FnKind, FnPrePhase3, MethodKind,
-            PodAndConstructorAnalysis, TraitMethodKind,
+            copied_comparison_operands, function_wrapper::TypeConversionPolicy, FnAnalysis, FnKind,
+            FnPrePhase3, MethodKind, PodAndConstructorAnalysis, TraitMethodKind,
         },
         api::{Api, HolderSurface, MapLookup},
         apivec::ApiVec,
@@ -137,12 +137,14 @@ pub fn remove_ownership_of_non_destructible_types(
                 Api::RustSubclassFn { details, .. } => undestroyable_value(
                     details.cpp_impl.return_conversion.iter(),
                     details.cpp_impl.argument_conversion.iter(),
+                    std::iter::empty(),
                     &non_destructible,
                     &holders,
                 ),
                 Api::SubclassTraitItem { details, .. } => undestroyable_value(
                     details.ret_conversion.iter(),
                     details.param_conversions.iter(),
+                    std::iter::empty(),
                     &non_destructible,
                     &holders,
                 ),
@@ -155,7 +157,7 @@ pub fn remove_ownership_of_non_destructible_types(
                     ctx: None,
                 };
             }
-            if let Api::Function { analysis, .. } = &mut api {
+            if let Api::Function { fun, analysis, .. } = &mut api {
                 // Anything already rejected for some other reason keeps that
                 // reason: it's more specific than ours, and clobbering it
                 // would hide why the item really went away.
@@ -215,9 +217,12 @@ pub fn remove_ownership_of_non_destructible_types(
                     // The call in the wrapper is where C++ would destroy the
                     // value, so the wrapper does not compile.
                     FnKind::Function | FnKind::Method { .. } => {
+                        let copied: Vec<QualifiedName> =
+                            copied_comparison_operands(fun, analysis).cloned().collect();
                         if let Some(err) = undestroyable_value(
                             analysis.ret_conversion.iter(),
                             analysis.param_details.iter().map(|param| &param.conversion),
+                            copied.iter(),
                             &non_destructible,
                             &holders,
                         ) {
@@ -245,25 +250,32 @@ pub fn function_error_context(analysis: &FnAnalysis) -> ErrorContext {
     }
 }
 
-/// Why a function returning one of `returned`, or taking one of `passed`,
-/// cannot be called from the code autocxx generates: one of them holds by
-/// value a class `non_destructible` names, or a pair, standard container or
-/// map `holders` names, which C++ destroys where the call is made.
+/// Why a function returning one of `returned`, or taking one of `passed` or
+/// a copy of one of `copied`, cannot be called from the code autocxx
+/// generates: one of them holds by value a class `non_destructible` names, or
+/// a pair, standard container or map `holders` names, which C++ destroys
+/// where the call is made.
 fn undestroyable_value<'a>(
     mut returned: impl Iterator<Item = &'a TypeConversionPolicy>,
     mut passed: impl Iterator<Item = &'a TypeConversionPolicy>,
+    mut copied: impl Iterator<Item = &'a QualifiedName>,
     non_destructible: &HashMap<QualifiedName, ConvertErrorFromCpp>,
     holders: &HashMap<QualifiedName, UndestroyableHolder>,
 ) -> Option<ConvertErrorFromCpp> {
+    let undestroyable =
+        |ty: &QualifiedName| non_destructible.contains_key(ty) || holders.contains_key(ty);
     let held = |conversion: &TypeConversionPolicy| match conversion.value_held() {
-        Some(Type::Path(path)) => Some(QualifiedName::from_type_path(path))
-            .filter(|ty| non_destructible.contains_key(ty) || holders.contains_key(ty)),
+        Some(Type::Path(path)) => {
+            Some(QualifiedName::from_type_path(path)).filter(|ty| undestroyable(ty))
+        }
         _ => None,
     };
-    let (ty, returned) = returned
-        .find_map(held)
-        .map(|ty| (ty, true))
-        .or_else(|| passed.find_map(held).map(|ty| (ty, false)))?;
+    let (ty, returned) = returned.find_map(held).map(|ty| (ty, true)).or_else(|| {
+        passed
+            .find_map(held)
+            .or_else(|| copied.find(|ty| undestroyable(ty)).cloned())
+            .map(|ty| (ty, false))
+    })?;
     if let Some(holder) = holders.get(&ty) {
         return Some(ConvertErrorFromCpp::ValueHoldingUndestroyable {
             ty: holder.cpp.clone(),
