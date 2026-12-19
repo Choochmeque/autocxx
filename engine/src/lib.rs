@@ -1309,14 +1309,20 @@ pub fn do_cxx_cpp_generation(
     opt.cxx_impl_annotations
         .clone_from(&cpp_codegen_options.cxx_impl_annotations);
     let cxx_generated = on_generation_stack(|| cxx_gen::generate_header_and_cc(rs, &opt))?;
+    // cxx's shims and aliases name every bound type and function, deprecated
+    // ones too, for the bindings rather than as a use; the user's headers they
+    // include first are read inside the silencing, for clang's report of a
+    // deprecated member at its class's declaration.
+    let silenced =
+        |code: &[u8]| conversion::silence_deprecation(&String::from_utf8_lossy(code)).into_bytes();
+    let header = silenced(&cxx_generated.header);
+    let mut implementation = conversion::define_generated_source().into_bytes();
+    implementation.extend(silenced(&cxx_generated.implementation));
     Ok(CppFilePair {
-        header: strip_system_headers(
-            cxx_generated.header,
-            cpp_codegen_options.suppress_system_headers,
-        ),
+        header: strip_system_headers(header, cpp_codegen_options.suppress_system_headers),
         header_name: cxxgen_header_name,
         implementation: Some(strip_system_headers(
-            cxx_generated.implementation,
+            implementation,
             cpp_codegen_options.suppress_system_headers,
         )),
     })

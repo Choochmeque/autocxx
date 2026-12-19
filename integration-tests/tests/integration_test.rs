@@ -23,6 +23,7 @@ use autocxx_integration_tests::{
     run_test_expect_fail_with_error, run_test_expect_fail_with_error_ex,
     run_test_expect_fail_with_error_modified, run_test_expect_fail_with_errors,
     run_test_expect_fail_with_errors_ex, BuilderModifier, CodeCheckerFns, TestError,
+    GENERATED_HEADERS_FIRST,
 };
 use indoc::indoc;
 use itertools::Itertools;
@@ -71550,6 +71551,778 @@ fn test_deprecated_cpp_function() {
         }),
     )
     .unwrap();
+}
+
+/// A by-value class with a `[[deprecated]]` data member. clang reports the
+/// member's use in the class's implicit copy and move constructors at the
+/// class's own declaration, so the generated C++ copying the class drew the
+/// warning, failing a build with `-Werror` though nothing named the member;
+/// the user headers are now read inside the deprecation silencing wherever
+/// autocxx's generated C++ includes them.
+#[test]
+fn test_deprecated_member_of_pod_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y; };
+        inline fx_S fx_make() { fx_S d{}; d.y = 4; return d; }
+        inline int32_t fx_y(fx_S d) { return d.y; }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::fx_make();
+            assert_eq!(ffi::fx_y(d), 4);
+        },
+        directives_from_lists(&["fx_make", "fx_y"], &["fx_S"], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(deprecated)]
+        }),
+    )
+    .expect("the bindings should build without deprecation warnings");
+}
+
+/// The same member in a class held behind a pointer, which the generated C++
+/// copies and moves through its implicit constructors too.
+#[test]
+fn test_deprecated_member_of_non_pod_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x = 0; std::string s; int32_t y = 4; };
+        inline int32_t fx_y(const fx_S& d) { return d.y; }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::fx_S::new().within_unique_ptr();
+            assert_eq!(ffi::fx_y(&d), 4);
+        },
+        directives_from_lists(&["fx_S", "fx_y"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(deprecated)]
+        }),
+    )
+    .expect("the bindings should build without deprecation warnings");
+}
+
+/// A `[[deprecated]]` class, enum, enumerator and alias, bound and never
+/// named from Rust: the generated code of either language names them without
+/// a deprecation diagnostic, cxx's header included from a translation unit
+/// of the user's own too.
+#[test]
+fn test_deprecated_class_enum_and_alias() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct [[deprecated(\"old\")]] fx_Old { int32_t x; };
+        enum [[deprecated(\"old\")]] fx_OldE { fx_A, fx_B };
+        enum fx_E { fx_C [[deprecated(\"old\")]], fx_D };
+        using fx_OldInt [[deprecated(\"old\")]] = int32_t;
+        #if defined(__GNUC__)
+        #pragma GCC diagnostic push
+        #pragma GCC diagnostic ignored \"-Wdeprecated-declarations\"
+        #elif defined(_MSC_VER)
+        #pragma warning(push)
+        #pragma warning(disable : 4996)
+        #endif
+        inline fx_OldInt fx_twice(fx_OldInt v) { return v * 2; }
+        inline int32_t fx_x(fx_Old o) { return o.x; }
+        inline int32_t fx_e(fx_OldE e) { return e == fx_B ? 1 : 0; }
+        #if defined(__GNUC__)
+        #pragma GCC diagnostic pop
+        #elif defined(_MSC_VER)
+        #pragma warning(pop)
+        #endif
+        inline int32_t fx_d(fx_E e) { return e == fx_D ? 1 : 0; }
+    "};
+    // A translation unit of the user's own which includes cxx's header.
+    let cxx = indoc! {"
+        int32_t fx_user_unit() { return 1; }
+    "};
+    do_run_test(
+        cxx,
+        hdr,
+        quote! {
+            assert_eq!(ffi::fx_twice(3), 6);
+            assert_eq!(ffi::fx_d(ffi::fx_E::fx_D), 1);
+        },
+        directives_from_lists(
+            &["fx_twice", "fx_x", "fx_e", "fx_d", "fx_OldE", "fx_E"],
+            &["fx_Old"],
+            None,
+        ),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(deprecated)]
+        }),
+    )
+    .expect("the bindings should build without deprecation warnings");
+}
+
+/// A translation unit of the user's own, once including the user's header
+/// before the generated headers, so that the user's class is declared outside
+/// any silencing the generated code brings, and once after them.
+fn deprecated_member_user_units() -> [String; 2] {
+    let cxx = "int32_t fx_user_unit() { return 1; }\n";
+    [cxx.to_string(), format!("{GENERATED_HEADERS_FIRST}{cxx}")]
+}
+
+/// Builds `hdr` with each of [`deprecated_member_user_units`], under
+/// `-Werror` and `#![deny(deprecated)]`. C++17, so that the fixtures' own
+/// functions return by value without the implicit move constructor which
+/// would draw the warning from the user's header itself. The fixtures build
+/// their classes by aggregate initialization: g++ warns where the user's own
+/// code makes it define a class's default constructor.
+fn run_deprecated_member_test_with_user_header_first(
+    hdr: &str,
+    rs: &TokenStream,
+    generate: &[&str],
+    generate_pods: &[&str],
+) {
+    for cxx in deprecated_member_user_units() {
+        do_run_test(
+            &cxx,
+            hdr,
+            rs.clone(),
+            directives_from_lists(generate, generate_pods, None),
+            make_cpp17_adder(),
+            None,
+            None,
+            "unsafe_ffi",
+            Some(quote! {
+                #![deny(deprecated)]
+            }),
+        )
+        .expect("the bindings should build without deprecation warnings");
+    }
+}
+
+/// clang reports a `[[deprecated]]` data member's use in its class's implicit
+/// members where the class is declared, so the pragma state there decides.
+/// A translation unit which reads the user's header before the generated
+/// header declares the class outside the silencing; the generated header
+/// defines nothing which copies, moves, constructs or destroys the class.
+#[test]
+fn test_deprecated_member_of_pod_class_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y = 4; };
+        inline fx_S fx_make() { return fx_S{}; }
+        inline int32_t fx_y(fx_S d) { return d.y; }
+    "};
+    run_deprecated_member_test_with_user_header_first(
+        hdr,
+        &quote! {
+            let d = ffi::fx_make();
+            assert_eq!(ffi::fx_y(d), 4);
+        },
+        &["fx_make", "fx_y"],
+        &["fx_S"],
+    );
+}
+
+/// As [`test_deprecated_member_of_pod_class_with_user_header_first`], for a
+/// class held behind a pointer.
+#[test]
+fn test_deprecated_member_of_non_pod_class_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; std::string s; int32_t y = 4; };
+        inline int32_t fx_y(const fx_S& d) { return d.y; }
+        inline fx_S fx_make() { return fx_S{}; }
+        inline int32_t fx_take(fx_S d) { return d.y; }
+    "};
+    run_deprecated_member_test_with_user_header_first(
+        hdr,
+        &quote! {
+            let d = ffi::fx_S::new().within_unique_ptr();
+            assert_eq!(ffi::fx_y(&d), 4);
+            let e = ffi::fx_make().within_unique_ptr();
+            assert_eq!(ffi::fx_y(&e), 4);
+            let f = ffi::fx_make().within_unique_ptr();
+            assert_eq!(ffi::fx_take(f), 4);
+        },
+        &["fx_S", "fx_y", "fx_make", "fx_take"],
+        &[],
+    );
+}
+
+/// A class whose member's class has a deprecated data member: its own
+/// implicit members use that member's, which clang reports at the inner
+/// class's declaration.
+#[test]
+fn test_deprecated_member_of_member_of_pod_class_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y; };
+        struct fx_T { fx_S s[2]; int32_t z = 5; };
+        inline fx_T fx_make() { return fx_T{}; }
+        inline int32_t fx_z(fx_T t) { return t.z; }
+    "};
+    run_deprecated_member_test_with_user_header_first(
+        hdr,
+        &quote! {
+            let t = ffi::fx_make();
+            assert_eq!(ffi::fx_z(t), 5);
+        },
+        &["fx_make", "fx_z"],
+        &["fx_T"],
+    );
+}
+
+/// As [`test_deprecated_member_of_member_of_pod_class_with_user_header_first`],
+/// for a class held behind a pointer.
+#[test]
+fn test_deprecated_member_of_member_of_non_pod_class_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y = 4; };
+        struct fx_T { fx_S s; std::string n; int32_t z = 5; };
+        inline int32_t fx_z(const fx_T& t) { return t.z; }
+        inline fx_T fx_make() { return fx_T{}; }
+        inline int32_t fx_take(fx_T t) { return t.z; }
+    "};
+    run_deprecated_member_test_with_user_header_first(
+        hdr,
+        &quote! {
+            let t = ffi::fx_T::new().within_unique_ptr();
+            assert_eq!(ffi::fx_z(&t), 5);
+            let u = ffi::fx_make().within_unique_ptr();
+            assert_eq!(ffi::fx_take(u), 5);
+        },
+        &["fx_T", "fx_z", "fx_make", "fx_take"],
+        &[],
+    );
+}
+
+/// A class whose base has a deprecated data member: its own implicit members
+/// use the base's, which clang reports at the base's declaration.
+#[test]
+fn test_deprecated_member_of_base_of_pod_class_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y; };
+        struct fx_D : fx_S { int32_t z = 6; };
+        inline fx_D fx_make() { return fx_D{}; }
+        inline int32_t fx_z(fx_D d) { return d.z; }
+    "};
+    run_deprecated_member_test_with_user_header_first(
+        hdr,
+        &quote! {
+            let d = ffi::fx_make();
+            assert_eq!(ffi::fx_z(d), 6);
+        },
+        &["fx_make", "fx_z"],
+        &["fx_D"],
+    );
+}
+
+/// As [`test_deprecated_member_of_base_of_pod_class_with_user_header_first`],
+/// for a class held behind a pointer.
+#[test]
+fn test_deprecated_member_of_base_of_non_pod_class_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y = 4; };
+        struct fx_D : fx_S { std::string n; int32_t z = 6; };
+        inline int32_t fx_z(const fx_D& d) { return d.z; }
+        inline fx_D fx_make() { return fx_D{}; }
+        inline int32_t fx_take(fx_D d) { return d.z; }
+    "};
+    run_deprecated_member_test_with_user_header_first(
+        hdr,
+        &quote! {
+            let d = ffi::fx_D::new().within_unique_ptr();
+            assert_eq!(ffi::fx_z(&d), 6);
+            let e = ffi::fx_make().within_unique_ptr();
+            assert_eq!(ffi::fx_take(e), 6);
+        },
+        &["fx_D", "fx_z", "fx_make", "fx_take"],
+        &[],
+    );
+}
+
+/// The shims cxx writes for `UniquePtr`, `SharedPtr`, `WeakPtr` and
+/// `CxxVector`, which it keeps to its generated source: a translation unit of
+/// the user's own including its header would otherwise compile their copies
+/// and moves of the user's class outside any silencing.
+struct CxxShimsInSourcesOnly;
+
+impl CodeCheckerFns for CxxShimsInSourcesOnly {
+    fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
+        const SHIMS: [&str; 4] = [
+            "cxxbridge1$unique_ptr$",
+            "cxxbridge1$shared_ptr$",
+            "cxxbridge1$weak_ptr$",
+            "cxxbridge1$std$vector$",
+        ];
+        let mut in_sources = String::new();
+        for file in cpp {
+            let text = std::fs::read_to_string(file).expect("the generated C++ reads");
+            if file.extension().is_some_and(|e| e == "h") {
+                if let Some(shim) = SHIMS.iter().find(|shim| text.contains(*shim)) {
+                    eprintln!("{} holds {shim}", file.display());
+                    return Err(TestError::CppCodeExaminationFail);
+                }
+            } else {
+                in_sources.push_str(&text);
+            }
+        }
+        if [
+            "cxxbridge1$unique_ptr$",
+            "cxxbridge1$shared_ptr$",
+            "cxxbridge1$std$vector$",
+        ]
+        .iter()
+        .all(|shim| in_sources.contains(shim))
+        {
+            Ok(())
+        } else {
+            eprintln!("the generated sources lack a smart pointer or vector shim");
+            Err(TestError::CppCodeExaminationFail)
+        }
+    }
+}
+
+/// cxx's smart pointer and vector shims for a class with a deprecated data
+/// member, with a translation unit of the user's own including cxx's header.
+/// [`CxxShimsInSourcesOnly`] holds cxx to writing the shims into its
+/// generated source alone.
+#[test]
+fn test_deprecated_member_in_smart_pointers_and_vectors_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <vector>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y; };
+        inline std::unique_ptr<fx_S> fx_unique() { return std::make_unique<fx_S>(); }
+        inline std::shared_ptr<fx_S> fx_shared() { return std::make_shared<fx_S>(); }
+        inline std::vector<fx_S> fx_vector() { return std::vector<fx_S>(2); }
+        inline int32_t fx_y(const fx_S& s) { return s.y; }
+    "};
+    for cxx in deprecated_member_user_units() {
+        do_run_test(
+            &cxx,
+            hdr,
+            quote! {
+                assert_eq!(ffi::fx_y(&ffi::fx_unique()), 0);
+                assert_eq!(ffi::fx_y(&ffi::fx_shared()), 0);
+                let v = ffi::fx_vector();
+                assert_eq!(v.len(), 2);
+                assert_eq!(ffi::fx_y(v.get(1).expect("two elements")), 0);
+            },
+            directives_from_lists(
+                &["fx_S", "fx_unique", "fx_shared", "fx_vector", "fx_y"],
+                &[],
+                None,
+            ),
+            make_cpp17_adder(),
+            Some(Box::new(CxxShimsInSourcesOnly)),
+            None,
+            "unsafe_ffi",
+            Some(quote! {
+                #![deny(deprecated)]
+            }),
+        )
+        .expect("the bindings should build without deprecation warnings");
+    }
+}
+
+/// A class held two members deep, binding only the outermost class, whose
+/// members' classes nothing else binds.
+#[test]
+fn test_deprecated_member_two_members_deep_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y = 4; };
+        struct fx_M { fx_S s; int32_t m = 1; };
+        struct fx_O { fx_M m; std::string n; int32_t z = 5; };
+        inline fx_O fx_make() { return fx_O{}; }
+        inline int32_t fx_take(fx_O o) { return o.z; }
+    "};
+    run_deprecated_member_test_with_user_header_first(
+        hdr,
+        &quote! {
+            let o = ffi::fx_make().within_unique_ptr();
+            assert_eq!(ffi::fx_take(o), 5);
+        },
+        &["fx_O", "fx_make", "fx_take"],
+        &[],
+    );
+}
+
+/// A class holding a class template specialization whose member is a class
+/// with a deprecated data member.
+#[test]
+fn test_deprecated_member_in_a_template_member_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y = 4; };
+        template <typename T> struct fx_Box { T value; };
+        struct fx_O { fx_Box<fx_S> b; std::string n; int32_t z = 5; };
+        inline fx_O fx_make() { return fx_O{}; }
+        inline int32_t fx_take(fx_O o) { return o.z; }
+    "};
+    run_deprecated_member_test_with_user_header_first(
+        hdr,
+        &quote! {
+            let o = ffi::fx_make().within_unique_ptr();
+            assert_eq!(ffi::fx_take(o), 5);
+        },
+        &["fx_O", "fx_make", "fx_take"],
+        &[],
+    );
+}
+
+/// A class with a deprecated data member moved into a sequence from Rust.
+#[test]
+fn test_deprecated_member_pushed_into_a_sequence_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <list>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y = 4; };
+        class fx_Q {
+        public:
+            fx_Q() {}
+            std::list<fx_S>& items() { return items_; }
+            int32_t count() const { return static_cast<int32_t>(items_.size()); }
+        private:
+            std::list<fx_S> items_;
+        };
+    "};
+    for cxx in deprecated_member_user_units() {
+        do_run_test(
+            &cxx,
+            hdr,
+            quote! {
+                let mut q = ffi::fx_Q::new().within_unique_ptr();
+                q.pin_mut().items().push_back(ffi::fx_S::new().within_unique_ptr());
+                q.pin_mut().items().push_front(ffi::fx_S::new().within_unique_ptr());
+                assert_eq!(q.count(), 2);
+                assert!(q.pin_mut().items().pop_back());
+                assert_eq!(q.count(), 1);
+            },
+            quote! {
+                generate!("fx_Q")
+                generate!("fx_S")
+                movable!("fx_S")
+            },
+            make_cpp17_adder(),
+            None,
+            None,
+            "unsafe_ffi",
+            Some(quote! {
+                #![deny(deprecated)]
+            }),
+        )
+        .expect("the bindings should build without deprecation warnings");
+    }
+}
+
+/// A class with a deprecated data member registered with `exception!` and
+/// thrown, which the generated C++ copies when it catches it.
+#[test]
+fn test_deprecated_member_of_an_exception_class_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_E {
+            int32_t code() const { return c; }
+            int32_t c;
+            [[deprecated(\"old\")]] int32_t x;
+        };
+        inline int32_t fx_risky(int32_t c) {
+            if (c != 0) throw fx_E{c};
+            return 0;
+        }
+    "};
+    for cxx in deprecated_member_user_units() {
+        do_run_test(
+            &cxx,
+            hdr,
+            quote! {
+                let mut e = ffi::fx_risky(3).err().expect("fx_risky(3) throws");
+                let f = e.take_as::<ffi::fx_E>().expect("a copy of the thrown object");
+                assert_eq!(f.code(), 3);
+                assert_eq!(ffi::fx_risky(0).ok(), Some(0));
+            },
+            quote! {
+                generate!("fx_risky")
+                generate!("fx_E")
+                throws!("fx_risky")
+                exception!("fx_E")
+            },
+            make_cpp17_adder(),
+            None,
+            None,
+            "unsafe_ffi",
+            Some(quote! {
+                #![deny(deprecated)]
+            }),
+        )
+        .expect("the bindings should build without deprecation warnings");
+    }
+}
+
+/// A `subclass!` of a class whose constructor and virtual method take a class
+/// with a deprecated data member by value: the peer's constructor and its
+/// `_super` method pass it on.
+#[test]
+fn test_deprecated_member_in_subclass_signatures_with_user_header_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y = 4; };
+        inline fx_S fx_make() { return fx_S{}; }
+        class fx_Base {
+        public:
+            explicit fx_Base(fx_S s) : y_(s.y) {}
+            virtual ~fx_Base() {}
+            virtual int32_t seen(fx_S s) const { return s.y + y_; }
+        private:
+            int32_t y_;
+        };
+    "};
+    for cxx in deprecated_member_user_units() {
+        do_run_test(
+            &cxx,
+            hdr,
+            quote! {
+                let sub = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+                assert_eq!(sub.borrow().peer().seen_super(ffi::fx_make()), 8);
+            },
+            quote! {
+                generate!("fx_Base")
+                generate!("fx_make")
+                generate_pod!("fx_S")
+                subclass!("fx_Base", MySub)
+            },
+            make_cpp17_adder(),
+            None,
+            Some(quote! {
+                use autocxx::subclass::prelude::*;
+                #[subclass]
+                #[derive(Default)]
+                pub struct MySub;
+                impl ffi::fx_Base_methods for MySub {}
+                impl CppPeerConstructor<ffi::MySubCpp> for MySub {
+                    fn make_peer(
+                        &mut self,
+                        peer_holder: CppSubclassRustPeerHolder<Self>,
+                    ) -> cxx::UniquePtr<ffi::MySubCpp> {
+                        ffi::MySubCpp::new(peer_holder, ffi::fx_make())
+                    }
+                }
+            }),
+            "unsafe_ffi",
+            Some(quote! {
+                #![deny(deprecated)]
+            }),
+        )
+        .expect("the bindings should build without deprecation warnings");
+    }
+}
+
+/// Runs a fixture whose C++ snippet is a translation unit of the user's own
+/// twice: including the user's header before the generated headers, and
+/// after them. The generated header's own functions are compiled only in the
+/// generated sources, so either way the translation unit reads the types and
+/// declarations a user's C++ is documented to use, and nothing else.
+fn run_user_unit_in_both_orders(
+    cxx: &str,
+    hdr: &str,
+    rs: &TokenStream,
+    directives: &TokenStream,
+    builder_modifier: fn() -> Option<BuilderModifier>,
+    extra_rust: &TokenStream,
+) {
+    for cxx in [cxx.to_string(), format!("{GENERATED_HEADERS_FIRST}{cxx}")] {
+        do_run_test(
+            &cxx,
+            hdr,
+            rs.clone(),
+            directives.clone(),
+            builder_modifier(),
+            None,
+            Some(extra_rust.clone()),
+            "unsafe_ffi",
+            None,
+        )
+        .expect("a translation unit of the user's own should build in either order");
+    }
+}
+
+/// C++ of the user's own calling Rust: a method of an `extern_rust_type`
+/// through an `extern_rust_function`, and a Rust function handing C++ a
+/// `rust::Box` of a Rust type.
+#[test]
+fn test_user_unit_calls_rust_in_both_orders() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct RustType;
+        uint32_t examine(const RustType& foo);
+        uint32_t made();
+    "};
+    let cxx = indoc! {"
+        uint32_t examine(const RustType& foo) {
+            return foo.get();
+        }
+        uint32_t made() {
+            rust::Box<RustType> boxed = make_rust_type(9);
+            return boxed->get();
+        }
+    "};
+    run_user_unit_in_both_orders(
+        cxx,
+        hdr,
+        &quote! {
+            let a = RustType(74);
+            assert_eq!(ffi::examine(&a), 74);
+            assert_eq!(ffi::made(), 9);
+        },
+        &directives_from_lists(&["examine", "made"], &[], None),
+        || Some(Box::new(EnableAutodiscover)),
+        &quote! {
+            #[autocxx::extern_rust::extern_rust_type]
+            pub struct RustType(u32);
+            impl RustType {
+                #[autocxx::extern_rust::extern_rust_function]
+                pub fn get(&self) -> u32 {
+                    self.0
+                }
+            }
+            #[autocxx::extern_rust::extern_rust_function]
+            pub fn make_rust_type(v: u32) -> Box<RustType> {
+                Box::new(RustType(v))
+            }
+        },
+    );
+}
+
+/// C++ of the user's own calling a Rust subclass through its superclass and
+/// through the `subclass!` peer class, whose superclass call is defined out
+/// of line.
+#[test]
+fn test_user_unit_uses_subclass_peer_in_both_orders() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Observer {
+        public:
+            virtual uint32_t seen(uint32_t v) const { return v + 1; }
+            virtual ~Observer() {}
+        };
+        uint32_t notify(const Observer& o);
+        uint32_t through_peer(const Observer& o);
+    "};
+    let cxx = indoc! {"
+        uint32_t notify(const Observer& o) {
+            return o.seen(10);
+        }
+        uint32_t through_peer(const Observer& o) {
+            const MySubCpp* peer = dynamic_cast<const MySubCpp*>(&o);
+            return peer->seen(2) + peer->seen_autocxx_super(20);
+        }
+    "};
+    run_user_unit_in_both_orders(
+        cxx,
+        hdr,
+        &quote! {
+            let sub = MySub::default_rust_owned();
+            assert_eq!(ffi::notify(sub.as_ref().borrow().as_ref()), 100);
+            assert_eq!(ffi::through_peer(sub.as_ref().borrow().as_ref()), 41);
+        },
+        &quote! {
+            generate!("notify")
+            generate!("through_peer")
+            subclass!("Observer", MySub)
+        },
+        || None,
+        &quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+            impl ffi::Observer_methods for MySub {
+                fn seen(&self, v: u32) -> u32 {
+                    v * 10
+                }
+            }
+        },
+    );
+}
+
+/// C++ of the user's own calling a Rust closure passed as a
+/// `std::function`.
+#[test]
+fn test_user_unit_calls_closure_in_both_orders() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        int32_t apply(std::function<int32_t(int32_t)> f, int32_t v);
+    "};
+    let cxx = indoc! {"
+        int32_t apply(std::function<int32_t(int32_t)> f, int32_t v) {
+            std::function<int32_t(int32_t)> copy = f;
+            return copy(v) + f(v);
+        }
+    "};
+    run_user_unit_in_both_orders(
+        cxx,
+        hdr,
+        &quote! {
+            assert_eq!(ffi::apply(|v| v + 1, 4), 10);
+        },
+        &directives_from_lists(&["apply"], &[], None),
+        || None,
+        &quote! {},
+    );
+}
+
+/// C++ of the user's own throwing through a `throws!` function into Rust.
+#[test]
+fn test_user_unit_throws_through_in_both_orders() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        int32_t risky(int32_t v);
+    "};
+    let cxx = indoc! {"
+        #include <stdexcept>
+        int32_t risky(int32_t v) {
+            if (v < 0) {
+                throw std::runtime_error(\"negative\");
+            }
+            return v * 2;
+        }
+    "};
+    run_user_unit_in_both_orders(
+        cxx,
+        hdr,
+        &quote! {
+            assert_eq!(ffi::risky(3).ok(), Some(6));
+            assert!(ffi::risky(-1).is_err());
+        },
+        &quote! {
+            generate!("risky")
+            throws!("risky")
+        },
+        || None,
+        &quote! {},
+    );
 }
 
 /// The message a C++ `[[deprecated]]` was written with has to reach the Rust

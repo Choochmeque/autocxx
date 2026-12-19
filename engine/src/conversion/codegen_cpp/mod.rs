@@ -73,6 +73,35 @@ use crate::vendored_bindgen::callbacks::{
     OverloadedOperator, SpecialMemberKind, Visibility as CppVisibility,
 };
 
+/// The macro every C++ source autocxx and cxx generate defines first, for
+/// every `include_cpp!` block alike. Only those sources, and a
+/// translation unit which defines it itself, compile the generated header's
+/// own functions.
+///
+/// clang reports the use of a `[[deprecated]]` data member in its class's
+/// implicitly defined copy and move constructors, and in those of every class
+/// holding the class as a member or a base, at the declaration of the class
+/// which declares the member. The diagnostic state there decides, so a
+/// translation unit which included the user's header before the generated
+/// one read that declaration outside the generated header's silencing, and
+/// any inline function in the generated header which copies, moves,
+/// constructs or destroys such a class warns there. The generated sources
+/// read every header inside the silencing and are the only callers of those
+/// functions. A class definition is never split by the macro, so every
+/// translation unit reads the same one.
+const GENERATED_SOURCE_MACRO: &str = "AUTOCXX_GENERATED_SOURCE";
+
+/// The first lines of a generated source. Guarded, so that a build which
+/// defines the macro itself is no redefinition.
+pub(crate) fn define_generated_source() -> String {
+    format!("#ifndef {GENERATED_SOURCE_MACRO}\n#define {GENERATED_SOURCE_MACRO}\n#endif\n")
+}
+
+/// `code`, read only by the generated sources. See [`GENERATED_SOURCE_MACRO`].
+fn for_generated_sources(code: &str) -> String {
+    format!("#if defined({GENERATED_SOURCE_MACRO})\n{code}\n#endif // {GENERATED_SOURCE_MACRO}")
+}
+
 static GENERATED_FILE_HEADER: &str =
     "// Generated using autocxx - do not edit directly.\n// @generated.\n\n";
 
@@ -132,7 +161,9 @@ fn synthesized_members(apis: &ApiVec<FnPhase>) -> HashMap<QualifiedName, Synthes
     members
 }
 
-fn silence_deprecation(code: &str) -> String {
+/// Bracket generated C++ with a pragma silencing deprecation warnings on
+/// every compiler, restoring them after.
+pub(crate) fn silence_deprecation(code: &str) -> String {
     format!(
         "{}\n{code}\n{}",
         indoc! {"
@@ -327,6 +358,11 @@ enum ConversionDirection {
 #[derive(Default)]
 struct ExtraCpp {
     type_definition: Option<String>, // are output before main declarations
+    /// Declarations every translation unit reading the header needs, the
+    /// types cxx's header names among them, which follow the type
+    /// definitions. Unlike `declaration`, never kept to the generated sources:
+    /// see [`GENERATED_SOURCE_MACRO`].
+    shared_declaration: Option<String>,
     declaration: Option<String>,
     definition: Option<String>,
     headers: Vec<Header>,
@@ -645,12 +681,15 @@ impl<'a> CppCodeGenerator<'a> {
         } else {
             format!("{destroys}\n")
         };
+        let functions = for_generated_sources(&format!(
+            "inline void {capture}({copies}** {slot}) noexcept {{\n{captures}\n}}\n\
+             inline void {destroy}({copies}* copies) noexcept {{\n{destroys}delete copies;\n}}"
+        ));
         self.additional_functions.push(ExtraCpp {
             type_definition: Some(format!(
                 "struct {copies} {{ void* copies[{count}];{members} }};\n\
                  {assertions}\n\
-                 inline void {capture}({copies}** {slot}) noexcept {{\n{captures}\n}}\n\
-                 inline void {destroy}({copies}* copies) noexcept {{\n{destroys}delete copies;\n}}"
+                 {functions}"
             )),
             headers,
             ..Default::default()
@@ -695,6 +734,7 @@ impl<'a> CppCodeGenerator<'a> {
             format!("template <typename It> struct at_least_forward<It, typename {helpers}::voider<typename ::std::iterator_traits<It>::iterator_category>::type> : ::std::is_base_of<::std::forward_iterator_tag, typename ::std::iterator_traits<It>::iterator_category> {{}};"),
             "}".to_string(),
         ];
+        let mut functions = Vec::new();
         for entry in self.iterables.iter() {
             let range = format!("::{}", self.original_name_map.map(&entry.range));
             let item = self.original_name_map.type_to_cpp(&entry.item)?;
@@ -729,6 +769,8 @@ impl<'a> CppCodeGenerator<'a> {
                 format!(
                     "static_assert(::std::is_same<{item}, ::std::remove_cv<::std::remove_reference<decltype(*::std::declval<decltype({cursor}::current)&>())>::type>::type>::value, \"{directive}: the iterator yields another type than the one autocxx found\");"
                 ),
+            ]);
+            functions.extend([
                 format!(
                     "inline ::std::unique_ptr<{cursor}> {}(const {range}& range) noexcept {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{{helpers}::first(range, 0), {helpers}::last(range, 0)}}); }}",
                     entry.iter
@@ -740,7 +782,8 @@ impl<'a> CppCodeGenerator<'a> {
             ]);
         }
         self.additional_functions.push(ExtraCpp {
-            declaration: Some(lines.join("\n")),
+            shared_declaration: Some(lines.join("\n")),
+            declaration: Some(functions.join("\n")),
             headers: vec![
                 Header::System("iterator"),
                 Header::System("memory"),
@@ -1243,7 +1286,10 @@ impl<'a> CppCodeGenerator<'a> {
             let headers = self.collect_headers(|additional_need| &additional_need.headers);
             let cpp_headers = self.collect_headers(|additional_need| &additional_need.cpp_headers);
             let type_definitions = self.concat_additional_items(|x| x.type_definition.as_ref());
-            let declarations = self.concat_additional_items(|x| x.declaration.as_ref());
+            let shared_declarations =
+                self.concat_additional_items(|x| x.shared_declaration.as_ref());
+            let declarations =
+                for_generated_sources(&self.concat_additional_items(|x| x.declaration.as_ref()));
             // After the inclusions, so that a header can define the macro which
             // silences it.
             let standard_check = self
@@ -1258,9 +1304,16 @@ impl<'a> CppCodeGenerator<'a> {
             // translation unit can include the headers of several blocks but
             // defines one block's helpers once whatever its headers are named.
             let guard = self.config.uniquify_name_per_mod("AUTOCXX_GENERATED");
-            let declarations = format!(
-                "{GENERATED_FILE_HEADER}\n#ifndef {guard}\n#define {guard}\n\n{headers}\n{}\n{standard_check}{type_definitions}\n{declarations}#endif // {guard}\n",
+            // Silenced throughout: what this names, it names for the bindings
+            // rather than as a use. clang reports a deprecated member's use in
+            // a class's implicit constructors where the class is declared, so
+            // the user's headers are read inside the silencing too.
+            let body = silence_deprecation(&format!(
+                "{}\n{standard_check}{type_definitions}\n{shared_declarations}\n{declarations}",
                 self.inclusions,
+            ));
+            let declarations = format!(
+                "{GENERATED_FILE_HEADER}\n#ifndef {guard}\n#define {guard}\n\n{headers}\n{body}\n#endif // {guard}\n",
             );
             log::info!("Additional C++ decls:\n{declarations}");
             let implementation = if self
@@ -1269,8 +1322,13 @@ impl<'a> CppCodeGenerator<'a> {
                 .any(|x| x.definition.is_some())
             {
                 let definitions = self.concat_additional_items(|x| x.definition.as_ref());
-                let definitions =
-                    format!("{GENERATED_FILE_HEADER}\n#include \"{header_name}\"\n{cpp_headers}\n{definitions}");
+                let definitions = format!(
+                    "{GENERATED_FILE_HEADER}\n{}{}",
+                    define_generated_source(),
+                    silence_deprecation(&format!(
+                        "#include \"{header_name}\"\n{cpp_headers}\n{definitions}"
+                    ))
+                );
                 log::info!("Additional C++ defs:\n{definitions}");
                 Some(definitions.into_bytes())
             } else {
@@ -1355,7 +1413,7 @@ impl<'a> CppCodeGenerator<'a> {
                 .chain((0..params.len()).map(|i| format!("arg{i}")))
                 .join(", ");
             self.additional_functions.push(ExtraCpp {
-                declaration: Some(format!(
+                shared_declaration: Some(format!(
                     "struct {holder};\n\
                      class {callable} {{\n\
                      struct node {{\n\
@@ -1506,8 +1564,10 @@ impl<'a> CppCodeGenerator<'a> {
                 let _ = write!(declaration, "\nstatic_assert({condition}, \"{message}\");");
                 headers.push(Header::System("type_traits"));
             }
+            // Read by every translation unit, so that each compiler reading
+            // the header is held to the layout.
             self.additional_functions.push(ExtraCpp {
-                declaration: Some(declaration),
+                shared_declaration: Some(declaration),
                 headers,
                 ..Default::default()
             });
@@ -1550,7 +1610,7 @@ impl<'a> CppCodeGenerator<'a> {
             return;
         }
         self.additional_functions.push(ExtraCpp {
-            declaration: Some(format!(
+            shared_declaration: Some(format!(
                 "{}\n{}",
                 signature_traits_definition(&traits),
                 checks.join("\n")
@@ -1645,7 +1705,7 @@ impl<'a> CppCodeGenerator<'a> {
         // assertion to make sure.
         let declaration = Some(format!("static_assert(::rust::IsRelocatable<{name}>::value, \"type {name} should be trivially move constructible and trivially destructible to be used with generate_pod! in autocxx\");"));
         self.additional_functions.push(ExtraCpp {
-            declaration,
+            shared_declaration: declaration,
             headers: vec![Header::CxxH],
             ..Default::default()
         });
@@ -1670,7 +1730,7 @@ impl<'a> CppCodeGenerator<'a> {
             "static_assert(::std::is_trivially_destructible<{name}>::value, \"autocxx generated no destructor call for {name}, because it worked out that C++ destroys one trivially, and this assertion says C++ disagrees. Something {name} owns - most likely through a member whose type bindgen replaced with a blob of bytes - has a destructor which does work, and Rust would never have run it. Use generate! rather than generate_pod! for this type.\");"
         ));
         self.additional_functions.push(ExtraCpp {
-            declaration,
+            shared_declaration: declaration,
             headers: vec![Header::System("type_traits")],
             ..Default::default()
         });
@@ -3416,7 +3476,7 @@ impl<'a> CppCodeGenerator<'a> {
                     ),
                 }
             });
-        let declaration = lines.into_iter().chain(declaration).join("\n");
+        let declaration = declaration.collect::<Vec<_>>().join("\n");
         let mut headers = vec![
             Header::System(which.container.header()),
             Header::System("memory"),
@@ -3440,6 +3500,7 @@ impl<'a> CppCodeGenerator<'a> {
             headers.extend([Header::System("cstdint"), Header::System("type_traits")]);
         }
         self.additional_functions.push(ExtraCpp {
+            shared_declaration: Some(lines.join("\n")),
             declaration: Some(declaration),
             headers,
             ..Default::default()
@@ -3587,11 +3648,14 @@ impl<'a> CppCodeGenerator<'a> {
                     superclass.get_final_ident(),
                     method.fun.original_cpp_name.clone(),
                 );
+                // Defined out of line, as the peer's constructors are: every
+                // translation unit reads the class definition. See
+                // `GENERATED_SOURCE_MACRO`.
                 let mut super_fn_impl = self.generate_cpp_function_inner(
                     &super_method,
                     true,
                     &ConversionDirection::CppCallsCpp,
-                    false,
+                    true,
                     None,
                 )?;
                 method_decls.push(super_fn_impl.declaration.take().unwrap());
@@ -3639,7 +3703,7 @@ impl<'a> CppCodeGenerator<'a> {
                 constructor,
                 false,
                 &ConversionDirection::CppCallsCpp,
-                false,
+                true,
                 None,
             )?;
             let decl = fn_impl.declaration.take().unwrap();

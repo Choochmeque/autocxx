@@ -1338,6 +1338,10 @@ pub fn do_run_test(
     )
 }
 
+/// Begins a fixture's C++ snippet to have its translation unit include the
+/// generated headers before the fixture's header rather than after it.
+pub const GENERATED_HEADERS_FIRST: &str = "// autocxx-test: generated headers first\n";
+
 /// The [`BuilderContext`] used in autocxx's integration tests.
 pub struct TestBuilderContext;
 
@@ -1427,7 +1431,10 @@ pub fn do_run_test_manual(
     if !cxx_code.is_empty() {
         // Step 4: Write the C++ code snippet to a .cc file, along with a #include
         //         of the header emitted in step 5.
-        let cxx_code = format!("#include \"input.h\"\n#include \"cxxgen.h\"\n{cxx_code}");
+        let cxx_code = match cxx_code.strip_prefix(GENERATED_HEADERS_FIRST) {
+            Some(cxx_code) => format!("#include \"cxxgen.h\"\n#include \"input.h\"\n{cxx_code}"),
+            None => format!("#include \"input.h\"\n#include \"cxxgen.h\"\n{cxx_code}"),
+        };
         let cxx_path = write_to_file(&tdir, "input.cxx", &cxx_code);
         b.file(cxx_path);
     }

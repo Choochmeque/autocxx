@@ -40,6 +40,7 @@ use autocxx_parser::{
     RETURNS_BORROW_FROM,
 };
 pub use codegen_cpp::CppCodeGenerator;
+pub(crate) use codegen_cpp::{define_generated_source, silence_deprecation};
 pub use convert_error::ConvertError;
 use convert_error::{ConvertErrorFromCpp, ConvertErrorWithContext, ErrorContext};
 use exception_classes::ExceptionClasses;

@@ -680,7 +680,8 @@ fn test_same_block_under_both_header_names_in_one_unit() -> Result<(), Box<dyn s
 }
 
 /// The headers of two different blocks included in one translation unit both
-/// contribute their declarations.
+/// contribute their declarations: to a generated source, their functions, and
+/// to any other translation unit, the headers they include.
 #[test]
 fn test_two_blocks_headers_in_one_unit() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
@@ -713,16 +714,28 @@ fn test_two_blocks_headers_in_one_unit() -> Result<(), Box<dyn std::error::Error
             .collect::<String>()
     };
     let unit = format!(
-        "#include \"autocxxgen0.h\"\n#include \"autocxxgen1.h\"\nvoid both_blocks() {{ static_cast<void>(&{}); static_cast<void>(&{}); }}\n",
+        "#define AUTOCXX_GENERATED_SOURCE\n#include \"autocxxgen0.h\"\n#include \"autocxxgen1.h\"\nvoid both_blocks() {{ static_cast<void>(&{}); static_cast<void>(&{}); }}\n",
         wrapper("get_hello"),
         wrapper("get_goodbye"),
     );
     write_to_file(tmp_dir.path(), "both.cc", unit.as_bytes());
+    write_to_file(
+        tmp_dir.path(),
+        "both_users.cc",
+        b"#include \"autocxxgen0.h\"\n#include \"autocxxgen1.h\"\nstd::string both_users() { return get_hello() + get_goodbye(); }\n",
+    );
     let r = build_from_folder(
         tmp_dir.path(),
         &tmp_dir.path().join("demo/main.rs"),
         vec![tmp_dir.path().join("gen.rs.json")],
-        &["gen0.cc", "gen1.cc", "gen2.cc", "gen3.cc", "both.cc"],
+        &[
+            "gen0.cc",
+            "gen1.cc",
+            "gen2.cc",
+            "gen3.cc",
+            "both.cc",
+            "both_users.cc",
+        ],
         RsFindMode::AutocxxRsArchive,
     );
     if KEEP_TEMPDIRS {
