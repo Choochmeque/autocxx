@@ -4,13 +4,15 @@
 name: IndexNow
 
 on:
-  # A Pages build of gh-pages finished. Runs the workflow from main.
+  # A Pages build of gh-pages finished. Runs the workflow from main. GitHub
+  # raises it for no build of a push made with GITHUB_TOKEN, as the book's
+  # deployment is.
   page_build:
-  # Nothing documents that page_build is raised for a build of a push made
-  # with GITHUB_TOKEN, as the book's deployment is: the daily run submits what
-  # such a build would have.
+  # Submits what a Pages build published too late for the book's deployment
+  # to announce.
   schedule: [cron: "40 4 * * *"]
-  # Tries a failed submission again, from main.
+  # The book's deployment, once Pages has built it (the `announce` job of
+  # site.yml), or a failed submission tried again. From main.
   workflow_dispatch:
 
 permissions:

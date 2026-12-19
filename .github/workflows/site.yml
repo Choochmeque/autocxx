@@ -13,7 +13,7 @@ permissions:
 
 # One deployment at a time: two pushing gh-pages at once would race. Search
 # engines hear of what a deployment changed once GitHub Pages has published
-# it; see indexnow.yml.
+# it; see the `announce` job and indexnow.yml.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'deploy' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -110,6 +110,46 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./book-html
           cname: autocxx.dev
+
+  # Starts the IndexNow workflow once GitHub Pages has built the deployment:
+  # GitHub raises no page_build event for a push made with GITHUB_TOKEN. A
+  # build still queued when the wait ends is left to the daily IndexNow run,
+  # so the job stays green and the alarm below does not watch it.
+  announce:
+    name: Announce book
+    needs: [deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+      pages: read
+    steps:
+      - name: Wait for the Pages build and start IndexNow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A failed request counts as a build not seen yet.
+          deployed=
+          for _ in $(seq 40); do
+            if [ -z "$deployed" ]; then
+              deployed=$(gh api "repos/$GH_REPO/branches/gh-pages" --jq .commit.sha) || deployed=
+            fi
+            build=$(gh api "repos/$GH_REPO/pages/builds/latest" --jq '"\(.commit) \(.status)"') || build=
+            if [ -n "$deployed" ]; then
+              case "$build" in
+                "$deployed built")
+                  gh workflow run indexnow.yml --ref main
+                  exit 0 ;;
+                "$deployed errored")
+                  echo "::error::GitHub Pages failed to build $deployed"
+                  exit 1 ;;
+              esac
+            fi
+            sleep 15
+          done
+          echo "::notice::GitHub Pages has not built ${deployed:-the deployment} yet: the daily IndexNow run submits it"
 
   # Opens an issue while runs on main are red and closes it on the next green
   # one. Pull request runs are watched by whoever started them.
