@@ -4483,12 +4483,26 @@ impl<'a> FnAnalyzer<'a> {
         // numbered name to one member which another member declares for
         // itself, and the numbered one wins - so a call to `get1` would reach
         // an overload of `get` rather than the `get1` C++ declares.
+        // Each is noted for the keyword rule too, so that a member C++ spells
+        // `type_` keeps the name beside the escape of a member `type`.
         for member in &members_to_add {
-            let (self_ty, rust_name) = match member {
-                Member::Bind(_, _, self_ty, rust_name)
-                | Member::Refuse(_, self_ty, rust_name, _) => (self_ty, rust_name),
+            let (name, self_ty, rust_name) = match member {
+                Member::Bind(name, _, self_ty, rust_name)
+                | Member::Refuse(name, self_ty, rust_name, _) => (name, self_ty, rust_name),
             };
             self.reserve_on(self_ty, rust_name);
+            self.overloads.note_member(
+                &Scope::members_of(self_ty),
+                rust_name,
+                NotedMember {
+                    was_named_by_bindgen: false,
+                    is_keyword_escape: name
+                        .cpp_name_if_present()
+                        .is_some_and(|cpp| validate_ident_ok_for_rust(cpp).is_err()),
+                    arity: 0,
+                    keyword_rule_only: true,
+                },
+            );
         }
 
         let mut results = apis;
@@ -5072,19 +5086,25 @@ impl<'a> FnAnalyzer<'a> {
         // which is the C++ name wherever bindgen recorded no other. `None` for
         // a function autocxx synthesized: that is no declaration and must not
         // shift the count of one.
-        let cpp_declared_name: Option<String> =
-            matches!(fun.provenance, Provenance::Bindgen).then(|| {
-                match (&fun.conversion_target, fun.operator) {
-                    // bindgen names every conversion function alike.
-                    (Some(target), _) => format!("operator {}", target.written),
-                    (None, _) if fun.is_call_operator => CALL_OPERATOR.to_string(),
-                    (None, Some(operator)) => operator.cpp_name().to_string(),
-                    (None, None) => cpp_original_name.map_or_else(
-                        || ideal_rust_name.clone(),
-                        |n| n.for_validation().to_string(),
-                    ),
-                }
-            });
+        //
+        // A member autocxx made from a template's which C++ names after a Rust
+        // keyword is a declaration of that name all the same: the keyword rule
+        // has to tell its escape from a member C++ spells that way.
+        let cpp_declared_name: Option<String> = match fun.provenance {
+            Provenance::Bindgen => Some(match (&fun.conversion_target, fun.operator) {
+                // bindgen names every conversion function alike.
+                (Some(target), _) => format!("operator {}", target.written),
+                (None, _) if fun.is_call_operator => CALL_OPERATOR.to_string(),
+                (None, Some(operator)) => operator.cpp_name().to_string(),
+                (None, None) => cpp_original_name.map_or_else(
+                    || ideal_rust_name.clone(),
+                    |n| n.for_validation().to_string(),
+                ),
+            }),
+            _ => cpp_original_name
+                .filter(|n| validate_ident_ok_for_rust(n).is_err())
+                .map(|n| n.for_validation().to_string()),
+        };
 
         // Let's spend some time figuring out the kind of this function (i.e. method,
         // virtual function, etc.)
@@ -7058,14 +7078,27 @@ impl<'a> FnAnalyzer<'a> {
                         .is_some_and(|cpp| validate_ident_ok_for_rust(cpp).is_err());
                 let was_named_by_bindgen = fun.ident.to_string().ends_with('_')
                     && cpp_name.is_some_and(|cpp| cpp.ends_with('_'));
-                if fun.self_ty.is_some() && cpp_name.is_some() {
+                // A free function is noted whether or not it has a C++ name
+                // apart from its Rust one: a genuine `type_` has none, and
+                // outranks the escape of `type`. A virtual method has no
+                // `self_ty` and is noted on its receiver's class, for the
+                // keyword rule alone.
+                let noted = match (&fun.self_ty, signature_check::receiver_class(fun)) {
+                    (Some(_), _) => cpp_name.is_some().then_some((scope, false)),
+                    (None, Some(class)) => cpp_name
+                        .is_some()
+                        .then(|| (Scope::Members(ns, class.get_final_item().to_string()), true)),
+                    (None, None) => Some((scope, false)),
+                };
+                if let Some((scope, keyword_rule_only)) = noted {
                     self.overloads.note_member(
                         &scope,
                         requested,
                         NotedMember {
-                            was_named_by_bindgen,
+                            was_named_by_bindgen: was_named_by_bindgen && !keyword_rule_only,
                             is_keyword_escape,
                             arity: fun.inputs.len(),
+                            keyword_rule_only,
                         },
                     );
                 }

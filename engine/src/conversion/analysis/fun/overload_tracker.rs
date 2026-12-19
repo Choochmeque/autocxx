@@ -6,7 +6,10 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::conversion::name_index::{Because, Entry, Kind, NameIndex, Phase, Scope};
+use crate::{
+    conversion::name_index::{Because, Entry, Kind, NameIndex, Phase, Scope},
+    types::validate_str_ok_for_rust,
+};
 use std::collections::{HashMap, HashSet};
 
 type Offsets = HashMap<String, usize>;
@@ -59,6 +62,14 @@ pub struct NotedMember {
     pub(crate) is_keyword_escape: bool,
     /// How many parameters it takes, the receiver included.
     pub(crate) arity: usize,
+    /// Whether it counts for the keyword rule alone: a virtual method, which
+    /// the arity rule has never seen.
+    pub(crate) keyword_rule_only: bool,
+}
+
+/// Whether `requested` is the escape of `cpp_name`, a Rust keyword.
+fn is_keyword_escape(requested: &str, cpp_name: &str) -> bool {
+    requested.strip_suffix('_') == Some(cpp_name) && validate_str_ok_for_rust(cpp_name).is_err()
 }
 
 impl OverloadTracker {
@@ -71,14 +82,19 @@ impl OverloadTracker {
             .push(member);
     }
 
-    /// Where the member requesting `name` as `original_name` is numbered
+    /// Where the function requesting `name` as `original_name` is numbered
     /// after the others requesting it, the number to start from.
     ///
+    /// A keyword's escape is derived from C++, so a function C++ spells with
+    /// the escaped name outranks it: `type_` is the genuine `type_`, and
+    /// `type`'s escape is numbered after every genuine one, whatever order
+    /// they come in.
+    ///
     /// Among a type's members, the first declaration of a C++ name ending in
-    /// `_` is numbered after the rest where it shares the name with a
-    /// keyword's escape or with an overload of the same arity: it once had a
-    /// name of bindgen's own, and taking the requested one would hand another
-    /// member's established name to it with a call to it still type-checking.
+    /// `_` is numbered after the rest where an overload of the same arity
+    /// shares the name: it once had a name of bindgen's own, and taking the
+    /// requested one would hand another member's established name to it with
+    /// a call to it still type-checking.
     fn deferral(
         &mut self,
         names: &NameIndex,
@@ -86,16 +102,24 @@ impl OverloadTracker {
         name: &str,
         original_name: &str,
     ) -> Option<usize> {
+        let key = (scope.clone(), name.to_string());
+        let members = self.members.get(&key)?;
+        let genuine = members.iter().filter(|m| !m.is_keyword_escape).count();
+        let reserved_numbered = names.reserved_numbered_forms(scope, name);
+        if is_keyword_escape(name, original_name) {
+            return (genuine > 0).then_some(genuine + reserved_numbered);
+        }
         if !matches!(scope, Scope::Members(..)) || !original_name.ends_with('_') {
             return None;
         }
-        let key = (scope.clone(), name.to_string());
-        let members = self.members.get(&key)?;
-        let deferred = members.iter().find(|m| m.was_named_by_bindgen)?;
-        let shares_arity = members.iter().filter(|m| m.arity == deferred.arity).count() > 1;
-        let beside_escape = members.iter().any(|m| m.is_keyword_escape);
-        let first = members.len() - 1 + names.reserved_numbered_forms(scope, name);
-        ((beside_escape || shares_arity) && self.deferred_taken.insert(key)).then_some(first)
+        let arity_rule = || members.iter().filter(|m| !m.keyword_rule_only);
+        let deferred = arity_rule().find(|m| m.was_named_by_bindgen)?;
+        let shares_arity = arity_rule()
+            .filter(|m| !m.is_keyword_escape && m.arity == deferred.arity)
+            .count()
+            > 1;
+        let genuine = arity_rule().filter(|m| !m.is_keyword_escape).count();
+        (shares_arity && self.deferred_taken.insert(key)).then_some(genuine - 1 + reserved_numbered)
     }
 
     /// The Rust name a function of `scope` gets, and - where that is not the
@@ -137,8 +161,12 @@ impl OverloadTracker {
             prior
         });
         if let Some(first) = deferred_from {
-            let because = Because::Overload {
-                ordinal: declaration_ordinal,
+            let because = if original_name.is_some_and(|o| is_keyword_escape(&found_name, o)) {
+                Because::Outranked
+            } else {
+                Because::Overload {
+                    ordinal: declaration_ordinal,
+                }
             };
             let name = names.allocate_numbered(
                 scope,
@@ -232,36 +260,59 @@ mod tests {
                     was_named_by_bindgen: false,
                     is_keyword_escape: cpp != requested,
                     arity: 1,
+                    keyword_rule_only: false,
                 },
             );
         }
     }
 
     #[test]
-    fn test_keyword_escape_keeps_escaped_name_in_either_order() {
+    fn test_genuine_name_beats_keyword_escape_in_either_order() {
+        for scope in [of("A"), free()] {
+            for keyword_first in [true, false] {
+                let mut names = Names::default();
+                let order = if keyword_first {
+                    ["type", "type_"]
+                } else {
+                    ["type_", "type"]
+                };
+                for cpp in order {
+                    names.note(&scope, cpp, "type_");
+                }
+                let mut given = order.map(|cpp| (cpp, names.name(&scope, "type_", Some(cpp)).0));
+                given.sort();
+                assert_eq!(
+                    given,
+                    [
+                        ("type", "type_1".to_string()),
+                        ("type_", "type_".to_string())
+                    ]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_keyword_escapes_follow_every_genuine_overload() {
         for keyword_first in [true, false] {
             let mut names = Names::default();
             let scope = of("A");
-            for (was_named_by_bindgen, is_keyword_escape) in [(false, true), (true, false)] {
-                names.tracker.note_member(
-                    &scope,
-                    "type_",
-                    NotedMember {
-                        was_named_by_bindgen,
-                        is_keyword_escape,
-                        arity: 1,
-                    },
-                );
-            }
-            let mut name_of = |cpp: &str| names.name(&scope, "type_", Some(cpp)).0;
-            let (keyword, genuine) = if keyword_first {
-                let keyword = name_of("type");
-                (keyword, name_of("type_"))
+            names.note(&scope, "type", "type_");
+            names.note(&scope, "type_", "type_");
+            names.note(&scope, "type_", "type_");
+            let escape = |names: &mut Names| names.name(&scope, "type_", Some("type")).0;
+            let (escape, genuine) = if keyword_first {
+                let escape = escape(&mut names);
+                (
+                    escape,
+                    [names.method("A", "type_").0, names.method("A", "type_").0],
+                )
             } else {
-                let genuine = name_of("type_");
-                (name_of("type"), genuine)
+                let genuine = [names.method("A", "type_").0, names.method("A", "type_").0];
+                (escape(&mut names), genuine)
             };
-            assert_eq!((keyword.as_str(), genuine.as_str()), ("type_", "type_1"));
+            assert_eq!(escape, "type_2");
+            assert_eq!(genuine, ["type_".to_string(), "type_1".to_string()]);
         }
     }
 
@@ -277,11 +328,32 @@ mod tests {
                     was_named_by_bindgen,
                     is_keyword_escape: false,
                     arity: 2,
+                    keyword_rule_only: false,
                 },
             );
         }
         assert_eq!(names.method("A", "bar_"), ("bar_1".into(), Some(0)));
         assert_eq!(names.method("A", "bar_"), ("bar_".into(), None));
+    }
+
+    #[test]
+    fn test_virtual_overload_leaves_the_arity_rule_alone() {
+        let mut names = Names::default();
+        let scope = of("A");
+        for (was_named_by_bindgen, keyword_rule_only) in [(true, false), (false, true)] {
+            names.tracker.note_member(
+                &scope,
+                "bar_",
+                NotedMember {
+                    was_named_by_bindgen,
+                    is_keyword_escape: false,
+                    arity: 2,
+                    keyword_rule_only,
+                },
+            );
+        }
+        assert_eq!(names.method("A", "bar_"), ("bar_".into(), None));
+        assert_eq!(names.method("A", "bar_"), ("bar_1".into(), Some(1)));
     }
 
     #[test]
@@ -454,18 +526,25 @@ mod tests {
     fn test_entries_say_why_a_name_is_numbered() {
         use crate::conversion::name_index::{Because, Derivation, Origin};
         let mut names = Names::default();
-        names.fun("f");
-        names.fun("f");
-        let overload = names.index.entry(&free(), "f1").cloned();
+        names.note(&free(), "type_", "type_");
+        names.note(&free(), "type", "type_");
+        names.name(&free(), "type_", Some("type"));
+        names.fun("type_");
+        let escape = names.index.entry(&free(), "type_1").cloned();
         assert_eq!(
-            overload.map(|entry| (entry.origin, entry.derivation)),
+            escape.map(|entry| (entry.origin, entry.derivation)),
             Some((
-                Origin::Spelled,
+                Origin::Derived,
                 Derivation::Numbered {
-                    stem: "f".into(),
-                    because: Because::Overload { ordinal: Some(1) }
+                    stem: "type_".into(),
+                    because: Because::Outranked
                 }
             ))
         );
+        let genuine = names
+            .index
+            .entry(&free(), "type_")
+            .map(|entry| entry.origin);
+        assert_eq!(genuine, Some(Origin::Spelled));
     }
 }
