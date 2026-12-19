@@ -1,0 +1,291 @@
+Subject: Report the class template members a class overrides
+
+A class overriding a virtual function it inherits from a class template
+specialization overrides a member of the specialization, which bindgen
+reports nothing for. Whether `void take(double)` in a class overrides
+`virtual void take(T)` of `B<int>` turns on the specialization's parameter
+types, which bindgen does not keep, so a consumer matching by name takes an
+overload for an override.
+
+Ask libclang, which resolves overriding: for each virtual member function of a
+class, follow `clang_getOverriddenCursors` through every function it
+overrides, and for each one that is a member of a specialization take the
+specialization, spelled as a base specialization is, and the member of the
+template it was instantiated from, by its Unified Symbol Resolution. Report
+them through an additive `ParseCallbacks::denote_overridden_template_members`,
+and give each class template member reported through
+`denote_template_member_function` its own under
+`TemplateMemberFunctionInfo::usr`, so the two can be matched. The generated
+code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index b71902c..583cedb 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -856,6 +856,24 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// to know it cannot.
+     fn denote_abstract(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report the members of class template specializations which a class's
++    /// member functions override, each as the specialization and the member
++    /// of the template it was instantiated from.
++    ///
++    /// A function a class inherits from a class template specialization is a
++    /// member of the specialization, which bindgen reports nothing for, and
++    /// whether a member function overrides it turns on the specialization's
++    /// parameter types, which bindgen does not keep. This names, for each
++    /// function a member function of the class overrides, directly or through
++    /// the functions that one overrides, which is a member of a
++    /// specialization, the member of the template it was instantiated from.
++    fn denote_overridden_template_members(
++        &self,
++        _id: DiscoveredItemId,
++        _members: &[OverriddenTemplateMember],
++    ) {
++    }
++
+     /// Report a class with a data member at an offset the struct bindgen
+     /// writes for it does not give the member: one its alignment, or the `N`
+     /// of the struct's `repr(packed(N))` where that is lower, does not divide.
+@@ -1433,6 +1451,11 @@ pub struct TemplateMemberFunctionInfo<'a> {
+     /// is declared again outside the class. `kind` is then
+     /// [`MethodKind::Static`], every operand being one of the arguments.
+     pub is_friend: bool,
++
++    /// The member's Unified Symbol Resolution, where libclang gives one: what
++    /// [`ParseCallbacks::denote_overridden_template_members`] names the
++    /// members a class overrides by.
++    pub usr: Option<&'a str>,
+ }
+ 
+ /// An operator bindgen generates a method for under an identifier of its own,
+@@ -2117,6 +2140,20 @@ pub struct BaseInstantiation<'a> {
+     pub spelling: Option<&'a str>,
+ }
+ 
++/// A member of a class template specialization which a member function
++/// overrides, as [`ParseCallbacks::denote_overridden_template_members`]
++/// reports it.
++#[derive(Clone, Debug, PartialEq, Eq, Hash)]
++pub struct OverriddenTemplateMember {
++    /// The specialization, spelled as [`BaseInstantiation::spelling`] spells
++    /// a base, and `None` where that is.
++    pub specialization: Option<String>,
++    /// The Unified Symbol Resolution of the member of the template the
++    /// specialization's was instantiated from, as
++    /// [`TemplateMemberFunctionInfo::usr`] gives it.
++    pub usr: String,
++}
++
+ /// Where a class template specialization's definition comes from, which says
+ /// whether its members are the ones the primary template declares.
+ #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+diff --git a/clang.rs b/clang.rs
+index dc16cbb..be460ce 100644
+--- a/clang.rs
++++ b/clang.rs
+@@ -1290,6 +1290,22 @@ impl Cursor {
+         unsafe { clang_CXXRecord_isAbstract(self.x) != 0 }
+     }
+ 
++    /// The member functions this member function overrides directly.
++    pub(crate) fn overridden(&self) -> Vec<Cursor> {
++        let mut overridden = ptr::null_mut();
++        let mut count: c_uint = 0;
++        unsafe { clang_getOverriddenCursors(self.x, &mut overridden, &mut count) };
++        if overridden.is_null() {
++            return Vec::new();
++        }
++        let cursors = unsafe { slice::from_raw_parts(overridden, count as usize) }
++            .iter()
++            .map(|&x| Cursor { x })
++            .collect();
++        unsafe { clang_disposeOverriddenCursors(overridden) };
++        cursors
++    }
++
+     /// Is this cursor's referent a member function that is pure virtual?
+     pub(crate) fn method_is_pure_virtual(&self) -> bool {
+         unsafe { clang_CXXMethod_isPureVirtual(self.x) != 0 }
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index d7bff1b..3766372 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3708,6 +3708,14 @@ impl CodeGenerator for CompInfo {
+         if self.is_abstract() {
+             ctx.options().for_each_callback(|cb| cb.denote_abstract(id));
+         }
++        if !self.overridden_template_members().is_empty() {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_overridden_template_members(
++                    id,
++                    self.overridden_template_members(),
++                );
++            });
++        }
+         utils::report_data_members(ctx, id, self);
+         utils::report_using_declarations(ctx, id, self);
+         utils::report_member_function_templates(ctx, id, self);
+@@ -9990,6 +9998,7 @@ pub(crate) mod utils {
+                 defaulted_parameters: function.defaulted_parameters(),
+                 parameter_names: &parameter_names,
+                 is_friend,
++                usr: function.usr(),
+             };
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_template_member_function(parent, member);
+diff --git a/ir/comp.rs b/ir/comp.rs
+index 8f72f60..664674a 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -16,7 +16,8 @@ use super::traversal::{EdgeKind, Trace, Tracer};
+ use super::ty::RUST_DERIVE_IN_ARRAY_LIMIT;
+ use crate::callbacks::{
+     ComparisonOperator, FieldInfo, InstantiationKind, OverloadedOperator,
+-    UngeneratedOperatorReason, UngeneratedOverloadedOperator,
++    OverriddenTemplateMember, UngeneratedOperatorReason,
++    UngeneratedOverloadedOperator,
+ };
+ use crate::clang;
+ use crate::codegen::struct_layout::align_to;
+@@ -1434,6 +1435,30 @@ fn instantiated_template(ty: &clang::Type) -> Option<String> {
+     (!name.is_empty()).then_some(name)
+ }
+ 
++/// The members of class template specializations which `method` overrides,
++/// directly or through the functions it overrides, each as the
++/// specialization and the member of the template it was instantiated from.
++fn overridden_template_members(
++    method: &clang::Cursor,
++) -> Vec<OverriddenTemplateMember> {
++    let mut found = Vec::new();
++    let mut pending = method.overridden();
++    while let Some(overridden) = pending.pop() {
++        if let Some(usr) =
++            overridden.specialized().and_then(|member| member.usr())
++        {
++            found.push(OverriddenTemplateMember {
++                specialization: specialization_spelling(
++                    &overridden.semantic_parent().cur_type(),
++                ),
++                usr,
++            });
++        }
++        pending.extend(overridden.overridden());
++    }
++    found
++}
++
+ /// How C++ spells the class template specialization `ty`, built from its
+ /// parts rather than printed, which leaves out an argument equal to its
+ /// default: the template's qualified name, then each argument, a type as its
+@@ -1701,6 +1726,10 @@ pub(crate) struct CompInfo {
+     /// Whether C++ takes the class to be abstract.
+     is_abstract: bool,
+ 
++    /// The members of class template specializations which the class's
++    /// member functions override.
++    overridden_template_members: Vec<OverriddenTemplateMember>,
++
+     /// The class-key the definition was written with, or the declaration
+     /// where there is no definition.
+     class_key: ClassKey,
+@@ -1880,6 +1909,7 @@ impl CompInfo {
+             found_unknown_attr: false,
+             is_forward_declaration: false,
+             is_abstract: false,
++            overridden_template_members: Vec::new(),
+             class_key: match kind {
+                 CompKind::Struct => ClassKey::Struct,
+                 CompKind::Union => ClassKey::Union,
+@@ -2074,6 +2104,14 @@ impl CompInfo {
+         self.is_abstract
+     }
+ 
++    /// The members of class template specializations which this class's
++    /// member functions override.
++    pub(crate) fn overridden_template_members(
++        &self,
++    ) -> &[OverriddenTemplateMember] {
++        &self.overridden_template_members
++    }
++
+     /// Is this a union?
+     pub(crate) fn is_union(&self) -> bool {
+         self.kind() == CompKind::Union
+@@ -2598,6 +2636,10 @@ impl CompInfo {
+                         ));
+                     }
+                     let is_virtual = cur.method_is_virtual();
++                    if is_virtual {
++                        ci.overridden_template_members
++                            .extend(overridden_template_members(&cur));
++                    }
+                     let is_static = cur.method_is_static();
+                     debug_assert!(!(is_static && is_virtual), "How?");
+ 
+@@ -2873,6 +2915,10 @@ impl CompInfo {
+                     // vtable.
+                     let is_virtual = cur.method_is_virtual();
+                     ci.has_own_virtual_method |= is_virtual;
++                    if is_virtual {
++                        ci.overridden_template_members
++                            .extend(overridden_template_members(&cur));
++                    }
+ 
+                     // `--generate-conversion-functions` makes a method of one
+                     // which is not deleted; the method is parsed as any member
+diff --git a/ir/function.rs b/ir/function.rs
+index 0b5c610..0248f17 100644
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -645,6 +645,8 @@ pub(crate) struct AutocxxFuncInfo {
+     /// Which operator the function is, where bindgen names it with an
+     /// identifier of its own.
+     operator: Option<FunctionOperator>,
++    /// The function's Unified Symbol Resolution, where libclang gives one.
++    usr: Option<String>,
+ }
+ 
+ /// An operator bindgen names with an identifier of its own: the owned form of
+@@ -688,6 +690,7 @@ impl AutocxxFuncInfo {
+             overloaded_operator: None,
+             is_final: false,
+             operator: None,
++            usr: None,
+         }
+     }
+ 
+@@ -765,6 +768,11 @@ impl AutocxxFuncInfo {
+         self.is_final
+     }
+ 
++    /// The function's Unified Symbol Resolution, where libclang gives one.
++    fn usr(&self) -> Option<&str> {
++        self.usr.as_deref()
++    }
++
+     /// Which operator the function is, where bindgen names it with an
+     /// identifier of its own.
+     fn operator(&self) -> Option<MemberOperator<'_>> {
+@@ -1013,6 +1021,12 @@ impl Function {
+     pub(crate) fn operator(&self) -> Option<MemberOperator<'_>> {
+         self.autocxx.operator()
+     }
++
++    /// The function's Unified Symbol Resolution, where libclang gives one:
++    /// the same string for every declaration of the function.
++    pub(crate) fn usr(&self) -> Option<&str> {
++        self.autocxx.usr()
++    }
+ }
+ 
+ impl DotAttributes for Function {
+@@ -1831,6 +1845,7 @@ impl ClangSubItemParser for Function {
+         } else {
+             None
+         };
++        autocxx_info.usr = cursor.usr();
+         autocxx_info.is_final = cursor
+             .collect_children()
+             .iter()
