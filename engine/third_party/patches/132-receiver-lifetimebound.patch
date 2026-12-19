@@ -1,0 +1,425 @@
+Subject: Report clang::lifetimebound on the object a method is called on
+
+`[[clang::lifetimebound]]` written after a member function's parameter list
+says the reference it returns borrows from `this`. clang folds it into the
+method's type, where no attribute cursor shows it and the type's spelling
+drops it, so `ParseCallbacks::denote_attributes` never listed it. The tokens
+after the parameter list are now read for it, written out or by a macro
+whose replacement writes it, and it is listed with the new
+`AttributeTarget::Receiver`.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1416,12 +1416,13 @@ pub enum Availability {
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ #[non_exhaustive]
+ pub enum AttributeTarget {
+-    /// The declaration itself. An attribute written after a member function's
+-    /// parameter list - `[[clang::lifetimebound]]` there applies to `this` -
+-    /// lands here too.
++    /// The declaration itself.
+     Declaration,
+     /// The parameter at this index, an implicit `this` not counted.
+     Parameter(usize),
++    /// The object a member function is called on: `[[clang::lifetimebound]]`
++    /// written after its parameter list.
++    Receiver,
+ }
+ 
+ /// One attribute written on a declaration.
+--- a/clang.rs
++++ b/clang.rs
+@@ -1421,6 +1421,91 @@ impl Cursor {
+         facts
+     }
+ 
++    /// The tokens after this member function's parameter list, outside any
++    /// parentheses, up to its body, initializer, `= ...` or trailing return
++    /// type: where an attribute on `this` is written. Each is paired with
++    /// whether it is an identifier.
++    pub(crate) fn receiver_tokens(&self) -> Vec<(bool, String)> {
++        let offset = |location| unsafe { expansion_location(location).1 };
++        let name = offset(unsafe { clang_getCursorLocation(self.x) });
++        // `operator()` names itself with a pair of parentheses before its
++        // parameter list.
++        let lists_before = usize::from(self.spelling() == "operator()");
++        self.read_tokens(true, |tokens| {
++            let start = tokens
++                .iter()
++                .position(|token| {
++                    offset(unsafe { clang_getRangeStart(token.extent) }) ==
++                        name
++                })
++                .unwrap_or(tokens.len());
++            let mut lists_closed = 0;
++            let mut depth = 0_usize;
++            // Within `[[...]]`, where `:` follows a `using` prefix.
++            let mut brackets = 0_usize;
++            let mut tail = Vec::new();
++            for token in tokens.iter().skip(start) {
++                let after = lists_closed > lists_before;
++                match token.spelling() {
++                    b"(" => depth += 1,
++                    b")" => {
++                        depth = depth.saturating_sub(1);
++                        if depth == 0 {
++                            lists_closed += 1;
++                        }
++                    }
++                    b"{" | b";" | b"=" | b":" | b"->"
++                        if after && depth == 0 && brackets == 0 =>
++                    {
++                        return (tail, true);
++                    }
++                    spelling if after && depth == 0 => {
++                        match spelling {
++                            b"[" => brackets += 1,
++                            b"]" => brackets = brackets.saturating_sub(1),
++                            _ => {}
++                        }
++                        tail.push((
++                            token.kind == CXToken_Identifier,
++                            String::from_utf8_lossy(spelling).into_owned(),
++                        ));
++                    }
++                    _ => {}
++                }
++            }
++            (tail, false)
++        })
++    }
++
++    /// The name of the macro this cursor defines, whether it takes
++    /// arguments, and its replacement tokens, each paired with whether it is
++    /// an identifier.
++    pub(crate) fn macro_body(
++        &self,
++    ) -> Option<(String, bool, Vec<(bool, String)>)> {
++        if self.kind() != CXCursor_MacroDefinition {
++            return None;
++        }
++        let tokens: Vec<(bool, String)> = self
++            .tokens()
++            .iter()
++            .filter(|token| token.kind != CXToken_Comment)
++            .map(|token| {
++                (
++                    token.kind == CXToken_Identifier,
++                    String::from_utf8_lossy(token.spelling()).into_owned(),
++                )
++            })
++            .collect();
++        let mut rest = tokens.into_iter();
++        let (_, name) = rest.next()?;
++        let function_like = self.is_macro_function_like();
++        if function_like {
++            rest.by_ref().find(|(_, token)| token == ")")?;
++        }
++        Some((name, function_like, rest.collect()))
++    }
++
+     /// Whether this declaration may be named, and the message the attribute
+     /// restricting it was written with.
+     ///
+@@ -3147,6 +3232,119 @@ mod attribute_token_tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod receiver_token_tests {
++    use super::{Index, TranslationUnit, UnsavedFile};
++    use clang_sys::*;
++    use std::collections::HashMap;
++
++    /// Each method of `S` in `main`, parsed as `receiver.hpp` beside
++    /// `defs.hpp`: its receiver tokens, and the length of the run of the file
++    /// read for them and of its whole extent, where the extent is one run.
++    fn receivers(
++        main: &str,
++        defs: &str,
++    ) -> HashMap<String, (Vec<(bool, String)>, Option<u32>, Option<u32>)> {
++        crate::ensure_libclang_is_loaded();
++        // Neither file exists: libclang reads both from memory, and finds
++        // `defs.hpp` beside `receiver.hpp`.
++        let directory = std::env::temp_dir().join("bindgen-receiver-tokens");
++        let path = |name| directory.join(name).to_string_lossy().into_owned();
++        let index = Index::new(false, false);
++        let files = [
++            UnsavedFile::new(&path("receiver.hpp"), main),
++            UnsavedFile::new(&path("defs.hpp"), defs),
++        ];
++        let arguments: Vec<Box<str>> = ["-x", "c++", "-std=c++17"]
++            .into_iter()
++            .map(Box::from)
++            .collect();
++        let unit = TranslationUnit::parse(
++            &index,
++            &path("receiver.hpp"),
++            &arguments,
++            &files,
++            CXTranslationUnit_None,
++        )
++        .expect("receiver.hpp parses");
++        let mut found = HashMap::new();
++        unit.cursor().visit(|class| {
++            if class.spelling() == "S" {
++                class.visit(|method| {
++                    if method.kind() == CXCursor_CXXMethod {
++                        let length = |span: Option<(CXFile, u32, u32)>| {
++                            span.map(|(_, start, end)| end - start)
++                        };
++                        found.insert(
++                            method.spelling(),
++                            (
++                                method.receiver_tokens(),
++                                length(method.token_span(true)),
++                                length(method.token_span(false)),
++                            ),
++                        );
++                    }
++                    CXChildVisit_Continue
++                });
++            }
++            CXChildVisit_Continue
++        });
++        found
++    }
++
++    #[test]
++    fn receiver_tokens_are_read_from_the_name() {
++        let main = format!(
++            "#include \"defs.hpp\"\n\
++             #define VIRTUAL virtual\n\
++             #define BOUND [[clang::lifetimebound]]\n\
++             /*{}*/\n\
++             struct S {{\n\
++             VIRTUAL const int& far() const [[clang::lifetimebound]] {{ return v; }}\n\
++             VIRTUAL const int& far_macro(int, int) const BOUND {{ return v; }}\n\
++             const int& plain() const [[clang::lifetimebound]] {{ return v; }}\n\
++             FOREIGN const int& foreign() const [[clang::lifetimebound]] {{ return v; }}\n\
++             VIRTUAL const int& far_long(int {long}, int) const BOUND {{ return v; }}\n\
++             int v;\n\
++             }};\n",
++            "-".repeat(4096),
++            long = "p".repeat(600),
++        );
++        let found = receivers(&main, "#define FOREIGN virtual\n");
++        let tokens = |spellings: &[&str]| -> Vec<(bool, String)> {
++            spellings
++                .iter()
++                .map(|&spelling| {
++                    (
++                        matches!(spelling, "clang" | "lifetimebound" | "BOUND"),
++                        spelling.to_owned(),
++                    )
++                })
++                .collect()
++        };
++        let bound =
++            tokens(&["const", "[", "[", "clang", "::", "lifetimebound", "]", "]"]);
++        let (far, from_name, extent) = &found["far"];
++        assert_eq!(*far, bound);
++        assert!(from_name.is_some_and(|length| length < 256), "{from_name:?}");
++        assert!(extent.is_some_and(|length| length > 4096), "{extent:?}");
++        let (far_macro, from_name, _) = &found["far_macro"];
++        assert_eq!(*far_macro, tokens(&["const", "BOUND"]));
++        assert!(from_name.is_some_and(|length| length < 256), "{from_name:?}");
++        // Parameters longer than the first run: the run is doubled until it
++        // reaches the body.
++        let (far_long, from_name, _) = &found["far_long"];
++        assert_eq!(*far_long, tokens(&["const", "BOUND"]));
++        assert!(from_name.is_some_and(|length| length > 512), "{from_name:?}");
++        assert_eq!(found["plain"].0, bound);
++        // Started by a macro another file defines: the extent tokenizes as
++        // nothing.
++        let (foreign, from_name, extent) = &found["foreign"];
++        assert_eq!(*foreign, Vec::new());
++        assert_eq!((*from_name, *extent), (None, None));
++    }
++}
++
+ /// An `Index` is an environment for a set of translation units that will
+ /// typically end up linked together in one final binary.
+ pub(crate) struct Index {
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -28,7 +28,8 @@ use super::template::{TemplateInstantiation, TemplateParameters};
+ use super::traversal::{self, Edge, ItemTraversal};
+ use super::ty::{FloatKind, Type, TypeKind};
+ use crate::callbacks::{
+-    AttributeFacts, ComparisonFunction, ComparisonOperator,
++    AttributeFacts, AttributeTarget, ComparisonFunction, ComparisonOperator,
++    CppAttribute,
+     ComparisonOperatorInfo, DiscoveredItemId, OverloadedOperator,
+     OverloadedOperatorFunction,
+ };
+@@ -623,6 +624,12 @@ pub(crate) struct BindgenContext {
+     /// first time it is asked for, by one walk of the translation unit.
+     attribute_index: OnceCell<HashMap<String, AttributeFacts>>,
+ 
++    /// Whether each macro the translation unit defines takes arguments, and
++    /// its replacement tokens, each paired with whether it is an identifier,
++    /// by name; `None` for one defined more than once. Built the first time a
++    /// macro is looked up in one.
++    macro_bodies: OnceCell<HashMap<String, Option<(bool, Vec<(bool, String)>)>>>,
++
+     /// What C++ wrote on each item's declaration, for the items with
+     /// anything written on them.
+     item_attributes: HashMap<ItemId, AttributeFacts>,
+@@ -763,6 +770,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             used_inner_type_names: HashSet::default(),
+             inner_type_trait_sources: HashMap::default(),
+             attribute_index: OnceCell::new(),
++            macro_bodies: OnceCell::new(),
+             item_attributes: HashMap::default(),
+         }
+     }
+@@ -2647,9 +2655,86 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             }
+             scope = parent.fallible_semantic_parent();
+         }
++        if [Some(*cursor), cursor.definition()]
++            .into_iter()
++            .flatten()
++            .any(|declaration| self.receiver_is_lifetimebound(&declaration))
++        {
++            facts.attributes.push(CppAttribute {
++                name: "lifetimebound".to_owned(),
++                scope: Some("clang".to_owned()),
++                arguments: Vec::new(),
++                target: AttributeTarget::Receiver,
++            });
++        }
+         (!facts.is_empty()).then_some(facts)
+     }
+ 
++    /// Whether `[[clang::lifetimebound]]` follows the member function
++    /// `cursor`'s parameter list, where it says a returned reference borrows
++    /// from `this`: written there, or by a macro whose replacement writes it.
++    ///
++    /// clang folds it into the function's type, where no attribute cursor
++    /// shows it and the type's spelling drops it, so the tokens are read.
++    fn receiver_is_lifetimebound(&self, cursor: &Cursor) -> bool {
++        if !matches!(
++            cursor.kind(),
++            clang_sys::CXCursor_CXXMethod |
++                clang_sys::CXCursor_ConversionFunction
++        ) {
++            return false;
++        }
++        let mut tokens = Vec::new();
++        self.expand_macros(cursor.receiver_tokens(), 8, &mut 0, &mut tokens);
++        names_lifetimebound(&tokens)
++    }
++
++    /// `tokens` with each object-like macro replaced by its replacement,
++    /// through at most `depth` macros, onto `out`. A macro defined more than
++    /// once, taking arguments, or named within `[...]`, where the name may be
++    /// an attribute's of the same spelling, is replaced by `?`, from which
++    /// nothing is read. `brackets` counts the `[` open in `out`.
++    fn expand_macros(
++        &self,
++        tokens: Vec<(bool, String)>,
++        depth: usize,
++        brackets: &mut usize,
++        out: &mut Vec<(bool, String)>,
++    ) {
++        let bodies = self.macro_bodies.get_or_init(|| {
++            let mut bodies = HashMap::default();
++            self.translation_unit().cursor().visit(|child| {
++                if let Some((name, function_like, body)) = child.macro_body()
++                {
++                    bodies
++                        .entry(name)
++                        .and_modify(|seen| *seen = None)
++                        .or_insert(Some((function_like, body)));
++                }
++                clang_sys::CXChildVisit_Continue
++            });
++            bodies
++        });
++        for (identifier, token) in tokens {
++            match bodies.get(&token) {
++                Some(Some((false, body)))
++                    if identifier && depth > 0 && *brackets == 0 =>
++                {
++                    self.expand_macros(body.clone(), depth - 1, brackets, out);
++                }
++                Some(_) if identifier => out.push((false, "?".to_owned())),
++                _ => {
++                    match token.as_str() {
++                        "[" => *brackets += 1,
++                        "]" => *brackets = brackets.saturating_sub(1),
++                        _ => {}
++                    }
++                    out.push((identifier, token));
++                }
++            }
++        }
++    }
++
+     /// What C++ wrote on the declaration `id` was made from, where it wrote
+     /// anything.
+     pub(crate) fn item_attribute_facts(
+@@ -4423,3 +4508,61 @@ fn index_attributes(scope: &Cursor, index: &mut HashMap<String, AttributeFacts>)
+         CXChildVisit_Continue
+     });
+ }
++
++/// Whether `tokens` hold `[[clang::lifetimebound]]`, or the same attribute
++/// within a longer `[[...]]` list, outside any parentheses.
++fn names_lifetimebound(tokens: &[(bool, String)]) -> bool {
++    let spelling: Vec<&str> = tokens.iter().map(|(_, t)| t.as_str()).collect();
++    let mut parentheses = 0_usize;
++    let mut index = 0;
++    while index < spelling.len() {
++        match spelling[index] {
++            "(" => parentheses += 1,
++            ")" => parentheses = parentheses.saturating_sub(1),
++            "[" if parentheses == 0 && spelling.get(index + 1) == Some(&"[") => {
++                let start = index + 2;
++                let end = (start..spelling.len().saturating_sub(1))
++                    .find(|&i| spelling[i] == "]" && spelling[i + 1] == "]")
++                    .unwrap_or(spelling.len());
++                if attribute_list_names_lifetimebound(
++                    spelling.get(start..end).unwrap_or_default(),
++                ) {
++                    return true;
++                }
++                index = end + 1;
++            }
++            _ => {}
++        }
++        index += 1;
++    }
++    false
++}
++
++/// Whether the tokens between `[[` and `]]` list clang's `lifetimebound`.
++fn attribute_list_names_lifetimebound(list: &[&str]) -> bool {
++    let is_clang = |scope: &str| matches!(scope, "clang" | "_Clang");
++    let mut rest = list;
++    let mut default_clang = false;
++    if let ["using", scope, ":", after @ ..] = rest {
++        default_clang = is_clang(scope);
++        rest = after;
++    }
++    let mut parentheses = 0_usize;
++    let mut item: Vec<&str> = Vec::new();
++    let mut items = Vec::new();
++    for &token in rest {
++        match token {
++            "(" => parentheses += 1,
++            ")" => parentheses = parentheses.saturating_sub(1),
++            "," if parentheses == 0 => items.push(std::mem::take(&mut item)),
++            _ if parentheses == 0 => item.push(token),
++            _ => {}
++        }
++    }
++    items.push(item);
++    items.iter().any(|item| match item.as_slice() {
++        [scope, "::", "lifetimebound" | "__lifetimebound__"] => is_clang(scope),
++        ["lifetimebound" | "__lifetimebound__"] => default_clang,
++        _ => false,
++    })
++}
