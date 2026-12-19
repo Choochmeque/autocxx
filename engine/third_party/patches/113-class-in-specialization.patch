@@ -1,0 +1,88 @@
+Subject: Report a class declared in a class template specialization
+
+bindgen announces no item for a class template specialization, so a class
+declared in one - a member class `Node` of `W<int>`, reached through a
+signature naming `W<int>::Node` - is generated in the module of the
+specialization's template under its member name alone. Nothing in the output
+tells it from a class C++ declared there by that name, and a consumer which
+names it back to C++ by the name it was generated under names a type which
+does not exist.
+
+Record on `CompInfo` whether the declaration's semantic parent is a class
+template specialization, or a class nested in one, and report such a class
+through an additive `ParseCallbacks::denote_class_in_specialization`, beside
+its class-key. The generated code is unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -837,6 +837,15 @@
+     /// with the key it was not declared with.
+     fn denote_class_key(&self, _id: DiscoveredItemId, _class_key: ClassKey) {}
+ 
++    /// Report that a struct, class or union is declared in a class template
++    /// specialization, or in a class nested in one.
++    ///
++    /// bindgen announces no item for a specialization, so such a class is
++    /// generated in the module of the specialization's template under its
++    /// member name alone: `W<int>::Node` as `Node`. Nothing in the output says
++    /// that C++ spells it otherwise.
++    fn denote_class_in_specialization(&self, _id: DiscoveredItemId) {}
++
+     /// Report that a C++ class or member function is declared `final`:
+     /// `struct S final { .. }` or `virtual void f() final`.
+     ///
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1704,6 +1704,10 @@
+ 
+     /// Whether the class is declared `final`.
+     is_final: bool,
++
++    /// Whether the class is declared in a class template specialization, or
++    /// in a class nested in one.
++    in_specialization: bool,
+ }
+ 
+ /// How a member's signature names the class template it is declared in.
+@@ -1881,6 +1885,7 @@
+                 CompKind::Union => ClassKey::Union,
+             },
+             is_final: false,
++            in_specialization: false,
+         }
+     }
+ 
+@@ -2058,6 +2063,12 @@
+     /// The class-key C++ defined this type with.
+     pub(crate) fn class_key(&self) -> ClassKey {
+         self.class_key
++    }
++
++    /// Whether this class is declared in a class template specialization, or
++    /// in a class nested in one.
++    pub(crate) fn in_specialization(&self) -> bool {
++        self.in_specialization
+     }
+ 
+     /// Whether C++ declared this class `final`.
+@@ -2341,6 +2352,7 @@
+             kind,
+         );
+         ci.visibility = Visibility::from(cursor.access_specifier());
++        ci.in_specialization = cursor.is_in_class_template_specialization();
+         let definition = cursor.definition().unwrap_or(cursor);
+         ci.is_out_of_line_template_member = definition.is_definition() &&
+             definition.is_in_non_fully_specialized_template() &&
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3651,6 +3651,10 @@
+ 
+         ctx.options()
+             .for_each_callback(|cb| cb.denote_class_key(id, self.class_key()));
++        if self.in_specialization() {
++            ctx.options()
++                .for_each_callback(|cb| cb.denote_class_in_specialization(id));
++        }
+         if self.is_final() {
+             ctx.options().for_each_callback(|cb| cb.denote_final(id));
+         }
