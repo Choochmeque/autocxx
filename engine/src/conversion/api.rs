@@ -2117,6 +2117,9 @@ pub struct FunctionFacts {
     /// The linkage C++ gives the function; for an accessor autocxx made, that
     /// of the variable it names where that is internal, and `None` otherwise.
     pub(crate) linkage: Option<CppLinkage>,
+    /// Whether its symbol has hidden visibility and the translation unit does
+    /// not define it, so that only the binary which defines it can link to it.
+    pub(crate) hidden_elsewhere: bool,
 }
 
 impl Default for FunctionFacts {
@@ -2137,6 +2140,7 @@ impl Default for FunctionFacts {
             defaulted_parameters: 0,
             cpp_param_names: Vec::new(),
             linkage: None,
+            hidden_elsewhere: false,
         }
     }
 }

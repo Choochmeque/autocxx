@@ -214,6 +214,13 @@ impl<'a> ParseForeignMod<'a> {
                     thread_local,
                     mutable: matches!(item.mutability, syn::StaticMutability::Mut(_)),
                     in_anonymous_namespace: self.ns.is_within_anonymous_namespace(),
+                    hidden_elsewhere: facts.map_or_else(
+                        || {
+                            self.parse_callback_results
+                                .variable_hidden_elsewhere(&generated)
+                        },
+                        |facts| facts.hidden_elsewhere,
+                    ),
                 };
                 let analyzed = match attributes.refusal() {
                     Some(refusal) => Err(ConvertErrorFromCpp::RefusedByAttribute(refusal)),
@@ -406,6 +413,9 @@ pub(super) fn analyze_static(
     display: &str,
 ) -> Result<(Option<QualifiedName>, VariableReach), ConvertErrorFromCpp> {
     refuse_unrepresentable_variable(ty, display)?;
+    if facts.hidden_elsewhere {
+        return Err(ConvertErrorFromCpp::HiddenElsewhere);
+    }
     if facts.in_anonymous_namespace {
         return Err(ConvertErrorFromCpp::VariableInAnonymousNamespace(
             display.to_string(),
@@ -447,6 +457,9 @@ pub(super) struct StaticFacts {
     /// Whether it is declared in an anonymous namespace, which Rust has no
     /// path to name.
     pub(super) in_anonymous_namespace: bool,
+    /// Whether its symbol has hidden visibility and the translation unit does
+    /// not define it, so that only the binary which defines it can link to it.
+    pub(super) hidden_elsewhere: bool,
 }
 
 /// The type of a variable, as [`analyze_static`] answers it.

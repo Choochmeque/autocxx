@@ -5635,6 +5635,9 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(refusal) = fun.facts.attributes.refusal() {
             set_ignore_reason(ConvertErrorFromCpp::RefusedByAttribute(refusal));
         }
+        if fun.facts.hidden_elsewhere {
+            set_ignore_reason(ConvertErrorFromCpp::HiddenElsewhere);
+        }
         // As C++ spells them, which is how the condition names them; both
         // spellings where bindgen renamed one for Rust.
         let parameters: Vec<String> = fun
