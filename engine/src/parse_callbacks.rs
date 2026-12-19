@@ -3310,6 +3310,7 @@ mod tests {
                     LinkageFacts {
                         linkage,
                         is_thread_local: false,
+                        hidden_elsewhere: false,
                     },
                 );
             }

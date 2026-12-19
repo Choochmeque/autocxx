@@ -1,0 +1,179 @@
+Subject: Parse hidden-visibility functions and variables and report them in the linkage fact
+
+bindgen passed over every function, and every static data member, whose
+symbol has other than default visibility. A hidden function the translation
+unit defines, as every inline one is, may be called from code compiled
+against the header all the same, and a protected one is exported like any
+other. Such declarations are now parsed as any other, and
+`LinkageFacts::hidden_elsewhere` says which are hidden with no definition in
+the translation unit: only the binary defining one can link to it.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -2483,4 +2483,7 @@
+     /// Whether it is a variable with thread storage duration: C++ declared it
+     /// `thread_local`.
+     pub is_thread_local: bool,
++    /// Whether its symbol has hidden visibility and the translation unit does
++    /// not define it, so that only the binary which defines it can link to it.
++    pub hidden_elsewhere: bool,
+ }
+--- a/clang.rs
++++ b/clang.rs
+@@ -1208,6 +1208,13 @@
+         unsafe { clang_getCursorVisibility(self.x) }
+     }
+ 
++    /// Whether this cursor's referent has hidden visibility and the
++    /// translation unit does not define it, so that only the binary which
++    /// defines it can link to its symbol.
++    pub(crate) fn is_hidden_elsewhere(&self) -> bool {
++        self.visibility() == CXVisibility_Hidden && self.definition().is_none()
++    }
++
+     /// Whether this cursor's referent is a variable with thread storage
+     /// duration.
+     pub(crate) fn is_thread_local(&self) -> bool {
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -899,6 +899,7 @@
+             let facts = crate::callbacks::LinkageFacts {
+                 linkage,
+                 is_thread_local: self.is_thread_local(),
++                hidden_elsewhere: self.is_hidden_elsewhere(),
+             };
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_linkage(id, facts);
+@@ -7324,6 +7325,7 @@
+             let facts = crate::callbacks::LinkageFacts {
+                 linkage: self.cpp_linkage(),
+                 is_thread_local: false,
++                hidden_elsewhere: self.is_hidden_elsewhere(),
+             };
+             ctx.options().for_each_callback(|cb| cb.denote_linkage(id, facts));
+         }
+@@ -9926,6 +9928,7 @@
+                         crate::callbacks::LinkageFacts {
+                             linkage,
+                             is_thread_local: var.is_thread_local(),
++                            hidden_elsewhere: var.is_hidden_elsewhere(),
+                         },
+                     );
+                 }
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -2899,11 +2899,6 @@
+                         return CXChildVisit_Continue;
+                     }
+ 
+-                    let visibility = cur.visibility();
+-                    if visibility != CXVisibility_Default {
+-                        return CXChildVisit_Continue;
+-                    }
+-
+                     if let Ok(item) = Item::parse(cur, Some(potential_id), ctx)
+                     {
+                         ci.inner_vars.push(item.as_var_id_unchecked());
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -847,6 +847,10 @@
+     /// there is a symbol to call.
+     cpp_linkage: CppLinkage,
+ 
++    /// Whether its symbol has hidden visibility and the translation unit does
++    /// not define it.
++    hidden_elsewhere: bool,
++
+     /// Extra C++ facts autocxx needs.
+     autocxx: AutocxxFuncInfo,
+ }
+@@ -871,6 +875,7 @@
+             kind,
+             linkage,
+             cpp_linkage,
++            hidden_elsewhere: false,
+             autocxx,
+         }
+     }
+@@ -910,6 +915,12 @@
+         self.cpp_linkage
+     }
+ 
++    /// Whether its symbol has hidden visibility and the translation unit does
++    /// not define it, so that only the binary which defines it can link to it.
++    pub(crate) fn is_hidden_elsewhere(&self) -> bool {
++        self.hidden_elsewhere
++    }
++
+     /// Get this function's C++ special member kind.
+     pub fn special_member(&self) -> Option<SpecialMemberKind> {
+         self.autocxx.special_member()
+@@ -1735,10 +1746,6 @@
+         }
+ 
+         debug!("Function::parse({cursor:?}, {:?})", cursor.cur_type());
+-        let visibility = cursor.visibility();
+-        if visibility != CXVisibility_Default {
+-            return Err(ParseError::Continue);
+-        }
+         if cursor.access_specifier() == CX_CXXPrivate &&
+             !context.options().generate_private_functions
+         {
+@@ -1931,7 +1938,7 @@
+             .iter()
+             .any(|child| child.kind() == clang_sys::CXCursor_CXXFinalAttr);
+ 
+-        let function = Self::new(
++        let mut function = Self::new(
+             name.clone(),
+             mangled_name,
+             link_name,
+@@ -1941,6 +1948,7 @@
+             CppLinkage::of(&cursor),
+             autocxx_info,
+         );
++        function.hidden_elsewhere = cursor.is_hidden_elsewhere();
+ 
+         Ok(ParseResult::New(function, Some(cursor)))
+     }
+--- a/ir/var.rs
++++ b/ir/var.rs
+@@ -83,6 +83,9 @@
+     is_public: bool,
+     /// Whether C++ declared the variable `thread_local`.
+     is_thread_local: bool,
++    /// Whether its symbol has hidden visibility and the translation unit does
++    /// not define it.
++    hidden_elsewhere: bool,
+ }
+ 
+ impl Var {
+@@ -107,6 +110,7 @@
+             linkage,
+             is_public: true,
+             is_thread_local: false,
++            hidden_elsewhere: false,
+         }
+     }
+ 
+@@ -154,6 +158,12 @@
+     pub(crate) fn is_thread_local(&self) -> bool {
+         self.is_thread_local
+     }
++
++    /// Whether its symbol has hidden visibility and the translation unit does
++    /// not define it, so that only the binary which defines it can link to it.
++    pub(crate) fn is_hidden_elsewhere(&self) -> bool {
++        self.hidden_elsewhere
++    }
+ }
+ 
+ impl DotAttributes for Var {
+@@ -434,6 +444,7 @@
+                 );
+                 var.is_public = cursor.public_accessible();
+                 var.is_thread_local = cursor.is_thread_local();
++                var.hidden_elsewhere = cursor.is_hidden_elsewhere();
+ 
+                 Ok(ParseResult::New(var, Some(cursor)))
+             }
