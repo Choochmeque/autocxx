@@ -102,8 +102,107 @@ fn test_using_declaration_beside_an_own_volatile_member() {
 
 /// A call by name cannot pick between `f(int)` and `f(int, int = 0)`, so each
 /// is called through a pointer of its own type, which writes the `const` C++
+/// put on the return type: after a pointer, whose own qualifier it is.
+#[test]
+fn test_overload_with_const_return_called_through_typed_pointer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline const int32_t dr_f(int32_t a, int32_t b = 0) { return a + b + 1; }
+        inline const int32_t dr_f(int32_t a) { return a + 100; }
+        struct dr_S {
+            int32_t v = 9;
+            const int32_t at(int32_t a, int32_t b = 0) const { return a - b; }
+            const int32_t at(int32_t a) const { return a + 200; }
+            int32_t* const slot(int32_t a, int32_t b = 0) { return a == b ? &v : nullptr; }
+            int32_t* const slot(int32_t) { return &v; }
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::dr_f(5, 2), 8);
+        assert_eq!(ffi::dr_f1(5), 105);
+        let mut s = ffi::dr_S::new().within_unique_ptr();
+        assert_eq!(s.at(5, 2), 3);
+        assert_eq!(s.at1(5), 205);
+        assert!(s.pin_mut().slot(1, 2).is_null());
+        assert_eq!(unsafe { *s.pin_mut().slot1(1) }, 9);
+    };
+    run_test("", hdr, rs, &["dr_f", "dr_S"], &[]);
+}
+
+/// A reference return's `const` is its referent's, which its type spells.
+#[test]
+fn test_overload_with_const_reference_return_called_through_typed_pointer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct dr_R {
+            int32_t v = 3;
+            const int32_t& get(int32_t a, int32_t b = 0) const { return a == b ? v : v; }
+            const int32_t& get(int32_t) const { return v; }
+        };
+    "};
+    let rs = quote! {
+        let r = ffi::dr_R::new().within_unique_ptr();
+        assert_eq!(*r.get(1, 2), 3);
+        assert_eq!(*r.get1(1), 3);
+    };
+    run_test("", hdr, rs, &["dr_R"], &[]);
+}
+
 /// A `const` class result is copied out of the call by a constructor the
 /// class may not have, so no typed pointer is made for it, and the overload a
+/// call by name cannot pick is refused with a note.
+#[test]
+fn test_overload_with_const_class_return_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct dr_M {
+            dr_M() = default;
+            dr_M(const dr_M&) = default;
+            ~dr_M() {}
+        };
+        struct dr_T {
+            const dr_M make(int32_t a, int32_t b = 0) const { return a == b ? dr_M{} : dr_M{}; }
+            const dr_M make(int32_t) const { return dr_M{}; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["dr_T", "dr_M"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn make1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// `rust::Str` is a value Rust spells as a reference: its `const` is the
+/// result's own, so the overload is refused like a class's.
+#[test]
+fn test_overload_with_const_rust_str_return_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include \"cxx.h\"
+        struct dr_U {
+            const rust::Str name(int32_t a, int32_t b = 0) const { return a == b ? rust::Str(\"x\") : rust::Str(\"y\"); }
+            const rust::Str name(int32_t) const { return rust::Str(\"z\"); }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["dr_U"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn name1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// `Box<I>` and `Box<int>` may be one C++ type under two generated names: an
 /// own member taking one may hide the base's taking the other.
 #[test]
@@ -131,6 +230,39 @@ fn test_using_declaration_beside_an_own_member_taking_an_instantiation_leaves_a_
         ])),
         None,
     );
+}
+
+/// The same for `volatile` on a returned value.
+#[test]
+fn test_overload_with_volatile_return_called_through_typed_pointer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline volatile int32_t dr_g(int32_t a, int32_t b = 0) { return a + b + 1; }
+        inline volatile int32_t dr_g(int32_t a) { return a + 100; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::dr_g(5, 2), 8);
+        assert_eq!(ffi::dr_g1(5), 105);
+    };
+    run_test("", hdr, rs, &["dr_g"], &[]);
+}
+
+/// The same for call operators, which share their class.
+#[test]
+fn test_call_operators_with_const_return_called_through_typed_pointer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct dr_Op {
+            const int32_t operator()(int32_t a, int32_t b = 0) const { return a - b; }
+            const int32_t operator()(int32_t a) const { return a + 300; }
+        };
+    "};
+    let rs = quote! {
+        let op = ffi::dr_Op::new().within_unique_ptr();
+        assert_eq!(op.call(5, 2), 3);
+        assert_eq!(op.call1(5), 305);
+    };
+    run_test("", hdr, rs, &["dr_Op"], &[]);
 }
 
 /// `int` and `int32_t` may be one C++ type, so an own member taking one may

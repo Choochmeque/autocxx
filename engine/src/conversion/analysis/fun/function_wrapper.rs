@@ -1186,11 +1186,33 @@ pub enum DeclaredCppType {
 #[derive(Clone, Debug)]
 pub struct MemberSignature {
     pub(crate) ret: Option<DeclaredCppType>,
+    pub(crate) ret_qualifiers: ReturnQualifiers,
     pub(crate) params: Vec<DeclaredCppType>,
     pub(crate) is_const: bool,
     pub(crate) lvalue_ref_qualified: bool,
     /// The type as the analysis spells it, which tells two members apart.
     pub(crate) spelled: String,
+}
+
+/// The `const` and `volatile` C++ wrote on a return type itself, which are
+/// part of the function's type.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReturnQualifiers {
+    pub(crate) is_const: bool,
+    pub(crate) is_volatile: bool,
+}
+
+impl ReturnQualifiers {
+    /// The qualifiers as written after the return type, which qualifies a
+    /// pointer itself rather than what it points to.
+    pub(crate) const fn suffix(self) -> &'static str {
+        match (self.is_const, self.is_volatile) {
+            (true, true) => " const volatile",
+            (true, false) => " const",
+            (false, true) => " volatile",
+            (false, false) => "",
+        }
+    }
 }
 
 /// How the method autocxx makes of a comparison operator C++ declares outside
@@ -1319,7 +1341,7 @@ impl std::fmt::Display for InexactSignature {
             Self::ExplicitObject => write!(f, "it has an explicit object parameter"),
             Self::QualifiedReturn => write!(
                 f,
-                "its return type is itself `const` or `volatile`, which autocxx does not write back"
+                "its return type is itself `const` or `volatile` and a class or a function pointer, which autocxx does not write into a pointer's type"
             ),
             Self::UnconvertedParameter => write!(f, "autocxx could not convert a parameter"),
             Self::Unspellable(what) => {

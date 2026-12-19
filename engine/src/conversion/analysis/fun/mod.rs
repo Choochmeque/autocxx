@@ -92,8 +92,8 @@ use autocxx_parser::{
 use function_wrapper::{
     ClosureGlue, ContextGlue, CppExceptionSpecification, CppFunction, CppFunctionBody, CppVariable,
     DeclaredCppType, InexactSignature, MemberSignature, NonMemberComparisonCall,
-    NonMemberComparisonRefusal, OperatorCall, OperatorReceiver, PassObsField, TypeConversionPolicy,
-    RECEIVER_ARG_NAME,
+    NonMemberComparisonRefusal, OperatorCall, OperatorReceiver, PassObsField, ReturnQualifiers,
+    TypeConversionPolicy, RECEIVER_ARG_NAME,
 };
 use itertools::Itertools;
 use quote::{quote, ToTokens};
@@ -364,6 +364,9 @@ pub struct ReturnTypeAnalysis {
     /// is spent once the value has been copied out of C++, so the wrapper
     /// returns the unqualified type and calls through.
     was_volatile: bool,
+    /// Whether a value returned is a scalar - arithmetic, an enumeration or a
+    /// pointer - which C++ copies out of a qualified result by reading it.
+    is_scalar_value: bool,
     deps: HashSet<QualifiedName>,
     placement_param_needed: Option<(FnArg, ArgumentAnalysis)>,
     /// The type a signature check holds the return to, where it names a
@@ -386,6 +389,7 @@ impl Default for ReturnTypeAnalysis {
             was_rvalue_reference: false,
             was_const: false,
             was_volatile: false,
+            is_scalar_value: false,
             deps: HashSet::default(),
             placement_param_needed: None,
             declared: None,
@@ -9116,6 +9120,7 @@ impl<'a> FnAnalyzer<'a> {
                         was_rvalue_reference: false,
                         was_const,
                         was_volatile,
+                        is_scalar_value: false,
                         deps: annotated_type.types_encountered,
                         placement_param_needed: None,
                         declared,
@@ -9221,6 +9226,9 @@ impl<'a> FnAnalyzer<'a> {
                         } else {
                             TypeConversionPolicy::new_unconverted(ty.clone())
                         });
+                        let is_scalar_value = !was_reference
+                            && !was_rvalue_reference
+                            && self.copyable_out_of_volatile(ty);
                         ReturnTypeAnalysis {
                             rt: ReturnType::Type(*rarrow, boxed_type),
                             conversion,
@@ -9229,6 +9237,7 @@ impl<'a> FnAnalyzer<'a> {
                             was_rvalue_reference,
                             was_const,
                             was_volatile,
+                            is_scalar_value,
                             deps: annotated_type.types_encountered,
                             placement_param_needed: None,
                             declared,
@@ -11256,7 +11265,20 @@ fn exact_signature(
     if fun.variadic {
         return Err(InexactSignature::Variadic);
     }
-    if ret.was_const || ret.was_volatile {
+    // A reference's qualifiers are its referent's, spelled in its type. cxx's
+    // `rust::Str` and `rust::Slice<T>` are values Rust spells as references.
+    let ret_qualifiers =
+        if (ret.was_reference && !returns_cxx_view(&ret.rt)) || ret.was_rvalue_reference {
+            ReturnQualifiers::default()
+        } else {
+            ReturnQualifiers {
+                is_const: ret.was_const,
+                is_volatile: ret.was_volatile,
+            }
+        };
+    // A qualified class result has to be copied out by a constructor, which
+    // it may not have.
+    if !ret_qualifiers.suffix().is_empty() && !ret.is_scalar_value {
         return Err(InexactSignature::QualifiedReturn);
     }
     let params: Vec<&ArgumentAnalysis> = param_details
@@ -11284,6 +11306,11 @@ fn exact_signature(
         let (ty, spelled) = exact(ret.declared_cpp.as_ref(), "return type".to_string())?;
         (Some(ty), spelled)
     };
+    // A qualifier after a function pointer's spelling would qualify its
+    // return type.
+    if !ret_qualifiers.suffix().is_empty() && matches!(ret, Some(DeclaredCppType::Spelled(_))) {
+        return Err(InexactSignature::QualifiedReturn);
+    }
     let (params, spelled_params): (Vec<_>, Vec<_>) = params
         .iter()
         .enumerate()
@@ -11300,16 +11327,28 @@ fn exact_signature(
     let lvalue_ref_qualified = matches!(fun.ref_qualifier, CppRefQualifier::LValue);
     Ok(MemberSignature {
         ret,
+        ret_qualifiers,
         params,
         is_const,
         lvalue_ref_qualified,
         spelled: format!(
-            "{spelled_ret} ({}){}{}",
+            "{spelled_ret}{} ({}){}{}",
+            ret_qualifiers.suffix(),
             spelled_params.join(", "),
             if is_const { " const" } else { "" },
             if lvalue_ref_qualified { " &" } else { "" },
         ),
     })
+}
+
+/// Whether `rt` is a `rust::Str` or `rust::Slice<T>`, which Rust spells as a
+/// reference.
+fn returns_cxx_view(rt: &ReturnType) -> bool {
+    matches!(rt, ReturnType::Type(_, ty) if matches!(
+        &**ty,
+        Type::Reference(r) if matches!(&*r.elem, Type::Slice(_))
+            || matches!(&*r.elem, Type::Path(p) if p.path.is_ident("str"))
+    ))
 }
 
 /// The Rust name a note left in place of a C++ member would take, or `None`
