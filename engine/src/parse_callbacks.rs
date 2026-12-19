@@ -23,8 +23,7 @@ use crate::vendored_bindgen::callbacks::{
     OverriddenTemplateMember, RefQualifier, SpecialMemberKind, SpecializedArgument,
     StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
     TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
-    UngeneratedOverloadedOperator, UnsupportedCallingConvention, UsingDeclarationInfo,
-    VariableLinkage, Visibility,
+    UngeneratedOverloadedOperator, UsingDeclarationInfo, VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{
     IntKind, ItemInfo, ItemKind, NamespaceTemplateKind, ParseCallbacks, SourceLocation, Token,
@@ -551,10 +550,6 @@ pub struct ConversionFunction {
     /// Whether bindgen made a method of it. Whether the method then reached
     /// the generated output is for the caller to find out.
     pub(crate) generated: bool,
-    /// Whether codegen then skipped that method for its calling convention,
-    /// which has a note of its own.
-    pub(crate) unsupported_convention: bool,
-    function: Option<DiscoveredItemId>,
 }
 
 /// One call operator of a class, as bindgen reported it.
@@ -572,10 +567,6 @@ pub struct CallOperator {
     /// Whether bindgen made a method of it. Whether the method then reached
     /// the generated output is for the caller to find out.
     pub(crate) generated: bool,
-    /// Whether codegen then skipped that method for its calling convention,
-    /// which has a note of its own.
-    pub(crate) unsupported_convention: bool,
-    function: Option<DiscoveredItemId>,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
@@ -865,9 +856,6 @@ pub struct UnindexedParseCallbackResults {
     /// The other overloaded operators each class declares, as a member or a
     /// friend, which bindgen generated nothing for.
     ungenerated_overloaded_operators: HashMap<DiscoveredItemId, Vec<UngeneratedOverloadedOperator>>,
-    /// The functions and methods bindgen generated nothing for because of
-    /// their calling convention.
-    unsupported_calling_conventions: Vec<ReportedUnsupportedConvention>,
     layouts: HashMap<DiscoveredItemId, TypeLayout>,
     /// Keyed by the named, non-inline namespaces the declarations are in,
     /// outermost first, and the name.
@@ -1129,42 +1117,16 @@ impl UnindexedParseCallbackResults {
             .filter_map(|(id, members)| Some((self.qualified_name(*id)?, members.clone())))
             .collect();
 
-        let skipped_for_convention: HashSet<DiscoveredItemId> = self
-            .unsupported_calling_conventions
-            .iter()
-            .map(|reported| reported.id)
-            .collect();
-        let skipped = |function: Option<DiscoveredItemId>| {
-            function.is_some_and(|id| skipped_for_convention.contains(&id))
-        };
         let conversion_functions = self
             .conversion_functions
             .iter()
-            .filter_map(|(id, functions)| {
-                let functions = functions
-                    .iter()
-                    .map(|function| ConversionFunction {
-                        unsupported_convention: skipped(function.function),
-                        ..function.clone()
-                    })
-                    .collect();
-                Some((self.qualified_name(*id)?, functions))
-            })
+            .filter_map(|(id, functions)| Some((self.qualified_name(*id)?, functions.clone())))
             .collect();
 
         let call_operators = self
             .call_operators
             .iter()
-            .filter_map(|(id, operators)| {
-                let operators = operators
-                    .iter()
-                    .map(|operator| CallOperator {
-                        unsupported_convention: skipped(operator.function),
-                        ..operator.clone()
-                    })
-                    .collect();
-                Some((self.qualified_name(*id)?, operators))
-            })
+            .filter_map(|(id, operators)| Some((self.qualified_name(*id)?, operators.clone())))
             .collect();
 
         let ungenerated_comparison_operators = self
@@ -1178,71 +1140,6 @@ impl UnindexedParseCallbackResults {
             .iter()
             .filter_map(|(id, operators)| Some((self.qualified_name(*id)?, operators.clone())))
             .collect();
-
-        let mut unsupported_convention_methods: HashMap<
-            QualifiedName,
-            Vec<UnsupportedConventionMember>,
-        > = HashMap::new();
-        let mut unsupported_convention_functions = HashSet::new();
-        let mut convention_skipped_members: HashMap<QualifiedName, Vec<ConventionSkippedMember>> =
-            HashMap::new();
-        for reported in &self.unsupported_calling_conventions {
-            // Private ones too: a constructor of any access stops C++ declaring
-            // the default one, and a pure virtual of any access leaves its
-            // class abstract.
-            let skipped = match self.method_kinds.get(&reported.id) {
-                Some(MethodKind::Constructor) => Some(ConventionSkippedMember::Constructor),
-                Some(MethodKind::Virtual { pure_virtual }) => {
-                    Some(ConventionSkippedMember::Virtual {
-                        name: reported.member.cpp_name(),
-                        pure: *pure_virtual,
-                    })
-                }
-                _ => None,
-            };
-            if let (Some(skipped), Some(class)) = (
-                skipped,
-                reported.class.and_then(|class| self.qualified_name(class)),
-            ) {
-                convention_skipped_members
-                    .entry(class)
-                    .or_default()
-                    .push(skipped);
-            }
-            match reported.class {
-                // A private member gets no note, as any other gets none.
-                Some(_) if self.visibility.contains_key(&reported.id) => {}
-                Some(class) => {
-                    let member = match &reported.member {
-                        UnsupportedConventionMember::Named(_)
-                            if self.call_operator_methods.contains(&reported.id) =>
-                        {
-                            UnsupportedConventionMember::Call
-                        }
-                        UnsupportedConventionMember::Named(_)
-                            if self.conversion_function_methods.contains_key(&reported.id) =>
-                        {
-                            UnsupportedConventionMember::Conversion
-                        }
-                        member => member.clone(),
-                    };
-                    if let Some(class) = self.qualified_name(class) {
-                        unsupported_convention_methods
-                            .entry(class)
-                            .or_default()
-                            .push(member);
-                    }
-                }
-                None => {
-                    if let (Some(ns), UnsupportedConventionMember::Named(name)) =
-                        (self.namespace_of(reported.namespace_mod), &reported.member)
-                    {
-                        unsupported_convention_functions
-                            .insert(QualifiedName::new(&ns, make_ident(name)));
-                    }
-                }
-            }
-        }
 
         let misaligned_members = self
             .misaligned_members
@@ -1272,9 +1169,6 @@ impl UnindexedParseCallbackResults {
             call_operators,
             ungenerated_comparison_operators,
             ungenerated_overloaded_operators,
-            unsupported_convention_methods,
-            unsupported_convention_functions,
-            convention_skipped_members,
         }
     }
 
@@ -1305,64 +1199,6 @@ impl UnindexedParseCallbackResults {
             .fold(Namespace::new(), |ns, segment| ns.push(segment));
         Some(QualifiedName::new(&ns, make_ident(name)))
     }
-
-    /// The namespace a module reported by id stands for; the root module's
-    /// for `None`, which is what bindgen reports for an item at the top level.
-    fn namespace_of(&self, namespace_mod: Option<DiscoveredItemId>) -> Option<Namespace> {
-        match namespace_mod {
-            Some(id) if Some(id) != self.root_mod => {
-                let name = self.qualified_name(id)?;
-                Some(name.get_namespace().push(name.get_final_item().to_string()))
-            }
-            _ => Some(Namespace::new()),
-        }
-    }
-}
-
-/// What [`UnsupportedCallingConvention`] reported about one function.
-#[derive(Debug, Clone)]
-struct ReportedUnsupportedConvention {
-    id: DiscoveredItemId,
-    member: UnsupportedConventionMember,
-    class: Option<DiscoveredItemId>,
-    namespace_mod: Option<DiscoveredItemId>,
-}
-
-/// A function bindgen generated nothing for because of its calling
-/// convention: which operator it is, or else its C++ name.
-#[derive(Debug, Clone)]
-pub enum UnsupportedConventionMember {
-    Named(String),
-    Assignment,
-    Call,
-    Conversion,
-    Comparison(ComparisonOperator),
-    Overloaded(OverloadedOperator),
-}
-
-impl UnsupportedConventionMember {
-    /// The name C++ declares it by, or for an operator bindgen reported only
-    /// by kind, `operator` and that kind.
-    fn cpp_name(&self) -> String {
-        match self {
-            Self::Named(name) => name.clone(),
-            Self::Assignment => "operator=".to_string(),
-            Self::Call => "operator()".to_string(),
-            Self::Conversion => "a conversion function".to_string(),
-            Self::Comparison(operator) => format!("operator {operator:?}"),
-            Self::Overloaded(operator) => format!("operator {operator:?}"),
-        }
-    }
-}
-
-/// A member of a class which bindgen generated nothing for because of its
-/// calling convention, and which still decides what the class can do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConventionSkippedMember {
-    /// A constructor, which stops C++ declaring the default one.
-    Constructor,
-    /// A virtual function, which a subclass would have to override.
-    Virtual { name: String, pure: bool },
 }
 
 /// Which of the two readings bindgen reports for a function answers.
@@ -1424,16 +1260,6 @@ pub struct ParseCallbackResults {
     call_operators: HashMap<QualifiedName, Vec<CallOperator>>,
     ungenerated_comparison_operators: HashMap<QualifiedName, Vec<(ComparisonOperator, Visibility)>>,
     ungenerated_overloaded_operators: HashMap<QualifiedName, Vec<UngeneratedOverloadedOperator>>,
-    /// The public methods of each class bindgen generated nothing for because
-    /// of their calling convention.
-    unsupported_convention_methods: HashMap<QualifiedName, Vec<UnsupportedConventionMember>>,
-    /// The functions at namespace scope bindgen generated nothing for because
-    /// of their calling convention.
-    unsupported_convention_functions: HashSet<QualifiedName>,
-    /// The constructors and virtual functions of each class bindgen
-    /// generated nothing for because of their calling convention, of any
-    /// access.
-    convention_skipped_members: HashMap<QualifiedName, Vec<ConventionSkippedMember>>,
 }
 
 impl ParseCallbackResults {
@@ -2158,43 +1984,6 @@ impl ParseCallbackResults {
     ) -> &[UngeneratedOverloadedOperator] {
         self.ungenerated_overloaded_operators
             .get(name)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-
-    /// The public methods of a class bindgen generated nothing for because of
-    /// their calling convention, in declaration order.
-    pub(crate) fn unsupported_convention_methods(
-        &self,
-        class: &QualifiedName,
-    ) -> &[UnsupportedConventionMember] {
-        self.unsupported_convention_methods
-            .get(class)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-
-    /// Whether bindgen generated nothing for any method or function because of
-    /// its calling convention.
-    pub(crate) fn reports_unsupported_conventions(&self) -> bool {
-        !self.unsupported_convention_methods.is_empty()
-            || !self.unsupported_convention_functions.is_empty()
-    }
-
-    /// The functions at namespace scope bindgen generated nothing for because
-    /// of their calling convention.
-    pub(crate) const fn unsupported_convention_functions(&self) -> &HashSet<QualifiedName> {
-        &self.unsupported_convention_functions
-    }
-
-    /// The constructors and virtual functions of a class which bindgen
-    /// generated nothing for because of their calling convention.
-    pub(crate) fn convention_skipped_members(
-        &self,
-        class: &QualifiedName,
-    ) -> &[ConventionSkippedMember] {
-        self.convention_skipped_members
-            .get(class)
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
@@ -2937,8 +2726,6 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 // a receiver which says so, and a note does not need it.
                 visibility: function.visibility,
                 generated: function.function.is_some(),
-                unsupported_convention: false,
-                function: function.function,
             });
     }
 
@@ -2974,31 +2761,6 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .insert(id, function);
     }
 
-    fn denote_unsupported_calling_convention(
-        &self,
-        id: DiscoveredItemId,
-        function: UnsupportedCallingConvention<'_>,
-    ) {
-        // Reported with the rename `generated_name_override` gives every
-        // function but `operator=`.
-        let name = strip_bindgen_original_suffix(function.name);
-        let member = match (function.comparison, function.overloaded_operator) {
-            (Some(operator), _) => UnsupportedConventionMember::Comparison(operator),
-            (None, Some(operator)) => UnsupportedConventionMember::Overloaded(operator),
-            (None, None) if name == function.name => UnsupportedConventionMember::Assignment,
-            (None, None) => UnsupportedConventionMember::Named(name),
-        };
-        self.results
-            .borrow_mut()
-            .unsupported_calling_conventions
-            .push(ReportedUnsupportedConvention {
-                id,
-                member,
-                class: function.class,
-                namespace_mod: function.namespace_mod,
-            });
-    }
-
     fn denote_ungenerated_overloaded_operator(
         &self,
         parent: DiscoveredItemId,
@@ -3025,8 +2787,6 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 parameters: operator.parameters,
                 visibility: operator.visibility,
                 generated: operator.function.is_some(),
-                unsupported_convention: false,
-                function: operator.function,
             });
     }
 

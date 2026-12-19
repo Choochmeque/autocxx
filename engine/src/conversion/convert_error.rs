@@ -326,6 +326,10 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("This method is declared final, and C++ lets no subclass override it. A Rust subclass leaves it to the class declaring it.")]
     OverrideOfFinal,
+    #[error("This function is declared with the calling convention {0}, which passes scalable vectors, a type Rust has none of. autocxx binds no function declared with it.")]
+    ScalableVectorCallingConvention(String),
+    #[error("This function is declared with a calling convention libclang reports only as unexposed ({0}), which autocxx cannot write in the C++ it generates, so it binds no function declared with it.")]
+    UnspellableCallingConvention(String),
     #[error("This method is declared with a calling convention other than the default one, which an override must repeat and the one autocxx generates for a Rust subclass does not. A Rust subclass leaves it to the class declaring it.")]
     OverrideWithCallingConvention,
     #[error("This method has a parameter pointing or referring to something `volatile`. A Rust subclass would be handed that object through a type without the qualifier, so it leaves the method to the class declaring it.")]
@@ -581,8 +585,6 @@ pub enum ConvertErrorFromCpp {
     DefaultedAssignmentOperator,
     #[error("autocxx calls an operator= through a pointer to member typed with its exact C++ signature, which cannot be written for this one: {0}.")]
     AssignmentInexact(String),
-    #[error("This function is declared with a calling convention which Rust has no ABI for, or which the Rust target autocxx generates for does not support, so bindgen generated nothing for it.")]
-    UnsupportedCallingConvention,
     #[error("This function was marked =delete")]
     Deleted,
     #[error("This special member function was declared =default, but the C++ rules define it as deleted - a member or base has no accessible version of it, or the class has a const or reference member with no initializer. See https://github.com/google/autocxx/issues/815.")]

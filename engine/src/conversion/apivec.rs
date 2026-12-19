@@ -309,6 +309,7 @@ mod tests {
     use crate::conversion::api::{
         Api, ApiName, CppVisibility, FuncToConvert, NullPhase, Provenance, StructDetails,
     };
+    use crate::conversion::calling_convention::CallingConvention;
     use crate::conversion::convert_error::ErrorContextType;
     use crate::conversion::parse::CppRefQualifier;
     use crate::conversion::ConvertErrorFromCpp;
@@ -375,7 +376,7 @@ mod tests {
                 conversion_target: None,
                 is_call_operator: false,
                 operator: None,
-                default_calling_convention: true,
+                calling_convention: CallingConvention::Default,
                 defaulted_parameters: 0,
                 omitted_argument_form_of: None,
                 cpp_param_names: Vec::new(),

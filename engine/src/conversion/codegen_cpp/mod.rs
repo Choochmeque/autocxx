@@ -16,6 +16,7 @@ mod standard_check;
 mod string_view_prelude;
 pub mod type_to_cpp;
 
+use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::conversion::iterables::{IterableOrigin, Iterables, MutatorShims};
@@ -334,6 +335,7 @@ enum Header {
     DestroyPrelude,
     StringViewPrelude,
     FunctionPointerPrelude,
+    CallingConventionPrelude(CallingConvention),
 }
 
 impl Header {
@@ -363,6 +365,9 @@ impl Header {
             Self::StringViewPrelude => string_view_prelude::STRING_VIEW_PRELUDE.to_string(),
             Self::FunctionPointerPrelude => {
                 function_pointer_prelude::FUNCTION_POINTER_PRELUDE.to_string()
+            }
+            Self::CallingConventionPrelude(convention) => {
+                convention.cpp_prelude().unwrap_or_default()
             }
         }
     }
@@ -1985,6 +1990,9 @@ impl<'a> CppCodeGenerator<'a> {
         requires_rust_declarations: bool,
         force_name: Option<&CppEffectiveName>,
     ) -> Result<ExtraCpp, ConvertErrorFromCpp> {
+        // Spelled into every pointer the body takes to the function it calls.
+        let cc = details.calling_convention.cpp_declarator_prefix();
+        let cc = cc.as_str();
         // Even if the original function call is in a namespace,
         // we generate this wrapper in the global namespace.
         // We could easily do this the other way round, and when
@@ -2292,7 +2300,7 @@ impl<'a> CppCodeGenerator<'a> {
                         .in_namespace(ns, id.to_string_for_cpp_generation())
                 );
                 callee_declaration =
-                    format!("{ret} (*const {TYPED_CALLEE})({params}) = {target}; ");
+                    format!("{ret} ({cc}*const {TYPED_CALLEE})({params}) = {target}; ");
                 (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
             }
             CppFunctionBody::MemberPointerCall {
@@ -2308,7 +2316,7 @@ impl<'a> CppCodeGenerator<'a> {
                     ReceiverMutability::Mutable => "",
                 };
                 callee_declaration = format!(
-                    "{ret} (::{class}::*const {TYPED_CALLEE})({params}){constness} = &::{class}::{}; ",
+                    "{ret} ({cc}::{class}::*const {TYPED_CALLEE})({params}){constness} = &::{class}::{}; ",
                     method.to_string_for_cpp_generation()
                 );
                 (
@@ -2379,6 +2387,7 @@ impl<'a> CppCodeGenerator<'a> {
                     _ => base_cpp_spelling.clone(),
                 };
                 callee_declaration = self.typed_member_pointer(
+                    cc,
                     &base,
                     method,
                     signature,
@@ -2418,12 +2427,14 @@ impl<'a> CppCodeGenerator<'a> {
                 if *by_name {
                     callee_declaration = if *is_static {
                         self.typed_function_pointer(
+                            cc,
                             &format!("{class}::{method_name}"),
                             signature,
                             ConvertErrorFromCpp::InstantiationMemberInexact,
                         )?
                     } else {
                         self.typed_member_pointer(
+                            cc,
                             &class,
                             method,
                             signature,
@@ -2446,6 +2457,7 @@ impl<'a> CppCodeGenerator<'a> {
                     (call, String::new(), false)
                 } else if *is_static {
                     callee_declaration = self.typed_function_pointer(
+                        cc,
                         &format!("{class}::{method_name}"),
                         signature,
                         ConvertErrorFromCpp::InstantiationMemberInexact,
@@ -2453,6 +2465,7 @@ impl<'a> CppCodeGenerator<'a> {
                     (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
                 } else {
                     callee_declaration = self.typed_member_pointer(
+                        cc,
                         &class,
                         method,
                         signature,
@@ -2476,6 +2489,7 @@ impl<'a> CppCodeGenerator<'a> {
             } => {
                 let class = self.namespaced_name(class);
                 callee_declaration = self.typed_member_pointer(
+                    cc,
                     &class,
                     method,
                     signature,
@@ -2509,6 +2523,7 @@ impl<'a> CppCodeGenerator<'a> {
                         .in_namespace(ns, function.to_string_for_cpp_generation()),
                 };
                 callee_declaration = self.typed_function_pointer(
+                    cc,
                     &target,
                     signature,
                     ConvertErrorFromCpp::OverloadInexact,
@@ -2553,6 +2568,7 @@ impl<'a> CppCodeGenerator<'a> {
                             crate::parse_callbacks::comparison_operator_cpp_name(*operator),
                         );
                         callee_declaration = self.typed_non_member_comparison_pointer(
+                            cc,
                             &target,
                             &self.namespaced_name(class),
                             signature,
@@ -2614,6 +2630,7 @@ impl<'a> CppCodeGenerator<'a> {
                         })?;
                         let target = self.original_name_map.in_namespace(ns, name);
                         callee_declaration = self.typed_non_member_operator_pointer(
+                            cc,
                             &target,
                             &self.namespaced_name(class),
                             signature,
@@ -2690,6 +2707,7 @@ impl<'a> CppCodeGenerator<'a> {
                     )
                 })?;
                 callee_declaration = self.typed_member_pointer(
+                    cc,
                     &self.namespaced_name(class),
                     &CppEffectiveName::of_assignment_operator(),
                     signature,
@@ -2932,6 +2950,11 @@ impl<'a> CppCodeGenerator<'a> {
         {
             headers.push(Header::FunctionPointerPrelude);
         }
+        if !details.calling_convention.is_default() {
+            headers.push(Header::CallingConventionPrelude(
+                details.calling_convention.clone(),
+            ));
+        }
         Ok(ExtraCpp {
             declaration,
             definition,
@@ -2946,6 +2969,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// compile. `inexact` says why a type could not be written.
     fn typed_member_pointer(
         &self,
+        cc: &str,
         class: &str,
         method: &CppEffectiveName,
         signature: &MemberSignature,
@@ -2961,11 +2985,11 @@ impl<'a> CppCodeGenerator<'a> {
         let method = method.to_string_for_cpp_generation();
         Ok(if returns_function_pointer(signature) {
             format!(
-                "auto (::{class}::*const {TYPED_CALLEE})({params}){constness}{ref_qualifier} -> {ret} = &::{class}::{method}; "
+                "auto ({cc}::{class}::*const {TYPED_CALLEE})({params}){constness}{ref_qualifier} -> {ret} = &::{class}::{method}; "
             )
         } else {
             format!(
-                "{ret} (::{class}::*const {TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{method}; "
+                "{ret} ({cc}::{class}::*const {TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{method}; "
             )
         })
     }
@@ -2973,15 +2997,16 @@ impl<'a> CppCodeGenerator<'a> {
     /// As [`Self::typed_member_pointer`], a pointer to the function `target`.
     fn typed_function_pointer(
         &self,
+        cc: &str,
         target: &str,
         signature: &MemberSignature,
         inexact: fn(String) -> ConvertErrorFromCpp,
     ) -> Result<String, ConvertErrorFromCpp> {
         let (ret, params) = self.exact_signature_types(signature, inexact)?;
         Ok(if returns_function_pointer(signature) {
-            format!("auto (*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
+            format!("auto ({cc}*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
         } else {
-            format!("{ret} (*const {TYPED_CALLEE})({params}) = &::{target}; ")
+            format!("{ret} ({cc}*const {TYPED_CALLEE})({params}) = &::{target}; ")
         })
     }
 
@@ -2991,6 +3016,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// `signature`'s receiver is, and whose others are `signature`'s.
     fn typed_non_member_comparison_pointer(
         &self,
+        cc: &str,
         target: &str,
         class: &str,
         signature: &MemberSignature,
@@ -3007,9 +3033,9 @@ impl<'a> CppCodeGenerator<'a> {
             .chain((!params.is_empty()).then_some(params))
             .join(", ");
         Ok(if returns_function_pointer(signature) {
-            format!("auto (*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
+            format!("auto ({cc}*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
         } else {
-            format!("{ret} (*const {TYPED_CALLEE})({params}) = &::{target}; ")
+            format!("{ret} ({cc}*const {TYPED_CALLEE})({params}) = &::{target}; ")
         })
     }
 
@@ -3019,6 +3045,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// `const` where `signature`'s receiver is; its others are `signature`'s.
     fn typed_non_member_operator_pointer(
         &self,
+        cc: &str,
         target: &str,
         class: &str,
         signature: &MemberSignature,
@@ -3041,9 +3068,9 @@ impl<'a> CppCodeGenerator<'a> {
                 .join(", "),
         };
         Ok(if returns_function_pointer(signature) {
-            format!("auto (*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
+            format!("auto ({cc}*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
         } else {
-            format!("{ret} (*const {TYPED_CALLEE})({params}) = &::{target}; ")
+            format!("{ret} ({cc}*const {TYPED_CALLEE})({params}) = &::{target}; ")
         })
     }
 

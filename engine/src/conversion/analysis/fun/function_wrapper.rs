@@ -8,6 +8,7 @@
 
 use crate::conversion::analysis::fun::signature_check::DeclaredType;
 use crate::conversion::analysis::fun::ReceiverMutability;
+use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::parse::CppRefQualifier;
 use crate::conversion::{ConvertErrorFromCpp, CppEffectiveName};
 use crate::cpp_operators::OperatorWithheld;
@@ -1303,6 +1304,9 @@ pub enum InexactSignature {
     UnconvertedParameter,
     /// `return type` or `parameter N`.
     Unspellable(String),
+    /// The name of a calling convention no member pointer can be declared
+    /// with.
+    MemberPointerConvention(String),
 }
 
 impl std::fmt::Display for InexactSignature {
@@ -1321,6 +1325,10 @@ impl std::fmt::Display for InexactSignature {
             Self::Unspellable(what) => {
                 write!(f, "autocxx cannot write the C++ type of its {what} exactly")
             }
+            Self::MemberPointerConvention(name) => write!(
+                f,
+                "no pointer to a member function may be declared with its calling convention, `{name}`"
+            ),
         }
     }
 }
@@ -1653,6 +1661,9 @@ pub struct CppFunction {
     /// checks the call. One by value is also checked to be destructible,
     /// since the `std::unique_ptr` it arrives in destroys it.
     pub(crate) returned_instantiation: Option<DeclaredType>,
+    /// The calling convention of the function the body calls, which a pointer
+    /// it takes to the function must be declared with.
+    pub(crate) calling_convention: CallingConvention,
 }
 
 /// Every combination of conversions which the rest of autocxx builds, and what

@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::calling_convention::CallingConvention;
 use crate::cpp_operators::CppOperator;
 use crate::vendored_bindgen::callbacks::{
     Deprecation, ExceptionSpecification, Explicitness, MethodKind as CppMethodKind,
@@ -1815,7 +1816,7 @@ pub struct DeclaredAssignmentOperator {
     pub(crate) is_volatile: bool,
     pub(crate) exception_specification: ExceptionSpecification,
     pub(crate) explicit_object: bool,
-    pub(crate) default_calling_convention: bool,
+    pub(crate) calling_convention: CallingConvention,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2082,9 +2083,9 @@ pub struct FuncToConvert {
     /// one is a method of the class one of its operands is by the time
     /// functions are analyzed. `None` for every other function.
     pub(crate) operator: Option<CppOperator>,
-    /// Whether it has the target's default calling convention for its kind,
-    /// which a pointer to it declared without one can hold.
-    pub(crate) default_calling_convention: bool,
+    /// The calling convention it is declared with. Only one with the default
+    /// convention for its kind fits a pointer declared with none.
+    pub(crate) calling_convention: CallingConvention,
     /// How many of its parameters, counting back from the last, have a
     /// default argument.
     pub(crate) defaulted_parameters: usize,

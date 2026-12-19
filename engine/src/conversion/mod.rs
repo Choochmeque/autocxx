@@ -10,6 +10,7 @@ mod analysis;
 mod api;
 mod apivec;
 mod array_witness;
+mod calling_convention;
 mod codegen_cpp;
 mod codegen_rs;
 pub mod concrete_probe;

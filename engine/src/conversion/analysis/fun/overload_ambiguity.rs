@@ -26,7 +26,7 @@
 //! |---|---|
 //! | the call is emitted by name | an externally callable function whose wrapper body is a placement new or a call by name; a `_super` helper the analysis made for a method not itself refused |
 //! | same overload set | same namespace, owner and C++ name, or both constructors of one class, a using-declared import calling through its base resolving among the base's members; not an explicit object member function; same arity, or the sibling longer by parameters bindgen reports default arguments for; every declared parameter converted and none added |
-//! | receivers do not rank the pair | no receiver (free function, constructor), or one side static and the instance side not `&&`-qualified, the object being an lvalue ([over.match.funcs], [over.call.func]); two instance members only for a default-argument tie, with the same `const`, `volatile` and ref-qualifier |
+//! | receivers do not rank the pair | no receiver (free function, constructor), or one side static and the instance side not `&&`-qualified, the object being an lvalue ([over.match.funcs], [over.call.func]); two instance members with the same `const` and `volatile` and a ref-qualifier binding an lvalue alike (none or `&`), and through a base class only for a default-argument tie with the same ref-qualifier too |
 //! | parameter types are the same C++ type | equal converted spelling, with no `volatile` anywhere, any `std::array` marked and no `c_void`, which `void*` and `std::nullptr_t` share |
 //! | value category of the argument passed | read from the conversion; `autocxx_move_or_copy` only where the class has a callable `T(T&&)` and no `T(const T&&)` |
 //! | each side binds that argument | by value or `const&`: always; `&`, `&&`, `const&&`: only for a definite matching category |
@@ -463,6 +463,7 @@ fn ambiguous_parameter(
     this: &Overload,
     other: &Overload,
     argument: &dyn Fn(&ArgumentAnalysis) -> Option<Argument>,
+    through_base: bool,
 ) -> Option<Tie> {
     let omitted = other.params.len().checked_sub(this.params.len())?;
     if omitted > other.defaulted {
@@ -478,15 +479,29 @@ fn ambiguous_parameter(
         ) => false,
         (Receiver::None | Receiver::Instance { .. }, Receiver::None) => true,
         (Receiver::None, Receiver::Instance { rvalue_only, .. }) => !rvalue_only,
-        // Identically qualified, the implicit objects bind alike; this is
-        // asked only where a default argument ties the parameters.
+        // Identically qualified, the implicit objects bind the lvalue alike;
+        // `&` changes nothing for one. Converted from a derived class, as by
+        // a `_super` helper, they may lose to an explicit object parameter
+        // deducing that class: only the default-argument tie of identical
+        // qualifiers is asked there.
         (
-            Receiver::Instance { qualifiers, .. },
             Receiver::Instance {
-                qualifiers: other_qualifiers,
+                qualifiers: (mutability, volatile, ref_qualifier),
                 ..
             },
-        ) => omitted > 0 && qualifiers == other_qualifiers,
+            Receiver::Instance {
+                qualifiers: (other_mutability, other_volatile, other_ref_qualifier),
+                ..
+            },
+        ) => {
+            let lvalue =
+                |q: CppRefQualifier| matches!(q, CppRefQualifier::None | CppRefQualifier::LValue);
+            (omitted > 0 || !through_base)
+                && mutability == other_mutability
+                && volatile == other_volatile
+                && (ref_qualifier == other_ref_qualifier
+                    || !through_base && lvalue(ref_qualifier) && lvalue(other_ref_qualifier))
+        }
     };
     if !receivers_tie {
         return None;
@@ -685,12 +700,21 @@ pub fn refuse_ambiguous_overloads(
             .collect();
         members.len() > 1 && (may_tie(&members) || may_tie_through_defaults(&members))
     });
-    let ambiguous = |index: usize, argument: &dyn Fn(&ArgumentAnalysis) -> Option<Argument>| {
+    let ambiguous = |index: usize,
+                     argument: &dyn Fn(&ArgumentAnalysis) -> Option<Argument>,
+                     through_base: bool| {
         let this = overloads[index].as_ref()?;
         sets.get(this.calls_into.as_ref().unwrap_or(&this.key))?
             .iter()
             .filter(|other| **other != index)
-            .find_map(|other| ambiguous_parameter(this, overloads[*other].as_ref()?, argument))
+            .find_map(|other| {
+                ambiguous_parameter(
+                    this,
+                    overloads[*other].as_ref()?,
+                    argument,
+                    through_base || this.calls_into.is_some(),
+                )
+            })
     };
     let mut super_calls = HashMap::new();
     let refusals: Vec<Option<ConvertErrorWithContext>> = apis
@@ -716,7 +740,7 @@ pub fn refuse_ambiguous_overloads(
                 .map(|(superclass, _)| superclass);
             for superclass in superclasses {
                 if !super_calls.contains_key(superclass) {
-                    if let Some(tie) = ambiguous(index, &super_argument) {
+                    if let Some(tie) = ambiguous(index, &super_argument, true) {
                         let err = match tie {
                             Tie::ValueOrReference(parameter) => {
                                 ConvertErrorFromCpp::AmbiguousOverloadCall { parameter }
@@ -745,7 +769,7 @@ pub fn refuse_ambiguous_overloads(
             if !analysis.externally_callable || !calls_by_name(analysis) {
                 return None;
             }
-            Some(refusal(analysis, ambiguous(index, &wrapper)?))
+            Some(refusal(analysis, ambiguous(index, &wrapper, false)?))
         })
         .collect();
     let apis = apis
