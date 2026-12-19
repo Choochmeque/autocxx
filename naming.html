@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5fb13b5a.js";
+            window.path_to_searchindex_js = "searchindex-48f4cba6.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -253,6 +253,11 @@ fn main() {
     assert_eq!(ffi::loop_::spin(2), 4);
 }
 </code></pre>
+<p>A name a <code>using</code> brings into a namespace from elsewhere has nothing generated
+under it: <code>using a::T;</code> in <code>namespace b</code>, <code>using namespace a;</code> there or
+<code>using enum a::E;</code>. Name the item where it is declared instead, as
+<code>generate!("a::T")</code>. A directive naming <code>b::T</code> fails with an error which says
+which item that is, or which enumeration an enumerator comes from.</p>
 <h2 id="anonymous-namespaces"><a class="header" href="#anonymous-namespaces">Anonymous namespaces</a></h2>
 <p>autocxx does not bind a type declared in an anonymous namespace, whether that
 namespace is at the top level, inside a named namespace or inside another

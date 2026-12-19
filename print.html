@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5fb13b5a.js";
+            window.path_to_searchindex_js = "searchindex-48f4cba6.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1810,6 +1810,12 @@ the access of a protected one, so its call is made on the object itself - there
 being no cast to a private base to make. A chain of them, <code>using Mid::foo;</code>
 naming a class which took <code>foo</code> by <code>using Base::foo;</code> itself, is followed to
 <code>Base</code>, unless a class on the way declares a <code>foo</code> of its own beside it.</p>
+<p>A public using-declaration which binds nothing on the class leaves a note in its
+place, a method named after what it names: one inheriting constructors
+(<code>using Base::Base;</code>), one naming a member function the base overloads or a
+static member, a data member, a member type or a member function template. The
+class gets only its own constructors, the ones it declares and the ones C++
+gives it implicitly.</p>
 <p>A class whose base is an instantiation of a class template, such as
 <code>class B : public S&lt;A&gt;</code>, binds its own members and any constructor it writes
 out in the C++ source. What it inherits from <code>S&lt;A&gt;</code> is bound only once an
@@ -4071,6 +4077,11 @@ fn main() {
     assert_eq!(ffi::loop_::spin(2), 4);
 }
 </code></pre>
+<p>A name a <code>using</code> brings into a namespace from elsewhere has nothing generated
+under it: <code>using a::T;</code> in <code>namespace b</code>, <code>using namespace a;</code> there or
+<code>using enum a::E;</code>. Name the item where it is declared instead, as
+<code>generate!("a::T")</code>. A directive naming <code>b::T</code> fails with an error which says
+which item that is, or which enumeration an enumerator comes from.</p>
 <h2 id="anonymous-namespaces"><a class="header" href="#anonymous-namespaces">Anonymous namespaces</a></h2>
 <p>autocxx does not bind a type declared in an anonymous namespace, whether that
 namespace is at the top level, inside a named namespace or inside another
@@ -6506,6 +6517,10 @@ reference, another <code>std::function</code> or a class template specialization
 as a <code>std::set</code> (even one named with <code>concrete!</code>); returning a class, a
 reference or anything but a scalar, an enum or a raw pointer; C-variadic,
 <code>noexcept</code> and qualified function types;</li>
+<li>a parameter or return pointing or referring to something <code>volatile</code>: the
+closure would be handed a plain pointer where a function’s own parameter
+pointing to a built-in scalar gets an
+<a href="#volatile"><code>autocxx::VolatilePtr</code></a>;</li>
 <li>a <code>std::function</code> taken by non-<code>const</code> reference, by rvalue reference or
 through a pointer, returned by non-<code>const</code> reference or read as a field;</li>
 <li>a <code>std::function</code> named through a typedef which C++ declares private or
@@ -6698,8 +6713,10 @@ signature;</li>
 <li>a C-variadic function type, and a calling convention other than the
 target’s default one;</li>
 <li>everything refused for a <code>std::function</code>: a class by value, <code>long double</code>,
-128-bit integers, <code>char16_t</code>, <code>char32_t</code>, <code>wchar_t</code> and an enum which
-<a href="#enums-which-keep-the-checks">keeps the checks</a>.</li>
+128-bit integers, <code>char16_t</code>, <code>char32_t</code>, <code>wchar_t</code>, an enum which
+<a href="#enums-which-keep-the-checks">keeps the checks</a> and a
+<code>volatile</code> pointee or referent, but for a pointer to a <code>volatile</code> class or
+enum, which binds as a plain pointer.</li>
 </ul>
 <p>The parameter or return is refused where it is a reference to a function,
 which a <code>None</code> could not be passed as, or a pointer to member function,
@@ -7533,9 +7550,31 @@ out for a second reason - a qualifier written on a pointer binds to the
 declarator rather than reading left to right, so <code>T* const volatile</code> is not
 <code>const volatile T*</code>, and the generated C++ cannot name it by putting the
 qualifiers in front.</p>
-<p>Any other pointee is left exactly as it was rather than turned down, because
-where C++ performs the access, handing it the address is already right - a copy
-constructor taking <code>const volatile T&amp;</code> binds as it always did.</p>
+<p>Any other pointee - a class, an enumeration or a pointer - is one C++ reads,
+so a <em>parameter</em> of that kind binds as the plain pointer or reference it would
+be without the qualifier. Calling it is <code>unsafe</code>, since what Rust lends is an
+address. The generated C++ casts the qualifier back on before the call, so that
+an overload declared without it is not called instead. That holds for a copy
+constructor taking <code>const volatile T&amp;</code> and a move constructor taking
+<code>volatile T&amp;&amp;</code> too: a copy or move calls them rather than a constructor
+template beside them. Any other rvalue reference to such a pointee is refused,
+since binding it without the qualifier would call an overload taking <code>T&amp;&amp;</code>.
+<code>returns_borrow_from!</code> cannot name such a parameter: the bridge receives it as
+an address, which carries no lifetime. A Rust subclass cannot
+override a virtual method with a <code>volatile</code> pointee or referent of any kind, as
+the override would be handed the object without the qualifier.</p>
+<p>A <em>return</em> of that kind is refused. What comes back is C++’s own <code>volatile</code>
+storage, which nothing Rust can hold keeps volatile: a Rust reference would
+promise the object does not change while it lives, a plain pointer would be
+read with ordinary loads and a member function called through either names the
+object without the qualifier, which C++ makes undefined. Bind a C++ function
+which performs the access itself.</p>
+<p>Inside the signature of a <code>std::function</code> or of a function pointer, a pointee
+or referent qualified <code>volatile</code> is refused, because a closure has no place for
+the handle: it would be handed the plain pointer. The one exception is a
+function pointer’s pointer to a <code>volatile</code> class, enumeration or <code>void</code>, which
+binds as the plain pointer a parameter of that type gets. Reading through it
+from Rust is an ordinary load rather than a volatile one.</p>
 <p>A qualifier written on a type alias is read as if it were written at the use.
 With <code>typedef volatile uint32_t Reg;</code>, a <code>Reg*</code> or a <code>Reg&amp;</code> is handed over as
 the <code>VolatilePtr&lt;u32&gt;</code> the written-out form gets, and so is a parameter of type
@@ -7573,10 +7612,12 @@ reaches the second. Give the <code>volatile</code> overload a name of its own in
 bind that instead of <code>f1</code>:</p>
 <pre><code class="language-cpp">inline int f_volatile(volatile int* const&amp; p) { return f(p); }
 </code></pre>
-<p>A volatile-qualified <em>method</em> (<code>void f() volatile</code>) is not bound: bindgen
-does not report the qualifier, so a binding would call a plain overload of the
-same name instead. Its documentation stub says so. Bind a C++ function of your
-own which takes the class and calls the method there.</p>
+<p><strong>Refused - a <code>volatile</code>-qualified method.</strong> A member function declared
+<code>void f() volatile</code> or <code>void f() const volatile</code> is refused with a note:
+bindgen does not report the qualifier, so a binding would call a plain overload
+of the same name instead. An overload of the same name without the qualifier
+still binds on its own. Bind a C++ function which takes the object and calls
+the member there.</p>
 <h2 id="string-constants"><a class="header" href="#string-constants">String constants</a></h2>
 <p>Whether from a preprocessor symbol or from a C++ <code>const char* const</code> constant,
 strings appear as <code>[u8]</code> with a null terminator. To get a Rust string,

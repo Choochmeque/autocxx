@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5fb13b5a.js";
+            window.path_to_searchindex_js = "searchindex-48f4cba6.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -507,9 +507,31 @@ out for a second reason - a qualifier written on a pointer binds to the
 declarator rather than reading left to right, so <code>T* const volatile</code> is not
 <code>const volatile T*</code>, and the generated C++ cannot name it by putting the
 qualifiers in front.</p>
-<p>Any other pointee is left exactly as it was rather than turned down, because
-where C++ performs the access, handing it the address is already right - a copy
-constructor taking <code>const volatile T&amp;</code> binds as it always did.</p>
+<p>Any other pointee - a class, an enumeration or a pointer - is one C++ reads,
+so a <em>parameter</em> of that kind binds as the plain pointer or reference it would
+be without the qualifier. Calling it is <code>unsafe</code>, since what Rust lends is an
+address. The generated C++ casts the qualifier back on before the call, so that
+an overload declared without it is not called instead. That holds for a copy
+constructor taking <code>const volatile T&amp;</code> and a move constructor taking
+<code>volatile T&amp;&amp;</code> too: a copy or move calls them rather than a constructor
+template beside them. Any other rvalue reference to such a pointee is refused,
+since binding it without the qualifier would call an overload taking <code>T&amp;&amp;</code>.
+<code>returns_borrow_from!</code> cannot name such a parameter: the bridge receives it as
+an address, which carries no lifetime. A Rust subclass cannot
+override a virtual method with a <code>volatile</code> pointee or referent of any kind, as
+the override would be handed the object without the qualifier.</p>
+<p>A <em>return</em> of that kind is refused. What comes back is C++’s own <code>volatile</code>
+storage, which nothing Rust can hold keeps volatile: a Rust reference would
+promise the object does not change while it lives, a plain pointer would be
+read with ordinary loads and a member function called through either names the
+object without the qualifier, which C++ makes undefined. Bind a C++ function
+which performs the access itself.</p>
+<p>Inside the signature of a <code>std::function</code> or of a function pointer, a pointee
+or referent qualified <code>volatile</code> is refused, because a closure has no place for
+the handle: it would be handed the plain pointer. The one exception is a
+function pointer’s pointer to a <code>volatile</code> class, enumeration or <code>void</code>, which
+binds as the plain pointer a parameter of that type gets. Reading through it
+from Rust is an ordinary load rather than a volatile one.</p>
 <p>A qualifier written on a type alias is read as if it were written at the use.
 With <code>typedef volatile uint32_t Reg;</code>, a <code>Reg*</code> or a <code>Reg&amp;</code> is handed over as
 the <code>VolatilePtr&lt;u32&gt;</code> the written-out form gets, and so is a parameter of type
@@ -547,10 +569,12 @@ reaches the second. Give the <code>volatile</code> overload a name of its own in
 bind that instead of <code>f1</code>:</p>
 <pre><code class="language-cpp">inline int f_volatile(volatile int* const&amp; p) { return f(p); }
 </code></pre>
-<p>A volatile-qualified <em>method</em> (<code>void f() volatile</code>) is not bound: bindgen
-does not report the qualifier, so a binding would call a plain overload of the
-same name instead. Its documentation stub says so. Bind a C++ function of your
-own which takes the class and calls the method there.</p>
+<p><strong>Refused - a <code>volatile</code>-qualified method.</strong> A member function declared
+<code>void f() volatile</code> or <code>void f() const volatile</code> is refused with a note:
+bindgen does not report the qualifier, so a binding would call a plain overload
+of the same name instead. An overload of the same name without the qualifier
+still binds on its own. Bind a C++ function which takes the object and calls
+the member there.</p>
 <h2 id="string-constants"><a class="header" href="#string-constants">String constants</a></h2>
 <p>Whether from a preprocessor symbol or from a C++ <code>const char* const</code> constant,
 strings appear as <code>[u8]</code> with a null terminator. To get a Rust string,

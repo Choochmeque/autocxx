@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5fb13b5a.js";
+            window.path_to_searchindex_js = "searchindex-48f4cba6.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -727,6 +727,10 @@ reference, another <code>std::function</code> or a class template specialization
 as a <code>std::set</code> (even one named with <code>concrete!</code>); returning a class, a
 reference or anything but a scalar, an enum or a raw pointer; C-variadic,
 <code>noexcept</code> and qualified function types;</li>
+<li>a parameter or return pointing or referring to something <code>volatile</code>: the
+closure would be handed a plain pointer where a function’s own parameter
+pointing to a built-in scalar gets an
+<a href="other_features.html#volatile"><code>autocxx::VolatilePtr</code></a>;</li>
 <li>a <code>std::function</code> taken by non-<code>const</code> reference, by rvalue reference or
 through a pointer, returned by non-<code>const</code> reference or read as a field;</li>
 <li>a <code>std::function</code> named through a typedef which C++ declares private or
@@ -919,8 +923,10 @@ signature;</li>
 <li>a C-variadic function type, and a calling convention other than the
 target’s default one;</li>
 <li>everything refused for a <code>std::function</code>: a class by value, <code>long double</code>,
-128-bit integers, <code>char16_t</code>, <code>char32_t</code>, <code>wchar_t</code> and an enum which
-<a href="cpp_types.html#enums-which-keep-the-checks">keeps the checks</a>.</li>
+128-bit integers, <code>char16_t</code>, <code>char32_t</code>, <code>wchar_t</code>, an enum which
+<a href="cpp_types.html#enums-which-keep-the-checks">keeps the checks</a> and a
+<code>volatile</code> pointee or referent, but for a pointer to a <code>volatile</code> class or
+enum, which binds as a plain pointer.</li>
 </ul>
 <p>The parameter or return is refused where it is a reference to a function,
 which a <code>None</code> could not be passed as, or a pointer to member function,
