@@ -78,6 +78,12 @@ fn main() {
 )
 ```
 
+A name a `using` brings into a namespace from elsewhere has nothing generated
+under it: `using a::T;` in `namespace b`, `using namespace a;` there or
+`using enum a::E;`. Name the item where it is declared instead, as
+`generate!("a::T")`. A directive naming `b::T` fails with an error which says
+which item that is, or which enumeration an enumerator comes from.
+
 ## Anonymous namespaces
 
 autocxx does not bind a type declared in an anonymous namespace, whether that

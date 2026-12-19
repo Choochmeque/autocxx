@@ -6,11 +6,13 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! `volatile` in the positions a plain parameter's rules do not reach.
+//! `volatile` in the positions a plain parameter's rules do not reach, and the
+//! `using` forms autocxx binds nothing through.
 
 use crate::code_checkers::{make_checks, make_error_finder, make_string_finder};
 use autocxx_integration_tests::{
-    run_test, run_test_ex, run_test_expect_fail_with_error, run_test_expect_fail_with_error_ex,
+    directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error,
+    run_test_expect_fail_with_error_ex,
 };
 use indoc::indoc;
 use quote::quote;
@@ -606,6 +608,273 @@ fn test_volatile_class_rvalue_method_beside_its_plain_overload_is_refused() {
         Some(make_checks(vec![make_string_finder(vec![
             "fn k1 (_uhoh".to_string(),
             RVALUE_TO_VOLATILE.to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// Namespaces in which `using` brings in names declared in `a`.
+const NAMESPACE_USING_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace a {
+        struct T { uint32_t x; };
+        inline uint32_t f() { return 1; }
+        enum class EC : uint32_t { One, Two };
+    }
+    namespace b {
+        using a::T;
+        using a::f;
+    }
+    namespace d {
+        using namespace a;
+    }
+    namespace e {
+        using enum a::EC;
+    }
+    namespace a2 {
+        inline namespace v { struct T2 { uint32_t x; }; }
+    }
+    namespace b2 {
+        using a2::T2;
+    }
+    enum class GE : uint32_t { First };
+    namespace n {
+        enum class GE : uint32_t { Wrong };
+        using enum ::GE;
+    }
+"};
+
+/// A name a namespace-scope using-declaration brings in has nothing generated
+/// under it, and the error names what to generate instead.
+#[test]
+fn test_generate_of_a_using_declared_name_names_its_target() {
+    for (name, target) in [
+        ("b::T", "'a::T'"),
+        ("b::f", "'a::f'"),
+        ("b2::T2", "'a2::T2'"),
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            NAMESPACE_USING_HDR,
+            quote! {},
+            &[name],
+            &[],
+            &format!(
+                "directive for '{name}' did not result in any code being generated: a \
+                 using-declaration brings that name into its namespace, and declares nothing \
+                 autocxx generates. Name what it refers to instead: {target}."
+            ),
+        );
+    }
+}
+
+/// A name a using-directive makes visible is named in the namespace the
+/// directive nominates.
+#[test]
+fn test_generate_through_a_using_directive_names_the_nominated_namespace() {
+    run_test_expect_fail_with_error(
+        "",
+        NAMESPACE_USING_HDR,
+        quote! {},
+        &["d::T"],
+        &[],
+        "If the name is declared in the nominated namespace, name it there instead: 'a::T'.",
+    );
+}
+
+/// An enumerator a using-enum-declaration brings in is reached through its
+/// enumeration.
+#[test]
+fn test_generate_of_an_enumerator_brought_in_by_using_enum_names_the_enumeration() {
+    run_test_expect_fail_with_error(
+        "",
+        NAMESPACE_USING_HDR,
+        quote! {},
+        &["e::One"],
+        &[],
+        "'e::One' is an enumerator a using-enum-declaration brings into its namespace from 'a::EC'",
+    );
+}
+
+/// `using enum ::E;` names the global enumeration, not one of the same name
+/// in the enclosing namespace.
+#[test]
+fn test_using_enum_of_a_globally_qualified_name_names_the_global_enumeration() {
+    run_test_expect_fail_with_error(
+        "",
+        NAMESPACE_USING_HDR,
+        quote! {},
+        &["n::First"],
+        &[],
+        "'n::First' is an enumerator a using-enum-declaration brings into its namespace from 'GE'",
+    );
+}
+
+/// `using enum` of an alias names the enumeration the alias denotes, through
+/// an alias of an alias and from another namespace as well.
+#[test]
+fn test_using_enum_of_an_alias_names_the_aliased_enumeration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace al {
+            enum class Colour : uint32_t { Red, Green };
+            using Hue = Colour;
+            typedef Hue Tint;
+        }
+        namespace other {
+            using Shade = al::Colour;
+        }
+        namespace m1 {
+            using enum al::Hue;
+        }
+        namespace m2 {
+            using enum al::Tint;
+        }
+        namespace m3 {
+            using enum other::Shade;
+        }
+    "};
+    for enumerator in ["m1::Red", "m2::Green", "m3::Red"] {
+        run_test_expect_fail_with_error(
+            "",
+            hdr,
+            quote! {},
+            &[enumerator],
+            &[],
+            &format!(
+                "'{enumerator}' is an enumerator a using-enum-declaration brings into its namespace from 'al::Colour'"
+            ),
+        );
+    }
+}
+
+/// `using enum` finds an empty enumeration through an alias, rather than an
+/// enumeration of the same name further out, and stops at an alias template
+/// whose pattern depends on its parameters in the same way; a specialization
+/// of any other alias template names the enumeration the template denotes;
+/// an alias of an unnamed enumeration names the alias written.
+#[test]
+fn test_using_enum_of_an_empty_unnamed_or_alias_template_enumeration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class Wrong : uint32_t { wrong };
+        using E = Wrong;
+        namespace ne {
+            enum class Empty : uint32_t {};
+            using E = Empty;
+            using enum E;
+        }
+        namespace n2 {
+            enum : uint32_t { value };
+            using A = decltype(value);
+            using A2 = A;
+        }
+        namespace n3 {
+            using enum n2::A2;
+        }
+        namespace at {
+            enum class E : uint32_t { Value };
+        }
+        template <class T> using AliasOf = at::E;
+        namespace m4 {
+            using enum AliasOf<int>;
+        }
+        template <bool> using Flag = at::E;
+        namespace m5 {
+            using enum Flag<(1 < 2)>;
+        }
+        enum class Dep : uint32_t { outer };
+        struct Holder {
+            enum class E : uint32_t { inner };
+        };
+        namespace nd {
+            template <class T> using Dep = typename T::E;
+            using enum Dep<Holder>;
+        }
+    "};
+    for unknown in ["ne::wrong", "nd::outer"] {
+        run_test_expect_fail_with_error(
+            "",
+            hdr,
+            quote! {},
+            &[unknown],
+            &[],
+            &format!("DidNotGenerateAnything(\"{unknown}\")"),
+        );
+    }
+    for (enumerator, enumeration) in [
+        ("n3::value", "n2::A2"),
+        ("m4::Value", "at::E"),
+        ("m5::Value", "at::E"),
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            hdr,
+            quote! {},
+            &[enumerator],
+            &[],
+            &format!(
+                "'{enumerator}' is an enumerator a using-enum-declaration brings into its namespace from '{enumeration}'"
+            ),
+        );
+    }
+}
+
+/// Each public using-declaration in a class which brings nothing into it
+/// leaves a note: inherited constructors, an overload set, a data member, a
+/// member type, a static member and an overloaded operator. A single member
+/// function is still imported.
+#[test]
+fn test_using_declarations_which_bring_in_nothing_leave_notes() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct cu_Base {
+            cu_Base() : v(1) {}
+            explicit cu_Base(uint32_t x) : v(x) {}
+            uint32_t over(uint32_t a) const { return a; }
+            uint32_t over(uint32_t a, uint32_t b) const { return a + b; }
+            uint32_t get() const { return v; }
+            typedef uint32_t value_type;
+            static uint32_t make() { return 3; }
+            uint32_t operator()(uint32_t a) const { return a; }
+            uint32_t operator()(uint32_t a, uint32_t b) const { return a * b; }
+        protected:
+            uint32_t prot_m = 2;
+        private:
+            uint32_t v;
+        };
+        struct cu_Derived : public cu_Base {
+            using cu_Base::cu_Base;
+            using cu_Base::over;
+            using cu_Base::prot_m;
+            using cu_Base::value_type;
+            using cu_Base::make;
+            using cu_Base::get;
+            using cu_Base::operator();
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::cu_Derived::new().within_unique_ptr().get(), 1);
+        },
+        directives_from_lists(&["cu_Derived"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "fn cu_Base (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "This class inherits cu_Base's constructors through a using-declaration".to_string(),
+            "fn over (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "brings in cu_Base's member functions of this name, and cu_Base declares more than one"
+                .to_string(),
+            "fn prot_m (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn value_type (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "names a member of cu_Base which is no member function autocxx binds".to_string(),
+            "fn make (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "names a member of cu_Base which autocxx does not bind on this class. That is so for \
+             a static member"
+                .to_string(),
+            "fn operator_call (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
         ])])),
         None,
     );

@@ -25,6 +25,7 @@ use crate::{
         ConvertError, ConvertErrorFromCpp,
     },
     known_types, minisyn,
+    parse_callbacks::UsingBehindName,
     types::{Namespace, QualifiedName},
     vendored_bindgen::callbacks::{EnumCharacterType, EnumRepresentation},
     ParseCallbackResults,
@@ -795,11 +796,48 @@ impl<'a> ParseBindgen<'a> {
                         generate_directive,
                         spelling,
                     ),
-                    None => ConvertErrorFromCpp::DidNotGenerateAnything(generate_directive),
+                    None => self.using_behind_directive(generate_directive),
                 });
             }
         }
         Ok(())
+    }
+
+    /// Why a `generate!` directive which matched nothing did not, where a
+    /// namespace-scope `using` brings its name in from elsewhere.
+    fn using_behind_directive(&self, directive: String) -> ConvertErrorFromCpp {
+        let quoted = |names: &[String]| {
+            names
+                .iter()
+                .map(|name| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        };
+        match self.parse_callback_results.using_behind_name(&directive) {
+            Some(UsingBehindName::Declaration(targets)) => {
+                let instead = if targets.is_empty() {
+                    "the declaration it names".to_string()
+                } else {
+                    quoted(&targets)
+                };
+                ConvertErrorFromCpp::DidNotGenerateUsingDeclared(directive, instead)
+            }
+            Some(UsingBehindName::Enum(enumeration)) => {
+                ConvertErrorFromCpp::DidNotGenerateUsingEnumerator(directive, enumeration)
+            }
+            Some(UsingBehindName::Directive(namespaces)) => {
+                let name = directive.rsplit("::").next().unwrap_or_default();
+                let instead: Vec<String> = namespaces
+                    .iter()
+                    .map(|namespace| format!("{namespace}::{name}"))
+                    .collect();
+                ConvertErrorFromCpp::DidNotGenerateThroughUsingDirective(
+                    directive,
+                    quoted(&instead),
+                )
+            }
+            None => ConvertErrorFromCpp::DidNotGenerateAnything(directive),
+        }
     }
 }
 

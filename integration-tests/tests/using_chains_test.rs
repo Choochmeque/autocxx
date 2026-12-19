@@ -9,7 +9,7 @@
 //! Using-declarations naming a class which took the name by a
 //! using-declaration of its own.
 
-use crate::code_checkers::{make_checks, make_string_absence_finder};
+use crate::code_checkers::{make_checks, make_string_absence_finder, make_string_finder};
 use autocxx_integration_tests::run_test_ex;
 use indoc::indoc;
 use quote::quote;
@@ -102,7 +102,7 @@ fn test_override_inherited_follows_chained_using_declarations() {
 }
 
 /// A class between which brings in the name from two bases passes on no
-/// single member either.
+/// single member either, and the class past it gets a note.
 #[test]
 fn test_chain_through_two_using_declarations_of_one_name_imports_nothing() {
     let hdr = indoc! {"
@@ -130,10 +130,14 @@ fn test_chain_through_two_using_declarations_of_one_name_imports_nothing() {
             generate!("uc_both")
         },
         None,
-        Some(make_checks(vec![make_string_absence_finder(vec![
-            "fn f (".to_string(),
-            "fn f1 (".to_string(),
-        ])])),
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "fn f (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "for a name more than one using-declaration brings in, here or in UcBoth"
+                    .to_string(),
+            ]),
+            make_string_absence_finder(vec!["fn f1 (".to_string()]),
+        ])),
         None,
     );
 }

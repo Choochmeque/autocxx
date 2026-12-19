@@ -239,6 +239,12 @@ pub enum ConvertErrorFromCpp {
     DidNotGenerateAnything(String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. bindgen appends an underscore to the name of a namespace named after a Rust keyword. A directive has to use the name bindgen gave it: if '{0}' is spelled correctly, write '{1}' instead.")]
     DidNotGenerateAnythingUnderKeywordName(String, String),
+    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated: a using-declaration brings that name into its namespace, and declares nothing autocxx generates. Name what it refers to instead: {1}.")]
+    DidNotGenerateUsingDeclared(String, String),
+    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated: '{0}' is an enumerator a using-enum-declaration brings into its namespace from '{1}', which declares nothing autocxx generates. Generate '{1}' instead and use the enumerator through it.")]
+    DidNotGenerateUsingEnumerator(String, String),
+    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. Nothing of that name is declared in its namespace itself, which has a using-directive: that makes another namespace's names visible there and declares nothing autocxx generates. If the name is declared in the nominated namespace, name it there instead: {1}.")]
+    DidNotGenerateThroughUsingDirective(String, String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any usable code being generated, because autocxx couldn't generate bindings for it: {1}")]
     DidNotGenerateAnythingUsable(String, Box<Self>),
     #[error("exception!(\"{0}\") names nothing autocxx found. Name the class or enum as C++ spells it, with its namespaces and any enclosing classes, as in exception!(\"ns::Outer::Error\").")]
@@ -649,6 +655,26 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("{base}'s member of this name is not bound on this class: this class's using-declaration brings it in beside a member function of its own of the name. Beside an own member autocxx calls the base's member on the receiver cast to {base}, so that the class's own members cannot change which one is called. Code outside the class cannot write that cast here: {base} is not a public base reached exactly once, or its member is not public. Bind a C++ function of your own which takes this class and calls the member there.")]
     UsingDeclaredMemberUnreachable {
+        /// The base's C++ spelling.
+        base: String,
+    },
+    #[error("This class inherits {base}'s constructors through a using-declaration, and autocxx binds no constructor that way: only the class's own constructors are bound, the ones it declares and the ones C++ gives it implicitly. Declare the constructors you need in this class, or bind a C++ function of your own which constructs it.")]
+    InheritingConstructors {
+        /// The base's C++ spelling.
+        base: String,
+    },
+    #[error("This class's using-declaration brings in {base}'s member functions of this name, and {base} declares more than one. Which of them a call selects is C++'s overload resolution to decide, so autocxx binds none of them on this class. Call them on a reference to {base} instead, or bind a C++ function of your own which takes this class and calls the one you want.")]
+    UsingDeclaredOverloadSet {
+        /// The base's C++ spelling.
+        base: String,
+    },
+    #[error("This class's using-declaration names a member of {base} which is no member function autocxx binds on this class: a data member, a static member, a member type, an enumerator or a member function template, or a member of a base autocxx did not generate. Use it through {base} instead.")]
+    UsingDeclaredNonFunction {
+        /// The base's C++ spelling.
+        base: String,
+    },
+    #[error("This class's using-declaration names a member of {base} which autocxx does not bind on this class. That is so for a static member, for a member of a base reached more than once and for a name more than one using-declaration brings in, here or in {base}. Use it through {base} instead, or bind a C++ function of your own which takes this class and uses it.")]
+    UsingDeclarationNotFollowed {
         /// The base's C++ spelling.
         base: String,
     },
