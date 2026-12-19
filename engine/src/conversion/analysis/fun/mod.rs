@@ -10279,7 +10279,7 @@ fn template_member_function(
             }
             _ => None,
         },
-        calling_convention: CallingConvention::Default,
+        calling_convention: member.calling_convention.clone(),
         defaulted_parameters: member.defaulted_parameters,
         omitted_argument_form_of: None,
         // By input, the receiver's first.

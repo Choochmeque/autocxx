@@ -215,10 +215,14 @@ pub enum CallingConvention {
 impl CallingConvention {
     /// The convention of the functions of a block bindgen wrote.
     pub fn from_abi(abi: &syn::Abi) -> Self {
-        match abi.name.as_ref().map(syn::LitStr::value) {
-            None => Self::Default,
-            Some(name) if matches!(name.as_str(), "C" | "C-unwind") => Self::Default,
-            Some(name) => Self::Other(name),
+        Self::from_name(abi.name.as_ref().map(syn::LitStr::value).as_deref())
+    }
+
+    /// The convention bindgen names so, as an `extern` block's ABI.
+    pub fn from_name(name: Option<&str>) -> Self {
+        match name {
+            None | Some("C" | "C-unwind") => Self::Default,
+            Some(name) => Self::Other(name.to_string()),
         }
     }
 
