@@ -416,6 +416,10 @@ pub struct SubclassAnalysis {
     /// which is where inherited virtualness is worked out; this pass leaves it
     /// `false`.
     pub(crate) superclass_destructor_virtual: bool,
+    /// The convention the superclass declares its virtual destructor with,
+    /// which the peer's destructor, overriding it, has to repeat. Filled in
+    /// with [`Self::superclass_destructor_virtual`].
+    pub(crate) superclass_destructor_calling_convention: CallingConvention,
     /// A pure virtual method of the superclass which autocxx cannot generate
     /// an override for, if there is one. C++ will not create an object of a
     /// class which leaves a pure virtual method unimplemented, so there is no
@@ -2201,10 +2205,6 @@ impl<'a> FnAnalyzer<'a> {
             })
             .or_else(|| operator_override_refusal(fun))
             .or_else(|| fun.is_final.then_some(ConvertErrorFromCpp::OverrideOfFinal))
-            .or_else(|| {
-                (!fun.calling_convention.is_default())
-                    .then_some(ConvertErrorFromCpp::OverrideWithCallingConvention)
-            })
     }
 
     /// Why, under `ReferencesWrappedAllFunctionsSafe`, no Rust subclass may
@@ -2489,6 +2489,7 @@ impl<'a> FnAnalyzer<'a> {
                             .get(&superclass)
                             .copied(),
                         superclass_destructor_virtual: false,
+                        superclass_destructor_calling_convention: CallingConvention::Default,
                         unoverridable_pure_virtual: self
                             .unoverridable_pure_virtuals
                             .get(&superclass)
@@ -2799,6 +2800,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.unsafe_policy,
                 fun.ref_qualifier,
                 exception_specification,
+                fun.calling_convention.clone(),
                 super_fn_cpp_name
                     .as_ref()
                     .map(QualifiedName::get_final_ident),

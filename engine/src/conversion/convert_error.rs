@@ -330,8 +330,6 @@ pub enum ConvertErrorFromCpp {
     ScalableVectorCallingConvention(String),
     #[error("This function is declared with a calling convention libclang reports only as unexposed ({0}), which autocxx cannot write in the C++ it generates, so it binds no function declared with it.")]
     UnspellableCallingConvention(String),
-    #[error("This method is declared with a calling convention other than the default one, which an override must repeat and the one autocxx generates for a Rust subclass does not. A Rust subclass leaves it to the class declaring it.")]
-    OverrideWithCallingConvention,
     #[error("This method has a parameter pointing or referring to something `volatile`. A Rust subclass would be handed that object through a type without the qualifier, so it leaves the method to the class declaring it.")]
     OverrideTakesVolatile,
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} has its destructor declared final, and C++ lets no class derive from it.", .superclass.to_cpp_name_for_diagnostics())]
