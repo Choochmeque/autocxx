@@ -17,6 +17,7 @@ use crate::builder_modifiers::{make_cpp17_adder, make_cpp20_adder};
 use crate::code_checkers::make_string_finder;
 use autocxx_integration_tests::{
     directives_from_lists, do_run_test, run_test, run_test_ex, run_test_expect_fail_with_error_ex,
+    run_test_expect_fail_with_error_modified,
 };
 use indoc::indoc;
 use quote::quote;
@@ -1870,4 +1871,148 @@ fn test_nodiscard_results_used() {
         }),
     )
     .expect("the bindings should build without dropping a result of their own");
+}
+
+const HIDDEN_HDR: &str = indoc! {"
+    #include <cstdint>
+    #if defined(_WIN32)
+    #define HV_HIDDEN
+    #else
+    #define HV_HIDDEN __attribute__((visibility(\"hidden\")))
+    #endif
+    HV_HIDDEN inline uint32_t hv_inline() { return 1; }
+    HV_HIDDEN uint32_t hv_elsewhere();
+    class HV_HIDDEN hv_Cls {
+    public:
+        hv_Cls() {}
+        uint32_t get() const { return 2; }
+        uint32_t far() const;
+        static inline uint32_t k = 3;
+        static uint32_t far_k;
+        static const uint32_t kc = 8;
+        static thread_local uint32_t tl_far;
+    };
+    HV_HIDDEN extern thread_local uint32_t hv_tl;
+    #if !defined(_WIN32)
+    #pragma GCC visibility push(hidden)
+    #endif
+    inline uint32_t hv_pushed() { return 4; }
+    #if !defined(_WIN32)
+    #pragma GCC visibility pop
+    #endif
+"};
+
+const HIDDEN_CXX: &str = indoc! {"
+    uint32_t hv_elsewhere() { return 5; }
+    uint32_t hv_Cls::far() const { return 6; }
+    uint32_t hv_Cls::far_k = 7;
+    thread_local uint32_t hv_Cls::tl_far = 9;
+    thread_local uint32_t hv_tl = 10;
+"};
+
+const HIDDEN_NOTE: &str = "C++ gives it hidden visibility and declares it without defining it, so only the binary which defines it can link to it";
+
+/// What C++ defines in the header binds whatever its visibility: the inline
+/// function, the class's methods and inline static member, and a function
+/// under `#pragma GCC visibility`. What it only declares hidden is left out
+/// with a note, as nothing outside the binary defining it can link to it.
+/// Windows has no visibility, so there everything binds.
+#[test]
+fn test_hidden_visibility_declarations_under_generate_all() {
+    let rs = if cfg!(windows) {
+        quote! {
+            assert_eq!(ffi::hv_inline(), 1);
+            let c = ffi::hv_Cls::new().within_unique_ptr();
+            assert_eq!(c.get(), 2);
+            assert_eq!(c.far(), 6);
+            assert_eq!(unsafe { ffi::hv_Cls::k() }, 3);
+            assert_eq!(ffi::hv_pushed(), 4);
+            assert_eq!(ffi::hv_elsewhere(), 5);
+            assert_eq!(unsafe { ffi::hv_Cls::far_k() }, 7);
+            assert_eq!(unsafe { *ffi::hv_Cls::tl_far() }, 9);
+            assert_eq!(unsafe { *ffi::hv_tl() }, 10);
+        }
+    } else {
+        quote! {
+            assert_eq!(ffi::hv_inline(), 1);
+            assert_eq!(ffi::hv_Cls::new().within_unique_ptr().get(), 2);
+            assert_eq!(unsafe { ffi::hv_Cls::k() }, 3);
+            assert_eq!(ffi::hv_Cls::kc, 8);
+            assert_eq!(ffi::hv_pushed(), 4);
+        }
+    };
+    let checker = (!cfg!(windows))
+        .then(|| -> autocxx_integration_tests::CodeChecker { Box::new(HiddenNotes) });
+    run_test_ex(
+        HIDDEN_CXX,
+        HIDDEN_HDR,
+        rs,
+        quote! { generate_all!() },
+        make_cpp17_adder(),
+        checker,
+        None,
+    );
+}
+
+/// A note on each of the hidden declarations only declared: `hv_elsewhere`,
+/// `hv_Cls::far`, `hv_Cls::far_k`, `hv_Cls::tl_far` and `hv_tl`.
+struct HiddenNotes;
+
+impl autocxx_integration_tests::CodeCheckerFns for HiddenNotes {
+    fn check_rust(&self, rs: syn::File) -> Result<(), autocxx_integration_tests::TestError> {
+        use quote::ToTokens;
+        let text = rs.to_token_stream().to_string();
+        // Each note is the doc of the item standing in for the declaration:
+        // `pub struct name` or `const fn name`.
+        let noted: Vec<&str> = text
+            .match_indices(HIDDEN_NOTE)
+            .filter_map(|(at, _)| {
+                let after = text.get(at..)?;
+                let item = after.find("struct ").map(|i| i + 7);
+                let function = after.find("fn ").map(|i| i + 3);
+                let start = item.into_iter().chain(function).min()?;
+                after.get(start..)?.split_whitespace().next()
+            })
+            .collect();
+        let missing: Vec<&str> = ["hv_elsewhere", "far", "far_k", "tl_far", "hv_tl"]
+            .into_iter()
+            .filter(|name| !noted.contains(name))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(autocxx_integration_tests::TestError::RsCodeExaminationFail(
+                format!("no hidden-visibility note for {missing:?}, only for {noted:?}"),
+            ))
+        }
+    }
+}
+
+/// A hidden function declared without a definition named by a directive is
+/// refused with the note, rather than bound into a link which fails.
+#[test]
+fn test_hidden_function_defined_elsewhere_is_refused() {
+    if cfg!(windows) {
+        do_run_test(
+            HIDDEN_CXX,
+            HIDDEN_HDR,
+            quote! { assert_eq!(ffi::hv_elsewhere(), 5); },
+            quote! { generate!("hv_elsewhere") },
+            make_cpp17_adder(),
+            None,
+            None,
+            "unsafe_ffi",
+            None,
+        )
+        .expect("Windows has no hidden visibility, so the function binds");
+    } else {
+        run_test_expect_fail_with_error_modified(
+            HIDDEN_CXX,
+            HIDDEN_HDR,
+            quote! {},
+            quote! { generate!("hv_elsewhere") },
+            make_cpp17_adder(),
+            HIDDEN_NOTE,
+        );
+    }
 }

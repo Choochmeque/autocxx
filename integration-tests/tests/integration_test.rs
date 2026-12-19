@@ -20930,36 +20930,39 @@ fn test_map_signature_check_skips_members_sharing_their_name() {
     );
 }
 
-/// A member function with an overload bindgen passes over, off Windows, where
-/// it has hidden visibility: the check is made, and the partial specialization it is
-/// made through does not apply, so the build goes through.
+/// A member function with an overload bindgen never sees, because clang is
+/// told a define the C++ compiler is not: the check is made, and the partial
+/// specialization it is made through does not apply, so the build goes through.
 #[test]
 fn test_map_signature_check_of_a_member_with_an_unparsed_overload_still_builds() {
     let hdr = indoc! {"
         #include <cstdint>
         struct Hidden {
             uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
-            #if defined(__GNUC__) && !defined(_WIN32)
-            __attribute__((visibility(\"hidden\")))
-            #endif
+            #if !defined(AUTOCXX_TEST_BINDGEN_ONLY)
             uint32_t pick(uint32_t x) const { return x; }
+            #endif
         };
     "};
-    run_map_test(
-        &with_map_factories(hdr),
-        &with_factory_names(&["Hidden"]),
-        &quote! {
-            assert_eq!(ffi::Hidden::new().within_unique_ptr().pick(&ffi::make_default()), 2);
-        },
-        &[MAP_INT_INT_TYPEDEF],
-        || {
-            if cfg!(windows) {
-                Vec::new()
-            } else {
-                vec![Box::new(CppLineCount(&["decltype(void(&C::pick))"], 1))]
-            }
-        },
-    );
+    let hdr = with_map_factories(hdr);
+    for force in [false, true] {
+        let mut checks = map_checks_for("std_map_", &[MAP_INT_INT_TYPEDEF]);
+        checks.push(Box::new(CppLineCount(&["decltype(void(&C::pick))"], 1)));
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {
+                assert_eq!(ffi::Hidden::new().within_unique_ptr().pick(&ffi::make_default()), 2);
+            },
+            directives_from_lists(&with_factory_names(&["Hidden"]), &[], None),
+            combine_modifiers(
+                make_bindgen_only_clang_arg_adder(&["-DAUTOCXX_TEST_BINDGEN_ONLY"]),
+                force.then(|| Box::new(ForceWrapperGeneration) as BuilderModifier),
+            ),
+            Some(make_checks(checks)),
+            None,
+        );
+    }
 }
 
 /// The check has teeth: bindgen is told a define the C++ compiler is not, so
