@@ -2767,6 +2767,9 @@ pub struct RustSubclassFnDetails {
     /// derivations of it could disagree, and then Rust would call a C++
     /// function which doesn't exist.
     pub(crate) cpp_super_fn_name: Option<Ident>,
+    /// Whether C++ declares the method `noreturn`, so that C++ calling it
+    /// assumes it never returns: the call aborts should the Rust one return.
+    pub(crate) never_returns: bool,
 }
 
 #[derive(Clone, Debug)]

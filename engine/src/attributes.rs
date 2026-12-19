@@ -130,7 +130,14 @@ pub const POLICY: &[Rule] = &[
     // A pointer parameter stays a raw pointer, which Rust lets be null
     // whatever C++ promises.
     row("nonnull", Ignore, true),
-    row("noreturn", Ignore, true),
+    // `!` returned to Rust by a function or method C++ declares to return
+    // `void`, or, where `throws!` makes it fallible, a `Result` whose success
+    // cannot be built; one declared to return a value keeps it. Read in every
+    // spelling, `[[noreturn]]`, GNU's and `__declspec(noreturn)`.
+    row("noreturn", Carry, true),
+    // Read from bindgen's exception specification, which clang gives a
+    // function `nothrow` marks in either spelling: a subclass's override of
+    // one is `noexcept`.
     row("nothrow", Ignore, true),
     // Read from bindgen's own report of virtual functions.
     row("override", Ignore, true),
@@ -251,6 +258,17 @@ impl AttributeFacts {
                 attribute: attribute.name.clone(),
                 message: attribute.message.clone(),
             })
+    }
+
+    /// Whether C++ says the function never returns, and [`POLICY`] carries
+    /// that into Rust.
+    #[must_use]
+    pub fn never_returns(&self) -> bool {
+        rule("noreturn").action == Carry
+            && self
+                .attributes
+                .iter()
+                .any(|attribute| attribute.name == "noreturn")
     }
 
     /// The `#[deprecated]` the Rust binding carries, with C++'s message,

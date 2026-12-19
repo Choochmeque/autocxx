@@ -2720,6 +2720,13 @@ impl<'a> RsCodeGenerator<'a> {
             Some(unwrap) => parse_quote!( #call.#unwrap() ),
             None => call,
         };
+        // C++ assumes a `noreturn` method never returns, so an override which
+        // does must not hand control back to it.
+        let call: Expr = if details.never_returns {
+            parse_quote! { { #call; ::std::process::abort() } }
+        } else {
+            call
+        };
         RsCodegenResult {
             global_items: vec![parse_quote! {
                 #global_def {

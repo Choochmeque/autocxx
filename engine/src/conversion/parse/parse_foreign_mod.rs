@@ -153,7 +153,7 @@ impl<'a> ParseForeignMod<'a> {
                     ident: unsuffixed_name.into(),
                     doc_attrs: minisynize_vec(doc_attrs),
                     inputs: minisynize_punctuated(item.sig.inputs.clone()),
-                    output: item.sig.output.clone().into(),
+                    output: cpp_return_type(&item.sig.output).into(),
                     vis: item.vis.clone().into(),
                     original_name: self.parse_callback_results.get_fn_original_name(&qn),
                     synthesized_this_type: None,
@@ -350,6 +350,18 @@ fn this_class(
     };
     let class = &class.path.segments.last()?.ident;
     Some(QualifiedName::new(ns, class.clone().into()))
+}
+
+/// The return type C++ declared, where bindgen wrote `-> !` for a `void`
+/// function GNU's spelling of `noreturn` marks: the attribute report carries
+/// `noreturn` in every spelling, and it is decided on there.
+fn cpp_return_type(output: &syn::ReturnType) -> syn::ReturnType {
+    match output {
+        syn::ReturnType::Type(_, ty) if matches!(**ty, syn::Type::Never(_)) => {
+            syn::ReturnType::Default
+        }
+        _ => output.clone(),
+    }
 }
 
 /// Decide how Rust reaches a variable with static storage duration, and if it

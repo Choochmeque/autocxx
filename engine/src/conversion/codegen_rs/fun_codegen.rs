@@ -33,8 +33,8 @@ use crate::{
     conversion::{
         analysis::bridge_type_names::BridgeTypeNames,
         analysis::fun::{
-            function_wrapper::TypeConversionPolicy, ArgumentAnalysis, FnAnalysis, FnKind,
-            MethodKind, RustRenameStrategy, TraitMethodDetails, UnboundedReferenceReturn,
+            function_wrapper::TypeConversionPolicy, returns_never, ArgumentAnalysis, FnAnalysis,
+            FnKind, MethodKind, RustRenameStrategy, TraitMethodDetails, UnboundedReferenceReturn,
         },
         api::UnsafetyNeeded,
     },
@@ -131,6 +131,7 @@ pub(super) fn gen_function(
                 .any(|pd| pd.name.to_token_stream().to_string() == name)
         }))
     });
+    let never_returns = returns_never(&fun, &kind);
     // What C++ documented, then autocxx's own note about the name it had to
     // give this - which only exists where the two names differ.
     let mut doc_attrs = minisynize_vec(fun.doc_attrs);
@@ -160,6 +161,7 @@ pub(super) fn gen_function(
         may_throw,
         exception_slot: exception_slot.as_ref(),
         unbounded_return: unbounded_return.is_some(),
+        never_returns,
     };
     // In rare occasions, we might need to give an explicit lifetime.
     let (lifetime_tokens, params, ret_type) = add_explicit_lifetime_if_necessary(
@@ -414,6 +416,8 @@ struct FnGenerator<'a> {
     /// Whether the returned reference has no input to borrow from. See
     /// `add_explicit_lifetime_if_necessary`.
     unbounded_return: bool,
+    /// Whether the function returns `!`: see `returns_never`.
+    never_returns: bool,
 }
 
 impl<'a> FnGenerator<'a> {
@@ -660,7 +664,26 @@ impl<'a> FnGenerator<'a> {
         // already carried by the `TryNew` the branch above produced, and
         // wrapping that in a `Result` would claim construction had failed
         // before it was attempted.
-        let (call_body, ret_type) = if self.may_throw && !is_placement_return {
+        let (call_body, ret_type) = if self.never_returns && !is_placement_return {
+            // C++ promises the call never returns, and makes returning anyway
+            // undefined; should it return, the process ends rather than Rust
+            // going on past a call it was told cannot finish. Where it may
+            // throw, only the error comes back.
+            let ret_type: ReturnType = if self.may_throw {
+                parse_quote! {
+                    -> ::core::result::Result<::core::convert::Infallible, autocxx::Exception>
+                }
+            } else {
+                parse_quote! { -> ! }
+            };
+            (
+                quote! {
+                    #call_body;
+                    ::std::process::abort()
+                },
+                Cow::Owned(ret_type),
+            )
+        } else if self.may_throw && !is_placement_return {
             // Qualified: the wrapper's module may hold a C++ function named `Ok`.
             // A block where statements come before the call. A call returning
             // `()` is a statement, since `Ok(..)` around it passes a unit
