@@ -1,0 +1,91 @@
+Subject: Report a class which declares a virtual destructor
+
+`Function::parse` makes no function of a class template's destructor, whose
+name clang spells with the template's parameters, `~W<T>`, so nothing bindgen
+reports says a class template's destructor is virtual. A consumer which asks
+whether a class deriving from `W<int>` has a virtual destructor cannot know.
+
+Record on `CompInfo` whether the class declares a virtual destructor, from the
+declaration rather than the parsed function, and report it through an
+additive `ParseCallbacks::denote_virtual_destructor`, beside `denote_abstract`.
+The generated code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 583cedb..87dd770 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -856,6 +856,14 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// to know it cannot.
+     fn denote_abstract(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report that a class or class template declares a virtual destructor.
++    ///
++    /// bindgen generates no function for a class template's destructor, so
++    /// this is the only thing which says that one is virtual, and with it
++    /// the destructor of every class deriving from an instantiation of the
++    /// template.
++    fn denote_virtual_destructor(&self, _id: DiscoveredItemId) {}
++
+     /// Report the members of class template specializations which a class's
+     /// member functions override, each as the specialization and the member
+     /// of the template it was instantiated from.
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 3766372..167b8a7 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3708,6 +3708,10 @@ impl CodeGenerator for CompInfo {
+         if self.is_abstract() {
+             ctx.options().for_each_callback(|cb| cb.denote_abstract(id));
+         }
++        if self.declares_virtual_destructor() {
++            ctx.options()
++                .for_each_callback(|cb| cb.denote_virtual_destructor(id));
++        }
+         if !self.overridden_template_members().is_empty() {
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_overridden_template_members(
+diff --git a/ir/comp.rs b/ir/comp.rs
+index 664674a..d22073e 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1730,6 +1730,9 @@ pub(crate) struct CompInfo {
+     /// member functions override.
+     overridden_template_members: Vec<OverriddenTemplateMember>,
+ 
++    /// Whether the class declares a virtual destructor.
++    declares_virtual_destructor: bool,
++
+     /// The class-key the definition was written with, or the declaration
+     /// where there is no definition.
+     class_key: ClassKey,
+@@ -1910,6 +1913,7 @@ impl CompInfo {
+             is_forward_declaration: false,
+             is_abstract: false,
+             overridden_template_members: Vec::new(),
++            declares_virtual_destructor: false,
+             class_key: match kind {
+                 CompKind::Struct => ClassKey::Struct,
+                 CompKind::Union => ClassKey::Union,
+@@ -2104,6 +2108,11 @@ impl CompInfo {
+         self.is_abstract
+     }
+ 
++    /// Whether this class declares a virtual destructor.
++    pub(crate) fn declares_virtual_destructor(&self) -> bool {
++        self.declares_virtual_destructor
++    }
++
+     /// The members of class template specializations which this class's
+     /// member functions override.
+     pub(crate) fn overridden_template_members(
+@@ -2645,6 +2654,10 @@ impl CompInfo {
+ 
+                     ci.has_destructor |= cur.kind() == CXCursor_Destructor;
+                     ci.has_own_virtual_method |= is_virtual;
++                    // Taken from the declaration: `Function::parse` makes no
++                    // function of a class template's destructor.
++                    ci.declares_virtual_destructor |=
++                        cur.kind() == CXCursor_Destructor && is_virtual;
+ 
+                     // This used to not be here, but then I tried generating
+                     // stylo bindings with this (without path filters), and
