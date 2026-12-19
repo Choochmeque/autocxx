@@ -51,9 +51,11 @@ jobs:
   # Pull requests choose the heavy jobs with labels; every other job always
   # runs.
   #   ci:nightly ci:beta ci:stable ci:macos ci:windows  those legs of `test`
-  #   ci:libclang ci:examples ci:sanitizer ci:thread-sanitizer ci:forced-wrappers
-  #                     test-libclang, examples, sanitizer, thread-sanitizer,
-  #                     force-wrapper-generation
+  #   ci:libclang ci:examples ci:sanitizer ci:thread-sanitizer
+  #                     test-libclang, examples, sanitizer, thread-sanitizer
+  #   ci:forced-wrappers
+  #                     force-wrapper-generation and
+  #                     force-wrapper-generation-nightly
   #   ci:quick          none of them
   #   ci:all            all of them
   # Several labels run the union. Everything runs outside pull requests, for
@@ -75,6 +77,7 @@ jobs:
       sanitizer: ${{ steps.plan.outputs.sanitizer }}
       thread-sanitizer: ${{ steps.plan.outputs.thread-sanitizer }}
       force-wrapper-generation: ${{ steps.plan.outputs.force-wrapper-generation }}
+      force-wrapper-generation-nightly: ${{ steps.plan.outputs.force-wrapper-generation-nightly }}
       test-matrix: ${{ steps.plan.outputs.test-matrix }}
       test-legs: ${{ steps.plan.outputs.test-legs }}
       required-legs: ${{ steps.plan.outputs.required-legs }}
@@ -619,6 +622,42 @@ jobs:
       - if: steps.upload.outcome == 'failure'
         run: echo "::warning title=Coverage ($COVERAGE_FLAG)::The upload to Codecov failed."
 
+  # The reference-wrapper tests need nightly and return early on any other
+  # channel, so the stable job above does not run them and the nightly `test`
+  # leg runs them without forced wrappers.
+  force-wrapper-generation-nightly:
+    name: Test reference wrappers forcing wrapper generation
+    needs: [plan]
+    if: needs.plan.outputs.force-wrapper-generation-nightly == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      # rustfmt as in the `sanitizer` job.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The tests decide with rustversion::cfg!(nightly), from the channel of
+      # the rustc cargo runs.
+      - name: Check the toolchain is nightly
+        run: |
+          rustc --version
+          rustc --version | grep -q -e '-nightly' || { echo "::error::rustc is not a nightly toolchain"; exit 1; }
+      - name: Reference-wrapper tests generating all possible shims
+        shell: bash
+        env:
+          AUTOCXX_FORCE_WRAPPER_GENERATION: 1
+        # A filter that matches nothing passes too.
+        run: |
+          set -o pipefail
+          cargo test -p autocxx-integration-tests --test integration_tests -- cpprefs | tee "$RUNNER_TEMP/cpprefs.log"
+          grep -q -E '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/cpprefs.log" ||
+            { echo "::error::No reference-wrapper test ran"; exit 1; }
+
   # Clippy check
   clippy:
     name: Clippy
@@ -770,6 +809,7 @@ jobs:
       - miri
       - thread-sanitizer
       - force-wrapper-generation
+      - force-wrapper-generation-nightly
       - clippy
       - outdated
       - fmt
