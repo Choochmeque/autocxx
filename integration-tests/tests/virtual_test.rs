@@ -503,3 +503,120 @@ fn test_subclass_of_class_redeclaring_instantiation_pure_virtual() {
         }),
     );
 }
+
+/// A pure virtual inherited from a class template instantiation is settled
+/// only by a function which overrides it: one of the same name, constness and
+/// number of parameters but other parameter types leaves the class abstract.
+/// Two overloads overridden and an override declared private are told apart
+/// the same way. A base which is an instantiation of a partial
+/// specialization, whose members are not read, leaves a class abstract or
+/// not as C++ takes it to be.
+#[test]
+fn test_instantiation_pure_virtual_settled_only_by_its_override() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct OpBase {
+            virtual ~OpBase() {}
+            virtual void take(T) = 0;
+        };
+        struct OpWrong : OpBase<int32_t> {
+            OpWrong() {}
+            using OpBase<int32_t>::take;
+            virtual void take(double) {}
+            int32_t own() const { return 1; }
+        };
+        template <class T> struct OpTwo {
+            virtual ~OpTwo() {}
+            virtual void take(T) = 0;
+            virtual void take(double) = 0;
+        };
+        struct OpBoth : OpTwo<int32_t> {
+            OpBoth() {}
+            void take(int32_t) override {}
+            void take(double) override {}
+            int32_t own() const { return 2; }
+        };
+        struct OpPrivate : OpBase<int32_t> {
+            OpPrivate() {}
+            int32_t own() const { return 3; }
+        private:
+            void take(int32_t) override {}
+        };
+        template <class T> struct OpPartial {};
+        template <class T> struct OpPartial<T*> {
+            virtual ~OpPartial() {}
+            virtual void take(T*) = 0;
+        };
+        struct OpPartialLeft : OpPartial<int32_t*> {
+            OpPartialLeft() {}
+            int32_t own() const { return 4; }
+        };
+        template <class T> struct OpPlain {};
+        template <class T> struct OpPlain<T*> {
+            int32_t held = 5;
+        };
+        struct OpPlainPartial : OpPlain<int32_t*> {
+            OpPlainPartial() {}
+            int32_t own() const { return held; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::OpBoth::new().within_unique_ptr().own(), 2);
+            assert_eq!(ffi::OpPrivate::new().within_unique_ptr().own(), 3);
+            assert_eq!(ffi::OpPlainPartial::new().within_unique_ptr().own(), 5);
+        },
+        quote! {
+            generate!("OpWrong")
+            generate!("OpBoth")
+            generate!("OpPrivate")
+            generate!("OpPartialLeft")
+            generate!("OpPlainPartial")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "It inherits the pure virtual function `take` from `OpBase<int>`".to_string(),
+            "it does not read the members of `OpPartial<int *>`".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A subclass of a class C++ takes to be abstract through a base whose
+/// members autocxx does not read is refused, naming that base.
+#[test]
+fn test_subclass_of_class_abstract_through_unread_base_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct UrBase {};
+        template <class T> struct UrBase<T*> {
+            virtual ~UrBase() {}
+            virtual void take(T*) = 0;
+        };
+        struct UrDerived : UrBase<int32_t*> {
+            UrDerived() {}
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("UrDerived")
+            subclass!("UrDerived", UrSub)
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct UrSub;
+            impl ffi::UrDerived_methods for UrSub {}
+        }),
+        &[
+            "SubclassOfClassAbstractThroughUnreadBases",
+            "C++ takes its superclass UrDerived to be abstract through `UrBase<int *>`",
+        ],
+    );
+}
