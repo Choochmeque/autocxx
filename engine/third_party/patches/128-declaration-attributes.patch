@@ -1,0 +1,1492 @@
+Subject: Report the attributes and availability of every declaration through `ParseCallbacks`
+
+Most of what C++ writes on a declaration reaches nothing bindgen hands a
+consumer. `[[noreturn]]`, `[[nodiscard("why")]]`, `[[clang::lifetimebound]]`,
+`enable_if`, `pass_object_size`, `[[no_unique_address]]` and the rest arrive as
+attribute cursors, most of them `CXCursor_UnexposedAttr`, and are dropped; an
+`unavailable` declaration is bound like any other and the first thing to say
+so is a compiler error in code which names it. None of it is in a mangled name
+and little of it in the generated Rust, so a consumer emitting code of its own
+- C++ which takes a function's address, Rust which wants `#[must_use]` or a
+`!` return type - has no way to learn of it.
+
+`denote_attributes` reports, for every item bindgen announces through
+`denote_cpp_name` (functions, methods, constructors, classes, unions, enums,
+typedefs, variables, static data members, namespaces), the declaration's
+availability and every attribute on it and on its parameters, each with its
+name, scope, arguments and the part of the declaration it is written on.
+`denote_enumerator_attributes` does the same for enumerators, and
+`DataMemberInfo::attributes`, `TemplateMemberFunctionInfo::attributes` and the
+overload-set reports' `facts` for data members, class template members and
+every declaration of a function name.
+
+Availability comes from `clang_getCursorAvailability` with the message from
+`clang_getCursorPlatformAvailability`, which also see attributes a macro
+wrote; an attribute cursor does not exist for those. A deleted function, which
+libclang also calls not available, is not reported unavailable: only an
+attribute for every platform or for the target makes it so. Attribute names
+are read from the attribute's tokens, scope and `__x__` spelling taken off;
+the kinds libclang exposes keep the name they stand for where the tokens are a
+macro's. GNU `noreturn` is folded into the function type and has no cursor at
+all, so the type's spelling is read for it, as bindgen already does to emit
+`!`.
+
+libclang answers for one declaration at a time: an attribute on a forward
+declaration or on an out-of-line definition is invisible from the others. One
+walk of the translation unit, the first time anything asks, indexes what each
+declaration carries by USR, and what is reported is the union over every
+declaration of the entity - and, for a member of a template specialization,
+over the template's member too.
+
+Purely additive: no generated code changes.
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -459,6 +459,40 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report what C++ wrote on a declaration: whether it is deprecated or
++    /// unavailable, and the attributes on it and on its parameters.
++    ///
++    /// Called for every item bindgen reports through `denote_cpp_name` - a
++    /// function, method or constructor, a struct, class or union, an enum, a
++    /// typedef or alias, a variable or static data member, a namespace - which
++    /// carries anything at all. Nothing here reaches the generated Rust, and
++    /// most of it is encoded in no mangled name, so a consumer which emits
++    /// code of its own has no other way to learn that a function never
++    /// returns, that its result must not be discarded, that its address may
++    /// not be taken, or that naming it is an error.
++    ///
++    /// libclang answers for one declaration at a time; what is reported here
++    /// is gathered over every declaration of the entity in the translation
++    /// unit, and for a member of a class template specialization over the
++    /// template's member as well.
++    fn denote_attributes(
++        &self,
++        _id: DiscoveredItemId,
++        _attributes: &AttributeFacts,
++    ) {
++    }
++
++    /// Report what C++ wrote on one enumerator of an enum bindgen reported,
++    /// as [`ParseCallbacks::denote_attributes`] does for an item. `name` is
++    /// the enumerator's name as C++ spells it.
++    fn denote_enumerator_attributes(
++        &self,
++        _parent: DiscoveredItemId,
++        _name: &str,
++        _attributes: &AttributeFacts,
++    ) {
++    }
++
+     /// Report one member function of a class template, which bindgen
+     /// generates nothing at all for.
+     ///
+@@ -1368,6 +1402,199 @@ pub struct DataMemberInfo<'a> {
+     /// `None` where clang gave no offset, which it does not for a member of a
+     /// class it could not lay out.
+     pub offset: Option<usize>,
++
++    /// What C++ wrote on the member, as [`ParseCallbacks::denote_attributes`]
++    /// reports for an item. `None` where it wrote nothing.
++    pub attributes: Option<&'a AttributeFacts>,
++}
++
++/// Whether C++ lets a declaration be named, and what it said when it does not
++/// or would rather it were not.
++///
++/// What `clang_getCursorAvailability` answers, with the message
++/// `clang_getCursorPlatformAvailability` carries. Both see an attribute a
++/// macro wrote, which no attribute cursor does.
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum Availability {
++    /// Nothing restricts naming it.
++    #[default]
++    Available,
++    /// `[[deprecated]]`, `__attribute__((deprecated))`,
++    /// `__declspec(deprecated)` or an `availability` attribute deprecating it
++    /// for the target: naming it warns.
++    Deprecated {
++        /// The message the attribute was written with.
++        message: Option<String>,
++    },
++    /// `__attribute__((unavailable))`, `= delete` aside, or an `availability`
++    /// attribute making it unavailable for the target: naming it is an error.
++    Unavailable {
++        /// The message the attribute was written with.
++        message: Option<String>,
++    },
++}
++
++/// Which part of a declaration an attribute is written on.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum AttributeTarget {
++    /// The declaration itself. An attribute written after a member function's
++    /// parameter list - `[[clang::lifetimebound]]` there applies to `this` -
++    /// lands here too.
++    Declaration,
++    /// The parameter at this index, an implicit `this` not counted.
++    Parameter(usize),
++}
++
++/// One attribute written on a declaration.
++#[derive(Debug, Clone, PartialEq, Eq)]
++#[non_exhaustive]
++pub struct CppAttribute {
++    /// The attribute's name without its scope and without the `__` GNU
++    /// spellings may wrap it in: `noreturn` for `[[noreturn]]`,
++    /// `__attribute__((__noreturn__))` and `[[gnu::noreturn]]` alike. Empty
++    /// where nothing names it, which is so for one a macro wrote.
++    pub name: String,
++    /// The scope it was written with, `gnu` in `[[gnu::noreturn]]`.
++    pub scope: Option<String>,
++    /// The arguments, each one's tokens joined by single spaces: `"msg"` for
++    /// `[[nodiscard("msg")]]`, `x > 0` and `"positive"` for
++    /// `enable_if(x > 0, "positive")`.
++    pub arguments: Vec<String>,
++    /// What it is written on.
++    pub target: AttributeTarget,
++}
++
++impl CppAttribute {
++    /// The text of the string literal argument at `index`, with adjacent
++    /// literals joined and escapes undone, a numeric one standing for a byte
++    /// of UTF-8; `None` where that argument is not a string literal.
++    pub fn string_argument(&self, index: usize) -> Option<String> {
++        let mut chars = self.arguments.get(index)?.chars().peekable();
++        let mut bytes = Vec::new();
++        while let Some(open) = chars.next() {
++            if open.is_whitespace() {
++                continue;
++            }
++            if open != '"' {
++                return None;
++            }
++            loop {
++                match chars.next()? {
++                    '"' => break,
++                    '\\' => unescape(&mut chars, &mut bytes)?,
++                    c => push_char(&mut bytes, c),
++                }
++            }
++        }
++        Some(String::from_utf8_lossy(&bytes).into_owned())
++    }
++}
++
++/// Append `c` to `bytes` as UTF-8.
++fn push_char(bytes: &mut Vec<u8>, c: char) {
++    bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
++}
++
++/// Append what a C++ escape sequence stands for to `bytes`, read from just
++/// after its backslash; `None` for one out of range.
++fn unescape(
++    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
++    bytes: &mut Vec<u8>,
++) -> Option<()> {
++    let simple = match chars.next()? {
++        'n' => '\n',
++        't' => '\t',
++        'r' => '\r',
++        'a' => '\u{7}',
++        'b' => '\u{8}',
++        'f' => '\u{c}',
++        'v' => '\u{b}',
++        'x' => {
++            bytes.push(u8::try_from(escaped_number(chars, 16, 0, usize::MAX)?).ok()?);
++            return Some(());
++        }
++        c @ '0'..='7' => {
++            let value = escaped_number(chars, 8, c.to_digit(8)?, 2)?;
++            bytes.push(u8::try_from(value).ok()?);
++            return Some(());
++        }
++        'u' => char::from_u32(escaped_number(chars, 16, 0, 4)?)?,
++        'U' => char::from_u32(escaped_number(chars, 16, 0, 8)?)?,
++        other => other,
++    };
++    push_char(bytes, simple);
++    Some(())
++}
++
++/// The value of a numeric escape: `first`, then at most `most` more digits
++/// in `radix`.
++fn escaped_number(
++    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
++    radix: u32,
++    first: u32,
++    most: usize,
++) -> Option<u32> {
++    let mut value = first;
++    for _ in 0..most {
++        let Some(digit) = chars.peek().and_then(|c| c.to_digit(radix)) else {
++            break;
++        };
++        chars.next();
++        value = value.checked_mul(radix)?.checked_add(digit)?;
++    }
++    Some(value)
++}
++
++/// What C++ wrote on a declaration, as
++/// [`ParseCallbacks::denote_attributes`] reports it.
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++#[non_exhaustive]
++pub struct AttributeFacts {
++    /// Whether it may be named.
++    pub availability: Availability,
++    /// Every attribute written on it and on its parameters, over all its
++    /// declarations, each once. A GNU `noreturn` libclang folds into the
++    /// function's type, where no cursor shows it, is listed too.
++    pub attributes: Vec<CppAttribute>,
++}
++
++impl AttributeFacts {
++    /// Whether nothing was written at all.
++    pub fn is_empty(&self) -> bool {
++        self.availability == Availability::Available &&
++            self.attributes.is_empty()
++    }
++
++    /// Add what another declaration of the same entity says: an unavailable
++    /// declaration outranks a deprecated one, which outranks one with no
++    /// restriction, and attributes already listed are not listed again.
++    pub(crate) fn merge(&mut self, other: &Self) {
++        let rank = |availability: &Availability| match availability {
++            Availability::Available => 0,
++            Availability::Deprecated { .. } => 1,
++            Availability::Unavailable { .. } => 2,
++        };
++        let message = |availability: &Availability| match availability {
++            Availability::Deprecated { message } |
++            Availability::Unavailable { message } => message.is_some(),
++            _ => false,
++        };
++        // Of equal rank, one with a message over one without.
++        if rank(&other.availability) > rank(&self.availability) ||
++            (rank(&other.availability) == rank(&self.availability) &&
++                message(&other.availability) &&
++                !message(&self.availability))
++        {
++            self.availability = other.availability.clone();
++        }
++        for attribute in &other.attributes {
++            if !self.attributes.contains(attribute) {
++                self.attributes.push(attribute.clone());
++            }
++        }
++    }
+ }
+ 
+ /// What [`ParseCallbacks::denote_static_data_member`] reports about one static
+@@ -1486,6 +1713,10 @@ pub struct TemplateMemberFunctionInfo<'a> {
+     /// generate.
+     pub deprecation: Option<&'a Deprecation>,
+ 
++    /// What C++ wrote on the member, as [`ParseCallbacks::denote_attributes`]
++    /// reports for one bindgen did generate.
++    pub attributes: Option<&'a AttributeFacts>,
++
+     /// The ref-qualifier C++ declared the member with, as
+     /// [`ParseCallbacks::denote_ref_qualifier`] reports for one bindgen did
+     /// generate. A class may declare both qualifications of one name, and
+@@ -2059,6 +2290,11 @@ pub struct NamespaceScopeOverloadSetMemberInfo<'a> {
+     /// Always empty for a using-declaration.
+     pub attributes: &'a [String],
+ 
++    /// What C++ wrote on the declaration, gathered over its redeclarations,
++    /// as [`ParseCallbacks::denote_attributes`] reports it. Empty for a
++    /// using-declaration.
++    pub facts: &'a AttributeFacts,
++
+     /// Whether a declaration of it is `consteval`, an immediate function
+     /// whose address may be taken only in a constant expression. Always
+     /// `false` for a using-declaration.
+@@ -2077,6 +2313,10 @@ pub struct MemberOverloadSetMemberInfo<'a> {
+     /// as [`NamespaceScopeOverloadSetMemberInfo::attributes`] gives them.
+     pub attributes: &'a [String],
+ 
++    /// What C++ wrote on the declaration, as
++    /// [`ParseCallbacks::denote_attributes`] reports it.
++    pub facts: &'a AttributeFacts,
++
+     /// Whether it is `consteval`, as
+     /// [`NamespaceScopeOverloadSetMemberInfo::is_consteval`] says.
+     pub is_consteval: bool,
+--- a/clang.rs
++++ b/clang.rs
+@@ -4,6 +4,9 @@
+ #![allow(non_upper_case_globals, dead_code)]
+ #![deny(clippy::missing_docs_in_private_items)]
+ 
++use crate::callbacks::{
++    AttributeFacts, AttributeTarget, Availability, CppAttribute,
++};
+ use crate::ir::context::BindgenContext;
+ use crate::ir::function::Deprecation;
+ use clang_sys::*;
+@@ -1418,6 +1421,327 @@ impl Cursor {
+         ))
+     }
+ 
++    /// What C++ wrote on this declaration alone: its availability and the
++    /// attributes on it and, for a function, on its parameters.
++    ///
++    /// libclang answers each of these for the one declaration it is asked
++    /// about, so [`BindgenContext::attribute_facts`] gathers them over every
++    /// declaration of the entity.
++    pub(crate) fn own_attribute_facts(&self) -> AttributeFacts {
++        let mut facts = AttributeFacts {
++            availability: self.availability(),
++            attributes: Vec::new(),
++        };
++        let mut parameter = 0;
++        self.visit(|child| {
++            if unsafe { clang_isAttribute(child.kind()) } != 0 {
++                facts
++                    .attributes
++                    .push(child.attribute(AttributeTarget::Declaration));
++            } else if child.kind() == CXCursor_ParmDecl {
++                let target = AttributeTarget::Parameter(parameter);
++                parameter += 1;
++                child.visit(|attribute| {
++                    if unsafe { clang_isAttribute(attribute.kind()) } != 0 {
++                        facts.attributes.push(attribute.attribute(target));
++                    }
++                    CXChildVisit_Continue
++                });
++            }
++            CXChildVisit_Continue
++        });
++        // A GNU `noreturn`, however spelled, is folded into the function's
++        // type and shows no attribute cursor; the type's spelling still has
++        // it outside any parentheses.
++        let is_function = matches!(
++            self.kind(),
++            CXCursor_FunctionDecl |
++                CXCursor_CXXMethod |
++                CXCursor_FunctionTemplate |
++                CXCursor_ConversionFunction
++        );
++        if is_function && type_spelling_is_noreturn(&self.cur_type().spelling()) {
++            let noreturn = CppAttribute {
++                name: "noreturn".to_owned(),
++                scope: None,
++                arguments: Vec::new(),
++                target: AttributeTarget::Declaration,
++            };
++            if !facts.attributes.iter().any(|a| a.name == noreturn.name) {
++                facts.attributes.push(noreturn);
++            }
++        }
++        facts
++    }
++
++    /// Whether this declaration may be named, and the message the attribute
++    /// restricting it was written with.
++    ///
++    /// `clang_getCursorAvailability` also answers "not available" for a
++    /// deleted function, which no attribute made so: an unavailable
++    /// declaration is one an attribute marks unavailable for every platform
++    /// or for the one being compiled for.
++    fn availability(&self) -> Availability {
++        const MAX_PLATFORMS: usize = 16;
++        let kind = unsafe { clang_getCursorAvailability(self.x) };
++        if kind != CXAvailability_Deprecated &&
++            kind != CXAvailability_NotAvailable
++        {
++            return Availability::Available;
++        }
++        let empty = || CXString {
++            data: ptr::null(),
++            private_flags: 0,
++        };
++        let mut always_deprecated = 0;
++        let mut always_unavailable = 0;
++        let mut deprecated_message = empty();
++        let mut unavailable_message = empty();
++        // SAFETY: a zeroed `CXPlatformAvailability` is a valid value - null
++        // strings and zero versions - and clang writes at most
++        // `MAX_PLATFORMS` of them.
++        let mut platforms: [CXPlatformAvailability; MAX_PLATFORMS] =
++            unsafe { mem::zeroed() };
++        let count = unsafe {
++            clang_getCursorPlatformAvailability(
++                self.x,
++                &mut always_deprecated,
++                &mut deprecated_message,
++                &mut always_unavailable,
++                &mut unavailable_message,
++                platforms.as_mut_ptr(),
++                MAX_PLATFORMS as c_int,
++            )
++        };
++        let written = usize::try_from(count).unwrap_or(0).min(MAX_PLATFORMS);
++        let target = self.availability_platforms();
++        // Each entry's rank - its platform's place among the target's names,
++        // after them where it is none of them - whether it makes the
++        // declaration unavailable or deprecated, and its message.
++        let mut entries = Vec::with_capacity(written);
++        for platform in &mut platforms[..written] {
++            let name = cxstring_to_string_leaky(platform.Platform);
++            let rank = target
++                .iter()
++                .position(|known| *known == name)
++                .unwrap_or(target.len());
++            entries.push((
++                rank,
++                platform.Unavailable != 0 || platform.Obsoleted.Major >= 0,
++                platform.Deprecated.Major >= 0,
++                cxstring_to_string_leaky(platform.Message),
++            ));
++            unsafe { clang_disposeCXPlatformAvailability(platform) };
++        }
++        // The message of the entry for the target which makes the declaration
++        // what clang says it is; failing one, that of another entry which
++        // does, such as an app extension's.
++        let best = |unavailable: bool| {
++            entries
++                .iter()
++                .filter(|entry| if unavailable { entry.1 } else { entry.2 })
++                .min_by_key(|entry| entry.0)
++                .map(|entry| entry.3.clone())
++        };
++        let deprecated_message = cxstring_into_string(deprecated_message);
++        let unavailable_message = cxstring_into_string(unavailable_message);
++        let message = |text: String| (!text.is_empty()).then_some(text);
++        if kind == CXAvailability_NotAvailable {
++            if always_unavailable != 0 {
++                return Availability::Unavailable {
++                    message: message(unavailable_message),
++                };
++            }
++            return best(true).map_or(Availability::Available, |text| {
++                Availability::Unavailable {
++                    message: message(text),
++                }
++            });
++        }
++        let text = if always_deprecated != 0 {
++            deprecated_message
++        } else {
++            best(false).unwrap_or_default()
++        };
++        Availability::Deprecated {
++            message: message(text),
++        }
++    }
++
++    /// The names `availability` attributes give the platform this
++    /// translation unit targets, the one clang prefers first; empty where it
++    /// is none of Apple's, whose names alone are known here.
++    fn availability_platforms(&self) -> &'static [&'static str] {
++        let triple = unsafe {
++            let info = clang_getTranslationUnitTargetInfo(
++                clang_Cursor_getTranslationUnit(self.x),
++            );
++            let triple = cxstring_into_string(clang_TargetInfo_getTriple(info));
++            clang_TargetInfo_dispose(info);
++            triple
++        };
++        let os = triple.split('-').nth(2).unwrap_or_default();
++        if triple.ends_with("-macabi") {
++            &["maccatalyst", "ios"]
++        } else if os.starts_with("macos") || os.starts_with("darwin") {
++            &["macos", "macosx"]
++        } else if os.starts_with("ios") {
++            &["ios"]
++        } else if os.starts_with("tvos") {
++            &["tvos"]
++        } else if os.starts_with("watchos") {
++            &["watchos"]
++        } else if os.starts_with("xros") || os.starts_with("visionos") {
++            &["xros", "visionos"]
++        } else if os.starts_with("driverkit") {
++            &["driverkit"]
++        } else {
++            &[]
++        }
++    }
++
++    /// Read this cursor's tokens, comments left out, with `read`, which
++    /// answers what it read and whether it read to the end of it; from the
++    /// token at the cursor's location where `from_location`.
++    ///
++    /// The extent libclang gives what a macro wrote starts in the macro's
++    /// definition and ends where the macro was used, so tokenizing all of it
++    /// reads the file between the two, once for every use. Where both ends
++    /// are in one file, `read` is given the tokens of the first
++    /// `FIRST_RUN` bytes, then of twice as many while it reads to the end of
++    /// them, and all of them once a run would reach the extent's end. A run
++    /// stops before the token reaching its last byte, which may be cut short.
++    fn read_tokens<T>(
++        &self,
++        from_location: bool,
++        mut read: impl FnMut(&[ClangToken]) -> (T, bool),
++    ) -> T {
++        const FIRST_RUN: c_uint = 256;
++        if let Some((file, start, end)) = self.token_span(from_location) {
++            let tu = unsafe { clang_Cursor_getTranslationUnit(self.x) };
++            // SAFETY: every offset asked for is within `file`, between
++            // `start` and `end`.
++            let range = |from, to| unsafe {
++                clang_getRange(
++                    clang_getLocationForOffset(tu, file, from),
++                    clang_getLocationForOffset(tu, file, to),
++                )
++            };
++            let mut length = FIRST_RUN;
++            while end - start > length {
++                let limit = start + length;
++                let tokens = RawTokens::in_range(self, range(start, limit));
++                let run: Vec<ClangToken> = tokens
++                    .iter()
++                    .take_while(|token| unsafe {
++                        file_location(clang_getRangeEnd(token.extent)).1 < limit
++                    })
++                    .filter(|token| token.kind != CXToken_Comment)
++                    .collect();
++                let (value, complete) = read(&run);
++                if complete {
++                    return value;
++                }
++                length = length.saturating_mul(2);
++            }
++            if from_location {
++                let tokens = RawTokens::in_range(self, range(start, end));
++                let all: Vec<ClangToken> = tokens
++                    .iter()
++                    .filter(|token| token.kind != CXToken_Comment)
++                    .collect();
++                return read(&all).0;
++            }
++        }
++        let all: Vec<ClangToken> = self
++            .tokens()
++            .iter()
++            .filter(|token| token.kind != CXToken_Comment)
++            .collect();
++        read(&all).0
++    }
++
++    /// The file this cursor's extent is tokenized from, and the offsets in it
++    /// where the tokens start - the cursor's location instead where
++    /// `from_location` - and end; `None` unless the extent tokenizes as the
++    /// text between two offsets of the file `clang_getLocationForOffset`
++    /// numbers.
++    fn token_span(
++        &self,
++        from_location: bool,
++    ) -> Option<(CXFile, c_uint, c_uint)> {
++        // SAFETY: the locations, ranges and tokens are libclang's own for this
++        // cursor's translation unit, which outlives every cursor bindgen holds.
++        unsafe {
++            let tu = clang_Cursor_getTranslationUnit(self.x);
++            let extent = clang_getCursorExtent(self.x);
++            let finish = clang_getRangeEnd(extent);
++            // Tokenizing starts where the extent's start is spelled, which for
++            // what a macro wrote is in the macro's definition.
++            let first = clang_getRangeStart(extent);
++            let begin = clang_getRangeStart(
++                RawTokens::in_range(self, clang_getRange(first, first))
++                    .iter()
++                    .next()?
++                    .extent,
++            );
++            let (file, mut start) = file_location(begin);
++            let (end_file, end) = file_location(finish);
++            if file.is_null() ||
++                end_file.is_null() ||
++                clang_File_isEqual(file, end_file) == 0 ||
++                start > end ||
++                clang_equalLocations(
++                    begin,
++                    clang_getLocationForOffset(tu, file, start),
++                ) == 0 ||
++                clang_equalLocations(
++                    finish,
++                    clang_getLocationForOffset(tu, file, end),
++                ) == 0
++            {
++                return None;
++            }
++            if from_location {
++                let (name_file, name) =
++                    expansion_location(clang_getCursorLocation(self.x));
++                if name_file.is_null() ||
++                    clang_File_isEqual(file, name_file) == 0 ||
++                    name < start ||
++                    name > end
++                {
++                    return None;
++                }
++                start = name;
++            }
++            Some((file, start, end))
++        }
++    }
++
++    /// The attribute this cursor is, written on `target`.
++    fn attribute(&self, target: AttributeTarget) -> CppAttribute {
++        let mut attribute = self.read_tokens(false, |tokens| {
++            let spellings: Vec<String> = tokens
++                .iter()
++                .map(|token| {
++                    String::from_utf8_lossy(token.spelling()).into_owned()
++                })
++                .collect();
++            let mut attribute = CppAttribute {
++                name: String::new(),
++                scope: None,
++                arguments: Vec::new(),
++                target,
++            };
++            let complete = read_attribute_tokens(&spellings, &mut attribute);
++            (attribute, complete)
++        });
++        if attribute.name.is_empty() {
++            attribute.name = exposed_attribute_name(self.kind()).to_owned();
++        }
++        attribute
++    }
++
+     /// The exception specification this cursor's referent was declared with.
+     ///
+     /// Only a function declaration answers usefully; libclang reports an
+@@ -1554,9 +1878,13 @@ pub(crate) struct RawTokens<'a> {
+ 
+ impl<'a> RawTokens<'a> {
+     fn new(cursor: &'a Cursor) -> Self {
++        Self::in_range(cursor, cursor.extent())
++    }
++
++    /// The tokens of `range`, in `cursor`'s translation unit.
++    fn in_range(cursor: &'a Cursor, range: CXSourceRange) -> Self {
+         let mut tokens = ptr::null_mut();
+         let mut token_count = 0;
+-        let range = cursor.extent();
+         let tu = unsafe { clang_Cursor_getTranslationUnit(cursor.x) };
+         unsafe { clang_tokenize(tu, range, &mut tokens, &mut token_count) };
+         Self {
+@@ -2360,6 +2688,21 @@ unsafe fn expansion_location(location: CXSourceLocation) -> (CXFile, c_uint) {
+     (file, offset)
+ }
+ 
++/// The file and byte offset `clang_getFileLocation` gives a source location:
++/// for a token's, where its text is.
++unsafe fn file_location(location: CXSourceLocation) -> (CXFile, c_uint) {
++    let mut file = ptr::null_mut();
++    let (mut line, mut column, mut offset) = (0, 0, 0);
++    clang_getFileLocation(
++        location,
++        &mut file,
++        &mut line,
++        &mut column,
++        &mut offset,
++    );
++    (file, offset)
++}
++
+ impl fmt::Display for SourceLocation {
+     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+         let (file, line, col, _) = self.location();
+@@ -2505,6 +2848,363 @@ fn cxstring_into_string(s: CXString) -> String {
+     ret
+ }
+ 
++/// The name an attribute libclang exposes as a cursor kind of its own goes
++/// by, for one whose tokens cannot be read; empty for any other kind.
++fn exposed_attribute_name(kind: CXCursorKind) -> &'static str {
++    match kind {
++        CXCursor_VisibilityAttr => "visibility",
++        CXCursor_DLLImport => "dllimport",
++        CXCursor_DLLExport => "dllexport",
++        CXCursor_WarnUnusedResultAttr => "warn_unused_result",
++        CXCursor_WarnUnusedAttr => "warn_unused",
++        CXCursor_PureAttr => "pure",
++        CXCursor_ConstAttr => "const",
++        CXCursor_PackedAttr => "packed",
++        CXCursor_AlignedAttr => "aligned",
++        CXCursor_CXXFinalAttr => "final",
++        CXCursor_CXXOverrideAttr => "override",
++        CXCursor_AnnotateAttr => "annotate",
++        _ => "",
++    }
++}
++
++/// Fill in `attribute`'s name, scope and arguments from the tokens of its
++/// extent: `clang :: lifetimebound`, `nodiscard ( "why" )`,
++/// `enable_if ( x > 0 , "positive" )`. Read from the front and no further
++/// than the arguments close: the extent libclang gives an attribute a macro
++/// wrote starts at the attribute in the macro's definition and ends anywhere.
++/// GNU's `__x__` spelling and C's `_Noreturn` keyword are read as the names
++/// they stand for. Whether the attribute ended before `tokens` did.
++fn read_attribute_tokens(
++    tokens: &[String],
++    attribute: &mut CppAttribute,
++) -> bool {
++    let mut read = 0;
++    let mut next = || {
++        read += 1;
++        tokens.get(read - 1)
++    };
++    read_attribute(&mut next, attribute);
++    read <= tokens.len()
++}
++
++/// [`read_attribute_tokens`], taking each token from `next`.
++fn read_attribute<'a>(
++    next: &mut impl FnMut() -> Option<&'a String>,
++    attribute: &mut CppAttribute,
++) {
++    let is_identifier =
++        |t: &String| t.starts_with(|c: char| c.is_alphabetic() || c == '_');
++    let unwrap = |t: &str| t.trim_start_matches("__").trim_end_matches("__").to_owned();
++    let Some(first) = next().filter(|t| is_identifier(t)) else {
++        return;
++    };
++    let mut name = unwrap(first);
++    let mut following = next();
++    // `[[using gnu: cold]]` leaves `gnu :` before the name.
++    if following.is_some_and(|t| t == "::" || t == ":") {
++        if let Some(scoped) = next().filter(|t| is_identifier(t)) {
++            attribute.scope = Some(name);
++            name = unwrap(scoped);
++        }
++        following = next();
++    }
++    attribute.name = if name == "_Noreturn" || name == "Noreturn" {
++        "noreturn".to_owned()
++    } else {
++        name
++    };
++    if following.is_none_or(|t| t != "(") {
++        return;
++    }
++    let mut depth = 0usize;
++    let mut current: Vec<&str> = Vec::new();
++    while let Some(token) = next() {
++        match token.as_str() {
++            "(" | "[" | "{" => depth += 1,
++            ")" | "]" | "}" if depth == 0 => break,
++            ")" | "]" | "}" => depth -= 1,
++            "," if depth == 0 => {
++                attribute.arguments.push(current.join(" "));
++                current.clear();
++                continue;
++            }
++            _ => {}
++        }
++        current.push(token);
++    }
++    if !current.is_empty() {
++        attribute.arguments.push(current.join(" "));
++    }
++}
++
++/// Whether a function type's spelling carries GNU `noreturn` outside any
++/// parentheses, which is where clang writes the attribute it folded into the
++/// type rather than one on a parameter or a returned function pointer.
++pub(crate) fn type_spelling_is_noreturn(spelling: &str) -> bool {
++    spelling
++        .match_indices("__attribute__((noreturn))")
++        .any(|(i, _)| {
++            spelling[..i]
++                .bytes()
++                .map(|ch| match ch {
++                    b'(' => 1,
++                    b')' => -1,
++                    _ => 0,
++                })
++                .sum::<isize>() ==
++                0
++        })
++}
++
++#[cfg(test)]
++mod attribute_token_tests {
++    use super::{
++        exposed_attribute_name, read_attribute_tokens, Cursor, Index,
++        TranslationUnit, UnsavedFile,
++    };
++    use crate::callbacks::{AttributeTarget, CppAttribute};
++    use clang_sys::*;
++    use std::collections::HashMap;
++    use std::fmt::Write;
++
++    /// What one attribute reads as.
++    struct Read {
++        /// As bindgen reads it.
++        read: CppAttribute,
++        /// As all the tokens of its extent read.
++        whole: CppAttribute,
++        /// The length of the run of the file its tokens are read from, where
++        /// they are read in runs.
++        span: Option<u32>,
++        /// How many tokens the first reading is given, and the extent holds.
++        tokens: (usize, usize),
++    }
++
++    /// Each function's name and attribute in `main`, parsed as `attrs.hpp`
++    /// beside `defs.hpp`.
++    fn attributes(main: &str, defs: &str) -> HashMap<String, Read> {
++        crate::ensure_libclang_is_loaded();
++        // Neither file exists: libclang reads both from memory, and finds
++        // `defs.hpp` beside `attrs.hpp`.
++        let directory = std::env::temp_dir().join("bindgen-attribute-tokens");
++        let path = |name| directory.join(name).to_string_lossy().into_owned();
++        let index = Index::new(false, false);
++        let files = [
++            UnsavedFile::new(&path("attrs.hpp"), main),
++            UnsavedFile::new(&path("defs.hpp"), defs),
++        ];
++        let arguments: Vec<Box<str>> = ["-x", "c++", "-std=c++17"]
++            .into_iter()
++            .map(Box::from)
++            .collect();
++        let unit = TranslationUnit::parse(
++            &index,
++            &path("attrs.hpp"),
++            &arguments,
++            &files,
++            CXTranslationUnit_None,
++        )
++        .expect("attrs.hpp parses");
++        let mut found = HashMap::new();
++        unit.cursor().visit(|function| {
++            if function.kind() == CXCursor_FunctionDecl {
++                function.visit(|attribute| {
++                    if unsafe { clang_isAttribute(attribute.kind()) } != 0 {
++                        let first = attribute
++                            .read_tokens(false, |tokens| (tokens.len(), true));
++                        let all = attribute.tokens().iter().count();
++                        found.insert(
++                            function.spelling(),
++                            Read {
++                                read: attribute
++                                    .attribute(AttributeTarget::Declaration),
++                                whole: whole(&attribute),
++                                span: attribute
++                                    .token_span(false)
++                                    .map(|(_, start, end)| end - start),
++                                tokens: (first, all),
++                            },
++                        );
++                    }
++                    CXChildVisit_Continue
++                });
++            }
++            CXChildVisit_Continue
++        });
++        found
++    }
++
++    /// `attribute` as all the tokens of its extent read.
++    fn whole(attribute: &Cursor) -> CppAttribute {
++        let spellings: Vec<String> = attribute
++            .tokens()
++            .iter()
++            .filter(|token| token.kind != CXToken_Comment)
++            .map(|token| String::from_utf8_lossy(token.spelling()).into_owned())
++            .collect();
++        let mut read = CppAttribute {
++            name: String::new(),
++            scope: None,
++            arguments: Vec::new(),
++            target: AttributeTarget::Declaration,
++        };
++        read_attribute_tokens(&spellings, &mut read);
++        if read.name.is_empty() {
++            read.name = exposed_attribute_name(attribute.kind()).to_owned();
++        }
++        read
++    }
++
++    #[test]
++    fn macro_attributes_read_as_their_whole_extent() {
++        let mut main = String::from(
++            "#include \"defs.hpp\"\n\
++             #define DISCARD [[nodiscard]]\n\
++             #define WHY [[deprecated(\"why\")]]\n\
++             #define SCOPED [[clang::warn_unused_result]]\n\
++             #define USING [[using gnu: cold]]\n",
++        );
++        let long = |n: usize| format!("\"{}\"", "a".repeat(n));
++        let cuts = 230..262;
++        let lengths = [600, 1500];
++        for n in cuts.clone().chain(lengths) {
++            writeln!(main, "#define DEP{n} [[deprecated({})]]", long(n))
++                .expect("a String takes any text");
++            let parameter = format!("p{}", "q".repeat(n));
++            writeln!(
++                main,
++                "#define IF{n} __attribute__((enable_if({parameter} > 0, \"m\")))"
++            )
++            .expect("a String takes any text");
++        }
++        writeln!(main, "/*{}*/", "-".repeat(4096))
++            .expect("a String takes any text");
++        main.push_str(
++            "DISCARD int discard();\n\
++             WHY int why();\n\
++             SCOPED int scoped();\n\
++             USING int cold();\n\
++             FOREIGN int foreign();\n\
++             [[deprecated(\"here\")]] int here();\n\
++             #define NEAR [[deprecated(\"near\")]]\n\
++             NEAR int near();\n",
++        );
++        for n in cuts.clone().chain(lengths) {
++            writeln!(main, "DEP{n} int dep{n}();")
++                .expect("a String takes any text");
++            let parameter = format!("p{}", "q".repeat(n));
++            writeln!(main, "int if{n}(int {parameter}) IF{n};")
++                .expect("a String takes any text");
++        }
++        let found =
++            attributes(&main, "#define FOREIGN [[deprecated(\"foreign\")]]\n");
++        let mut expected = vec![
++            ("discard", "nodiscard", None, vec![]),
++            ("why", "deprecated", None, vec!["\"why\"".to_owned()]),
++            ("scoped", "warn_unused_result", Some("clang"), vec![]),
++            ("here", "deprecated", None, vec!["\"here\"".to_owned()]),
++            ("near", "deprecated", None, vec!["\"near\"".to_owned()]),
++        ];
++        let names: Vec<_> = cuts
++            .clone()
++            .chain(lengths)
++            .map(|n| (n, format!("dep{n}"), format!("if{n}")))
++            .collect();
++        for (n, dep, enable_if) in &names {
++            expected.push((dep, "deprecated", None, vec![long(*n)]));
++            expected.push((
++                enable_if,
++                "enable_if",
++                None,
++                vec![format!("p{} > 0", "q".repeat(*n)), "\"m\"".to_owned()],
++            ));
++        }
++        for (function, name, scope, arguments) in expected {
++            let Read {
++                read,
++                whole,
++                span,
++                tokens,
++            } = &found[function];
++            assert_eq!(read, whole, "{function}");
++            assert_eq!(read.name, name, "{function}");
++            assert_eq!(read.scope.as_deref(), scope, "{function}");
++            assert_eq!(read.arguments, arguments, "{function}");
++            let far = !matches!(function, "here" | "near");
++            assert!(
++                span.is_some_and(|length| (length > 256) == far),
++                "{function}: {span:?}"
++            );
++            // The first run holds the attribute and little else, where the
++            // extent holds every macro defined between.
++            if far {
++                assert!(
++                    tokens.0 < 100 && tokens.1 > 400,
++                    "{function}: {tokens:?}"
++                );
++            }
++        }
++        // Where the extent of `[[using gnu: cold]]` starts differs between
++        // libclang builds, so only the two readings are compared.
++        let cold = &found["cold"];
++        assert_eq!(cold.read, cold.whole);
++        assert_eq!(cold.read.name, "cold");
++        assert!(cold.span.is_some_and(|length| length > 256));
++        // Defined in another file than it is used in: the extent tokenizes
++        // as nothing, so the name is the one the cursor kind stands for.
++        let foreign = &found["foreign"];
++        assert_eq!(foreign.read, foreign.whole);
++        assert_eq!(foreign.span, None);
++    }
++
++    #[test]
++    fn reading_reports_whether_the_attribute_ended() {
++        let read = |tokens: &[&str]| {
++            let tokens: Vec<String> =
++                tokens.iter().map(|&token| token.to_owned()).collect();
++            let mut attribute = CppAttribute {
++                name: String::new(),
++                scope: None,
++                arguments: Vec::new(),
++                target: AttributeTarget::Declaration,
++            };
++            let ended = read_attribute_tokens(&tokens, &mut attribute);
++            (ended, attribute.name, attribute.scope, attribute.arguments)
++        };
++        let none = Vec::<String>::new;
++        assert_eq!(read(&[]), (false, String::new(), None, none()));
++        assert_eq!(read(&["nodiscard"]), (false, "nodiscard".into(), None, none()));
++        assert_eq!(
++            read(&["nodiscard", "]"]),
++            (true, "nodiscard".into(), None, none())
++        );
++        assert_eq!(read(&["clang", "::"]), (false, "clang".into(), None, none()));
++        assert_eq!(
++            read(&["clang", "::", "lifetimebound"]),
++            (false, "lifetimebound".into(), Some("clang".into()), none())
++        );
++        assert_eq!(
++            read(&["deprecated", "(", "\"a\""]),
++            (false, "deprecated".into(), None, vec!["\"a\"".into()])
++        );
++        assert_eq!(
++            read(&["deprecated", "(", "\"a\"", ")", "]", "]", "int"]),
++            (true, "deprecated".into(), None, vec!["\"a\"".into()])
++        );
++        assert_eq!(
++            read(&["enable_if", "(", "f", "(", "x", ")", ",", "\"m\"", ")"]),
++            (
++                true,
++                "enable_if".into(),
++                None,
++                vec!["f ( x )".into(), "\"m\"".into()]
++            )
++        );
++        assert_eq!(read(&["(", "x"]), (true, String::new(), None, none()));
++    }
++}
++
+ /// An `Index` is an environment for a set of translation units that will
+ /// typically end up linked together in one final binary.
+ pub(crate) struct Index {
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -931,6 +931,7 @@ impl CodeGenerator for Var {
+                     final_name: canonical_name.clone(),
+                 }
+             });
++            utils::callback_with_cpp_name(ctx, item, Some(self.name()));
+ 
+             let const_expr = match *val {
+                 VarType::Bool(val) => Some(val.to_token_stream()),
+@@ -6078,6 +6079,15 @@ impl CodeGenerator for Enum {
+                 representation,
+             );
+         });
++        for (variant, facts) in self.variant_attributes() {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_enumerator_attributes(
++                    DiscoveredItemId::new(item.id().as_usize()),
++                    variant,
++                    facts,
++                );
++            });
++        }
+         ctx.report_comparison_operators_over(item.id());
+ 
+         let mut builder = EnumBuilder::new(
+@@ -8138,7 +8148,7 @@ pub(crate) mod utils {
+     use super::serialize::CSerialize;
+     use super::{error, CodegenError, CodegenResult, ToRustTyOrOpaque};
+     use crate::callbacks::{
+-        CallOperatorInfo, ConversionFunctionInfo, DataMemberInfo,
++        AttributeFacts, CallOperatorInfo, ConversionFunctionInfo, DataMemberInfo,
+         DiscoveredItemId, EnclosingNamespace, Explicitness,
+         MemberFunctionTemplateInfo, NamespaceScopeOverloadSetMemberInfo,
+         OverloadSetMemberKind, SpecializedArgument, StandardFunctor,
+@@ -8920,6 +8930,9 @@ pub(crate) mod utils {
+                             .has_default_member_initializer(),
+                         instantiated_template: member.instantiated_template(),
+                         offset: member.offset(),
++                        attributes: member
++                            .name()
++                            .and_then(|name| comp.member_attributes(name)),
+                     },
+                 );
+             });
+@@ -9322,7 +9335,8 @@ pub(crate) mod utils {
+ 
+         let tu = ctx.translation_unit().cursor();
+         let mut seen = crate::HashMap::default();
+-        let mut members: Vec<(_, _, _, Vec<String>, bool)> = Vec::new();
++        let mut members: Vec<(_, _, _, Vec<String>, bool, AttributeFacts)> =
++            Vec::new();
+         tu.visit(|cursor| {
+             let kind = match cursor.kind() {
+                 CXCursor_FunctionDecl => OverloadSetMemberKind::Function,
+@@ -9345,10 +9359,18 @@ pub(crate) mod utils {
+                 return CXChildVisit_Continue;
+             };
+             if kind == OverloadSetMemberKind::UsingDeclaration {
+-                members.push((namespaces, cursor.spelling(), kind, vec![], false));
++                members.push((
++                    namespaces,
++                    cursor.spelling(),
++                    kind,
++                    vec![],
++                    false,
++                    AttributeFacts::default(),
++                ));
+                 return CXChildVisit_Continue;
+             }
+             let attributes = attribute_names(&cursor);
++            let facts = ctx.attribute_facts(&cursor).unwrap_or_default();
+             let consteval = is_consteval(&cursor);
+             // A redeclaration or an out-of-line definition is the same member
+             // of the same namespace again, and any attribute it adds is one
+@@ -9358,20 +9380,29 @@ pub(crate) mod utils {
+             let usr = cursor.usr();
+             if let Some(usr) = &usr {
+                 if let Some(&index) = seen.get(&(namespaces.clone(), usr.clone())) {
+-                    let member: &mut (_, _, _, Vec<String>, bool) =
++                    let member: &mut (_, _, _, Vec<String>, bool, AttributeFacts) =
+                         &mut members[index];
+                     member.3.extend(attributes);
+                     member.4 |= consteval;
++                    member.5.merge(&facts);
+                     return CXChildVisit_Continue;
+                 }
+             }
+             if let Some(usr) = usr {
+                 seen.insert((namespaces.clone(), usr), members.len());
+             }
+-            members.push((namespaces, cursor.spelling(), kind, attributes, consteval));
++            members.push((
++                namespaces,
++                cursor.spelling(),
++                kind,
++                attributes,
++                consteval,
++                facts,
++            ));
+             CXChildVisit_Continue
+         });
+-        for (namespaces, name, kind, attributes, is_consteval) in &members {
++        for (namespaces, name, kind, attributes, is_consteval, facts) in &members
++        {
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_namespace_scope_overload_set_member(
+                     NamespaceScopeOverloadSetMemberInfo {
+@@ -9379,6 +9410,7 @@ pub(crate) mod utils {
+                         name,
+                         kind: *kind,
+                         attributes,
++                        facts,
+                         is_consteval: *is_consteval,
+                     },
+                 );
+@@ -9394,7 +9426,8 @@ pub(crate) mod utils {
+         parent: DiscoveredItemId,
+         comp: &CompInfo,
+     ) {
+-        for (name, attributes, is_consteval) in comp.member_overload_set_members()
++        for (name, attributes, is_consteval, facts) in
++            comp.member_overload_set_members()
+         {
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_member_overload_set_member(
+@@ -9402,6 +9435,7 @@ pub(crate) mod utils {
+                     crate::callbacks::MemberOverloadSetMemberInfo {
+                         name,
+                         attributes,
++                        facts,
+                         is_consteval: *is_consteval,
+                     },
+                 );
+@@ -9874,6 +9908,11 @@ pub(crate) mod utils {
+         ctx.options().for_each_callback(|cb| {
+             cb.denote_cpp_name(id, original_name, parent);
+         });
++        if let Some(facts) = ctx.item_attribute_facts(item.id()) {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_attributes(id, facts);
++            });
++        }
+     }
+ 
+     /// The nearest ancestor `ParseCallbacks` was told about. Inline namespaces
+@@ -10071,6 +10110,7 @@ pub(crate) mod utils {
+                     None
+                 },
+                 deprecation: function.deprecation(),
++                attributes: ctx.item_attribute_facts(method.signature().into()),
+                 ref_qualifier: function.ref_qualifier(),
+                 explicit_object: function.explicit_object(),
+                 is_consteval: function.is_consteval(),
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -15,7 +15,8 @@ use super::template::{qualified_template_name, TemplateParameters};
+ use super::traversal::{EdgeKind, Trace, Tracer};
+ use super::ty::RUST_DERIVE_IN_ARRAY_LIMIT;
+ use crate::callbacks::{
+-    ComparisonOperator, FieldInfo, InstantiationKind, OverloadedOperator,
++    AttributeFacts, ComparisonOperator, FieldInfo, InstantiationKind,
++    OverloadedOperator,
+     OverriddenTemplateMember, UngeneratedOperatorReason,
+     UngeneratedOverloadedOperator,
+ };
+@@ -1646,7 +1647,11 @@ pub(crate) struct CompInfo {
+     /// attributes on it and its parameters and whether it is `consteval`,
+     /// kept for
+     /// `--report-namespace-scope-overload-set-members`.
+-    member_overload_set_members: Vec<(String, Vec<String>, bool)>,
++    member_overload_set_members: Vec<(String, Vec<String>, bool, AttributeFacts)>,
++
++    /// What C++ wrote on each data member which has anything written on it,
++    /// by the member's name.
++    member_attributes: Vec<(String, AttributeFacts)>,
+ 
+     /// The conversion functions this class declares, which are members of it in
+     /// C++ and are in no other field here: nothing else in this type is parsed
+@@ -1900,6 +1905,7 @@ impl CompInfo {
+             using_declarations: vec![],
+             member_function_templates: vec![],
+             member_overload_set_members: vec![],
++            member_attributes: vec![],
+             conversion_functions: vec![],
+             call_operators: vec![],
+             ungenerated_comparison_operators: vec![],
+@@ -2158,10 +2164,19 @@ impl CompInfo {
+     /// on each, in declaration order.
+     pub(crate) fn member_overload_set_members(
+         &self,
+-    ) -> &[(String, Vec<String>, bool)] {
++    ) -> &[(String, Vec<String>, bool, AttributeFacts)] {
+         &self.member_overload_set_members
+     }
+ 
++    /// What C++ wrote on the data member called `name`, where it wrote
++    /// anything.
++    pub(crate) fn member_attributes(&self, name: &str) -> Option<&AttributeFacts> {
++        self.member_attributes
++            .iter()
++            .find(|(member, _)| member == name)
++            .map(|(_, facts)| facts)
++    }
++
+     /// The conversion functions this class declares, in declaration order.
+     pub(crate) fn conversion_functions(&self) -> &[ConversionFunction] {
+         &self.conversion_functions
+@@ -2470,6 +2485,9 @@ impl CompInfo {
+ 
+             match cur.kind() {
+                 CXCursor_FieldDecl => {
++                    if let Some(facts) = ctx.attribute_facts(&cur) {
++                        ci.member_attributes.push((cur.spelling(), facts));
++                    }
+                     if let Some((ty, clang_ty, public, offset)) =
+                         maybe_anonymous_struct_field.take()
+                     {
+@@ -2654,6 +2672,7 @@ impl CompInfo {
+                             cur.spelling(),
+                             crate::codegen::utils::attribute_names(&cur),
+                             crate::codegen::utils::is_consteval(&cur),
++                            ctx.attribute_facts(&cur).unwrap_or_default(),
+                         ));
+                     }
+                     let is_virtual = cur.method_is_virtual();
+@@ -2932,6 +2951,7 @@ impl CompInfo {
+                             cur.spelling(),
+                             crate::codegen::utils::attribute_names(&cur),
+                             crate::codegen::utils::is_consteval(&cur),
++                            ctx.attribute_facts(&cur).unwrap_or_default(),
+                         ));
+                     }
+                     // A conversion function, which was passed over entirely.
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -28,8 +28,9 @@ use super::template::{TemplateInstantiation, TemplateParameters};
+ use super::traversal::{self, Edge, ItemTraversal};
+ use super::ty::{FloatKind, Type, TypeKind};
+ use crate::callbacks::{
+-    ComparisonFunction, ComparisonOperator, ComparisonOperatorInfo,
+-    DiscoveredItemId, OverloadedOperator, OverloadedOperatorFunction,
++    AttributeFacts, ComparisonFunction, ComparisonOperator,
++    ComparisonOperatorInfo, DiscoveredItemId, OverloadedOperator,
++    OverloadedOperatorFunction,
+ };
+ use crate::clang::{self, ABIKind, Cursor};
+ use crate::codegen::CodegenError;
+@@ -40,7 +41,7 @@ use crate::{Entry, HashMap, HashSet};
+ use proc_macro2::{Ident, Span, TokenStream};
+ use quote::ToTokens;
+ use std::borrow::Cow;
+-use std::cell::{Cell, RefCell};
++use std::cell::{Cell, OnceCell, RefCell};
+ use std::collections::{BTreeSet, HashMap as StdHashMap};
+ use std::mem;
+ use std::path::Path;
+@@ -616,6 +617,15 @@ pub(crate) struct BindgenContext {
+     /// the bounds come from what such a type derives, and every one of a
+     /// name derives the same set, the trait being declared once.
+     inner_type_trait_sources: HashMap<String, ItemId>,
++
++    /// What C++ wrote on each entity in the translation unit with anything
++    /// written on it, by USR, gathered over all its declarations. Built the
++    /// first time it is asked for, by one walk of the translation unit.
++    attribute_index: OnceCell<HashMap<String, AttributeFacts>>,
++
++    /// What C++ wrote on each item's declaration, for the items with
++    /// anything written on them.
++    item_attributes: HashMap<ItemId, AttributeFacts>,
+ }
+ 
+ /// A traversal of allowlisted items.
+@@ -752,6 +762,8 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             has_float: None,
+             used_inner_type_names: HashSet::default(),
+             inner_type_trait_sources: HashMap::default(),
++            attribute_index: OnceCell::new(),
++            item_attributes: HashMap::default(),
+         }
+     }
+ 
+@@ -850,6 +862,13 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         );
+ 
+         let id = item.id();
++        if let Some(facts) = declaration
++            .or(location)
++            .filter(Cursor::is_declaration)
++            .and_then(|cursor| self.attribute_facts(&cursor))
++        {
++            self.item_attributes.insert(id, facts);
++        }
+         let is_type = item.kind().is_type();
+         let is_unnamed = is_type && item.expect_type().name().is_none();
+         let is_template_instantiation =
+@@ -2588,6 +2607,37 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         Some(id.as_type_id_unchecked())
+     }
+ 
++    /// What C++ wrote on the entity `cursor` declares, over every
++    /// declaration of it in the translation unit and, for a member of a
++    /// template specialization, over the template's member too. `None` where
++    /// nothing was written.
++    pub(crate) fn attribute_facts(
++        &self,
++        cursor: &Cursor,
++    ) -> Option<AttributeFacts> {
++        let index = self.attribute_index.get_or_init(|| {
++            let mut index = HashMap::default();
++            index_attributes(&self.translation_unit().cursor(), &mut index);
++            index
++        });
++        let mut facts = cursor.own_attribute_facts();
++        for declaration in [Some(*cursor), cursor.specialized()].into_iter().flatten() {
++            if let Some(found) = declaration.usr().and_then(|usr| index.get(&usr)) {
++                facts.merge(found);
++            }
++        }
++        (!facts.is_empty()).then_some(facts)
++    }
++
++    /// What C++ wrote on the declaration `id` was made from, where it wrote
++    /// anything.
++    pub(crate) fn item_attribute_facts(
++        &self,
++        id: ItemId,
++    ) -> Option<&AttributeFacts> {
++        self.item_attributes.get(&id)
++    }
++
+     /// Get the current Clang translation unit that is being processed.
+     pub(crate) fn translation_unit(&self) -> &clang::TranslationUnit {
+         &self.translation_unit
+@@ -4320,3 +4370,35 @@ struct NamespaceScopeFacts {
+     hiding_names: HashSet<(String, String)>,
+ }
+ 
++
++/// Record in `index` what C++ wrote on each declaration in `scope`, and in the
++/// scopes declared there, by USR. Function bodies are not entered: nothing
++/// declared in one can be bound.
++fn index_attributes(scope: &Cursor, index: &mut HashMap<String, AttributeFacts>) {
++    use clang_sys::*;
++    scope.visit(|child| {
++        if !child.is_declaration() {
++            return CXChildVisit_Continue;
++        }
++        let facts = child.own_attribute_facts();
++        if !facts.is_empty() {
++            if let Some(usr) = child.usr() {
++                index.entry(usr).or_default().merge(&facts);
++            }
++        }
++        if matches!(
++            child.kind(),
++            CXCursor_Namespace |
++                CXCursor_LinkageSpec |
++                CXCursor_UnexposedDecl |
++                CXCursor_StructDecl |
++                CXCursor_ClassDecl |
++                CXCursor_UnionDecl |
++                CXCursor_ClassTemplate |
++                CXCursor_ClassTemplatePartialSpecialization
++        ) {
++            index_attributes(&child, index);
++        }
++        CXChildVisit_Continue
++    });
++}
+--- a/ir/enum_ty.rs
++++ b/ir/enum_ty.rs
+@@ -3,6 +3,7 @@
+ use super::super::codegen::EnumVariation;
+ use super::context::{BindgenContext, TypeId};
+ use super::function::Visibility;
++use crate::callbacks::AttributeFacts;
+ use super::item::Item;
+ use super::ty::{Type, TypeKind};
+ use crate::clang;
+@@ -42,6 +43,10 @@ pub(crate) struct Enum {
+     /// The visibility of this enum if it was declared inside of
+     /// another type. Top-level types always have public visibility.
+     pub(crate) visibility: Visibility,
++
++    /// What C++ wrote on each enumerator which has anything written on it,
++    /// by the enumerator's C++ name.
++    variant_attributes: Vec<(String, AttributeFacts)>,
+ }
+ 
+ impl Enum {
+@@ -57,9 +62,16 @@ impl Enum {
+             variants,
+             is_scoped,
+             visibility,
++            variant_attributes: Vec::new(),
+         }
+     }
+ 
++    /// What C++ wrote on each enumerator which has anything written on it,
++    /// by the enumerator's C++ name.
++    pub(crate) fn variant_attributes(&self) -> &[(String, AttributeFacts)] {
++        &self.variant_attributes
++    }
++
+     /// Get this enumeration's representation.
+     pub(crate) fn repr(&self) -> Option<TypeId> {
+         self.repr
+@@ -129,8 +141,12 @@ impl Enum {
+         let type_name = type_name.as_deref();
+ 
+         let definition = declaration.definition().unwrap_or(declaration);
++        let mut variant_attributes = Vec::new();
+         definition.visit(|cursor| {
+             if cursor.kind() == CXCursor_EnumConstantDecl {
++                if let Some(facts) = ctx.attribute_facts(&cursor) {
++                    variant_attributes.push((cursor.spelling(), facts));
++                }
+                 let value = if is_bool {
+                     cursor.enum_val_boolean().map(EnumVariantValue::Boolean)
+                 } else if is_signed {
+@@ -184,7 +200,10 @@ impl Enum {
+             }
+             CXChildVisit_Continue
+         });
+-        Ok(Enum::new(repr, variants, declaration.is_scoped_enum(), visibility))
++        let mut parsed =
++            Enum::new(repr, variants, declaration.is_scoped_enum(), visibility);
++        parsed.variant_attributes = variant_attributes;
++        Ok(parsed)
+     }
+ 
+     fn is_matching_enum(
