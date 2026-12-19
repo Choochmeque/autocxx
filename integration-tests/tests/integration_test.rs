@@ -71552,6 +71552,124 @@ fn test_deprecated_cpp_function() {
     .unwrap();
 }
 
+/// A by-value class with a `[[deprecated]]` data member. clang reports the
+/// member's use in the class's implicit copy and move constructors at the
+/// class's own declaration, so the generated C++ copying the class drew the
+/// warning, failing a build with `-Werror` though nothing named the member;
+/// the user headers are now read inside the deprecation silencing wherever
+/// autocxx's generated C++ includes them.
+#[test]
+fn test_deprecated_member_of_pod_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x; int32_t y; };
+        inline fx_S fx_make() { fx_S d{}; d.y = 4; return d; }
+        inline int32_t fx_y(fx_S d) { return d.y; }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::fx_make();
+            assert_eq!(ffi::fx_y(d), 4);
+        },
+        directives_from_lists(&["fx_make", "fx_y"], &["fx_S"], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(deprecated)]
+        }),
+    )
+    .expect("the bindings should build without deprecation warnings");
+}
+
+/// The same member in a class held behind a pointer, which the generated C++
+/// copies and moves through its implicit constructors too.
+#[test]
+fn test_deprecated_member_of_non_pod_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct fx_S { [[deprecated(\"old\")]] int32_t x = 0; std::string s; int32_t y = 4; };
+        inline int32_t fx_y(const fx_S& d) { return d.y; }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::fx_S::new().within_unique_ptr();
+            assert_eq!(ffi::fx_y(&d), 4);
+        },
+        directives_from_lists(&["fx_S", "fx_y"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(deprecated)]
+        }),
+    )
+    .expect("the bindings should build without deprecation warnings");
+}
+
+/// A `[[deprecated]]` class, enum, enumerator and alias, bound and never
+/// named from Rust: the generated code of either language names them without
+/// a deprecation diagnostic, cxx's header included from a translation unit
+/// of the user's own too.
+#[test]
+fn test_deprecated_class_enum_and_alias() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct [[deprecated(\"old\")]] fx_Old { int32_t x; };
+        enum [[deprecated(\"old\")]] fx_OldE { fx_A, fx_B };
+        enum fx_E { fx_C [[deprecated(\"old\")]], fx_D };
+        using fx_OldInt [[deprecated(\"old\")]] = int32_t;
+        #if defined(__GNUC__)
+        #pragma GCC diagnostic push
+        #pragma GCC diagnostic ignored \"-Wdeprecated-declarations\"
+        #elif defined(_MSC_VER)
+        #pragma warning(push)
+        #pragma warning(disable : 4996)
+        #endif
+        inline fx_OldInt fx_twice(fx_OldInt v) { return v * 2; }
+        inline int32_t fx_x(fx_Old o) { return o.x; }
+        inline int32_t fx_e(fx_OldE e) { return e == fx_B ? 1 : 0; }
+        #if defined(__GNUC__)
+        #pragma GCC diagnostic pop
+        #elif defined(_MSC_VER)
+        #pragma warning(pop)
+        #endif
+        inline int32_t fx_d(fx_E e) { return e == fx_D ? 1 : 0; }
+    "};
+    // A translation unit of the user's own which includes cxx's header.
+    let cxx = indoc! {"
+        int32_t fx_user_unit() { return 1; }
+    "};
+    do_run_test(
+        cxx,
+        hdr,
+        quote! {
+            assert_eq!(ffi::fx_twice(3), 6);
+            assert_eq!(ffi::fx_d(ffi::fx_E::fx_D), 1);
+        },
+        directives_from_lists(
+            &["fx_twice", "fx_x", "fx_e", "fx_d", "fx_OldE", "fx_E"],
+            &["fx_Old"],
+            None,
+        ),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(deprecated)]
+        }),
+    )
+    .expect("the bindings should build without deprecation warnings");
+}
+
 /// The message a C++ `[[deprecated]]` was written with has to reach the Rust
 /// caller, because that caller is the only person who can act on it: the
 /// generated C++ is nobody's to edit. `[[deprecated]]` with no message has to
