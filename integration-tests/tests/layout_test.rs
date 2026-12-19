@@ -13,14 +13,17 @@
 
 use crate::builder_modifiers::{make_bindgen_only_clang_arg_adder, make_cpp17_adder};
 use crate::code_checkers::{
-    make_checks, make_checks_without_building, make_rust_code_finder, CppMatcher,
+    make_checks, make_checks_without_building, make_rust_code_finder, make_string_absence_finder,
+    CppMatcher,
 };
 use autocxx_integration_tests::{
-    directives_from_lists, do_run_test, run_test, run_test_ex, run_test_expect_fail_with_error,
+    directives_from_lists, do_run_test, do_run_test_manual, run_test, run_test_ex,
+    run_test_expect_fail_with_error,
 };
 use indoc::indoc;
-use proc_macro2::Literal;
+use proc_macro2::{Literal, Span};
 use quote::quote;
+use syn::Token;
 
 /// Plain data members, a nested by-value type, an array and a member C++
 /// keeps private all sit where clang put them, and each is asserted to: the
@@ -791,6 +794,230 @@ fn test_layout_microsoft_bitfield_placement_is_asserted() {
                     );
                 },
             ],
+        )])),
+        None,
+    );
+}
+
+/// The compiler building the C++ is held to the struct layout rules clang
+/// read the headers by, through structs of autocxx's own, wherever Rust reads
+/// members of a by-value type in place.
+#[test]
+fn test_layout_rules_are_asserted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_S { int32_t a; int32_t b; };
+        inline lt_S lt_make() { lt_S d{}; d.b = 4; return d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::lt_make().b, 4);
+        },
+        directives_from_lists(&["lt_make"], &["lt_S"], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &[
+                "static_assert(offsetof(autocxx_layout_rules_packing_0x",
+                "static_assert(offsetof(autocxx_layout_rules_double_0x",
+                "static_assert(sizeof(autocxx_layout_rules_bitfields_0x",
+            ],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// `generate_all!` binds everything clang read but the layout rules probes.
+#[test]
+fn test_layout_rules_probes_are_not_bound_by_generate_all() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_S { int32_t a; int32_t b; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::lt_S::new().within_unique_ptr();
+        },
+        quote! {
+            generate_all!()
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_absence_finder(vec!["autocxx_layout_rules".into()]),
+            Box::new(CppMatcher::new(&[], &["autocxx_layout_rules"])),
+        ])),
+        None,
+    );
+}
+
+/// Each block's probes are its own, so the checks of two blocks read in one
+/// translation unit stand side by side.
+#[test]
+fn test_layout_rules_are_asserted_per_block() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_A { int32_t a; };
+        inline lt_A lt_make_a() { lt_A d{}; d.a = 5; return d; }
+        struct lt_B { int32_t b; };
+        inline lt_B lt_make_b() { lt_B d{}; d.b = 8; return d; }
+    "};
+    let cxx = indoc! {"
+        #include \"autocxxgen_ffi.h\"
+        #include \"autocxxgen_ffi2.h\"
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate_pod!("lt_A")
+            generate!("lt_make_a")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate_pod!("lt_B")
+            generate!("lt_make_b")
+        }
+        fn main() {
+            assert_eq!(ffi::lt_make_a().a, 5);
+            assert_eq!(ffi2::lt_make_b().b, 8);
+        }
+    };
+    do_run_test_manual(cxx, hdr, rs, None, None).expect("both blocks should build");
+}
+
+/// A type Rust holds only behind a pointer has no members read in place, so
+/// no rules are asserted for it.
+#[test]
+fn test_layout_rules_are_not_asserted_for_opaque_types() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class lt_O { public: lt_O() {} int32_t get() const { return a; } private: int32_t a = 3; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::lt_O::new().within_unique_ptr().get(), 3);
+        },
+        directives_from_lists(&["lt_O"], &[], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &[],
+            &["autocxx_layout_rules_packing"],
+        ))),
+        None,
+    );
+}
+
+/// Packing given to clang and not to the C++ compiler moves every member
+/// after a smaller one, private ones too, which no member's assertion could
+/// name. The rules check stops the build.
+#[test]
+fn test_layout_packing_given_to_clang_alone_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_S { int32_t a; int32_t b; };
+        inline lt_S lt_make() { lt_S d{}; return d; }
+    "};
+    let err = do_run_test(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::lt_make();
+        },
+        directives_from_lists(&["lt_make"], &["lt_S"], None),
+        make_bindgen_only_clang_arg_adder(&["-fpack-struct=1"]),
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("the rules check should have stopped the build");
+    let reported = format!("{err:?}");
+    assert!(
+        reported.contains("clang put a long long after a char at byte 1;"),
+        "expected the packing check to be what failed, but it was: {reported}"
+    );
+}
+
+/// Bitfield rules given to clang and not to the C++ compiler move bitfields,
+/// which C++ cannot name the bit of. The rules check stops the build. MinGW
+/// lays bitfields out by Microsoft's rules unless told otherwise, so there
+/// clang is given the Itanium ones. cl.exe follows Microsoft's rules whatever
+/// it is given, so on its target there is no flag to tell the two apart.
+/// The flag giving clang the bitfield rules the target's compiler does not
+/// follow by default, and the size clang then measures.
+#[cfg(not(target_env = "msvc"))]
+const OTHER_BITFIELD_RULES: (&str, usize) = if cfg!(windows) {
+    ("-mno-ms-bitfields", 4)
+} else {
+    ("-mms-bitfields", 8)
+};
+
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_layout_ms_bitfields_given_to_clang_alone_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_S { int32_t a; int32_t b; };
+        inline lt_S lt_make() { lt_S d{}; return d; }
+    "};
+    let err = do_run_test(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::lt_make();
+        },
+        directives_from_lists(&["lt_make"], &["lt_S"], None),
+        make_bindgen_only_clang_arg_adder(&[OTHER_BITFIELD_RULES.0]),
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("the rules check should have stopped the build");
+    let reported = format!("{err:?}");
+    let expected = format!(
+        "clang laid out bitfields of different types in {} bytes;",
+        OTHER_BITFIELD_RULES.1
+    );
+    assert!(
+        reported.contains(&expected),
+        "expected the bitfield rules check to be what failed, but it was: {reported}"
+    );
+}
+
+/// `-malign-double` changes where a `double` after a `char` goes on 32-bit
+/// x86, and clang's measurement under it is what the C++ compiler is held
+/// to. Read for that target; the build is not run, as the host compiler
+/// cannot become it.
+#[test]
+fn test_layout_double_alignment_is_measured() {
+    let hdr = indoc! {"
+        struct lt_S { int a; int b; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&[], &["lt_S"], None),
+        make_bindgen_only_clang_arg_adder(&["--target=i686-unknown-linux-gnu", "-malign-double"]),
+        Some(make_checks_without_building(vec![Box::new(
+            CppMatcher::new(
+                &[
+                    "\"clang put a double after a char at byte 8;",
+                    "\"clang put a long long after a char at byte 8;",
+                ],
+                &[],
+            ),
         )])),
         None,
     );
