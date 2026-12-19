@@ -572,15 +572,14 @@ impl<'a> RsCodeGenerator<'a> {
         );
         bindgen_sanitizer::remove_unbound_type_aliases(&mut self.bindgen_mod);
         bindgen_sanitizer::allow_improper_ctypes_on_variables(&mut self.bindgen_mod);
-        bindgen_sanitizer::remove_unused_functions(
-            &mut self.bindgen_mod,
-            &bindgen_sanitizer::NamedOutside::of(
-                all_items
-                    .iter()
-                    .chain(&bridge_items)
-                    .chain(&output_mod_items),
-            ),
+        let named_outside = bindgen_sanitizer::NamedOutside::of(
+            all_items
+                .iter()
+                .chain(&bridge_items)
+                .chain(&output_mod_items),
         );
+        bindgen_sanitizer::remove_unused_functions(&mut self.bindgen_mod, &named_outside);
+        bindgen_sanitizer::remove_unused_variables(&mut self.bindgen_mod, &named_outside);
         bindgen_sanitizer::remove_zero_filling_defaults(&mut self.bindgen_mod);
         bindgen_sanitizer::normalise_newtype_enums(&mut self.bindgen_mod, &newtype_enum_fields);
         bindgen_sanitizer::unbind_function_pointer_fields(

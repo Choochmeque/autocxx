@@ -103197,6 +103197,223 @@ fn test_generated_code_is_free_of_improper_ctypes() {
     .expect("builds without warnings and runs");
 }
 
+const DEAD_STATICS_CXX: &str = indoc! {"
+    uint32_t sd_Used::cnt = 2;
+    uint32_t sd_Other::ocnt = 5;
+    uint32_t sd_top = 7;
+    namespace sd_ns {
+    uint32_t g_ns = 9;
+    uint32_t NsT::n = 11;
+    }
+"};
+
+const DEAD_STATICS_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct sd_Used {
+        static uint32_t cnt;
+        static const uint32_t K = 3;
+        uint32_t v;
+    };
+    struct sd_Other {
+        static uint32_t ocnt;
+        uint32_t w;
+    };
+    extern uint32_t sd_top;
+    inline uint32_t sd_read(const sd_Other& o) { return o.w; }
+    namespace sd_ns {
+    extern uint32_t g_ns;
+    struct NsT {
+        static uint32_t n;
+    };
+    inline uint32_t read_other(const sd_Other& o) { return o.w + 1; }
+    }
+"};
+
+/// A class's static data members reach Rust through its accessors. The
+/// variables bindgen declares for them under joined names go when nothing
+/// names them, for the generated class as for a class only a signature
+/// mentions. A constant the associated one reads stays.
+#[test]
+fn test_static_data_members_leave_no_unused_variables() {
+    let rs = quote! {
+        assert_eq!(unsafe { ffi::sd_Used::cnt() }, 2);
+        assert_eq!(ffi::sd_Used::K, 3);
+    };
+    run_test_ex(
+        DEAD_STATICS_CXX,
+        DEAD_STATICS_HDR,
+        rs,
+        quote! {
+            generate!("sd_Used")
+            generate!("sd_read")
+        },
+        None,
+        Some(make_string_absence_finder(
+            ["static mut sd_Used_cnt", "sd_Other_ocnt", "sd_top"]
+                .map(String::from)
+                .to_vec(),
+        )),
+        None,
+    );
+}
+
+/// A directive naming a static data member by its joined name keeps that
+/// variable beside the class's accessor.
+#[test]
+fn test_static_data_member_named_by_its_joined_name_is_kept() {
+    let rs = quote! {
+        assert_eq!(unsafe { *core::ptr::addr_of!(ffi::sd_Used_cnt) }, 2);
+        assert_eq!(unsafe { ffi::sd_Used::cnt() }, 2);
+    };
+    run_test_ex(
+        DEAD_STATICS_CXX,
+        DEAD_STATICS_HDR,
+        rs,
+        quote! {
+            generate!("sd_Used")
+            generate!("sd_Used_cnt")
+            generate!("sd_read")
+        },
+        None,
+        Some(make_string_absence_finder(
+            vec!["sd_Other_ocnt".to_string()],
+        )),
+        None,
+    );
+}
+
+/// `generate_all!` re-exports every variable, the joined names of static data
+/// members among them, and keeps each.
+#[test]
+fn test_generate_all_keeps_every_variable() {
+    let rs = quote! {
+        assert_eq!(unsafe { *core::ptr::addr_of!(ffi::sd_Used_cnt) }, 2);
+        assert_eq!(unsafe { *core::ptr::addr_of!(ffi::sd_Other_ocnt) }, 5);
+        assert_eq!(unsafe { *core::ptr::addr_of!(ffi::sd_top) }, 7);
+        assert_eq!(unsafe { ffi::sd_Other::ocnt() }, 5);
+        assert_eq!(unsafe { *core::ptr::addr_of!(ffi::sd_ns::g_ns) }, 9);
+        assert_eq!(unsafe { *core::ptr::addr_of!(ffi::sd_ns::NsT_n) }, 11);
+    };
+    run_test_ex(
+        DEAD_STATICS_CXX,
+        DEAD_STATICS_HDR,
+        rs,
+        quote! {
+            generate_all!()
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `generate_ns!` keeps the namespace's variables and drops those of a class
+/// outside it which it only reaches through a signature.
+#[test]
+fn test_generate_ns_drops_variables_of_classes_outside_it() {
+    let rs = quote! {
+        assert_eq!(unsafe { *core::ptr::addr_of!(ffi::sd_ns::g_ns) }, 9);
+        assert_eq!(unsafe { ffi::sd_ns::NsT::n() }, 11);
+        assert_eq!(unsafe { *core::ptr::addr_of!(ffi::sd_ns::NsT_n) }, 11);
+    };
+    run_test_ex(
+        DEAD_STATICS_CXX,
+        DEAD_STATICS_HDR,
+        rs,
+        quote! {
+            generate_ns!("sd_ns")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "static mut sd_Other_ocnt".to_string()
+        ])),
+        None,
+    );
+}
+
+/// A class's typedef of an enum, which bindgen writes as a `pub use`, goes
+/// with the constants which alone named it, as libstdc++'s
+/// `std::ios_base::openmode` does. One a field names stays.
+#[test]
+fn test_enum_typedef_named_only_by_dropped_constants_leaves_no_unused_import() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum ea_Openmode { ea_app_bit = 1, ea_ate_bit = 2 };
+        enum ea_Iostate { ea_good_bit = 0, ea_bad_bit = 1 };
+        class ea_Stream {
+        public:
+            typedef ea_Openmode openmode;
+            typedef ea_Iostate iostate;
+            static const openmode app = ea_app_bit;
+            static const openmode ate = ea_ate_bit;
+            ea_Stream() : state_(ea_bad_bit) {}
+            uint32_t state() const { return static_cast<uint32_t>(state_); }
+        private:
+            iostate state_;
+        };
+        inline uint32_t ea_state(const ea_Stream& s) { return s.state(); }
+        inline ea_Stream* ea_make() { return new ea_Stream(); }
+        inline void ea_free(ea_Stream* s) { delete s; }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let s = ffi::ea_make();
+            assert_eq!(ffi::ea_state(unsafe { &*s }), 1);
+            unsafe { ffi::ea_free(s) };
+        },
+        quote! {
+            generate!("ea_state")
+            generate!("ea_make")
+            generate!("ea_free")
+        },
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(warnings)]
+        }),
+    )
+    .expect("builds without warnings and runs");
+}
+
+/// A typedef of an enum in a generated class stays nameable, though nothing in
+/// the generated code names it.
+#[test]
+fn test_enum_typedef_of_a_generated_class_stays_nameable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum ea_Openmode { ea_app_bit = 1, ea_ate_bit = 2 };
+        class ea_Stream {
+        public:
+            typedef ea_Openmode openmode;
+            static const openmode app = ea_app_bit;
+            ea_Stream() {}
+        };
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let mode: Option<ffi::ea_Stream_openmode> = None;
+            assert!(mode.is_none());
+        },
+        quote! {
+            generate!("ea_Stream")
+        },
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(warnings)]
+        }),
+    )
+    .expect("builds without warnings and runs");
+}
+
 const REACHED_BINDGEN_TYPE_CXX: &str = indoc! {"
     uint32_t Thing::read() const { return value; }
     Thing* the_thing() { static Thing t{5}; return &t; }
