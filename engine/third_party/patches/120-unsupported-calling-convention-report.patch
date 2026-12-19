@@ -1,0 +1,96 @@
+Subject: Report a function skipped for its calling convention
+
+A function or method whose calling convention Rust has no ABI for, or one
+the configured Rust target does not support, is skipped with a warning and
+nothing else: a consumer cannot tell it from one the headers never
+declared, so it can neither explain the absence nor refuse a request for
+the function with the reason.
+
+Report each through an additive
+`ParseCallbacks::denote_unsupported_calling_convention`, with the name C++
+declares it by, the class declaring it for a method, its enclosing
+namespace module, and for an operator generated under a reserved name,
+which operator it is.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -901,6 +901,19 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report a function or method for which nothing was generated because
++    /// of its calling convention: one Rust has no ABI for, or one the
++    /// configured Rust target does not support.
++    ///
++    /// Without this a consumer cannot tell such a function from one the
++    /// headers never declared.
++    fn denote_unsupported_calling_convention(
++        &self,
++        _id: DiscoveredItemId,
++        _function: UnsupportedCallingConvention<'_>,
++    ) {
++    }
++
+     // TODO add callback for ResolvedTypeRef
+ }
+ 
+@@ -1696,6 +1709,30 @@ pub struct OverloadedOperatorFunction {
+     pub is_consteval: bool,
+ }
+ 
++/// What [`ParseCallbacks::denote_unsupported_calling_convention`] reports
++/// about a function.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct UnsupportedCallingConvention<'a> {
++    /// Its name as C++ declares it.
++    pub name: &'a str,
++
++    /// The class declaring it, for a method.
++    pub class: Option<DiscoveredItemId>,
++
++    /// The nearest enclosing namespace module reported through
++    /// [`ParseCallbacks::new_item_found`]; `None` at the top level.
++    pub namespace_mod: Option<DiscoveredItemId>,
++
++    /// The comparison operator it is, if it is one: `name` is then a
++    /// reserved identifier no C++ declaration has.
++    pub comparison: Option<ComparisonOperator>,
++
++    /// Any other overloaded operator it is, if it is one, under the same
++    /// kind of name.
++    pub overloaded_operator: Option<OverloadedOperator>,
++}
++
+ /// What [`ParseCallbacks::denote_ungenerated_overloaded_operator`] reports
+ /// about one operator a class declares.
+ #[derive(Debug, Clone, Copy)]
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -7311,6 +7311,26 @@ impl CodeGenerator for Function {
+                         ctx,
+                         &err,
+                     );
++                    let class = matches!(self.kind(), FunctionKind::Method(_))
++                        .then(|| {
++                            DiscoveredItemId::new(item.parent_id().as_usize())
++                        });
++                    let namespace_mod =
++                        utils::find_reportable_parent_mod(ctx, item);
++                    ctx.options().for_each_callback(|cb| {
++                        cb.denote_unsupported_calling_convention(
++                            discovered_id,
++                            crate::callbacks::UnsupportedCallingConvention {
++                                name: self.name(),
++                                class,
++                                namespace_mod,
++                                comparison: self
++                                    .comparison()
++                                    .map(|comparison| comparison.operator()),
++                                overloaded_operator: self.overloaded_operator(),
++                            },
++                        );
++                    });
+                 }
+ 
+                 return None;
