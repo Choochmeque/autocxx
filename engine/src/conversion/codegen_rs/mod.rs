@@ -437,8 +437,9 @@ impl<'a> RsCodeGenerator<'a> {
                 );
                 if let Some(assertion) = layout_assertions.get(&name) {
                     if assertion.assert_rust {
+                        let cpp_name = self.original_name_map.map(&name);
                         gen.output_mod_items
-                            .push(Self::generate_layout_assertion(&name, assertion));
+                            .push(Self::generate_layout_assertion(&name, &cpp_name, assertion));
                     }
                 }
                 if let Some(entry) = self.iterables.for_range(&name) {
@@ -595,7 +596,11 @@ impl<'a> RsCodeGenerator<'a> {
         );
         bindgen_sanitizer::simplify_bitfield_transmutes(&mut self.bindgen_mod);
         bindgen_sanitizer::add_requested_derives(&mut self.bindgen_mod, self.derive_requests);
-        Self::add_field_offset_assertions(&mut self.bindgen_mod, layout_assertions);
+        Self::add_field_offset_assertions(
+            &mut self.bindgen_mod,
+            &self.original_name_map,
+            layout_assertions,
+        );
         self.bindgen_mod.vis = parse_quote! {};
         tidy::wrap_unsafe_calls_in_bindgen_fns(&mut self.bindgen_mod);
         tidy::tidy_bitfield_unit(&mut self.bindgen_mod);
@@ -4853,9 +4858,12 @@ impl<'a> RsCodeGenerator<'a> {
     /// needed: this is the half a mistake in the layout arithmetic lands in -
     /// a Rust type shorter than the object C++ builds in it - and it is the
     /// only one which can see the type Rust actually ended up with.
-    fn generate_layout_assertion(name: &QualifiedName, assertion: &LayoutAssertion) -> Item {
+    fn generate_layout_assertion(
+        name: &QualifiedName,
+        cpp_name: &str,
+        assertion: &LayoutAssertion,
+    ) -> Item {
         let id = name.get_final_ident();
-        let cpp_name = name.to_cpp_name();
         let size = assertion.size;
         let align = assertion.align;
         // Calls rather than an `assert!` written out here: the message says
@@ -4881,6 +4889,7 @@ impl<'a> RsCodeGenerator<'a> {
     /// struct is not there is left alone: nothing in Rust holds its fields.
     fn add_field_offset_assertions(
         bindgen_mod: &mut ItemMod,
+        cpp_names: &CppNameMap,
         layout_assertions: &HashMap<QualifiedName, LayoutAssertion>,
     ) {
         for (name, assertion) in layout_assertions {
@@ -4905,14 +4914,14 @@ impl<'a> RsCodeGenerator<'a> {
                 .iter()
                 .filter_map(|field| field.ident.as_ref().map(ToString::to_string))
                 .collect();
-            let cpp_name = name.to_cpp_name();
+            let cpp_name = cpp_names.map(name);
             let base_checks = assertion
                 .bases
                 .iter()
                 .filter(|base| field_names.contains(&base.rust_name))
                 .map(|base| {
                     let rust_field = make_ident(&base.rust_name);
-                    let base_name = base.base.to_cpp_name();
+                    let base_name = cpp_names.map(&base.base);
                     let offset = base.offset;
                     quote! {
                         autocxx::layout::assert_base_offset(
