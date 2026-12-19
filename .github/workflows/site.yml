@@ -19,13 +19,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Builds and checks the book everywhere; deploys it from main.
+  # Builds and checks the book everywhere. It builds every book example, so
+  # it gets no write access; `deploy` publishes what it built.
   book:
     name: Book
     runs-on: ubuntu-latest
-    # The deploy step pushes the built book to the gh-pages branch.
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,7 +33,7 @@ jobs:
           submodules: recursive
 
       - name: Build preprocessor
-        run: cargo build -p autocxx-mdbook-preprocessor
+        run: cargo build -p autocxx-mdbook-preprocessor --locked
 
       - name: Setup mdBook
         uses: peaceiris/actions-mdbook@ee69d230fe19748b7abf22df32acaa93833fad08 # v2.0.0
@@ -44,12 +44,12 @@ jobs:
           mdbook-version: '0.5.2'
 
       - name: Install mdbook-linkcheck2
-        run: cargo install mdbook-linkcheck2 --version 0.13.0
+        run: cargo install mdbook-linkcheck2 --version 0.13.0 --locked
 
       - name: Install mdbook-mermaid
         # Must match the committed book/mermaid*.js, which `mdbook-mermaid
         # install` generates.
-        run: cargo install mdbook-mermaid --version 0.17.1
+        run: cargo install mdbook-mermaid --version 0.17.1 --locked
 
       - run: mdbook build
         working-directory: book
@@ -80,18 +80,41 @@ jobs:
         if: ${{ github.ref != 'refs/heads/main' }}
         run: python3 .github/ci/indexnow.py --dry-run book/book.toml book/build/html "$RUNNER_TEMP/live"
 
+      - name: Upload the built book
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: book-html
+          path: book/build/html
+          if-no-files-found: error
+          retention-days: 1
+
+  # Pushes the book built above to the gh-pages branch. Runs nothing from the
+  # repository, so it alone holds write access.
+  deploy:
+    name: Deploy book
+    needs: [book]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: book-html
+          path: book-html
+
       - name: Deploy
         uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
-        if: ${{ github.ref == 'refs/heads/main' }}
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./book/build/html
+          publish_dir: ./book-html
           cname: autocxx.dev
 
   # Opens an issue while runs on main are red and closes it on the next green
   # one. Pull request runs are watched by whoever started them.
   red-alarm:
-    needs: [book]
+    needs: [book, deploy]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
