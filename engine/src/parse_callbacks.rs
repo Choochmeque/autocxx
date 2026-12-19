@@ -777,6 +777,8 @@ pub struct UnindexedParseCallbackResults {
     misaligned_members: HashSet<DiscoveredItemId>,
     /// The classes C++ takes to be abstract.
     abstract_classes: HashSet<DiscoveredItemId>,
+    /// The classes and class templates which declare a virtual destructor.
+    virtual_destructor_classes: HashSet<DiscoveredItemId>,
     /// The members of class template specializations each class overrides.
     overridden_template_members: HashMap<DiscoveredItemId, HashSet<OverriddenTemplateMember>>,
     default_arguments: HashMap<DiscoveredItemId, usize>,
@@ -1531,6 +1533,12 @@ impl ParseCallbackResults {
     pub(crate) fn is_abstract_class(&self, name: &QualifiedName) -> bool {
         self.type_id(name)
             .is_some_and(|id| self.results.abstract_classes.contains(&id))
+    }
+
+    /// Whether a class or class template declares a virtual destructor.
+    pub(crate) fn declares_virtual_destructor(&self, name: &QualifiedName) -> bool {
+        self.type_id(name)
+            .is_some_and(|id| self.results.virtual_destructor_classes.contains(&id))
     }
 
     /// The members of class template specializations which a class's member
@@ -2331,6 +2339,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_abstract(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().abstract_classes.insert(id);
+    }
+
+    fn denote_virtual_destructor(&self, id: DiscoveredItemId) {
+        self.results
+            .borrow_mut()
+            .virtual_destructor_classes
+            .insert(id);
     }
 
     fn denote_overridden_template_members(

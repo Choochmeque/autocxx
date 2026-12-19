@@ -1880,13 +1880,24 @@ impl<'a> RsCodeGenerator<'a> {
                     ));
                 }
                 if constructors.polymorphic_without_virtual_destructor {
-                    doc_attrs.extend(make_doc_attrs(&format!(
+                    let found = if constructors.destructor_unread_bases.is_empty() {
                         "This class has virtual functions and no virtual destructor was found \
-                         for it. If its destructor is not virtual, dropping a `UniquePtr<{name}>` \
-                         which holds an object of a class derived from it does not run that \
-                         class's destructor, which is undefined behaviour, as deleting the \
-                         object through a `{name}*` is in C++. Give the class a virtual \
-                         destructor if Rust is to own objects of derived classes through it.",
+                         for it."
+                            .to_string()
+                    } else {
+                        format!(
+                            "This class has virtual functions, and whether its destructor is \
+                             virtual depends on {}, whose members autocxx does not read.",
+                            constructors.destructor_unread_bases.join(", ")
+                        )
+                    };
+                    doc_attrs.extend(make_doc_attrs(&format!(
+                        "{found} If its destructor is not virtual, dropping a \
+                         `UniquePtr<{name}>` which holds an object of a class derived from it \
+                         does not run that class's destructor, which is undefined behaviour, as \
+                         deleting the object through a `{name}*` is in C++. Give the class a \
+                         virtual destructor if Rust is to own objects of derived classes through \
+                         it.",
                         name = name.to_cpp_name()
                     )));
                 }

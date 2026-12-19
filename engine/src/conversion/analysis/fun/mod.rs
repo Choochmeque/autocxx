@@ -602,6 +602,11 @@ pub struct PublicConstructors {
     /// withheld. Filled in by
     /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
     pub(crate) polymorphic_without_virtual_destructor: bool,
+    /// Where that is set, the bases, described for a note, whose members
+    /// autocxx does not read and which may give the class a virtual
+    /// destructor. Filled in by
+    /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
+    pub(crate) destructor_unread_bases: Vec<String>,
     /// Set where destroying one of these is C++ a compiler will not accept:
     /// the class holds by value a template instantiation built on a type
     /// nothing defines, and declares no destructor of its own, so destroying
@@ -632,6 +637,7 @@ impl PublicConstructors {
             abstract_without_virtual_destructor: false,
             abstract_through_instantiation: None,
             polymorphic_without_virtual_destructor: false,
+            destructor_unread_bases: Vec::new(),
             undestroyable_member,
         }
     }

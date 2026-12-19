@@ -492,11 +492,16 @@ pub fn mark_types_abstract(
     // visited derived-class-first. Hierarchies are shallow, and the loop stops
     // the first time a pass adds nothing.
     //
-    // What this can't see is a base outside the APIs - not allowlisted, or one
-    // bindgen could not name (`has_unnamed_base`) - which leaves a class whose
-    // destructor is virtual looking as though it isn't. The answer is
-    // therefore "no virtual destructor was found", not "the destructor is not
-    // virtual", and everything generated from it says so.
+    // A class template instantiation among the bases which is instantiated
+    // from the primary template has the members bindgen reports for the
+    // template. One whose members autocxx does not read is recorded with the
+    // class, which is then not taken to have no virtual destructor.
+    //
+    // What this can't see is a base outside the APIs - not allowlisted -
+    // which leaves a class whose destructor is virtual looking as though it
+    // isn't. The answer is therefore "no virtual destructor was found", not
+    // "the destructor is not virtual", and everything generated from it says
+    // so.
     //
     // Whether a class has virtual functions at all, its own or a base's, is
     // worked out alongside.
@@ -505,6 +510,38 @@ pub fn mark_types_abstract(
         .filter(|(_, state)| !state.defined.is_empty() || !state.undefined.is_empty())
         .map(|(class, _)| class.clone())
         .collect();
+    let mut destructor_unread: HashMap<QualifiedName, Vec<String>> = HashMap::new();
+    for api in apis.iter() {
+        let Api::Struct { name, analysis, .. } = api else {
+            continue;
+        };
+        if !analysis.pod.has_unnamed_base {
+            continue;
+        }
+        for template in parse_callback_results
+            .get_bases(&name.name)
+            .into_iter()
+            .flat_map(|bases| bases.instantiations.iter())
+            .filter(|base| matches!(base.kind, InstantiationKind::Implicit))
+            .filter_map(|base| base.template.as_ref())
+        {
+            if parse_callback_results.declares_virtual_destructor(template) {
+                virtual_destructors.insert(name.name.clone());
+                polymorphic.insert(name.name.clone());
+            }
+            if parse_callback_results
+                .template_member_functions(template)
+                .iter()
+                .any(|member| matches!(member.kind, CppMethodKind::Virtual { .. }))
+            {
+                polymorphic.insert(name.name.clone());
+            }
+        }
+        let unread = unread_bases(parse_callback_results, &name.name);
+        if !unread.is_empty() {
+            destructor_unread.insert(name.name.clone(), unread);
+        }
+    }
     loop {
         let mut found_more = false;
         for api in apis.iter() {
@@ -525,6 +562,17 @@ pub fn mark_types_abstract(
                             .any(|base| found.contains(&resolve_typedefs(&typedef_targets, base)))
                     {
                         found.insert(name.name.clone());
+                        found_more = true;
+                    }
+                }
+                if !destructor_unread.contains_key(&name.name) {
+                    let unread = bases.iter().find_map(|base| {
+                        destructor_unread
+                            .get(&resolve_typedefs(&typedef_targets, base))
+                            .cloned()
+                    });
+                    if let Some(unread) = unread {
+                        destructor_unread.insert(name.name.clone(), unread);
                         found_more = true;
                     }
                 }
@@ -725,6 +773,12 @@ pub fn mark_types_abstract(
                             && polymorphic.contains(&name.name)
                             && !virtual_destructors.contains(&name.name)
                             && derived_from_or_owned.contains(&name.name);
+                    if analysis.constructors.polymorphic_without_virtual_destructor {
+                        analysis.constructors.destructor_unread_bases = destructor_unread
+                            .get(&name.name)
+                            .cloned()
+                            .unwrap_or_default();
+                    }
                 }
                 // The same set answers the subclass question, which is about
                 // the superclass rather than about this type; see
