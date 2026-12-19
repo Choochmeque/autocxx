@@ -4316,6 +4316,7 @@ impl<'a> RsCodeGenerator<'a> {
                         name,
                         &bindgen_generics,
                         &definition_attrs,
+                        self.carried.storage(name),
                     ),
                 });
                 if num_generics > 0 {
@@ -4351,6 +4352,7 @@ impl<'a> RsCodeGenerator<'a> {
                         name,
                         &bindgen_generics,
                         &definition_attrs,
+                        self.carried.storage(name),
                     ));
                     output_mod_items.append(&mut self.generate_extern_type_impl(type_kind, name));
                     RsCodegenResult {
