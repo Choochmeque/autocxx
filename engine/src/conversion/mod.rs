@@ -968,6 +968,26 @@ fn confirm_subclass_directives_obeyed(
             superclass,
             analysis:
                 SubclassAnalysis {
+                    superclass_abstract_through_unread_bases: bases,
+                    ..
+                },
+        } = api
+        {
+            if !bases.is_empty() {
+                return Err(
+                    ConvertErrorFromCpp::SubclassOfClassAbstractThroughUnreadBases {
+                        subclass: name.0.name.get_final_item().to_string(),
+                        superclass: superclass.clone(),
+                        bases: bases.join(", "),
+                    },
+                );
+            }
+        }
+        if let Api::Subclass {
+            name,
+            superclass,
+            analysis:
+                SubclassAnalysis {
                     unoverridable_pure_virtual: Some(UnoverridablePureVirtual { method, err }),
                     ..
                 },

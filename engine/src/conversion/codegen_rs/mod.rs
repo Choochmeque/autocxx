@@ -59,6 +59,7 @@ use self::{
 
 use super::{
     analysis::{
+        abstract_types::AbstractThroughInstantiation,
         bridge_type_names::BridgeTypeNames,
         doc_label::make_doc_attrs,
         fun::{
@@ -1889,16 +1890,25 @@ impl<'a> RsCodeGenerator<'a> {
                         name = name.to_cpp_name()
                     )));
                 }
-                if let Some(pure) = &constructors.abstract_through_instantiation {
-                    doc_attrs.extend(make_doc_attrs(&format!(
-                        "autocxx has generated no way to create one of these. It inherits the \
-                         pure virtual function `{}` from `{}`, a class template instantiation, \
-                         and autocxx found no override of it with the same name, constness and \
-                         number of parameters, so it takes the class to be abstract. A class \
-                         template's members are matched that way because their parameters may \
-                         name the template's own.",
-                        pure.method, pure.base
-                    )));
+                match &constructors.abstract_through_instantiation {
+                    Some(AbstractThroughInstantiation::Inherits(pure)) => {
+                        doc_attrs.extend(make_doc_attrs(&format!(
+                            "autocxx has generated no way to create one of these, because C++ \
+                             takes it to be abstract. It inherits the pure virtual function `{}` \
+                             from `{}`, a class template instantiation, and nothing overrides it.",
+                            pure.method, pure.base
+                        )));
+                    }
+                    Some(AbstractThroughInstantiation::Unread(bases)) => {
+                        doc_attrs.extend(make_doc_attrs(&format!(
+                            "autocxx has generated no way to create one of these, because C++ \
+                             takes it to be abstract. The pure virtual function it leaves without \
+                             an override is one autocxx cannot name: it does not read the members \
+                             of {}, among the class's bases.",
+                            bases.join(", ")
+                        )));
+                    }
+                    None => {}
                 }
                 if constructors.destructor_inaccessible {
                     // Say so on the type itself, because for a type with no
