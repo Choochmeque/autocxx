@@ -15,27 +15,31 @@ declared type, then arithmetic-shift it back. A field as wide as its declared
 type shifts by zero, which is the same answer it gives today. A field declared
 wider than its type is padding in the extra bits ([class.bit]/1), with nothing
 above the type's own sign bit to extend from, so the shift saturates to zero
-there too. The arithmetic shift happens in whatever `int_kind_rust_type` gives
-that integer kind - the same route the rest of codegen takes to an integer
-kind's Rust spelling - so it respects `--ctypes-prefix` and `--use-core` like
-everything else. `char` is the one kind reachable here whose Rust spelling can
-disagree with the IR about signedness, since `c_char` follows the Rust target
-and `IntKind::Char` follows clang's; there the shift is logical, which is the
-answer a getter returning an unsigned type wants anyway.
+there too. The arithmetic shift happens in the primitive signed integer of the
+declared type's width, `i8` to `i128`, rather than in the type's own Rust
+spelling: `c_char` takes its signedness from the Rust target and `IntKind::Char`
+from clang, so on a target where the two disagree a shift in `c_char` would be
+logical. The primitive needs no `--ctypes-prefix` either. `IntKind::WChar`
+records no signedness, so `wchar_t` is left to
+110-wchar-signedness.patch, which asks the target.
 
 Widths above 64 are out of scope: `__BindgenBitfieldUnit` reads and writes
 through a `u64` and asserts as much, so a bitfield wider than that is already
-unsupported, sign or no sign.
+unsupported, sign or no sign. A narrower field of a 128-bit type extends like
+any other.
 
-Enum bitfields are left alone. They reach their type through `mem::transmute`
-rather than a cast, and whether an enum's underlying type is signed is a
-separate question from the field's.
+An enum bitfield is read through its underlying integer type, so it extends as
+that type does: `enum class Mode : signed char { Off = -1, On = 1 };` in a
+two-bit field stores `Off` as `0b11`, and the getter has to hand
+`mem::transmute` the byte `0xff` rather than `3`, which is no enumerator and,
+for a Rust enum, not a valid value at all. An enum whose underlying type the IR
+does not record is read zero-extended, as before.
 
 Fixes #1160.
 
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -2137,6 +2137,7 @@
+@@ -2137,6 +2137,7 @@ impl<'a> FieldCodegen<'a> for Bitfield {
  
          let bitfield_ty_item = ctx.resolve_item(self.ty());
          let bitfield_ty = bitfield_ty_item.expect_type();
@@ -43,7 +47,7 @@ Fixes #1160.
          let bitfield_ty_ident = bitfield_ty.name();
  
          let bitfield_ty_layout = bitfield_ty
-@@ -2175,17 +2176,56 @@
+@@ -2175,17 +2176,70 @@ impl<'a> FieldCodegen<'a> for Bitfield {
          );
          let access_spec = access_specifier(*bitfield_visibility);
  
@@ -53,20 +57,34 @@ Fixes #1160.
 +        // shift the value's top bit up to the declared type's sign bit and
 +        // arithmetic-shift it back. A width at least as wide as the declared
 +        // type has nothing above that sign bit to extend from - the extra bits
-+        // of a wider one are padding - and shifts by zero.
-+        let sign_extension = match bitfield_ty_kind {
-+            TypeKind::Int(int_kind) if int_kind.is_signed() => {
-+                let signed_ty = helpers::ast_ty::int_kind_rust_type(
-+                    ctx,
-+                    *int_kind,
-+                    Some(bitfield_ty_layout),
-+                );
-+                let shift = (bitfield_ty_layout.size * 8)
-+                    .saturating_sub(width as usize);
-+                Some((signed_ty, shift))
-+            }
++        // of a wider one are padding - and shifts by zero. An enum's bits are
++        // those of its underlying integer type, and extend as that does.
++        let signed_kind = match bitfield_ty_kind {
++            TypeKind::Int(int_kind) => Some(*int_kind),
++            TypeKind::Enum(enum_ty) => enum_ty.repr().and_then(|repr| {
++                match ctx.resolve_type(repr).canonical_type(ctx).kind() {
++                    TypeKind::Int(int_kind) => Some(*int_kind),
++                    _ => None,
++                }
++            }),
++            _ => None,
++        }
++        .filter(IntKind::is_signed);
++        // The shift is arithmetic only in a signed type, which `c_char` need
++        // not be: its signedness follows the Rust target, not clang.
++        let signed_ty = match bitfield_ty_layout.size {
++            1 => Some(quote! { i8 }),
++            2 => Some(quote! { i16 }),
++            4 => Some(quote! { i32 }),
++            8 => Some(quote! { i64 }),
++            16 => Some(quote! { i128 }),
 +            _ => None,
 +        };
++        let sign_extension = signed_kind.and(signed_ty).map(|signed_ty| {
++            let shift =
++                (bitfield_ty_layout.size * 8).saturating_sub(width as usize);
++            (signed_ty, shift)
++        });
 +        // The unit's bits as `bitfield_int_ty`, which is what the getters
 +        // transmute to the field's type.
 +        let extended = |get: proc_macro2::TokenStream| match &sign_extension {
@@ -106,7 +124,7 @@ Fixes #1160.
                  }
  
                  #[inline]
-@@ -2206,13 +2246,7 @@
+@@ -2206,13 +2260,7 @@ impl<'a> FieldCodegen<'a> for Bitfield {
                  #[inline]
                  #[allow(unnecessary_transmutes)]
                  #access_spec unsafe fn #raw_getter_name(this: *const Self) -> #bitfield_ty {
@@ -121,7 +139,7 @@ Fixes #1160.
                  }
  
                  #[inline]
-@@ -2230,16 +2264,19 @@
+@@ -2230,16 +2278,19 @@ impl<'a> FieldCodegen<'a> for Bitfield {
                  }
              }));
          } else {
@@ -147,7 +165,7 @@ Fixes #1160.
                  }
  
                  #[inline]
-@@ -2258,11 +2295,7 @@
+@@ -2258,11 +2309,7 @@ impl<'a> FieldCodegen<'a> for Bitfield {
                  #[inline]
                  #[allow(unnecessary_transmutes)]
                  #access_spec unsafe fn #raw_getter_name(this: *const Self) -> #bitfield_ty {
