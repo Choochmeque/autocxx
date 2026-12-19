@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3239eff8.js";
+            window.path_to_searchindex_js = "searchindex-5c4e0f4c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -872,6 +872,7 @@ comparison operators are:</p>
 <tbody>
 <tr><td><code>a + b</code>, <code>a - b</code>, <code>a * b</code>, <code>a / b</code>, <code>a % b</code></td><td><code>operator_add</code>, <code>operator_sub</code>, <code>operator_mul</code>, <code>operator_div</code>, <code>operator_rem</code></td></tr>
 <tr><td><code>a &amp; b</code>, <code>a | b</code>, <code>a ^ b</code>, <code>a &lt;&lt; b</code>, <code>a &gt;&gt; b</code></td><td><code>operator_bitand</code>, <code>operator_bitor</code>, <code>operator_bitxor</code>, <code>operator_shl</code>, <code>operator_shr</code></td></tr>
+<tr><td><code>a = b</code></td><td><code>operator_assign</code></td></tr>
 <tr><td><code>a += b</code> and the other compound assignments</td><td><code>operator_add_assign</code>, <code>operator_bitor_assign</code> and so on</td></tr>
 <tr><td><code>-a</code>, <code>+a</code>, <code>!a</code>, <code>~a</code>, <code>*a</code></td><td><code>operator_neg</code>, <code>operator_pos</code>, <code>operator_not</code>, <code>operator_compl</code>, <code>operator_deref</code></td></tr>
 <tr><td><code>++a</code>, <code>--a</code></td><td><code>operator_inc</code>, <code>operator_dec</code></td></tr>
@@ -937,6 +938,10 @@ fn main() {
 <p>As with comparisons, no trait is implemented for you; an <code>impl Add</code> or
 <code>impl Display</code> calling these methods is yours to write where the operator means
 what the trait does.</p>
+<p><code>operator_assign</code> is bound for each <code>operator=</code> the class declares, on a POD
+type as on any other, and runs the C++ operator where a Rust assignment of a
+POD value would copy its bytes. It returns what the operator returns, as the
+compound assignments do.</p>
 <p>The postfix <code>operator++(int)</code> and <code>operator--(int)</code> take no <code>int</code>: their
 bindings pass C++ the <code>0</code> that tells them from the prefix forms. A
 reference an operator returns beside several references it takes borrows
@@ -983,7 +988,9 @@ cannot be copied, or by rvalue reference;</li>
 <li>a hidden friend which only the operands of another class find, or which
 another declaration of the same operator over the same types competes with;</li>
 <li>a compound assignment whose first operand is no class, which has no
-reflected form.</li>
+reflected form;</li>
+<li>an <code>operator=</code> declared <code>= default</code>, which C++ defines as deleted where a
+member or base cannot be assigned, or declared by a class template.</li>
 </ul>
 <p>An operator a class template declares, as a member or as a friend, is bound on
 an <a href="cpp_types.html#generic-templated-types"><code>instantiable!</code></a> instantiation of it
