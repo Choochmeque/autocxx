@@ -168,7 +168,7 @@ impl FnAnalyzer<'_> {
                 let applied = pair_callback(
                     &request,
                     &function,
-                    &fun.cpp_param_names,
+                    &fun.facts.cpp_param_names,
                     params,
                     param_details,
                 )

@@ -179,8 +179,8 @@ pub(super) fn attach(
         }
         OperatorReceiver::Second | OperatorReceiver::Streamed => {
             // The names C++ gave the operands, in the order they now take.
-            if fun.cpp_param_names.len() == 2 {
-                fun.cpp_param_names.swap(0, 1);
+            if fun.facts.cpp_param_names.len() == 2 {
+                fun.facts.cpp_param_names.swap(0, 1);
             }
             std::iter::once(this).chain(inputs.take(1)).collect()
         }
@@ -339,7 +339,7 @@ pub(super) fn withhold_uncopyable_receivers(
                     });
                 // Every such body is an operator's.
                 if let (true, FnKind::Method { impl_for, .. }, Some(operator)) =
-                    (by_value, &analysis.kind, fun.operator)
+                    (by_value, &analysis.kind, fun.facts.operator())
                 {
                     let reason = if instantiations.contains(impl_for) {
                         Some(OperatorWithheld::ReceiverCopyUnknown)

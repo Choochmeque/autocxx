@@ -142,7 +142,7 @@ pub(super) fn gen_function(
         }
         doc_attrs.extend(minisynize_vec(unbounded_reference_return_doc(unbounded)));
     }
-    let deprecation = fun.deprecation.as_ref().map(|deprecation| {
+    let deprecation = fun.facts.deprecation.as_ref().map(|deprecation| {
         deprecation.message().map_or_else(
             || parse_quote! { #[deprecated] },
             |note| parse_quote! { #[deprecated(note = #note)] },

@@ -6,7 +6,6 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::generated_names;
 use crate::vendored_bindgen::callbacks::MethodKind as CppMethodKind;
 use autocxx_parser::IncludeCppConfig;
@@ -17,13 +16,12 @@ use syn::{parse_quote, Field, Type};
 use crate::{
     conversion::{
         api::{
-            Api, ApiName, CppVisibility, FuncToConvert, NestedCppNames, Provenance, StructDetails,
+            Api, ApiName, FuncToConvert, FunctionFacts, NestedCppNames, Provenance, StructDetails,
             TypeKind,
         },
         apivec::ApiVec,
         convert_error::{ErrorContext, UnrepresentableMember},
         name_index::{Entry, Kind, NameIndex, Phase},
-        parse::CppRefQualifier,
         parse::FunctionSignatures,
         type_helpers::{
             find_in_paths, is_pointer_like, nullptr_target, strip_const_markers,
@@ -43,7 +41,6 @@ use super::{
     pod::{pod_safe_types, FieldInfo, PodAnalysis, PodPhase},
     type_converter::{self, TypeConverter},
 };
-use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 
 /// What we append to the name bindgen gave a field to name the API which
 /// carries its accessor.
@@ -580,36 +577,22 @@ fn synthesized_method(
         variadic: false,
         output,
         vis: parse_quote! { pub },
-        virtualness: None,
-        cpp_vis: CppVisibility::Public,
-        special_member: None,
-        // Said outright, because the name is C++'s and not ours: C++ lets a
-        // class have a data member of its own name, and `Bob::Bob` read as a
-        // name is exactly what a constructor is called. See
-        // `constructor_with_suffix`.
-        method_kind: Some(CppMethodKind::Normal),
         original_name: None,
         self_ty: None,
         synthesized_this_type: None,
         add_to_trait: None,
         synthetic_cpp: Some((body, CppFunctionKind::Method)),
-        is_deleted: None,
-        deprecation: None,
-        ref_qualifier: CppRefQualifier::None,
-        exception_specification: ExceptionSpecification::None,
-        explicit_object: false,
-        is_consteval: false,
-        is_volatile: false,
-        is_final: false,
-        conversion_target: None,
-        is_call_operator: false,
-        operator: None,
-        calling_convention: CallingConvention::Default,
-        defaulted_parameters: 0,
         omitted_argument_form_of: None,
-        cpp_param_names: Vec::new(),
         function_type_params: Vec::new(),
         function_type_return: None,
+        facts: FunctionFacts {
+            // Said outright, because the name is C++'s and not ours: C++ lets a
+            // class have a data member of its own name, and `Bob::Bob` read as a
+            // name is exactly what a constructor is called. See
+            // `constructor_with_suffix`.
+            method_kind: Some(CppMethodKind::Normal),
+            ..FunctionFacts::default()
+        },
     }
 }
 

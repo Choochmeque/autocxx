@@ -17,8 +17,8 @@ use syn::{parse_quote, FnArg, PatType, Type, TypePtr};
 use crate::conversion::analysis::fun::{ReceiverMutability, UnsafePolicy};
 use crate::conversion::analysis::pod::PodPhase;
 use crate::conversion::api::{
-    CppVisibility, FuncToConvert, Provenance, RustSubclassFnDetails, SubclassConstructorDetails,
-    SubclassName, SuperclassBinding, SuperclassMethod, UnsafetyNeeded,
+    FuncToConvert, FunctionFacts, ObjectParameter, Provenance, RustSubclassFnDetails,
+    SubclassConstructorDetails, SubclassName, SuperclassBinding, SuperclassMethod, UnsafetyNeeded,
 };
 use crate::conversion::apivec::ApiVec;
 use crate::conversion::parse::CppRefQualifier;
@@ -116,43 +116,35 @@ pub(super) fn create_subclass_fn_wrapper(
         inputs: fun.inputs.clone(),
         output: fun.output.clone(),
         vis: fun.vis.clone(),
-        virtualness: None,
-        cpp_vis: CppVisibility::Public,
-        special_member: None,
-        method_kind: None,
         original_name: None,
         add_to_trait: fun.add_to_trait.clone(),
-        is_deleted: fun.is_deleted,
-        deprecation: fun.deprecation.clone(),
         synthetic_cpp: None,
         provenance: Provenance::SynthesizedOther,
         variadic: fun.variadic,
-        // We're wrapping `Sub::foo_super`, a method autocxx generates itself
-        // and never ref-qualifies. We carry the superclass method's qualifier
-        // across regardless, because `Sub::foo_super`'s body calls the
-        // superclass method on an lvalue and so inherits its restrictions: if
-        // that method is `&&`-qualified, this wrapper has to go, and the
-        // subclass override goes with it as a dependent. Only non-pure virtual
-        // methods reach here; a pure virtual one has no `_super` helper, and
-        // its override survives (and has to, or the subclass stays abstract).
-        ref_qualifier: fun.ref_qualifier,
-        // `Sub::foo_super` calls the superclass method rather than overriding
-        // it, so C++ puts no specification on it whatever the superclass
-        // method promises.
-        exception_specification: ExceptionSpecification::None,
-        explicit_object: false,
-        is_consteval: false,
-        is_volatile: false,
-        is_final: false,
-        conversion_target: None,
-        is_call_operator: false,
-        operator: None,
-        calling_convention: CallingConvention::Default,
-        defaulted_parameters: 0,
         omitted_argument_form_of: None,
-        cpp_param_names: Vec::new(),
         function_type_params: Vec::new(),
         function_type_return: None,
+        facts: FunctionFacts {
+            is_deleted: fun.facts.is_deleted,
+            deprecation: fun.facts.deprecation.clone(),
+            object: ObjectParameter {
+                // We're wrapping `Sub::foo_super`, a method autocxx generates itself
+                // and never ref-qualifies. We carry the superclass method's qualifier
+                // across regardless, because `Sub::foo_super`'s body calls the
+                // superclass method on an lvalue and so inherits its restrictions: if
+                // that method is `&&`-qualified, this wrapper has to go, and the
+                // subclass override goes with it as a dependent. Only non-pure virtual
+                // methods reach here; a pure virtual one has no `_super` helper, and
+                // its override survives (and has to, or the subclass stays abstract).
+                ref_qualifier: fun.facts.object.ref_qualifier,
+                ..ObjectParameter::default()
+            },
+            // `Sub::foo_super` calls the superclass method rather than overriding
+            // it, so C++ puts no specification on it whatever the superclass
+            // method promises.
+            exception_specification: ExceptionSpecification::None,
+            ..FunctionFacts::default()
+        },
     })
 }
 
@@ -394,7 +386,7 @@ pub(super) fn create_subclass_constructor(
         exception_specification: CppExceptionSpecification::None,
         is_virtual_override: false,
         // The body calls the superclass constructor by name.
-        calls_deprecated: fun.deprecation.is_some(),
+        calls_deprecated: fun.facts.deprecation.is_some(),
         // The peer's constructor itself. The wrapper which constructs a peer
         // is the one which catches, where designated.
         catches_exceptions: false,
@@ -440,34 +432,22 @@ pub(super) fn create_subclass_constructor(
         inputs,
         output: fun.output.clone(),
         vis: fun.vis.clone(),
-        virtualness: None,
-        cpp_vis: CppVisibility::Public,
-        special_member: fun.special_member,
-        method_kind: None,
         original_name: None,
         synthesized_this_type: Some(cpp.clone()),
         self_ty: Some(cpp),
         add_to_trait: None,
-        is_deleted: fun.is_deleted,
-        deprecation: fun.deprecation.clone(),
         synthetic_cpp: None,
         provenance: Provenance::SynthesizedSubclassConstructor(subclass_constructor_details),
         variadic: fun.variadic,
-        ref_qualifier: CppRefQualifier::None,
-        exception_specification: ExceptionSpecification::None,
-        explicit_object: false,
-        is_consteval: false,
-        is_volatile: false,
-        is_final: false,
-        conversion_target: None,
-        is_call_operator: false,
-        operator: None,
-        calling_convention: CallingConvention::Default,
-        defaulted_parameters: 0,
         omitted_argument_form_of: None,
-        cpp_param_names: Vec::new(),
         function_type_params: Vec::new(),
         function_type_return: None,
+        facts: FunctionFacts {
+            special_member: fun.facts.special_member,
+            is_deleted: fun.facts.is_deleted,
+            deprecation: fun.facts.deprecation.clone(),
+            ..FunctionFacts::default()
+        },
     });
     let subclass_constructor_name = ApiName::new_with_cpp_name(
         &Namespace::new(),

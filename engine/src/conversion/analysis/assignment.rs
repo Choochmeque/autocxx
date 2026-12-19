@@ -14,8 +14,8 @@ use syn::parse_quote;
 use crate::{
     conversion::{
         api::{
-            Api, ApiName, CppVisibility, DeclaredAssignmentOperator, FuncToConvert, NestedCppNames,
-            Provenance,
+            Api, ApiName, CppVisibility, DeclaredAssignmentOperator, FuncToConvert, FunctionFacts,
+            NestedCppNames, Provenance,
         },
         apivec::ApiVec,
         generated_names, CppOriginalName,
@@ -62,7 +62,7 @@ pub fn add_assignment_operators(
         let public = details
             .assignment_operators
             .iter()
-            .filter(|operator| matches!(operator.visibility, CppVisibility::Public));
+            .filter(|operator| matches!(operator.facts.cpp_vis, CppVisibility::Public));
         for (index, operator) in public.enumerate() {
             assignments.push(assignment(&name.name, index, operator));
         }
@@ -104,12 +104,6 @@ fn assignment(
             variadic: false,
             output: operator.output.clone(),
             vis: parse_quote! { pub },
-            // The pointer to member dispatches as C++ would; no Rust subclass
-            // overrides it.
-            virtualness: None,
-            cpp_vis: CppVisibility::Public,
-            special_member: None,
-            method_kind: Some(CppMethodKind::Normal),
             original_name: None,
             self_ty: Some(class.clone()),
             synthesized_this_type: None,
@@ -121,23 +115,16 @@ fn assignment(
                 },
                 CppFunctionKind::Method,
             )),
-            is_deleted: operator.explicitness,
-            deprecation: None,
-            ref_qualifier: operator.ref_qualifier,
-            exception_specification: operator.exception_specification,
-            explicit_object: operator.explicit_object,
-            is_consteval: operator.is_consteval,
-            is_volatile: operator.is_volatile,
-            is_final: false,
-            conversion_target: None,
-            is_call_operator: false,
-            operator: None,
-            calling_convention: operator.calling_convention.clone(),
-            defaulted_parameters: 0,
             omitted_argument_form_of: None,
-            cpp_param_names: Vec::new(),
             function_type_params: Vec::new(),
             function_type_return: None,
+            facts: FunctionFacts {
+                // The pointer to member dispatches as C++ would; no Rust subclass
+                // overrides it.
+                virtualness: None,
+                method_kind: Some(CppMethodKind::Normal),
+                ..operator.facts.clone()
+            },
         }),
         analysis: (),
     }

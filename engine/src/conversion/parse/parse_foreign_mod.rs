@@ -38,7 +38,6 @@ use syn::{
     MetaNameValue, PathArguments, Stmt, Type, TypePath,
 };
 
-use super::ref_qualifier::CppRefQualifier;
 use super::static_members::static_member_api;
 
 /// Parses a given bindgen-generated 'mod' into suitable
@@ -130,18 +129,7 @@ impl<'a> ParseForeignMod<'a> {
                             DeclaredAssignmentOperator {
                                 inputs: minisynize_punctuated(item.sig.inputs.clone()),
                                 output: item.sig.output.clone().into(),
-                                explicitness: facts.explicitness,
-                                visibility: facts.visibility,
-                                is_virtual: facts.is_virtual,
-                                ref_qualifier: facts
-                                    .ref_qualifier
-                                    .map(CppRefQualifier::from)
-                                    .unwrap_or_default(),
-                                is_consteval: facts.is_consteval,
-                                is_volatile: facts.is_volatile,
-                                exception_specification: facts.exception_specification,
-                                explicit_object: facts.explicit_object,
-                                calling_convention: self.calling_convention.clone(),
+                                facts: facts.function_facts(self.calling_convention.clone()),
                             },
                         ));
                     }
@@ -157,36 +145,15 @@ impl<'a> ParseForeignMod<'a> {
                     inputs: minisynize_punctuated(item.sig.inputs.clone()),
                     output: item.sig.output.clone().into(),
                     vis: item.vis.clone().into(),
-                    virtualness: self.parse_callback_results.get_virtualness(&qn),
-                    cpp_vis: self.parse_callback_results.get_fn_cpp_visibility(&qn),
-                    special_member: self.parse_callback_results.special_member_kind(&qn),
-                    method_kind: self.parse_callback_results.get_method_kind(&qn),
                     original_name: self.parse_callback_results.get_fn_original_name(&qn),
                     synthesized_this_type: None,
                     add_to_trait: None,
-                    is_deleted: self.parse_callback_results.get_deleted_or_defaulted(&qn),
-                    deprecation: self.parse_callback_results.get_deprecation(&qn),
                     synthetic_cpp: None,
                     variadic: item.sig.variadic.is_some(),
-                    ref_qualifier: self
-                        .parse_callback_results
-                        .get_ref_qualifier(&qn)
-                        .map(CppRefQualifier::from)
-                        .unwrap_or_default(),
-                    exception_specification: self
-                        .parse_callback_results
-                        .get_exception_specification(&qn),
-                    explicit_object: self.parse_callback_results.is_explicit_object_member(&qn),
-                    is_consteval: self.parse_callback_results.is_consteval_function(&qn),
-                    is_volatile: self.parse_callback_results.is_volatile_member(&qn),
-                    is_final: self.parse_callback_results.is_final_member(&qn),
-                    conversion_target: self.parse_callback_results.conversion_target(&qn),
-                    is_call_operator: self.parse_callback_results.is_call_operator(&qn),
-                    operator: self.parse_callback_results.operator(&qn),
-                    calling_convention: self.calling_convention.clone(),
-                    defaulted_parameters: self.parse_callback_results.defaulted_parameters(&qn),
                     omitted_argument_form_of: None,
-                    cpp_param_names: self.parse_callback_results.parameter_names(&qn),
+                    facts: self
+                        .parse_callback_results
+                        .function_facts(&qn, self.calling_convention.clone()),
                     function_type_params: Vec::new(),
                     function_type_return: None,
                 });

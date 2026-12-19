@@ -88,7 +88,7 @@ impl Arity {
     fn of(fun: &FuncToConvert) -> Self {
         let declared = declared_parameters(fun);
         Self {
-            required: declared.saturating_sub(fun.defaulted_parameters),
+            required: declared.saturating_sub(fun.facts.defaulted_parameters),
             declared,
             variadic: fun.variadic,
         }
@@ -461,7 +461,7 @@ fn signature_of(name: &ApiName, fun: &FuncToConvert, analysis: &FnAnalysis) -> O
         &member_key(name, fun),
         &analysis.param_details,
         receiver,
-        fun.ref_qualifier,
+        fun.facts.object.ref_qualifier,
     )
 }
 
@@ -711,7 +711,7 @@ impl FnAnalyzer<'_> {
                 let shorter = (0..declared_parameters(fun))
                     .rev()
                     .zip((0..fun.inputs.len()).rev())
-                    .take(fun.defaulted_parameters)
+                    .take(fun.facts.defaulted_parameters)
                     .enumerate();
                 for (index, (kept, keep)) in shorter {
                     let omitted = index + 1;
@@ -1148,15 +1148,15 @@ fn omittable<'a>(
             && fun.synthesized_this_type.is_none()
     };
     let ordinary = declared
-        && fun.defaulted_parameters > 0
+        && fun.facts.defaulted_parameters > 0
         && fun.add_to_trait.is_none()
-        && fun.conversion_target.is_none()
+        && fun.facts.conversion_target().is_none()
         && !fun.variadic
-        && !fun.explicit_object
-        && !fun.is_volatile
-        && fun.is_deleted.is_none()
+        && !fun.facts.object.explicit_object
+        && !fun.facts.object.is_volatile
+        && fun.facts.is_deleted.is_none()
         && matches!(
-            fun.special_member,
+            fun.facts.special_member,
             None | Some(SpecialMemberKind::DefaultConstructor)
         );
     let cpp_name = name.cpp_name_if_present()?;
@@ -1240,7 +1240,7 @@ impl FnAnalyzer<'_> {
         let resolve = |source: &BorrowSource| match source {
             BorrowSource::Named(name) => find_named(
                 name,
-                &fun.cpp_param_names,
+                &fun.facts.cpp_param_names,
                 &bindgen_names,
                 declared.iter().copied(),
             ),
@@ -1264,7 +1264,7 @@ impl FnAnalyzer<'_> {
 fn parameter_name(fun: &FuncToConvert, index: usize) -> String {
     // Every caller's `index` is one of `fun`'s inputs, so the name C++ or
     // bindgen gives it is always there.
-    declared_parameter_name(&fun.cpp_param_names, index)
+    declared_parameter_name(&fun.facts.cpp_param_names, index)
         .map(str::to_string)
         .or_else(|| {
             fun.inputs
@@ -1304,7 +1304,7 @@ fn shortened(
     omitted: usize,
     rust_name: &str,
 ) -> (ApiName, FuncToConvert) {
-    let callee = if fun.is_call_operator {
+    let callee = if fun.facts.is_call_operator() {
         CppEffectiveName::of_call_operator()
     } else {
         cpp_name.to_effective_name()
@@ -1367,9 +1367,9 @@ fn shortened(
     };
     let mut form = fun.clone();
     form.inputs = fun.inputs.iter().take(keep).cloned().collect();
-    form.cpp_param_names.truncate(keep);
+    form.facts.cpp_param_names.truncate(keep);
     form.function_type_params.truncate(keep);
-    form.defaulted_parameters = 0;
+    form.facts.defaulted_parameters = 0;
     form.omitted_argument_form_of = Some(analysis.rust_name.clone());
     form.provenance = Provenance::SynthesizedOther;
     form.synthetic_cpp = Some(body);

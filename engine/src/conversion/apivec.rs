@@ -307,14 +307,13 @@ impl<P: AnalysisPhase> FromIterator<Api<P>> for ApiVec<P> {
 mod tests {
     use super::{is_displaced_function, ApiVec};
     use crate::conversion::api::{
-        Api, ApiName, CppVisibility, FuncToConvert, NullPhase, Provenance, StructDetails,
+        Api, ApiName, FuncToConvert, FunctionFacts, NullPhase, Provenance, StructDetails,
     };
-    use crate::conversion::calling_convention::CallingConvention;
     use crate::conversion::convert_error::ErrorContextType;
-    use crate::conversion::parse::CppRefQualifier;
+
     use crate::conversion::ConvertErrorFromCpp;
     use crate::types::QualifiedName;
-    use crate::vendored_bindgen::callbacks::ExceptionSpecification;
+
     use syn::parse_quote;
 
     fn name(id: &str) -> ApiName {
@@ -356,32 +355,15 @@ mod tests {
                 variadic: false,
                 output: parse_quote! {},
                 vis: parse_quote! { pub },
-                virtualness: None,
-                cpp_vis: CppVisibility::Public,
-                special_member: None,
-                method_kind: None,
                 original_name: None,
                 self_ty: None,
                 synthesized_this_type: None,
                 add_to_trait: None,
                 synthetic_cpp: None,
-                is_deleted: None,
-                deprecation: None,
-                ref_qualifier: CppRefQualifier::None,
-                exception_specification: ExceptionSpecification::None,
-                explicit_object: false,
-                is_consteval: false,
-                is_volatile: false,
-                is_final: false,
-                conversion_target: None,
-                is_call_operator: false,
-                operator: None,
-                calling_convention: CallingConvention::Default,
-                defaulted_parameters: 0,
                 omitted_argument_form_of: None,
-                cpp_param_names: Vec::new(),
                 function_type_params: Vec::new(),
                 function_type_return: None,
+                facts: FunctionFacts::default(),
             }),
             analysis: (),
         }

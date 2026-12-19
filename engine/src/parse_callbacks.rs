@@ -9,7 +9,9 @@
 use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 
 use crate::conversion::calling_convention::CallingConvention;
-use crate::conversion::ConversionTarget;
+use crate::conversion::{
+    ConversionTarget, CppRefQualifier, FunctionFacts, ObjectParameter, SpecialName,
+};
 use crate::cpp_operators::CppOperator;
 use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace, NamespaceSpellings};
 use crate::vendored_bindgen::callbacks::Virtualness;
@@ -74,6 +76,30 @@ pub struct AssignmentOperatorFacts {
     pub(crate) is_volatile: bool,
     pub(crate) exception_specification: ExceptionSpecification,
     pub(crate) explicit_object: bool,
+}
+
+impl AssignmentOperatorFacts {
+    /// As a declaration's facts. Its virtualness says only whether it is
+    /// virtual, which is all an `operator=`'s readers ask.
+    pub(crate) fn function_facts(self, calling_convention: CallingConvention) -> FunctionFacts {
+        FunctionFacts {
+            virtualness: self.is_virtual.then_some(Virtualness::Virtual),
+            cpp_vis: self.visibility,
+            is_deleted: self.explicitness,
+            object: ObjectParameter {
+                ref_qualifier: self
+                    .ref_qualifier
+                    .map(CppRefQualifier::from)
+                    .unwrap_or_default(),
+                is_volatile: self.is_volatile,
+                explicit_object: self.explicit_object,
+            },
+            exception_specification: self.exception_specification,
+            is_consteval: self.is_consteval,
+            calling_convention,
+            ..FunctionFacts::default()
+        }
+    }
 }
 
 /// The C++ name of every assignment operator.
@@ -1294,7 +1320,42 @@ impl ParseCallbackResults {
             .and_then(|id| self.results.original_names.get(&id).cloned())
     }
 
-    pub(crate) fn get_virtualness(&self, name: &QualifiedName) -> Option<Virtualness> {
+    /// What bindgen reported of the function it generated as `name`, with the
+    /// calling convention its `extern` block says.
+    pub(crate) fn function_facts(
+        &self,
+        name: &QualifiedName,
+        calling_convention: CallingConvention,
+    ) -> FunctionFacts {
+        let conversion = self.conversion_target(name).map(SpecialName::Conversion);
+        let call = self.is_call_operator(name).then_some(SpecialName::Call);
+        let operator = self.operator(name).map(SpecialName::Operator);
+        FunctionFacts {
+            virtualness: self.get_virtualness(name),
+            cpp_vis: self.get_fn_cpp_visibility(name),
+            special_member: self.special_member_kind(name),
+            method_kind: self.get_method_kind(name),
+            is_deleted: self.get_deleted_or_defaulted(name),
+            deprecation: self.get_deprecation(name),
+            object: ObjectParameter {
+                ref_qualifier: self
+                    .get_ref_qualifier(name)
+                    .map(CppRefQualifier::from)
+                    .unwrap_or_default(),
+                is_volatile: self.is_volatile_member(name),
+                explicit_object: self.is_explicit_object_member(name),
+            },
+            exception_specification: self.get_exception_specification(name),
+            is_consteval: self.is_consteval_function(name),
+            is_final: self.is_final_member(name),
+            special_name: conversion.or(call).or(operator),
+            calling_convention,
+            defaulted_parameters: self.defaulted_parameters(name),
+            cpp_param_names: self.parameter_names(name),
+        }
+    }
+
+    fn get_virtualness(&self, name: &QualifiedName) -> Option<Virtualness> {
         self.function_id(name)
             .and_then(|id| self.results.virtuals.get(&id).copied())
     }
@@ -1388,7 +1449,7 @@ impl ParseCallbackResults {
     }
 
     /// The access C++ gave the function bindgen generated as `name`.
-    pub(crate) fn get_fn_cpp_visibility(&self, name: &QualifiedName) -> Visibility {
+    fn get_fn_cpp_visibility(&self, name: &QualifiedName) -> Visibility {
         self.function_id(name)
             .and_then(|id| self.results.visibility.get(&id).copied())
             .unwrap_or(Visibility::Public)
@@ -1441,7 +1502,7 @@ impl ParseCallbackResults {
         })
     }
 
-    pub(crate) fn special_member_kind(&self, name: &QualifiedName) -> Option<SpecialMemberKind> {
+    fn special_member_kind(&self, name: &QualifiedName) -> Option<SpecialMemberKind> {
         self.function_id(name)
             .and_then(|id| self.results.special_member_kinds.get(&id).copied())
     }
@@ -1449,27 +1510,27 @@ impl ParseCallbackResults {
     /// What C++ says a method is. `None` means bindgen reported no kind for
     /// this function: it is either a free function, which has no method kind,
     /// or one autocxx synthesized and bindgen never saw.
-    pub(crate) fn get_method_kind(&self, name: &QualifiedName) -> Option<MethodKind> {
+    fn get_method_kind(&self, name: &QualifiedName) -> Option<MethodKind> {
         self.function_id(name)
             .and_then(|id| self.results.method_kinds.get(&id).copied())
     }
 
     /// Whether C++ declared a member function with a C++23 explicit object
     /// parameter.
-    pub(crate) fn is_explicit_object_member(&self, name: &QualifiedName) -> bool {
+    fn is_explicit_object_member(&self, name: &QualifiedName) -> bool {
         self.function_id(name)
             .is_some_and(|id| self.results.explicit_object_members.contains(&id))
     }
 
     /// Whether C++ declared a function bindgen generated `consteval`.
-    pub(crate) fn is_consteval_function(&self, name: &QualifiedName) -> bool {
+    fn is_consteval_function(&self, name: &QualifiedName) -> bool {
         self.function_id(name)
             .is_some_and(|id| self.results.consteval_functions.contains(&id))
     }
 
     /// How many trailing parameters of a function bindgen generated have a
     /// default argument.
-    pub(crate) fn defaulted_parameters(&self, name: &QualifiedName) -> usize {
+    fn defaulted_parameters(&self, name: &QualifiedName) -> usize {
         self.function_id(name)
             .and_then(|id| self.results.default_arguments.get(&id).copied())
             .unwrap_or_default()
@@ -1477,20 +1538,20 @@ impl ParseCallbackResults {
 
     /// The name C++ gives each parameter of a function bindgen generated,
     /// `None` for an unnamed one: see [`crate::conversion::api::FuncToConvert`].
-    pub(crate) fn parameter_names(&self, name: &QualifiedName) -> Vec<Option<String>> {
+    fn parameter_names(&self, name: &QualifiedName) -> Vec<Option<String>> {
         self.function_id(name)
             .and_then(|id| self.results.parameter_names.get(&id).cloned())
             .unwrap_or_default()
     }
 
     /// Whether C++ declared a member function `volatile`.
-    pub(crate) fn is_volatile_member(&self, name: &QualifiedName) -> bool {
+    fn is_volatile_member(&self, name: &QualifiedName) -> bool {
         self.function_id(name)
             .is_some_and(|id| self.results.volatile_members.contains(&id))
     }
 
     /// Whether C++ declared a member function `final`.
-    pub(crate) fn is_final_member(&self, name: &QualifiedName) -> bool {
+    fn is_final_member(&self, name: &QualifiedName) -> bool {
         self.function_id(name)
             .is_some_and(|id| self.results.finals.contains(&id))
     }
@@ -1525,13 +1586,13 @@ impl ParseCallbackResults {
 
     /// What a method bindgen generated for a conversion function converts to,
     /// as the declaration spells it; `None` for any other function.
-    pub(crate) fn conversion_target(&self, name: &QualifiedName) -> Option<ConversionTarget> {
+    fn conversion_target(&self, name: &QualifiedName) -> Option<ConversionTarget> {
         self.function_id(name)
             .and_then(|id| self.results.conversion_function_methods.get(&id).cloned())
     }
 
     /// Whether bindgen generated this function for a call operator.
-    pub(crate) fn is_call_operator(&self, name: &QualifiedName) -> bool {
+    fn is_call_operator(&self, name: &QualifiedName) -> bool {
         self.function_id(name)
             .is_some_and(|id| self.results.call_operator_methods.contains(&id))
     }
@@ -1539,7 +1600,7 @@ impl ParseCallbackResults {
     /// The operator bindgen generated this function for, if it is a
     /// comparison or another overloaded operator; `None` for any other
     /// function, one C++ itself names `operator_eq` included.
-    pub(crate) fn operator(&self, name: &QualifiedName) -> Option<CppOperator> {
+    fn operator(&self, name: &QualifiedName) -> Option<CppOperator> {
         self.comparison_function(name)
             .map(|function| CppOperator::Comparison(function.operator))
             .or_else(|| {
@@ -1675,7 +1736,7 @@ impl ParseCallbackResults {
 
     /// The ref-qualifier C++ declared a member function with, where it wrote
     /// one.
-    pub(crate) fn get_ref_qualifier(&self, name: &QualifiedName) -> Option<RefQualifier> {
+    fn get_ref_qualifier(&self, name: &QualifiedName) -> Option<RefQualifier> {
         self.function_id(name)
             .and_then(|id| self.results.ref_qualifiers.get(&id).copied())
     }
@@ -1685,10 +1746,7 @@ impl ParseCallbackResults {
     /// [`ExceptionSpecification::None`] says here.
     ///
     /// See [`resolve_exception_specification`] for the `noexcept(expr)` case.
-    pub(crate) fn get_exception_specification(
-        &self,
-        name: &QualifiedName,
-    ) -> ExceptionSpecification {
+    fn get_exception_specification(&self, name: &QualifiedName) -> ExceptionSpecification {
         self.function_id(name)
             .and_then(|id| self.results.exception_specifications.get(&id).copied())
             .map_or(ExceptionSpecification::None, |specifications| {
@@ -1713,12 +1771,12 @@ impl ParseCallbackResults {
     /// about the enclosing declaration - and, for a type, silencing every
     /// place the generated C++ names it rather than the one wrapper a function
     /// gets.
-    pub(crate) fn get_deprecation(&self, name: &QualifiedName) -> Option<Deprecation> {
+    fn get_deprecation(&self, name: &QualifiedName) -> Option<Deprecation> {
         self.function_id(name)
             .and_then(|id| self.results.deprecations.get(&id).cloned())
     }
 
-    pub(crate) fn get_deleted_or_defaulted(&self, name: &QualifiedName) -> Option<Explicitness> {
+    fn get_deleted_or_defaulted(&self, name: &QualifiedName) -> Option<Explicitness> {
         self.function_id(name)
             .and_then(|id| self.results.explicitness.get(&id).copied())
     }

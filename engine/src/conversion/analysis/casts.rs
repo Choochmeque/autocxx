@@ -6,7 +6,6 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::generated_names;
 use crate::minisyn::FnArg;
 use quote::quote;
@@ -14,10 +13,9 @@ use syn::parse_quote;
 
 use crate::{
     conversion::{
-        api::{Api, ApiName, CastMutability, Provenance, TraitSynthesis},
+        api::{Api, ApiName, CastMutability, FunctionFacts, Provenance, TraitSynthesis},
         apivec::ApiVec,
         name_index::{Entry, Kind, NameIndex, Phase},
-        parse::CppRefQualifier,
     },
     types::QualifiedName,
 };
@@ -33,7 +31,6 @@ use super::{
     fun::function_wrapper::{CppFunctionBody, CppFunctionKind},
     pod::{PodAnalysis, PodPhase},
 };
-use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 
 /// Adds the casts from each class to its bases. Two bases may share a final
 /// name, from different namespaces; the second cast to one is numbered.
@@ -113,10 +110,6 @@ fn create_cast(
                 -> __bindgen_marker_Reference < * #return_mutability #to_typ >
             },
             vis: parse_quote! { pub },
-            virtualness: None,
-            cpp_vis: crate::conversion::api::CppVisibility::Public,
-            special_member: None,
-            method_kind: None,
             original_name: None,
             self_ty: Some(from.clone()),
             synthesized_this_type: None,
@@ -125,25 +118,12 @@ fn create_cast(
                 mutable,
             }),
             synthetic_cpp: Some((CppFunctionBody::Cast, CppFunctionKind::Function)),
-            is_deleted: None,
-            deprecation: None,
             provenance: Provenance::SynthesizedOther,
             variadic: false,
-            ref_qualifier: CppRefQualifier::None,
-            exception_specification: ExceptionSpecification::None,
-            explicit_object: false,
-            is_consteval: false,
-            is_volatile: false,
-            is_final: false,
-            conversion_target: None,
-            is_call_operator: false,
-            operator: None,
-            calling_convention: CallingConvention::Default,
-            defaulted_parameters: 0,
             omitted_argument_form_of: None,
-            cpp_param_names: Vec::new(),
             function_type_params: Vec::new(),
             function_type_return: None,
+            facts: FunctionFacts::default(),
         }),
         analysis: (),
     }

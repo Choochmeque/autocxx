@@ -154,7 +154,7 @@ fn synthesized_members(apis: &ApiVec<FnPhase>) -> HashMap<QualifiedName, Synthes
             continue;
         };
         let entry = members.entry(impl_for.clone()).or_default();
-        match fun.special_member {
+        match fun.facts.special_member {
             Some(SpecialMemberKind::DefaultConstructor) => entry.default_constructor = true,
             Some(SpecialMemberKind::Destructor) => entry.destructor = true,
             _ => {}

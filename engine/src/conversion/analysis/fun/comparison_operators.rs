@@ -85,8 +85,12 @@ pub(super) fn attach_non_member_comparison_operators(
         };
         // A member has a `this`, whether or not bindgen put it in an `impl`
         // block, which it does not for a virtual one.
-        let Some(operator) = fun.operator.filter(|_| receiver_class(&fun).is_none()) else {
-            if let Some(CppOperator::Overloaded(operator)) = fun.operator {
+        let Some(operator) = fun
+            .facts
+            .operator()
+            .filter(|_| receiver_class(&fun).is_none())
+        else {
+            if let Some(CppOperator::Overloaded(operator)) = fun.facts.operator() {
                 overloaded_operators::prepare_member(
                     &mut fun,
                     operator,
@@ -201,7 +205,11 @@ pub(super) fn withhold_uncopyable_operands(
         .map(|mut api| {
             if let Api::Function { fun, analysis, .. } = &mut api {
                 if analysis.ignore_reason.is_err()
-                    || fun.operator.and_then(CppOperator::comparison).is_none()
+                    || fun
+                        .facts
+                        .operator()
+                        .and_then(CppOperator::comparison)
+                        .is_none()
                 {
                     return api;
                 }

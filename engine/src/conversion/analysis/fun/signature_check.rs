@@ -172,7 +172,7 @@ pub(super) fn bindgen_consteval_declarations<'a>(
     functions
         .filter(|(name, fun)| {
             matches!(fun.provenance, Provenance::Bindgen)
-                && fun.is_consteval
+                && fun.facts.is_consteval
                 && name.cpp_name_if_present().is_some()
         })
         .map(|(name, fun)| (declaration_scope(name, fun), member_key(name, fun)))
@@ -185,9 +185,9 @@ pub(super) fn bindgen_consteval_declarations<'a>(
 /// really be called; this is `operator()`, and `operator` and the canonical
 /// target type, instead.
 pub(super) fn member_key(name: &ApiName, fun: &FuncToConvert) -> String {
-    match (&fun.conversion_target, fun.operator) {
+    match (fun.facts.conversion_target(), fun.facts.operator()) {
         (Some(target), _) => format!("operator {}", conversion_names::compact(&target.canonical)),
-        (None, _) if fun.is_call_operator => CALL_OPERATOR.to_string(),
+        (None, _) if fun.facts.is_call_operator() => CALL_OPERATOR.to_string(),
         (None, Some(operator)) => operator.cpp_name().to_string(),
         (None, None) => name.cpp_name().to_string_for_cpp_generation().to_string(),
     }
@@ -231,7 +231,9 @@ fn is_plain_name(name: &str) -> bool {
 /// Whether bindgen generated `fun` for an operator, under an identifier of its
 /// own choosing rather than the operator's spelling.
 const fn is_operator(fun: &FuncToConvert) -> bool {
-    fun.operator.is_some() || fun.conversion_target.is_some() || fun.is_call_operator
+    fun.facts.operator().is_some()
+        || fun.facts.conversion_target().is_some()
+        || fun.facts.is_call_operator()
 }
 
 /// The attributes, by the name bindgen reads off them, a function or its
@@ -307,16 +309,16 @@ impl FnAnalyzer<'_> {
         // A function C++ declared, as C++ declared it. Taking the address of a
         // deprecated one warns, which a `-Werror` build cannot have.
         if !matches!(fun.provenance, Provenance::Bindgen)
-            || fun.deprecation.is_some()
+            || fun.facts.deprecation.is_some()
             || fun.synthetic_cpp.is_some()
             || fun.synthesized_this_type.is_some()
             || fun.add_to_trait.is_some()
-            || fun.special_member.is_some()
+            || fun.facts.special_member.is_some()
             || fun.variadic
-            || fun.explicit_object
-            || fun.is_volatile
-            || matches!(fun.is_deleted, Some(Explicitness::Deleted))
-            || !matches!(fun.cpp_vis, CppVisibility::Public)
+            || fun.facts.object.explicit_object
+            || fun.facts.object.is_volatile
+            || matches!(fun.facts.is_deleted, Some(Explicitness::Deleted))
+            || !matches!(fun.facts.cpp_vis, CppVisibility::Public)
         {
             return None;
         }
