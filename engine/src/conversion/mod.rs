@@ -60,7 +60,7 @@ use syn::{Item, ItemMod};
 
 use crate::layout_rules::LayoutRules;
 use crate::{
-    attributes::Deprecations,
+    attributes::CarriedAttributes,
     types::{is_std_function, is_va_list, NamespaceSpellings, QualifiedName},
     CodegenOptions, CppFilePair, ParseCallbackResults, UnsafePolicy,
 };
@@ -667,7 +667,7 @@ impl<'a> BridgeConverter<'a> {
                     },
                 )
                 .map_err(ConvertError::Cpp)?;
-                let deprecations = find_deprecations(&analyzed_apis, parse_callback_results);
+                let carried = find_carried_attributes(&analyzed_apis, parse_callback_results);
                 let rs = RsCodeGenerator::generate_rs_code(
                     analyzed_apis,
                     unsafe_policy,
@@ -676,7 +676,7 @@ impl<'a> BridgeConverter<'a> {
                     self.config,
                     cpp.as_ref().map(|file_pair| file_pair.header_name.clone()),
                     &RsCodegenInputs {
-                        deprecations: &deprecations,
+                        carried: &carried,
                         parse_observations: &parse_observations,
                         bridge_type_names: &bridge_type_names,
                         derive_requests: &derive_requests,
@@ -755,8 +755,8 @@ pub struct CppCodegenInputs<'a> {
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.
 pub struct RsCodegenInputs<'a> {
-    /// See [`find_deprecations`].
-    pub(crate) deprecations: &'a Deprecations,
+    /// See [`find_carried_attributes`].
+    pub(crate) carried: &'a CarriedAttributes,
     /// See [`ParseObservations`].
     pub(crate) parse_observations: &'a ParseObservations,
     /// See [`BridgeTypeNames`].
@@ -774,28 +774,28 @@ pub struct RsCodegenInputs<'a> {
     pub(crate) layout_assertions: &'a HashMap<QualifiedName, layout_assertions::LayoutAssertion>,
 }
 
-/// The `#[deprecated]` of each declaration bound in `apis` other than a
-/// function, which carries its own, and of each member and enumerator it
-/// declares.
-fn find_deprecations(
+/// What each declaration bound in `apis` other than a function, which
+/// carries its own, carries in Rust, and the `#[deprecated]` of each member
+/// and enumerator it declares.
+fn find_carried_attributes(
     apis: &ApiVec<FnPhase>,
     parse_callback_results: &ParseCallbackResults,
-) -> Deprecations {
-    let mut deprecations = Deprecations::default();
+) -> CarriedAttributes {
+    let mut carried = CarriedAttributes::default();
     for api in apis.iter() {
         let name = api.name();
         match api {
             Api::Struct { .. } => {
-                deprecations.add_item(name, &parse_callback_results.type_attributes(name));
+                carried.add_type(name, &parse_callback_results.type_attributes(name));
                 for (member, facts) in parse_callback_results.data_member_attributes(name) {
-                    deprecations.add_member(name, member, facts);
+                    carried.add_member(name, member, facts);
                     for bitfield in parse_callback_results
                         .bitfield_accessors(name)
                         .unwrap_or_default()
                         .iter()
                         .filter(|bitfield| bitfield.cpp_name == member)
                     {
-                        deprecations.add_bitfield(
+                        carried.add_bitfield(
                             name,
                             &bitfield.unit_field,
                             bitfield.offset_into_unit,
@@ -806,13 +806,13 @@ fn find_deprecations(
                 }
             }
             Api::Enum { .. } => {
-                deprecations.add_item(name, &parse_callback_results.type_attributes(name));
+                carried.add_type(name, &parse_callback_results.type_attributes(name));
                 for (enumerator, facts) in parse_callback_results.enumerator_attributes(name) {
-                    deprecations.add_member(name, enumerator, facts);
+                    carried.add_member(name, enumerator, facts);
                 }
             }
             Api::Typedef { .. } | Api::OpaqueTypedef { .. } | Api::ForwardDeclaration { .. } => {
-                deprecations.add_item(name, &parse_callback_results.type_attributes(name));
+                carried.add_item(name, &parse_callback_results.type_attributes(name));
             }
             Api::Const { member, .. } | Api::Static { member, .. } => {
                 // A static data member's facts are under the name bindgen
@@ -824,12 +824,12 @@ fn find_deprecations(
                         .cpp_name_if_present()
                         .map(|cpp_name| cpp_name.for_validation()),
                 );
-                deprecations.add_item(name, &attributes);
+                carried.add_item(name, &attributes);
             }
             _ => {}
         }
     }
-    deprecations
+    carried
 }
 
 /// The C++ name of each item in `apis` which C++ resolves from the global

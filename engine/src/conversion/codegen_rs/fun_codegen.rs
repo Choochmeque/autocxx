@@ -9,6 +9,7 @@
 use indexmap::set::IndexSet as HashSet;
 use std::borrow::Cow;
 
+use crate::attributes::MustUse;
 use autocxx_parser::CallbackScope;
 use proc_macro2::TokenStream;
 use quote::{quote, ToTokens};
@@ -132,6 +133,7 @@ pub(super) fn gen_function(
         }))
     });
     let never_returns = returns_never(&fun, &kind);
+    let must_use = fun.facts.attributes.rust_must_use();
     // What C++ documented, then autocxx's own note about the name it had to
     // give this - which only exists where the two names differ.
     let mut doc_attrs = minisynize_vec(fun.doc_attrs);
@@ -162,6 +164,7 @@ pub(super) fn gen_function(
         exception_slot: exception_slot.as_ref(),
         unbounded_return: unbounded_return.is_some(),
         never_returns,
+        cpp_must_use: fun.facts.attributes.must_use(),
     };
     // In rare occasions, we might need to give an explicit lifetime.
     let (lifetime_tokens, params, ret_type) = add_explicit_lifetime_if_necessary(
@@ -269,10 +272,16 @@ pub(super) fn gen_function(
         Some(_) => Some(parse_quote! { unsafe }),
         None => analysis.requires_unsafe.bridge_token(),
     };
+    // On the bridge declaration only where the caller calls it rather than a
+    // wrapper, which uses the result.
+    let bridge_must_use = (!analysis.rust_wrapper_needed)
+        .then_some(must_use)
+        .flatten();
     let extern_c_mod_item = ForeignItem::Fn(parse_quote!(
         #(#namespace_attr)*
         #(#cpp_name_attr)*
         #(#doc_attrs)*
+        #bridge_must_use
         #vis #bridge_unsafety fn #cxxbridge_name #lifetime_tokens ( #params ) #bridge_ret_type;
     ));
     RsCodegenResult {
@@ -317,14 +326,14 @@ fn unbounded_reference_return_doc(unbounded: UnboundedReferenceReturn) -> Vec<sy
 /// names the ways to cash the recipe in - which differ between the two, because
 /// a fallible recipe is finished by the `try_` spelling of each.
 fn must_use_attr_if_impl_new(ret_type: &ReturnType) -> Option<Attribute> {
-    match returns_impl_new(ret_type) {
-        None => None,
-        Some(Fallibility::Infallible) => Some(parse_quote! {
-            #[must_use = "this is a recipe for constructing a C++ object, and constructs nothing until it is stored somewhere: finish it with .within_unique_ptr(), .within_box(), or the moveit! macro"]
-        }),
-        Some(Fallibility::Fallible) => Some(parse_quote! {
-            #[must_use = "this is a recipe for constructing a C++ object, and constructs nothing until it is stored somewhere: finish it with .try_within_unique_ptr(), .try_within_box(), or autocxx::moveit::slot! and .try_emplace()"]
-        }),
+    recipe_message(ret_type).map(|note| parse_quote! { #[must_use = #note] })
+}
+
+/// What [`must_use_attr_if_impl_new`] says.
+fn recipe_message(ret_type: &ReturnType) -> Option<&'static str> {
+    match returns_impl_new(ret_type)? {
+        Fallibility::Infallible => Some("this is a recipe for constructing a C++ object, and constructs nothing until it is stored somewhere: finish it with .within_unique_ptr(), .within_box(), or the moveit! macro"),
+        Fallibility::Fallible => Some("this is a recipe for constructing a C++ object, and constructs nothing until it is stored somewhere: finish it with .try_within_unique_ptr(), .try_within_box(), or autocxx::moveit::slot! and .try_emplace()"),
     }
 }
 
@@ -418,6 +427,8 @@ struct FnGenerator<'a> {
     unbounded_return: bool,
     /// Whether the function returns `!`: see `returns_never`.
     never_returns: bool,
+    /// Where C++ says the result must not be dropped.
+    cpp_must_use: Option<MustUse>,
 }
 
 impl<'a> FnGenerator<'a> {
@@ -726,7 +737,7 @@ impl<'a> FnGenerator<'a> {
         let unsafety = self.unsafety.wrapper_token();
         let doc_attrs = self.doc_attrs;
         let deprecation = self.deprecation;
-        let must_use = must_use_attr_if_impl_new(&ret_type);
+        let must_use = self.must_use(&ret_type);
         let ty = impl_block_type_name.get_final_ident();
         Box::new(ImplBlockDetails {
             item: ImplItem::Fn(parse_quote! {
@@ -825,7 +836,7 @@ impl<'a> FnGenerator<'a> {
         let doc_attrs = self.doc_attrs;
         let deprecation = self.deprecation;
         let unsafety = self.unsafety.wrapper_token();
-        let must_use = must_use_attr_if_impl_new(&ret_type);
+        let must_use = self.must_use(&ret_type);
         let ty = impl_block_type_name.get_final_ident();
         let ty = parse_quote! { #ty };
         let stuff = quote! {
@@ -850,7 +861,7 @@ impl<'a> FnGenerator<'a> {
         let doc_attrs = self.doc_attrs;
         let deprecation = self.deprecation;
         let unsafety = self.unsafety.wrapper_token();
-        let must_use = must_use_attr_if_impl_new(&ret_type);
+        let must_use = self.must_use(&ret_type);
         Item::Fn(parse_quote! {
             #(#doc_attrs)*
             #deprecation
@@ -859,6 +870,23 @@ impl<'a> FnGenerator<'a> {
                 #call_body
             }
         })
+    }
+
+    /// The `#[must_use]` of the item a caller names: what C++ says, and what
+    /// a recipe says where the function hands one back.
+    fn must_use(&self, ret_type: &ReturnType) -> Option<Attribute> {
+        let cpp = self.cpp_must_use.as_ref();
+        let note = match (
+            cpp.and_then(|cpp| cpp.message.as_ref()),
+            recipe_message(ret_type),
+        ) {
+            (Some(cpp), Some(recipe)) => format!("{cpp}; {recipe}"),
+            (Some(cpp), None) => cpp.clone(),
+            (None, Some(_)) => return must_use_attr_if_impl_new(ret_type),
+            (None, None) if cpp.is_some() => return Some(parse_quote! { #[must_use] }),
+            (None, None) => return None,
+        };
+        Some(parse_quote! { #[must_use = #note] })
     }
 
     fn reorder_parameters(

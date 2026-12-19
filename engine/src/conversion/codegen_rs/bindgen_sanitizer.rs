@@ -237,7 +237,7 @@ use syn::{
     Signature, Stmt, Type, TypeParamBound, UseTree,
 };
 
-use crate::attributes::{DeprecatedBitfield, Deprecations};
+use crate::attributes::{CarriedAttributes, DeprecatedBitfield};
 use crate::conversion::derives::DeriveRequests;
 use crate::types::{make_ident, Namespace, QualifiedName};
 
@@ -1942,12 +1942,13 @@ fn add_derives_to_attrs(attrs: &mut Vec<Attribute>, wanted: &[Path]) {
     attrs.push(parse_quote! { #[derive(#(#to_add),*)] });
 }
 
-/// Put the `#[deprecated]` of each deprecated declaration onto bindgen's
-/// definition of it: a POD struct, an enum, an alias, a constant or a variable
-/// is what `ffi::Thing` resolves to through autocxx's `use` of it, and a
-/// field, an enumerator or a bitfield's accessors are named through it.
-pub(super) fn add_deprecations(bindgen_mod: &mut ItemMod, deprecations: &Deprecations) {
-    if deprecations.is_empty() {
+/// Put the `#[deprecated]` of each deprecated declaration, and the
+/// `#[must_use]` of a class or enum, onto bindgen's definition of it: a POD
+/// struct, an enum, an alias, a constant or a variable is what `ffi::Thing`
+/// resolves to through autocxx's `use` of it, and a field, an enumerator or a
+/// bitfield's accessors are named through it.
+pub(super) fn add_carried_attributes(bindgen_mod: &mut ItemMod, carried: &CarriedAttributes) {
+    if carried.is_empty() {
         return;
     }
     let Some((_, items)) = &mut bindgen_mod.content else {
@@ -1958,13 +1959,13 @@ pub(super) fn add_deprecations(bindgen_mod: &mut ItemMod, deprecations: &Depreca
         // `root`, which is the C++ global namespace.
         if let Item::Mod(root_mod) = item {
             if root_mod.ident == "root" {
-                deprecate_in_mod(root_mod, &Namespace::new(), deprecations);
+                carry_in_mod(root_mod, &Namespace::new(), carried);
             }
         }
     }
 }
 
-fn deprecate_in_mod(item_mod: &mut ItemMod, ns: &Namespace, deprecations: &Deprecations) {
+fn carry_in_mod(item_mod: &mut ItemMod, ns: &Namespace, carried: &CarriedAttributes) {
     let Some((_, items)) = &mut item_mod.content else {
         return;
     };
@@ -1973,43 +1974,45 @@ fn deprecate_in_mod(item_mod: &mut ItemMod, ns: &Namespace, deprecations: &Depre
         match item {
             Item::Mod(m) => {
                 let child_ns = ns.push(m.ident.to_string());
-                deprecate_in_mod(m, &child_ns, deprecations);
+                carry_in_mod(m, &child_ns, carried);
             }
             Item::Struct(s) => {
                 let owner = name(&s.ident);
-                deprecate(&mut s.attrs, deprecations.item(&owner));
+                carry(&mut s.attrs, carried.deprecation(&owner));
+                carry(&mut s.attrs, carried.must_use(&owner));
                 for field in &mut s.fields {
                     if let Some(ident) = &field.ident {
-                        let member = member_deprecation(deprecations, &owner, &ident.to_string());
-                        deprecate(&mut field.attrs, member);
+                        let member = member_deprecation(carried, &owner, &ident.to_string());
+                        carry(&mut field.attrs, member);
                     }
                 }
             }
             Item::Union(u) => {
                 let owner = name(&u.ident);
-                deprecate(&mut u.attrs, deprecations.item(&owner));
+                carry(&mut u.attrs, carried.deprecation(&owner));
+                carry(&mut u.attrs, carried.must_use(&owner));
                 for field in &mut u.fields.named {
                     if let Some(ident) = &field.ident {
-                        let member = member_deprecation(deprecations, &owner, &ident.to_string());
-                        deprecate(&mut field.attrs, member);
+                        let member = member_deprecation(carried, &owner, &ident.to_string());
+                        carry(&mut field.attrs, member);
                     }
                 }
             }
             Item::Enum(e) => {
                 let owner = name(&e.ident);
-                deprecate(&mut e.attrs, deprecations.item(&owner));
+                carry(&mut e.attrs, carried.deprecation(&owner));
+                carry(&mut e.attrs, carried.must_use(&owner));
                 for variant in &mut e.variants {
-                    let member =
-                        member_deprecation(deprecations, &owner, &variant.ident.to_string());
-                    deprecate(&mut variant.attrs, member);
+                    let member = member_deprecation(carried, &owner, &variant.ident.to_string());
+                    carry(&mut variant.attrs, member);
                 }
             }
-            Item::Type(t) => deprecate(&mut t.attrs, deprecations.item(&name(&t.ident))),
+            Item::Type(t) => carry(&mut t.attrs, carried.deprecation(&name(&t.ident))),
             // An alias of an enum, which bindgen writes as a `use`, where
             // `#[deprecated]` has no effect: an alias of the same type does.
             Item::Use(u) => {
                 let Some(deprecation) =
-                    alias_of(u).and_then(|alias| deprecations.item(&name(alias)))
+                    alias_of(u).and_then(|alias| carried.deprecation(&name(alias)))
                 else {
                     continue;
                 };
@@ -2017,11 +2020,11 @@ fn deprecate_in_mod(item_mod: &mut ItemMod, ns: &Namespace, deprecations: &Depre
                     *item = Item::Type(alias);
                 }
             }
-            Item::Const(c) => deprecate(&mut c.attrs, deprecations.item(&name(&c.ident))),
+            Item::Const(c) => carry(&mut c.attrs, carried.deprecation(&name(&c.ident))),
             Item::ForeignMod(foreign) => {
                 for foreign_item in &mut foreign.items {
                     if let ForeignItem::Static(s) = foreign_item {
-                        deprecate(&mut s.attrs, deprecations.item(&name(&s.ident)));
+                        carry(&mut s.attrs, carried.deprecation(&name(&s.ident)));
                     }
                 }
             }
@@ -2037,13 +2040,12 @@ fn deprecate_in_mod(item_mod: &mut ItemMod, ns: &Namespace, deprecations: &Depre
                     match impl_item {
                         // An enumerator of a newtype enum.
                         ImplItem::Const(c) => {
-                            let member =
-                                member_deprecation(deprecations, &owner, &c.ident.to_string());
-                            deprecate(&mut c.attrs, member);
+                            let member = member_deprecation(carried, &owner, &c.ident.to_string());
+                            carry(&mut c.attrs, member);
                         }
                         ImplItem::Fn(f) => {
-                            let bitfield = bitfield_accessed(f, deprecations.bitfields(&owner));
-                            deprecate(&mut f.attrs, bitfield.map(|bitfield| &bitfield.attribute));
+                            let bitfield = bitfield_accessed(f, carried.bitfields(&owner));
+                            carry(&mut f.attrs, bitfield.map(|bitfield| &bitfield.attribute));
                         }
                         _ => {}
                     }
@@ -2186,24 +2188,24 @@ fn token_leaves(tokens: TokenStream, leaves: &mut HashSet<String>) {
 /// The `#[deprecated]` of the member of `owner` bindgen named `rust_name`:
 /// one named for a Rust keyword has `_` appended.
 fn member_deprecation<'a>(
-    deprecations: &'a Deprecations,
+    carried: &'a CarriedAttributes,
     owner: &QualifiedName,
     rust_name: &str,
 ) -> Option<&'a Attribute> {
-    deprecations.member(owner, rust_name).or_else(|| {
+    carried.member_deprecation(owner, rust_name).or_else(|| {
         rust_name
             .strip_suffix('_')
             .filter(|name| syn::parse_str::<Ident>(name).is_err())
-            .and_then(|name| deprecations.member(owner, name))
+            .and_then(|name| carried.member_deprecation(owner, name))
     })
 }
 
-/// Add `deprecation` to `attrs`, unless they already say so: a second
-/// `#[deprecated]` is an error.
-fn deprecate(attrs: &mut Vec<Attribute>, deprecation: Option<&Attribute>) {
-    if let Some(deprecation) = deprecation {
-        if !attrs.iter().any(|attr| attr.path().is_ident("deprecated")) {
-            attrs.push(deprecation.clone());
+/// Add `attribute` to `attrs`, unless they already have one of its name: a
+/// second `#[deprecated]` or `#[must_use]` is an error.
+fn carry(attrs: &mut Vec<Attribute>, attribute: Option<&Attribute>) {
+    if let Some(attribute) = attribute {
+        if !attrs.iter().any(|attr| attr.path() == attribute.path()) {
+            attrs.push(attribute.clone());
         }
     }
 }

@@ -19,7 +19,7 @@ mod tidy;
 pub mod unqualify;
 mod utils;
 
-use crate::attributes::Deprecations;
+use crate::attributes::CarriedAttributes;
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::conversion::iterables::{
@@ -337,8 +337,8 @@ pub struct RsCodeGenerator<'a> {
     names_duplicated_by_bindgen: &'a HashSet<QualifiedName>,
     /// See [`crate::conversion::ParseObservations::newtype_enums`].
     newtype_enums: &'a HashMap<QualifiedName, EnumUnderlying>,
-    /// See [`crate::conversion::RsCodegenInputs::deprecations`].
-    deprecations: &'a Deprecations,
+    /// See [`crate::conversion::RsCodegenInputs::carried`].
+    carried: &'a CarriedAttributes,
     bridge_type_names: &'a BridgeTypeNames,
     derive_requests: &'a DeriveRequests,
     exception_classes: &'a ExceptionClasses,
@@ -381,7 +381,7 @@ impl<'a> RsCodeGenerator<'a> {
             header_name,
             names_duplicated_by_bindgen: &inputs.parse_observations.names_duplicated_by_bindgen,
             newtype_enums: &inputs.parse_observations.newtype_enums,
-            deprecations: inputs.deprecations,
+            carried: inputs.carried,
             bridge_type_names: inputs.bridge_type_names,
             derive_requests: inputs.derive_requests,
             exception_classes: inputs.exception_classes,
@@ -605,7 +605,7 @@ impl<'a> RsCodeGenerator<'a> {
             &self.original_name_map,
             layout_assertions,
         );
-        bindgen_sanitizer::add_deprecations(&mut self.bindgen_mod, self.deprecations);
+        bindgen_sanitizer::add_carried_attributes(&mut self.bindgen_mod, self.carried);
         self.bindgen_mod.vis = parse_quote! {};
         tidy::wrap_unsafe_calls_in_bindgen_fns(&mut self.bindgen_mod);
         tidy::tidy_bitfield_unit(&mut self.bindgen_mod);
@@ -1786,7 +1786,7 @@ impl<'a> RsCodeGenerator<'a> {
             } => {
                 let mut entry = associated_consts::associated_const(&member, &const_item);
                 if let ImplItem::Const(item) = &mut entry.item {
-                    item.attrs.extend(self.deprecations.item(&name).cloned());
+                    item.attrs.extend(self.carried.deprecation(&name).cloned());
                 }
                 RsCodegenResult {
                     impl_entry: Some(Box::new(entry)),
@@ -1799,7 +1799,7 @@ impl<'a> RsCodeGenerator<'a> {
                 ..
             } => {
                 let mut item: syn::ItemConst = const_item.into();
-                item.attrs.extend(self.deprecations.item(&name).cloned());
+                item.attrs.extend(self.carried.deprecation(&name).cloned());
                 RsCodegenResult {
                     output_mod_items: vec![Item::Const(item)],
                     ..Default::default()
@@ -1821,7 +1821,7 @@ impl<'a> RsCodeGenerator<'a> {
                     use_item.attrs.push(note);
                 }
                 if let Item::Type(alias) = &mut item {
-                    alias.attrs.extend(self.deprecations.item(&name).cloned());
+                    alias.attrs.extend(self.carried.deprecation(&name).cloned());
                 }
                 RsCodegenResult {
                     output_mod_items: vec![item],
@@ -4285,7 +4285,8 @@ impl<'a> RsCodeGenerator<'a> {
         let definition_attrs: Vec<Attribute> = doc_attrs
             .iter()
             .cloned()
-            .chain(self.deprecations.item(name).cloned())
+            .chain(self.carried.deprecation(name).cloned())
+            .chain(self.carried.must_use(name).cloned())
             .collect();
         // The generic parameters bindgen declared, carried verbatim into any
         // wrapper this generates: a parameter can have a bound, which a fresh
@@ -6508,7 +6509,7 @@ mod map_surface_tests {
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
         let newtype_enums = indexmap::IndexMap::new();
-        let deprecations = crate::attributes::Deprecations::default();
+        let carried = crate::attributes::CarriedAttributes::default();
         let generator = RsCodeGenerator {
             unsafe_policy: policy,
             include_list: &[],
@@ -6518,7 +6519,7 @@ mod map_surface_tests {
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
             newtype_enums: &newtype_enums,
-            deprecations: &deprecations,
+            carried: &carried,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes: &ExceptionClasses::default(),
@@ -6658,7 +6659,7 @@ mod map_surface_tests {
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
         let newtype_enums = indexmap::IndexMap::new();
-        let deprecations = crate::attributes::Deprecations::default();
+        let carried = crate::attributes::CarriedAttributes::default();
         let policy = UnsafePolicy::AllFunctionsUnsafe;
         let no_iterables = Iterables::default();
         let memberless = indexmap::IndexMap::new();
@@ -6672,7 +6673,7 @@ mod map_surface_tests {
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
             newtype_enums: &newtype_enums,
-            deprecations: &deprecations,
+            carried: &carried,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes,
@@ -6742,7 +6743,7 @@ mod map_surface_tests {
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
         let newtype_enums = indexmap::IndexMap::new();
-        let deprecations = crate::attributes::Deprecations::default();
+        let carried = crate::attributes::CarriedAttributes::default();
         let policy = UnsafePolicy::AllFunctionsUnsafe;
         let entries = ExceptionClasses::for_test(vec![
             ExceptionEntry::Text(vec![
@@ -6774,7 +6775,7 @@ mod map_surface_tests {
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
             newtype_enums: &newtype_enums,
-            deprecations: &deprecations,
+            carried: &carried,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes: &entries,
