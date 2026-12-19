@@ -1,0 +1,109 @@
+Subject: Report a class C++ takes to be abstract
+
+bindgen reports the pure virtual functions of the classes it generates and of
+no class template specialization, so a class which inherits one from a
+specialization, `struct D : B<int> {}` with `virtual void f(T) = 0;` in `B`,
+looks as concrete as any other. Which of a specialization's functions a class
+overrides needs the specialization's own parameter types, which bindgen does
+not keep, so a consumer cannot work the answer out either.
+
+Ask libclang, which knows: record on `CompInfo` whether the definition is an
+abstract class and report one through an additive
+`ParseCallbacks::denote_abstract`, beside `denote_final`. The generated code is
+unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index c6da606..b71902c 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -846,6 +846,16 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// needs to know.
+     fn denote_final(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report that C++ takes a class to be abstract: it has a pure virtual
++    /// function no function overrides, its own or one it inherits.
++    ///
++    /// bindgen generates the same for an abstract class as for any other, and
++    /// reports the pure virtual functions only of the classes it generates.
++    /// One a class inherits from a class template specialization is reported
++    /// by no class, so a consumer which creates objects of a class needs this
++    /// to know it cannot.
++    fn denote_abstract(&self, _id: DiscoveredItemId) {}
++
+     /// Report a class with a data member at an offset the struct bindgen
+     /// writes for it does not give the member: one its alignment, or the `N`
+     /// of the struct's `repr(packed(N))` where that is lower, does not divide.
+diff --git a/clang.rs b/clang.rs
+index 6403c41..dc16cbb 100644
+--- a/clang.rs
++++ b/clang.rs
+@@ -1283,6 +1283,13 @@ impl Cursor {
+         unsafe { clang_CXXMethod_isVirtual(self.x) != 0 }
+     }
+ 
++    /// Whether this cursor's referent is a class C++ takes to be abstract: one
++    /// with a pure virtual function no function overrides, its own or one it
++    /// inherits through any base.
++    pub(crate) fn is_abstract_record(&self) -> bool {
++        unsafe { clang_CXXRecord_isAbstract(self.x) != 0 }
++    }
++
+     /// Is this cursor's referent a member function that is pure virtual?
+     pub(crate) fn method_is_pure_virtual(&self) -> bool {
+         unsafe { clang_CXXMethod_isPureVirtual(self.x) != 0 }
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 22b9c9d..d7bff1b 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3705,6 +3705,9 @@ impl CodeGenerator for CompInfo {
+         if self.is_final() {
+             ctx.options().for_each_callback(|cb| cb.denote_final(id));
+         }
++        if self.is_abstract() {
++            ctx.options().for_each_callback(|cb| cb.denote_abstract(id));
++        }
+         utils::report_data_members(ctx, id, self);
+         utils::report_using_declarations(ctx, id, self);
+         utils::report_member_function_templates(ctx, id, self);
+diff --git a/ir/comp.rs b/ir/comp.rs
+index 4508952..8f72f60 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1698,6 +1698,9 @@ pub(crate) struct CompInfo {
+     /// in headers so that APIs can't modify them directly.
+     is_forward_declaration: bool,
+ 
++    /// Whether C++ takes the class to be abstract.
++    is_abstract: bool,
++
+     /// The class-key the definition was written with, or the declaration
+     /// where there is no definition.
+     class_key: ClassKey,
+@@ -1876,6 +1879,7 @@ impl CompInfo {
+             packed_attr: false,
+             found_unknown_attr: false,
+             is_forward_declaration: false,
++            is_abstract: false,
+             class_key: match kind {
+                 CompKind::Struct => ClassKey::Struct,
+                 CompKind::Union => ClassKey::Union,
+@@ -2065,6 +2069,11 @@ impl CompInfo {
+         self.is_final
+     }
+ 
++    /// Whether C++ takes this class to be abstract.
++    pub(crate) fn is_abstract(&self) -> bool {
++        self.is_abstract
++    }
++
+     /// Is this a union?
+     pub(crate) fn is_union(&self) -> bool {
+         self.kind() == CompKind::Union
+@@ -2347,6 +2356,7 @@ impl CompInfo {
+             definition.fallible_semantic_parent() !=
+                 Some(definition.lexical_parent()) &&
+             Self::member_names_template_parameter(&definition);
++        ci.is_abstract = definition.is_abstract_record();
+         ci.is_forward_declaration =
+             location.map_or(true, |cur| match cur.kind() {
+                 CXCursor_ParmDecl => true,
