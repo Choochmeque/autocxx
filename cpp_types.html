@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5c4e0f4c.js";
+            window.path_to_searchindex_js = "searchindex-5fb13b5a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1250,15 +1250,15 @@ constructors will not get a <code>make_unique</code> or <code>new</code> generat
 generating a <code>make_unique</code> or <code>CopyNew</code> or <code>MoveNew</code> for a type which permits
 the corresponding operations in C++, make sure the types of all bases and
 members are analyzed or implement it explicitly.</p>
-<p><code>autocxx</code> currently does not take member initializers (<code>const int x = 5</code>) into
-account when determining whether a default constructor
-exists<sup class="footnote-reference" id="fr-member-initializers-1"><a href="#footnote-member-initializers">2</a></sup>. Explicitly declared default destructors still
-work though.</p>
-<p>Currently, <code>autocxx</code> assumes that an explicitly defaulted (<code>= default</code>) member
-function exists, although it is valid C++ for that to be
-deleted<sup class="footnote-reference" id="fr-explicitly-defaulted-1"><a href="#footnote-explicitly-defaulted">3</a></sup>. Clang’s
+<p>A <code>const</code> member with a default member initializer (<code>const int x = 5;</code>)
+keeps the default constructor which C++ would otherwise delete, and <code>autocxx</code>
+binds it.</p>
+<p>A special member function declared <code>= default</code> which the C++ rules define as
+deleted - a member or base has no accessible version of it, or the class has a
+<code>const</code> or reference member with no initializer - is not bound; its
+documentation stub says why. Clang’s
 <a href="https://clang.llvm.org/docs/DiagnosticsReference.html#wdefaulted-function-deleted">-Wdefaulted-function-deleted</a>
-flag (enabled by default) will warn about types like this.</p>
+flag (enabled by default) warns about such declarations too.</p>
 <p>A member whose type bindgen cannot represent is one <code>autocxx</code> cannot see
 inside. Which types those are depends on the standard library: with libc++
 they include <code>std::istringstream</code> and <code>std::atomic&lt;int&gt;</code>. An instantiation of a
@@ -1281,7 +1281,7 @@ generates for it.</p>
 <p>A C++ type whose destructor is inaccessible - <code>private</code>, <code>protected</code>, or
 <code>= delete</code>d, whether declared that way or made so by a base or member - is one
 Rust could never destroy. <code>autocxx</code> therefore does not generate any way for
-Rust to own one<sup class="footnote-reference" id="fr-inaccessible-destructor-1"><a href="#footnote-inaccessible-destructor">4</a></sup>: no <code>new</code>, no <code>make_unique</code>, no
+Rust to own one<sup class="footnote-reference" id="fr-inaccessible-destructor-1"><a href="#footnote-inaccessible-destructor">2</a></sup>: no <code>new</code>, no <code>make_unique</code>, no
 <code>CopyNew</code> or <code>MoveNew</code>. Its methods are still generated, so you can call them
 through a reference or pointer that C++ hands you, which is how such types are
 normally meant to be used. Asking for the constructor anyway gives a compile
@@ -1439,7 +1439,7 @@ the base where it can. Write the constructor out (<code>B() {}</code>) or make o
 a C++ factory function. Reach an inherited member through a C++ function which
 takes the class.</p>
 <h2 id="abstract-types"><a class="header" href="#abstract-types">Abstract types</a></h2>
-<p><code>autocxx</code> does not allow instantiation of abstract types<sup class="footnote-reference" id="fr-abstract-1"><a href="#footnote-abstract">5</a></sup> (aka types with pure virtual methods).</p>
+<p><code>autocxx</code> does not allow instantiation of abstract types<sup class="footnote-reference" id="fr-abstract-1"><a href="#footnote-abstract">3</a></sup> (aka types with pure virtual methods).</p>
 <p>An abstract type also needs a virtual destructor before <code>autocxx</code> offers Rust a
 way to own one. No object of an abstract class exists, so every pointer to one
 points at an object of some derived class; if the destructor is not virtual,
@@ -1468,14 +1468,6 @@ future release.</p>
 <ol class="footnote-definition">
 <li id="footnote-templated">
 <p>Future improvements tracked <a href="https://github.com/google/autocxx/issues/349">here</a> <a href="#fr-templated-1">↩</a></p>
-</li>
-<li id="footnote-member-initializers">
-<p>Handling of member initializers is tracked
-<a href="https://github.com/google/autocxx/issues/816">here</a>. <a href="#fr-member-initializers-1">↩</a></p>
-</li>
-<li id="footnote-explicitly-defaulted">
-<p>Fix for explicitly defaulted special member functions
-that are deleted is tracked <a href="https://github.com/google/autocxx/issues/815">here</a>. <a href="#fr-explicitly-defaulted-1">↩</a></p>
 </li>
 <li id="footnote-inaccessible-destructor">
 <p>Until this was fixed, such a type could be

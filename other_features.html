@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5c4e0f4c.js";
+            window.path_to_searchindex_js = "searchindex-5fb13b5a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -547,9 +547,10 @@ reaches the second. Give the <code>volatile</code> overload a name of its own in
 bind that instead of <code>f1</code>:</p>
 <pre><code class="language-cpp">inline int f_volatile(volatile int* const&amp; p) { return f(p); }
 </code></pre>
-<p><strong>Not yet handled.</strong> A volatile-qualified <em>method</em> (<code>void f() volatile</code>).
-<code>libclang</code> exposes no way to ask, so where a class has both a plain and a
-volatile-qualified overload of one name, both bind to the plain one.</p>
+<p>A volatile-qualified <em>method</em> (<code>void f() volatile</code>) is not bound: bindgen
+does not report the qualifier, so a binding would call a plain overload of the
+same name instead. Its documentation stub says so. Bind a C++ function of your
+own which takes the class and calls the method there.</p>
 <h2 id="string-constants"><a class="header" href="#string-constants">String constants</a></h2>
 <p>Whether from a preprocessor symbol or from a C++ <code>const char* const</code> constant,
 strings appear as <code>[u8]</code> with a null terminator. To get a Rust string,

@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5c4e0f4c.js";
+            window.path_to_searchindex_js = "searchindex-5fb13b5a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -192,9 +192,8 @@
 <h1 id="naming"><a class="header" href="#naming">Naming</a></h1>
 <h2 id="namespaces"><a class="header" href="#namespaces">Namespaces</a></h2>
 <p>The C++ namespace structure is reflected in mods within the generated
-ffi mod. However, at present there is an internal limitation that
-autocxx can’t handle multiple types with the same identifier, even
-if they’re in different namespaces. This will be fixed in future.</p>
+ffi mod. Types and functions of the same name in different namespaces stay
+apart, each in the mod of its own namespace.</p>
 <p>A C++ namespace named <code>std</code> becomes <code>ffi::std</code>, which appears as soon as a
 bound signature mentions a type such as <code>std::ostream</code>. After <code>use ffi::*;</code> a
 plain <code>use std::...</code> is then ambiguous: write <code>::std::...</code> for Rust’s own, or
