@@ -103064,12 +103064,12 @@ fn test_generated_code_declares_no_unused_bindgen_functions() {
     );
 }
 
-/// A type re-exported from bindgen's module keeps the methods bindgen wrote
-/// for it, which are public through the re-export, and so the declarations
-/// they call: here one taking a class bindgen cannot lay out, which the module
-/// still compiles with under `#![deny(warnings)]`.
+/// A POD type re-exported from bindgen's module loses the methods bindgen
+/// wrote for it, and the declarations they call: here one taking a class
+/// bindgen cannot lay out, which `improper_ctypes` would report. The generated
+/// code compiles under `#![deny(warnings)]`.
 #[test]
-fn test_reexported_pod_keeps_its_bindgen_methods_warning_free() {
+fn test_reexported_pod_drops_its_bindgen_methods_warning_free() {
     let cxx = indoc! {"
         Point ORIGIN = Point{3};
     "};
@@ -103104,8 +103104,89 @@ fn test_reexported_pod_keeps_its_bindgen_methods_warning_free() {
             generate!("ORIGIN")
         },
         None,
-        Some(make_string_finder(vec![
-            "put_into_bindgen_original".to_string()
+        Some(make_string_absence_finder(vec![
+            "bindgen_original".to_string()
+        ])),
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(warnings)]
+        }),
+    )
+    .expect("builds without warnings and runs");
+}
+
+/// The generated code builds under `#![deny(warnings)]` across the shapes
+/// whose bindgen declarations could meet `improper_ctypes`: POD types by
+/// value, opaque classes, enums, function pointers, unions, bitfields,
+/// 128-bit integers and `long double` in methods of a POD type.
+#[test]
+fn test_generated_code_is_free_of_improper_ctypes() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        enum class Shade : uint8_t { Light, Dark };
+        typedef uint32_t (*Op)(uint32_t);
+        union Bits {
+            uint32_t u;
+            float f;
+        };
+        struct Flags {
+            uint32_t a : 3;
+            uint32_t b : 5;
+        };
+        struct Pod {
+            uint32_t x;
+            Shade shade;
+            Op op;
+            Flags flags;
+            uint32_t apply() const { return op(x); }
+            Pod twice() const { Pod p = *this; p.x *= 2; return p; }
+            long double wide() const { return x; }
+        // clang parsing for MSVC has __int128; cl does not.
+        #if defined(__SIZEOF_INT128__) && !defined(_MSC_VER)
+            unsigned __int128 big() const { return x; }
+        #endif
+        };
+        class Opaque {
+        public:
+            Opaque() : s(\"o\") {}
+            std::string name() const { return s; }
+            uint32_t take(Pod p, Shade shade, Op op) const {
+                return op(p.x) + static_cast<uint32_t>(shade);
+            }
+        private:
+            std::string s;
+        };
+        inline uint32_t add_one(uint32_t v) { return v + 1; }
+        inline Op get_op() { return &add_one; }
+        inline uint32_t read_bits(const Bits& b) { return b.u; }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let op = ffi::get_op();
+            let p = ffi::Pod {
+                x: 3,
+                shade: ffi::Shade::Dark,
+                op,
+                flags: Default::default(),
+            };
+            assert_eq!(p.apply(), 4);
+            assert_eq!(p.twice().x, 6);
+            let o = ffi::Opaque::new().within_unique_ptr();
+            assert_eq!(o.take(p, ffi::Shade::Dark, |v| v + 1), 5);
+        },
+        quote! {
+            generate_pod!("Pod")
+            generate!("Opaque")
+            generate!("get_op")
+            generate!("read_bits")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "bindgen_original".to_string()
         ])),
         None,
         "unsafe_ffi",
@@ -103134,14 +103215,14 @@ const REACHED_BINDGEN_TYPE_HDR: &str = indoc! {"
     Holder make_holder();
 "};
 
-/// A typedef of a pointer re-exports bindgen's alias, so bindgen's own
-/// rendering of the class it points to, and that type's methods, are reachable
-/// from user code: they stay.
+/// A typedef of a pointer re-exports bindgen's alias to the class it points
+/// to, whose bindgen methods go all the same: the pointee, cast to the class
+/// autocxx generates, is called through that class's binding.
 #[test]
-fn test_bindgen_methods_reached_through_a_pointer_typedef_stay() {
+fn test_bindgen_methods_reached_through_a_pointer_typedef_go() {
     let rs = quote! {
         let p: ffi::Handle = ffi::the_thing().cast();
-        assert_eq!(unsafe { (*p).read_bindgen_original_bindgen_original() }, 5);
+        assert_eq!(unsafe { &*p.cast::<ffi::Thing>() }.read(), 5);
     };
     run_test_ex(
         REACHED_BINDGEN_TYPE_CXX,
@@ -103153,18 +103234,20 @@ fn test_bindgen_methods_reached_through_a_pointer_typedef_stay() {
             generate!("the_thing")
         },
         None,
-        None,
+        Some(make_string_absence_finder(vec![
+            "bindgen_original".to_string()
+        ])),
         None,
     );
 }
 
-/// As `test_bindgen_methods_reached_through_a_pointer_typedef_stay`, through
-/// a pointer field of a POD type.
+/// As `test_bindgen_methods_reached_through_a_pointer_typedef_go`, through a
+/// pointer field of a POD type.
 #[test]
-fn test_bindgen_methods_reached_through_a_pod_pointer_field_stay() {
+fn test_bindgen_methods_reached_through_a_pod_pointer_field_go() {
     let rs = quote! {
         let holder = ffi::make_holder();
-        assert_eq!(unsafe { (*holder.thing).read_bindgen_original_bindgen_original() }, 5);
+        assert_eq!(unsafe { &*holder.thing.cast::<ffi::Thing>() }.read(), 5);
     };
     run_test_ex(
         REACHED_BINDGEN_TYPE_CXX,
@@ -103176,7 +103259,9 @@ fn test_bindgen_methods_reached_through_a_pod_pointer_field_stay() {
             generate!("make_holder")
         },
         None,
-        None,
+        Some(make_string_absence_finder(vec![
+            "bindgen_original".to_string()
+        ])),
         None,
     );
 }
