@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-48f4cba6.js";
+            window.path_to_searchindex_js = "searchindex-92d46a09.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1757,14 +1757,12 @@ name the deriving class declares itself, or one a class between it and the base
 declares, since either hides the inherited member; a name two bases both
 declare, which C++ calls ambiguous rather than choosing; a base reached over
 anything but public inheritance, which is not a conversion a caller may make;
-a base reached by more than one path, which is more than one base subobject -
-<code>autocxx</code> declines these even where C++ would allow the conversion, as it does
-for a virtual base, because <code>bindgen</code> says which bases are virtual only for the
-class declaring them; a base whose C++ name <code>bindgen</code> never reported, which the
-cast could not write; and a name the base merges with a <code>using</code> declaration of
-its own, since <code>bindgen</code> does not say which members that brings in. Static
-members are not imported, a static call having no receiver to make it on, and
-neither are data members.</p>
+a base reached by more than one path, which is more than one base subobject
+unless the paths meet at a virtual base, which C++ shares between them; a base
+whose C++ name <code>bindgen</code> never reported, which the cast could not write; and a
+name the base merges with a <code>using</code> declaration of its own, since <code>bindgen</code>
+does not say which members that brings in. Static members are not imported, a
+static call having no receiver to make it on, and neither are data members.</p>
 <p>A name the base overloads, with other member functions or with a member
 function template, is imported member by member. The call to each one
 goes through a pointer to member whose type is that member’s own signature -
