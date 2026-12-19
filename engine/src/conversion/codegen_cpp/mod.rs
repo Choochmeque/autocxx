@@ -44,6 +44,7 @@ use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::layout_assertions::LayoutAssertion;
 use crate::conversion::type_helpers::ptr_is_mut;
+use crate::layout_rules::{LayoutRules, ProbeNames};
 use crate::minisyn::Ident;
 
 use super::{
@@ -410,6 +411,8 @@ pub struct CppCodeGenerator<'a> {
     wchar_t_size: u32,
     /// See [`crate::cpp_standard`].
     parse_cplusplus: Option<u32>,
+    /// See [`crate::layout_rules`].
+    layout_rules: Option<LayoutRules>,
     /// The classes whose thrown objects each `throws!` function's wrapper
     /// copies. See [`Self::generate_exception_capture`].
     exception_classes: &'a ExceptionClasses,
@@ -506,6 +509,7 @@ impl<'a> CppCodeGenerator<'a> {
             cxxgen_header_name,
             wchar_t_size: inputs.wchar_t_size,
             parse_cplusplus: inputs.parse_cplusplus,
+            layout_rules: inputs.layout_rules,
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
             named_per_bridge: named_per_bridge(apis, config),
@@ -1506,6 +1510,21 @@ impl<'a> CppCodeGenerator<'a> {
     /// library and its own ABI rules, none of which have to be the ones clang
     /// was given.
     fn generate_layout_assertions(&mut self, assertions: &HashMap<QualifiedName, LayoutAssertion>) {
+        // Only where Rust reads members in place: an opaque type's bytes are
+        // never read by member, and its size is asserted below.
+        let members_read_in_place = assertions.values().any(|assertion| {
+            !(assertion.fields.is_empty()
+                && assertion.bases.is_empty()
+                && assertion.bitfields.is_empty())
+        });
+        if members_read_in_place {
+            // Read by every translation unit, as the layout assertions are.
+            self.additional_functions.push(ExtraCpp {
+                shared_declaration: Some(ProbeNames::new(self.config).check(self.layout_rules)),
+                headers: vec![Header::System("cstddef")],
+                ..Default::default()
+            });
+        }
         for (name, assertion) in assertions {
             if !assertion.assert_cpp {
                 continue;

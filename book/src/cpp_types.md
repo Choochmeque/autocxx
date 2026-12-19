@@ -225,6 +225,10 @@ and a field Rust puts somewhere other than C++ does would read the wrong bytes w
   `generate!` rather than `generate_pod!` for the class until it is fixed.
 * The generated C++ holds your compiler to the same offset for each public member, and checks that
   the declared type of each public bitfield is as wide and as signed as the Rust accessor reads it.
+* The generated C++ checks that your compiler lays structs out by the same rules as the clang
+  `autocxx` read your headers with, which covers the private members and bitfield positions C++
+  cannot name. A flag which changes those rules, such as `-fpack-struct` or `-mms-bitfields`, has to
+  be given to both: to the clang arguments `autocxx` gets and to the compiler building your C++.
 
 A class whose layout has no Rust rendering at all - a second base class with data, a base class whose
 tail padding holds the next member, a union member - is not made POD in the first place, and
