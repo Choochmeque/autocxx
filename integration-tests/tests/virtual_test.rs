@@ -704,3 +704,51 @@ fn test_destructor_behind_explicit_specialization_is_not_claimed() {
         None,
     );
 }
+
+/// A class whose base is named through a typedef declared before that base
+/// was defined, and which autocxx meets before the base because a namespace
+/// opened earlier holds it, takes the pure virtuals the base inherits: one
+/// overriding none is abstract, so C++ is never asked to create one, and one
+/// overriding them is created.
+#[test]
+fn test_pure_virtual_through_base_named_by_earlier_typedef() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct TdMid;
+        typedef TdMid TdAlias;
+        namespace td {
+            struct TdEarly {};
+        }
+        struct TdTop {
+            virtual ~TdTop() {}
+            virtual void take(int32_t) = 0;
+        };
+        struct TdMid : TdTop {};
+        namespace td {
+            struct TdLeaf : ::TdAlias {
+                TdLeaf() {}
+                int32_t own() const { return 1; }
+            };
+            struct TdDone : ::TdAlias {
+                TdDone() {}
+                void take(int32_t) override {}
+                int32_t own() const { return 2; }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::td::TdDone::new().within_unique_ptr().own(), 2);
+        },
+        quote! {
+            generate!("td::TdLeaf")
+            generate!("td::TdDone")
+            generate!("TdMid")
+        },
+        None,
+        None,
+        None,
+    );
+}
