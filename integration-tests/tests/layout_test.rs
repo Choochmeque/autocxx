@@ -11,9 +11,10 @@
 //! generated code says so at compile time, and a type it would get wrong is
 //! refused or fails the build rather than reading the wrong bytes.
 
-use crate::code_checkers::make_rust_code_finder;
+use crate::builder_modifiers::make_bindgen_only_clang_arg_adder;
+use crate::code_checkers::{make_rust_code_finder, CppMatcher};
 use autocxx_integration_tests::{
-    directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error,
+    directives_from_lists, do_run_test, run_test, run_test_ex, run_test_expect_fail_with_error,
 };
 use indoc::indoc;
 use quote::quote;
@@ -195,5 +196,105 @@ fn test_layout_template_instantiation_is_refused() {
         &[],
         &["lt_WI"],
         "Unable to make lt_WI POD because it is a typedef to",
+    );
+}
+
+/// The compiler which builds the generated C++ is held to clang's offsets as
+/// well, for the members it may name: a private one it may not.
+#[test]
+fn test_layout_cpp_offsets_are_asserted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class lt_Mixed {
+        public:
+            char c;
+            int16_t secret() const { return p; }
+        private:
+            int16_t p = 4;
+        public:
+            int32_t q;
+        };
+        inline lt_Mixed lt_make() { lt_Mixed d; d.c = 1; d.q = 6; return d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::lt_make().q, 6);
+        },
+        directives_from_lists(&["lt_make"], &["lt_Mixed"], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &[
+                "static_assert(offsetof(lt_Mixed, c) == 0,",
+                "static_assert(offsetof(lt_Mixed, q) == 4,",
+            ],
+            &["offsetof(lt_Mixed, p)"],
+        ))),
+        None,
+    );
+}
+
+/// A deprecated public member is asserted to like any other, and naming it
+/// in `offsetof` does not fail a build with `-Werror`, as the tests' C++ is.
+#[test]
+fn test_layout_deprecated_member_is_asserted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_S { [[deprecated(\"old\")]] int32_t x; int32_t y; };
+        inline lt_S lt_make() { lt_S d{}; d.y = 4; return d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::lt_make().y, 4);
+        },
+        directives_from_lists(&["lt_make"], &["lt_S"], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["static_assert(offsetof(lt_S, x) == 0,"],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// Where the compiler building the C++ lays a member out somewhere other than
+/// clang did, while the class's size and alignment agree, the build stops at
+/// the C++ assertion: Rust reads the member where clang put it.
+#[test]
+fn test_layout_cpp_offset_disagreement_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_S {
+        #ifdef LT_SWAP
+            int32_t y;
+            int32_t x;
+        #else
+            int32_t x;
+            int32_t y;
+        #endif
+        };
+        inline lt_S lt_make() { lt_S d; d.x = 1; d.y = 2; return d; }
+    "};
+    let err = do_run_test(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::lt_make();
+        },
+        directives_from_lists(&["lt_make"], &["lt_S"], None),
+        make_bindgen_only_clang_arg_adder(&["-DLT_SWAP"]),
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("the C++ compiler puts x at 0, clang at 4");
+    let reported = format!("{err:?}");
+    assert!(
+        reported.contains("autocxx placed x of lt_S at byte 4"),
+        "expected the C++ offset assertion to be what failed, but it was: {reported}"
     );
 }
