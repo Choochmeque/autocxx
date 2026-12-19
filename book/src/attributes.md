@@ -14,7 +14,7 @@ What it does about each attribute is one of these:
 
 | Attribute | What autocxx does |
 |---|---|
-| `deprecated`, `availability(..., deprecated=...)` | A function or method gets `#[deprecated]` with the message C++ wrote. |
+| `deprecated`, `availability(..., deprecated=...)` | The binding gets `#[deprecated]` with the message C++ wrote, whatever was deprecated: a function, method, class, enum, enumerator, constant, alias, variable, data member or static member. A deprecated namespace deprecates everything declared in it. The generated code names deprecated declarations without a warning; your own code which names one gets the warning C++ code would. |
 | `unavailable`, `availability(..., unavailable)` for the target | The declaration is not bound: naming it is an error in C++. A function, method, class, enum or variable marked so is left out with a note giving the attribute's message, and a directive naming it is an error. |
 | `always_inline`, `cold`, `const`, `dllexport`, `dllimport`, `flatten`, `format`, `hot`, `malloc`, `maybe_unused`, `noinline`, `pure`, `unused`, `used`, `visibility("default")` and the like | Nothing: the binding is what it would be without the attribute. |
 | `nonnull`, `returns_nonnull` | Nothing: a pointer stays a raw pointer, which Rust lets be null whatever C++ promises. |

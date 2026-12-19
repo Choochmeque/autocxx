@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::attributes::AttributeFacts;
 use crate::conversion::generated_names;
 use crate::vendored_bindgen::callbacks::MethodKind as CppMethodKind;
 use autocxx_parser::IncludeCppConfig;
@@ -244,10 +245,17 @@ fn accessor_for(
             None,
         ));
     }
+    // Naming an accessor names the member.
+    let attributes = facts
+        .parse_callback_results
+        .data_member_attributes(self_ty)
+        .find(|(member, _)| member == name)
+        .map(|(_, attributes)| attributes.clone())
+        .unwrap_or_default();
     Some(match member_shape(field, field_info, &facts.types) {
         Ok(shape) => {
             let setter = setter_type(field, field_info, member, &shape, &facts.types)
-                .map(|ty| setter_for(self_ty, name, cpp_name, &ty, facts, names));
+                .map(|ty| setter_for(self_ty, name, cpp_name, &ty, &attributes, facts, names));
             let mut doc_attrs = accessor_doc(cpp_name);
             if let Some(Err(clash)) = &setter {
                 doc_attrs.push(withheld_setter_doc(self_ty, clash));
@@ -257,17 +265,20 @@ fn accessor_for(
                     api_name.clone(),
                     Some(CppOriginalName::from_data_member_name(cpp_name)),
                 ),
-                fun: Box::new(FuncToConvert {
-                    // A function pointer member is returned as a function
-                    // pointer return is.
-                    function_type_return: facts.function_signatures.at_field(
-                        self_ty.get_namespace(),
-                        self_ty.get_final_item(),
-                        name,
-                    ),
-                    doc_attrs,
-                    ..getter(self_ty, &api_name, field, cpp_name, &shape, &facts.types)
-                }),
+                fun: Box::new(carrying(
+                    FuncToConvert {
+                        // A function pointer member is returned as a function
+                        // pointer return is.
+                        function_type_return: facts.function_signatures.at_field(
+                            self_ty.get_namespace(),
+                            self_ty.get_final_item(),
+                            name,
+                        ),
+                        doc_attrs,
+                        ..getter(self_ty, &api_name, field, cpp_name, &shape, &facts.types)
+                    },
+                    attributes,
+                )),
                 analysis: (),
             };
             (getter, setter.and_then(Result::ok))
@@ -350,6 +361,7 @@ fn setter_for(
     name: &str,
     cpp_name: &str,
     ty: &Type,
+    attributes: &AttributeFacts,
     facts: &AccessorFacts,
     names: &mut NameIndex,
 ) -> Result<Api<PodPhase>, SetterClash> {
@@ -358,7 +370,7 @@ fn setter_for(
         return Err(clash);
     }
     let api_name = allocate_accessor_item(self_ty, name, SETTER_ROLE, names);
-    Ok(setter(self_ty, &api_name, ty, cpp_name))
+    Ok(setter(self_ty, &api_name, ty, cpp_name, attributes))
 }
 
 /// What already has, or may be given, the name a setter would take.
@@ -454,6 +466,7 @@ fn setter(
     api_name: &QualifiedName,
     ty: &Type,
     cpp_name: &str,
+    attributes: &AttributeFacts,
 ) -> Api<PodPhase> {
     let self_ty_path = self_ty.to_type_path();
     let this: FnArg = parse_quote! { this: *mut #self_ty_path };
@@ -468,15 +481,24 @@ fn setter(
             api_name.clone(),
             Some(CppOriginalName::of_data_member_setter(cpp_name)),
         ),
-        fun: Box::new(synthesized_method(
-            api_name.get_final_ident(),
-            vec![doc.into()],
-            vec![this, value],
-            parse_quote! {},
-            CppFunctionBody::FieldWrite(cpp_name.to_string()),
+        fun: Box::new(carrying(
+            synthesized_method(
+                api_name.get_final_ident(),
+                vec![doc.into()],
+                vec![this, value],
+                parse_quote! {},
+                CppFunctionBody::FieldWrite(cpp_name.to_string()),
+            ),
+            attributes.clone(),
         )),
         analysis: (),
     }
+}
+
+/// `fun`, carrying what C++ wrote on the member it accesses.
+fn carrying(mut fun: FuncToConvert, attributes: AttributeFacts) -> FuncToConvert {
+    fun.facts.attributes = attributes;
+    fun
 }
 
 fn withheld_setter_doc(self_ty: &QualifiedName, clash: &SetterClash) -> Attribute {

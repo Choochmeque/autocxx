@@ -13,7 +13,11 @@
 //! which acts on an attribute asks it, and what it answers is decided by the
 //! one table here, [`POLICY`].
 
+use crate::types::QualifiedName;
 use crate::vendored_bindgen::callbacks;
+use indexmap::map::IndexMap as HashMap;
+use syn::parse_quote;
+use Action::{Carry, Ignore, Refuse};
 
 /// Whether C++ lets a declaration be named.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -99,8 +103,6 @@ const fn row(name: &'static str, action: Action, address_safe: bool) -> Rule {
     }
 }
 
-use Action::{Carry, Ignore, Refuse};
-
 /// What autocxx does about each attribute it knows, by name, sorted. An
 /// attribute not listed is [`UNKNOWN`].
 #[rustfmt::skip]
@@ -108,9 +110,11 @@ pub const POLICY: &[Rule] = &[
     row("always_inline", Ignore, true),
     row("cold", Ignore, true),
     row("const", Ignore, true),
-    // `#[deprecated]` on the binding. Read from the declaration's
-    // availability, which also sees a macro's spelling. Naming the function
-    // warns, so its address is not taken.
+    // `#[deprecated]` with C++'s message on the binding of every kind of
+    // declaration, members and enumerators too. Read from the declaration's
+    // availability, which also sees a macro's spelling and a deprecated
+    // enclosing namespace. Naming the function warns, so its address is not
+    // taken.
     row("deprecated", Carry, false),
     row("dllexport", Ignore, true),
     row("dllimport", Ignore, true),
@@ -201,12 +205,6 @@ impl From<&callbacks::AttributeFacts> for AttributeFacts {
 }
 
 impl AttributeFacts {
-    /// Whether the declaration may be named.
-    #[must_use]
-    pub const fn availability(&self) -> &Availability {
-        &self.availability
-    }
-
     /// Whether naming the declaration warns.
     #[must_use]
     pub const fn is_deprecated(&self) -> bool {
@@ -239,10 +237,12 @@ impl AttributeFacts {
     #[must_use]
     pub fn refusal(&self) -> Option<AttributeRefusal> {
         if let Availability::Unavailable { message } = &self.availability {
-            return Some(AttributeRefusal {
-                attribute: "unavailable".to_owned(),
-                message: message.clone(),
-            });
+            if rule("unavailable").action == Refuse {
+                return Some(AttributeRefusal {
+                    attribute: "unavailable".to_owned(),
+                    message: message.clone(),
+                });
+            }
         }
         self.attributes
             .iter()
@@ -253,6 +253,22 @@ impl AttributeFacts {
             })
     }
 
+    /// The `#[deprecated]` the Rust binding carries, with C++'s message,
+    /// where naming the declaration warns.
+    #[must_use]
+    pub fn rust_deprecation(&self) -> Option<syn::Attribute> {
+        if rule("deprecated").action != Carry {
+            return None;
+        }
+        match &self.availability {
+            Availability::Deprecated {
+                message: Some(note),
+            } => Some(parse_quote! { #[deprecated(note = #note)] }),
+            Availability::Deprecated { message: None } => Some(parse_quote! { #[deprecated] }),
+            Availability::Available | Availability::Unavailable { .. } => None,
+        }
+    }
+
     /// Whether C++ lets the function these are the facts of have its address
     /// taken, as far as its attributes say.
     #[must_use]
@@ -261,6 +277,98 @@ impl AttributeFacts {
             .iter()
             .all(|attribute| leaves_the_address_alone(&attribute.name))
     }
+}
+
+/// The `#[deprecated]` each deprecated declaration other than a function
+/// carries in Rust, by the name of its binding, and those of the members and
+/// enumerators it declares, by their Rust names.
+#[derive(Debug, Default)]
+pub struct Deprecations {
+    items: HashMap<QualifiedName, syn::Attribute>,
+    members: HashMap<QualifiedName, HashMap<String, syn::Attribute>>,
+    /// The deprecated bitfields of each class, by what their accessors read.
+    bitfields: HashMap<QualifiedName, Vec<DeprecatedBitfield>>,
+}
+
+impl Deprecations {
+    /// Record what `facts` say of the declaration bound as `name`.
+    pub fn add_item(&mut self, name: &QualifiedName, facts: &AttributeFacts) {
+        if let Some(attribute) = facts.rust_deprecation() {
+            self.items.insert(name.clone(), attribute);
+        }
+    }
+
+    /// Record what `facts` say of `member`, declared in `owner`.
+    pub fn add_member(&mut self, owner: &QualifiedName, member: &str, facts: &AttributeFacts) {
+        if let Some(attribute) = facts.rust_deprecation() {
+            self.members
+                .entry(owner.clone())
+                .or_default()
+                .insert(member.to_owned(), attribute);
+        }
+    }
+
+    /// Record what `facts` say of a bitfield of `owner` whose accessors read
+    /// `width` bits from `offset_into_unit` in the allocation unit
+    /// `unit_field`.
+    pub fn add_bitfield(
+        &mut self,
+        owner: &QualifiedName,
+        unit_field: &str,
+        offset_into_unit: usize,
+        width: u32,
+        facts: &AttributeFacts,
+    ) {
+        if let Some(attribute) = facts.rust_deprecation() {
+            self.bitfields
+                .entry(owner.clone())
+                .or_default()
+                .push(DeprecatedBitfield {
+                    unit_field: unit_field.to_owned(),
+                    offset_into_unit,
+                    width,
+                    attribute,
+                });
+        }
+    }
+
+    /// The deprecated bitfields of `owner`.
+    #[must_use]
+    pub fn bitfields(&self, owner: &QualifiedName) -> &[DeprecatedBitfield] {
+        self.bitfields.get(owner).map_or(&[], Vec::as_slice)
+    }
+
+    /// The `#[deprecated]` of the declaration bound as `name`.
+    #[must_use]
+    pub fn item(&self, name: &QualifiedName) -> Option<&syn::Attribute> {
+        self.items.get(name)
+    }
+
+    /// The `#[deprecated]` of `member` of `owner`.
+    #[must_use]
+    pub fn member(&self, owner: &QualifiedName, member: &str) -> Option<&syn::Attribute> {
+        self.members.get(owner)?.get(member)
+    }
+
+    /// Whether nothing is deprecated.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.members.is_empty()
+    }
+}
+
+/// A deprecated bitfield, by what tells its accessors from any other
+/// function: the allocation unit they read and the bits.
+#[derive(Debug, Clone)]
+pub struct DeprecatedBitfield {
+    /// The field holding the allocation unit.
+    pub unit_field: String,
+    /// The first bit, counted from the start of the unit.
+    pub offset_into_unit: usize,
+    /// How many bits.
+    pub width: u32,
+    /// The `#[deprecated]` its accessors carry.
+    pub attribute: syn::Attribute,
 }
 
 /// An attribute which stops autocxx binding the declaration carrying it.

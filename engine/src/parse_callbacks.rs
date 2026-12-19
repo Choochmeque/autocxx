@@ -825,6 +825,12 @@ pub struct UnindexedParseCallbackResults {
     bitfield_accessors: HashMap<DiscoveredItemId, Vec<BitfieldAccessor>>,
     /// What C++ wrote on each declaration which has anything written on it.
     attribute_facts: HashMap<DiscoveredItemId, AttributeFacts>,
+    /// What C++ wrote on each enumerator with anything written on it, by
+    /// enum and the enumerator's C++ name.
+    enumerator_attributes: HashMap<DiscoveredItemId, HashMap<String, AttributeFacts>>,
+    /// What C++ wrote on each data member with anything written on it, by
+    /// class and the member's Rust field name.
+    data_member_attributes: HashMap<DiscoveredItemId, HashMap<String, AttributeFacts>>,
     exception_specifications: HashMap<DiscoveredItemId, ExceptionSpecifications>,
     explicit_object_members: HashSet<DiscoveredItemId>,
     consteval_functions: HashSet<DiscoveredItemId>,
@@ -1056,22 +1062,28 @@ impl UnindexedParseCallbackResults {
             .attribute_facts
             .iter()
             .filter_map(|(id, facts)| {
+                let name = self
+                    .variable_names
+                    .get(id)
+                    .or_else(|| self.constant_names.get(id))?;
                 Some((
                     NameAndParent {
                         parent: *self.mods_for_items.get(id)?,
-                        name: self.variable_names.get(id)?.clone(),
+                        name: name.clone(),
                     },
                     facts.clone(),
                 ))
             })
             .collect();
         // By the C++ name, which tells a keyword's escape from the variable
-        // C++ spells that way, as the Rust name does not.
+        // or constant C++ spells that way, as the Rust name does not.
         let namespace_value_attributes = self
             .attribute_facts
             .iter()
             .filter(|(id, _)| {
-                !self.static_data_members.contains_key(*id) && self.variable_names.contains_key(*id)
+                !self.static_data_members.contains_key(*id)
+                    && (self.variable_names.contains_key(*id)
+                        || self.constant_names.contains_key(*id))
             })
             .filter_map(|(id, facts)| {
                 Some((
@@ -1318,8 +1330,8 @@ pub struct ParseCallbackResults {
     template_static_data_members: HashMap<QualifiedName, Vec<TemplateStaticDataMember>>,
     /// The `thread_local` variables at namespace scope.
     thread_local_variables: HashSet<NameAndParent>,
-    /// What C++ wrote on each variable which has anything written on it, by
-    /// the name bindgen generated it under.
+    /// What C++ wrote on each variable or constant which has anything written
+    /// on it, by the name bindgen generated it under.
     variable_attributes: HashMap<NameAndParent, AttributeFacts>,
     /// The same, for each at namespace scope, by its C++ name.
     namespace_value_attributes: HashMap<NameAndParent, AttributeFacts>,
@@ -1877,6 +1889,32 @@ impl ParseCallbackResults {
     ) -> Option<AliasTemplateParams> {
         self.type_id(name)
             .and_then(|id| self.results.alias_templates.get(&id).copied())
+    }
+
+    /// What C++ wrote on each enumerator of the enum `name` with anything
+    /// written on it, by the enumerator's C++ name.
+    pub(crate) fn enumerator_attributes(
+        &self,
+        name: &QualifiedName,
+    ) -> impl Iterator<Item = (&str, &AttributeFacts)> {
+        self.type_id(name)
+            .and_then(|id| self.results.enumerator_attributes.get(&id))
+            .into_iter()
+            .flatten()
+            .map(|(name, facts)| (name.as_str(), facts))
+    }
+
+    /// What C++ wrote on each data member of the class `name` with anything
+    /// written on it, by the member's Rust field name.
+    pub(crate) fn data_member_attributes(
+        &self,
+        name: &QualifiedName,
+    ) -> impl Iterator<Item = (&str, &AttributeFacts)> {
+        self.type_id(name)
+            .and_then(|id| self.results.data_member_attributes.get(&id))
+            .into_iter()
+            .flatten()
+            .map(|(name, facts)| (name.as_str(), facts))
     }
 
     /// The C++ data members of a struct or union, in declaration order.
@@ -2651,6 +2689,20 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .insert(id, attributes.into());
     }
 
+    fn denote_enumerator_attributes(
+        &self,
+        parent: DiscoveredItemId,
+        name: &str,
+        attributes: &crate::vendored_bindgen::callbacks::AttributeFacts,
+    ) {
+        self.results
+            .borrow_mut()
+            .enumerator_attributes
+            .entry(parent)
+            .or_default()
+            .insert(name.to_owned(), attributes.into());
+    }
+
     fn denote_alias_template(
         &self,
         id: DiscoveredItemId,
@@ -2974,6 +3026,14 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 instantiated_template: member.instantiated_template.map(str::to_string),
                 offset_bits: member.offset,
             });
+        if let Some((name, attributes)) = member.name.zip(member.attributes) {
+            self.results
+                .borrow_mut()
+                .data_member_attributes
+                .entry(parent)
+                .or_default()
+                .insert(name.to_owned(), attributes.into());
+        }
     }
 }
 

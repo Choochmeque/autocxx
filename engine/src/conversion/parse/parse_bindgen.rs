@@ -725,6 +725,19 @@ impl<'a> ParseBindgen<'a> {
                 }
                 // Not `api_name`, which answers for a type of the same name.
                 let name = ApiName::new(ns, const_item.ident.clone().into());
+                if let Some(refusal) = self
+                    .parse_callback_results
+                    .value_attributes(
+                        &name.name,
+                        self.variable_cpp_names.get(&name.name).map(String::as_str),
+                    )
+                    .refusal()
+                {
+                    return Err(ConvertErrorWithContext(
+                        ConvertErrorFromCpp::RefusedByAttribute(refusal),
+                        Some(ErrorContext::new_for_item(const_item.ident.clone().into())),
+                    ));
+                }
                 let opaque = self.opaque_constants.contains(&name.name);
                 if let Some(member) = static_member_api(
                     &name.name,

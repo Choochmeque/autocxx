@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::attributes::AttributeFacts;
 use crate::conversion::cpp_name::Render;
 use crate::conversion::generated_names;
 use indexmap::map::IndexMap as HashMap;
@@ -29,6 +30,7 @@ use crate::{
     },
     known_types::known_types,
     minisyn::Type,
+    parse_callbacks::ParseCallbackResults,
     types::{make_ident, Namespace, NamespaceSpellings, QualifiedName},
 };
 
@@ -71,6 +73,7 @@ pub fn expose_statics(
     apis: ApiVec<PodPhase>,
     namespace_spellings: &NamespaceSpellings,
     names: &mut NameIndex,
+    parse_callback_results: &ParseCallbackResults,
 ) -> ApiVec<PodPhase> {
     let representable = representable_static_types(&apis);
     let name_map =
@@ -132,6 +135,16 @@ pub fn expose_statics(
                     },
                 ..
             } => {
+                let attributes = member.as_deref().map_or_else(
+                    || {
+                        parse_callback_results.value_attributes(
+                            &name.name,
+                            name.cpp_name_if_present()
+                                .map(|cpp_name| cpp_name.for_validation()),
+                        )
+                    },
+                    |member| parse_callback_results.value_attributes(&member.generated, None),
+                );
                 let accessor =
                     per_thread_accessor(name, member.as_deref(), &ty, mutable, name_is_cpp_name)?;
                 let accessor = if internal {
@@ -139,7 +152,10 @@ pub fn expose_statics(
                 } else {
                     accessor
                 };
-                return Ok(Box::new(std::iter::once(accessor)));
+                return Ok(Box::new(std::iter::once(naming_the_variable(
+                    accessor,
+                    &attributes,
+                ))));
             }
             Api::Static {
                 name,
@@ -150,8 +166,13 @@ pub fn expose_statics(
                 let shape = cpp_ty.map_or(MemberShape::Copied { class: false }, |cpp_ty| {
                     member_types.shape(cpp_ty)
                 });
+                let attributes = parse_callback_results.value_attributes(&member.generated, None);
                 let accessors = member_accessors(name, shape, &member, &mut holders);
-                return Ok(Box::new(accessors.into_iter()));
+                return Ok(Box::new(
+                    accessors
+                        .into_iter()
+                        .map(move |accessor| naming_the_variable(accessor, &attributes)),
+                ));
             }
             Api::Static {
                 name,
@@ -166,8 +187,16 @@ pub fn expose_statics(
                 let shape = cpp_ty.map_or(MemberShape::Copied { class: false }, |cpp_ty| {
                     member_types.shape(cpp_ty)
                 });
+                let attributes = parse_callback_results.value_attributes(
+                    &name.name,
+                    name.cpp_name_if_present()
+                        .map(|cpp_name| cpp_name.for_validation()),
+                );
                 let getter = file_copy_getter(name, shape, &ty, &mut holders)?;
-                return Ok(Box::new(std::iter::once(getter)));
+                return Ok(Box::new(std::iter::once(naming_the_variable(
+                    getter,
+                    &attributes,
+                ))));
             }
             Api::Static {
                 name,
@@ -185,8 +214,14 @@ pub fn expose_statics(
         };
         let holder = holders.holder(&cpp_ty)?;
         let variable = CppVariable::Namespaced(name.name.clone());
-        Ok(Box::new(std::iter::once(holder_getter(
-            name, variable, None, &holder,
+        let attributes = parse_callback_results.value_attributes(
+            &name.name,
+            name.cpp_name_if_present()
+                .map(|cpp_name| cpp_name.for_validation()),
+        );
+        Ok(Box::new(std::iter::once(naming_the_variable(
+            holder_getter(name, variable, None, &holder),
+            &attributes,
         ))))
     });
     results.append(&mut new_holders);
@@ -733,6 +768,7 @@ fn holder_getter(
 pub fn function_pointer_variables(
     apis: ApiVec<NullPhase>,
     signatures: &FunctionSignatures,
+    parse_callback_results: &ParseCallbackResults,
 ) -> ApiVec<NullPhase> {
     let mut results = ApiVec::new();
     for api in apis.into_iter() {
@@ -776,19 +812,25 @@ pub fn function_pointer_variables(
             function_value: false,
             non_null: false,
         };
+        let attributes = parse_callback_results.value_attributes(
+            generated,
+            name.cpp_name_if_present()
+                .map(|cpp_name| cpp_name.for_validation()),
+        );
         let accessors = match member {
             Some(member) => member_function_pointer_accessors(name, &member, &function_type),
             None => variable_function_pointer_accessors(name, mutable, &function_type),
         };
         for accessor in accessors {
-            results.push(match reach {
+            let accessor = match reach {
                 VariableReach::FileCopy { .. }
                 | VariableReach::PerThread { internal: true, .. } => reading_internal(accessor),
                 VariableReach::Symbol
                 | VariableReach::PerThread {
                     internal: false, ..
                 } => accessor,
-            });
+            };
+            results.push(naming_the_variable(accessor, &attributes));
         }
     }
     results
@@ -941,6 +983,18 @@ fn member_setter_name(member: &StaticMember) -> QualifiedName {
             STATIC_SETTER_ROLE,
         )),
     )
+}
+
+/// `accessor`, carrying what C++ wrote on the variable it reads or writes:
+/// naming the accessor names the variable.
+fn naming_the_variable<P: crate::conversion::api::AnalysisPhase>(
+    mut accessor: Api<P>,
+    attributes: &AttributeFacts,
+) -> Api<P> {
+    if let Api::Function { fun, .. } = &mut accessor {
+        fun.facts.attributes = attributes.clone();
+    }
+    accessor
 }
 
 trait AnswersTo {

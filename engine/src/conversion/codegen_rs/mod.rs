@@ -19,6 +19,7 @@ mod tidy;
 pub mod unqualify;
 mod utils;
 
+use crate::attributes::Deprecations;
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::conversion::iterables::{
@@ -336,6 +337,8 @@ pub struct RsCodeGenerator<'a> {
     names_duplicated_by_bindgen: &'a HashSet<QualifiedName>,
     /// See [`crate::conversion::ParseObservations::newtype_enums`].
     newtype_enums: &'a HashMap<QualifiedName, EnumUnderlying>,
+    /// See [`crate::conversion::RsCodegenInputs::deprecations`].
+    deprecations: &'a Deprecations,
     bridge_type_names: &'a BridgeTypeNames,
     derive_requests: &'a DeriveRequests,
     exception_classes: &'a ExceptionClasses,
@@ -378,6 +381,7 @@ impl<'a> RsCodeGenerator<'a> {
             header_name,
             names_duplicated_by_bindgen: &inputs.parse_observations.names_duplicated_by_bindgen,
             newtype_enums: &inputs.parse_observations.newtype_enums,
+            deprecations: inputs.deprecations,
             bridge_type_names: inputs.bridge_type_names,
             derive_requests: inputs.derive_requests,
             exception_classes: inputs.exception_classes,
@@ -601,6 +605,7 @@ impl<'a> RsCodeGenerator<'a> {
             &self.original_name_map,
             layout_assertions,
         );
+        bindgen_sanitizer::add_deprecations(&mut self.bindgen_mod, self.deprecations);
         self.bindgen_mod.vis = parse_quote! {};
         tidy::wrap_unsafe_calls_in_bindgen_fns(&mut self.bindgen_mod);
         tidy::tidy_bitfield_unit(&mut self.bindgen_mod);
@@ -1778,21 +1783,28 @@ impl<'a> RsCodeGenerator<'a> {
                 const_item,
                 member: Some(member),
                 ..
-            } => RsCodegenResult {
-                impl_entry: Some(Box::new(associated_consts::associated_const(
-                    &member,
-                    &const_item,
-                ))),
-                ..Default::default()
-            },
+            } => {
+                let mut entry = associated_consts::associated_const(&member, &const_item);
+                if let ImplItem::Const(item) = &mut entry.item {
+                    item.attrs.extend(self.deprecations.item(&name).cloned());
+                }
+                RsCodegenResult {
+                    impl_entry: Some(Box::new(entry)),
+                    ..Default::default()
+                }
+            }
             Api::Const {
                 const_item,
                 written: true,
                 ..
-            } => RsCodegenResult {
-                output_mod_items: vec![Item::Const(const_item.into())],
-                ..Default::default()
-            },
+            } => {
+                let mut item: syn::ItemConst = const_item.into();
+                item.attrs.extend(self.deprecations.item(&name).cloned());
+                RsCodegenResult {
+                    output_mod_items: vec![Item::Const(item)],
+                    ..Default::default()
+                }
+            }
             Api::Const { .. } => RsCodegenResult {
                 output_mod_items: vec![Self::generate_bindgen_use_stmt(&name)],
                 ..Default::default()
@@ -1807,6 +1819,9 @@ impl<'a> RsCodeGenerator<'a> {
                     crate::conversion::parse::flattened_name_note(&api_name),
                 ) {
                     use_item.attrs.push(note);
+                }
+                if let Item::Type(alias) = &mut item {
+                    alias.attrs.extend(self.deprecations.item(&name).cloned());
                 }
                 RsCodegenResult {
                     output_mod_items: vec![item],
@@ -4258,6 +4273,13 @@ impl<'a> RsCodeGenerator<'a> {
             associated_methods.get(name),
             self.unsafe_policy,
         );
+        // On the definition the output mod's name resolves to, where that is
+        // one of ours rather than bindgen's.
+        let definition_attrs: Vec<Attribute> = doc_attrs
+            .iter()
+            .cloned()
+            .chain(self.deprecations.item(name).cloned())
+            .collect();
         // The generic parameters bindgen declared, carried verbatim into any
         // wrapper this generates: a parameter can have a bound, which a fresh
         // parameter of our own invention could not reproduce.
@@ -4282,7 +4304,11 @@ impl<'a> RsCodeGenerator<'a> {
                 //    A is a class rather than a namespace.
                 output_mod_items.push(match type_kind {
                     TypeKind::Pod => Self::generate_bindgen_use_stmt(name),
-                    _ => non_pod_struct::generate_opaque_type(name, &bindgen_generics, doc_attrs),
+                    _ => non_pod_struct::generate_opaque_type(
+                        name,
+                        &bindgen_generics,
+                        &definition_attrs,
+                    ),
                 });
                 if num_generics > 0 {
                     // Still generate the type as emitted by bindgen,
@@ -4316,7 +4342,7 @@ impl<'a> RsCodeGenerator<'a> {
                     output_mod_items.push(non_pod_struct::generate_opaque_type(
                         name,
                         &bindgen_generics,
-                        doc_attrs,
+                        &definition_attrs,
                     ));
                     output_mod_items.append(&mut self.generate_extern_type_impl(type_kind, name));
                     RsCodegenResult {
@@ -4338,9 +4364,11 @@ impl<'a> RsCodeGenerator<'a> {
                         (*id != rust_id).then_some(&rust_id.0),
                     ));
                     RsCodegenResult {
-                        extern_c_mod_items: vec![
-                            self.generate_cxxbridge_type(name, false, doc_attrs)
-                        ],
+                        extern_c_mod_items: vec![self.generate_cxxbridge_type(
+                            name,
+                            false,
+                            &definition_attrs,
+                        )],
                         bridge_items: create_impl_items(id, movable, destroyable, self.config),
                         output_mod_items,
                         ..Default::default()
@@ -6473,6 +6501,7 @@ mod map_surface_tests {
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
         let newtype_enums = indexmap::IndexMap::new();
+        let deprecations = crate::attributes::Deprecations::default();
         let generator = RsCodeGenerator {
             unsafe_policy: policy,
             include_list: &[],
@@ -6482,6 +6511,7 @@ mod map_surface_tests {
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
             newtype_enums: &newtype_enums,
+            deprecations: &deprecations,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes: &ExceptionClasses::default(),
@@ -6621,6 +6651,7 @@ mod map_surface_tests {
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
         let newtype_enums = indexmap::IndexMap::new();
+        let deprecations = crate::attributes::Deprecations::default();
         let policy = UnsafePolicy::AllFunctionsUnsafe;
         let no_iterables = Iterables::default();
         let memberless = indexmap::IndexMap::new();
@@ -6634,6 +6665,7 @@ mod map_surface_tests {
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
             newtype_enums: &newtype_enums,
+            deprecations: &deprecations,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes,
@@ -6703,6 +6735,7 @@ mod map_surface_tests {
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
         let newtype_enums = indexmap::IndexMap::new();
+        let deprecations = crate::attributes::Deprecations::default();
         let policy = UnsafePolicy::AllFunctionsUnsafe;
         let entries = ExceptionClasses::for_test(vec![
             ExceptionEntry::Text(vec![
@@ -6734,6 +6767,7 @@ mod map_surface_tests {
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
             newtype_enums: &newtype_enums,
+            deprecations: &deprecations,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes: &entries,
