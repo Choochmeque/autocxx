@@ -49,6 +49,7 @@ use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
 use syn::{Item, ItemMod};
 
+use crate::layout_rules::LayoutRules;
 use crate::{
     types::{is_std_function, is_va_list, NamespaceSpellings, QualifiedName},
     CodegenOptions, CppFilePair, ParseCallbackResults, UnsafePolicy,
@@ -114,6 +115,8 @@ pub struct BridgeConverter<'a> {
     /// `__cplusplus` as clang had it while parsing, where it was reported. See
     /// [`crate::cpp_standard`].
     parse_cplusplus: Option<u32>,
+    /// See [`crate::layout_rules`].
+    layout_rules: Option<LayoutRules>,
 }
 
 /// C++ and Rust code generation output.
@@ -138,7 +141,16 @@ impl<'a> BridgeConverter<'a> {
             config,
             wchar_t_size,
             parse_cplusplus,
+            layout_rules: None,
         }
+    }
+
+    /// clang's measurements of the struct layout rules, where reported. See
+    /// [`crate::layout_rules`].
+    #[must_use]
+    pub const fn with_layout_rules(mut self, layout_rules: Option<LayoutRules>) -> Self {
+        self.layout_rules = layout_rules;
+        self
     }
 
     fn dump_apis<T: AnalysisPhase>(label: &str, apis: &ApiVec<T>) {
@@ -572,6 +584,7 @@ impl<'a> BridgeConverter<'a> {
                         shadowed_classes: &parse_observations.shadowed_classes,
                         wchar_t_size: self.wchar_t_size,
                         parse_cplusplus: self.parse_cplusplus,
+                        layout_rules: self.layout_rules,
                         exception_classes: &exception_classes,
                         iterables: &iterables,
                         namespace_spellings: &parse_observations.namespace_spellings,
@@ -648,6 +661,8 @@ pub struct CppCodegenInputs<'a> {
     pub(crate) wchar_t_size: u32,
     /// `__cplusplus` as clang had it while parsing. See [`crate::cpp_standard`].
     pub(crate) parse_cplusplus: Option<u32>,
+    /// See [`crate::layout_rules`].
+    pub(crate) layout_rules: Option<LayoutRules>,
     /// See [`ExceptionClasses`].
     pub(crate) exception_classes: &'a ExceptionClasses,
     /// See [`iterables::Iterables`].

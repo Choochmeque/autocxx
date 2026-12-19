@@ -36,6 +36,7 @@ mod cpp_operators;
 mod cpp_standard;
 mod cxxbridge;
 mod known_types;
+mod layout_rules;
 mod minisyn;
 mod output_generators;
 mod parse_callbacks;
@@ -843,7 +844,9 @@ impl IncludeCppEngine {
                     .allowlist_function(format!("{a}_bindgen_original"))
                     .allowlist_var(&a);
             }
-            builder = builder.allowlist_var(cpp_standard::PARSE_STANDARD_PROBE);
+            builder = builder
+                .allowlist_var(cpp_standard::PARSE_STANDARD_PROBE)
+                .allowlist_var(layout_rules::ProbeNames::new(&self.config).constant());
             for alias in conversion::iterable_probe::ProbeNames::new(&self.config).all_aliases() {
                 builder = builder.allowlist_type(alias);
             }
@@ -851,6 +854,10 @@ impl IncludeCppEngine {
             {
                 builder = builder.allowlist_type(alias);
             }
+        }
+
+        for probe in layout_rules::ProbeNames::new(&self.config).structs_to_block() {
+            builder = builder.blocklist_type(probe);
         }
 
         // Per-enum overrides of `default_enum_style` above, from `enum_style!`.
@@ -1045,10 +1052,11 @@ impl IncludeCppEngine {
         let header_contents = self.build_header();
         self.dump_header_if_so_configured(&header_contents, &inc_dirs, extra_clang_args);
         let header_and_prelude = format!(
-            "{}\n\n{}\n\n{}",
+            "{}\n\n{}\n\n{}{}",
             known_types().get_prelude(),
             header_contents,
-            cpp_standard::parse_standard_probe()
+            cpp_standard::parse_standard_probe(),
+            layout_rules::ProbeNames::new(&self.config).probe_text()
         );
         let iterable_requests: Vec<&str> = self.config.iterable_requests().collect();
         let iterable_probe_names = conversion::iterable_probe::ProbeNames::new(&self.config);
@@ -1075,6 +1083,7 @@ impl IncludeCppEngine {
         })?;
         let mut bindings = Self::parse_bindings(&bindings)?;
         let parse_cplusplus = cpp_standard::take_parse_standard(&mut bindings);
+        let layout_rules = layout_rules::ProbeNames::new(&self.config).take(&mut bindings);
         let parse_callback_results = parse_callback_results.take();
         log::info!("Parse callback results: {parse_callback_results:?}");
 
@@ -1090,7 +1099,8 @@ impl IncludeCppEngine {
             &self.config,
             clang_target::expected_wchar_t_size(extra_clang_args),
             parse_cplusplus,
-        );
+        )
+        .with_layout_rules(layout_rules);
 
         let conversion = converter
             .convert(
