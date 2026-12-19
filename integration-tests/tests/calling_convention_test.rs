@@ -14,7 +14,6 @@ use crate::code_checkers::{
 };
 use autocxx_integration_tests::{
     directives_from_lists, run_test_ex, run_test_expect_fail_with_error_modified,
-    run_test_expect_fail_with_errors_ex,
 };
 use indoc::indoc;
 use quote::quote;
@@ -144,11 +143,10 @@ fn test_constructor_with_a_convention_rust_lacks_is_called() {
     );
 }
 
-/// A Rust subclass of a class with a pure virtual function whose convention
-/// Rust lacks is refused, naming the function: its peer class could not
-/// override it, and would be abstract.
+/// A Rust subclass overrides a pure virtual function whose convention Rust
+/// lacks, and C++ calls the override.
 #[test]
-fn test_subclass_of_class_with_preserve_most_pure_virtual_is_refused() {
+fn test_subclass_overrides_preserve_most_pure_virtual() {
     let hdr = format!(
         "{CLANG_ONLY_CONVENTION_MACRO}{}",
         indoc! {"
@@ -159,27 +157,40 @@ fn test_subclass_of_class_with_preserve_most_pure_virtual_is_refused() {
             virtual uint32_t FX_PM pm(uint32_t n) const = 0;
             virtual ~fx_Obs() {}
         };
+        inline uint32_t fx_call_pm(const fx_Obs& o, uint32_t n) { return o.pm(n); }
     "}
     );
-    run_test_expect_fail_with_errors_ex(
+    run_test_ex(
         "",
         &hdr,
-        quote! {},
         quote! {
+            let obs = MyObs::new_rust_owned(MyObs { cpp_peer: Default::default() });
+            let obs = obs.as_ref().borrow();
+            assert_eq!(ffi::fx_call_pm(obs.as_ref(), 4), 8);
+        },
+        quote! {
+            generate!("fx_call_pm")
             subclass!("fx_Obs", MyObs)
         },
+        None,
+        None,
         Some(quote! {
             use autocxx::subclass::CppSubclass;
+            use ffi::fx_Obs_methods;
             #[autocxx::subclass::subclass]
             pub struct MyObs {}
+            impl fx_Obs_methods for MyObs {
+                fn pm(&self, n: u32) -> u32 {
+                    n * 2
+                }
+            }
         }),
-        &["MyObs", "fx_Obs", "pm", "calling convention"],
     );
 }
 
 /// The same for a pure virtual function the superclass inherits.
 #[test]
-fn test_subclass_inheriting_preserve_most_pure_virtual_is_refused() {
+fn test_subclass_overrides_inherited_preserve_most_pure_virtual() {
     let hdr = format!(
         "{CLANG_ONLY_CONVENTION_MACRO}{}",
         indoc! {"
@@ -193,21 +204,34 @@ fn test_subclass_inheriting_preserve_most_pure_virtual_is_refused() {
         public:
             fx_Mid() {}
         };
+        inline uint32_t fx_call_mid(const fx_Mid& o, uint32_t n) { return o.pm(n); }
     "}
     );
-    run_test_expect_fail_with_errors_ex(
+    run_test_ex(
         "",
         &hdr,
-        quote! {},
         quote! {
+            let obs = MyMid::new_rust_owned(MyMid { cpp_peer: Default::default() });
+            let obs = obs.as_ref().borrow();
+            assert_eq!(ffi::fx_call_mid(obs.as_ref(), 4), 12);
+        },
+        quote! {
+            generate!("fx_call_mid")
             subclass!("fx_Mid", MyMid)
         },
+        None,
+        None,
         Some(quote! {
             use autocxx::subclass::CppSubclass;
+            use ffi::fx_Mid_methods;
             #[autocxx::subclass::subclass]
             pub struct MyMid {}
+            impl fx_Mid_methods for MyMid {
+                fn pm(&self, n: u32) -> u32 {
+                    n * 3
+                }
+            }
         }),
-        &["MyMid", "fx_Mid", "pm", "calling convention"],
     );
 }
 
@@ -250,11 +274,12 @@ fn test_class_with_preserve_most_pure_virtual_is_abstract() {
     );
 }
 
-/// A Rust subclass leaves a virtual function declared with the other
-/// convention to its superclass, saying why, and overrides the rest.
+/// A Rust subclass overrides virtual functions declared with the other
+/// convention, pure or not, and one it does not override calls the
+/// superclass's.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[test]
-fn test_subclass_leaves_other_convention_virtual_to_superclass() {
+fn test_subclass_overrides_other_convention_virtuals() {
     let hdr = format!(
         "{OTHER_CONVENTION_MACRO}{}",
         indoc! {"
@@ -263,10 +288,11 @@ fn test_subclass_leaves_other_convention_virtual_to_superclass() {
         public:
             fx_V() {}
             virtual uint32_t FX_OTHER other(uint32_t n) const { return n + 1; }
-            virtual uint32_t plain() const = 0;
+            virtual uint32_t FX_OTHER kept(uint32_t n) const { return n + 2; }
+            virtual uint32_t FX_OTHER pure(uint32_t n) const = 0;
             virtual ~fx_V() {}
         };
-        inline uint32_t fx_call(const fx_V& v) { return v.other(1) + v.plain(); }
+        inline uint32_t fx_call(const fx_V& v) { return v.other(1) + v.kept(1) + v.pure(1); }
     "}
     );
     run_test_ex(
@@ -275,65 +301,78 @@ fn test_subclass_leaves_other_convention_virtual_to_superclass() {
         quote! {
             let obs = MyV::new_rust_owned(MyV { cpp_peer: Default::default() });
             let obs = obs.as_ref().borrow();
-            assert_eq!(ffi::fx_call(obs.as_ref()), 12);
+            assert_eq!(ffi::fx_call(obs.as_ref()), 100 + 3 + 1000);
         },
         quote! {
             generate!("fx_call")
             subclass!("fx_V", MyV)
         },
         None,
-        Some(make_string_finder(vec![
-            "calling convention other than the default one".to_string(),
-        ])),
+        None,
         Some(quote! {
             use autocxx::subclass::CppSubclass;
             use ffi::fx_V_methods;
             #[autocxx::subclass::subclass]
             pub struct MyV {}
             impl fx_V_methods for MyV {
-                fn plain(&self) -> u32 {
-                    10
+                fn other(&self, _n: u32) -> u32 {
+                    100
+                }
+                fn pure(&self, _n: u32) -> u32 {
+                    1000
                 }
             }
         }),
     );
 }
 
-/// A Rust subclass of a class with a pure virtual function declared with the
-/// other convention is refused, naming the function.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+/// A Rust subclass of a class whose virtual destructor is declared with the
+/// other convention declares its own with it. Not for MSVC's C++ ABI, which
+/// gives a destructor no convention of its own.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    not(target_env = "msvc")
+))]
 #[test]
-fn test_subclass_of_class_with_other_convention_pure_virtual_is_refused() {
+fn test_subclass_of_class_with_other_convention_destructor() {
     let hdr = format!(
         "{OTHER_CONVENTION_MACRO}{}",
         indoc! {"
         #include <cstdint>
-        class fx_P {
+        class fx_W {
         public:
-            fx_P() {}
-            virtual uint32_t FX_OTHER other(uint32_t n) const = 0;
-            virtual ~fx_P() {}
+            fx_W() {}
+            virtual uint32_t FX_OTHER w(uint32_t n) const = 0;
+            virtual FX_OTHER ~fx_W() {}
         };
+        inline uint32_t fx_call_w(const fx_W& v) { return v.w(2); }
     "}
     );
-    run_test_expect_fail_with_errors_ex(
+    run_test_ex(
         "",
         &hdr,
-        quote! {},
         quote! {
-            subclass!("fx_P", MyP)
+            let obs = MyW::new_rust_owned(MyW { cpp_peer: Default::default() });
+            let obs = obs.as_ref().borrow();
+            assert_eq!(ffi::fx_call_w(obs.as_ref()), 20);
         },
+        quote! {
+            generate!("fx_call_w")
+            subclass!("fx_W", MyW)
+        },
+        None,
+        None,
         Some(quote! {
             use autocxx::subclass::CppSubclass;
+            use ffi::fx_W_methods;
             #[autocxx::subclass::subclass]
-            pub struct MyP {}
+            pub struct MyW {}
+            impl fx_W_methods for MyW {
+                fn w(&self, n: u32) -> u32 {
+                    n * 10
+                }
+            }
         }),
-        &[
-            "MyP",
-            "fx_P",
-            "other",
-            "calling convention other than the default one",
-        ],
     );
 }
 
@@ -390,6 +429,52 @@ fn run_every_kind(definition: &str) {
             "BindingGenerationFailure".to_string()
         ])),
         None,
+    );
+}
+
+/// A Rust subclass of a class whose virtual functions and destructor are
+/// declared `FX_CC`, defined by `definition`, overrides one and leaves the
+/// other to the superclass; C++ calls both.
+fn run_subclass(definition: &str) {
+    let hdr = format!(
+        "{definition}\n#if defined(_MSC_VER)\n#define FX_CTOR_CC\n#else\n#define FX_CTOR_CC FX_CC\n#endif\n{}",
+        indoc! {"
+        #include <cstdint>
+        class fx_S {
+        public:
+            fx_S() {}
+            virtual FX_CTOR_CC ~fx_S() {}
+            virtual uint32_t FX_CC times(uint32_t n) const { return n; }
+            virtual uint32_t FX_CC pure(uint32_t n) const = 0;
+        };
+        inline uint32_t fx_call_s(const fx_S& s, uint32_t n) { return s.times(n) + s.pure(n); }
+    "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let obs = MyS::new_rust_owned(MyS { cpp_peer: Default::default() });
+            let obs = obs.as_ref().borrow();
+            assert_eq!(ffi::fx_call_s(obs.as_ref(), 2), 2 + 6);
+        },
+        quote! {
+            generate!("fx_call_s")
+            subclass!("fx_S", MyS)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::fx_S_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyS {}
+            impl fx_S_methods for MyS {
+                fn pure(&self, n: u32) -> u32 {
+                    n * 3
+                }
+            }
+        }),
     );
 }
 
@@ -462,32 +547,39 @@ fn test_intel_ocl_bicc_functions_are_called() {
     run_every_kind(&clang_only("intel_ocl_bicc"));
 }
 
+/// `FX_CC` as `vectorcall`, which cl.exe spells as a keyword.
+#[cfg(target_arch = "x86_64")]
+const VECTORCALL_MACRO: &str = indoc! {"
+    #if defined(__clang__)
+    #define FX_CC __attribute__((vectorcall))
+    #elif defined(_MSC_VER)
+    #define FX_CC __vectorcall
+    #else
+    #define FX_CC
+    #endif
+"};
+
+/// `FX_CC` as `aarch64_vector_pcs`, which GCC spells as clang does.
+#[cfg(target_arch = "aarch64")]
+const AARCH64_VECTOR_PCS_MACRO: &str = indoc! {"
+    #if defined(__clang__) || defined(__GNUC__)
+    #define FX_CC __attribute__((aarch64_vector_pcs))
+    #else
+    #define FX_CC
+    #endif
+"};
+
 /// cl.exe spells it as a keyword, which the pointers autocxx declares use too.
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn test_vectorcall_functions_are_called() {
-    run_every_kind(indoc! {"
-        #if defined(__clang__)
-        #define FX_CC __attribute__((vectorcall))
-        #elif defined(_MSC_VER)
-        #define FX_CC __vectorcall
-        #else
-        #define FX_CC
-        #endif
-    "});
+    run_every_kind(VECTORCALL_MACRO);
 }
 
-/// GCC spells it as clang does.
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn test_aarch64_vector_pcs_functions_are_called() {
-    run_every_kind(indoc! {"
-        #if defined(__clang__) || defined(__GNUC__)
-        #define FX_CC __attribute__((aarch64_vector_pcs))
-        #else
-        #define FX_CC
-        #endif
-    "});
+    run_every_kind(AARCH64_VECTOR_PCS_MACRO);
 }
 
 /// Overloads declared with a convention Rust lacks are each called through a
@@ -695,4 +787,37 @@ fn test_variadic_function_with_a_convention_rust_lacks_is_refused() {
         make_bindgen_only_clang_arg_adder(&["--target=x86_64-unknown-linux-gnu"]),
         "Variadic functions are not supported",
     );
+}
+
+#[test]
+fn test_subclass_overrides_preserve_most_virtuals() {
+    run_subclass(&clang_only("preserve_most"));
+}
+
+#[test]
+fn test_subclass_overrides_preserve_none_virtuals() {
+    run_subclass(PRESERVE_NONE_MACRO);
+}
+
+#[test]
+fn test_subclass_overrides_swiftcall_virtuals() {
+    run_subclass(&clang_only("swiftcall"));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn test_subclass_overrides_regcall_virtuals() {
+    run_subclass(&clang_only("regcall"));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn test_subclass_overrides_vectorcall_virtuals() {
+    run_subclass(VECTORCALL_MACRO);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn test_subclass_overrides_aarch64_vector_pcs_virtuals() {
+    run_subclass(AARCH64_VECTOR_PCS_MACRO);
 }
