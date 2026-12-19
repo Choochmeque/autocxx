@@ -1,0 +1,93 @@
+Subject: Lay out the bytes in front of an unread base opaque
+
+bindgen does not read the members of a base class instantiated from a
+partial specialization, so it cannot tell whether the base is
+polymorphic. A class which declares or overrides a virtual function got
+a vtable pointer of its own in front of such a base either way, though
+a polymorphic base supplies the class's:
+`template <class T> struct P<T*> { virtual ~P(); };
+struct D : P<int*> { void f() override; };` is 8 bytes in C++ and 16 in
+the generated struct.
+
+Where a class with a vtable pointer has such a base, the bytes in front
+of its first member, or the whole class where it has none, are
+written whatever they hold, which suits whichever layout the target
+chose: a pointer's width as the `vtable_` field, so that the class still
+reads as polymorphic, as opaque bytes where packing aligns the class
+less than a pointer, and the rest as one opaque field in place of the
+base fields, as they already are for bases the target lays out
+otherwise.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -23,8 +23,8 @@ use super::BindgenOptions;
+ use crate::callbacks::{
+     AttributeInfo, BaseClassInfo, BaseInstantiation, BaseKind,
+     BitfieldAccessorInfo, DeriveInfo,
+-    DiscoveredItem, DiscoveredItemId, Explicitness, FieldAttributeInfo, FieldInfo, ItemInfo,
+-    TypeKind as DeriveTypeKind,
++    DiscoveredItem, DiscoveredItemId, Explicitness, FieldAttributeInfo, FieldInfo, InstantiationKind,
++    ItemInfo, TypeKind as DeriveTypeKind,
+ };
+ use crate::codegen::error::Error;
+ use crate::ir::analysis::{HasVtable, Sizedness};
+@@ -3879,8 +3879,45 @@ impl CodeGenerator for CompInfo {
+         // Whether the base classes hold no data and get no field at all.
+         let mut empty_bases = false;
+ 
++        // bindgen does not read the members of a base instantiated from a
++        // partial specialization, so where a class has one it cannot tell
++        // whether the class's vtable pointer is its own, in front of its
++        // bases, or a base's, nor where the target put the bases around it.
++        // The bytes in front of the class's first member are written
++        // whatever they hold: a pointer's width, written as the vtable
++        // pointer so that the class reads as polymorphic, and then one opaque
++        // field in place of the base fields, as below for bases the target
++        // lays out otherwise. The first is aligned no more than the class
++        // is, which packing can make less than a pointer.
++        let unread_base_vtable = layout
++            .filter(|_| {
++                !is_opaque &&
++                    item.has_vtable_ptr(ctx) &&
++                    self.base_members().iter().any(|base| {
++                        base.requires_storage(ctx) &&
++                            base.instantiation ==
++                                Some(InstantiationKind::Partial)
++                    })
++            })
++            .map(|class| {
++                let ptr_size = ctx.target_pointer_size();
++                Layout::new(ptr_size, ptr_size.min(class.align.max(1)))
++            })
++            .filter(|slot| layout.is_some_and(|class| class.size >= slot.size));
++
+         if !is_opaque {
+-            if item.has_vtable_ptr(ctx) {
++            // A pointer as wide as it is aligned is written as one, as any
++            // other vtable pointer is: a blob that wide carries a
++            // `repr(align)`, which a packed class cannot hold.
++            if let Some(slot) = unread_base_vtable
++                .filter(|slot| slot.align < ctx.target_pointer_size())
++            {
++                struct_layout.saw_field_with_layout("vtable_", slot, Some(0));
++                let ty = helpers::blob(ctx, slot, false);
++                fields.push(quote! {
++                    pub vtable_: #ty ,
++                });
++            } else if item.has_vtable_ptr(ctx) {
+                 let vtable = Vtable::new(item.id(), self);
+                 vtable.codegen(ctx, result, item);
+ 
+@@ -4015,6 +4052,12 @@ impl CodeGenerator for CompInfo {
+                 }
+                 _ => None,
+             };
++            if unread_base_vtable.is_some() {
++                opaque_bases = members_start
++                    .and_then(|start| start.checked_sub(bases_start))
++                    .filter(|bytes| *bytes > 0);
++                empty_bases = opaque_bases.is_none();
++            }
+ 
+             // The other direction, which a base field narrower than the type
+             // the class was declared to derive from reaches: fields written

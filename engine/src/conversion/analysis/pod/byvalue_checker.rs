@@ -540,7 +540,12 @@ impl ByValueChecker {
             );
             field_safety_problem = PodState::UnsafeToBePod(reason);
         }
-        if self.has_bases.contains(&tyname) && Self::bases_are_opaque_bytes(def) {
+        // A polymorphic class's bases are opaque bytes too where bindgen cannot
+        // read the first one, which its virtual functions explain better.
+        if self.has_bases.contains(&tyname)
+            && Self::bases_are_opaque_bytes(def)
+            && !Self::has_vtable(def)
+        {
             // The loop above already refused this - `__bindgen_marker_Opaque`
             // is not a type autocxx knows - but says so in terms of the marker
             // rather than of what happened. bindgen writes this one field in

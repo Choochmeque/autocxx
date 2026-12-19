@@ -17,8 +17,8 @@ use crate::code_checkers::{
     CppMatcher,
 };
 use autocxx_integration_tests::{
-    directives_from_lists, do_run_test, do_run_test_manual, run_test, run_test_ex,
-    run_test_expect_fail_with_error,
+    directives_from_lists, do_run_test, do_run_test_manual, make_msvc_warning_scope, run_test,
+    run_test_ex, run_test_expect_fail_with_error,
 };
 use indoc::indoc;
 use proc_macro2::{Literal, Span};
@@ -1019,6 +1019,196 @@ fn test_layout_double_alignment_is_measured() {
                 &[],
             ),
         )])),
+        None,
+    );
+}
+
+/// A class overriding a virtual function of a base instantiated from a
+/// partial specialization shares that base's vtable pointer. bindgen cannot
+/// read the base's members, so the bytes in front of the class's own are
+/// opaque. An explicit specialization bindgen reads, and shares already.
+#[test]
+fn test_layout_partially_specialized_polymorphic_base_shares_its_vtable_pointer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct lt_P {};
+        template <class T> struct lt_P<T*> { virtual ~lt_P() {} virtual void take(T*) = 0; };
+        struct lt_D : lt_P<int32_t*> {
+            lt_D() {}
+            void take(int32_t*) override {}
+            int32_t get() const { return 7; }
+        };
+        template <class T> struct lt_R {};
+        template <> struct lt_R<int32_t*> { virtual ~lt_R() {} virtual void take(int32_t*) = 0; };
+        struct lt_X : lt_R<int32_t*> {
+            lt_X() {}
+            void take(int32_t*) override {}
+            int32_t get() const { return 8; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::lt_D::new().within_unique_ptr().get(), 7);
+            assert_eq!(ffi::lt_X::new().within_unique_ptr().get(), 8);
+        },
+        &["lt_D", "lt_X"],
+        &[],
+    );
+}
+
+/// The same where the partial specialization is polymorphic through a base of
+/// its own, named outright or through a template parameter.
+#[test]
+fn test_layout_partially_specialized_base_polymorphic_through_its_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_I { virtual ~lt_I() {} };
+        template <class T> struct lt_P {};
+        template <class T> struct lt_P<T*> : lt_I {};
+        template <class T, class B> struct lt_Q {};
+        template <class T, class B> struct lt_Q<T*, B> : B {};
+        struct lt_D : lt_P<int32_t*> {
+            lt_D() {}
+            virtual int32_t get() const { return 7; }
+        };
+        struct lt_E : lt_Q<int32_t*, lt_I> {
+            lt_E() {}
+            virtual int32_t get() const { return 8; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::lt_D::new().within_unique_ptr().get(), 7);
+            assert_eq!(ffi::lt_E::new().within_unique_ptr().get(), 8);
+        },
+        &["lt_D", "lt_E"],
+        &[],
+    );
+}
+
+/// A partially specialized base with no virtual function leaves the class a
+/// vtable pointer of its own, which the opaque bytes hold as well, and a
+/// member after either stays where C++ puts it.
+#[test]
+fn test_layout_partially_specialized_base_keeps_the_class_vtable_pointer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct lt_P {};
+        template <class T> struct lt_P<T*> { T* p = nullptr; };
+        template <class T> struct lt_Q {};
+        template <class T> struct lt_Q<T*> { virtual ~lt_Q() {} int64_t q = 0; };
+        struct lt_D : lt_P<int32_t*> {
+            lt_D() {}
+            virtual ~lt_D() {}
+            virtual int32_t get() const { return 7; }
+        };
+        struct lt_E : lt_Q<int32_t*> {
+            lt_E() {}
+            virtual int64_t get() const { return r; }
+            int64_t r = 8;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::lt_D::new().within_unique_ptr().get(), 7);
+            assert_eq!(ffi::lt_E::new().within_unique_ptr().get(), 8);
+        },
+        &["lt_D", "lt_E"],
+        &[],
+    );
+}
+
+/// Such a class is polymorphic, so it has no by-value form, whichever base
+/// supplies its vtable pointer.
+#[test]
+fn test_layout_partially_specialized_polymorphic_base_is_refused_by_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct lt_P {};
+        template <class T> struct lt_P<T*> { virtual ~lt_P() {} virtual void take(T*) = 0; };
+        struct lt_D : lt_P<int32_t*> { lt_D() {} void take(int32_t*) override {} };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::lt_D::new();
+        },
+        &[],
+        &["lt_D"],
+        "Type lt_D could not be POD because it has virtual functions.",
+    );
+}
+
+/// The same where the vtable pointer is the class's own and a member follows.
+#[test]
+fn test_layout_partially_specialized_base_with_own_vtable_pointer_is_refused_by_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct lt_P {};
+        template <class T> struct lt_P<T*> { T* p = nullptr; };
+        struct lt_D : lt_P<int32_t*> { lt_D() {} virtual ~lt_D() {} int64_t r = 8; };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::lt_D::new();
+        },
+        &[],
+        &["lt_D"],
+        "Type lt_D could not be POD because it has virtual functions.",
+    );
+}
+
+/// Packing lowers the class's alignment below a pointer's, an alignment on a
+/// packed class raises it again, and an empty base bindgen cannot see into
+/// may come first; the bytes in front of the class's members follow each.
+/// The alignment pads the class, which cl.exe warns of.
+#[test]
+fn test_layout_partially_specialized_base_packed_or_after_an_empty_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct lt_P {};
+        #pragma pack(push, 2)
+        template <class T> struct lt_P<T*> { virtual ~lt_P() {} virtual int32_t get() const { return 1; } };
+        struct lt_D : lt_P<int32_t*> { lt_D() {} int32_t get() const override { return 7; } };
+        #pragma pack(pop)
+        template <class T> struct lt_Q {};
+        template <class T> struct lt_Q<T*> { virtual ~lt_Q() {} virtual int32_t get() const { return 1; } };
+        template <int> struct lt_E {};
+        struct lt_X : lt_E<0>, lt_Q<int32_t*> { lt_X() {} int32_t get() const override { return 8; } };
+        #pragma pack(push, 1)
+        struct alignas(4) lt_Y : lt_Q<char*> {
+            lt_Y() {}
+            int32_t get() const override { return b; }
+            char a = 0;
+            short b = 9;
+        };
+        struct alignas(8) lt_Z : lt_Q<short*> {
+            lt_Z() {}
+            int32_t get() const override { return 10; }
+        };
+        #pragma pack(pop)
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::lt_D::new().within_unique_ptr().get(), 7);
+            assert_eq!(ffi::lt_X::new().within_unique_ptr().get(), 8);
+            assert_eq!(ffi::lt_Y::new().within_unique_ptr().get(), 9);
+            assert_eq!(ffi::lt_Z::new().within_unique_ptr().get(), 10);
+        },
+        directives_from_lists(&["lt_D", "lt_X", "lt_Y", "lt_Z"], &[], None),
+        make_msvc_warning_scope(&[4324]),
+        None,
         None,
     );
 }
