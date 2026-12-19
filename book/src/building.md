@@ -77,6 +77,10 @@ any other file it reads and nobody names is one that can change without
 rerunning it - leaving both the generated Rust bindings and the C++ built
 from them as they were.
 
+## Including the generated headers
+
+C++ of your own may include the headers `autocxx` and `cxx` generate, before or after your own headers. The functions those headers define are `autocxx`'s own: they are compiled only in the generated sources, which define `AUTOCXX_GENERATED_SOURCE` first, so they are not for calling even from a file that defines the macro itself.
+
 ## Keeping `cxx` and `cxx-gen` level
 
 `autocxx` writes the C++ half of each generated function using `cxx-gen`, while

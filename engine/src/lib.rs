@@ -1316,7 +1316,8 @@ pub fn do_cxx_cpp_generation(
     let silenced =
         |code: &[u8]| conversion::silence_deprecation(&String::from_utf8_lossy(code)).into_bytes();
     let header = silenced(&cxx_generated.header);
-    let implementation = silenced(&cxx_generated.implementation);
+    let mut implementation = conversion::define_generated_source().into_bytes();
+    implementation.extend(silenced(&cxx_generated.implementation));
     Ok(CppFilePair {
         header: strip_system_headers(header, cpp_codegen_options.suppress_system_headers),
         header_name: cxxgen_header_name,
