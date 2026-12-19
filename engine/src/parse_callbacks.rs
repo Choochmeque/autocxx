@@ -8,6 +8,7 @@
 
 use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 
+use crate::attributes::AttributeFacts;
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::{
     ConversionTarget, CppRefQualifier, FunctionFacts, ObjectParameter, SpecialName,
@@ -18,13 +19,12 @@ use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, BitfieldAccessorInfo, CallOperatorInfo, ClassKey, ComparisonFunction,
     ComparisonOperator, ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo,
-    Deprecation, DiscoveredItem, DiscoveredItemId, EnumRepresentation, EnumVariantValue,
-    ExceptionSpecification, ExceptionSpecifications, Explicitness, InstantiationKind,
-    MemberFunctionTemplateInfo, MemberOperator, MemberOverloadSetMemberInfo, MethodKind,
-    NamespaceScopeOverloadSetMemberInfo, NamespaceScopeUsingInfo, NamespaceScopeUsingKind,
-    OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction,
-    OverriddenTemplateMember, RefQualifier, SpecialMemberKind, SpecializedArgument,
-    StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
+    DiscoveredItem, DiscoveredItemId, EnumRepresentation, EnumVariantValue, ExceptionSpecification,
+    ExceptionSpecifications, Explicitness, InstantiationKind, MemberFunctionTemplateInfo,
+    MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
+    NamespaceScopeUsingInfo, NamespaceScopeUsingKind, OverloadSetMemberKind, OverloadedOperator,
+    OverloadedOperatorFunction, OverriddenTemplateMember, RefQualifier, SpecialMemberKind,
+    SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
     TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
     UngeneratedOverloadedOperator, UsingDeclarationInfo, Visibility,
 };
@@ -460,8 +460,8 @@ pub struct TemplateMemberFunction {
     pub(crate) special_member: Option<SpecialMemberKind>,
     /// Whether C++ wrote `= delete` or `= default` on the member.
     pub(crate) explicitness: Option<Explicitness>,
-    /// What C++ marked the member `[[deprecated]]` with, where it did.
-    pub(crate) deprecation: Option<Deprecation>,
+    /// What C++ wrote on the member.
+    pub(crate) attributes: AttributeFacts,
     /// The ref-qualifier C++ declared the member with. Not recoverable any
     /// other way for one of these: autocxx reads a member's ref-qualifier out
     /// of the mangled name bindgen puts in a `#[link_name]`, and bindgen
@@ -722,8 +722,8 @@ pub struct NamespaceScopeName {
     /// Whether any of them is in an unnamed namespace, whose members lookup
     /// in the enclosing namespace finds only where it finds nothing else.
     pub(crate) in_unnamed_namespace: bool,
-    /// The names of the attributes on the functions and their parameters.
-    pub(crate) attributes: Vec<String>,
+    /// What C++ wrote on the functions and their parameters.
+    pub(crate) attributes: AttributeFacts,
     /// Whether any of the functions is `consteval`.
     pub(crate) has_consteval: bool,
 }
@@ -732,8 +732,8 @@ pub struct NamespaceScopeName {
 /// which may stop their addresses being taken.
 #[derive(Debug, Default, Clone)]
 pub struct MemberAddressFacts {
-    /// The names of the attributes on them and their parameters.
-    pub(crate) attributes: Vec<String>,
+    /// What C++ wrote on them and their parameters.
+    pub(crate) attributes: AttributeFacts,
     /// Whether any is `consteval`.
     pub(crate) has_consteval: bool,
     /// How many there are, whether or not bindgen generated anything for each.
@@ -741,8 +741,8 @@ pub struct MemberAddressFacts {
 }
 
 impl MemberAddressFacts {
-    fn add(&mut self, attributes: &[String], is_consteval: bool) {
-        self.attributes.extend(attributes.iter().cloned());
+    fn add(&mut self, attributes: &AttributeFacts, is_consteval: bool) {
+        self.attributes.merge(attributes);
         self.has_consteval |= is_consteval;
         self.declarations += 1;
     }
@@ -823,7 +823,8 @@ pub struct UnindexedParseCallbackResults {
     bases: HashMap<DiscoveredItemId, Vec<ReportedBase>>,
     data_members: HashMap<DiscoveredItemId, Vec<DataMember>>,
     bitfield_accessors: HashMap<DiscoveredItemId, Vec<BitfieldAccessor>>,
-    deprecations: HashMap<DiscoveredItemId, Deprecation>,
+    /// What C++ wrote on each declaration which has anything written on it.
+    attribute_facts: HashMap<DiscoveredItemId, AttributeFacts>,
     exception_specifications: HashMap<DiscoveredItemId, ExceptionSpecifications>,
     explicit_object_members: HashSet<DiscoveredItemId>,
     consteval_functions: HashSet<DiscoveredItemId>,
@@ -1351,7 +1352,7 @@ impl ParseCallbackResults {
             special_member: self.special_member_kind(name),
             method_kind: self.get_method_kind(name),
             is_deleted: self.get_deleted_or_defaulted(name),
-            deprecation: self.get_deprecation(name),
+            attributes: self.function_attributes(name),
             object: ObjectParameter {
                 ref_qualifier: self
                     .get_ref_qualifier(name)
@@ -1779,23 +1780,12 @@ impl ParseCallbackResults {
             })
     }
 
-    /// What C++ marked a function `[[deprecated]]` with, or `None` where it
-    /// marked it not at all.
-    ///
-    /// bindgen reports the marker a function carries itself, so two things
-    /// answer `None` here and are left doing what they did before autocxx read
-    /// any of this: a deprecated *type*, which bindgen does not report at all,
-    /// and a function which is deprecated only because a class or namespace
-    /// enclosing it is. Naming either from the generated C++ still draws
-    /// `-Wdeprecated-declarations`, which a `-Werror` build still fails on,
-    /// and neither is marked on the Rust side. libclang answers for the
-    /// declaration asked about and no other, so covering them means asking
-    /// about the enclosing declaration - and, for a type, silencing every
-    /// place the generated C++ names it rather than the one wrapper a function
-    /// gets.
-    fn get_deprecation(&self, name: &QualifiedName) -> Option<Deprecation> {
+    /// What C++ wrote on the function `name`; nothing where bindgen reported
+    /// nothing for it.
+    pub(crate) fn function_attributes(&self, name: &QualifiedName) -> AttributeFacts {
         self.function_id(name)
-            .and_then(|id| self.results.deprecations.get(&id).cloned())
+            .and_then(|id| self.results.attribute_facts.get(&id).cloned())
+            .unwrap_or_default()
     }
 
     fn get_deleted_or_defaulted(&self, name: &QualifiedName) -> Option<Explicitness> {
@@ -2539,7 +2529,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         facts.declarations += 1;
         facts.has_other_than_functions |= member.kind != OverloadSetMemberKind::Function;
         facts.in_unnamed_namespace |= member.namespaces.iter().any(|ns| ns.name.is_none());
-        facts.attributes.extend(member.attributes.iter().cloned());
+        facts.attributes.merge(&member.facts.into());
         facts.has_consteval |= member.is_consteval;
     }
 
@@ -2574,11 +2564,15 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             });
     }
 
-    fn denote_deprecation(&self, id: DiscoveredItemId, deprecation: &Deprecation) {
+    fn denote_attributes(
+        &self,
+        id: DiscoveredItemId,
+        attributes: &crate::vendored_bindgen::callbacks::AttributeFacts,
+    ) {
         self.results
             .borrow_mut()
-            .deprecations
-            .insert(id, deprecation.clone());
+            .attribute_facts
+            .insert(id, attributes.into());
     }
 
     fn denote_alias_template(
@@ -2717,7 +2711,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 visibility: member.visibility,
                 special_member: member.special_member,
                 explicitness: member.explicitness,
-                deprecation: member.deprecation.cloned(),
+                attributes: member
+                    .attributes
+                    .map(AttributeFacts::from)
+                    .unwrap_or_default(),
                 ref_qualifier: member.ref_qualifier,
                 explicit_object: member.explicit_object,
                 is_consteval: member.is_consteval,
@@ -2746,7 +2743,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .or_default()
             .entry(member.name.to_string())
             .or_default()
-            .add(member.attributes, member.is_consteval);
+            .add(&member.facts.into(), member.is_consteval);
     }
 
     fn denote_member_function_template(

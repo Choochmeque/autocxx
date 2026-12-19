@@ -30,6 +30,7 @@
 include!(concat!(env!("OUT_DIR"), "/vendored_bindgen_mount.rs"));
 
 mod ast_discoverer;
+mod attributes;
 mod clang_target;
 mod conversion;
 mod cpp_operators;

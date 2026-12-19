@@ -2842,7 +2842,7 @@ impl<'a> FnAnalyzer<'a> {
                 super_fn_cpp_name
                     .as_ref()
                     .map(QualifiedName::get_final_ident),
-                fun.facts.deprecation.is_some(),
+                fun.facts.attributes.is_deprecated(),
                 self.config.is_sync_subclass(&sub.id().to_string()),
             );
             if is_pure_virtual {
@@ -6484,7 +6484,7 @@ impl<'a> FnAnalyzer<'a> {
             // marker moves to the Rust side, where `#[deprecated]` warns the
             // caller who actually asked for it.
             // google/autocxx#1403.
-            _ if fun.facts.deprecation.is_some() => true,
+            _ if fun.facts.attributes.is_deprecated() => true,
             _ if cpp_name_incompatible_with_cxx => true,
             _ if fun.synthetic_cpp.is_some() => true,
             // The function takes a `std::function`, which the wrapper copies
@@ -6927,7 +6927,7 @@ impl<'a> FnAnalyzer<'a> {
                 ref_qualifier: CppRefQualifier::None,
                 exception_specification: CppExceptionSpecification::None,
                 is_virtual_override: false,
-                calls_deprecated: fun.facts.deprecation.is_some(),
+                calls_deprecated: fun.facts.attributes.is_deprecated(),
                 internal_linkage: fun.facts.has_internal_linkage(),
                 catches_exceptions: may_throw,
                 returned_instantiation,
@@ -6953,7 +6953,7 @@ impl<'a> FnAnalyzer<'a> {
             // that `use` - inside generated code, for every user, whether or
             // not anybody calls it, which is the complaint in the first place.
             // google/autocxx#1403.
-            _ if fun.facts.deprecation.is_some() => true,
+            _ if fun.facts.attributes.is_deprecated() => true,
             // cxx reports a throw as its own error, which the wrapper converts
             // to `autocxx::Exception`.
             _ if may_throw => true,
@@ -10340,7 +10340,7 @@ fn template_member_function(
             special_member: member.special_member,
             method_kind: Some(member.kind),
             is_deleted: member.explicitness,
-            deprecation: member.deprecation.clone(),
+            attributes: member.attributes.clone(),
             object: ObjectParameter {
                 // A class may declare both qualifications of one name, and the shim
                 // would call whichever the lvalue it holds selects.

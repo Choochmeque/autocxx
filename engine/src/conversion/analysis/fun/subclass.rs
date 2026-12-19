@@ -126,7 +126,7 @@ pub(super) fn create_subclass_fn_wrapper(
         function_type_return: None,
         facts: FunctionFacts {
             is_deleted: fun.facts.is_deleted,
-            deprecation: fun.facts.deprecation.clone(),
+            attributes: fun.facts.attributes.clone(),
             object: ObjectParameter {
                 // We're wrapping `Sub::foo_super`, a method autocxx generates itself
                 // and never ref-qualifies. We carry the superclass method's qualifier
@@ -387,7 +387,7 @@ pub(super) fn create_subclass_constructor(
         exception_specification: CppExceptionSpecification::None,
         is_virtual_override: false,
         // The body calls the superclass constructor by name.
-        calls_deprecated: fun.facts.deprecation.is_some(),
+        calls_deprecated: fun.facts.attributes.is_deprecated(),
         internal_linkage: false,
         // The peer's constructor itself. The wrapper which constructs a peer
         // is the one which catches, where designated.
@@ -447,7 +447,7 @@ pub(super) fn create_subclass_constructor(
         facts: FunctionFacts {
             special_member: fun.facts.special_member,
             is_deleted: fun.facts.is_deleted,
-            deprecation: fun.facts.deprecation.clone(),
+            attributes: fun.facts.attributes.clone(),
             ..FunctionFacts::default()
         },
     });
