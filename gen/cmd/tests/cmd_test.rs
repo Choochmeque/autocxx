@@ -229,6 +229,66 @@ include_cpp! {
 fn main() {}
 ";
 
+/// Classes holding a base both as a virtual base and as a base subobject of
+/// their own, which the MSVC compiler cannot copy or move implicitly, beside
+/// classes deriving from and containing one and classes writing their copies
+/// out. No system header, so that clang parses it for any target.
+static VIRTUAL_BASE_HELD_TWICE_H: &str = "
+#pragma once
+struct MxTop { int v; };
+struct MxShared : virtual MxTop { int s; };
+struct MxLeft : MxTop { int l; };
+struct MxMixed : MxShared, MxLeft { int m; };
+struct MxDerived : MxMixed { int d; };
+struct MxHolder { MxMixed held; };
+struct MxWritten : MxShared, MxLeft {
+    MxWritten() {}
+    MxWritten(const MxWritten& other) : MxTop(static_cast<const MxShared&>(other)),
+        MxShared(other), MxLeft(other) {}
+    MxWritten(MxWritten&& other) : MxTop(static_cast<MxShared&&>(other)),
+        MxShared(static_cast<MxShared&&>(other)), MxLeft(static_cast<MxLeft&&>(other)) {}
+};
+struct MxDefaulted : MxShared, MxLeft {
+    MxDefaulted() {}
+    MxDefaulted(MxDefaulted&) = default;
+};
+struct MxDefaultedConst : MxShared, MxLeft {
+    MxDefaultedConst() {}
+    MxDefaultedConst(const MxDefaultedConst&) = default;
+    MxDefaultedConst(MxDefaultedConst&&) = default;
+};
+struct MxOnePath : MxShared { int o; };
+template <class T> struct MxExtra { T e; };
+struct MxSharedExtra : virtual MxTop, MxExtra<int> {
+    MxSharedExtra() {}
+    MxSharedExtra(const MxSharedExtra& other) : MxTop(other), MxExtra<int>(other) {}
+    MxSharedExtra(MxSharedExtra&& other) : MxTop(static_cast<MxTop&&>(other)),
+        MxExtra<int>(static_cast<MxExtra<int>&&>(other)) {}
+};
+struct MxMixedExtra : MxSharedExtra, MxLeft { int x; };
+";
+static VIRTUAL_BASE_HELD_TWICE_RS: &str = "
+use autocxx::prelude::*;
+include_cpp! {
+    #include \"input.h\"
+    safety!(unsafe_ffi)
+    generate!(\"MxTop\")
+    generate!(\"MxShared\")
+    generate!(\"MxLeft\")
+    generate!(\"MxMixed\")
+    generate!(\"MxDerived\")
+    generate!(\"MxHolder\")
+    generate!(\"MxWritten\")
+    generate!(\"MxDefaulted\")
+    generate!(\"MxDefaultedConst\")
+    generate!(\"MxOnePath\")
+    generate!(\"MxSharedExtra\")
+    generate!(\"MxMixedExtra\")
+}
+
+fn main() {}
+";
+
 /// One half of the fixture for the output-collision tests: an `include_cpp!`
 /// with no `name!`, so it takes the default module name and hence the default
 /// output filename.
@@ -903,6 +963,158 @@ fn test_function_value_in_msvc_shape() -> Result<(), Box<dyn std::error::Error>>
         "std::function is not supported by bindgen or cxx",
     ] {
         assert!(rs.contains(note), "no note saying `{note}` in {rs}");
+    }
+    Ok(())
+}
+
+/// Where [`generate_virtual_base_held_twice`] is told the target.
+enum TargetFrom {
+    /// cargo's `TARGET`, which clang then parses for too.
+    Cargo,
+    /// A `--target` clang argument, with no `TARGET` set.
+    ClangArgument,
+}
+
+/// The Rust generated for [`VIRTUAL_BASE_HELD_TWICE_H`] for `target`.
+fn generate_virtual_base_held_twice(
+    target: &str,
+    from: &TargetFrom,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let tmp_dir = tempdir()?;
+    let demo_code_dir = tmp_dir.path().join("demo");
+    std::fs::create_dir(&demo_code_dir)?;
+    write_to_file(
+        &demo_code_dir,
+        "input.h",
+        VIRTUAL_BASE_HELD_TWICE_H.as_bytes(),
+    );
+    write_to_file(
+        &demo_code_dir,
+        "main.rs",
+        VIRTUAL_BASE_HELD_TWICE_RS.as_bytes(),
+    );
+    let mut cmd = Command::cargo_bin("autocxx-gen")?;
+    cmd.arg("--inc")
+        .arg(&demo_code_dir)
+        .arg("--outdir")
+        .arg(tmp_dir.path())
+        .arg("--gen-rs-include")
+        .arg(demo_code_dir.join("main.rs"));
+    match from {
+        TargetFrom::Cargo => {
+            cmd.env("TARGET", target);
+        }
+        TargetFrom::ClangArgument => {
+            cmd.env_remove("TARGET")
+                .arg("--")
+                .arg(format!("--target={target}"));
+        }
+    }
+    cmd.assert().success();
+    Ok(std::fs::read_to_string(
+        tmp_dir.path().join("autocxx-ffi-default-gen.rs"),
+    )?)
+}
+
+/// `CopyNew` or `MoveNew` implemented for `class` in the generated Rust.
+fn implements(rs: &str, constructor: &str, class: &str) -> bool {
+    rs.replace(' ', "")
+        .contains(&format!("{constructor}foroutput::{class}{{"))
+}
+
+/// Where the MSVC compiler builds the generated C++, a class holding a base
+/// both as a virtual base and as a base subobject of its own gets no implicit
+/// copy or move constructor, and says why; so does a class deriving from one,
+/// and one holding one gets none for want of the member's. Constructors the
+/// class writes out stay. Run on every platform: nothing compiles the result.
+#[test]
+fn test_virtual_base_held_twice_on_msvc() -> Result<(), Box<dyn std::error::Error>> {
+    assert_virtual_base_held_twice_on_msvc(&generate_virtual_base_held_twice(
+        "x86_64-pc-windows-msvc",
+        &TargetFrom::Cargo,
+    )?);
+    Ok(())
+}
+
+/// The same where `autocxx-gen` is told the target only through clang's
+/// arguments, as when generating for another machine.
+#[test]
+fn test_virtual_base_held_twice_on_msvc_by_clang_argument() -> Result<(), Box<dyn std::error::Error>>
+{
+    assert_virtual_base_held_twice_on_msvc(&generate_virtual_base_held_twice(
+        "x86_64-pc-windows-msvc",
+        &TargetFrom::ClangArgument,
+    )?);
+    Ok(())
+}
+
+fn assert_virtual_base_held_twice_on_msvc(rs: &str) {
+    let note =
+        "both as a virtual base and as a base subobject of its own, and the MSVC compiler rejects";
+    // The copy and move constructors of `MxMixed`, `MxDerived`,
+    // `MxDefaultedConst` and `MxMixedExtra` and the copy constructor of
+    // `MxDefaulted`, each on the struct and in the bridge.
+    assert_eq!(rs.matches(note).count(), 18, "{rs}");
+    for class in [
+        "MxMixed",
+        "MxDerived",
+        "MxHolder",
+        "MxDefaulted",
+        "MxDefaultedConst",
+        "MxMixedExtra",
+    ] {
+        for constructor in ["CopyNew", "MoveNew"] {
+            assert!(
+                !implements(rs, constructor, class),
+                "{constructor} for {class} in {rs}"
+            );
+        }
+    }
+    assert!(
+        rs.contains("C++ gives this type no copy constructor, because its field `held` of type `MxMixed` has no accessible copy constructor."),
+        "{rs}"
+    );
+    assert!(
+        rs.contains("This special member function was declared =default, and the class holds MxTop both as a virtual base"),
+        "{rs}"
+    );
+    for class in [
+        "MxWritten",
+        "MxOnePath",
+        "MxShared",
+        "MxLeft",
+        "MxSharedExtra",
+    ] {
+        for constructor in ["CopyNew", "MoveNew"] {
+            assert!(
+                implements(rs, constructor, class),
+                "no {constructor} for {class} in {rs}"
+            );
+        }
+    }
+}
+
+/// Elsewhere, even on Windows with the GNU toolchain, those classes are copied
+/// and moved as any other.
+#[test]
+fn test_virtual_base_held_twice_elsewhere() -> Result<(), Box<dyn std::error::Error>> {
+    let rs = generate_virtual_base_held_twice("x86_64-pc-windows-gnu", &TargetFrom::Cargo)?;
+    assert!(!rs.contains("MSVC compiler rejects"), "{rs}");
+    for class in [
+        "MxMixed",
+        "MxDerived",
+        "MxHolder",
+        "MxWritten",
+        "MxOnePath",
+        "MxDefaultedConst",
+        "MxMixedExtra",
+    ] {
+        for constructor in ["CopyNew", "MoveNew"] {
+            assert!(
+                implements(&rs, constructor, class),
+                "no {constructor} for {class} in {rs}"
+            );
+        }
     }
     Ok(())
 }

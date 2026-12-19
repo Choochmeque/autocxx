@@ -413,9 +413,7 @@ fn test_subclass_of_class_abstract_through_instantiation_is_refused() {
 
 /// A class holding two subobjects of a base, reached through two paths with
 /// no virtual base between or through one virtual and one non-virtual path,
-/// inherits none of its members, and says why. `TwMixed` deletes its copies:
-/// MSVC rejects the implicit ones of a class holding a base both virtually and
-/// not (C2594), which clang accepts and autocxx would bind.
+/// inherits none of its members, and says why.
 #[test]
 fn test_member_of_base_reached_twice_is_noted() {
     let hdr = indoc! {"
@@ -427,12 +425,7 @@ fn test_member_of_base_reached_twice_is_noted() {
         struct TwRight : TwTop { int32_t r = 3; };
         struct TwBottom : TwLeft, TwRight { int32_t d = 4; };
         struct TwShared : virtual TwTop { int32_t s = 5; };
-        struct TwMixed : TwShared, TwLeft {
-            TwMixed() = default;
-            TwMixed(const TwMixed&) = delete;
-            TwMixed& operator=(const TwMixed&) = delete;
-            int32_t m = 6;
-        };
+        struct TwMixed : TwShared, TwLeft { int32_t m = 6; };
     "};
     run_test_ex(
         "",
@@ -456,6 +449,144 @@ fn test_member_of_base_reached_twice_is_noted() {
             "The class holds more than one TwTop base subobject, reached through different paths",
             2,
         )) as CodeChecker])),
+        None,
+    );
+}
+
+/// The note the MSVC compiler's implicit copy and move constructors leave on a
+/// class holding `VhTop` both as a virtual base and as a base subobject of its
+/// own.
+const HELD_TWICE_NOTE: &str =
+    "the class holds `VhTop` both as a virtual base and as a base subobject of its own";
+
+/// A class holding a base both as a virtual base and as a base subobject of
+/// its own. The MSVC compiler rejects the copy and move constructors it writes
+/// for one (C2594), so there the class has none and says why, and is still
+/// built and used in place; elsewhere it is copied and moved. A class deriving
+/// from one and a class holding one follow it.
+#[test]
+fn test_virtual_base_held_twice_is_copied_where_the_compiler_allows() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct VhTop { int32_t v = 1; };
+        struct VhShared : virtual VhTop { int32_t s = 2; };
+        struct VhLeft : VhTop { int32_t l = 3; };
+        struct VhMixed : VhShared, VhLeft {
+            int32_t m_value() const { return m; }
+            int32_t m = 4;
+        };
+        struct VhDerived : VhMixed {
+            int32_t d_value() const { return d + m_value(); }
+            int32_t d = 5;
+        };
+        struct VhHolder {
+            int32_t h_value() const { return held.m_value(); }
+            VhMixed held;
+        };
+    "};
+    let rs = quote! {
+        let mixed = ffi::VhMixed::new().within_unique_ptr();
+        assert_eq!(mixed.m_value(), 4);
+        let derived = ffi::VhDerived::new().within_unique_ptr();
+        assert_eq!(derived.d_value(), 9);
+        let holder = ffi::VhHolder::new().within_unique_ptr();
+        assert_eq!(holder.h_value(), 4);
+        #[cfg(not(target_env = "msvc"))]
+        {
+            static_assertions::assert_impl_all!(ffi::VhMixed: cxx::vector::VectorElement);
+            moveit! { let copied = autocxx::moveit::new::copy(&*mixed); }
+            moveit! { let moved = autocxx::moveit::new::mov(copied); }
+            assert_eq!(moved.m_value(), 4);
+            moveit! { let copied = autocxx::moveit::new::copy(&*derived); }
+            moveit! { let moved = autocxx::moveit::new::mov(copied); }
+            assert_eq!(moved.d_value(), 9);
+            moveit! { let copied = autocxx::moveit::new::copy(&*holder); }
+            moveit! { let moved = autocxx::moveit::new::mov(copied); }
+            assert_eq!(moved.h_value(), 4);
+        }
+        #[cfg(target_env = "msvc")]
+        {
+            static_assertions::assert_not_impl_any!(
+                ffi::VhMixed: autocxx::moveit::CopyNew,
+                autocxx::moveit::MoveNew,
+                cxx::vector::VectorElement
+            );
+            static_assertions::assert_not_impl_any!(
+                ffi::VhDerived: autocxx::moveit::CopyNew,
+                autocxx::moveit::MoveNew
+            );
+            static_assertions::assert_not_impl_any!(
+                ffi::VhHolder: autocxx::moveit::CopyNew,
+                autocxx::moveit::MoveNew
+            );
+        }
+    };
+    // The copy and move constructors of `VhMixed` and `VhDerived`, each noted
+    // on the struct and in the bridge. `VhHolder`'s say its field has none.
+    let notes = if cfg!(target_env = "msvc") { 8 } else { 0 };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("VhTop")
+            generate!("VhShared")
+            generate!("VhLeft")
+            generate!("VhMixed")
+            generate!("VhDerived")
+            generate!("VhHolder")
+        },
+        None,
+        Some(Box::new(Occurs(HELD_TWICE_NOTE, notes))),
+        None,
+    );
+}
+
+/// Copy and move constructors such a class writes out are bound on every
+/// target: the MSVC compiler rejects only the ones it writes itself.
+#[test]
+fn test_virtual_base_held_twice_with_written_copies() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct VwTop { int32_t v = 1; };
+        struct VwShared : virtual VwTop { int32_t s = 2; };
+        struct VwLeft : VwTop { int32_t l = 3; };
+        struct VwWritten : VwShared, VwLeft {
+            VwWritten() {}
+            VwWritten(const VwWritten& other)
+                : VwTop(static_cast<const VwShared&>(other)), VwShared(other), VwLeft(other),
+                  w(other.w) {}
+            VwWritten(VwWritten&& other)
+                : VwTop(static_cast<VwShared&&>(other)), VwShared(static_cast<VwShared&&>(other)),
+                  VwLeft(static_cast<VwLeft&&>(other)), w(other.w) {}
+            int32_t w_value() const { return w; }
+            int32_t w = 4;
+        };
+    "};
+    let rs = quote! {
+        static_assertions::assert_impl_all!(
+            ffi::VwWritten: autocxx::moveit::CopyNew,
+            autocxx::moveit::MoveNew
+        );
+        let written = ffi::VwWritten::new().within_unique_ptr();
+        moveit! { let copied = autocxx::moveit::new::copy(&*written); }
+        moveit! { let moved = autocxx::moveit::new::mov(copied); }
+        assert_eq!(moved.w_value(), 4);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("VwTop")
+            generate!("VwShared")
+            generate!("VwLeft")
+            generate!("VwWritten")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "both as a virtual base and as a base subobject of its own".into(),
+        ])),
         None,
     );
 }
