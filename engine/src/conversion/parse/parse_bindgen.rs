@@ -27,7 +27,7 @@ use crate::{
     known_types, minisyn,
     parse_callbacks::UsingBehindName,
     types::{Namespace, QualifiedName},
-    vendored_bindgen::callbacks::{EnumCharacterType, EnumRepresentation},
+    vendored_bindgen::callbacks::{EnumCharacterType, EnumRepresentation, NamespaceTemplateKind},
     ParseCallbackResults,
 };
 use crate::{
@@ -128,6 +128,7 @@ impl<'a> ParseBindgen<'a> {
             .map_err(ConvertError::Rust)?;
         let root_ns = Namespace::new();
         self.parse_mod_items(items, &root_ns);
+        self.note_namespace_templates();
         self.confirm_all_generate_directives_obeyed()
             .map_err(ConvertError::Cpp)?;
         self.replace_extern_cpp_types(concrete_names);
@@ -753,6 +754,48 @@ impl<'a> ParseBindgen<'a> {
 
     fn spot_rvalue_reference_fields(s: &Fields) -> bool {
         s.iter().any(|f| type_is_reference(&f.ty, true))
+    }
+
+    /// Notes each function or variable template allowlisted, which bindgen
+    /// generates nothing for, under its name where nothing else has it or may
+    /// yet be given it. One named other than by identifiers, an operator or a
+    /// deduction guide, is not noted.
+    fn note_namespace_templates(&mut self) {
+        let taken: HashSet<String> = self
+            .apis
+            .iter()
+            .map(|api| api.name().to_cpp_name())
+            .collect();
+        // An overload's Rust name is its stem and a number, given later.
+        let overloaded_stems: HashSet<&str> = taken
+            .iter()
+            .filter_map(|name| crate::types::dedup_name_stem(name))
+            .collect();
+        for (cpp_name, kind) in self.parse_callback_results.namespace_templates() {
+            if !self.config.is_on_allowlist(cpp_name)
+                || taken.contains(cpp_name)
+                || overloaded_stems
+                    .contains(cpp_name.trim_end_matches(|c: char| c.is_ascii_digit()))
+                || !cpp_name
+                    .split("::")
+                    .all(|segment| syn::parse_str::<Ident>(segment).is_ok())
+            {
+                continue;
+            }
+            let name = QualifiedName::new_from_cpp_name(cpp_name);
+            if name.validate_ok_for_cxx().is_err() {
+                continue;
+            }
+            let err = match kind {
+                NamespaceTemplateKind::Function => ConvertErrorFromCpp::FunctionTemplate,
+                NamespaceTemplateKind::Variable => ConvertErrorFromCpp::VariableTemplate,
+            };
+            self.apis.push(Api::IgnoredItem {
+                ctx: Some(ErrorContext::new_for_item(name.get_final_ident())),
+                name: ApiName::new_from_qualified_name(name),
+                err,
+            });
+        }
     }
 
     fn confirm_all_generate_directives_obeyed(&self) -> Result<(), ConvertErrorFromCpp> {

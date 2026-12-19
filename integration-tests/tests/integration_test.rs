@@ -41129,12 +41129,12 @@ fn test_type_called_type() {
         rs,
         &["take_type"],
         &[],
-        // What bindgen made of `a::b<4>::type` is bindgen's business; that the
-        // directive is refused, and refused for that argument, is ours.
+        // `a::b<4>::type` is a class declared in a class template
+        // instantiation, which is refused, and the directive with it.
         &[
             "take_type",
             "did not result in any usable code being generated",
-            "Problem handling function argument",
+            "This class is declared in a class template instantiation",
         ],
     );
 }

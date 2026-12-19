@@ -372,6 +372,8 @@ impl<'a> BridgeConverter<'a> {
                     .function_pointer_fields()
                     .map(|(class, field, signature)| (class, field.to_string(), signature.clone()))
                     .collect();
+                let instantiable_before_functions =
+                    analysis::tdef::instantiable_concrete_types(&analyzed_apis, self.config);
                 let analyzed_apis = FnAnalyzer::analyze_functions(
                     analyzed_apis,
                     unsafe_policy,
@@ -389,8 +391,12 @@ impl<'a> BridgeConverter<'a> {
                 // settled before anything is made of what was analyzed.
                 confirm_no_borrow_source_on_subclassed_pure_virtual(&analyzed_apis)
                     .map_err(ConvertError::Cpp)?;
-                analysis::tdef::confirm_instantiable_directives_apply(&analyzed_apis, self.config)
-                    .map_err(ConvertError::Cpp)?;
+                analysis::tdef::confirm_instantiable_directives_apply(
+                    &analyzed_apis,
+                    self.config,
+                    &instantiable_before_functions,
+                )
+                .map_err(ConvertError::Cpp)?;
                 // Taken before refused functions are discarded, so that a
                 // `callback!` naming one can say why it was refused.
                 let callback_outcomes = callback_outcomes(&analyzed_apis);
@@ -1544,6 +1550,8 @@ pub fn fatal_attr_besides_a_dropped_parameter(
         Some(ConvertErrorFromCpp::UnsupportedStdFunction)
     } else if !is_accessible(callback_results, name) {
         Some(ConvertErrorFromCpp::NonPublicNestedType)
+    } else if callback_results.is_class_in_specialization(name) {
+        Some(ConvertErrorFromCpp::ClassInInstantiation)
     } else {
         None
     }

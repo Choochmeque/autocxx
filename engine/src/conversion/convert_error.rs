@@ -371,6 +371,13 @@ pub enum ConvertErrorFromCpp {
     DeriveDirectiveMatchedNothing(String),
     #[error("The 'smart_pointer' directive for '{0}' matched no template instantiation. Name the class template - 'smart_pointer!(\"MyPtr\")', not 'MyPtr<Widget>' - and check that something autocxx generates uses an instantiation of it; a directive which matches nothing would leave you without the accessor you asked for.")]
     SmartPointerDirectiveMatchedNothing(String),
+    #[error("The 'instantiable' directive for '{request}' names {cpp_definition}, which first appears in a function signature, after the point at which autocxx gives the instantiations an 'instantiable' directive names their constructors and members. Declare a typedef for it in the header, such as `typedef {cpp_definition} MyInstantiation;`, and name the typedef in the directive instead.")]
+    InstantiableDirectiveOnSignatureInstantiation {
+        /// The spelling the directive named the instantiation by.
+        request: String,
+        /// The instantiation as C++ spells it.
+        cpp_definition: String,
+    },
     #[error("The 'instantiable' directive for '{request}' names {cpp_definition}, which autocxx reaches only by reference or through a smart pointer, so it can give it neither a constructor nor the class template's members. bindgen did not write this instantiation out: it drops a type parameter nothing in the class template's data members uses, and autocxx knows a few standard templates by their arguments alone. Remove the directive and make one in C++, handing it to Rust in a std::unique_ptr, or give the parameter a use in a data member - a pointer to it is enough.")]
     InstantiableDirectiveOnCompletedSpecialization {
         /// The spelling the directive named the instantiation by.
@@ -466,6 +473,14 @@ pub enum ConvertErrorFromCpp {
     UnusedTemplateParam,
     #[error("This is a C++ alias template: C++ declared {declared} template parameter(s) for it, of which {type_params} are type parameters. bindgen represents no other kind, so it emitted the alias as a plain typedef - but naming the alias in C++ requires the template arguments that typedef has lost, so autocxx cannot generate C++ which uses it. Naming the type the alias points at in a 'generate!' directive is usually what was wanted.")]
     AliasTemplate { declared: usize, type_params: usize },
+    #[error("bindgen wrote this type as the class template {0} with no template arguments, which names no type. It writes one so where C++ named it through an alias template with a non-type parameter, such as `IW<7>` for `template<int N> using IW = W<int>`. Spell the instantiation in the signature directly or through a typedef instead.")]
+    ClassTemplateWithoutArguments(QualifiedName),
+    #[error("This class is declared in a class template instantiation, such as `Node` in `W<int>::Node`, and bindgen names it by its member name alone, which names no type in C++. Declare the class outside the template, or reach it through a function which takes or returns the enclosing instantiation instead.")]
+    ClassInInstantiation,
+    #[error("This is a function template. bindgen generates nothing for a function template, and C++ makes no function of one until it is called with its template arguments, so autocxx has nothing to bind. Declare a function which calls it with the arguments you want, and generate that instead.")]
+    FunctionTemplate,
+    #[error("This is a variable template. bindgen generates nothing for a variable template, and C++ makes no variable of one until it is named with its template arguments, so autocxx has nothing to bind. Declare a function which returns it with the arguments you want, and generate that instead.")]
+    VariableTemplate,
     #[error("{}", VA_LIST_ADVICE)]
     UnsupportedVaList,
     #[error("{}", STD_FUNCTION_ADVICE)]
