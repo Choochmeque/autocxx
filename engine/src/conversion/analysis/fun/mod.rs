@@ -6099,14 +6099,44 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 set_ignore_reason(err);
             };
-            match self.borrow_source_by_directive(
+            let directed = self.borrow_source_by_directive(
                 &kind,
                 &diagnostic_name,
                 &directive_members,
                 self.declaring_base(name, fun)
                     .map(|(base, _)| base)
                     .as_ref(),
-            ) {
+            );
+            // Where no directive says, `[[clang::lifetimebound]]` may: it
+            // settles the count only if every parameter it marks is a
+            // reference the returned one can borrow from.
+            let marked = if matches!(directed, BorrowSourceMatch::None)
+                && undirected.is_some()
+                && self
+                    .borrow_source_on_subclassed_virtual(
+                        &kind,
+                        &directive_name_for(&kind, &diagnostic_name),
+                    )
+                    .is_none()
+            {
+                lifetimebound_sources(
+                    fun,
+                    &param_details,
+                    &params,
+                    &directive_name_for(&kind, &diagnostic_name),
+                    return_analysis.was_mutable_reference,
+                )
+            } else {
+                Vec::new()
+            };
+            match directed {
+                BorrowSourceMatch::None if !marked.is_empty() => {
+                    for index in marked {
+                        if let Some(param) = param_details.get_mut(index) {
+                            param.is_borrow_source = true;
+                        }
+                    }
+                }
                 BorrowSourceMatch::None if has_no_source => {
                     unsettled_reference_return.clone_from(&undirected);
                     unbounded_reference_return = true;
@@ -6238,11 +6268,13 @@ impl<'a> FnAnalyzer<'a> {
         } else {
             UnboundedReferenceReturn::Shared
         });
-        let requires_unsafe = if unbounded_reference_return.is_some() {
-            UnsafetyNeeded::Always
-        } else {
-            requires_unsafe
-        };
+        // Nor does any Rust signature say C++ keeps a reference past the call.
+        let requires_unsafe =
+            if unbounded_reference_return.is_some() || fun.facts.attributes.captures_argument() {
+                UnsafetyNeeded::Always
+            } else {
+                requires_unsafe
+            };
         let returns_reference = return_analysis.was_reference;
         let mut ret_type = return_analysis.rt;
         let ret_type_conversion = return_analysis.conversion;
@@ -11856,6 +11888,35 @@ fn name_sole_lender(param_details: &mut [ArgumentAnalysis]) {
 /// one it does not cover. The caller treats that overload as if no directive
 /// had been written, and keeps the error this returns only for the stub of one
 /// still declined; see the `resolve_borrow_source` call site.
+/// The parameters `[[clang::lifetimebound]]` marks on `fun` as what a returned
+/// reference borrows from, by index into `params`; none unless every one it
+/// marks resolves to a reference parameter.
+fn lifetimebound_sources(
+    fun: &FuncToConvert,
+    param_details: &[ArgumentAnalysis],
+    params: &Punctuated<FnArg, Comma>,
+    function: &str,
+    returns_mutable_reference: bool,
+) -> Vec<usize> {
+    fun.facts
+        .attributes
+        .borrow_sources()
+        .iter()
+        .map(|source| {
+            resolve_borrow_source(
+                source,
+                &fun.facts.cpp_param_names,
+                param_details,
+                params,
+                function,
+                returns_mutable_reference,
+            )
+            .ok()
+        })
+        .collect::<Option<Vec<usize>>>()
+        .unwrap_or_default()
+}
+
 fn resolve_borrow_source(
     source: &BorrowSource,
     cpp_names: &[Option<String>],

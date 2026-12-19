@@ -139,11 +139,25 @@ pub(super) fn gen_function(
     let mut doc_attrs = minisynize_vec(fun.doc_attrs);
     doc_attrs.extend(minisynize_vec(analysis.rename_doc));
     let unbounded_return = analysis.unbounded_reference_return;
-    if let Some(unbounded) = unbounded_return {
+    let safety: Vec<String> = unbounded_return
+        .map(unbounded_reference_return_doc)
+        .into_iter()
+        .chain(fun.facts.attributes.captures_argument().then(|| {
+            " C++ keeps a reference to an argument past the call \
+             (`[[clang::lifetime_capture_by]]`), which the signature cannot say: \
+             each argument it keeps must outlive what C++ keeps it in."
+                .to_owned()
+        }))
+        .collect();
+    if !safety.is_empty() {
         if !doc_attrs.is_empty() {
             doc_attrs.push(parse_quote! { #[doc = ""] });
         }
-        doc_attrs.extend(minisynize_vec(unbounded_reference_return_doc(unbounded)));
+        doc_attrs.push(parse_quote! { #[doc = " # Safety"] });
+        for text in safety {
+            doc_attrs.push(parse_quote! { #[doc = ""] });
+            doc_attrs.push(parse_quote! { #[doc = #text] });
+        }
     }
     let deprecation = fun.facts.attributes.rust_deprecation();
 
@@ -293,9 +307,9 @@ pub(super) fn gen_function(
     }
 }
 
-/// The `# Safety` section of a function whose returned reference borrows from
-/// no input, so whose lifetime the caller chooses.
-fn unbounded_reference_return_doc(unbounded: UnboundedReferenceReturn) -> Vec<syn::Attribute> {
+/// What the caller of a function whose returned reference borrows from no
+/// input promises, as its lifetime is the caller's choice.
+fn unbounded_reference_return_doc(unbounded: UnboundedReferenceReturn) -> String {
     let promise = match unbounded {
         UnboundedReferenceReturn::Mutable => {
             "no other reference to that object may be used while this one is alive"
@@ -304,16 +318,11 @@ fn unbounded_reference_return_doc(unbounded: UnboundedReferenceReturn) -> Vec<sy
             "nothing may modify that object while this reference is alive"
         }
     };
-    let text = format!(
+    format!(
         " The returned reference borrows from no argument, so its lifetime is \
          the caller's choice: the object it refers to must outlive it, and \
          {promise}."
-    );
-    vec![
-        parse_quote! { #[doc = " # Safety"] },
-        parse_quote! { #[doc = ""] },
-        parse_quote! { #[doc = #text] },
-    ]
+    )
 }
 
 /// `#[must_use]` for a function which hands back an `impl New` or an
