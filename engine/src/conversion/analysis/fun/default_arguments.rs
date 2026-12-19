@@ -58,11 +58,11 @@ use crate::{
             cpp_signature, declared_parameter_name, describe_arg, find_named,
             function_wrapper::{CppFunctionBody, CppFunctionKind, MemberSignature},
             overload_ambiguity::{ParamPassing, ReferenceKind},
-            signature_check::{declaration_scope, member_key, DeclarationScope},
+            signature_check::{declaration_scope, declared_params, member_key, DeclarationScope},
             ArgumentAnalysis, FnAnalysis, FnAnalyzer, FnKind, FnPrePhase3, MethodKind,
             ReceiverMutability, TypeConversionSophistication,
         },
-        api::{AnalysisPhase, Api, ApiName, FuncToConvert, NullPhase, Provenance},
+        api::{is_this, AnalysisPhase, Api, ApiName, FuncToConvert, NullPhase, Provenance},
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
         generated_names,
@@ -86,7 +86,7 @@ struct Arity {
 
 impl Arity {
     fn of(fun: &FuncToConvert) -> Self {
-        let declared = declared_parameters(fun);
+        let declared = fun.declared_parameters();
         Self {
             required: declared.saturating_sub(fun.facts.defaulted_parameters),
             declared,
@@ -436,20 +436,6 @@ fn no_pointer_kind(spelled: &str, types: &GeneratedTypes) -> Option<ParamKind> {
     }
 }
 
-/// The declared parameters of an analysed function, `None` where one did not
-/// convert.
-fn declared_params<'a>(
-    fun: &FuncToConvert,
-    analysis: &'a FnAnalysis,
-) -> Option<Vec<&'a ArgumentAnalysis>> {
-    let params: Vec<&ArgumentAnalysis> = analysis
-        .param_details
-        .iter()
-        .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
-        .collect();
-    (params.len() == declared_parameters(fun)).then_some(params)
-}
-
 /// The C++ signature of an analysed function, for a note.
 fn signature_of(name: &ApiName, fun: &FuncToConvert, analysis: &FnAnalysis) -> Option<String> {
     declared_params(fun, analysis)?;
@@ -557,14 +543,6 @@ const fn is_instantiation_member(fun: &FuncToConvert) -> bool {
 }
 
 /// The parameters C++ declares, without bindgen's `this`.
-fn declared_parameters(fun: &FuncToConvert) -> usize {
-    fun.inputs.iter().filter(|arg| !is_this(&arg.0)).count()
-}
-
-fn is_this(arg: &syn::FnArg) -> bool {
-    matches!(arg, syn::FnArg::Typed(pt) if matches!(&*pt.pat, syn::Pat::Ident(i) if i.ident == "this"))
-}
-
 /// Records in `names` every Rust name already given in each scope a form could
 /// be bound in: methods and method stubs by class, and everything named in a
 /// namespace, its modules included.
@@ -708,7 +686,7 @@ impl FnAnalyzer<'_> {
                 };
                 // Each form keeps one argument fewer: the arguments it passes,
                 // and the inputs it keeps, receiver included.
-                let shorter = (0..declared_parameters(fun))
+                let shorter = (0..fun.declared_parameters())
                     .rev()
                     .zip((0..fun.inputs.len()).rev())
                     .take(fun.facts.defaulted_parameters)
@@ -843,16 +821,16 @@ impl FnAnalyzer<'_> {
         overloads: &Overloads,
     ) -> Option<ConvertErrorFromCpp> {
         let full = analysis.rust_name.clone();
-        let kept = declared_parameters(fun) - omitted;
+        let kept = fun.declared_parameters() - omitted;
         // The inputs the form keeps, receiver included.
-        let keep = kept + fun.inputs.len() - declared_parameters(fun);
+        let keep = kept + fun.inputs.len() - fun.declared_parameters();
         // By the index `cpp_param_names` has them at, receiver included. Only
         // a function whose parameters all converted has one for each input.
         let mut omitted_params = analysis
             .param_details
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.self_type.is_none() && !p.is_placement_return_destination)
+            .filter(|(_, p)| p.is_declared())
             .skip(kept)
             .filter(|_| analysis.ignore_reason.is_ok());
         if let Some((index, _)) = omitted_params.find(|(_, param)| param.is_borrow_source) {
@@ -947,7 +925,7 @@ fn reaching_overload(
     let args: Vec<ParamIdentity> = form_analysis
         .param_details
         .iter()
-        .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
+        .filter(|param| param.is_declared())
         .map(|param| ParamIdentity::of(param, &overloads.1))
         .collect();
     let other = overloads.0.get(&question.key)?.iter().find(|other| {

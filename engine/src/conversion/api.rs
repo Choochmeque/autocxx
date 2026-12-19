@@ -2041,6 +2041,19 @@ pub struct FuncToConvert {
     pub(crate) function_type_return: Option<ParamSignature>,
 }
 
+impl FuncToConvert {
+    /// How many parameters C++ declares, the object parameter bindgen names
+    /// `this` not among them.
+    pub(crate) fn declared_parameters(&self) -> usize {
+        self.inputs.iter().filter(|arg| !is_this(&arg.0)).count()
+    }
+}
+
+/// Whether `arg` is the object parameter bindgen names `this`.
+pub(crate) fn is_this(arg: &syn::FnArg) -> bool {
+    matches!(arg, syn::FnArg::Typed(pt) if matches!(&*pt.pat, syn::Pat::Ident(i) if i.ident == "this"))
+}
+
 /// What C++ declares of a function, as bindgen reported it: one record, read
 /// alike for a function bindgen generated, a class template's member and an
 /// `operator=`. A function autocxx synthesizes has [`Self::default`].
@@ -2127,7 +2140,7 @@ impl FunctionFacts {
 }
 
 /// How a member function takes the object it is called on.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ObjectParameter {
     /// Whether this is a `void foo() &` or `void foo() &&` method. Recovered
     /// from the mangled name, because bindgen doesn't tell us; see

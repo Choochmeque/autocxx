@@ -184,7 +184,7 @@ fn declared(param_details: &[ArgumentAnalysis]) -> impl Iterator<Item = usize> +
     param_details
         .iter()
         .enumerate()
-        .filter(|(_, pd)| pd.self_type.is_none() && !pd.is_placement_return_destination)
+        .filter(|(_, pd)| pd.is_declared())
         .map(|(index, _)| index)
 }
 
