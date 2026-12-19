@@ -1276,6 +1276,18 @@ fn test_vector_of_pointers_cpprefs() {
         // non-null and outlives this call.
         assert_eq!(unsafe { ffi::fx_horns(first) }, 3);
     };
+    // With wrappers forced the bridge function has a suffixed name and
+    // `fx_horns` is the Rust function calling it, which names the type by
+    // its path.
+    let fx_horns = if std::env::var_os("AUTOCXX_FORCE_WRAPPER_GENERATION").is_some() {
+        quote! {
+            pub unsafe fn fx_horns (g : * mut output :: fx_Goat) -> u32
+        }
+    } else {
+        quote! {
+            pub unsafe fn fx_horns (g : * mut fx_Goat) -> u32
+        }
+    };
     run_cpprefs_test_with_checks(
         hdr,
         rs,
@@ -1290,9 +1302,7 @@ fn test_vector_of_pointers_cpprefs() {
             // parameter is part of the pattern so that this cannot be
             // satisfied by one of bindgen's own declarations of the same
             // function under a suffixed name.
-            quote! {
-                pub unsafe fn fx_horns (g : * mut fx_Goat) -> u32
-            },
+            fx_horns,
         ])]),
     );
 }
