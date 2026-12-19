@@ -201,6 +201,9 @@ pub enum Unanswered {
     /// cannot follow to one base.
     UnfollowedUsing(QualifiedName),
     Ambiguous,
+    /// Declared by a class template instantiation among the bases, spelled
+    /// as C++ spells it.
+    ThroughInstantiation(String),
     /// Declared by the superclass itself.
     Own,
     /// Declared by this base, whose declarations of the name are all pure
@@ -318,6 +321,9 @@ impl Requests {
                             ConvertErrorFromCpp::OverrideInheritedNotFound(superclass.to_cpp_name())
                         }
                         Unanswered::Ambiguous => ConvertErrorFromCpp::OverrideInheritedAmbiguous,
+                        Unanswered::ThroughInstantiation(base) => {
+                            ConvertErrorFromCpp::OverrideOfInstantiationVirtual(base)
+                        }
                         Unanswered::UnfollowedUsing(class) => {
                             ConvertErrorFromCpp::OverrideInheritedUnfollowedUsing(
                                 class.to_cpp_name(),

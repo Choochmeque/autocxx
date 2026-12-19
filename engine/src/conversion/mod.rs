@@ -398,7 +398,7 @@ impl<'a> BridgeConverter<'a> {
                 // to generate UniquePtr implementations for the type, since it can't
                 // be instantiated.
                 Self::dump_apis("analyze fns", &analyzed_apis);
-                let analyzed_apis = mark_types_abstract(analyzed_apis);
+                let analyzed_apis = mark_types_abstract(analyzed_apis, parse_callback_results);
                 Self::dump_apis("marking abstract", &analyzed_apis);
                 // Similarly, if a type's destructor turned out to be
                 // inaccessible, Rust must never own one, so withdraw the
@@ -962,6 +962,26 @@ fn confirm_subclass_directives_obeyed(
                 subclass: name.0.name.get_final_item().to_string(),
                 superclass: superclass.clone(),
             });
+        }
+        if let Api::Subclass {
+            name,
+            superclass,
+            analysis:
+                SubclassAnalysis {
+                    superclass_abstract_through_unread_bases: bases,
+                    ..
+                },
+        } = api
+        {
+            if !bases.is_empty() {
+                return Err(
+                    ConvertErrorFromCpp::SubclassOfClassAbstractThroughUnreadBases {
+                        subclass: name.0.name.get_final_item().to_string(),
+                        superclass: superclass.clone(),
+                        bases: bases.join(", "),
+                    },
+                );
+            }
         }
         if let Api::Subclass {
             name,

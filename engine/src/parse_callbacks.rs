@@ -19,8 +19,8 @@ use crate::vendored_bindgen::callbacks::{
     ExceptionSpecifications, Explicitness, InstantiationKind, MemberFunctionTemplateInfo,
     MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
     NamespaceScopeUsingInfo, NamespaceScopeUsingKind, OverloadSetMemberKind, OverloadedOperator,
-    OverloadedOperatorFunction, RefQualifier, SpecialMemberKind, SpecializedArgument,
-    StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
+    OverloadedOperatorFunction, OverriddenTemplateMember, RefQualifier, SpecialMemberKind,
+    SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
     TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
     UngeneratedOverloadedOperator, UnsupportedCallingConvention, UsingDeclarationInfo,
     VariableLinkage, Visibility,
@@ -426,6 +426,9 @@ pub struct TemplateMemberFunction {
     /// The C++ name of each parameter, `None` where it has none, without the
     /// receiver.
     pub(crate) parameter_names: Vec<Option<String>>,
+    /// The member's Unified Symbol Resolution, where libclang gives one: what
+    /// [`ParseCallbackResults::overridden_template_members`] names it by.
+    pub(crate) usr: Option<String>,
 }
 
 /// Which operator a class template's member is, where bindgen reports it
@@ -772,6 +775,12 @@ pub struct UnindexedParseCallbackResults {
     finals: HashSet<DiscoveredItemId>,
     /// The classes with a data member packing moved off its alignment.
     misaligned_members: HashSet<DiscoveredItemId>,
+    /// The classes C++ takes to be abstract.
+    abstract_classes: HashSet<DiscoveredItemId>,
+    /// The classes and class templates which declare a virtual destructor.
+    virtual_destructor_classes: HashSet<DiscoveredItemId>,
+    /// The members of class template specializations each class overrides.
+    overridden_template_members: HashMap<DiscoveredItemId, HashSet<OverriddenTemplateMember>>,
     default_arguments: HashMap<DiscoveredItemId, usize>,
     parameter_names: HashMap<DiscoveredItemId, Vec<Option<String>>>,
     /// The methods bindgen generated for conversion functions, with what each
@@ -1518,6 +1527,28 @@ impl ParseCallbackResults {
     pub(crate) fn is_final_class(&self, name: &QualifiedName) -> bool {
         self.type_id(name)
             .is_some_and(|id| self.results.finals.contains(&id))
+    }
+
+    /// Whether C++ takes a class to be abstract.
+    pub(crate) fn is_abstract_class(&self, name: &QualifiedName) -> bool {
+        self.type_id(name)
+            .is_some_and(|id| self.results.abstract_classes.contains(&id))
+    }
+
+    /// Whether a class or class template declares a virtual destructor.
+    pub(crate) fn declares_virtual_destructor(&self, name: &QualifiedName) -> bool {
+        self.type_id(name)
+            .is_some_and(|id| self.results.virtual_destructor_classes.contains(&id))
+    }
+
+    /// The members of class template specializations which a class's member
+    /// functions override, directly or through the functions they override.
+    pub(crate) fn overridden_template_members(
+        &self,
+        name: &QualifiedName,
+    ) -> Option<&HashSet<OverriddenTemplateMember>> {
+        self.type_id(name)
+            .and_then(|id| self.results.overridden_template_members.get(&id))
     }
 
     /// What a method bindgen generated for a conversion function converts to,
@@ -2306,6 +2337,30 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         self.results.borrow_mut().misaligned_members.insert(id);
     }
 
+    fn denote_abstract(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().abstract_classes.insert(id);
+    }
+
+    fn denote_virtual_destructor(&self, id: DiscoveredItemId) {
+        self.results
+            .borrow_mut()
+            .virtual_destructor_classes
+            .insert(id);
+    }
+
+    fn denote_overridden_template_members(
+        &self,
+        id: DiscoveredItemId,
+        members: &[OverriddenTemplateMember],
+    ) {
+        self.results
+            .borrow_mut()
+            .overridden_template_members
+            .entry(id)
+            .or_default()
+            .extend(members.iter().cloned());
+    }
+
     fn denote_default_arguments(&self, id: DiscoveredItemId, count: usize) {
         self.results
             .borrow_mut()
@@ -2592,6 +2647,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 }),
                 defaulted_parameters: member.defaulted_parameters,
                 parameter_names: member.parameter_names.to_vec(),
+                usr: member.usr.map(str::to_string),
             });
     }
 

@@ -59,6 +59,7 @@ use self::{
 
 use super::{
     analysis::{
+        abstract_types::AbstractThroughInstantiation,
         bridge_type_names::BridgeTypeNames,
         doc_label::make_doc_attrs,
         fun::{
@@ -147,6 +148,9 @@ struct SuperclassTraitContents {
     /// Whether some Rust subclass of it is `sync`, which takes the
     /// `_sync_methods` and `_sync_supers` traits as well.
     has_sync_subclass: bool,
+    /// The Rust names of the virtual methods no Rust subclass may override,
+    /// each with why.
+    not_overridable: Vec<(String, String)>,
 }
 
 /// The Rust names of the methods which codegen will really emit, grouped by
@@ -1572,6 +1576,13 @@ impl<'a> RsCodeGenerator<'a> {
                                 contents.inherited_left_out.push(method.clone());
                             }
                         }
+                        for (method, err) in &analysis.virtuals_not_overridable {
+                            if !contents.not_overridable.iter().any(|(m, _)| m == method) {
+                                contents
+                                    .not_overridable
+                                    .push((method.clone(), err.to_string()));
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -1867,6 +1878,48 @@ impl<'a> RsCodeGenerator<'a> {
                          still bound, and cxx still generates the deleting C++ for it, which \
                          your compiler may then refuse.",
                     ));
+                }
+                if constructors.polymorphic_without_virtual_destructor {
+                    let found = if constructors.destructor_unread_bases.is_empty() {
+                        "This class has virtual functions and no virtual destructor was found \
+                         for it."
+                            .to_string()
+                    } else {
+                        format!(
+                            "This class has virtual functions, and whether its destructor is \
+                             virtual depends on {}, whose members autocxx does not read.",
+                            constructors.destructor_unread_bases.join(", ")
+                        )
+                    };
+                    doc_attrs.extend(make_doc_attrs(&format!(
+                        "{found} If its destructor is not virtual, dropping a \
+                         `UniquePtr<{name}>` which holds an object of a class derived from it \
+                         does not run that class's destructor, which is undefined behaviour, as \
+                         deleting the object through a `{name}*` is in C++. Give the class a \
+                         virtual destructor if Rust is to own objects of derived classes through \
+                         it.",
+                        name = name.to_cpp_name()
+                    )));
+                }
+                match &constructors.abstract_through_instantiation {
+                    Some(AbstractThroughInstantiation::Inherits(pure)) => {
+                        doc_attrs.extend(make_doc_attrs(&format!(
+                            "autocxx has generated no way to create one of these, because C++ \
+                             takes it to be abstract. It inherits the pure virtual function `{}` \
+                             from `{}`, a class template instantiation, and nothing overrides it.",
+                            pure.method, pure.base
+                        )));
+                    }
+                    Some(AbstractThroughInstantiation::Unread(bases)) => {
+                        doc_attrs.extend(make_doc_attrs(&format!(
+                            "autocxx has generated no way to create one of these, because C++ \
+                             takes it to be abstract. The pure virtual function it leaves without \
+                             an override is one autocxx cannot name: it does not read the members \
+                             of {}, among the class's bases.",
+                            bases.join(", ")
+                        )));
+                    }
+                    None => {}
                 }
                 if constructors.destructor_inaccessible {
                     // Say so on the type itself, because for a type with no
@@ -4353,7 +4406,8 @@ impl<'a> RsCodeGenerator<'a> {
             .unzip();
         let supers: Vec<_> = supers.into_iter().flatten().collect();
         let methods_name = SubclassName::methods_trait_name(name, sync).get_final_ident();
-        let docs = Self::inherited_left_out_docs(name, &contents.inherited_left_out);
+        let mut docs = Self::inherited_left_out_docs(name, &contents.inherited_left_out);
+        docs.extend(Self::not_overridable_docs(name, &contents.not_overridable));
         if supers.is_empty() {
             output_mod_items.push(parse_quote! {
                 #(#docs)*
@@ -4395,6 +4449,30 @@ impl<'a> RsCodeGenerator<'a> {
         .chain(methods.iter().map(|method| {
             format!(" * `{method}`: `override_inherited!(\"{superclass}\", \"{method}\")`")
         }))
+        .map(|line| parse_quote! { #[doc = #line] })
+        .collect()
+    }
+
+    /// The documentation of a superclass's `_methods` trait naming the
+    /// virtual methods it has no items for because no Rust subclass may
+    /// override them, each with why. None where there are none.
+    fn not_overridable_docs(
+        superclass: &QualifiedName,
+        methods: &[(String, String)],
+    ) -> Vec<Attribute> {
+        if methods.is_empty() {
+            return Vec::new();
+        }
+        let superclass = superclass.to_cpp_name();
+        std::iter::once(format!(
+            " Virtual methods of `{superclass}` which a Rust subclass cannot override, so which stay C++'s:"
+        ))
+        .chain(std::iter::once(String::new()))
+        .chain(
+            methods
+                .iter()
+                .map(|(method, why)| format!(" * `{method}`: {why}")),
+        )
         .map(|line| parse_quote! { #[doc = #line] })
         .collect()
     }
