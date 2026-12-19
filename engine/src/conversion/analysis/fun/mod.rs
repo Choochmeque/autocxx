@@ -2200,6 +2200,10 @@ impl<'a> FnAnalyzer<'a> {
             })
             .or_else(|| operator_override_refusal(fun))
             .or_else(|| fun.is_final.then_some(ConvertErrorFromCpp::OverrideOfFinal))
+            .or_else(|| {
+                (!fun.default_calling_convention)
+                    .then_some(ConvertErrorFromCpp::OverrideWithCallingConvention)
+            })
     }
 
     /// Why, under `ReferencesWrappedAllFunctionsSafe`, no Rust subclass may
@@ -6456,6 +6460,10 @@ impl<'a> FnAnalyzer<'a> {
             // cxx takes the address of every function it declares, which C++
             // refuses for an immediate function. Our wrapper calls it by name.
             _ if fun.is_consteval => true,
+            // cxx takes that address into a pointer of the default calling
+            // convention, which C++ refuses for a function declared with
+            // another. Our wrapper calls it by name.
+            _ if !fun.default_calling_convention => true,
             // And a comparison operator's is `operator==` or the like.
             _ if fun.operator.is_some() => true,
             _ => false,
@@ -9282,6 +9290,7 @@ impl<'a> FnAnalyzer<'a> {
             &apis,
             &self.instantiable_concrete_types,
             &virtual_bases_held_twice,
+            self.parse_callback_results,
         );
         let (apis, ambiguous_super_calls) =
             refuse_ambiguous_overloads(apis, &all_items_found, &self.super_helpers);

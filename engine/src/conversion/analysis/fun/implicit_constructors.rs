@@ -33,6 +33,7 @@ use crate::{
         ConvertErrorFromCpp,
     },
     known_types::{known_types, KnownTypeConstructorDetails},
+    parse_callbacks::{ConventionSkippedMember, ParseCallbackResults},
     types::{make_ident, QualifiedName},
 };
 
@@ -628,13 +629,14 @@ pub(super) fn find_constructors_present(
     apis: &ApiVec<FnPrePhase1>,
     instantiable_concrete_types: &HashSet<QualifiedName>,
     virtual_bases_held_twice: &HashMap<QualifiedName, QualifiedName>,
+    parse_callback_results: &ParseCallbackResults,
 ) -> HashMap<QualifiedName, ItemsFound> {
     let ExplicitItems {
         explicits,
         const_move_constructors,
         const_volatile_copy_constructors,
         deprecated,
-    } = find_explicit_items(apis);
+    } = find_explicit_items(apis, parse_callback_results);
     let enums: HashSet<QualifiedName> = apis
         .iter()
         .filter_map(|api| match api {
@@ -1841,7 +1843,10 @@ struct ExplicitItems {
     deprecated: HashSet<ExplicitType>,
 }
 
-fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
+fn find_explicit_items(
+    apis: &ApiVec<FnPrePhase1>,
+    parse_callback_results: &ParseCallbackResults,
+) -> ExplicitItems {
     let mut result = HashMap::new();
     let mut const_move_constructors = HashSet::new();
     let mut const_volatile_copy_constructors = HashSet::new();
@@ -1876,6 +1881,20 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
             // An `operator=` taking anything but the class is no special
             // member, and C++'s rules for the others do not ask about it.
             Api::Struct { name, details, .. } => {
+                // One bindgen generated nothing for is declared all the same,
+                // which is all the rules below ask of an `OtherConstructor`.
+                if parse_callback_results
+                    .convention_skipped_members(&name.name)
+                    .contains(&ConventionSkippedMember::Constructor)
+                {
+                    merge(
+                        name.name.clone(),
+                        ExplicitKind::OtherConstructor,
+                        None,
+                        CppVisibility::Public,
+                        false,
+                    );
+                }
                 for operator in &details.assignment_operators {
                     if let Some(kind) =
                         assignment_operator_kind(&operator.inputs, &name.name, |name| {
