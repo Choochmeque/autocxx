@@ -33,6 +33,33 @@ pub const fn assert_align(cpp_name: &str, rust: usize, cpp: usize) {
     }
 }
 
+/// Fail the build unless the field of the Rust type generated for the C++
+/// type `cpp_name` which holds the member `member` is at the offset C++ puts
+/// the member at.
+///
+/// `rust` is `offset_of!` the field and `cpp` what clang measured when it read
+/// the header, both in bytes.
+pub const fn assert_offset(cpp_name: &str, member: &str, rust: usize, cpp: usize) {
+    if rust != cpp {
+        let mut message = Message::new();
+        message.push("the Rust type autocxx generated for `");
+        message.push(cpp_name);
+        message.push("` puts its field for `");
+        message.push(member);
+        message.push("` at byte ");
+        message.push_number(rust);
+        message.push(" and the C++ type puts the member at byte ");
+        message.push_number(cpp);
+        message.push(
+            ", by clang's measurement of the header. Rust reads and writes the \
+             fields of a type it holds by value where the Rust type puts them, \
+             so the two have to agree.",
+        );
+        remedy(&mut message, cpp_name);
+        panic!("{}", message.as_str())
+    }
+}
+
 const fn mismatch(cpp_name: &str, property: &str, rust: usize, cpp: usize) -> ! {
     let mut message = Message::new();
     message.push("the Rust type autocxx generated for `");
@@ -46,14 +73,23 @@ const fn mismatch(cpp_name: &str, property: &str, rust: usize, cpp: usize) -> ! 
     message.push(
         ", by clang's measurement of the header. Rust owns storage sized and \
          aligned as the Rust type is and C++ constructs the object in it, so \
-         the two have to agree. This is a layout autocxx got wrong rather than \
-         anything in your code: please report it, with the declaration of `",
+         the two have to agree.",
+    );
+    remedy(&mut message, cpp_name);
+    panic!("{}", message.as_str())
+}
+
+/// What every layout message ends with: whose mistake it is, and how to build
+/// in the meantime.
+const fn remedy(message: &mut Message, cpp_name: &str) {
+    message.push(
+        " This is a layout autocxx got wrong rather than anything in your code: \
+         please report it, with the declaration of `",
     );
     message.push(cpp_name);
     message.push("`. To build in the meantime keep the type out of the bindings with block!(\"");
     message.push(cpp_name);
     message.push("\"); the functions which name it go with it.");
-    panic!("{}", message.as_str())
 }
 
 /// Text put together in a `const fn`, where there is no `format!`.
@@ -152,6 +188,25 @@ mod tests {
     )]
     fn the_message_says_what_to_do() {
         assert_size("ns::Thing", 2, 48);
+    }
+
+    #[test]
+    fn agreeing_offsets_pass() {
+        assert_offset("ns::Thing", "x", 4, 4);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the Rust type autocxx generated for `ns::Thing` puts its field for `x` at byte 4 and the C++ type puts the member at byte 1, by clang's measurement of the header. Rust reads and writes the fields of a type it holds by value where the Rust type puts them, so the two have to agree. This is a layout autocxx got wrong"
+    )]
+    fn a_misplaced_field_says_both_offsets() {
+        assert_offset("ns::Thing", "x", 4, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "keep the type out of the bindings with block!(\"ns::Thing\")")]
+    fn a_misplaced_field_says_what_to_do() {
+        assert_offset("ns::Thing", "x", 4, 1);
     }
 
     #[test]

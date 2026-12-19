@@ -558,6 +558,9 @@ impl<'a> BridgeConverter<'a> {
                         _ => None,
                     })
                     .collect();
+                // Both halves of each type's layout assertion, decided once.
+                let layout_assertions =
+                    layout_assertions::layout_assertions(&analyzed_apis, parse_callback_results);
                 let cpp = CppCodeGenerator::generate_cpp_code(
                     inclusions,
                     &analyzed_apis,
@@ -574,6 +577,7 @@ impl<'a> BridgeConverter<'a> {
                         namespace_spellings: &parse_observations.namespace_spellings,
                         parsed_cpp_names: &parse_observations.parsed_cpp_names,
                         initialized_variables: &initialized_variables,
+                        layout_assertions: &layout_assertions,
                     },
                 )
                 .map_err(ConvertError::Cpp)?;
@@ -591,6 +595,7 @@ impl<'a> BridgeConverter<'a> {
                         exception_classes: &exception_classes,
                         iterables: &iterables,
                         memberless_instantiations: &memberless_instantiations,
+                        layout_assertions: &layout_assertions,
                     },
                 );
                 Ok(CodegenResults {
@@ -654,6 +659,8 @@ pub struct CppCodegenInputs<'a> {
     /// The variables re-exported to Rust whose initializers clang evaluated:
     /// C++ defines one which is `inline` only where something uses it.
     pub(crate) initialized_variables: &'a HashSet<QualifiedName>,
+    /// See [`layout_assertions::layout_assertions`].
+    pub(crate) layout_assertions: &'a HashMap<QualifiedName, layout_assertions::LayoutAssertion>,
 }
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.
@@ -671,6 +678,8 @@ pub struct RsCodegenInputs<'a> {
     pub(crate) iterables: &'a iterables::Iterables,
     /// See [`analysis::tdef::memberless_instantiations`].
     pub(crate) memberless_instantiations: &'a HashMap<QualifiedName, QualifiedName>,
+    /// See [`layout_assertions::layout_assertions`].
+    pub(crate) layout_assertions: &'a HashMap<QualifiedName, layout_assertions::LayoutAssertion>,
 }
 
 /// The C++ name of each item in `apis` which C++ resolves from the global

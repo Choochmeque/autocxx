@@ -16,9 +16,10 @@ use crate::conversion::{
         fun::{FnPhase, PodAndDepAnalysis},
         pod::PodAnalysis,
     },
-    api::{Api, EnumUnderlying, TypeKind},
+    api::{Api, EnumUnderlying, StructDetails, TypeKind},
     apivec::ApiVec,
 };
+use crate::parse_callbacks::ParseCallbackResults;
 use crate::types::QualifiedName;
 
 /// What is to be asserted about one type's layout.
@@ -43,6 +44,19 @@ pub struct LayoutAssertion {
     /// For an enum, the underlying type the Rust type reads and writes values
     /// as, which C++'s `std::underlying_type` must match.
     pub(crate) enum_underlying: Option<EnumUnderlying>,
+    /// Where clang put each data member Rust reads and writes in place. See
+    /// [`field_placements`].
+    pub(crate) fields: Vec<FieldPlacement>,
+}
+
+/// Where clang put one data member of a by-value type.
+pub struct FieldPlacement {
+    /// The field of the generated struct which holds the member.
+    pub(crate) rust_name: String,
+    /// The member as C++ spells it.
+    pub(crate) cpp_name: String,
+    /// The member's offset in bytes from the start of the object.
+    pub(crate) offset: usize,
 }
 
 /// The types to write a layout assertion for, and which halves each gets.
@@ -86,7 +100,10 @@ pub struct LayoutAssertion {
 /// one is padded out to the size clang reported for the class, so the
 /// assertion is the check that the padding was computed right rather than a
 /// complaint that a stand-in is a stand-in.
-pub fn layout_assertions(apis: &ApiVec<FnPhase>) -> IndexMap<QualifiedName, LayoutAssertion> {
+pub fn layout_assertions(
+    apis: &ApiVec<FnPhase>,
+    parse_callback_results: &ParseCallbackResults,
+) -> IndexMap<QualifiedName, LayoutAssertion> {
     apis.iter()
         .filter_map(|api| match api {
             Api::Struct {
@@ -112,6 +129,11 @@ pub fn layout_assertions(apis: &ApiVec<FnPhase>) -> IndexMap<QualifiedName, Layo
                         assert_rust: !matches!(kind, TypeKind::Abstract),
                         assert_cpp: !in_anonymous_namespace,
                         enum_underlying: None,
+                        fields: if matches!(kind, TypeKind::Pod) {
+                            field_placements(&name.name, details, parse_callback_results)
+                        } else {
+                            Vec::new()
+                        },
                     },
                 )
             }),
@@ -124,10 +146,52 @@ pub fn layout_assertions(apis: &ApiVec<FnPhase>) -> IndexMap<QualifiedName, Layo
                         assert_rust: true,
                         assert_cpp: !name.name.is_in_anonymous_namespace(),
                         enum_underlying: Some(item.underlying),
+                        fields: Vec::new(),
                     },
                 )
             }),
             _ => None,
+        })
+        .collect()
+}
+
+/// The data members of a by-value type whose offset is to be asserted.
+///
+/// Only a by-value type's: Rust reads and writes its fields in place, so a
+/// field Rust puts somewhere other than C++ does is a wrong read or a write
+/// over a neighbour, with nothing to say so. Size and alignment can agree all
+/// the same: under `#pragma pack(1)`, `struct alignas(4) S { char c; int i; }`
+/// is 8 bytes aligned to 4 either way, with `i` at 1 in C++ and at 4 in Rust.
+/// Every other type's fields are reached through C++.
+///
+/// A member is asserted where clang gave it an offset and the generated struct
+/// has a field of its name. That leaves out a bitfield, which shares an
+/// allocation unit with its neighbours and has no field of its own, and an
+/// anonymous struct or union member, which bindgen names itself.
+fn field_placements(
+    name: &QualifiedName,
+    details: &StructDetails,
+    parse_callback_results: &ParseCallbackResults,
+) -> Vec<FieldPlacement> {
+    let Some(members) = parse_callback_results.data_members(name) else {
+        return Vec::new();
+    };
+    members
+        .iter()
+        .filter(|member| !member.is_bitfield)
+        .filter_map(|member| {
+            let rust_name = member.name.as_ref()?;
+            let offset = member.offset_bits.filter(|bits| bits % 8 == 0)? / 8;
+            details
+                .item
+                .fields
+                .iter()
+                .any(|field| field.ident.as_ref().is_some_and(|ident| ident == rust_name))
+                .then(|| FieldPlacement {
+                    rust_name: rust_name.clone(),
+                    cpp_name: member.cpp_name.clone().unwrap_or_else(|| rust_name.clone()),
+                    offset,
+                })
         })
         .collect()
 }

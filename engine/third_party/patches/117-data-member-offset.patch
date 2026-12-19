@@ -1,0 +1,56 @@
+Subject: Report where clang placed each data member
+
+`denote_data_member` says what a member is but not where it is. bindgen
+reads each member's offset from clang (`clang_Cursor_getOffsetOfField`) and
+uses it to pad the struct it writes, and with `--layout-tests` writes it into
+the bindings as an `offset_of!` assertion. That switch is one switch over the
+whole output, so a consumer which cannot use it - one which substitutes some
+types, say, and so cannot have bindgen's assertions on those - has no way to
+learn the numbers at all.
+
+The numbers are worth having because Rust's `repr(C)` rules and clang can
+disagree about where a field goes even when they agree about the struct's
+size and alignment. Under `#pragma pack(1)`, `struct alignas(4) S { char c;
+int i; }` measures 8 bytes aligned to 4, as it would unpacked, so the struct
+is written unpacked and `i` lands at offset 4 where C++ puts it at 1. An
+empty `[[no_unique_address]]` member takes no room in C++ and a byte in Rust.
+A field in the wrong place reads and writes the wrong bytes, silently.
+
+Report the offset in bits beside the facts the callback already carries, for
+bitfields as well, where it is the bitfield's own first bit. Purely additive:
+no generated code changes.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1226,6 +1226,21 @@ pub struct DataMemberInfo<'a> {
+     /// this does. `None` where the type is no specialization of a class
+     /// template, or where the template is declared other than in a namespace.
+     pub instantiated_template: Option<&'a str>,
++
++    /// Where clang placed the member, in bits from the start of the struct or
++    /// union, as `clang_Cursor_getOffsetOfField` measured it. For a bitfield
++    /// that is the bitfield's own first bit, not its allocation unit's.
++    ///
++    /// The generated struct puts each field where Rust's `repr(C)` rules put
++    /// it, and bindgen pads between fields to make the two agree. Where they
++    /// still disagree - an alignment attribute raising a packed class's
++    /// alignment back, an empty `[[no_unique_address]]` member - the field is
++    /// somewhere else and nothing in the bindings says so. A consumer can
++    /// compare this against `core::mem::offset_of!` on the generated field.
++    ///
++    /// `None` where clang gave no offset, which it does not for a member of a
++    /// class it could not lay out.
++    pub offset: Option<usize>,
+ }
+ 
+ /// What [`ParseCallbacks::denote_static_data_member`] reports about one static
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -8795,6 +8795,7 @@ pub(crate) mod utils {
+                         has_default_member_initializer: member
+                             .has_default_member_initializer(),
+                         instantiated_template: member.instantiated_template(),
++                        offset: member.offset(),
+                     },
+                 );
+             });

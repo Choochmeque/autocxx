@@ -14,6 +14,7 @@ mod implicit_move_test;
 mod inherited_members_test;
 mod instantiation_members_test;
 mod integration_test;
+mod layout_test;
 mod macro_constants_test;
 mod name_clashes_test;
 mod operators_test;
