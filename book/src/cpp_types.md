@@ -1289,14 +1289,12 @@ name the deriving class declares itself, or one a class between it and the base
 declares, since either hides the inherited member; a name two bases both
 declare, which C++ calls ambiguous rather than choosing; a base reached over
 anything but public inheritance, which is not a conversion a caller may make;
-a base reached by more than one path, which is more than one base subobject -
-`autocxx` declines these even where C++ would allow the conversion, as it does
-for a virtual base, because `bindgen` says which bases are virtual only for the
-class declaring them; a base whose C++ name `bindgen` never reported, which the
-cast could not write; and a name the base merges with a `using` declaration of
-its own, since `bindgen` does not say which members that brings in. Static
-members are not imported, a static call having no receiver to make it on, and
-neither are data members.
+a base reached by more than one path, which is more than one base subobject
+unless the paths meet at a virtual base, which C++ shares between them; a base
+whose C++ name `bindgen` never reported, which the cast could not write; and a
+name the base merges with a `using` declaration of its own, since `bindgen`
+does not say which members that brings in. Static members are not imported, a
+static call having no receiver to make it on, and neither are data members.
 
 A name the base overloads, with other member functions or with a member
 function template, is imported member by member. The call to each one
