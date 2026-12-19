@@ -349,13 +349,15 @@ match both, or `foo(X)` beside `foo(const X&)`. The C++ `autocxx` generates for
 it calls through a pointer typed with that declaration, which selects exactly
 that overload; a virtual member still dispatches to its override. A
 declaration is called by name where `autocxx` cannot write its type out
-exactly, where it has a calling convention other than the default and where
+exactly, where it is a member function declared `preserve_none` and where
 `consteval` or an attribute such as `pass_object_size` forbids taking the
 address of one of its name. So is a constructor, which has no address to select it by. Where such a
 call cannot tell two declarations apart, because the other takes the same
 parameters followed by ones with default arguments, as `T(uint32_t)` beside
 `T(uint32_t, uint32_t = 0)` does, the shorter one is left out with a note
 naming the other, which binds and is called with every argument written out.
+Where one takes by value a parameter the other takes by reference, as
+`T(X)` beside `T(const X&)` does, both are left out with a note.
 A default argument counts wherever the header gives it, as in C++: on the
 first declaration, on a later one or on the out-of-line definition of a
 member function.
@@ -475,6 +477,35 @@ its own in `generate!` is an error saying why. A Rust subclass cannot
 override a `consteval` virtual; a class declaring a pure one cannot be
 subclassed from Rust. A Rust subclass of a class with a `consteval` virtual is
 not exercised on MSVC. `constexpr` functions are bound like any other.
+
+## Calling conventions
+
+A function, method, constructor or operator declared with a calling convention
+other than the default one binds like any other. Rust calls C++ which
+`autocxx` generates and which calls the function by name, so the C++ compiler
+applies the convention. That covers the conventions Rust has no ABI for, such
+as `preserve_most`, `preserve_all`, `preserve_none`, `swiftcall`, `regcall`,
+`intel_ocl_bicc` and `aarch64_vector_pcs`, as well as those the Rust target
+lacks, such as `__vectorcall` or `sysv_abi` on Windows and `ms_abi` elsewhere.
+
+Where the generated C++ takes the function's address, to select one overload
+among several, it declares the pointer with the same convention, spelled for
+whichever of clang, GCC and MSVC builds it. clang declares no pointer to a
+member function with `preserve_none`, so such a member is called by name; one
+which only such a pointer could select among its overloads is left out with a
+note saying so.
+
+These are refused by design, with an error or note giving the reason:
+
+* `aarch64_sve_pcs` and `riscv_vector_cc`, which pass scalable vectors, a type
+  Rust has none of;
+* a convention libclang reports only as unexposed, which `autocxx` cannot
+  write in C++;
+* a variadic function, whatever its convention.
+
+A Rust subclass leaves a virtual function declared with a convention other
+than the default one to the class declaring it, saying why. It cannot
+subclass a class with such a pure virtual function.
 
 ## Conversion operators
 
