@@ -821,3 +821,103 @@ fn test_subclass_overrides_vectorcall_virtuals() {
 fn test_subclass_overrides_aarch64_vector_pcs_virtuals() {
     run_subclass(AARCH64_VECTOR_PCS_MACRO);
 }
+
+/// Members of a class template declared with a convention Rust lacks are
+/// called through pointers declared with it, on the instantiation and on a
+/// class deriving from it.
+#[test]
+fn test_class_template_members_with_a_convention_rust_lacks_are_called() {
+    let hdr = format!(
+        "{CLANG_ONLY_CONVENTION_MACRO}{}",
+        indoc! {"
+        #include <cstdint>
+        template <typename T> struct fx_T {
+            T w{};
+            int32_t FX_PM get(int32_t n) const { return n + 1; }
+            int32_t FX_PM over(int32_t n) const { return n; }
+            int32_t FX_PM over(int32_t n, int32_t m) const { return n + m; }
+            static int32_t FX_PM st(int32_t n) { return n * 2; }
+            bool FX_PM operator==(const fx_T&) const { return true; }
+        };
+        struct fx_D : fx_T<int32_t> {};
+    "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            use autocxx::prelude::*;
+            let d = ffi::fx_D::new().within_unique_ptr();
+            assert_eq!(d.get(1), 2);
+            assert_eq!(d.over(1), 1);
+            assert_eq!(d.over1(1, 2), 3);
+            assert_eq!(ffi::FxTI::st(2), 4);
+            assert_eq!(ffi::fx_D::st(3), 6);
+        },
+        quote! {
+            concrete!("fx_T<int32_t>", FxTI)
+            instantiable!("FxTI")
+            generate!("fx_D")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "BindingGenerationFailure".to_string()
+        ])),
+        None,
+    );
+}
+
+/// A pointer to a function or to a member function declared with a
+/// convention other than the default one is passed neither way: a method
+/// taking or returning one is left out, saying why.
+#[test]
+fn test_pointers_to_functions_with_a_convention_are_refused() {
+    for (attribute, why) in [
+        (
+            "preserve_most",
+            "a pointer to a function or member function declared with a calling convention Rust has no ABI for",
+        ),
+        ("ms_abi", "all with the default calling convention"),
+    ] {
+        let hdr = format!(
+            "typedef unsigned (__attribute__(({attribute})) *fx_fp)(unsigned);\n\
+             struct fx_C {{ unsigned m(unsigned n) const {{ return n; }} }};\n\
+             typedef unsigned (__attribute__(({attribute})) fx_C::*fx_mp)(unsigned) const;\n\
+             struct fx_Z {{\n\
+                 unsigned take(fx_fp f) {{ return f(1); }}\n\
+                 fx_fp give() {{ return nullptr; }}\n\
+                 unsigned take_mp(fx_mp) {{ return 0; }}\n\
+                 unsigned plain() {{ return 0; }}\n\
+             }};"
+        );
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            directives_from_lists(&["fx_Z"], &[], None),
+            make_bindgen_only_clang_arg_adder(&["--target=x86_64-unknown-linux-gnu"]),
+            Some(make_checks_without_building(vec![make_string_finder(vec![
+                "fn take (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "fn give (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "fn take_mp (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                why.to_string(),
+                "fn plain (".to_string(),
+            ])])),
+            None,
+        );
+    }
+}
+
+/// clang has no `__clrcall`, the convention of code compiled for the .NET
+/// runtime, so a header declaring a function with it does not parse.
+#[test]
+fn test_clrcall_is_refused_by_clang() {
+    run_test_expect_fail_with_error_modified(
+        "",
+        "int __clrcall fx_clr(int n) { return n; }",
+        quote! {},
+        directives_from_lists(&["fx_clr"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["--target=x86_64-pc-windows-msvc"]),
+        "expected ';' after top level declarator",
+    );
+}
