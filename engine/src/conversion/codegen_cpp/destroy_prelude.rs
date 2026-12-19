@@ -8,7 +8,7 @@
 
 use indoc::indoc;
 
-use super::silence_deprecation;
+use super::silence_availability;
 
 /// Runs the destructor of the object a pointer points to, without the caller
 /// spelling the type's name.
@@ -26,11 +26,11 @@ use super::silence_deprecation;
 ///
 /// A deprecated destructor is called from here rather than from the wrapper,
 /// so the deprecation the wrapper is silenced for is reported here: it is
-/// silenced here too. See `silence_deprecation`.
+/// silenced here too. See `silence_availability`.
 pub(super) fn destroy_prelude() -> String {
     format!(
         "#ifndef AUTOCXX_DESTROY_PRELUDE\n#define AUTOCXX_DESTROY_PRELUDE\n{}\n#endif // AUTOCXX_DESTROY_PRELUDE\n",
-        silence_deprecation(
+        silence_availability(
             &indoc! {"
                 struct autocxx_destroyer {
                   template <typename T> static void destroy(T* ptr) { ptr->T::~T(); }

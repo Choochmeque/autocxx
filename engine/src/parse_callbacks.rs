@@ -8,7 +8,7 @@
 
 use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 
-use crate::attributes::AttributeFacts;
+use crate::attributes::{AttributeFacts, MacroReplacements};
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::{
     ConversionTarget, CppRefQualifier, FunctionFacts, ObjectParameter, SpecialName,
@@ -787,6 +787,7 @@ struct ReportedInstantiation {
 /// information when it actually has it.
 pub struct UnindexedParseCallbackResults {
     original_names: HashMap<DiscoveredItemId, CppOriginalName>,
+    macros: MacroReplacements,
     virtuals: HashMap<DiscoveredItemId, Virtualness>,
     root_mod: Option<DiscoveredItemId>,
     visibility: HashMap<DiscoveredItemId, Visibility>,
@@ -2217,6 +2218,11 @@ impl ParseCallbackResults {
         (!directives.is_empty()).then_some(UsingBehindName::Directive(directives))
     }
 
+    /// The macros the translation unit defines.
+    pub(crate) const fn macros(&self) -> &MacroReplacements {
+        &self.results.macros
+    }
+
     /// The types bindgen reported any base class for at all.
     pub(crate) fn types_with_bases(&self) -> impl Iterator<Item = &QualifiedName> {
         self.bases
@@ -2297,7 +2303,36 @@ fn assignment_operator_key(bindgen_name: &str) -> String {
 impl UnwindSafe for AutocxxParseCallbacks {}
 
 impl ParseCallbacks for AutocxxParseCallbacks {
+    fn func_macro(&self, name: &str, value: &[&[u8]]) {
+        // `name` is the macro's name with its parameter list, `F(a,b)`.
+        let (name, parameters) = name.split_once('(').unwrap_or((name, ""));
+        let parameters: Vec<&str> = parameters
+            .trim_end_matches(')')
+            .split(',')
+            .map(str::trim)
+            .filter(|parameter| !parameter.is_empty())
+            .collect();
+        let replacement: Vec<String> = value
+            .iter()
+            .map(|token| String::from_utf8_lossy(token).into_owned())
+            .collect();
+        self.results.borrow_mut().macros.note(
+            name,
+            Some(&parameters),
+            replacement.iter().map(String::as_str),
+        );
+    }
+
     fn modify_macro(&self, name: &str, tokens: &mut Vec<Token>) {
+        let replacement: Vec<String> = tokens
+            .iter()
+            .filter(|token| token.kind != TokenKind::Comment)
+            .map(|token| String::from_utf8_lossy(&token.raw).into_owned())
+            .collect();
+        self.results
+            .borrow_mut()
+            .macros
+            .note(name, None, replacement.iter().map(String::as_str));
         if let Some((index, spelling)) = literal_beyond_i64(tokens) {
             if let Some(literal) = tokens.get_mut(index) {
                 literal.raw = spelling.into_bytes().into_boxed_slice();

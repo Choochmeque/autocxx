@@ -45,7 +45,7 @@ use autocxx_parser::{
     RETURNS_BORROW_FROM,
 };
 pub use codegen_cpp::CppCodeGenerator;
-pub(crate) use codegen_cpp::{define_generated_source, silence_deprecation};
+pub(crate) use codegen_cpp::{define_generated_source, silence_availability};
 pub use convert_error::ConvertError;
 use convert_error::{ConvertErrorFromCpp, ConvertErrorWithContext, ErrorContext};
 pub(crate) use cpp_name::CppName;

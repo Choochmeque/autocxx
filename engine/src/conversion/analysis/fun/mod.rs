@@ -5635,6 +5635,42 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(refusal) = fun.facts.attributes.refusal() {
             set_ignore_reason(ConvertErrorFromCpp::RefusedByAttribute(refusal));
         }
+        // As C++ spells them, which is how the condition names them; both
+        // spellings where bindgen renamed one for Rust.
+        let parameters: Vec<String> = fun
+            .inputs
+            .iter()
+            .filter_map(|input| match &input.0 {
+                syn::FnArg::Typed(typed) => match &*typed.pat {
+                    syn::Pat::Ident(ident) => Some(ident.ident.to_string()),
+                    _ => None,
+                },
+                syn::FnArg::Receiver(_) => None,
+            })
+            .chain(fun.facts.cpp_param_names.iter().flatten().cloned())
+            .collect();
+        // The second argument is the message, a string literal.
+        let message = |condition: &crate::attributes::Attribute| {
+            condition
+                .arguments
+                .get(1)
+                .map(|message| format!(" ({message})"))
+                .unwrap_or_default()
+        };
+        if let Some(condition) = fun.facts.attributes.condition_on_arguments(&parameters) {
+            set_ignore_reason(ConvertErrorFromCpp::ConditionOnArguments(message(
+                condition,
+            )));
+        } else if let Some((condition, name)) = fun
+            .facts
+            .attributes
+            .condition_through_macro(self.parse_callback_results.macros(), &parameters)
+        {
+            set_ignore_reason(ConvertErrorFromCpp::ConditionThroughMacro(
+                name.to_string(),
+                message(condition),
+            ));
+        }
         // A call by name passing nothing, which needs no object either, is a
         // constant expression; any other call of an immediate function is not.
         if fun.facts.is_consteval
@@ -6520,6 +6556,8 @@ impl<'a> FnAnalyzer<'a> {
             // against. Our wrapper is in a file which includes the header, so
             // it calls that file's own copy.
             _ if fun.facts.has_internal_linkage() => true,
+            // An attribute may forbid taking the address cxx would take.
+            _ if fun.facts.attributes.needs_wrapper() => true,
             // The Rust wrapper returning `!` takes the method's name, so the
             // bridge declaration it calls needs another, which a C++ wrapper
             // has.

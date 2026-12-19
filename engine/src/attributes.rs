@@ -16,8 +16,9 @@
 use crate::types::QualifiedName;
 use crate::vendored_bindgen::callbacks;
 use indexmap::map::IndexMap as HashMap;
+use indexmap::set::IndexSet as HashSet;
 use syn::parse_quote;
-use Action::{Carry, Ignore, Refuse};
+use Action::{Carry, Ignore, Refuse, Wrapper};
 
 /// Whether C++ lets a declaration be named.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -62,6 +63,98 @@ pub struct Attribute {
     pub message: Option<String>,
 }
 
+/// The macros of a translation unit, as far as the condition of an
+/// `enable_if` may be spelled through them.
+#[derive(Debug, Default, Clone)]
+pub struct MacroReplacements {
+    /// The identifiers of each macro's replacements other than its own
+    /// parameters, by the macro's name, over every definition of it.
+    identifiers: HashMap<String, HashSet<String>>,
+    /// The macros a replacement of which pastes tokens, which may form any
+    /// name.
+    pasting: HashSet<String>,
+    /// The parameters of each function-like macro whose replacement writes
+    /// `enable_if`: the condition of an attribute such a macro writes is
+    /// read as the macro spells it, so a parameter stands for an argument
+    /// of the macro which may be anything.
+    enable_if_parameters: HashSet<String>,
+}
+
+impl MacroReplacements {
+    /// Note a definition of the macro `name`, whose replacement's tokens are
+    /// `replacement`. `parameters` are those of a function-like macro as
+    /// written, `...` or `c...` for a variadic one.
+    pub fn note<'a>(
+        &mut self,
+        name: &str,
+        parameters: Option<&[&str]>,
+        replacement: impl IntoIterator<Item = &'a str>,
+    ) {
+        let parameters: Vec<&str> = parameters
+            .unwrap_or_default()
+            .iter()
+            .map(|parameter| match parameter.strip_suffix("...") {
+                Some("") => "__VA_ARGS__",
+                Some(named) => named,
+                None => parameter,
+            })
+            .collect();
+        let replacement: HashSet<&str> = replacement.into_iter().collect();
+        if replacement.contains("##") {
+            self.pasting.insert(name.to_owned());
+        }
+        if replacement
+            .iter()
+            .any(|token| matches!(*token, "enable_if" | "__enable_if__"))
+        {
+            self.enable_if_parameters
+                .extend(parameters.iter().map(|parameter| (*parameter).to_owned()));
+        }
+        self.identifiers.entry(name.to_owned()).or_default().extend(
+            replacement
+                .into_iter()
+                .filter(|token| {
+                    token.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                        && !parameters.contains(token)
+                })
+                .map(str::to_owned),
+        );
+    }
+
+    /// Whether `word` of a condition may stand for one of `parameters`: a
+    /// parameter of a macro writing `enable_if`, which the condition's text
+    /// cannot tell from another name, or a macro whose replacement, expanded,
+    /// names one of either or pastes tokens.
+    #[must_use]
+    pub fn may_name(&self, word: &str, parameters: &[String]) -> bool {
+        if self.enable_if_parameters.contains(word) {
+            return true;
+        }
+        let mut seen = HashSet::new();
+        let mut pending = vec![word];
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name) {
+                continue;
+            }
+            if self.pasting.contains(name) {
+                return true;
+            }
+            let Some(identifiers) = self.identifiers.get(name) else {
+                continue;
+            };
+            for identifier in identifiers {
+                if self.enable_if_parameters.contains(identifier)
+                    || parameters.iter().any(|parameter| parameter == identifier)
+                {
+                    return true;
+                }
+                pending.push(identifier);
+            }
+        }
+        false
+    }
+}
+
 /// What C++ wrote on one declaration: whether it may be named, and the
 /// attributes on it and its parameters, over all its declarations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -79,6 +172,9 @@ pub enum Action {
     Carry,
     /// The declaration is not bound, and a note says why.
     Refuse,
+    /// A function carrying it is called through a C++ wrapper, which names
+    /// it, rather than through its address.
+    Wrapper,
 }
 
 /// One row of [`POLICY`].
@@ -107,7 +203,13 @@ const fn row(name: &'static str, action: Action, address_safe: bool) -> Rule {
 /// attribute not listed is [`UNKNOWN`].
 #[rustfmt::skip]
 pub const POLICY: &[Rule] = &[
+    row("abi_tag", Ignore, false),
     row("always_inline", Ignore, true),
+    row("annotate", Ignore, false),
+    // Read from the declaration's availability. One introduced after the
+    // deployment target is named in generated C++ which silences clang's
+    // warning about its unguarded use.
+    row("availability", Ignore, false),
     row("cold", Ignore, true),
     row("const", Ignore, true),
     // `#[deprecated]` with C++'s message on the binding of every kind of
@@ -116,16 +218,29 @@ pub const POLICY: &[Rule] = &[
     // enclosing namespace. Naming the function warns, so its address is not
     // taken.
     row("deprecated", Carry, false),
+    // A wrapper's call passes its arguments on, which no condition on their
+    // values can be checked against.
+    row("diagnose_if", Ignore, false),
     row("dllexport", Ignore, true),
     row("dllimport", Ignore, true),
+    // Taking the address of a member function with a condition is an error.
+    // One whose condition names a parameter is refused instead: C++ may call
+    // it only with constant arguments meeting the condition, and no argument
+    // from Rust is constant.
+    row("enable_if", Wrapper, false),
+    row("exclude_from_explicit_instantiation", Ignore, false),
     // Read from bindgen's own report of `final`.
     row("final", Ignore, true),
     row("flatten", Ignore, true),
     row("format", Ignore, true),
     row("hot", Ignore, true),
+    row("internal_linkage", Ignore, false),
     row("malloc", Ignore, true),
     row("maybe_unused", Ignore, true),
+    row("no_sanitize", Ignore, false),
+    row("nodebug", Ignore, false),
     row("nodiscard", Ignore, true),
+    row("noescape", Ignore, false),
     row("noinline", Ignore, true),
     // A pointer parameter stays a raw pointer, which Rust lets be null
     // whatever C++ promises.
@@ -139,11 +254,20 @@ pub const POLICY: &[Rule] = &[
     // function `nothrow` marks in either spelling: a subclass's override of
     // one is `noexcept`.
     row("nothrow", Ignore, true),
+    // An overloaded one's address names no single function.
+    row("overloadable", Wrapper, false),
     // Read from bindgen's own report of virtual functions.
     row("override", Ignore, true),
+    // Taking the address of a function with such a parameter is an error.
+    row("pass_object_size", Wrapper, false),
     row("pure", Ignore, true),
+    row("reinitializes", Ignore, false),
     // The result stays a raw pointer: Rust cannot check C++'s promise.
     row("returns_nonnull", Ignore, true),
+    // A class passed by value already goes through C++, which constructs and
+    // destroys it, so its register-passing convention is C++'s alone; one in
+    // a function type's signature is refused as any class by value is there.
+    row("trivial_abi", Ignore, false),
     // Naming the declaration is an error, so there is nothing to bind. Read
     // from the declaration's availability, which also sees an `availability`
     // attribute making it unavailable for the target, and a macro's spelling.
@@ -156,9 +280,9 @@ pub const POLICY: &[Rule] = &[
 ];
 
 /// What autocxx does about an attribute [`POLICY`] does not list: it is
-/// recorded and changes nothing, except that a function carrying one is not
-/// taken to allow its address to be taken.
-pub const UNKNOWN: Rule = row("", Ignore, false);
+/// recorded, and a function carrying one is called through a wrapper rather
+/// than taken to allow its address to be taken.
+pub const UNKNOWN: Rule = row("", Wrapper, false);
 
 /// The row of [`POLICY`] for `name`, or [`UNKNOWN`].
 #[must_use]
@@ -285,6 +409,50 @@ impl AttributeFacts {
             Availability::Deprecated { message: None } => Some(parse_quote! { #[deprecated] }),
             Availability::Available | Availability::Unavailable { .. } => None,
         }
+    }
+
+    /// Whether the function these are the facts of is called through a C++
+    /// wrapper, which names it, for an attribute on it or its parameters.
+    #[must_use]
+    pub fn needs_wrapper(&self) -> bool {
+        self.attributes
+            .iter()
+            .any(|attribute| rule(&attribute.name).action == Wrapper)
+    }
+
+    /// The `enable_if` whose condition names one of `parameters`, the names
+    /// of the function's parameters, where one does.
+    #[must_use]
+    pub fn condition_on_arguments(&self, parameters: &[String]) -> Option<&Attribute> {
+        self.enable_if_naming(|word| parameters.iter().any(|parameter| parameter == word))
+            .map(|(attribute, _)| attribute)
+    }
+
+    /// The `enable_if` whose condition may name one of `parameters` through
+    /// a macro, and the macro's name or parameter, where one may. Its
+    /// condition is read as written, so a macro could stand for a parameter
+    /// of the function which no word of it names.
+    #[must_use]
+    pub fn condition_through_macro<'a>(
+        &'a self,
+        macros: &MacroReplacements,
+        parameters: &[String],
+    ) -> Option<(&'a Attribute, &'a str)> {
+        self.enable_if_naming(|word| macros.may_name(word, parameters))
+    }
+
+    /// The `enable_if` a word of whose condition `names` picks, with the word.
+    fn enable_if_naming(&self, names: impl Fn(&str) -> bool) -> Option<(&Attribute, &str)> {
+        self.attributes
+            .iter()
+            .filter(|attribute| attribute.name == "enable_if")
+            .find_map(|attribute| {
+                let condition = attribute.arguments.first()?;
+                condition
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .find(|word| names(word))
+                    .map(|word| (attribute, word))
+            })
     }
 
     /// Whether C++ lets the function these are the facts of have its address
