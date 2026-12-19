@@ -175,6 +175,12 @@ pub enum WhyNoSpecialMember {
     /// `moveit`'s `CopyNew` copies from a `&self`, and this constructor wants
     /// a mutable lvalue.
     ImplicitCopyConstructorIsNonConst { dependency: String },
+    /// cl.exe compiles the generated C++ and the class holds the named base
+    /// both as a virtual base and as a base subobject of its own. cl's copy
+    /// and move constructors, implicit or `= default`, initialize the virtual
+    /// base from the source converted to it, which the second subobject makes
+    /// ambiguous (C2594).
+    VirtualBaseHeldTwiceOnMsvc { base: String },
 }
 
 impl WhyNoSpecialMember {
@@ -273,6 +279,14 @@ impl WhyNoSpecialMember {
                  constructor accepting a const source - and a constructor which copies from a \
                  mutable lvalue is not something autocxx can synthesize or expose as CopyNew. \
                  A copy constructor written out in the C++ source is still available."
+            ),
+            Self::VirtualBaseHeldTwiceOnMsvc { base } => format!(
+                "autocxx has not given this type a {member}, because the class holds `{base}` \
+                 both as a virtual base and as a base subobject of its own, and the MSVC \
+                 compiler rejects the {member} it writes for such a class: it converts the \
+                 source to `{base}`, which is ambiguous (error C2594). Clang and GCC accept it, \
+                 so this applies only where the target is MSVC. A {member} written out in the \
+                 C++ source, not as `= default`, is still available."
             ),
         }
     }
@@ -605,9 +619,15 @@ const fn is_move_constructible(
 /// would need to output a `FnAnalysisBody`. By running it as part of this phase
 /// we can simply generate the sort of thing bindgen generates, then ask
 /// the existing code in this phase to figure out what to do with it.
+///
+/// `virtual_bases_held_twice` gives, for each class whose copy and move
+/// constructors cl.exe rejects unless written out, the base which costs them:
+/// see [`WhyNoSpecialMember::VirtualBaseHeldTwiceOnMsvc`]. Empty for any other
+/// compiler.
 pub(super) fn find_constructors_present(
     apis: &ApiVec<FnPrePhase1>,
     instantiable_concrete_types: &HashSet<QualifiedName>,
+    virtual_bases_held_twice: &HashMap<QualifiedName, QualifiedName>,
 ) -> HashMap<QualifiedName, ItemsFound> {
     let ExplicitItems {
         explicits,
@@ -1096,6 +1116,11 @@ pub(super) fn find_constructors_present(
                 )
                 .next()
                 .map(|field| WhyNoSpecialMember::ConstField { field });
+            let virtual_base_held_twice = virtual_bases_held_twice.get(&name.name).map(|base| {
+                WhyNoSpecialMember::VirtualBaseHeldTwiceOnMsvc {
+                    base: base.to_cpp_name(),
+                }
+            });
 
             // Check that all the bases and field types are known first. This combined with
             // iterating via [`depth_first`] means we can safely search in `items_found` for all of
@@ -1416,6 +1441,8 @@ pub(super) fn find_constructors_present(
                             && find_explicit(ExplicitKind::MoveAssignmentOperator).is_some()
                         {
                             Some(WhyNoSpecialMember::MoveAssignmentDeclared)
+                        } else if let Some(held_twice) = virtual_base_held_twice.clone() {
+                            Some(held_twice)
                         } else {
                             first_dependency_lacking(&bases_items_found, |items_found| {
                                 [
@@ -1555,26 +1582,30 @@ pub(super) fn find_constructors_present(
                             (const_copy_constructor, None)
                         }
                     } else if have_defaulted {
-                        let blocker = first_dependency_lacking(&bases_items_found, |items_found| {
-                            [
-                                (
-                                    SpecialMemberKind::Destructor,
-                                    items_found.destructor.callable_subclass(),
-                                ),
-                                (
-                                    SpecialMemberKind::MoveConstructor,
-                                    items_found.move_constructor.callable_subclass(),
-                                ),
-                            ]
-                        })
-                        .or_else(|| {
-                            first_dependency_lacking(&fields_items_found, |items_found| {
-                                [(
-                                    SpecialMemberKind::MoveConstructor,
-                                    items_found.move_constructor.callable_any(),
-                                )]
+                        let blocker = virtual_base_held_twice
+                            .clone()
+                            .or_else(|| {
+                                first_dependency_lacking(&bases_items_found, |items_found| {
+                                    [
+                                        (
+                                            SpecialMemberKind::Destructor,
+                                            items_found.destructor.callable_subclass(),
+                                        ),
+                                        (
+                                            SpecialMemberKind::MoveConstructor,
+                                            items_found.move_constructor.callable_subclass(),
+                                        ),
+                                    ]
+                                })
                             })
-                        });
+                            .or_else(|| {
+                                first_dependency_lacking(&fields_items_found, |items_found| {
+                                    [(
+                                        SpecialMemberKind::MoveConstructor,
+                                        items_found.move_constructor.callable_any(),
+                                    )]
+                                })
+                            });
                         blocker.map_or_else(
                             || (found_as_declared(explicit), None),
                             |blocker| (SpecialMemberFound::NotPresent, Some(blocker)),
@@ -1780,6 +1811,9 @@ pub(super) fn discard_deleted_defaulted_members(
                             ConvertErrorFromCpp::DefaultedBesideInstantiationBase(
                                 describe_instantiation_bases(spelled),
                             )
+                        }
+                        Some(WhyNoSpecialMember::VirtualBaseHeldTwiceOnMsvc { base }) => {
+                            ConvertErrorFromCpp::DefaultedRejectedByMsvc(base.clone())
                         }
                         _ => ConvertErrorFromCpp::DefaultedButDeleted,
                     };

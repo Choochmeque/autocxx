@@ -827,6 +827,8 @@ pub struct FnAnalyzer<'a> {
     /// name a type which does not exist.
     operators: HashMap<QualifiedName, ReportedOperators>,
     force_wrapper_generation: bool,
+    /// See [`BuildFacts::msvc_target`].
+    msvc_target: bool,
     parse_callback_results: &'a ParseCallbackResults,
     /// How many functions bindgen declared under each name, in each
     /// namespace and class.
@@ -901,6 +903,15 @@ struct BesideOwnMembers {
     notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
 }
 
+/// What the analysis is told about the build rather than the headers.
+pub struct BuildFacts {
+    /// Whether every function is given a C++ wrapper, needed or not.
+    pub(crate) force_wrapper_generation: bool,
+    /// Whether the generated C++ is for an MSVC target. See
+    /// [`crate::clang_target::generated_code_targets_msvc`].
+    pub(crate) msvc_target: bool,
+}
+
 /// What the bindgen mod says of callbacks beyond the functions which take or
 /// return them.
 pub struct CallbackFacts {
@@ -945,9 +956,13 @@ impl<'a> FnAnalyzer<'a> {
         config: &'a IncludeCppConfig,
         parse_callback_results: &'a ParseCallbackResults,
         concrete_names: &'a ConcreteNames,
-        force_wrapper_generation: bool,
+        build: BuildFacts,
         callbacks: CallbackFacts,
     ) -> ApiVec<FnPrePhase3> {
+        let BuildFacts {
+            force_wrapper_generation,
+            msvc_target,
+        } = build;
         let CallbackFacts {
             named_function_types: function_type_directives,
             pod_function_pointer_fields,
@@ -1070,6 +1085,7 @@ impl<'a> FnAnalyzer<'a> {
             ),
             operators: Self::build_operators(&apis, parse_callback_results),
             force_wrapper_generation,
+            msvc_target,
             parse_callback_results,
             operator_rust_names: HashMap::new(),
             withheld_operators: HashSet::new(),
@@ -9200,7 +9216,16 @@ impl<'a> FnAnalyzer<'a> {
     /// Also fills out the [`PodAndConstructorAnalysis::constructors`] fields with information useful
     /// for further analysis phases.
     fn add_constructors_present(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase2> {
-        let all_items_found = find_constructors_present(&apis, &self.instantiable_concrete_types);
+        let virtual_bases_held_twice = if self.msvc_target {
+            virtual_bases_held_twice(&self.ancestry)
+        } else {
+            HashMap::new()
+        };
+        let all_items_found = find_constructors_present(
+            &apis,
+            &self.instantiable_concrete_types,
+            &virtual_bases_held_twice,
+        );
         let (apis, ambiguous_super_calls) =
             refuse_ambiguous_overloads(apis, &all_items_found, &self.super_helpers);
         self.ambiguous_super_calls = ambiguous_super_calls;
@@ -9535,12 +9560,25 @@ fn ancestor_subobjects(
     ancestor: &QualifiedName,
     inheritance: Inheritance,
 ) -> Option<usize> {
+    let (count, complete) = known_ancestor_subobjects(ancestry, derived, ancestor, inheritance);
+    complete.then_some(count)
+}
+
+/// As [`ancestor_subobjects`], counting only the subobjects reached through
+/// bases bindgen named, and whether those are all there are: the count is a
+/// lower bound where a class on the way has a base it could not name.
+fn known_ancestor_subobjects(
+    ancestry: &HashMap<QualifiedName, Ancestry>,
+    derived: &QualifiedName,
+    ancestor: &QualifiedName,
+    inheritance: Inheritance,
+) -> (usize, bool) {
     /// A base subobject: the base inherited virtually which it is or sits in,
     /// or else `derived`, then the bases inherited non-virtually down to it.
     type Subobject = Vec<QualifiedName>;
 
     /// Gathers the `ancestor` subobjects at or above `here`, stopping at two;
-    /// `false` where one cannot be counted.
+    /// `false` where a class on the way has a base bindgen could not name.
     // C++ forbids an inheritance cycle, but this graph is what bindgen
     // reported rather than the compiler's own, so bound the walk by the number
     // of classes there are: no path can be longer than that.
@@ -9556,9 +9594,7 @@ fn ancestor_subobjects(
         let Some(here) = ancestry.get(class).filter(|_| depth > 0) else {
             return true;
         };
-        if here.has_unnamed_base {
-            return false;
-        }
+        let mut complete = !here.has_unnamed_base;
         for base in here.bases(inheritance) {
             if found.len() > 1 {
                 break;
@@ -9571,29 +9607,60 @@ fn ancestor_subobjects(
             through.push(base.clone());
             if base == ancestor {
                 found.insert(through);
-            } else if !walk(
-                ancestry,
-                (base, &through),
-                ancestor,
-                inheritance,
-                depth - 1,
-                found,
-            ) {
-                return false;
+            } else {
+                complete &= walk(
+                    ancestry,
+                    (base, &through),
+                    ancestor,
+                    inheritance,
+                    depth - 1,
+                    found,
+                );
             }
         }
-        true
+        complete
     }
     let mut found = HashSet::new();
-    walk(
+    let complete = walk(
         ancestry,
         (derived, &vec![derived.clone()]),
         ancestor,
         inheritance,
         ancestry.len(),
         &mut found,
-    )
-    .then_some(found.len())
+    );
+    (found.len(), complete)
+}
+
+/// For each class holding a base both as a virtual base and as a base
+/// subobject of its own, one such base.
+///
+/// A class declaring or inheriting a virtual base holds the one subobject of
+/// it every virtual path shares; a non-virtual path to it is a second. Only
+/// the paths through bases bindgen named are counted: a second subobject
+/// inside a class template instantiation is not seen.
+fn virtual_bases_held_twice(
+    ancestry: &HashMap<QualifiedName, Ancestry>,
+) -> HashMap<QualifiedName, QualifiedName> {
+    let declaring_virtual_bases: Vec<(&QualifiedName, &Ancestry)> = ancestry
+        .iter()
+        .filter(|(_, here)| !here.virtual_bases.is_empty())
+        .collect();
+    ancestry
+        .keys()
+        .filter_map(|class| {
+            declaring_virtual_bases
+                .iter()
+                .filter(|(declarer, _)| {
+                    *declarer == class || reached_at_all(ancestry, class, declarer)
+                })
+                .flat_map(|(_, here)| &here.virtual_bases)
+                .find(|base| {
+                    known_ancestor_subobjects(ancestry, class, base, Inheritance::Any).0 > 1
+                })
+                .map(|base| (class.clone(), base.clone()))
+        })
+        .collect()
 }
 
 /// What C++ member name lookup finds for one name in one class.

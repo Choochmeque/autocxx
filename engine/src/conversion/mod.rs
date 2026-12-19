@@ -33,7 +33,7 @@ mod utilities;
 pub use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::ClassKey;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
-use analysis::fun::{CallbackFacts, FnAnalyzer, OverrideInheritedGrant};
+use analysis::fun::{BuildFacts, CallbackFacts, FnAnalyzer, OverrideInheritedGrant};
 pub use api::ConversionTarget;
 use autocxx_parser::{
     name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, MOVABLE,
@@ -117,6 +117,9 @@ pub struct BridgeConverter<'a> {
     parse_cplusplus: Option<u32>,
     /// See [`crate::layout_rules`].
     layout_rules: Option<LayoutRules>,
+    /// Whether the generated C++ is for an MSVC target. See
+    /// [`crate::clang_target::generated_code_targets_msvc`].
+    msvc_target: bool,
 }
 
 /// C++ and Rust code generation output.
@@ -135,6 +138,7 @@ impl<'a> BridgeConverter<'a> {
         config: &'a IncludeCppConfig,
         wchar_t_size: u32,
         parse_cplusplus: Option<u32>,
+        msvc_target: bool,
     ) -> Self {
         Self {
             include_list,
@@ -142,6 +146,7 @@ impl<'a> BridgeConverter<'a> {
             wchar_t_size,
             parse_cplusplus,
             layout_rules: None,
+            msvc_target,
         }
     }
 
@@ -393,7 +398,10 @@ impl<'a> BridgeConverter<'a> {
                     self.config,
                     parse_callback_results,
                     &concrete_names,
-                    codegen_options.force_wrapper_gen,
+                    BuildFacts {
+                        force_wrapper_generation: codegen_options.force_wrapper_gen,
+                        msvc_target: self.msvc_target,
+                    },
                     CallbackFacts {
                         named_function_types,
                         pod_function_pointer_fields,

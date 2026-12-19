@@ -1219,6 +1219,14 @@ documentation stub says why. Clang's
 [-Wdefaulted-function-deleted](https://clang.llvm.org/docs/DiagnosticsReference.html#wdefaulted-function-deleted)
 flag (enabled by default) warns about such declarations too.
 
+Where the target is MSVC, a class holding a base both as a virtual base and as
+a base subobject of its own (`struct D : B, C {}` with `B : virtual A` and
+`C : A`) gets no copy or move constructor unless it writes one out, not as
+`= default`. The MSVC compiler rejects the ones it writes for such a class
+(error C2594) where clang and GCC accept them. The class's documentation says
+so. A class deriving from one or holding one by value loses the copy and move
+constructors C++ would write for it too.
+
 A member whose type bindgen cannot represent is one `autocxx` cannot see
 inside. Which types those are depends on the standard library: with libc++
 they include `std::istringstream` and `std::atomic<int>`. An instantiation of a
