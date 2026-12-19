@@ -13,7 +13,7 @@ tells a consumer which functions have no symbol to link against.
 
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -7264,13 +7264,7 @@
+@@ -7334,13 +7334,7 @@
              panic!("Signature kind is not a Function: {signature:?}")
          };
  
