@@ -24,7 +24,7 @@ use super::{
 use crate::{
     conversion::{
         analysis::{
-            depth_first::fields_and_bases_first,
+            depth_first::{fields_and_bases_first, HasFieldsAndBases},
             fun::{ReceiverMutability, UnoverridablePureVirtual},
             tdef::{resolve_typedefs, typedef_targets},
         },
@@ -332,6 +332,45 @@ fn unique_ptr_payload(path: &syn::TypePath) -> Option<QualifiedName> {
     })
 }
 
+/// An API with the bases it names also named as the classes they resolve to
+/// through typedefs, for [`fields_and_bases_first`]: a typedef has no
+/// dependencies of its own, so a class whose base is named through one
+/// generated before the base would otherwise not wait for the base.
+#[derive(Debug)]
+struct ResolvedBases<'a> {
+    api: &'a Api<FnPrePhase3>,
+    deps: Vec<QualifiedName>,
+}
+
+impl<'a> ResolvedBases<'a> {
+    fn new(
+        api: &'a Api<FnPrePhase3>,
+        typedef_targets: &HashMap<QualifiedName, QualifiedName>,
+    ) -> Self {
+        let bases = match api {
+            Api::Struct { analysis, .. } => analysis
+                .pod
+                .bases
+                .iter()
+                .map(|base| resolve_typedefs(typedef_targets, base))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let deps = api.field_and_base_deps().cloned().chain(bases).collect();
+        Self { api, deps }
+    }
+}
+
+impl HasFieldsAndBases for ResolvedBases<'_> {
+    fn name(&self) -> &QualifiedName {
+        self.api.name()
+    }
+
+    fn field_and_base_deps(&self) -> Box<dyn Iterator<Item = &QualifiedName> + '_> {
+        Box::new(self.deps.iter())
+    }
+}
+
 /// Spot types with pure virtual functions and mark them abstract.
 pub fn mark_types_abstract(
     apis: ApiVec<FnPrePhase3>,
@@ -485,12 +524,9 @@ pub fn mark_types_abstract(
     // declares one of its own, and however many classes down the chain the
     // `virtual` was written.
     //
-    // Run to a fixed point rather than in one pass over
-    // `fields_and_bases_first`. That order is taken from the base names as
-    // bindgen reported them, and a base named through a typedef is resolved
-    // here rather than there, so a chain which passes through an alias can be
-    // visited derived-class-first. Hierarchies are shallow, and the loop stops
-    // the first time a pass adds nothing.
+    // Run to a fixed point over the APIs in the order they come in, which may
+    // put a class before its bases. Hierarchies are shallow, and the loop
+    // stops the first time a pass adds nothing.
     //
     // A class template instantiation among the bases which is instantiated
     // from the primary template has the members bindgen reports for the
@@ -590,7 +626,11 @@ pub fn mark_types_abstract(
     // the limitation - including the container withdrawal below, which an
     // `opaque!`d class with pure virtuals and a non-virtual destructor
     // therefore escapes.
-    for api in fields_and_bases_first(apis.iter()) {
+    let resolved: Vec<_> = apis
+        .iter()
+        .map(|api| ResolvedBases::new(api, &typedef_targets))
+        .collect();
+    for api in fields_and_bases_first(resolved.iter()).map(|resolved| resolved.api) {
         if let Api::Struct {
             analysis:
                 PodAndConstructorAnalysis {
