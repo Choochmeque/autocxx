@@ -290,15 +290,15 @@ check "and fails with a job skipped that it did not leave out" "$?" 1
 
 printf '%s' '{"user":{"login":"someone"},"labels":[{"name":"ci:quick"}]}' > "$work/pr.json"
 real_plan --event pull_request --pull-request "$work/pr.json"
-check "the real plan for ci:quick leaves out six jobs" \
-    "$(printf '%s' "$plan_outputs" | jq -r '.["may-skip"] | split(" ") | length')" 6
+check "the real plan for ci:quick leaves out seven jobs" \
+    "$(printf '%s' "$plan_outputs" | jq -r '.["may-skip"] | split(" ") | length')" 7
 real_gate "$plan_needs"
 check "the real ci.yml passes with the real plan for ci:quick" "$?" 0
 real_gate "$(printf '%s' "$plan_needs" | jq -c '.plan.result = "failure"')"
 check "but not once the plan failed" "$?" 1
 real_gate "$(printf '%s' "$plan_needs" | jq -c '.plan = {result: "skipped", outputs: {}}')"
 check "nor once it was skipped" "$?" 1
-check "and names the jobs it skipped" "$(grep -c 'was skipped, which only --may-skip allows' "$work/out")" 7
+check "and names the jobs it skipped" "$(grep -c 'was skipped, which only --may-skip allows' "$work/out")" 8
 
 rm -rf "$work"
 if [ $failures -ne 0 ]; then

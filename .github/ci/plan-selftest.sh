@@ -15,7 +15,7 @@ real=$here/../workflows/ci.yml
 matrix=$here/test-matrix.json
 work=$(mktemp -d "${TMPDIR:-/tmp}/plan-selftest.XXXXXX") || exit 1
 
-selectable="test test-libclang examples sanitizer thread-sanitizer force-wrapper-generation"
+selectable="test test-libclang examples sanitizer thread-sanitizer force-wrapper-generation force-wrapper-generation-nightly"
 leg_groups="nightly beta stable macos windows"
 
 failures=0
@@ -65,7 +65,7 @@ legs() {
 }
 
 common() {
-    check "$1: eleven outputs" "$(grep -c . "$work/out")" 11
+    check "$1: twelve outputs" "$(grep -c . "$work/out")" 12
     check "$1: test-legs counts required-legs" "$(out required-legs | jq length)" "$(out test-legs)"
     check "$1: a summary" "$(grep -c -x '### Plan' "$work/summary")" 1
     check "$1: no line starts a workflow command" "$(grep -c '^::' "$work/say")" 0
@@ -198,11 +198,14 @@ for group in $leg_groups; do
     expect "ci:$group" "$group" ""
 done
 check "ci:windows: six legs" "$(out test-legs)" 6
-for pair in libclang:test-libclang examples:examples sanitizer:sanitizer thread-sanitizer:thread-sanitizer forced-wrappers:force-wrapper-generation; do
+for pair in libclang:test-libclang examples:examples sanitizer:sanitizer thread-sanitizer:thread-sanitizer; do
     plan_pr "ci:${pair%%:*}"
     status=$?
     expect "ci:${pair%%:*}" "" "${pair#*:}"
 done
+plan_pr ci:forced-wrappers
+status=$?
+expect "ci:forced-wrappers" "" "force-wrapper-generation force-wrapper-generation-nightly"
 
 plan_pr ci:nightly bug ci:windows ci:sanitizer ci:examples ci:nightly
 status=$?
@@ -276,9 +279,9 @@ for job in $selectable; do
         "$(block "$job" | grep -c -x -F "    if: needs.plan.outputs.$job == 'true'")" 1
 done
 check "ci.yml: only those jobs need the plan, besides the gate" \
-    "$(grep -c -x '    needs: \[plan\]' "$real")" 6
+    "$(grep -c -x '    needs: \[plan\]' "$real")" 7
 check "ci.yml: only those jobs run on the plan's word" \
-    "$(grep -c 'if: .*needs\.plan\.outputs' "$real")" 6
+    "$(grep -c 'if: .*needs\.plan\.outputs' "$real")" 7
 for key in all $selectable test-matrix test-legs required-legs may-skip; do
     check "ci.yml: the plan job passes $key on" \
         "$(block plan | grep -c -x -F "      $key: \${{ steps.plan.outputs.$key }}")" 1
