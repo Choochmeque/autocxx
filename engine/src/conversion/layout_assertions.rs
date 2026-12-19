@@ -10,6 +10,8 @@
 //! sides of the bridge.
 
 use indexmap::map::IndexMap;
+use proc_macro2::TokenTree;
+use syn::{Meta, Type};
 
 use crate::conversion::{
     analysis::{
@@ -21,6 +23,7 @@ use crate::conversion::{
 };
 use crate::parse_callbacks::ParseCallbackResults;
 use crate::types::QualifiedName;
+use crate::vendored_bindgen::callbacks::TypeLayout;
 
 /// What is to be asserted about one type's layout.
 ///
@@ -47,6 +50,20 @@ pub struct LayoutAssertion {
     /// Where clang put each data member Rust reads and writes in place. See
     /// [`field_placements`].
     pub(crate) fields: Vec<FieldPlacement>,
+    /// Where the generated struct puts each base class it holds a field for.
+    /// See [`base_placements`].
+    pub(crate) bases: Vec<BasePlacement>,
+}
+
+/// Where the generated struct puts one base class of a by-value type.
+pub struct BasePlacement {
+    /// The field of the generated struct which holds the base.
+    pub(crate) rust_name: String,
+    /// The base class.
+    pub(crate) base: QualifiedName,
+    /// The offset in bytes `repr(C)` gives the field, which is where Rust
+    /// reads and writes the base.
+    pub(crate) offset: usize,
 }
 
 /// Where clang put one data member of a by-value type.
@@ -107,6 +124,13 @@ pub fn layout_assertions(
     apis: &ApiVec<FnPhase>,
     parse_callback_results: &ParseCallbackResults,
 ) -> IndexMap<QualifiedName, LayoutAssertion> {
+    let struct_layouts: IndexMap<&QualifiedName, TypeLayout> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Struct { name, details, .. } => details.layout.map(|layout| (&name.name, layout)),
+            _ => None,
+        })
+        .collect();
     apis.iter()
         .filter_map(|api| match api {
             Api::Struct {
@@ -115,7 +139,7 @@ pub fn layout_assertions(
                 analysis:
                     PodAndDepAnalysis {
                         pod:
-                            PodAnalysis {
+                            pod @ PodAnalysis {
                                 kind,
                                 num_generics: 0,
                                 in_anonymous_namespace,
@@ -137,6 +161,17 @@ pub fn layout_assertions(
                         } else {
                             Vec::new()
                         },
+                        bases: if matches!(kind, TypeKind::Pod) {
+                            base_placements(
+                                &name.name,
+                                details,
+                                pod,
+                                &struct_layouts,
+                                parse_callback_results,
+                            )
+                        } else {
+                            Vec::new()
+                        },
                     },
                 )
             }),
@@ -150,6 +185,7 @@ pub fn layout_assertions(
                         assert_cpp: !name.name.is_in_anonymous_namespace(),
                         enum_underlying: Some(item.underlying),
                         fields: Vec::new(),
+                        bases: Vec::new(),
                     },
                 )
             }),
@@ -198,4 +234,118 @@ fn field_placements(
                 })
         })
         .collect()
+}
+
+/// Where the generated struct of a by-value type puts each base class it holds
+/// a field for.
+///
+/// clang reports no offset for a base before libclang 20, so the Rust half
+/// cannot compare a base field with clang as it compares a member. Instead the
+/// offset is worked out here as `repr(C)` places the fields, and the Rust half
+/// holds the struct to it. The bases lead the struct, each at the first offset
+/// past the one before that its alignment, or the struct's `packed(N)` where
+/// lower, divides. A base whose size or alignment is not known ends the list,
+/// since nothing after it can be placed.
+///
+/// The C++ half has nothing to ask: a by-value class has at most one base with
+/// data, as one with more is refused, and that base is the first, which sits
+/// at 0 under every ABI for a class with no virtual functions. Where it holds
+/// a member in the base's tail padding, that member's own assertion fails.
+fn base_placements(
+    name: &QualifiedName,
+    details: &StructDetails,
+    pod: &PodAnalysis,
+    struct_layouts: &IndexMap<&QualifiedName, TypeLayout>,
+    parse_callback_results: &ParseCallbackResults,
+) -> Vec<BasePlacement> {
+    let own_members = parse_callback_results.data_members(name).unwrap_or(&[]);
+    let packed_to = packed_to(details);
+    let mut placements = Vec::new();
+    let mut end = 0_usize;
+    for field in &details.item.fields {
+        let Some(rust_name) = field.ident.as_ref().map(ToString::to_string) else {
+            break;
+        };
+        let Type::Path(typ) = &field.ty else {
+            break;
+        };
+        let base = QualifiedName::from_type_path(typ);
+        if !pod.bases.contains(&base)
+            || own_members
+                .iter()
+                .any(|member| member.name.as_deref() == Some(rust_name.as_str()))
+        {
+            break;
+        }
+        let Some(layout) = struct_layouts.get(&base) else {
+            break;
+        };
+        let align = packed_to
+            .map_or(layout.align, |n| layout.align.min(n))
+            .max(1);
+        let offset = end.div_ceil(align) * align;
+        end = offset + layout.size;
+        placements.push(BasePlacement {
+            rust_name,
+            base,
+            offset,
+        });
+    }
+    placements
+}
+
+/// The `N` of a struct's `repr(packed(N))`, 1 for a bare `packed`.
+fn packed_to(details: &StructDetails) -> Option<usize> {
+    details
+        .item
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("repr"))
+        .find_map(|attr| {
+            let Meta::List(list) = &attr.meta else {
+                return None;
+            };
+            let mut tokens = list.tokens.clone().into_iter().peekable();
+            while let Some(token) = tokens.next() {
+                if matches!(&token, TokenTree::Ident(ident) if ident == "packed") {
+                    return match tokens.peek() {
+                        // bindgen writes a literal there. Anything else reads
+                        // as unpacked, which the Rust half then fails loudly.
+                        Some(TokenTree::Group(group)) => {
+                            group.stream().to_string().trim().parse().ok()
+                        }
+                        _ => Some(1),
+                    };
+                }
+            }
+            None
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::packed_to;
+    use crate::conversion::api::StructDetails;
+    use syn::parse_quote;
+
+    fn details(item: syn::ItemStruct) -> StructDetails {
+        StructDetails {
+            item: item.into(),
+            has_rvalue_reference_fields: false,
+            layout: None,
+            assignment_operators: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn packing_is_read_off_the_repr() {
+        let packed = details(parse_quote! { #[repr(C, packed)] pub struct S { pub a: u8 } });
+        let packed_2 = details(parse_quote! { #[repr(C, packed(2))] pub struct S { pub a: u8 } });
+        let aligned = details(parse_quote! { #[repr(C, align(8))] pub struct S { pub a: u8 } });
+        let plain = details(parse_quote! { #[repr(C)] pub struct S { pub a: u8 } });
+        assert_eq!(packed_to(&packed), Some(1));
+        assert_eq!(packed_to(&packed_2), Some(2));
+        assert_eq!(packed_to(&aligned), None);
+        assert_eq!(packed_to(&plain), None);
+    }
 }

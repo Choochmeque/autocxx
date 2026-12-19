@@ -60,6 +60,35 @@ pub const fn assert_offset(cpp_name: &str, member: &str, rust: usize, cpp: usize
     }
 }
 
+/// Fail the build unless the field of the Rust type generated for the C++
+/// type `cpp_name` which holds its base class `base` is where autocxx worked
+/// out `repr(C)` puts it.
+///
+/// `rust` is `offset_of!` the field and `expected` the offset autocxx holds
+/// the C++ compiler to for that base, both in bytes. clang reports no offset
+/// for a base, so the C++ side is asked instead, and this keeps the number it
+/// is asked about the one Rust uses.
+pub const fn assert_base_offset(cpp_name: &str, base: &str, rust: usize, expected: usize) {
+    if rust != expected {
+        let mut message = Message::new();
+        message.push("the Rust type autocxx generated for `");
+        message.push(cpp_name);
+        message.push("` puts its field for the base class `");
+        message.push(base);
+        message.push("` at byte ");
+        message.push_number(rust);
+        message.push(" and autocxx worked out byte ");
+        message.push_number(expected);
+        message.push(
+            " for it, which is the offset the generated C++ holds the compiler \
+             to. Rust reads and writes the base of a type it holds by value \
+             where the Rust type puts it, so the two have to agree.",
+        );
+        remedy(&mut message, cpp_name);
+        panic!("{}", message.as_str())
+    }
+}
+
 const fn mismatch(cpp_name: &str, property: &str, rust: usize, cpp: usize) -> ! {
     let mut message = Message::new();
     message.push("the Rust type autocxx generated for `");
@@ -207,6 +236,19 @@ mod tests {
     #[should_panic(expected = "keep the type out of the bindings with block!(\"ns::Thing\")")]
     fn a_misplaced_field_says_what_to_do() {
         assert_offset("ns::Thing", "x", 4, 1);
+    }
+
+    #[test]
+    fn agreeing_base_offsets_pass() {
+        assert_base_offset("ns::Thing", "ns::Base", 8, 8);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the Rust type autocxx generated for `ns::Thing` puts its field for the base class `ns::Base` at byte 8 and autocxx worked out byte 4 for it"
+    )]
+    fn a_misplaced_base_says_both_offsets() {
+        assert_base_offset("ns::Thing", "ns::Base", 8, 4);
     }
 
     #[test]

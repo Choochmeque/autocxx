@@ -12,7 +12,9 @@
 //! refused or fails the build rather than reading the wrong bytes.
 
 use crate::builder_modifiers::make_bindgen_only_clang_arg_adder;
-use crate::code_checkers::{make_rust_code_finder, CppMatcher};
+use crate::code_checkers::{
+    make_checks, make_checks_without_building, make_rust_code_finder, CppMatcher,
+};
 use autocxx_integration_tests::{
     directives_from_lists, do_run_test, run_test, run_test_ex, run_test_expect_fail_with_error,
 };
@@ -296,5 +298,239 @@ fn test_layout_cpp_offset_disagreement_fails_the_build() {
     assert!(
         reported.contains("autocxx placed x of lt_S at byte 4"),
         "expected the C++ offset assertion to be what failed, but it was: {reported}"
+    );
+}
+
+/// A base class sits where `repr(C)` puts its field: Rust holds the field to
+/// the offset autocxx worked out, which for a sole base is 0, where every ABI
+/// puts it, so the C++ compiler has nothing to be asked.
+#[test]
+fn test_layout_base_is_placed_and_asserted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_B { int32_t i; char c; };
+        struct lt_D : lt_B { char d; };
+        inline lt_D lt_make() { lt_D d; d.i = 3; d.c = 4; d.d = 7; return d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::lt_make();
+            assert_eq!(d._base.i, 3);
+            assert_eq!(d._base.c, 4);
+            assert_eq!(d.d, 7);
+        },
+        directives_from_lists(&["lt_make"], &["lt_D", "lt_B"], None),
+        None,
+        Some(make_rust_code_finder(vec![
+            quote! {
+                autocxx::layout::assert_base_offset(
+                    "lt_D",
+                    "lt_B",
+                    ::core::mem::offset_of!(lt_D, _base),
+                    0usize,
+                );
+            },
+            quote! {
+                autocxx::layout::assert_offset(
+                    "lt_D",
+                    "d",
+                    ::core::mem::offset_of!(lt_D, d),
+                    8usize,
+                );
+            },
+        ])),
+        None,
+    );
+}
+
+/// A base whose members are all private gives the C++ half nothing to name,
+/// and the Rust half still holds its field where `repr(C)` puts it. A sole
+/// base with no virtual functions about sits at offset 0 under every ABI.
+#[test]
+fn test_layout_base_with_private_members_is_placed() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class lt_B {
+        public:
+            int32_t get() const { return i; }
+            void set(int32_t v) { i = v; }
+        private:
+            int32_t i = 0;
+        };
+        struct lt_D : lt_B { char d; };
+        inline lt_D lt_make() { lt_D d; d.set(3); d.d = 7; return d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::lt_make().d, 7);
+        },
+        directives_from_lists(&["lt_make"], &["lt_D", "lt_B"], None),
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                ::core::mem::offset_of!(lt_D, _base)
+            }]),
+            Box::new(CppMatcher::new(&[], &["offsetof(lt_D, i)"])),
+        ])),
+        None,
+    );
+}
+
+/// A base whose tail padding the derived class lays its own member into has
+/// no Rust type, and the class is refused as POD. The MSVC ABI never lays a
+/// member there, so that target binds the class and its assertions hold.
+#[test]
+fn test_layout_base_with_member_in_its_tail_padding_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_B { lt_B() {} int32_t i; char c; };
+        struct lt_D : lt_B { char d; };
+    "};
+    if cfg!(target_env = "msvc") {
+        run_test("", hdr, quote! {}, &[], &["lt_D", "lt_B"]);
+        return;
+    }
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["lt_D", "lt_B"],
+        "Type lt_D could not be POD because the C++ compiler leaves its base classes less room than fields of their own types would take up",
+    );
+}
+
+/// An empty base takes no room in C++, and the members after it are held to
+/// the offsets clang gives them.
+#[test]
+fn test_layout_empty_base_is_placed_and_asserted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_E {};
+        struct lt_D : lt_E { int32_t x; char c; };
+        inline lt_D lt_make() { lt_D d; d.x = 7; d.c = 3; return d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::lt_make();
+            assert_eq!(d.x, 7);
+            assert_eq!(d.c, 3);
+        },
+        directives_from_lists(&["lt_make"], &["lt_D", "lt_E"], None),
+        None,
+        Some(make_rust_code_finder(vec![quote! {
+            autocxx::layout::assert_offset(
+                "lt_D",
+                "c",
+                ::core::mem::offset_of!(lt_D, c),
+                4usize,
+            );
+        }])),
+        None,
+    );
+}
+
+/// Several empty bases: Microsoft's layout gives each after the first a byte
+/// of its own, which moves the members, and the members are held to where
+/// clang puts them for that target. The build is not run, as the host
+/// compiler cannot become that target.
+#[test]
+fn test_layout_microsoft_empty_bases_are_asserted() {
+    let hdr = indoc! {"
+        struct lt_E1 {};
+        struct lt_E2 {};
+        struct lt_D : lt_E1, lt_E2 { int x; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&[], &["lt_D", "lt_E1", "lt_E2"], None),
+        make_bindgen_only_clang_arg_adder(&["--target=x86_64-pc-windows-msvc"]),
+        Some(make_checks_without_building(vec![make_rust_code_finder(
+            vec![quote! {
+                autocxx::layout::assert_offset(
+                    "lt_D",
+                    "x",
+                    ::core::mem::offset_of!(lt_D, x),
+                    4usize,
+                );
+            }],
+        )])),
+        None,
+    );
+}
+
+/// An empty `[[no_unique_address]]` member may share an address with the
+/// base before it, where the generated struct gives it a byte past the base.
+/// The member's assertion stops the build.
+// The MSVC ABI ignores `[[no_unique_address]]`: the member keeps its byte.
+#[cfg(not(target_env = "msvc"))]
+#[test]
+fn test_layout_no_unique_address_after_a_base_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_B { int32_t i; };
+        struct lt_E {};
+        struct lt_D : lt_B { [[no_unique_address]] lt_E e; char y; };
+        inline lt_D lt_make() { lt_D d; d.i = 1; d.y = 'q'; return d; }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {
+            let _d = ffi::lt_make();
+        },
+        &["lt_make"],
+        &["lt_D", "lt_B"],
+        "the Rust type autocxx generated for `lt_D` puts its field for `e` at byte 4 and the C++ type puts the member at byte 0",
+    );
+}
+
+/// Two bases with data, the second laid into the first's tail padding: the
+/// Rust struct would put `C`'s member a byte after where C++ does, and no
+/// member of the derived class's own moves. It is refused.
+#[test]
+fn test_layout_second_base_in_tail_padding_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_B { lt_B() {} int32_t i; char a, b, c; };
+        struct lt_C { lt_C() {} char x, y; };
+        struct lt_D : lt_B, lt_C { int32_t z; };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["lt_D", "lt_B", "lt_C"],
+        "Type lt_D could not be POD because its base class lt_C is less aligned than the base class lt_B before it",
+    );
+}
+
+/// A second base with data is refused even where nothing moves it, so a base
+/// field of a by-value type is only ever the first, at offset 0, and neither
+/// half has another to check.
+#[test]
+fn test_layout_second_base_with_data_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_B { int32_t i; };
+        struct lt_C { int32_t x; };
+        struct lt_D : lt_B, lt_C { int32_t z; };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["lt_D", "lt_B", "lt_C"],
+        "Type lt_D could not be POD because it has more than one base class and at least one of them has data",
     );
 }
