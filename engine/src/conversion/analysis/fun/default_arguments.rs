@@ -62,7 +62,7 @@ use crate::{
             ArgumentAnalysis, FnAnalysis, FnAnalyzer, FnKind, FnPrePhase3, MethodKind,
             ReceiverMutability, TypeConversionSophistication,
         },
-        api::{Api, ApiName, FuncToConvert, NullPhase, Provenance},
+        api::{AnalysisPhase, Api, ApiName, FuncToConvert, NullPhase, Provenance},
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
         generated_names,
@@ -101,11 +101,11 @@ impl Arity {
 
 /// What a call passing a declaration's own parameter types can tell about a
 /// parameter of another declaration of the name: its type with references,
-/// `const` and `mut` taken off and every integer type made one, as two
-/// spellings of an integer type may be one C++ type. `ty` is `None` where
+/// `const` and `mut` taken off and every integer type made its
+/// [`integer_family`], as two spellings in one family may be one C++ type. `ty` is `None` where
 /// the conversion does not say, and `kind` then says what it can.
 #[derive(Clone)]
-struct ParamIdentity {
+pub struct ParamIdentity {
     ty: Option<String>,
     kind: ParamKind,
     /// Whether it binds by reference, which a pointer passed by value does
@@ -141,6 +141,9 @@ enum ParamKind {
     VoidPointer,
     /// An arithmetic type, or a class, union or enum autocxx generates.
     NoPointer,
+    /// An instantiation's concrete type: as [`Self::NoPointer`], but maybe
+    /// one C++ type with another instantiation's.
+    Instantiation,
     /// Any type, those included.
     Unknown,
 }
@@ -177,9 +180,81 @@ const INTEGER_TYPES: &[&str] = &[
     "c_char32_t",
 ];
 
+/// The group of integer types the Rust spelling `token` names one of, no
+/// two groups sharing a C++ type: `char`, `wchar_t` and the `charN_t` are each
+/// their own type, and a fixed-width or `size_t`-like type is one of the
+/// standard integer types of its signedness.
+fn integer_family(token: &str) -> Option<&'static str> {
+    Some(match token {
+        "c_char" => "char",
+        "c_wchar_t" => "wchar_t",
+        "c_char8_t" => "char8_t",
+        "c_char16_t" => "char16_t",
+        "c_char32_t" => "char32_t",
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "c_schar" | "c_short" | "c_int"
+        | "c_long" | "c_longlong" => "signed integer",
+        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "c_uchar" | "c_ushort" | "c_uint"
+        | "c_ulong" | "c_ulonglong" => "unsigned integer",
+        _ => return None,
+    })
+}
+
+/// The classes, unions and enums autocxx generates, by whether another of
+/// their names may be the same C++ type.
+pub struct GeneratedTypes {
+    /// Those C++ declares, each a C++ type no other name is.
+    declared: HashSet<QualifiedName>,
+    /// Instantiations' concrete types: two spellings of one instantiation may
+    /// be given two.
+    instantiations: HashSet<QualifiedName>,
+}
+
+impl GeneratedTypes {
+    pub fn of<P: AnalysisPhase>(apis: &ApiVec<P>) -> Self {
+        let mut types = Self {
+            declared: HashSet::new(),
+            instantiations: HashSet::new(),
+        };
+        for api in apis.iter() {
+            match api {
+                Api::Struct { .. } | Api::Enum { .. } | Api::ForwardDeclaration { .. } => {
+                    types.declared.insert(api.name().clone());
+                }
+                Api::ConcreteType { .. } => {
+                    types.instantiations.insert(api.name().clone());
+                }
+                _ => {}
+            }
+        }
+        types
+    }
+}
+
 impl ParamIdentity {
-    /// `classes` are the classes, unions and enums autocxx generates.
-    fn of(param: &ArgumentAnalysis, classes: &HashSet<QualifiedName>) -> Self {
+    /// The declared parameters of `fun`, `None` where one did not convert.
+    pub fn of_declaration(
+        fun: &FuncToConvert,
+        analysis: &FnAnalysis,
+        types: &GeneratedTypes,
+    ) -> Option<Vec<Self>> {
+        declared_params(fun, analysis).map(|params| {
+            params
+                .into_iter()
+                .map(|param| Self::of(param, types))
+                .collect()
+        })
+    }
+
+    /// Whether the two are certainly different C++ types: each of a kind the
+    /// conversion vouches for, and not possibly one type.
+    pub fn differs_from(&self, other: &Self) -> bool {
+        self.kind != ParamKind::Unknown
+            && other.kind != ParamKind::Unknown
+            && !(self.kind == ParamKind::Instantiation && other.kind == ParamKind::Instantiation)
+            && !self.may_match(other)
+    }
+
+    fn of(param: &ArgumentAnalysis, types: &GeneratedTypes) -> Self {
         let (spelled, reference, mutable_reference) = match &param.passing {
             ParamPassing::Value(spelled) => (Some(spelled), false, false),
             ParamPassing::Reference(spelled, kind) => {
@@ -192,34 +267,42 @@ impl ParamIdentity {
         } else {
             match &param.passing {
                 ParamPassing::Other(spelled) if is_void_pointer(spelled) => ParamKind::VoidPointer,
-                ParamPassing::Value(spelled) | ParamPassing::Reference(spelled, _)
-                    if is_no_pointer(spelled, classes) =>
-                {
-                    ParamKind::NoPointer
+                ParamPassing::Value(spelled) | ParamPassing::Reference(spelled, _) => {
+                    no_pointer_kind(spelled, types).unwrap_or(ParamKind::Unknown)
                 }
-                _ => ParamKind::Unknown,
+                ParamPassing::Other(_) => ParamKind::Unknown,
             }
         };
         let category = match kind {
             ParamKind::FunctionPointer => Category::FunctionPointer,
             ParamKind::VoidPointer => Category::VoidPointer,
-            ParamKind::NoPointer | ParamKind::Unknown => {
+            ParamKind::NoPointer | ParamKind::Instantiation | ParamKind::Unknown => {
                 spelled.map_or(Category::Other, |spelled| category_of(spelled))
             }
         };
         let ty = spelled.map(|spelled| {
-            spelled
+            let mut tokens: Vec<&str> = Vec::new();
+            for token in spelled
                 .split_whitespace()
                 .filter(|token| !matches!(*token, "const" | "mut"))
-                .map(|token| {
-                    if INTEGER_TYPES.contains(&token) {
-                        "integer"
-                    } else {
-                        token
+            {
+                let Some(family) = integer_family(token) else {
+                    tokens.push(token);
+                    continue;
+                };
+                // `::std::os::raw::c_int` is in its family as `i32` is.
+                while tokens.last() == Some(&"::") {
+                    tokens.pop();
+                    if tokens
+                        .last()
+                        .is_some_and(|t| t.chars().all(|c| c.is_alphanumeric() || c == '_'))
+                    {
+                        tokens.pop();
                     }
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
+                }
+                tokens.push(family);
+            }
+            tokens.join(" ")
         });
         Self {
             ty,
@@ -318,10 +401,10 @@ fn is_void_pointer(spelled: &str) -> bool {
         && matches!(&ty, syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "c_void"))
 }
 
-/// Whether `spelled` names an arithmetic type, or one of `classes`.
-fn is_no_pointer(spelled: &str, classes: &HashSet<QualifiedName>) -> bool {
+/// The kind of `spelled` where it names an arithmetic type or one of `types`.
+fn no_pointer_kind(spelled: &str, types: &GeneratedTypes) -> Option<ParamKind> {
     let Ok(syn::Type::Path(p)) = syn::parse_str::<syn::Type>(spelled) else {
-        return false;
+        return None;
     };
     if p.qself.is_some()
         || p.path
@@ -329,21 +412,28 @@ fn is_no_pointer(spelled: &str, classes: &HashSet<QualifiedName>) -> bool {
             .iter()
             .any(|segment| !segment.arguments.is_none())
     {
-        return false;
+        return None;
     }
     let (Some(first), Some(last)) = (p.path.segments.first(), p.path.segments.last()) else {
-        return false;
+        return None;
     };
     // A C++ name is under `root` or `output`; a Rust one is not.
     let cpp = first.ident == "root" || first.ident == "output";
     if cpp && p.path.segments.len() < 2 {
-        return false;
+        return None;
     }
     let arithmetic = INTEGER_TYPES.iter().any(|integer| last.ident == integer)
         || last.ident == "bool"
         || last.ident == "f32"
         || last.ident == "f64";
-    (arithmetic && !cpp) || classes.contains(&QualifiedName::from_type_path(&p))
+    let name = QualifiedName::from_type_path(&p);
+    if (arithmetic && !cpp) || types.declared.contains(&name) {
+        Some(ParamKind::NoPointer)
+    } else if types.instantiations.contains(&name) {
+        Some(ParamKind::Instantiation)
+    } else {
+        None
+    }
 }
 
 /// The declared parameters of an analysed function, `None` where one did not
@@ -421,24 +511,12 @@ impl Overload {
 /// and the classes, unions and enums autocxx generates.
 struct Overloads(
     HashMap<(DeclarationScope, String), Vec<Overload>>,
-    HashSet<QualifiedName>,
+    GeneratedTypes,
 );
 
 impl Overloads {
     fn new(apis: &ApiVec<FnPrePhase3>) -> Self {
-        let classes: HashSet<QualifiedName> = apis
-            .iter()
-            .filter(|api| {
-                matches!(
-                    api,
-                    Api::Struct { .. }
-                        | Api::Enum { .. }
-                        | Api::ForwardDeclaration { .. }
-                        | Api::ConcreteType { .. }
-                )
-            })
-            .map(|api| api.name().clone())
-            .collect();
+        let types = GeneratedTypes::of(apis);
         let mut overloads: HashMap<_, Vec<Overload>> = HashMap::new();
         for api in apis.iter() {
             let Api::Function {
@@ -460,17 +538,12 @@ impl Overloads {
                 .push(Overload {
                     api: name.name.clone(),
                     arity: Arity::of(fun),
-                    params: declared_params(fun, analysis).map(|params| {
-                        params
-                            .into_iter()
-                            .map(|param| ParamIdentity::of(param, &classes))
-                            .collect()
-                    }),
+                    params: ParamIdentity::of_declaration(fun, analysis, &types),
                     signature: signature_of(name, fun, analysis),
                     rust_name: analysis.rust_name.clone(),
                 });
         }
-        Self(overloads, classes)
+        Self(overloads, types)
     }
 }
 

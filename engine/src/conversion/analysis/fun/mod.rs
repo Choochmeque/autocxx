@@ -117,6 +117,7 @@ use crate::{
 
 use self::{
     bridge_name_tracker::BridgeNameTracker,
+    default_arguments::{GeneratedTypes, ParamIdentity},
     function_wrapper::{
         ForcedRustConversion, PointerCppConversion, PointerRustConversion, WholeCppConversion,
         WholeRustConversion,
@@ -3267,13 +3268,14 @@ impl<'a> FnAnalyzer<'a> {
         let mut answered: HashSet<(QualifiedName, String)> = HashSet::new();
 
         // The member functions each class declares for itself, by name.
+        let types = GeneratedTypes::of(&apis);
         let mut declared: HashMap<(QualifiedName, String), Vec<HidingKey>> = HashMap::new();
         for api in apis.iter() {
             if let Api::Function {
                 name,
                 fun,
                 analysis:
-                    FnAnalysis {
+                    analysis @ FnAnalysis {
                         kind: FnKind::Method { impl_for, .. },
                         ..
                     },
@@ -3282,7 +3284,7 @@ impl<'a> FnAnalyzer<'a> {
                 declared
                     .entry((impl_for.clone(), signature_check::member_key(name, fun)))
                     .or_default()
-                    .push(HidingKey::of(fun));
+                    .push(HidingKey::of(fun, analysis, &types));
             }
         }
         let cpp_spellings = cpp_spellings_of_classes(&apis);
@@ -3319,7 +3321,7 @@ impl<'a> FnAnalyzer<'a> {
                 name,
                 fun,
                 analysis:
-                    FnAnalysis {
+                    analysis @ FnAnalysis {
                         kind:
                             FnKind::Method {
                                 impl_for: base,
@@ -3385,7 +3387,7 @@ impl<'a> FnAnalyzer<'a> {
                     matches!(fun.cpp_vis, CppVisibility::Public)
                         && reached_exactly_once(&self.ancestry, importer, base, Inheritance::Public)
                 });
-                let imported_key = HidingKey::of(fun);
+                let imported_key = HidingKey::of(fun, analysis, &types);
                 let declined = match (spelling, imported_key.receiver_mutability()) {
                     (None, _) => ConvertErrorFromCpp::UsingDeclaredMemberUnreachable {
                         base: cpp_spellings
@@ -10580,8 +10582,10 @@ fn cpp_spellings_of_classes<P: AnalysisPhase>(apis: &ApiVec<P>) -> HashMap<&Qual
 enum HidingReceiver {
     /// A static member, or one whose `this` could not be read.
     None,
-    Const,
-    Mutable,
+    Instance {
+        mutability: ReceiverMutability,
+        is_volatile: bool,
+    },
 }
 
 /// What of a member function decides whether it hides another of its name:
@@ -10589,6 +10593,8 @@ enum HidingReceiver {
 /// the same parameter-type-list, cv-qualifier and ref-qualifier.
 struct HidingKey {
     params: usize,
+    /// `None` where a parameter did not convert.
+    param_types: Option<Vec<ParamIdentity>>,
     variadic: bool,
     receiver: HidingReceiver,
     ref_qualifier: CppRefQualifier,
@@ -10598,14 +10604,17 @@ struct HidingKey {
 }
 
 impl HidingKey {
-    fn of(fun: &FuncToConvert) -> Self {
+    fn of(fun: &FuncToConvert, analysis: &FnAnalysis, types: &GeneratedTypes) -> Self {
         let this = fun.inputs.first().and_then(|arg| match &arg.0 {
             syn::FnArg::Typed(pt) => match (pt.pat.as_ref(), pt.ty.as_ref()) {
                 (syn::Pat::Ident(pp), Type::Ptr(ptr)) if pp.ident == "this" => {
-                    Some(if ptr_is_mut(&ptr.mutability) {
-                        HidingReceiver::Mutable
-                    } else {
-                        HidingReceiver::Const
+                    Some(HidingReceiver::Instance {
+                        mutability: if ptr_is_mut(&ptr.mutability) {
+                            ReceiverMutability::Mutable
+                        } else {
+                            ReceiverMutability::Const
+                        },
+                        is_volatile: fun.is_volatile,
                     })
                 }
                 _ => None,
@@ -10618,6 +10627,7 @@ impl HidingKey {
         };
         Self {
             params: fun.inputs.len() - usize::from(this.is_some()),
+            param_types: ParamIdentity::of_declaration(fun, analysis, types),
             variadic: fun.variadic,
             receiver,
             ref_qualifier: fun.ref_qualifier,
@@ -10639,14 +10649,22 @@ impl HidingKey {
                     (self.ref_qualifier, other.ref_qualifier),
                     (CppRefQualifier::LValue, CppRefQualifier::RValue)
                         | (CppRefQualifier::RValue, CppRefQualifier::LValue)
-                ))
+                )
+                || self
+                    .param_types
+                    .iter()
+                    .zip(other.param_types.iter())
+                    .any(|(mine, theirs)| {
+                        mine.iter()
+                            .zip(theirs.iter())
+                            .any(|(mine, theirs)| mine.differs_from(theirs))
+                    }))
     }
 
     const fn receiver_mutability(&self) -> Option<ReceiverMutability> {
         match self.receiver {
             HidingReceiver::None => None,
-            HidingReceiver::Const => Some(ReceiverMutability::Const),
-            HidingReceiver::Mutable => Some(ReceiverMutability::Mutable),
+            HidingReceiver::Instance { mutability, .. } => Some(mutability),
         }
     }
 }
