@@ -21,7 +21,8 @@ use crate::vendored_bindgen::callbacks::{
     OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction, RefQualifier,
     SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
     StaticDataMemberInfo, TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
-    UngeneratedOverloadedOperator, UsingDeclarationInfo, VariableLinkage, Visibility,
+    UngeneratedOverloadedOperator, UnsupportedCallingConvention, UsingDeclarationInfo,
+    VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{
     IntKind, ItemInfo, ItemKind, ParseCallbacks, SourceLocation, Token, TokenKind,
@@ -58,6 +59,26 @@ pub struct CppOriginalName(String);
 
 /// The C++ name of every call operator.
 pub const CALL_OPERATOR: &str = "operator()";
+
+/// What bindgen reported of an `operator=`.
+#[derive(Debug, Clone, Copy)]
+pub struct AssignmentOperatorFacts {
+    pub(crate) explicitness: Option<Explicitness>,
+    pub(crate) visibility: Visibility,
+    pub(crate) is_virtual: bool,
+    pub(crate) ref_qualifier: Option<RefQualifier>,
+    pub(crate) is_consteval: bool,
+    pub(crate) is_volatile: bool,
+    pub(crate) exception_specification: ExceptionSpecification,
+    pub(crate) explicit_object: bool,
+}
+
+/// The C++ name of every assignment operator.
+pub const ASSIGNMENT_OPERATOR: &str = "operator=";
+
+/// The Rust name of the method an `operator=` is bound as, numbered where a
+/// class declares several.
+pub const ASSIGNMENT_RUST_NAME: &str = "operator_assign";
 
 /// How C++ names a comparison operator.
 pub const fn comparison_operator_cpp_name(operator: ComparisonOperator) -> &'static str {
@@ -194,6 +215,12 @@ impl CppOriginalName {
     /// of a call operator.
     pub(crate) fn of_operator(operator: CppOperator) -> Self {
         Self(operator.cpp_name().to_string())
+    }
+
+    /// The name of the method autocxx synthesizes for an `operator=`, which
+    /// is no C++ name: the shim spells the assignment itself.
+    pub(crate) fn of_assignment() -> Self {
+        Self(ASSIGNMENT_RUST_NAME.to_string())
     }
 
     /// Work out what to call a Rust-side API given a C++-side name.
@@ -492,6 +519,10 @@ pub struct ConversionFunction {
     /// Whether bindgen made a method of it. Whether the method then reached
     /// the generated output is for the caller to find out.
     pub(crate) generated: bool,
+    /// Whether codegen then skipped that method for its calling convention,
+    /// which has a note of its own.
+    pub(crate) unsupported_convention: bool,
+    function: Option<DiscoveredItemId>,
 }
 
 /// One call operator of a class, as bindgen reported it.
@@ -509,6 +540,10 @@ pub struct CallOperator {
     /// Whether bindgen made a method of it. Whether the method then reached
     /// the generated output is for the caller to find out.
     pub(crate) generated: bool,
+    /// Whether codegen then skipped that method for its calling convention,
+    /// which has a note of its own.
+    pub(crate) unsupported_convention: bool,
+    function: Option<DiscoveredItemId>,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
@@ -772,6 +807,9 @@ pub struct UnindexedParseCallbackResults {
     /// The other overloaded operators each class declares, as a member or a
     /// friend, which bindgen generated nothing for.
     ungenerated_overloaded_operators: HashMap<DiscoveredItemId, Vec<UngeneratedOverloadedOperator>>,
+    /// The functions and methods bindgen generated nothing for because of
+    /// their calling convention.
+    unsupported_calling_conventions: Vec<ReportedUnsupportedConvention>,
     layouts: HashMap<DiscoveredItemId, TypeLayout>,
     /// Keyed by the named, non-inline namespaces the declarations are in,
     /// outermost first, and the name.
@@ -965,16 +1003,42 @@ impl UnindexedParseCallbackResults {
             .filter_map(|(id, members)| Some((self.qualified_name(*id)?, members.clone())))
             .collect();
 
+        let skipped_for_convention: HashSet<DiscoveredItemId> = self
+            .unsupported_calling_conventions
+            .iter()
+            .map(|reported| reported.id)
+            .collect();
+        let skipped = |function: Option<DiscoveredItemId>| {
+            function.is_some_and(|id| skipped_for_convention.contains(&id))
+        };
         let conversion_functions = self
             .conversion_functions
             .iter()
-            .filter_map(|(id, functions)| Some((self.qualified_name(*id)?, functions.clone())))
+            .filter_map(|(id, functions)| {
+                let functions = functions
+                    .iter()
+                    .map(|function| ConversionFunction {
+                        unsupported_convention: skipped(function.function),
+                        ..function.clone()
+                    })
+                    .collect();
+                Some((self.qualified_name(*id)?, functions))
+            })
             .collect();
 
         let call_operators = self
             .call_operators
             .iter()
-            .filter_map(|(id, operators)| Some((self.qualified_name(*id)?, operators.clone())))
+            .filter_map(|(id, operators)| {
+                let operators = operators
+                    .iter()
+                    .map(|operator| CallOperator {
+                        unsupported_convention: skipped(operator.function),
+                        ..operator.clone()
+                    })
+                    .collect();
+                Some((self.qualified_name(*id)?, operators))
+            })
             .collect();
 
         let ungenerated_comparison_operators = self
@@ -988,6 +1052,47 @@ impl UnindexedParseCallbackResults {
             .iter()
             .filter_map(|(id, operators)| Some((self.qualified_name(*id)?, operators.clone())))
             .collect();
+
+        let mut unsupported_convention_methods: HashMap<
+            QualifiedName,
+            Vec<UnsupportedConventionMember>,
+        > = HashMap::new();
+        let mut unsupported_convention_functions = HashSet::new();
+        for reported in &self.unsupported_calling_conventions {
+            match reported.class {
+                // A private member gets no note, as any other gets none.
+                Some(_) if self.visibility.contains_key(&reported.id) => {}
+                Some(class) => {
+                    let member = match &reported.member {
+                        UnsupportedConventionMember::Named(_)
+                            if self.call_operator_methods.contains(&reported.id) =>
+                        {
+                            UnsupportedConventionMember::Call
+                        }
+                        UnsupportedConventionMember::Named(_)
+                            if self.conversion_function_methods.contains_key(&reported.id) =>
+                        {
+                            UnsupportedConventionMember::Conversion
+                        }
+                        member => member.clone(),
+                    };
+                    if let Some(class) = self.qualified_name(class) {
+                        unsupported_convention_methods
+                            .entry(class)
+                            .or_default()
+                            .push(member);
+                    }
+                }
+                None => {
+                    if let (Some(ns), UnsupportedConventionMember::Named(name)) =
+                        (self.namespace_of(reported.namespace_mod), &reported.member)
+                    {
+                        unsupported_convention_functions
+                            .insert(QualifiedName::new(&ns, make_ident(name)));
+                    }
+                }
+            }
+        }
 
         ParseCallbackResults {
             results: self,
@@ -1008,6 +1113,8 @@ impl UnindexedParseCallbackResults {
             call_operators,
             ungenerated_comparison_operators,
             ungenerated_overloaded_operators,
+            unsupported_convention_methods,
+            unsupported_convention_functions,
         }
     }
 
@@ -1038,6 +1145,39 @@ impl UnindexedParseCallbackResults {
             .fold(Namespace::new(), |ns, segment| ns.push(segment));
         Some(QualifiedName::new(&ns, make_ident(name)))
     }
+
+    /// The namespace a module reported by id stands for; the root module's
+    /// for `None`, which is what bindgen reports for an item at the top level.
+    fn namespace_of(&self, namespace_mod: Option<DiscoveredItemId>) -> Option<Namespace> {
+        match namespace_mod {
+            Some(id) if Some(id) != self.root_mod => {
+                let name = self.qualified_name(id)?;
+                Some(name.get_namespace().push(name.get_final_item().to_string()))
+            }
+            _ => Some(Namespace::new()),
+        }
+    }
+}
+
+/// What [`UnsupportedCallingConvention`] reported about one function.
+#[derive(Debug, Clone)]
+struct ReportedUnsupportedConvention {
+    id: DiscoveredItemId,
+    member: UnsupportedConventionMember,
+    class: Option<DiscoveredItemId>,
+    namespace_mod: Option<DiscoveredItemId>,
+}
+
+/// A function bindgen generated nothing for because of its calling
+/// convention: which operator it is, or else its C++ name.
+#[derive(Debug, Clone)]
+pub enum UnsupportedConventionMember {
+    Named(String),
+    Assignment,
+    Call,
+    Conversion,
+    Comparison(ComparisonOperator),
+    Overloaded(OverloadedOperator),
 }
 
 /// Which of the two readings bindgen reports for a function answers.
@@ -1093,6 +1233,12 @@ pub struct ParseCallbackResults {
     call_operators: HashMap<QualifiedName, Vec<CallOperator>>,
     ungenerated_comparison_operators: HashMap<QualifiedName, Vec<(ComparisonOperator, Visibility)>>,
     ungenerated_overloaded_operators: HashMap<QualifiedName, Vec<UngeneratedOverloadedOperator>>,
+    /// The public methods of each class bindgen generated nothing for because
+    /// of their calling convention.
+    unsupported_convention_methods: HashMap<QualifiedName, Vec<UnsupportedConventionMember>>,
+    /// The functions at namespace scope bindgen generated nothing for because
+    /// of their calling convention.
+    unsupported_convention_functions: HashSet<QualifiedName>,
 }
 
 impl ParseCallbackResults {
@@ -1231,14 +1377,12 @@ impl ParseCallbackResults {
     }
 
     /// What bindgen reported of the `operator=` it declared as `ident` in
-    /// namespace `ns`: whether it is `= delete`d or `= default`ed, its
-    /// access and whether it is virtual. `None` where `ident` is no such
-    /// declaration.
+    /// namespace `ns`. `None` where `ident` is no such declaration.
     pub(crate) fn assignment_operator(
         &self,
         ns: &Namespace,
         ident: &str,
-    ) -> Option<(Option<Explicitness>, Visibility, bool)> {
+    ) -> Option<AssignmentOperatorFacts> {
         let parent = self.mod_id_by_namespace(ns)?;
         let id =
             self.get_item_by_parentage(NameKind::Function, parent, assignment_operator_key(ident))?;
@@ -1246,16 +1390,30 @@ impl ParseCallbackResults {
             self.results.special_member_kinds.get(&id),
             Some(SpecialMemberKind::AssignmentOperator)
         )
-        .then(|| {
-            (
-                self.results.explicitness.get(&id).copied(),
-                self.results
-                    .visibility
-                    .get(&id)
-                    .copied()
-                    .unwrap_or(Visibility::Public),
-                self.results.virtuals.contains_key(&id),
-            )
+        .then(|| AssignmentOperatorFacts {
+            explicitness: self.results.explicitness.get(&id).copied(),
+            visibility: self
+                .results
+                .visibility
+                .get(&id)
+                .copied()
+                .unwrap_or(Visibility::Public),
+            is_virtual: self.results.virtuals.contains_key(&id),
+            ref_qualifier: self.results.ref_qualifiers.get(&id).copied(),
+            is_consteval: self.results.consteval_functions.contains(&id),
+            is_volatile: self.results.volatile_members.contains(&id),
+            explicit_object: self.results.explicit_object_members.contains(&id),
+            exception_specification: self
+                .results
+                .exception_specifications
+                .get(&id)
+                .copied()
+                .map_or(ExceptionSpecification::None, |specifications| {
+                    resolve_exception_specification(
+                        specifications,
+                        self.exception_specifications_are_part_of_the_type,
+                    )
+                }),
         })
     }
 
@@ -1729,6 +1887,31 @@ impl ParseCallbackResults {
             .get(name)
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    /// The public methods of a class bindgen generated nothing for because of
+    /// their calling convention, in declaration order.
+    pub(crate) fn unsupported_convention_methods(
+        &self,
+        class: &QualifiedName,
+    ) -> &[UnsupportedConventionMember] {
+        self.unsupported_convention_methods
+            .get(class)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Whether bindgen generated nothing for any method or function because of
+    /// its calling convention.
+    pub(crate) fn reports_unsupported_conventions(&self) -> bool {
+        !self.unsupported_convention_methods.is_empty()
+            || !self.unsupported_convention_functions.is_empty()
+    }
+
+    /// The functions at namespace scope bindgen generated nothing for because
+    /// of their calling convention.
+    pub(crate) const fn unsupported_convention_functions(&self) -> &HashSet<QualifiedName> {
+        &self.unsupported_convention_functions
     }
 
     /// What qualified lookup of `name` in `ns` finds. `ns` is a namespace
@@ -2373,6 +2556,8 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 // a receiver which says so, and a note does not need it.
                 visibility: function.visibility,
                 generated: function.function.is_some(),
+                unsupported_convention: false,
+                function: function.function,
             });
     }
 
@@ -2408,6 +2593,31 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .insert(id, function);
     }
 
+    fn denote_unsupported_calling_convention(
+        &self,
+        id: DiscoveredItemId,
+        function: UnsupportedCallingConvention<'_>,
+    ) {
+        // Reported with the rename `generated_name_override` gives every
+        // function but `operator=`.
+        let name = strip_bindgen_original_suffix(function.name);
+        let member = match (function.comparison, function.overloaded_operator) {
+            (Some(operator), _) => UnsupportedConventionMember::Comparison(operator),
+            (None, Some(operator)) => UnsupportedConventionMember::Overloaded(operator),
+            (None, None) if name == function.name => UnsupportedConventionMember::Assignment,
+            (None, None) => UnsupportedConventionMember::Named(name),
+        };
+        self.results
+            .borrow_mut()
+            .unsupported_calling_conventions
+            .push(ReportedUnsupportedConvention {
+                id,
+                member,
+                class: function.class,
+                namespace_mod: function.namespace_mod,
+            });
+    }
+
     fn denote_ungenerated_overloaded_operator(
         &self,
         parent: DiscoveredItemId,
@@ -2434,6 +2644,8 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 parameters: operator.parameters,
                 visibility: operator.visibility,
                 generated: operator.function.is_some(),
+                unsupported_convention: false,
+                function: operator.function,
             });
     }
 
@@ -2625,7 +2837,12 @@ mod tests {
             .index(true);
         assert!(matches!(
             results.assignment_operator(&Namespace::new(), "A_operator_equals"),
-            Some((Some(Explicitness::Defaulted), Visibility::Protected, false))
+            Some(super::AssignmentOperatorFacts {
+                explicitness: Some(Explicitness::Defaulted),
+                visibility: Visibility::Protected,
+                is_virtual: false,
+                ..
+            })
         ));
         assert_eq!(
             results.special_member_kind(&QualifiedName::new_from_cpp_name("A_operator_equals")),

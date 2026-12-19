@@ -1,0 +1,159 @@
+Subject: Map the x86-64 System V calling convention, and skip unknown ones
+
+clang reports `__attribute__((sysv_abi))` as `CXCallingConv_X86_64SysV`,
+which bindgen did not map, so on a target whose default convention is
+another - Windows - every function or method declared with it panicked
+code generation with "Invalid or unknown abi 11". Rust spells that
+convention `extern "sysv64"`, as it spells `ms_abi` `extern "win64"`.
+
+Map it to a new `Abi::SysV64`, written `sysv64`, refused for a variadic
+function as `win64` is.
+
+A calling convention Rust has no ABI for at all - `preserve_most`,
+`regcall`, `swiftcall` and the like - is now reported by
+`FunctionSig::abi` as an error, as an ABI the configured Rust target lacks
+already is: the function or method is skipped with the same warning
+instead of code generation panicking (the panic reported in
+rust-lang/rust-bindgen#2693 and rust-lang/rust-bindgen#1607 for other
+conventions).
+
+A pointer to a function of such a type is opaque at the pointer's own size.
+It took the opaque blob of the function type, whose layout is no pointer's,
+so a struct holding one was laid out short (as reported for
+`aarch64_vector_pcs` in rust-lang/rust-bindgen#3475).
+
+--- a/codegen/error.rs
++++ b/codegen/error.rs
+@@ -15,6 +15,9 @@ pub(crate) enum Error {
+     /// Function ABI is not supported.
+     UnsupportedAbi(&'static str),
+ 
++    /// Function calling convention has no Rust ABI.
++    UnknownAbi(clang_sys::CXCallingConv),
++
+     /// The pointer type size does not match the target's pointer size.
+     InvalidPointerSize {
+         ty_name: String,
+@@ -39,6 +42,9 @@ impl fmt::Display for Error {
+                     "{abi} ABI is not supported by the configured Rust target."
+                 )
+             }
++            Error::UnknownAbi(cc) => {
++                write!(f, "calling convention {cc} has no Rust ABI.")
++            }
+             Error::InvalidPointerSize { ty_name, ty_size, ptr_size } => {
+                 write!(f, "The {ty_name} pointer type has size {ty_size} but the current target's pointer size is {ptr_size}.")
+             }
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -42,8 +42,8 @@ use crate::ir::derive::{
+ use crate::ir::dot;
+ use crate::ir::enum_ty::{Enum, EnumVariant, EnumVariantValue};
+ use crate::ir::function::{
+-    ClangAbi, ExceptionSpecification, Function, FunctionKind, FunctionSig,
+-    Linkage, RefQualifier,
++    ExceptionSpecification, Function, FunctionKind, FunctionSig, Linkage,
++    RefQualifier,
+ };
+ use crate::ir::int::IntKind;
+ use crate::ir::item::{IsOpaque, Item, ItemCanonicalName, ItemCanonicalPath};
+@@ -6738,6 +6738,15 @@ impl Type {
+                 let is_objc_pointer =
+                     matches!(inner_ty.kind(), TypeKind::ObjCInterface(..));
+ 
++                // A pointer to a function whose type has no Rust spelling - a
++                // calling convention Rust lacks - is opaque at its own size,
++                // not at the size of the function type.
++                if inner_ty.canonical_type(ctx).is_function() &&
++                    inner.try_to_rust_ty(ctx, &()).is_err()
++                {
++                    return self.try_to_opaque(ctx, item);
++                }
++
+                 // Regardless if we can properly represent the inner type, we
+                 // should always generate a proper pointer here, so use
+                 // infallible conversion of the inner type.
+@@ -7128,7 +7137,10 @@ impl TryToRustTy for FunctionSig {
+                 syn::parse_quote! { unsafe extern #abi fn ( #( #arguments ),* ) #ret },
+             ),
+             Err(err) => {
+-                if matches!(err, Error::UnsupportedAbi(_)) {
++                if matches!(
++                    err,
++                    Error::UnsupportedAbi(_) | Error::UnknownAbi(_)
++                ) {
+                     unsupported_abi_diagnostic(
+                         self.name(),
+                         self.is_variadic(),
+@@ -7288,7 +7300,10 @@ impl CodeGenerator for Function {
+ 
+         let abi = match signature.abi(ctx, Some(name)) {
+             Err(err) => {
+-                if matches!(err, Error::UnsupportedAbi(_)) {
++                if matches!(
++                    err,
++                    Error::UnsupportedAbi(_) | Error::UnknownAbi(_)
++                ) {
+                     unsupported_abi_diagnostic(
+                         name,
+                         signature.is_variadic(),
+@@ -7300,11 +7315,6 @@ impl CodeGenerator for Function {
+ 
+                 return None;
+             }
+-            Ok(ClangAbi::Unknown(unknown_abi)) => {
+-                panic!(
+-                    "Invalid or unknown abi {unknown_abi:?} for function {canonical_name:?} ({self:?})"
+-                );
+-            }
+             Ok(abi) => abi,
+         };
+ 
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -1053,6 +1053,8 @@ pub enum Abi {
+     Aapcs,
+     /// The "win64" ABI.
+     Win64,
++    /// The "sysv64" ABI.
++    SysV64,
+     /// The "C-unwind" ABI.
+     CUnwind,
+     /// The "system" ABI.
+@@ -1072,6 +1074,7 @@ impl FromStr for Abi {
+             "vectorcall" => Ok(Self::Vectorcall),
+             "aapcs" => Ok(Self::Aapcs),
+             "win64" => Ok(Self::Win64),
++            "sysv64" => Ok(Self::SysV64),
+             "C-unwind" => Ok(Self::CUnwind),
+             "system" => Ok(Self::System),
+             _ => Err(format!("Invalid or unknown ABI {s:?}")),
+@@ -1090,6 +1093,7 @@ impl std::fmt::Display for Abi {
+             Self::Vectorcall => "vectorcall",
+             Self::Aapcs => "aapcs",
+             Self::Win64 => "win64",
++            Self::SysV64 => "sysv64",
+             Self::CUnwind => "C-unwind",
+             Abi::System => "system",
+         };
+@@ -1168,6 +1172,7 @@ fn get_abi(cc: CXCallingConv) -> ClangAbi {
+         }
+         CXCallingConv_AAPCS => ClangAbi::Known(Abi::Aapcs),
+         CXCallingConv_X86_64Win64 => ClangAbi::Known(Abi::Win64),
++        CXCallingConv_X86_64SysV => ClangAbi::Known(Abi::SysV64),
+         other => ClangAbi::Unknown(other),
+     }
+ }
+@@ -1553,6 +1558,12 @@ impl FunctionSig {
+             ClangAbi::Known(Abi::Win64) if self.is_variadic() => {
+                 Err(crate::codegen::error::Error::UnsupportedAbi("Win64"))
+             }
++            ClangAbi::Known(Abi::SysV64) if self.is_variadic() => {
++                Err(crate::codegen::error::Error::UnsupportedAbi("sysv64"))
++            }
++            ClangAbi::Unknown(cc) => {
++                Err(crate::codegen::error::Error::UnknownAbi(cc))
++            }
+             abi => Ok(abi),
+         }
+     }

@@ -8,6 +8,7 @@
 
 pub mod abstract_types;
 pub mod allocators;
+pub mod assignment;
 pub mod bridge_type_names;
 pub mod casts;
 pub mod constructor_deps;

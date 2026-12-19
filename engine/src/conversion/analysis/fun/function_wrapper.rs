@@ -1437,6 +1437,15 @@ pub enum CppFunctionBody {
     /// Assign the receiver's data member of this C++ name from the one
     /// parameter. The whole body of a synthesized field setter.
     FieldWrite(String),
+    /// A call to an `operator=` of `class` through a pointer to member typed
+    /// with its exact C++ signature, which selects that declaration among the
+    /// class's others. `signature` is filled in by the analysis of this
+    /// function; codegen refuses a body without one. See
+    /// `analysis::assignment`.
+    Assignment {
+        class: QualifiedName,
+        signature: Option<Box<MemberSignature>>,
+    },
     /// Read a C++ variable with static storage duration. This is the whole
     /// body of the getter synthesized for one whose type Rust cannot be shown
     /// as bindgen declared it; see `analysis::statics`.

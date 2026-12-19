@@ -107,11 +107,11 @@ impl<'a> ParseForeignMod<'a> {
                 // bindgen did not report as an assignment operator is left
                 // out as bindgen used to leave every one: unseen.
                 if unsuffixed_name == item.sig.ident {
-                    if let Some((explicitness, visibility, is_virtual)) = self
+                    if let Some(facts) = self
                         .parse_callback_results
                         .assignment_operator(&self.ns, &item.sig.ident.to_string())
                     {
-                        let this_class = if is_virtual {
+                        let this_class = if facts.is_virtual {
                             this_class(&self.ns, &item.sig.inputs)
                         } else {
                             None
@@ -121,9 +121,19 @@ impl<'a> ParseForeignMod<'a> {
                             this_class,
                             DeclaredAssignmentOperator {
                                 inputs: minisynize_punctuated(item.sig.inputs.clone()),
-                                explicitness,
-                                visibility,
-                                is_virtual,
+                                output: item.sig.output.clone().into(),
+                                explicitness: facts.explicitness,
+                                visibility: facts.visibility,
+                                is_virtual: facts.is_virtual,
+                                ref_qualifier: facts
+                                    .ref_qualifier
+                                    .map(CppRefQualifier::from)
+                                    .unwrap_or_default(),
+                                is_consteval: facts.is_consteval,
+                                is_volatile: facts.is_volatile,
+                                exception_specification: facts.exception_specification,
+                                explicit_object: facts.explicit_object,
+                                default_calling_convention: self.default_calling_convention,
                             },
                         ));
                     }

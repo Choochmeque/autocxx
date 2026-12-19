@@ -54811,6 +54811,512 @@ fn test_instantiable_class_template_with_assignment_operators() {
     );
 }
 
+/// Each `operator=` a POD declares is a method, `operator_assign` numbered in
+/// declaration order, which runs the C++ operator rather than copying bytes.
+#[test]
+fn test_pod_assignment_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Pod {
+            fx_Pod() = default;
+            fx_Pod(const fx_Pod&) = default;
+            fx_Pod(fx_Pod&&) = default;
+            fx_Pod& operator=(const fx_Pod& o) {
+                v = o.v;
+                copies = o.copies + 1;
+                return *this;
+            }
+            fx_Pod& operator=(fx_Pod&& o) {
+                v = o.v + 100;
+                copies = o.copies;
+                return *this;
+            }
+            fx_Pod& operator=(uint32_t n) {
+                v = n;
+                return *this;
+            }
+            uint32_t v;
+            uint32_t copies;
+        };
+    "};
+    let rs = quote! {
+        let mut a = ffi::fx_Pod { v: 1, copies: 0 };
+        let b = ffi::fx_Pod { v: 7, copies: 3 };
+        std::pin::Pin::new(&mut a).operator_assign(&b);
+        assert_eq!((a.v, a.copies), (7, 4));
+        std::pin::Pin::new(&mut a).operator_assign1(Box::pin(ffi::fx_Pod { v: 5, copies: 9 }));
+        assert_eq!((a.v, a.copies), (105, 9));
+        std::pin::Pin::new(&mut a).operator_assign2(42);
+        assert_eq!((a.v, a.copies), (42, 9));
+    };
+    run_test("", hdr, rs, &[], &["fx_Pod"]);
+}
+
+/// An opaque class's `operator=` is a method on the pinned object, taking
+/// what C++ declares it with.
+#[test]
+fn test_class_assignment_operators() {
+    let hdr = indoc! {"
+        #include <string>
+        class fx_Text {
+        public:
+            fx_Text& operator=(const std::string& s) {
+                t = s;
+                return *this;
+            }
+            fx_Text& operator=(const fx_Text& o) {
+                t = o.t + \"!\";
+                return *this;
+            }
+            std::string get() const { return t; }
+        private:
+            std::string t;
+        };
+    "};
+    let rs = quote! {
+        let mut a = ffi::fx_Text::new().within_unique_ptr();
+        cxx::let_cxx_string!(s = "hi");
+        a.pin_mut().operator_assign(&s);
+        assert_eq!(a.get().to_str().expect("utf-8"), "hi");
+        let mut b = ffi::fx_Text::new().within_unique_ptr();
+        b.pin_mut().operator_assign1(&a);
+        assert_eq!(b.get().to_str().expect("utf-8"), "hi!");
+    };
+    run_test("", hdr, rs, &["fx_Text"], &[]);
+}
+
+/// Overloads C++ could not tell apart by the argument alone are each called
+/// through a pointer typed with its own signature, and one qualified `&&`,
+/// which only an rvalue may call, is noted rather than bound. Each returns
+/// what C++ returns.
+#[test]
+fn test_assignment_operators_selected_by_exact_signature() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Exact {
+            fx_Exact& operator=(int32_t n) {
+                v = n;
+                return *this;
+            }
+            fx_Exact& operator=(const int32_t& n) {
+                v = n + 10;
+                return *this;
+            }
+            fx_Exact& operator=(int64_t) && { return *this; }
+            int32_t v;
+        };
+    "};
+    let rs = quote! {
+        let mut a = ffi::fx_Exact { v: 0 };
+        assert_eq!(std::pin::Pin::new(&mut a).operator_assign(5).v, 5);
+        std::pin::Pin::new(&mut a).operator_assign1(&7);
+        assert_eq!(a.v, 17);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&[], &["fx_Exact"], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn operator_assign2 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// An `operator=` declared `= default` or `= delete` is not bound and leaves a
+/// note under the name its binding would have had.
+#[test]
+fn test_unbound_assignment_operators_are_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Defaulted {
+            fx_Defaulted& operator=(const fx_Defaulted&) = default;
+            fx_Defaulted& operator=(int32_t) = delete;
+            fx_Defaulted& operator=(uint32_t n) {
+                v = n;
+                return *this;
+            }
+            uint32_t v;
+        };
+    "};
+    let rs = quote! {
+        let mut a = ffi::fx_Defaulted { v: 1 };
+        std::pin::Pin::new(&mut a).operator_assign2(3);
+        assert_eq!(a.v, 3);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&[], &["fx_Defaulted"], None),
+        None,
+        Some(make_string_finder(
+            [
+                "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)",
+                "operator= declared =default",
+                "fn operator_assign1 (_uhoh : autocxx :: BindingGenerationFailure)",
+                "marked =delete",
+            ]
+            .map(String::from)
+            .to_vec(),
+        )),
+        None,
+    );
+}
+
+/// An `operator=` taking a C++23 explicit object parameter is noted as any
+/// such member is.
+#[test]
+fn test_explicit_object_assignment_operator_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Explicit {
+            fx_Explicit& operator=(this fx_Explicit& self, uint32_t n) {
+                self.v = n;
+                return self;
+            }
+            uint32_t v;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["fx_Explicit"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(make_checks_without_building(vec![make_string_finder(
+            vec![
+                "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                UO_EXPLICIT_OBJECT.to_string(),
+            ],
+        )])),
+        None,
+    );
+}
+
+/// An `operator=` declared with a calling convention other than the default
+/// one is noted: the pointer to member autocxx calls it through has the
+/// default convention. MSVC has no spelling for either attribute.
+#[cfg(all(target_arch = "x86_64", not(target_env = "msvc")))]
+#[test]
+fn test_assignment_operator_with_its_own_calling_convention_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #ifdef _WIN32
+        #define FX_OTHER_ABI __attribute__((sysv_abi))
+        #else
+        #define FX_OTHER_ABI __attribute__((ms_abi))
+        #endif
+        struct fx_Abi {
+            fx_Abi& FX_OTHER_ABI operator=(uint32_t n) {
+                v = n;
+                return *this;
+            }
+            uint32_t v;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["fx_Abi"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "a calling convention of its own".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// An `operator=` declared `sysv_abi` where that is not the default
+/// convention, as on Windows, gets the note of one with a convention of its
+/// own. Parsed as Windows on every host, so the mapping is checked everywhere.
+#[test]
+fn test_sysv_abi_assignment_operator_parsed_for_windows_is_refused() {
+    let hdr = indoc! {"
+        struct fx_Abi {
+            fx_Abi& __attribute__((sysv_abi)) operator=(unsigned int n) {
+                v = n;
+                return *this;
+            }
+            unsigned int v;
+        };
+    "};
+    for target in ["x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu"] {
+        run_test_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(&["fx_Abi"], &[], None),
+            make_bindgen_only_clang_arg_adder(&[&format!("--target={target}")]),
+            Some(make_checks_without_building(vec![make_string_finder(
+                vec![
+                    "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                    "a calling convention of its own".to_string(),
+                ],
+            )])),
+            None,
+        );
+    }
+}
+
+const VECTORCALL_ASSIGNMENT_HDR: &str = indoc! {"
+    struct fx_Abi {
+        fx_Abi& __vectorcall operator=(unsigned int n) {
+            v = n;
+            return *this;
+        }
+        unsigned int v;
+    };
+"};
+
+/// An `operator=` declared `__vectorcall`, which the Rust target autocxx
+/// generates for does not support, is skipped by bindgen and noted with that
+/// reason.
+#[cfg(all(target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn test_vectorcall_assignment_operator_is_refused() {
+    run_test_ex(
+        "",
+        VECTORCALL_ASSIGNMENT_HDR,
+        quote! {},
+        directives_from_lists(&["fx_Abi"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "declared with a calling convention which Rust has no ABI for".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// As `test_vectorcall_assignment_operator_is_refused`, parsed as Windows on
+/// every host.
+#[test]
+fn test_vectorcall_assignment_operator_parsed_for_windows_is_refused() {
+    run_test_ex(
+        "",
+        VECTORCALL_ASSIGNMENT_HDR,
+        quote! {},
+        directives_from_lists(&["fx_Abi"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["--target=x86_64-pc-windows-msvc"]),
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "declared with a calling convention which Rust has no ABI for".to_string(),
+            ]),
+            make_string_absence_finder(vec!["a calling convention of its own".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A function declared with the other x86-64 convention is bound, through C++
+/// which calls it by name, whichever is the default.
+#[test]
+fn test_function_with_the_other_x86_64_convention_is_bound() {
+    for (target, attribute) in [
+        ("x86_64-pc-windows-msvc", "sysv_abi"),
+        ("x86_64-unknown-linux-gnu", "ms_abi"),
+    ] {
+        let hdr = format!(
+            "unsigned int __attribute__(({attribute})) fx_other(unsigned int n) {{ return n + 1; }}"
+        );
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            directives_from_lists(&["fx_other"], &[], None),
+            make_bindgen_only_clang_arg_adder(&[&format!("--target={target}")]),
+            Some(make_checks_without_building(vec![
+                make_string_finder(vec!["fn fx_other (".to_string()]),
+                make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
+            ])),
+            None,
+        );
+    }
+}
+
+/// A function a directive names, declared with a convention Rust has no ABI
+/// for, is refused with that reason.
+#[test]
+fn test_function_with_a_convention_rust_lacks_is_refused_with_the_reason() {
+    run_test_expect_fail_with_error_modified(
+        "",
+        "unsigned int __attribute__((preserve_most)) fx_pm(unsigned int n) { return n; }",
+        quote! {},
+        directives_from_lists(&["fx_pm"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["--target=x86_64-unknown-linux-gnu"]),
+        "declared with a calling convention which Rust has no ABI for",
+    );
+}
+
+/// The same for a convention Rust has but the Rust target autocxx generates
+/// for does not support: `vectorcall`.
+#[test]
+fn test_function_with_a_convention_the_rust_target_lacks_is_refused_with_the_reason() {
+    run_test_expect_fail_with_error_modified(
+        "",
+        "unsigned int __vectorcall fx_vc(unsigned int n) { return n + 1; }",
+        quote! {},
+        directives_from_lists(&["fx_vc"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["--target=x86_64-pc-windows-msvc"]),
+        "DidNotGenerateAnythingUsable(\"fx_vc\", UnsupportedCallingConvention)",
+    );
+}
+
+/// Methods and operators declared with a convention Rust has no ABI for each
+/// leave one note, under the name a bound one would have, and the class's
+/// other methods still bind. A call or conversion operator gets no second note
+/// saying bindgen generated nothing for it.
+#[test]
+fn test_methods_with_a_convention_rust_lacks_get_notes() {
+    let hdr = indoc! {"
+        struct fx_Pm {
+            unsigned int __attribute__((preserve_most)) pm(unsigned int n) { return n; }
+            static unsigned int __attribute__((preserve_most)) spm(unsigned int n) { return n; }
+            fx_Pm& __attribute__((preserve_most)) operator=(unsigned int n) { v = n; return *this; }
+            fx_Pm __attribute__((preserve_most)) operator+(unsigned int n) const { fx_Pm o; o.v = v + n; return o; }
+            bool __attribute__((preserve_most)) operator==(const fx_Pm& o) const { return v == o.v; }
+            unsigned int __attribute__((preserve_most)) operator()(unsigned int n) const { return n; }
+            operator long() const __attribute__((preserve_most)) { return v; }
+            unsigned int plain() const { return v; }
+            unsigned int v;
+        };
+    "};
+    let stub = |name: &str| format!("fn {name} (_uhoh : autocxx :: BindingGenerationFailure)");
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate_pod!("fx_Pm") },
+        make_bindgen_only_clang_arg_adder(&["--target=x86_64-unknown-linux-gnu"]),
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                stub("pm"),
+                stub("spm"),
+                stub("operator_assign"),
+                stub("operator_add"),
+                stub("operator_eq"),
+                stub("call"),
+                stub("conversion_operator"),
+                "declared with a calling convention which Rust has no ABI for".to_string(),
+                "fn plain (".to_string(),
+            ]),
+            make_string_absence_finder(
+                [
+                    "pm1",
+                    "spm1",
+                    "operator_assign1",
+                    "operator_add1",
+                    "operator_eq1",
+                    "call1",
+                    "call_operator",
+                    "conversion_operator1",
+                    "bindgen generated no function for it",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+        ])),
+        None,
+    );
+}
+
+/// `generate_ns!` leaves a note for a function of the namespace declared with
+/// a convention Rust has no ABI for, and binds the others.
+#[test]
+fn test_generate_ns_notes_a_function_with_a_convention_rust_lacks() {
+    let hdr = indoc! {"
+        namespace fx_n {
+        unsigned int __attribute__((preserve_most)) pm(unsigned int n) { return n; }
+        unsigned int plain() { return 1; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate_ns!("fx_n") },
+        make_bindgen_only_clang_arg_adder(&["--target=x86_64-unknown-linux-gnu"]),
+        Some(make_checks_without_building(vec![make_string_finder(
+            vec![
+                "pub struct pm ;".to_string(),
+                "declared with a calling convention which Rust has no ABI for".to_string(),
+                "fn plain (".to_string(),
+            ],
+        )])),
+        None,
+    );
+}
+
+/// A pointer to a function with a convention Rust has no ABI for is opaque at
+/// a pointer's size, so a class holding one keeps its layout.
+#[test]
+fn test_function_pointer_with_a_convention_rust_lacks_is_pointer_sized() {
+    let hdr = indoc! {"
+        typedef unsigned int (__attribute__((preserve_most)) *fx_pp)(unsigned int);
+        struct fx_Holder {
+            fx_pp f;
+            unsigned int v;
+        };
+        inline unsigned int fx_holder_v(const fx_Holder& h) { return h.v; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["fx_Holder", "fx_holder_v"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["--target=x86_64-unknown-linux-gnu"]),
+        Some(make_checks_without_building(vec![make_string_finder(vec![
+            "pub type fx_pp = __bindgen_marker_Opaque < root :: __BindgenOpaqueArray8 < [u8 ; 8usize] > > ;".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// `block_functions!` withholds every `operator=` of a class by its C++ name,
+/// leaving its note, and no C++ autocxx generates refers to one: how to leave
+/// out one C++ declares and never defines.
+#[test]
+fn test_block_functions_withholds_assignment_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Blocked {
+            fx_Blocked& operator=(uint32_t);
+            uint32_t v;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let a = ffi::fx_Blocked { v: 2 };
+            assert_eq!(a.v, 2);
+        },
+        quote! {
+            generate_pod!("fx_Blocked")
+            block_functions!("fx_Blocked::operator=")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(
+                [
+                    "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)",
+                    "block_functions!",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+            Box::new(CppMatcher::new(&[], &["::fx_Blocked::operator="])),
+        ])),
+        None,
+    );
+}
+
 #[test]
 fn test_uniqueptr_moveit() {
     let hdr = indoc! {"
