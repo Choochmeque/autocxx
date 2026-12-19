@@ -1507,3 +1507,240 @@ fn test_noreturn_override_which_returns_aborts() {
     };
     assert!(reported.contains(status), "no {status} in {reported}");
 }
+
+/// Attributes which forbid taking a function's address, which cxx does to
+/// bind one: `enable_if` on a member function, here with a condition C++
+/// evaluates without the arguments, and `pass_object_size` on a parameter.
+/// Each goes through a C++ wrapper, which calls it by name. clang spellings,
+/// so GCC and MSVC get the plain declarations.
+const ADDRESS_HDR: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #if defined(__clang__)
+    class af_Cls {
+    public:
+        af_Cls() {}
+        uint32_t pos(uint32_t a) const __attribute__((enable_if(sizeof(uint32_t) == 4, \"four bytes\"))) { return a + 1; }
+    };
+    inline uint32_t af_size(const char* const p __attribute__((pass_object_size(0)))) { return p ? 2 : 3; }
+    #else
+    class af_Cls {
+    public:
+        af_Cls() {}
+        uint32_t pos(uint32_t a) const { return a + 1; }
+    };
+    inline uint32_t af_size(const char* const p) { return p ? 2 : 3; }
+    #endif
+"};
+
+#[test]
+fn test_address_forbidding_attributes_bind_through_a_wrapper() {
+    let rs = quote! {
+        assert_eq!(ffi::af_Cls::new().within_unique_ptr().pos(4), 5);
+        assert_eq!(unsafe { ffi::af_size(std::ptr::null()) }, 3);
+    };
+    run_test("", ADDRESS_HDR, rs, &["af_Cls", "af_size"], &[]);
+}
+
+/// A function whose `enable_if` condition names its parameters is refused
+/// with the condition's message: C++ may call it only with constant arguments
+/// meeting the condition, and a call from Rust, even through a wrapper, passes
+/// none.
+#[test]
+fn test_enable_if_on_arguments_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #if defined(__clang__)
+        class ea_Cls {
+        public:
+            ea_Cls() {}
+            uint32_t pos(uint32_t a) const __attribute__((enable_if(a > 0, \"positive\"))) { return a + 1; }
+        };
+        inline uint32_t ea_fn(uint32_t a) __attribute__((enable_if(a > 0, \"positive\"))) { return a + 1; }
+        #else
+        class ea_Cls {
+        public:
+            ea_Cls() {}
+            uint32_t pos(uint32_t a) const { return a + 1; }
+        };
+        inline uint32_t ea_fn(uint32_t a) { return a + 1; }
+        #endif
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::ea_Cls::new().within_unique_ptr();
+        },
+        quote! { generate_all!() },
+        None,
+        Some(make_string_finder(vec![
+            "its `enable_if` condition (\\\"positive\\\") names its parameters".to_string(),
+        ])),
+        None,
+    );
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("ea_fn") },
+        "ConditionOnArguments",
+    );
+}
+
+/// An `enable_if` written by a function-like macro, whose condition is read
+/// as the macro's definition spells it, by a variadic one, named in GNU's way
+/// or not, and one whose condition names an object-like macro which names a
+/// parameter, in a definition since replaced, or a macro which pastes tokens:
+/// none says whether it names the function's parameters, so each function is
+/// refused with the macro named. So is one whose condition names a constant
+/// spelled like a parameter of a macro which writes `enable_if`, as the
+/// condition's text cannot tell the two apart. clang's `-pedantic` warns of
+/// the GNU named variadic macro, which is the case tested.
+#[test]
+fn test_enable_if_through_a_macro_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #if defined(__clang__)
+        #define EM_REQUIRE(c) __attribute__((enable_if(c, \"positive\")))
+        #define EM_REQUIRE_ALL(...) __attribute__((enable_if(__VA_ARGS__, \"all\")))
+        #define EM_REQUIRE_NAMED(d...) __attribute__((enable_if(d, \"named\")))
+        #define EM_POSITIVE b > 0
+        #define EM_CHECK b > 0
+        #define EM_PASTE(p) (p ## unt > 0)
+        constexpr bool d = true;
+        inline uint32_t em_fn(uint32_t a) EM_REQUIRE(a > 0) { return a + 1; }
+        inline uint32_t em_all(uint32_t a) EM_REQUIRE_ALL(a > 0) { return a + 1; }
+        inline uint32_t em_named(uint32_t a) EM_REQUIRE_NAMED(a > 0) { return a + 1; }
+        inline uint32_t em_obj(uint32_t b) __attribute__((enable_if(EM_POSITIVE, \"positive\"))) { return b + 1; }
+        inline uint32_t em_redef(uint32_t b) __attribute__((enable_if(EM_CHECK, \"redefined\"))) { return b + 1; }
+        #undef EM_CHECK
+        #define EM_CHECK 1
+        inline uint32_t em_paste(uint32_t count) __attribute__((enable_if(EM_PASTE(co), \"pasted\"))) { return count + 1; }
+        inline uint32_t em_like(uint32_t a) __attribute__((enable_if(d, \"named like\"))) { return a + 1; }
+        #else
+        inline uint32_t em_fn(uint32_t a) { return a + 1; }
+        inline uint32_t em_all(uint32_t a) { return a + 1; }
+        inline uint32_t em_named(uint32_t a) { return a + 1; }
+        inline uint32_t em_obj(uint32_t b) { return b + 1; }
+        inline uint32_t em_redef(uint32_t b) { return b + 1; }
+        inline uint32_t em_paste(uint32_t count) { return count + 1; }
+        inline uint32_t em_like(uint32_t a) { return a + 1; }
+        #endif
+        inline uint32_t em_kept(uint32_t a) { return a + 2; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::em_kept(1), 3);
+        },
+        quote! { generate_all!() },
+        None,
+        Some(make_string_finder(vec![
+            "condition (\\\"positive\\\") goes through the macro `c`".to_string(),
+            "condition (\\\"all\\\") goes through the macro `__VA_ARGS__`".to_string(),
+            "condition (\\\"named\\\") goes through the macro `d`".to_string(),
+            "condition (\\\"positive\\\") goes through the macro `EM_POSITIVE`".to_string(),
+            "condition (\\\"redefined\\\") goes through the macro `EM_CHECK`".to_string(),
+            "condition (\\\"pasted\\\") goes through the macro `EM_PASTE`".to_string(),
+            "condition (\\\"named like\\\") goes through the macro `d`".to_string(),
+        ])),
+        None,
+    );
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("em_fn") },
+        "ConditionThroughMacro",
+    );
+}
+
+/// `enable_if` conditions spelled through macros which name none of the
+/// function's parameters: an object-like macro standing for a constant, a
+/// function-like one given it, and a type named like a parameter of a macro
+/// which writes no `enable_if`.
+/// Each binds through a wrapper. clang spellings, so GCC and MSVC get the
+/// plain declarations.
+#[test]
+fn test_enable_if_through_a_macro_naming_no_parameter_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #define EB_ID(EB_T) EB_T
+        #define EB_LIMIT 10
+        #define EB_TWICE(x) ((x) * 2)
+        struct EB_T { uint32_t v; };
+        #if defined(__clang__)
+        inline uint32_t eb_sized(uint32_t a) __attribute__((enable_if(sizeof(EB_T) > 0, \"sized\"))) { return a + 1; }
+        inline uint32_t eb_limited(uint32_t a) __attribute__((enable_if(EB_LIMIT > 0, \"limit\"))) { return a + 2; }
+        inline uint32_t eb_twice(uint32_t a) __attribute__((enable_if(EB_TWICE(EB_LIMIT) > 0, \"twice\"))) { return a + 3; }
+        #else
+        inline uint32_t eb_sized(uint32_t a) { return a + 1; }
+        inline uint32_t eb_limited(uint32_t a) { return a + 2; }
+        inline uint32_t eb_twice(uint32_t a) { return a + 3; }
+        #endif
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::eb_sized(1), 2);
+        assert_eq!(ffi::eb_limited(1), 3);
+        assert_eq!(ffi::eb_twice(1), 4);
+    };
+    run_test("", hdr, rs, &["eb_sized", "eb_limited", "eb_twice"], &[]);
+}
+
+/// A function carrying an attribute autocxx does not know goes through a C++
+/// wrapper, which works whatever the attribute says about the function's
+/// address.
+#[test]
+fn test_unknown_attribute_binds_through_a_wrapper() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #if defined(__GNUC__)
+        __attribute__((no_instrument_function)) inline uint32_t un_fn(uint32_t a) { return a + 1; }
+        #else
+        inline uint32_t un_fn(uint32_t a) { return a + 1; }
+        #endif
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::un_fn(1), 2);
+    };
+    // MSVC reads the plain declaration, which needs no wrapper.
+    let checker = (!cfg!(target_env = "msvc"))
+        .then(|| make_string_finder(vec!["un_fn_autocxx_wrapper".to_string()]));
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! { generate!("un_fn") },
+        None,
+        checker,
+        None,
+    );
+}
+
+/// `diagnose_if` in its error form binds: a wrapper's call passes its
+/// arguments on, which no condition on their values can be checked against.
+/// And a function `availability` says was introduced after the deployment
+/// target binds without the generated C++ warning about its unguarded use.
+#[test]
+fn test_diagnose_if_and_availability_introduced_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #if defined(__clang__)
+        inline uint32_t dg_fn(uint32_t a) __attribute__((diagnose_if(a == 0, \"zero\", \"error\"))) { return a + 1; }
+        __attribute__((availability(macos, introduced = 99))) inline uint32_t av_new(uint32_t a) { return a + 2; }
+        __attribute__((availability(ios, introduced = 99))) inline uint32_t av_ios(uint32_t a) { return a + 3; }
+        #else
+        inline uint32_t dg_fn(uint32_t a) { return a + 1; }
+        inline uint32_t av_new(uint32_t a) { return a + 2; }
+        inline uint32_t av_ios(uint32_t a) { return a + 3; }
+        #endif
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::dg_fn(1), 2);
+        assert_eq!(ffi::av_new(1), 3);
+        assert_eq!(ffi::av_ios(1), 4);
+    };
+    run_test("", hdr, rs, &["dg_fn", "av_new", "av_ios"], &[]);
+}
