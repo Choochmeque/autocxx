@@ -333,32 +333,66 @@ fn with_postfix_int(
     (signature, arg_list)
 }
 
-/// A pointer of type `{ret} ({cc}*)({params})` to the function `target`,
-/// declared with a trailing return type where `trailing_return`.
-fn typed_function_callee(
-    cc: &str,
-    ret: &str,
-    params: &str,
-    trailing_return: bool,
-    target: &str,
-) -> TypedCallee {
-    TypedCallee::new(
-        |name| {
-            if trailing_return {
-                format!("auto ({cc}*const {name})({params}) -> {ret}")
-            } else {
-                format!("{ret} ({cc}*const {name})({params})")
-            }
-        },
-        format!("&::{target}"),
-    )
-}
-
 /// Whether `signature` returns a function pointer, whose type a typed
 /// pointer's declarator can only take as a trailing return type: written in
 /// front it would be a declarator of its own.
 const fn returns_function_pointer(signature: &MemberSignature) -> bool {
     matches!(signature.ret, Some(DeclaredCppType::Spelled(_)))
+}
+
+/// A constant pointer named [`TYPED_CALLEE`], declared with a function's
+/// exact type.
+struct TypedPointer<'a> {
+    /// The calling convention's declarator prefix, empty for the default.
+    calling_convention: &'a str,
+    /// The class for a pointer to one of its members, `None` for a pointer to
+    /// a function.
+    member_of: Option<&'a str>,
+    ret: &'a str,
+    /// Whether `ret` is a function pointer: see [`returns_function_pointer`].
+    trailing_return: bool,
+    params: &'a str,
+    /// The cv- and ref-qualifiers after the parameter list.
+    qualifiers: &'a str,
+    /// What it points to.
+    initializer: &'a str,
+}
+
+/// How generated C++ declares a typed pointer.
+fn render_declaration(pointer: &TypedPointer) -> TypedCallee {
+    let TypedPointer {
+        calling_convention,
+        member_of,
+        ret,
+        trailing_return,
+        params,
+        qualifiers,
+        initializer,
+    } = pointer;
+    TypedCallee::new(
+        |name| {
+            let declarator = member_of.map_or_else(
+                || format!("({calling_convention}*const {name})"),
+                |class| format!("({calling_convention}::{class}::*const {name})"),
+            );
+            if *trailing_return {
+                format!("auto {declarator}({params}){qualifiers} -> {ret}")
+            } else {
+                format!("{ret} {declarator}({params}){qualifiers}")
+            }
+        },
+        (*initializer).to_string(),
+    )
+}
+
+/// The parameter a non-member operator takes `class` by: by value where
+/// `by_value`, otherwise by a reference, `const` where `is_const`.
+fn operand_parameter(class: &str, by_value: bool, is_const: bool) -> String {
+    match (by_value, is_const) {
+        (true, _) => format!("::{class}"),
+        (false, true) => format!("const ::{class}&"),
+        (false, false) => format!("::{class}&"),
+    }
 }
 
 /// Adds `header` to `headers` unless it is there already.
@@ -2347,10 +2381,15 @@ impl<'a> CppCodeGenerator<'a> {
                     self.original_name_map
                         .in_namespace(ns, id.to_string_for_cpp_generation())
                 );
-                typed_callee = Some(TypedCallee::new(
-                    |name| format!("{ret} ({cc}*const {name})({params})"),
-                    target,
-                ));
+                typed_callee = Some(render_declaration(&TypedPointer {
+                    calling_convention: cc,
+                    member_of: None,
+                    ret: &ret,
+                    trailing_return: false,
+                    params: &params,
+                    qualifiers: "",
+                    initializer: &target,
+                }));
                 (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
             }
             CppFunctionBody::MemberPointerCall {
@@ -2365,10 +2404,15 @@ impl<'a> CppCodeGenerator<'a> {
                     ReceiverMutability::Const => " const",
                     ReceiverMutability::Mutable => "",
                 };
-                typed_callee = Some(TypedCallee::new(
-                    |name| format!("{ret} ({cc}::{class}::*const {name})({params}){constness}"),
-                    format!("&::{class}::{}", method.to_string_for_cpp_generation()),
-                ));
+                typed_callee = Some(render_declaration(&TypedPointer {
+                    calling_convention: cc,
+                    member_of: Some(&class),
+                    ret: &ret,
+                    trailing_return: false,
+                    params: &params,
+                    qualifiers: constness,
+                    initializer: &format!("&::{class}::{}", method.to_string_for_cpp_generation()),
+                }));
                 (
                     format!("(({receiver}).*{TYPED_CALLEE})({arg_list})"),
                     String::new(),
@@ -3073,19 +3117,15 @@ impl<'a> CppCodeGenerator<'a> {
             ""
         };
         let method = method.to_string_for_cpp_generation();
-        let trailing_return = returns_function_pointer(signature);
-        Ok(TypedCallee::new(
-            |name| {
-                if trailing_return {
-                    format!("auto ({cc}::{class}::*const {name})({params}){constness}{ref_qualifier} -> {ret}")
-                } else {
-                    format!(
-                        "{ret} ({cc}::{class}::*const {name})({params}){constness}{ref_qualifier}"
-                    )
-                }
-            },
-            format!("&::{class}::{method}"),
-        ))
+        Ok(render_declaration(&TypedPointer {
+            calling_convention: cc,
+            member_of: Some(class),
+            ret: &ret,
+            trailing_return: returns_function_pointer(signature),
+            params: &params,
+            qualifiers: &format!("{constness}{ref_qualifier}"),
+            initializer: &format!("&::{class}::{method}"),
+        }))
     }
 
     /// As [`Self::typed_member_pointer`], a pointer to the function `target`.
@@ -3097,13 +3137,15 @@ impl<'a> CppCodeGenerator<'a> {
         inexact: fn(String) -> ConvertErrorFromCpp,
     ) -> Result<TypedCallee, ConvertErrorFromCpp> {
         let (ret, params) = self.exact_signature_types(signature, inexact)?;
-        Ok(typed_function_callee(
-            cc,
-            &ret,
-            &params,
-            returns_function_pointer(signature),
-            target,
-        ))
+        Ok(render_declaration(&TypedPointer {
+            calling_convention: cc,
+            member_of: None,
+            ret: &ret,
+            trailing_return: returns_function_pointer(signature),
+            params: &params,
+            qualifiers: "",
+            initializer: &format!("&::{target}"),
+        }))
     }
 
     /// As [`Self::typed_function_pointer`], a pointer to the comparison
@@ -3120,21 +3162,19 @@ impl<'a> CppCodeGenerator<'a> {
     ) -> Result<TypedCallee, ConvertErrorFromCpp> {
         let (ret, params) =
             self.exact_signature_types(signature, ConvertErrorFromCpp::ComparisonOperatorInexact)?;
-        let receiver = match (receiver_by_value, signature.is_const) {
-            (true, _) => format!("::{class}"),
-            (false, true) => format!("const ::{class}&"),
-            (false, false) => format!("::{class}&"),
-        };
+        let receiver = operand_parameter(class, receiver_by_value, signature.is_const);
         let params = std::iter::once(receiver)
             .chain((!params.is_empty()).then_some(params))
             .join(", ");
-        Ok(typed_function_callee(
-            cc,
-            &ret,
-            &params,
-            returns_function_pointer(signature),
-            target,
-        ))
+        Ok(render_declaration(&TypedPointer {
+            calling_convention: cc,
+            member_of: None,
+            ret: &ret,
+            trailing_return: returns_function_pointer(signature),
+            params: &params,
+            qualifiers: "",
+            initializer: &format!("&::{target}"),
+        }))
     }
 
     /// As [`Self::typed_non_member_comparison_pointer`], a pointer to the
@@ -3152,11 +3192,7 @@ impl<'a> CppCodeGenerator<'a> {
     ) -> Result<TypedCallee, ConvertErrorFromCpp> {
         let (ret, params) =
             self.exact_signature_types(signature, ConvertErrorFromCpp::OperatorInexact)?;
-        let receiver = match (receiver_by_value, signature.is_const) {
-            (true, _) => format!("::{class}"),
-            (false, true) => format!("const ::{class}&"),
-            (false, false) => format!("::{class}&"),
-        };
+        let receiver = operand_parameter(class, receiver_by_value, signature.is_const);
         let params = (!params.is_empty()).then_some(params);
         let params = match position {
             OperatorReceiver::First => std::iter::once(receiver).chain(params).join(", "),
@@ -3165,13 +3201,15 @@ impl<'a> CppCodeGenerator<'a> {
                 .chain(std::iter::once(receiver))
                 .join(", "),
         };
-        Ok(typed_function_callee(
-            cc,
-            &ret,
-            &params,
-            returns_function_pointer(signature),
-            target,
-        ))
+        Ok(render_declaration(&TypedPointer {
+            calling_convention: cc,
+            member_of: None,
+            ret: &ret,
+            trailing_return: returns_function_pointer(signature),
+            params: &params,
+            qualifiers: "",
+            initializer: &format!("&::{target}"),
+        }))
     }
 
     /// The return type and the parameter list of `signature`, every name
