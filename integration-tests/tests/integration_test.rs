@@ -55004,11 +55004,11 @@ fn test_explicit_object_assignment_operator_is_refused() {
 }
 
 /// An `operator=` declared with a calling convention other than the default
-/// one is noted: the pointer to member autocxx calls it through has the
-/// default convention. MSVC has no spelling for either attribute.
+/// one is called through a pointer to member declared with it. MSVC has no
+/// spelling for either attribute.
 #[cfg(all(target_arch = "x86_64", not(target_env = "msvc")))]
 #[test]
-fn test_assignment_operator_with_its_own_calling_convention_is_refused() {
+fn test_assignment_operator_with_its_own_calling_convention_is_called() {
     let hdr = indoc! {"
         #include <cstdint>
         #ifdef _WIN32
@@ -55027,22 +55027,25 @@ fn test_assignment_operator_with_its_own_calling_convention_is_refused() {
     run_test_ex(
         "",
         hdr,
-        quote! {},
-        directives_from_lists(&["fx_Abi"], &[], None),
+        quote! {
+            let mut a = ffi::fx_Abi { v: 1 };
+            std::pin::Pin::new(&mut a).operator_assign(5);
+            assert_eq!(a.v, 5);
+        },
+        quote! { generate_pod!("fx_Abi") },
         None,
-        Some(make_string_finder(vec![
-            "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "a calling convention of its own".to_string(),
+        Some(make_string_absence_finder(vec![
+            "BindingGenerationFailure".to_string()
         ])),
         None,
     );
 }
 
 /// An `operator=` declared `sysv_abi` where that is not the default
-/// convention, as on Windows, gets the note of one with a convention of its
-/// own. Parsed as Windows on every host, so the mapping is checked everywhere.
+/// convention, as on Windows, is bound as one with a convention of its own.
+/// Parsed as Windows on every host, so the mapping is checked everywhere.
 #[test]
-fn test_sysv_abi_assignment_operator_parsed_for_windows_is_refused() {
+fn test_sysv_abi_assignment_operator_parsed_for_windows_is_bound() {
     let hdr = indoc! {"
         struct fx_Abi {
             fx_Abi& __attribute__((sysv_abi)) operator=(unsigned int n) {
@@ -55059,12 +55062,10 @@ fn test_sysv_abi_assignment_operator_parsed_for_windows_is_refused() {
             quote! {},
             directives_from_lists(&["fx_Abi"], &[], None),
             make_bindgen_only_clang_arg_adder(&[&format!("--target={target}")]),
-            Some(make_checks_without_building(vec![make_string_finder(
-                vec![
-                    "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-                    "a calling convention of its own".to_string(),
-                ],
-            )])),
+            Some(make_checks_without_building(vec![
+                make_string_finder(vec!["operator_assign_autocxx_wrapper".to_string()]),
+                make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
+            ])),
             None,
         );
     }
@@ -55081,29 +55082,32 @@ const VECTORCALL_ASSIGNMENT_HDR: &str = indoc! {"
 "};
 
 /// An `operator=` declared `__vectorcall`, which the Rust target autocxx
-/// generates for does not support, is skipped by bindgen and noted with that
-/// reason.
+/// generates for does not support, is called through a pointer to member
+/// declared with it.
 #[cfg(all(target_arch = "x86_64", target_env = "msvc"))]
 #[test]
-fn test_vectorcall_assignment_operator_is_refused() {
+fn test_vectorcall_assignment_operator_is_called() {
     run_test_ex(
         "",
         VECTORCALL_ASSIGNMENT_HDR,
-        quote! {},
-        directives_from_lists(&["fx_Abi"], &[], None),
+        quote! {
+            let mut a = ffi::fx_Abi { v: 1 };
+            std::pin::Pin::new(&mut a).operator_assign(autocxx::c_uint(5));
+            assert_eq!(a.v, 5);
+        },
+        quote! { generate_pod!("fx_Abi") },
         None,
-        Some(make_string_finder(vec![
-            "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "declared with a calling convention which Rust has no ABI for".to_string(),
+        Some(make_string_absence_finder(vec![
+            "BindingGenerationFailure".to_string()
         ])),
         None,
     );
 }
 
-/// As `test_vectorcall_assignment_operator_is_refused`, parsed as Windows on
+/// As `test_vectorcall_assignment_operator_is_called`, parsed as Windows on
 /// every host.
 #[test]
-fn test_vectorcall_assignment_operator_parsed_for_windows_is_refused() {
+fn test_vectorcall_assignment_operator_parsed_for_windows_is_bound() {
     run_test_ex(
         "",
         VECTORCALL_ASSIGNMENT_HDR,
@@ -55111,11 +55115,8 @@ fn test_vectorcall_assignment_operator_parsed_for_windows_is_refused() {
         directives_from_lists(&["fx_Abi"], &[], None),
         make_bindgen_only_clang_arg_adder(&["--target=x86_64-pc-windows-msvc"]),
         Some(make_checks_without_building(vec![
-            make_string_finder(vec![
-                "fn operator_assign (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-                "declared with a calling convention which Rust has no ABI for".to_string(),
-            ]),
-            make_string_absence_finder(vec!["a calling convention of its own".to_string()]),
+            make_string_finder(vec!["operator_assign_autocxx_wrapper".to_string()]),
+            make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
         ])),
         None,
     );
@@ -55148,39 +55149,45 @@ fn test_function_with_the_other_x86_64_convention_is_bound() {
 }
 
 /// A function a directive names, declared with a convention Rust has no ABI
-/// for, is refused with that reason.
+/// for, is bound through a C++ wrapper calling it by name.
 #[test]
-fn test_function_with_a_convention_rust_lacks_is_refused_with_the_reason() {
-    run_test_expect_fail_with_error_modified(
+fn test_function_with_a_convention_rust_lacks_is_bound() {
+    run_test_ex(
         "",
         "unsigned int __attribute__((preserve_most)) fx_pm(unsigned int n) { return n; }",
         quote! {},
         directives_from_lists(&["fx_pm"], &[], None),
         make_bindgen_only_clang_arg_adder(&["--target=x86_64-unknown-linux-gnu"]),
-        "declared with a calling convention which Rust has no ABI for",
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec!["fx_pm_autocxx_wrapper".to_string()]),
+            make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
+        ])),
+        None,
     );
 }
 
 /// The same for a convention Rust has but the Rust target autocxx generates
 /// for does not support: `vectorcall`.
 #[test]
-fn test_function_with_a_convention_the_rust_target_lacks_is_refused_with_the_reason() {
-    run_test_expect_fail_with_error_modified(
+fn test_function_with_a_convention_the_rust_target_lacks_is_bound() {
+    run_test_ex(
         "",
         "unsigned int __vectorcall fx_vc(unsigned int n) { return n + 1; }",
         quote! {},
         directives_from_lists(&["fx_vc"], &[], None),
         make_bindgen_only_clang_arg_adder(&["--target=x86_64-pc-windows-msvc"]),
-        "DidNotGenerateAnythingUsable(\"fx_vc\", UnsupportedCallingConvention)",
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec!["fx_vc_autocxx_wrapper".to_string()]),
+            make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
+        ])),
+        None,
     );
 }
 
-/// Methods and operators declared with a convention Rust has no ABI for each
-/// leave one note, under the name a bound one would have, and the class's
-/// other methods still bind. A call or conversion operator gets no second note
-/// saying bindgen generated nothing for it.
+/// Methods and operators declared with a convention Rust has no ABI for are
+/// each bound, through a C++ wrapper calling them.
 #[test]
-fn test_methods_with_a_convention_rust_lacks_get_notes() {
+fn test_methods_with_a_convention_rust_lacks_are_bound() {
     let hdr = indoc! {"
         struct fx_Pm {
             unsigned int __attribute__((preserve_most)) pm(unsigned int n) { return n; }
@@ -55194,7 +55201,6 @@ fn test_methods_with_a_convention_rust_lacks_get_notes() {
             unsigned int v;
         };
     "};
-    let stub = |name: &str| format!("fn {name} (_uhoh : autocxx :: BindingGenerationFailure)");
     run_test_ex(
         "",
         hdr,
@@ -55202,41 +55208,29 @@ fn test_methods_with_a_convention_rust_lacks_get_notes() {
         quote! { generate_pod!("fx_Pm") },
         make_bindgen_only_clang_arg_adder(&["--target=x86_64-unknown-linux-gnu"]),
         Some(make_checks_without_building(vec![
-            make_string_finder(vec![
-                stub("pm"),
-                stub("spm"),
-                stub("operator_assign"),
-                stub("operator_add"),
-                stub("operator_eq"),
-                stub("call"),
-                stub("conversion_operator"),
-                "declared with a calling convention which Rust has no ABI for".to_string(),
-                "fn plain (".to_string(),
-            ]),
-            make_string_absence_finder(
+            make_string_finder(
                 [
-                    "pm1",
-                    "spm1",
-                    "operator_assign1",
-                    "operator_add1",
-                    "operator_eq1",
-                    "call1",
-                    "call_operator",
-                    "conversion_operator1",
-                    "bindgen generated no function for it",
+                    "pm_autocxx_wrapper",
+                    "spm_autocxx_wrapper",
+                    "operator_assign_autocxx_wrapper",
+                    "operator_add_autocxx_wrapper",
+                    "operator_eq_autocxx_wrapper",
+                    "call_autocxx_wrapper",
+                    "fn plain (",
                 ]
                 .map(String::from)
                 .to_vec(),
             ),
+            make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
         ])),
         None,
     );
 }
 
-/// `generate_ns!` leaves a note for a function of the namespace declared with
-/// a convention Rust has no ABI for, and binds the others.
+/// `generate_ns!` binds a function of the namespace declared with a
+/// convention Rust has no ABI for, beside the others.
 #[test]
-fn test_generate_ns_notes_a_function_with_a_convention_rust_lacks() {
+fn test_generate_ns_binds_a_function_with_a_convention_rust_lacks() {
     let hdr = indoc! {"
         namespace fx_n {
         unsigned int __attribute__((preserve_most)) pm(unsigned int n) { return n; }
@@ -55249,13 +55243,13 @@ fn test_generate_ns_notes_a_function_with_a_convention_rust_lacks() {
         quote! {},
         quote! { generate_ns!("fx_n") },
         make_bindgen_only_clang_arg_adder(&["--target=x86_64-unknown-linux-gnu"]),
-        Some(make_checks_without_building(vec![make_string_finder(
-            vec![
-                "pub struct pm ;".to_string(),
-                "declared with a calling convention which Rust has no ABI for".to_string(),
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "pm_autocxx_wrapper".to_string(),
                 "fn plain (".to_string(),
-            ],
-        )])),
+            ]),
+            make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
+        ])),
         None,
     );
 }
