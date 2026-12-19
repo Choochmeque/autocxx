@@ -153,6 +153,18 @@ impl TypeConversionPolicy {
                 cpp: PointerCppConversion::FromPointerToRValueReference,
                 ..
             } => rvalue_reference_type(pointer, cpp_name_map),
+            // What the cast produces: the pointer or reference with the
+            // qualifier the underlying function declared.
+            Self::Pointer {
+                pointer,
+                cpp: PointerCppConversion::FromPointerToVolatilePointer,
+                ..
+            } => volatile_pointee_type(pointer, cpp_name_map, "*"),
+            Self::Pointer {
+                pointer,
+                cpp: PointerCppConversion::FromPointerToVolatileReference,
+                ..
+            } => volatile_pointee_type(pointer, cpp_name_map, "&"),
             _ => self.unwrapped_type_as_string(cpp_name_map),
         }
     }
@@ -211,6 +223,14 @@ impl TypeConversionPolicy {
                 cpp: PointerCppConversion::FromPtrToMove,
                 ..
             } => Some(format!("std::move(*{var_name})")),
+            Self::Pointer {
+                pointer,
+                cpp: PointerCppConversion::FromPtrToVolatileMove,
+                ..
+            } => Some(format!(
+                "static_cast<{}>(*{var_name})",
+                volatile_pointee_type(pointer, cpp_name_map, "&&")?
+            )),
             // Whereas these two are handing an ordinary parameter over by
             // value out of storage the Rust side owns and is about to destroy,
             // so a move is merely an optimization and must give way to a copy
@@ -505,21 +525,18 @@ fn rvalue_reference_type(
 /// and `suffix` - `*` or `&` - appended. This is the type the C++ function was
 /// declared with, which the call has to name to be resolved against it.
 ///
-/// Prepending the qualifiers is only correct because a pointee here is never
-/// itself a pointer - `readable_by_rust_out_of_volatile` admits only the
-/// built-in scalars - since a qualifier written on a pointer binds to the
-/// declarator instead.
+/// The qualifiers follow the pointee rather than precede it, which is the
+/// one spelling right for a pointee which is itself a pointer: `int* volatile*`
+/// where `volatile int**` would qualify the `int`.
 fn volatile_pointee_type(
     pointer: &BridgePointer,
     cpp_name_map: &CppNameMap,
     suffix: &str,
 ) -> Result<String, ConvertErrorFromCpp> {
-    let const_string = if pointer.is_mut() { "" } else { "const " };
+    let const_string = if pointer.is_mut() { "" } else { " const" };
     Ok(format!(
-        "{}volatile {}{}",
-        const_string,
+        "{}{const_string} volatile{suffix}",
         cpp_name_map.type_to_cpp(pointer.pointee())?,
-        suffix
     ))
 }
 

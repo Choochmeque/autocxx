@@ -387,9 +387,33 @@ declarator rather than reading left to right, so `T* const volatile` is not
 `const volatile T*`, and the generated C++ cannot name it by putting the
 qualifiers in front.
 
-Any other pointee is left exactly as it was rather than turned down, because
-where C++ performs the access, handing it the address is already right - a copy
-constructor taking `const volatile T&` binds as it always did.
+Any other pointee - a class, an enumeration or a pointer - is one C++ reads,
+so a *parameter* of that kind binds as the plain pointer or reference it would
+be without the qualifier. Calling it is `unsafe`, since what Rust lends is an
+address. The generated C++ casts the qualifier back on before the call, so that
+an overload declared without it is not called instead. That holds for a copy
+constructor taking `const volatile T&` and a move constructor taking
+`volatile T&&` too: a copy or move calls them rather than a constructor
+template beside them. Any other rvalue reference to such a pointee is refused,
+since binding it without the qualifier would call an overload taking `T&&`.
+`returns_borrow_from!` cannot name such a parameter: the bridge receives it as
+an address, which carries no lifetime. A Rust subclass cannot
+override a virtual method with a `volatile` pointee or referent of any kind, as
+the override would be handed the object without the qualifier.
+
+A *return* of that kind is refused. What comes back is C++'s own `volatile`
+storage, which nothing Rust can hold keeps volatile: a Rust reference would
+promise the object does not change while it lives, a plain pointer would be
+read with ordinary loads and a member function called through either names the
+object without the qualifier, which C++ makes undefined. Bind a C++ function
+which performs the access itself.
+
+Inside the signature of a `std::function` or of a function pointer, a pointee
+or referent qualified `volatile` is refused, because a closure has no place for
+the handle: it would be handed the plain pointer. The one exception is a
+function pointer's pointer to a `volatile` class, enumeration or `void`, which
+binds as the plain pointer a parameter of that type gets. Reading through it
+from Rust is an ordinary load rather than a volatile one.
 
 A qualifier written on a type alias is read as if it were written at the use.
 With `typedef volatile uint32_t Reg;`, a `Reg*` or a `Reg&` is handed over as
@@ -440,10 +464,12 @@ bind that instead of `f1`:
 inline int f_volatile(volatile int* const& p) { return f(p); }
 ```
 
-A volatile-qualified *method* (`void f() volatile`) is not bound: bindgen
-does not report the qualifier, so a binding would call a plain overload of the
-same name instead. Its documentation stub says so. Bind a C++ function of your
-own which takes the class and calls the method there.
+**Refused - a `volatile`-qualified method.** A member function declared
+`void f() volatile` or `void f() const volatile` is refused with a note:
+bindgen does not report the qualifier, so a binding would call a plain overload
+of the same name instead. An overload of the same name without the qualifier
+still binds on its own. Bind a C++ function which takes the object and calls
+the member there.
 
 ## String constants
 

@@ -79,6 +79,8 @@ pub enum ConvertErrorFromCpp {
     BorrowSourceIsConst { function: String, parameter: String },
     #[error("The 'returns_borrow_from' directive for {function} names the parameter '{parameter}', and what C++ receives there is a temporary the generated wrapper builds from the caller's argument, not the caller's own reference - a 'const std::string_view&' parameter, say, arrives as anything viewable as bytes and C++ is lent a view built over them for the call. That temporary is gone when the call returns, so the returned reference cannot take a lifetime from it.")]
     BorrowSourceIsConverted { function: String, parameter: String },
+    #[error("The 'returns_borrow_from' directive for {function} names the parameter '{parameter}', which refers to something `volatile`. The bridge receives that parameter as an address, which carries no lifetime, so the returned reference cannot take one from it. Return the reference from a function whose source parameter is not `volatile`.")]
+    BorrowSourceIsVolatile { function: String, parameter: String },
     #[error("Two 'returns_borrow_from' directives reach {function} and disagree about which parameter it borrows from: one says '{first}' and the other '{second}'. A name a directive is written with claims every function answering to it, so one of these reaches further than it was meant to.")]
     ConflictingBorrowSources {
         function: String,
@@ -173,6 +175,8 @@ pub enum ConvertErrorFromCpp {
     VolatileVariable(String),
     #[error("The function {0} returns a `volatile`-qualified value of a type autocxx will not copy out of C++. A cv-qualified return type is part of a function's type, and cxx declares a function by taking its address, so autocxx calls it through a wrapper of its own which returns the unqualified type - the same thing it does for a `const` return. That wrapper's body copy-initializes a `T` from a `volatile T`. For a scalar - a built-in, an enumeration or a pointer - that is a read, and the wrapper is generated. For a class it needs a constructor taking `volatile T&` or `const volatile T&`, which C++ does not implicitly declare, so the wrapper does not compile at C++14 - the standard autocxx builds its generated code at. (C++17 initializes the result directly and would accept it; autocxx does not rely on that.) Return the unqualified type, or add a C++ wrapper which copies.")]
     VolatileReturn(String),
+    #[error("The function {0} returns a pointer or reference to a `volatile` object of class type, or of enum or pointer type. A function's parameter of such a type binds, because Rust lends C++ an object of its own; a returned one is C++'s `volatile` storage, and nothing Rust can hold keeps the qualifier: a Rust reference would promise the object does not change while it lives, a plain pointer would be read with ordinary loads, and calling a member function through either names the object without `volatile`, which C++ makes undefined. `autocxx::VolatilePtr` is for built-in scalars only. Add a C++ function which performs the access itself, and bind that.")]
+    VolatileIndirectReturn(String),
     #[error("A template argument here is `volatile`-qualified, and Rust has nowhere to put the qualifier. autocxx names a concrete instantiation in the generated C++ by writing its arguments out again, so the argument would be written without the `volatile` - naming a different specialization from the one C++ declared, which would compile and be the wrong type. Declare the instantiation in C++ with a non-`volatile` argument, or add an accessor which performs the volatile access itself.")]
     VolatileTemplateArgument,
     #[error("This names a specialization whose arguments bindgen wrote as another specialization's. An alias template which reorders, fixes or defaults the arguments of the template it aliases (for example `template <class A, class B> using Flip = E<B, A>`) is one: bindgen writes such a use with the alias's own arguments in the aliased template's parameters, so `Flip<X, Y>` would be named back to C++ as `E<X, Y>`, which is a different specialization from the `E<Y, X>` it is. A member type of a class template reached through a dependent name, such as `typename Box<T>::iterator` in another template, is written as `Box<T>` itself. autocxx will not name it. Spell the specialization in the signature without the alias or the dependent member type.")]
@@ -181,7 +185,7 @@ pub enum ConvertErrorFromCpp {
     /// the spelling bindgen gave it there, spelled otherwise from its own.
     #[error("A map's specialization in another map's arguments is spelled `{marker}` there and `{own}` from its own arguments, and autocxx names it by both. It will not name it while the two differ.")]
     NestedSpecializationSpelling { marker: String, own: String },
-    #[error("This signature has an rvalue reference to something `volatile` - a `volatile T&&`. autocxx hands a `volatile` pointee over as an `autocxx::VolatilePtr<T>`, which is an address and says nothing about rvalue-ness, and there is nothing useful it could say: an rvalue reference exists to be moved out of, and moving out of `volatile` storage is not a thing C++ offers - it would be a read, which is what an ordinary `volatile T&` already expresses. Binding it previously dropped the qualifier silently. Declare the parameter `volatile T&` or `volatile T*` instead.")]
+    #[error("This signature has an rvalue reference to something `volatile` - a `volatile T&&`. autocxx hands a `volatile` pointee over as an address - an `autocxx::VolatilePtr<T>` for a built-in scalar, a plain pointer for a class - and an address says nothing about rvalue-ness. Nothing useful could: an rvalue reference exists to be moved out of, and moving out of `volatile` storage is not a thing C++ offers - it would be a read, which is what an ordinary `volatile T&` already expresses. Binding it without the qualifier would call an overload taking `T&&` where there is one. Declare the parameter `volatile T&` or `volatile T*` instead.")]
     VolatileRValueReference,
     #[error("Encountered static data whose type autocxx can't represent - only variables of POD type, or of a type which bindgen expresses directly in Rust, are supported")]
     StaticDataOfUnsupportedType,
@@ -308,6 +312,8 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("This method is declared final, and C++ lets no subclass override it. A Rust subclass leaves it to the class declaring it.")]
     OverrideOfFinal,
+    #[error("This method has a parameter pointing or referring to something `volatile`. A Rust subclass would be handed that object through a type without the qualifier, so it leaves the method to the class declaring it.")]
+    OverrideTakesVolatile,
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} has its destructor declared final, and C++ lets no class derive from it.", .superclass.to_cpp_name_for_diagnostics())]
     SubclassOfClassWithFinalDestructor {
         subclass: String,

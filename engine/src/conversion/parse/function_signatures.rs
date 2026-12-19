@@ -40,7 +40,7 @@ use crate::{
         apivec::ApiVec,
         convert_error::{ConvertErrorFromCpp, ErrorContext},
         is_accessible,
-        type_helpers::ptr_is_mut,
+        type_helpers::{mentions_volatile, ptr_is_mut},
     },
     parse_callbacks::ParseCallbackResults,
     types::{strip_bindgen_original_suffix, Namespace, QualifiedName},
@@ -282,6 +282,10 @@ pub enum UnsupportedSignature {
     OtherParameter(usize),
     ReferenceToOtherParameter(usize),
     OtherReturn,
+    /// A `volatile` the closure's types cannot carry. See
+    /// [`uncarried_volatile`].
+    VolatileParameter(usize),
+    VolatileReturn,
 }
 
 impl Display for UnsupportedSignature {
@@ -352,6 +356,10 @@ impl Display for UnsupportedSignature {
                 write!(f, "parameter {} refers to an unsupported type", i + 1)
             }
             Self::OtherReturn => write!(f, "it returns an unsupported type"),
+            Self::VolatileParameter(i) => write!(f, "parameter {} {VOLATILE_REASON}", i + 1),
+            Self::VolatileReturn => {
+                write!(f, "its return type {VOLATILE_REASON}")
+            }
         }
     }
 }
@@ -1207,6 +1215,31 @@ pub fn is_scalar(ty: &Type) -> bool {
     }
 }
 
+/// Why a `volatile` pointee or referent keeps a signature from a closure.
+const VOLATILE_REASON: &str = "points or refers to something `volatile`. A function's own \
+     parameter pointing to a `volatile` built-in scalar takes an `autocxx::VolatilePtr`, whose \
+     `read` and `write` are the volatile accesses; a closure is handed the plain pointer Rust \
+     reads with ordinary loads, and a `std::function` autocxx writes has no place for the \
+     qualifier. Only a function pointer's pointer to a `volatile` class, enum or `void` is \
+     carried, as a plain pointer";
+
+/// Whether `ty`, a parameter or return type of a closure's signature, has a
+/// `volatile` the closure cannot carry: any, but for a function pointer's
+/// pointer to a `volatile` class or enum, which the pointer's own C++
+/// spelling keeps and which a function's parameter of that type also binds
+/// as a plain pointer.
+fn uncarried_volatile(ty: &Type, pointer: bool) -> bool {
+    if !mentions_volatile(ty) {
+        return false;
+    }
+    let Type::Ptr(ptr) = ty else { return true };
+    let pointee = generic_argument(&ptr.elem, "__bindgen_marker_Const").unwrap_or(&ptr.elem);
+    let Some(object) = generic_argument(pointee, "__bindgen_marker_Volatile") else {
+        return true;
+    };
+    !pointer || mentions_volatile(object) || !matches!(classify(object), Classified::ClassByValue)
+}
+
 /// What a parameter or return type is, for a closure.
 enum Classified {
     Supported(SignatureTypeKind),
@@ -1270,7 +1303,7 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
         CVariadic, CallingConvention, CharByValueParameter, CharByValueReturn, ComputedNoexcept,
         MutableReferenceParameter, NestedFunction, Noexcept, OtherParameter, OtherReturn,
         QualifiedFunctionType, RValueReferenceParameter, ReferenceReturn,
-        ReferenceToOtherParameter,
+        ReferenceToOtherParameter, VolatileParameter, VolatileReturn,
     };
     let unsupported = |reason| SignatureShape::Unsupported(reason);
     let words: Vec<&str> = qualifiers.split_whitespace().collect();
@@ -1319,6 +1352,9 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
         if pointer && is_plain_char(ty) {
             return unsupported(CharByValueParameter(index));
         }
+        if uncarried_volatile(ty, pointer) {
+            return unsupported(VolatileParameter(index));
+        }
         let kind = match classify(ty) {
             Classified::Supported(kind) => kind,
             Classified::ClassByValue => SignatureTypeKind::Named,
@@ -1337,6 +1373,9 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
         ReturnType::Default => None,
         ReturnType::Type(_, ty) if pointer && is_plain_char(ty) => {
             return unsupported(CharByValueReturn)
+        }
+        ReturnType::Type(_, ty) if uncarried_volatile(ty, pointer) => {
+            return unsupported(VolatileReturn)
         }
         ReturnType::Type(_, ty) => match classify(ty) {
             Classified::Supported(SignatureTypeKind::Scalar) => Some(Box::new(SignatureType {

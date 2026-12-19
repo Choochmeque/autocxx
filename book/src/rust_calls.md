@@ -618,6 +618,10 @@ Refused, with a note saying which part is the problem:
   as a `std::set` (even one named with `concrete!`); returning a class, a
   reference or anything but a scalar, an enum or a raw pointer; C-variadic,
   `noexcept` and qualified function types;
+* a parameter or return pointing or referring to something `volatile`: the
+  closure would be handed a plain pointer where a function's own parameter
+  pointing to a built-in scalar gets an
+  [`autocxx::VolatilePtr`](other_features.md#volatile);
 * a `std::function` taken by non-`const` reference, by rvalue reference or
   through a pointer, returned by non-`const` reference or read as a field;
 * a `std::function` named through a typedef which C++ declares private or
@@ -842,8 +846,10 @@ note saying which part is the problem:
 * a C-variadic function type, and a calling convention other than the
   target's default one;
 * everything refused for a `std::function`: a class by value, `long double`,
-  128-bit integers, `char16_t`, `char32_t`, `wchar_t` and an enum which
-  [keeps the checks](cpp_types.md#enums-which-keep-the-checks).
+  128-bit integers, `char16_t`, `char32_t`, `wchar_t`, an enum which
+  [keeps the checks](cpp_types.md#enums-which-keep-the-checks) and a
+  `volatile` pointee or referent, but for a pointer to a `volatile` class or
+  enum, which binds as a plain pointer.
 
 The parameter or return is refused where it is a reference to a function,
 which a `None` could not be passed as, or a pointer to member function,

@@ -540,6 +540,32 @@ impl TypeConversionPolicy {
                     conversion_requires_unsafe: false,
                 }
             }
+            Self::Pointer {
+                pointer,
+                rust: PointerRustConversion::FromReferenceToPointer,
+                ..
+            } => {
+                let ty = pointer.pointee();
+                if pointer.is_mut() {
+                    RustParamConversion::Param {
+                        ty: parse_quote! { ::core::pin::Pin<&mut #ty> },
+                        local_variables: Vec::new(),
+                        conversion: quote! {
+                            ::core::ptr::from_mut(::core::pin::Pin::into_inner_unchecked(#var))
+                        },
+                        conversion_requires_unsafe: true,
+                    }
+                } else {
+                    RustParamConversion::Param {
+                        ty: parse_quote! { &#ty },
+                        local_variables: Vec::new(),
+                        conversion: quote! {
+                            ::core::ptr::from_ref(#var)
+                        },
+                        conversion_requires_unsafe: false,
+                    }
+                }
+            }
             // Handing the address back to C++, which qualified what it points
             // at `volatile` and will do the access itself. Unwrapping is all
             // that is needed, and it reads nothing.

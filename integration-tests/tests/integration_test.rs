@@ -37780,12 +37780,10 @@ fn test_volatile_pointer_parameter_of_a_static_method() {
     run_test("", hdr, rs, &["Dev"], &[]);
 }
 
-/// A pointee autocxx does not read - a class, an enumeration, a pointer - is
-/// left exactly as it was. The handle is for the position where *Rust* performs
-/// the access; where C++ does, passing the address is already right, and a
-/// `const volatile T&` copy constructor has to stay bindable. Such a signature
-/// is otherwise unchanged by any of this, including where it did not build
-/// before.
+/// A pointee autocxx does not read - a class, an enumeration, a pointer - gets
+/// no handle. The handle is for the position where *Rust* performs the access;
+/// where C++ does, passing the address is already right, and a
+/// `const volatile T&` copy constructor has to stay bindable.
 #[test]
 fn test_volatile_class_pointee_is_left_alone() {
     let hdr = indoc! {"
