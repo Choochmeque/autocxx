@@ -1090,6 +1090,9 @@ its place says so. These are the types it happens to:
   what is left is one written in a class, one whose target is not a declared
   type (an alias for a pointer, say) and a name several of them answer to.
   Spell the type in the header through the namespace which declares it;
+* a pointer to a function or to a member function declared with a calling
+  convention Rust has no ABI for, such as `preserve_most`. A C++ function of
+  your own can take or return what calls through it;
 * `std::function` with libstdc++ or libc++, outside the forms
   [callbacks](rust_calls.md#callbacks) describes.
 
