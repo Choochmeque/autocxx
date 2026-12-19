@@ -517,6 +517,31 @@ struct NameAndParent {
     name: String,
 }
 
+/// Which sort of item a name is indexed for. C++ lets a function share its
+/// name with a type in one scope, and bindgen's flattening of `Outer::Inner`
+/// to `Outer_Inner` lets a nested type meet a function C++ kept apart from
+/// it, so each sort answers lookups for its own facts only.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+enum NameKind {
+    Type,
+    Function,
+    Namespace,
+}
+
+/// A name bindgen reported, with the sort of item it names.
+#[derive(Debug, Clone)]
+struct ReportedName {
+    kind: NameKind,
+    name: String,
+}
+
+/// The key of [`ParseCallbackResults`]'s index.
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+struct IndexKey {
+    kind: NameKind,
+    name: NameAndParent,
+}
+
 /// The base classes bindgen reported for one type.
 #[derive(Debug, Default, Clone)]
 pub struct BaseClasses {
@@ -694,7 +719,7 @@ pub struct UnindexedParseCallbackResults {
     /// The standard functors with a specialization which may apply to any
     /// enumeration.
     unruled_out_functor_specializations: Vec<StandardFunctor>,
-    names: HashMap<DiscoveredItemId, String>,
+    names: HashMap<DiscoveredItemId, ReportedName>,
     /// Every module bindgen reported, the root included.
     namespace_mods: HashSet<DiscoveredItemId>,
     mods_for_items: HashMap<DiscoveredItemId, DiscoveredItemId>,
@@ -721,9 +746,8 @@ pub struct UnindexedParseCallbackResults {
     /// operator, with the operator each is and what a call of it may find.
     overloaded_operator_functions: HashMap<DiscoveredItemId, OverloadedOperatorFunction>,
     ref_qualifiers: HashMap<DiscoveredItemId, RefQualifier>,
-    /// Kept apart from `names`: a variable may share its name with a type in
-    /// the same scope, and the index built from `names` answers one item per
-    /// name.
+    /// Kept apart from `names`: nothing is looked up through the index for a
+    /// variable, whose facts are indexed by this name on their own.
     variable_names: HashMap<DiscoveredItemId, String>,
     variable_linkages: HashMap<DiscoveredItemId, VariableLinkage>,
     static_data_members: HashMap<DiscoveredItemId, ReportedStaticDataMember>,
@@ -796,40 +820,16 @@ impl UnindexedParseCallbackResults {
             .mods_for_items
             .iter()
             .filter_map(|(id, parent)| {
-                self.names.get(id).map(|name| {
-                    (
-                        NameAndParent {
+                let ReportedName { kind, name } = self.names.get(id)?;
+                Some((
+                    IndexKey {
+                        kind: *kind,
+                        name: NameAndParent {
                             parent: *parent,
                             name: name.clone(),
                         },
-                        *id,
-                    )
-                })
-            })
-            .collect();
-        // A class is indexed by its own name, as its class-key is: a function
-        // of the same name would answer `Self::id_by_name`.
-        let final_classes = self
-            .finals
-            .iter()
-            .filter(|id| self.class_keys.contains_key(*id))
-            .filter_map(|id| {
-                Some(NameAndParent {
-                    parent: *self.mods_for_items.get(id)?,
-                    name: self.names.get(id)?.clone(),
-                })
-            })
-            .collect();
-        let class_keys = self
-            .class_keys
-            .iter()
-            .filter_map(|(id, class_key)| {
-                Some((
-                    NameAndParent {
-                        parent: *self.mods_for_items.get(id)?,
-                        name: self.names.get(id)?.clone(),
                     },
-                    *class_key,
+                    *id,
                 ))
             })
             .collect();
@@ -998,8 +998,6 @@ impl UnindexedParseCallbackResults {
             template_static_data_members,
             thread_local_variables,
             initialized_variables,
-            class_keys,
-            final_classes,
             bases,
             using_declarations,
             template_member_functions,
@@ -1026,12 +1024,12 @@ impl UnindexedParseCallbackResults {
     /// The walk terminates because each step moves to the enclosing module and
     /// the root module is reported with no parent at all.
     fn qualified_name(&self, id: DiscoveredItemId) -> Option<QualifiedName> {
-        let name = self.names.get(&id)?;
+        let name = &self.names.get(&id)?.name;
         let root = self.root_mod?;
         let mut segments = Vec::new();
         let mut parent = *self.mods_for_items.get(&id)?;
         while parent != root {
-            segments.push(self.names.get(&parent)?.clone());
+            segments.push(self.names.get(&parent)?.name.clone());
             parent = *self.mods_for_items.get(&parent)?;
         }
         let ns = segments
@@ -1075,7 +1073,7 @@ pub struct ParseCallbackResults {
     /// exception specification part of its type, which is what decides whether
     /// [`Self::get_exception_specification`] can resolve a `noexcept(expr)`.
     exception_specifications_are_part_of_the_type: bool,
-    index: HashMap<NameAndParent, DiscoveredItemId>,
+    index: HashMap<IndexKey, DiscoveredItemId>,
     variable_linkages: HashMap<NameAndParent, VariableLinkage>,
     static_data_members: HashMap<NameAndParent, StaticDataMember>,
     template_static_data_members: HashMap<QualifiedName, Vec<TemplateStaticDataMember>>,
@@ -1083,9 +1081,6 @@ pub struct ParseCallbackResults {
     thread_local_variables: HashSet<NameAndParent>,
     /// The variables generated as statics whose initializers clang evaluated.
     initialized_variables: HashSet<NameAndParent>,
-    class_keys: HashMap<NameAndParent, ClassKey>,
-    /// The classes C++ declared `final`.
-    final_classes: HashSet<NameAndParent>,
     bases: HashMap<QualifiedName, BaseClasses>,
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -1101,34 +1096,53 @@ pub struct ParseCallbackResults {
 }
 
 impl ParseCallbackResults {
-    fn get_item_by_parentage(&self, search_key: &NameAndParent) -> Option<DiscoveredItemId> {
-        self.index.get(search_key).copied()
+    fn get_item_by_parentage(
+        &self,
+        kind: NameKind,
+        parent: DiscoveredItemId,
+        name: String,
+    ) -> Option<DiscoveredItemId> {
+        self.index
+            .get(&IndexKey {
+                kind,
+                name: NameAndParent { parent, name },
+            })
+            .copied()
     }
 
+    /// The C++ name of the function bindgen generated as `name`, without the
+    /// suffix [`AutocxxParseCallbacks`] renames every function with.
     pub(crate) fn get_fn_original_name(&self, name: &QualifiedName) -> Option<CppOriginalName> {
-        self.id_by_name(name)
-            .and_then(|id| self.results.original_names.get(&id).cloned())
+        self.function_id(name)
+            .and_then(|id| self.results.original_names.get(&id))
+            .map(|original| CppOriginalName(strip_bindgen_original_suffix(&original.0)))
     }
 
+    /// The C++ name of the type bindgen generated as `name`.
     pub(crate) fn get_original_name(&self, name: &QualifiedName) -> Option<CppOriginalName> {
-        self.id_by_name(name)
+        self.type_id(name)
             .and_then(|id| self.results.original_names.get(&id).cloned())
     }
 
     pub(crate) fn get_virtualness(&self, name: &QualifiedName) -> Option<Virtualness> {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.virtuals.get(&id).copied())
     }
 
-    fn id_by_name(&self, name: &QualifiedName) -> Option<DiscoveredItemId> {
-        self.mod_id_by_namespace(name.get_namespace())
-            .and_then(|parent| {
-                let search_key = NameAndParent {
-                    parent,
-                    name: name.get_final_item().to_string(),
-                };
-                self.get_item_by_parentage(&search_key)
-            })
+    fn id_by_name(&self, kind: NameKind, name: &QualifiedName) -> Option<DiscoveredItemId> {
+        let parent = self.mod_id_by_namespace(name.get_namespace())?;
+        self.get_item_by_parentage(kind, parent, name.get_final_item().to_string())
+    }
+
+    /// The struct, union, enum or alias bindgen generated as `name`.
+    fn type_id(&self, name: &QualifiedName) -> Option<DiscoveredItemId> {
+        self.id_by_name(NameKind::Type, name)
+    }
+
+    /// The function or method bindgen generated as `name`, by the name with
+    /// the rename's suffix taken off.
+    fn function_id(&self, name: &QualifiedName) -> Option<DiscoveredItemId> {
+        self.id_by_name(NameKind::Function, name)
     }
 
     /// `None` where bindgen generated nothing at all: it reports the root
@@ -1149,7 +1163,7 @@ impl ParseCallbackResults {
             let mut cpp_path = Vec::new();
             let mut current = *id;
             while current != root {
-                let Some(name) = self.results.names.get(&current) else {
+                let Some(ReportedName { name, .. }) = self.results.names.get(&current) else {
                     break;
                 };
                 rust_path.push(name.clone());
@@ -1189,27 +1203,30 @@ impl ParseCallbackResults {
         mut ns_iter: impl Iterator<Item = &'a str>,
     ) -> Option<DiscoveredItemId> {
         match ns_iter.next() {
-            Some(child_mod_name) => {
-                let search_key = NameAndParent {
-                    parent,
-                    name: child_mod_name.to_string(),
-                };
-                self.get_item_by_parentage(&search_key)
-                    .and_then(|child_mod_id| self.mod_id_by_inner_namespace(child_mod_id, ns_iter))
-            }
+            Some(child_mod_name) => self
+                .get_item_by_parentage(NameKind::Namespace, parent, child_mod_name.to_string())
+                .and_then(|child_mod_id| self.mod_id_by_inner_namespace(child_mod_id, ns_iter)),
             None => Some(parent),
         }
     }
 
+    /// The access C++ gave the type bindgen generated as `name`.
     pub(crate) fn get_cpp_visibility(&self, name: &QualifiedName) -> Visibility {
-        self.id_by_name(name)
+        self.type_id(name)
+            .and_then(|id| self.results.visibility.get(&id).copied())
+            .unwrap_or(Visibility::Public)
+    }
+
+    /// The access C++ gave the function bindgen generated as `name`.
+    pub(crate) fn get_fn_cpp_visibility(&self, name: &QualifiedName) -> Visibility {
+        self.function_id(name)
             .and_then(|id| self.results.visibility.get(&id).copied())
             .unwrap_or(Visibility::Public)
     }
 
     /// Whether the typedef `name` is declared private or protected in a class.
     pub(crate) fn is_non_public_alias(&self, name: &QualifiedName) -> bool {
-        self.id_by_name(name)
+        self.type_id(name)
             .is_some_and(|id| self.results.alias_visibility.contains_key(&id))
     }
 
@@ -1223,10 +1240,8 @@ impl ParseCallbackResults {
         ident: &str,
     ) -> Option<(Option<Explicitness>, Visibility, bool)> {
         let parent = self.mod_id_by_namespace(ns)?;
-        let id = self.get_item_by_parentage(&NameAndParent {
-            parent,
-            name: assignment_operator_key(ident),
-        })?;
+        let id =
+            self.get_item_by_parentage(NameKind::Function, parent, assignment_operator_key(ident))?;
         matches!(
             self.results.special_member_kinds.get(&id),
             Some(SpecialMemberKind::AssignmentOperator)
@@ -1245,7 +1260,7 @@ impl ParseCallbackResults {
     }
 
     pub(crate) fn special_member_kind(&self, name: &QualifiedName) -> Option<SpecialMemberKind> {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.special_member_kinds.get(&id).copied())
     }
 
@@ -1253,27 +1268,27 @@ impl ParseCallbackResults {
     /// this function: it is either a free function, which has no method kind,
     /// or one autocxx synthesized and bindgen never saw.
     pub(crate) fn get_method_kind(&self, name: &QualifiedName) -> Option<MethodKind> {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.method_kinds.get(&id).copied())
     }
 
     /// Whether C++ declared a member function with a C++23 explicit object
     /// parameter.
     pub(crate) fn is_explicit_object_member(&self, name: &QualifiedName) -> bool {
-        self.id_by_name(name)
+        self.function_id(name)
             .is_some_and(|id| self.results.explicit_object_members.contains(&id))
     }
 
     /// Whether C++ declared a function bindgen generated `consteval`.
     pub(crate) fn is_consteval_function(&self, name: &QualifiedName) -> bool {
-        self.id_by_name(name)
+        self.function_id(name)
             .is_some_and(|id| self.results.consteval_functions.contains(&id))
     }
 
     /// How many trailing parameters of a function bindgen generated have a
     /// default argument.
     pub(crate) fn defaulted_parameters(&self, name: &QualifiedName) -> usize {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.default_arguments.get(&id).copied())
             .unwrap_or_default()
     }
@@ -1281,45 +1296,39 @@ impl ParseCallbackResults {
     /// The name C++ gives each parameter of a function bindgen generated,
     /// `None` for an unnamed one: see [`crate::conversion::api::FuncToConvert`].
     pub(crate) fn parameter_names(&self, name: &QualifiedName) -> Vec<Option<String>> {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.parameter_names.get(&id).cloned())
             .unwrap_or_default()
     }
 
     /// Whether C++ declared a member function `volatile`.
     pub(crate) fn is_volatile_member(&self, name: &QualifiedName) -> bool {
-        self.id_by_name(name)
+        self.function_id(name)
             .is_some_and(|id| self.results.volatile_members.contains(&id))
     }
 
     /// Whether C++ declared a member function `final`.
     pub(crate) fn is_final_member(&self, name: &QualifiedName) -> bool {
-        self.id_by_name(name)
+        self.function_id(name)
             .is_some_and(|id| self.results.finals.contains(&id))
     }
 
-    /// Whether C++ declared a class `final`. Found as
-    /// [`Self::get_class_key`] finds a class-key.
+    /// Whether C++ declared a class `final`.
     pub(crate) fn is_final_class(&self, name: &QualifiedName) -> bool {
-        self.mod_id_by_namespace(name.get_namespace())
-            .is_some_and(|parent| {
-                self.final_classes.contains(&NameAndParent {
-                    parent,
-                    name: name.get_final_item().to_string(),
-                })
-            })
+        self.type_id(name)
+            .is_some_and(|id| self.results.finals.contains(&id))
     }
 
     /// What a method bindgen generated for a conversion function converts to,
     /// as the declaration spells it; `None` for any other function.
     pub(crate) fn conversion_target(&self, name: &QualifiedName) -> Option<ConversionTarget> {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.conversion_function_methods.get(&id).cloned())
     }
 
     /// Whether bindgen generated this function for a call operator.
     pub(crate) fn is_call_operator(&self, name: &QualifiedName) -> bool {
-        self.id_by_name(name)
+        self.function_id(name)
             .is_some_and(|id| self.results.call_operator_methods.contains(&id))
     }
 
@@ -1341,30 +1350,21 @@ impl ParseCallbackResults {
         &self,
         name: &QualifiedName,
     ) -> Option<OverloadedOperatorFunction> {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.overloaded_operator_functions.get(&id).copied())
     }
 
     /// What bindgen reported of the comparison operator it generated this
     /// function for, if it is one.
     pub(crate) fn comparison_function(&self, name: &QualifiedName) -> Option<ComparisonFunction> {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.comparison_functions.get(&id).copied())
     }
 
     /// The class-key C++ defined a struct, class or union with.
-    ///
-    /// Not through [`Self::id_by_name`]: a type whose name a function shares
-    /// is exactly the one whose class-key matters, and that index answers the
-    /// function.
     pub(crate) fn get_class_key(&self, name: &QualifiedName) -> Option<ClassKey> {
-        let parent = self.mod_id_by_namespace(name.get_namespace())?;
-        self.class_keys
-            .get(&NameAndParent {
-                parent,
-                name: name.get_final_item().to_string(),
-            })
-            .copied()
+        self.type_id(name)
+            .and_then(|id| self.results.class_keys.get(&id).copied())
     }
 
     /// The linkage C++ gave a variable bindgen declared as an `extern` static.
@@ -1442,7 +1442,7 @@ impl ParseCallbackResults {
     /// The ref-qualifier C++ declared a member function with, where it wrote
     /// one.
     pub(crate) fn get_ref_qualifier(&self, name: &QualifiedName) -> Option<RefQualifier> {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.ref_qualifiers.get(&id).copied())
     }
 
@@ -1455,7 +1455,7 @@ impl ParseCallbackResults {
         &self,
         name: &QualifiedName,
     ) -> ExceptionSpecification {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.exception_specifications.get(&id).copied())
             .map_or(ExceptionSpecification::None, |specifications| {
                 resolve_exception_specification(
@@ -1480,12 +1480,12 @@ impl ParseCallbackResults {
     /// place the generated C++ names it rather than the one wrapper a function
     /// gets.
     pub(crate) fn get_deprecation(&self, name: &QualifiedName) -> Option<Deprecation> {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.deprecations.get(&id).cloned())
     }
 
     pub(crate) fn get_deleted_or_defaulted(&self, name: &QualifiedName) -> Option<Explicitness> {
-        self.id_by_name(name)
+        self.function_id(name)
             .and_then(|id| self.results.explicitness.get(&id).copied())
     }
 
@@ -1495,13 +1495,13 @@ impl ParseCallbackResults {
         &self,
         name: &QualifiedName,
     ) -> Option<AliasTemplateParams> {
-        self.id_by_name(name)
+        self.type_id(name)
             .and_then(|id| self.results.alias_templates.get(&id).copied())
     }
 
     /// The C++ data members of a struct or union, in declaration order.
     pub(crate) fn data_members(&self, name: &QualifiedName) -> Option<&[DataMember]> {
-        self.id_by_name(name)
+        self.type_id(name)
             .and_then(|id| self.results.data_members.get(&id))
             .map(Vec::as_slice)
     }
@@ -1516,12 +1516,12 @@ impl ParseCallbackResults {
     /// declaration, a class template's own pattern, and anything which is not
     /// a struct, union or enum.
     pub(crate) fn get_layout(&self, name: &QualifiedName) -> Option<TypeLayout> {
-        self.id_by_name(name)
+        self.type_id(name)
             .and_then(|id| self.results.layouts.get(&id).copied())
     }
 
     pub(crate) fn discards_template_param(&self, name: &QualifiedName) -> bool {
-        self.id_by_name(name)
+        self.type_id(name)
             .is_some_and(|id| self.results.discards_template_param.contains(&id))
     }
 
@@ -1540,7 +1540,7 @@ impl ParseCallbackResults {
     }
 
     pub(crate) fn is_scoped_enum(&self, name: &QualifiedName) -> bool {
-        self.id_by_name(name)
+        self.type_id(name)
             .is_some_and(|id| self.results.scoped_enums.contains(&id))
     }
 
@@ -1548,7 +1548,7 @@ impl ParseCallbackResults {
     /// This is what tells an enum bindgen wrote as a newtype struct from a
     /// struct.
     pub(crate) fn enum_representation(&self, name: &QualifiedName) -> Option<EnumRepresentation> {
-        self.id_by_name(name)
+        self.type_id(name)
             .and_then(|id| self.results.enum_representations.get(&id).copied())
     }
 
@@ -1559,7 +1559,7 @@ impl ParseCallbackResults {
         &self,
         name: &QualifiedName,
     ) -> Option<&[ComparisonOperator]> {
-        let id = self.id_by_name(name)?;
+        let id = self.type_id(name)?;
         Some(
             self.results
                 .enum_comparison_operators
@@ -1575,7 +1575,7 @@ impl ParseCallbackResults {
         &self,
         name: &QualifiedName,
     ) -> Option<Vec<FunctorSpecialization>> {
-        let id = self.id_by_name(name)?;
+        let id = self.type_id(name)?;
         let of_the_enum = self
             .results
             .enum_functor_specializations
@@ -1875,26 +1875,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         namespace_mod: Option<DiscoveredItemId>,
     ) {
         let mut results = self.results.borrow_mut();
-        if let Some(original_name) = original_name.filter(|_| results.namespace_mods.contains(&id))
-        {
-            // A namespace is reported after its `DiscoveredItem::Mod`, by its
-            // own spelling, which no rename below applies to.
+        if let Some(original_name) = original_name {
+            // Kept as reported: a function's carries the rename
+            // `generated_name_override` gave it, which
+            // `ParseCallbackResults::get_fn_original_name` takes off.
             results
                 .original_names
                 .insert(id, CppOriginalName(original_name.to_string()));
-        } else if let Some(original_name) = original_name {
-            // bindgen reports a function under the name
-            // `generated_name_override` gave it, so the rename has to come off
-            // again here. It comes off type names too, which is wrong for a
-            // C++ class genuinely called `X_bindgen_original` - but the index
-            // this feeds keys a renamed function and a same-named type
-            // identically, so a type's entry has to survive being reached
-            // through a function's name. See
-            // `test_function_hidden_by_type_is_documented`.
-            let original_name = strip_bindgen_original_suffix(original_name);
-            results
-                .original_names
-                .insert(id, CppOriginalName(original_name));
         }
         if let Some(namespace_mod) = namespace_mod {
             results.mods_for_items.insert(id, namespace_mod);
@@ -1932,16 +1919,36 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 } else {
                     stripped
                 };
-                self.results.borrow_mut().names.insert(id, name);
+                let mut results = self.results.borrow_mut();
+                results.names.insert(
+                    id,
+                    ReportedName {
+                        kind: NameKind::Function,
+                        name,
+                    },
+                );
             }
             DiscoveredItem::Struct { final_name, .. }
             | DiscoveredItem::Enum { final_name, .. }
             | DiscoveredItem::Union { final_name, .. } => {
-                self.results.borrow_mut().names.insert(id, final_name);
+                let mut results = self.results.borrow_mut();
+                results.names.insert(
+                    id,
+                    ReportedName {
+                        kind: NameKind::Type,
+                        name: final_name,
+                    },
+                );
             }
             DiscoveredItem::Alias { alias_name, .. } => {
                 let mut results = self.results.borrow_mut();
-                results.names.insert(id, alias_name);
+                results.names.insert(
+                    id,
+                    ReportedName {
+                        kind: NameKind::Type,
+                        name: alias_name,
+                    },
+                );
                 results.aliases.insert(id);
             }
             DiscoveredItem::Variable { final_name } => {
@@ -1955,7 +1962,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 parent_id,
             } => {
                 let mut results = self.results.borrow_mut();
-                results.names.insert(id, final_name);
+                results.names.insert(
+                    id,
+                    ReportedName {
+                        kind: NameKind::Namespace,
+                        name: final_name,
+                    },
+                );
                 results.namespace_mods.insert(id);
                 if let Some(parent_id) = parent_id {
                     results.mods_for_items.insert(id, parent_id);
@@ -2462,7 +2475,7 @@ mod tests {
         ExceptionSpecifications, Explicitness, FunctorSpecialization, ParseCallbackResults,
         ParseCallbacks, RefQualifier, SpecialMemberKind, SpecializedArgument, StandardFunctor,
         StandardFunctorSpecializationInfo, UnindexedParseCallbackResults, VariableLinkage,
-        Visibility,
+        Virtualness, Visibility,
     };
     use crate::types::{Namespace, QualifiedName};
     use std::{cell::RefCell, rc::Rc};
@@ -2752,6 +2765,83 @@ mod tests {
                 class_key,
                 "{name}"
             );
+        }
+    }
+
+    /// `Outer::Inner`, flattened to `Outer_Inner`, and a function of that
+    /// name each answer for themselves, whichever bindgen reported first.
+    #[test]
+    fn a_nested_type_and_a_function_of_its_flattened_name_keep_their_facts() {
+        for type_first in [true, false] {
+            let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+            let callbacks = AutocxxParseCallbacks::new(None, results.clone());
+            let root = DiscoveredItemId::new(0);
+            callbacks.new_item_found(
+                root,
+                DiscoveredItem::Mod {
+                    final_name: "root".to_string(),
+                    parent_id: None,
+                },
+                None,
+            );
+            let (nested, function) = (DiscoveredItemId::new(1), DiscoveredItemId::new(2));
+            let report_type = || {
+                callbacks.new_item_found(
+                    nested,
+                    DiscoveredItem::Struct {
+                        original_name: Some("Inner".to_string()),
+                        final_name: "Outer_Inner".to_string(),
+                    },
+                    None,
+                );
+                callbacks.denote_cpp_name(nested, Some("Outer::Inner"), Some(root));
+                callbacks.denote_class_key(nested, ClassKey::Struct);
+            };
+            let report_function = || {
+                callbacks.new_item_found(
+                    function,
+                    DiscoveredItem::Function {
+                        final_name: "Outer_Inner_bindgen_original".to_string(),
+                    },
+                    None,
+                );
+                callbacks.denote_cpp_name(
+                    function,
+                    Some("Outer_Inner_bindgen_original"),
+                    Some(root),
+                );
+                callbacks.denote_virtualness(function, Virtualness::Virtual);
+            };
+            if type_first {
+                report_type();
+                report_function();
+            } else {
+                report_function();
+                report_type();
+            }
+            drop(callbacks);
+            let results = Rc::try_unwrap(results)
+                .expect("the callbacks were dropped")
+                .into_inner()
+                .index(true);
+            let name = QualifiedName::new_from_cpp_name("Outer_Inner");
+            assert_eq!(
+                results
+                    .get_original_name(&name)
+                    .map(|cpp| cpp.for_validation().to_string()),
+                Some("Outer::Inner".to_string())
+            );
+            assert_eq!(
+                results
+                    .get_fn_original_name(&name)
+                    .map(|cpp| cpp.for_validation().to_string()),
+                Some("Outer_Inner".to_string())
+            );
+            assert_eq!(results.get_class_key(&name), Some(ClassKey::Struct));
+            assert!(matches!(
+                results.get_virtualness(&name),
+                Some(Virtualness::Virtual)
+            ));
         }
     }
 

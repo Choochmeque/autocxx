@@ -66,11 +66,8 @@ pub struct ParsedItems {
     pub(crate) newtype_enums: HashMap<QualifiedName, EnumUnderlying>,
 }
 
-pub(super) fn api_name(
-    ns: &Namespace,
-    id: Ident,
-    callback_results: &ParseCallbackResults,
-) -> ApiName {
+/// The name of the type bindgen generated as `id` in `ns`, with its C++ name.
+fn api_name(ns: &Namespace, id: Ident, callback_results: &ParseCallbackResults) -> ApiName {
     let qn = QualifiedName::new(ns, minisyn::Ident(id));
     let cpp_name = callback_results.get_original_name(&qn);
     ApiName::new_from_qualified_name_and_cpp_name(qn, cpp_name)
@@ -664,7 +661,8 @@ impl<'a> ParseBindgen<'a> {
                         }
                     }
                 }
-                let name = api_name(ns, const_item.ident.clone(), self.parse_callback_results);
+                // Not `api_name`, which answers for a type of the same name.
+                let name = ApiName::new(ns, const_item.ident.clone().into());
                 let opaque = self.opaque_constants.contains(&name.name);
                 if let Some(member) = static_member_api(
                     &name.name,
