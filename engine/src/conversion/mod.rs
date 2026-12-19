@@ -39,6 +39,7 @@ use autocxx_parser::{
     name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, MOVABLE,
     RETURNS_BORROW_FROM,
 };
+pub(crate) use codegen_cpp::silence_deprecation;
 pub use codegen_cpp::CppCodeGenerator;
 pub use convert_error::ConvertError;
 use convert_error::{ConvertErrorFromCpp, ConvertErrorWithContext, ErrorContext};

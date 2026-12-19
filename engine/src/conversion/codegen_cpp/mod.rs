@@ -132,7 +132,9 @@ fn synthesized_members(apis: &ApiVec<FnPhase>) -> HashMap<QualifiedName, Synthes
     members
 }
 
-fn silence_deprecation(code: &str) -> String {
+/// Bracket generated C++ with a pragma silencing deprecation warnings on
+/// every compiler, restoring them after.
+pub(crate) fn silence_deprecation(code: &str) -> String {
     format!(
         "{}\n{code}\n{}",
         indoc! {"
@@ -1258,9 +1260,16 @@ impl<'a> CppCodeGenerator<'a> {
             // translation unit can include the headers of several blocks but
             // defines one block's helpers once whatever its headers are named.
             let guard = self.config.uniquify_name_per_mod("AUTOCXX_GENERATED");
-            let declarations = format!(
-                "{GENERATED_FILE_HEADER}\n#ifndef {guard}\n#define {guard}\n\n{headers}\n{}\n{standard_check}{type_definitions}\n{declarations}#endif // {guard}\n",
+            // Silenced throughout: what this names, it names for the bindings
+            // rather than as a use. clang reports a deprecated member's use in
+            // a class's implicit constructors where the class is declared, so
+            // the user's headers are read inside the silencing too.
+            let body = silence_deprecation(&format!(
+                "{}\n{standard_check}{type_definitions}\n{declarations}",
                 self.inclusions,
+            ));
+            let declarations = format!(
+                "{GENERATED_FILE_HEADER}\n#ifndef {guard}\n#define {guard}\n\n{headers}\n{body}\n#endif // {guard}\n",
             );
             log::info!("Additional C++ decls:\n{declarations}");
             let implementation = if self
@@ -1269,8 +1278,12 @@ impl<'a> CppCodeGenerator<'a> {
                 .any(|x| x.definition.is_some())
             {
                 let definitions = self.concat_additional_items(|x| x.definition.as_ref());
-                let definitions =
-                    format!("{GENERATED_FILE_HEADER}\n#include \"{header_name}\"\n{cpp_headers}\n{definitions}");
+                let definitions = format!(
+                    "{GENERATED_FILE_HEADER}\n{}",
+                    silence_deprecation(&format!(
+                        "#include \"{header_name}\"\n{cpp_headers}\n{definitions}"
+                    ))
+                );
                 log::info!("Additional C++ defs:\n{definitions}");
                 Some(definitions.into_bytes())
             } else {
