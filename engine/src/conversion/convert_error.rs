@@ -306,6 +306,12 @@ pub enum ConvertErrorFromCpp {
         method: String,
         err: Box<Self>,
     },
+    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. C++ takes its superclass {} to be abstract through {bases}, whose members autocxx does not read, so autocxx cannot tell which pure virtual method a subclass has to override, nor generate the override.", .superclass.to_cpp_name_for_diagnostics())]
+    SubclassOfClassAbstractThroughUnreadBases {
+        subclass: String,
+        superclass: QualifiedName,
+        bases: String,
+    },
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the virtual method {method}, and the subclass's default implementation of it calls the superclass's own by name, which C++ cannot resolve: {err}", .superclass.to_cpp_name_for_diagnostics())]
     SubclassSuperCallAmbiguous {
         subclass: String,

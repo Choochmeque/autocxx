@@ -131,7 +131,7 @@ use self::{
 };
 
 use super::{
-    abstract_types::InstantiationVirtual,
+    abstract_types::AbstractThroughInstantiation,
     depth_first::HasFieldsAndBases,
     doc_label::make_doc_attrs,
     pod::{pod_safe_types, PodAnalysis, PodPhase},
@@ -433,6 +433,12 @@ pub struct SubclassAnalysis {
     /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
     pub(crate) inherited_unoverridable_pure_virtuals:
         Vec<(QualifiedName, UnoverridablePureVirtual)>,
+    /// The bases, described for a note, through which C++ takes the
+    /// superclass to be abstract where autocxx reads none of their members,
+    /// so cannot name the pure virtual method an override is wanted for; the
+    /// directive is refused. Filled in by
+    /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
+    pub(crate) superclass_abstract_through_unread_bases: Vec<String>,
     /// Whether C++ declared the superclass `final`, which no class may derive
     /// from; the directive is refused.
     pub(crate) superclass_is_final: bool,
@@ -583,11 +589,10 @@ pub struct PublicConstructors {
     /// which is where abstractness and destructor virtualness are both worked
     /// out; `from_items_found` leaves it `false`.
     pub(crate) abstract_without_virtual_destructor: bool,
-    /// The pure virtual function which makes the class abstract, where it is
-    /// one of a class template instantiation among its bases with no override
-    /// found. Filled in by
+    /// Why the class is abstract, where C++ takes it to be through a class
+    /// template specialization among its bases. Filled in by
     /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
-    pub(crate) abstract_through_instantiation: Option<InstantiationVirtual>,
+    pub(crate) abstract_through_instantiation: Option<AbstractThroughInstantiation>,
     /// Whether the class has virtual functions, a public destructor and no
     /// virtual destructor found for it, and Rust may come to own an object
     /// of a derived class through it: a derived class has an upcast to it,
@@ -2457,6 +2462,7 @@ impl<'a> FnAnalyzer<'a> {
                             )
                             .cloned()
                             .collect(),
+                        superclass_abstract_through_unread_bases: Vec::new(),
                         superclass_is_final: self
                             .parse_callback_results
                             .is_final_class(&superclass),
