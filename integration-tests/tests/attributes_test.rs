@@ -518,3 +518,133 @@ fn test_trivial_abi_class_by_value_in_a_callback_is_refused() {
         "parameter 2 takes a class or enum by value",
     );
 }
+
+/// Declarations C++ marks `unavailable`, in each spelling, which naming is an
+/// error: a function, a method, a class and an alias of it, a function taking
+/// the class. Only clang knows the attribute everywhere, so the others build
+/// the plain declarations; bindgen reads the header as clang does, so what is
+/// bound is the same on every target.
+const UNAVAILABLE_HDR: &str = indoc! {"
+    #include <cstdint>
+    #if defined(__clang__)
+    #define UA_GONE(msg) __attribute__((unavailable(msg)))
+    inline uint32_t ua_fn() __attribute__((unavailable(\"use ua_ok\"))) { return 1; }
+    inline uint32_t ua_macro() UA_GONE(\"by macro\") { return 2; }
+    class ua_Cls {
+    public:
+        ua_Cls() {}
+        uint32_t gone() const __attribute__((unavailable(\"no\"))) { return 3; }
+        uint32_t kept() const { return 4; }
+    };
+    struct __attribute__((unavailable(\"old type\"))) ua_T { uint32_t v; };
+    enum __attribute__((unavailable(\"old enum\"))) ua_E { ua_X };
+    struct ua_Holder { uint32_t v; };
+    extern ua_Holder ua_var __attribute__((unavailable(\"old variable\")));
+    #else
+    inline uint32_t ua_fn() { return 1; }
+    inline uint32_t ua_macro() { return 2; }
+    class ua_Cls {
+    public:
+        ua_Cls() {}
+        uint32_t gone() const { return 3; }
+        uint32_t kept() const { return 4; }
+    };
+    struct ua_T { uint32_t v; };
+    enum ua_E { ua_X };
+    struct ua_Holder { uint32_t v; };
+    extern ua_Holder ua_var;
+    #endif
+    inline uint32_t ua_ok() { return 5; }
+"};
+
+/// A function marked `unavailable` named by a directive is refused with the
+/// attribute's message, rather than bound into C++ which cannot compile.
+#[test]
+fn test_unavailable_function_is_refused() {
+    run_test_expect_fail_with_error_ex(
+        "",
+        UNAVAILABLE_HDR,
+        quote! {},
+        quote! { generate!("ua_fn") },
+        "C++ marks it `unavailable` (\"use ua_ok\")",
+    );
+}
+
+/// Under `generate_all!` every unavailable declaration is left out with a
+/// note, a macro's spelling too, and everything else binds: the class with
+/// its available method, and a function beside them.
+#[test]
+fn test_unavailable_declarations_under_generate_all() {
+    let rs = quote! {
+        assert_eq!(ffi::ua_ok(), 5);
+        assert_eq!(ffi::ua_Cls::new().within_unique_ptr().kept(), 4);
+    };
+    run_test_ex(
+        "",
+        UNAVAILABLE_HDR,
+        rs,
+        quote! { generate_all!() },
+        None,
+        Some(make_string_finder(vec![
+            "marks it `unavailable` (\\\"use ua_ok\\\")".to_string(),
+            "marks it `unavailable` (\\\"by macro\\\")".to_string(),
+            "marks it `unavailable` (\\\"no\\\")".to_string(),
+            "marks it `unavailable` (\\\"old type\\\")".to_string(),
+            "marks it `unavailable` (\\\"old enum\\\")".to_string(),
+            "marks it `unavailable` (\\\"old variable\\\")".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A class marked `unavailable` named by a directive is refused. C++ lets
+/// nothing but another unavailable declaration name it, so nothing else can
+/// depend on it.
+#[test]
+fn test_unavailable_class_is_refused() {
+    run_test_expect_fail_with_error_ex(
+        "",
+        UNAVAILABLE_HDR,
+        quote! {},
+        quote! { generate!("ua_T") },
+        "C++ marks it `unavailable` (\"old type\")",
+    );
+}
+
+/// `availability` makes a declaration unavailable for one platform only:
+/// refused where the target is that platform, bound everywhere else.
+#[test]
+fn test_unavailable_for_the_target_platform() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #if defined(__clang__)
+        inline uint32_t ua_not_mac() __attribute__((availability(macos, unavailable))) { return 6; }
+        inline uint32_t ua_gone_on_mac()
+            __attribute__((availability(ios, obsoleted=2.0, message=\"gone on ios\")))
+            __attribute__((availability(macos, obsoleted=10.1, message=\"gone on mac\"))) {
+            return 7;
+        }
+        #else
+        inline uint32_t ua_not_mac() { return 6; }
+        inline uint32_t ua_gone_on_mac() { return 7; }
+        #endif
+        inline uint32_t ua_ok() { return 5; }
+    "};
+    let (rs, checker) = if cfg!(target_os = "macos") {
+        (
+            quote! { assert_eq!(ffi::ua_ok(), 5); },
+            Some(make_string_finder(vec![
+                "marks it `unavailable` (\\\"gone on mac\\\")".to_string(),
+            ])),
+        )
+    } else {
+        (
+            quote! {
+                assert_eq!(ffi::ua_not_mac(), 6);
+                assert_eq!(ffi::ua_gone_on_mac(), 7);
+            },
+            None,
+        )
+    };
+    run_test_ex("", hdr, rs, quote! { generate_all!() }, None, checker, None);
+}
