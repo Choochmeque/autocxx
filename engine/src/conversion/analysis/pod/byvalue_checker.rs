@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use super::is_base_field_name;
 use crate::conversion::apivec::ApiVec;
 use crate::{conversion::ConvertErrorFromCpp, known_types::known_types};
 use crate::{
@@ -100,6 +101,14 @@ pub struct ByValueChecker {
     /// Structs bindgen wrote generic. A field or base holding a specialization
     /// names the template alone, whose type parameters nothing here binds.
     class_templates: HashSet<QualifiedName>,
+    /// The alignment of each struct bindgen reported a layout for, by which
+    /// `base_in_tail_padding` judges the bases of a class.
+    alignments: HashMap<QualifiedName, usize>,
+    /// The fields of each class with bases which are C++ data members, so
+    /// that one spelled like a base field is not read as a base.
+    member_fields: HashMap<QualifiedName, HashSet<String>>,
+    /// How many direct bases each class with bases has, empty ones included.
+    base_counts: HashMap<QualifiedName, usize>,
 }
 
 impl ByValueChecker {
@@ -120,6 +129,9 @@ impl ByValueChecker {
             volatile_bitfields: HashSet::new(),
             volatile_members: HashSet::new(),
             class_templates: HashSet::new(),
+            alignments: HashMap::new(),
+            member_fields: HashMap::new(),
+            base_counts: HashMap::new(),
         }
     }
 
@@ -136,6 +148,36 @@ impl ByValueChecker {
             .cloned()
             .collect();
         byvalue_checker.has_bases = parse_callback_results.types_with_bases().cloned().collect();
+        byvalue_checker.alignments = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::Struct { details, .. } => details
+                    .layout
+                    .map(|layout| (api.name().clone(), layout.align)),
+                _ => None,
+            })
+            .collect();
+        byvalue_checker.base_counts = byvalue_checker
+            .has_bases
+            .iter()
+            .filter_map(|name| {
+                let bases = parse_callback_results.get_bases(name)?;
+                Some((name.clone(), bases.count))
+            })
+            .collect();
+        byvalue_checker.member_fields = byvalue_checker
+            .has_bases
+            .iter()
+            .map(|name| {
+                let fields = parse_callback_results
+                    .data_members(name)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|member| member.name.clone())
+                    .collect();
+                (name.clone(), fields)
+            })
+            .collect();
         let with_volatile_member = |bitfield: bool| -> HashSet<QualifiedName> {
             apis.iter()
                 .map(Api::name)
@@ -495,6 +537,52 @@ impl ByValueChecker {
             );
             field_safety_problem = PodState::UnsafeToBePod(reason);
         }
+        let base_fields = if self.has_bases.contains(&tyname) {
+            self.base_types(&tyname, def).len()
+        } else {
+            0
+        };
+        let several_bases = base_fields > 0
+            && self
+                .base_counts
+                .get(&tyname)
+                .map_or(base_fields, |count| (*count).max(base_fields))
+                > 1;
+        if let Some((earlier, later)) = several_bases
+            .then(|| self.base_in_tail_padding(&tyname, def))
+            .flatten()
+        {
+            let earlier = earlier.to_cpp_name_for_diagnostics();
+            let later = later.to_cpp_name_for_diagnostics();
+            // Only the target knows whether `later` really sits inside
+            // `earlier`'s tail padding, and libclang reports base offsets only
+            // from version 20; a field of `earlier`'s type puts it after all
+            // of `earlier`, and the class's size need not differ.
+            let reason = format!(
+                "Type {shown} could not be POD because its base class {later} is less aligned \
+                 than the base class {earlier} before it. The C++ compiler may place {later} \
+                 inside the tail padding of {earlier}, and autocxx cannot see whether it did, \
+                 while a Rust field for {later} always follows the whole of {earlier}. \
+                 `generate!` still binds {shown}; only holding it by value is out."
+            );
+            field_safety_problem = PodState::UnsafeToBePod(reason);
+        } else if several_bases {
+            // Beside another base, a base with data sits where the target
+            // put it, which `#pragma pack`, `__attribute__((packed))`, an
+            // alignment specifier anywhere among the bases, reuse of tail
+            // padding or two empty subobjects of one type can each move,
+            // while hiding it from the class's size and alignment; libclang
+            // reports base offsets only from version 20.
+            let reason = format!(
+                "Type {shown} could not be POD because it has more than one base class and at \
+                 least one of them has data. The C++ compiler places such a base where the \
+                 target's layout rules put it, which packing, alignment specifiers, tail padding \
+                 reuse and empty bases of the same type can each move away from where a Rust \
+                 field of the base's type would be, and autocxx cannot see the offsets. \
+                 `generate!` still binds {shown}; only holding it by value is out."
+            );
+            field_safety_problem = PodState::UnsafeToBePod(reason);
+        }
         if self.virtually_inherited.contains(&tyname) {
             // Not a conservative guess: a virtual base is at an offset the
             // object carries at runtime, so the fields above are not this
@@ -725,6 +813,56 @@ impl ByValueChecker {
             }
         }
         false
+    }
+
+    /// The first pair of adjacent bases, in declaration order, whose second is
+    /// less aligned than its first: the only arrangement in which the second
+    /// can start inside the first's tail padding, since a class's size is its
+    /// data rounded up to its alignment. `None` where an alignment is unknown.
+    fn base_in_tail_padding(
+        &self,
+        tyname: &QualifiedName,
+        def: &ItemStruct,
+    ) -> Option<(QualifiedName, QualifiedName)> {
+        self.base_types(tyname, def).windows(2).find_map(|pair| {
+            let [earlier, later] = pair else {
+                return None;
+            };
+            let earlier_align = self.alignments.get(earlier)?;
+            let later_align = self.alignments.get(later)?;
+            (later_align < earlier_align).then(|| (earlier.clone(), later.clone()))
+        })
+    }
+
+    /// The types of a class's base fields, in declaration order, through
+    /// typedefs. A C++ data member spelled like a base field is not one.
+    fn base_types(&self, tyname: &QualifiedName, def: &ItemStruct) -> Vec<QualifiedName> {
+        let members = self.member_fields.get(tyname);
+        def.fields
+            .iter()
+            .filter(|f| {
+                f.ident.as_ref().is_some_and(|id| {
+                    let id = id.to_string();
+                    is_base_field_name(&id) && !members.is_some_and(|m| m.contains(&id))
+                })
+            })
+            .filter_map(|f| match strip_layout_markers(&f.ty) {
+                Type::Path(p) => Some(self.resolve_alias(QualifiedName::from_type_path(p))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The type `name` finally names, through the typedefs recorded so far.
+    /// A chain without a cycle visits each recorded name at most once.
+    fn resolve_alias(&self, mut name: QualifiedName) -> QualifiedName {
+        for _ in 0..self.results.len() {
+            match self.results.get(&name).map(|details| &details.state) {
+                Some(PodState::IsAlias(target)) => name = target.clone(),
+                _ => break,
+            }
+        }
+        name
     }
 
     /// Whether bindgen replaced this struct's base-class fields with the one

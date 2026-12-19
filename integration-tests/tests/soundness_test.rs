@@ -8,7 +8,7 @@
 
 //! Safe Rust which used to reach undefined behaviour through generated code.
 
-use autocxx_integration_tests::{run_test, run_test_ex};
+use autocxx_integration_tests::{run_test, run_test_ex, run_test_expect_fail_with_error};
 use indoc::indoc;
 use quote::quote;
 
@@ -257,4 +257,319 @@ fn test_signed_bitfield_of_128_bit_type_reads_negative_values() {
         None,
         None,
     );
+}
+
+/// A base less aligned than the base before it may sit in that base's tail
+/// padding, which a Rust field of the earlier base's type leaves no room
+/// for, so the class is not POD.
+#[test]
+fn test_pod_refuses_base_which_may_reuse_tail_padding() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Wide {
+            Wide() : i(1), a(2), b(3), c(4) {}
+            int32_t i;
+            char a, b, c;
+        };
+        struct Narrow {
+            Narrow() : x(true), y(false) {}
+            bool x, y;
+        };
+        struct Both : Wide, Narrow {
+            Both() : z(5) {}
+            int32_t z;
+        };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["Both"],
+        "Type Both could not be POD because its base class Narrow is less aligned than the base \
+         class Wide before it",
+    );
+}
+
+/// Bases in order of rising alignment are where Rust puts them unless the
+/// class is packed or something aligned hides that it is, which nothing
+/// autocxx sees can rule out, so a class with more than one base with data
+/// is not POD.
+#[test]
+fn test_pod_refuses_bases_in_rising_alignment() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Narrow {
+            Narrow() : x(true), y(false) {}
+            bool x, y;
+        };
+        struct Wide {
+            Wide() : i(1), a(2), b(3), c(4) {}
+            int32_t i;
+            char a, b, c;
+        };
+        struct Both : Narrow, Wide {
+            Both() : z(5) {}
+            int32_t z;
+        };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["Both"],
+        "Type Both could not be POD because it has more than one base class and at least one of them has data",
+    );
+}
+
+const PACKED_BASES_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct Wide {
+        Wide() : i(1), a(2), b(3), c(4) {}
+        int32_t i;
+        char a, b, c;
+    };
+    struct Other {
+        Other() : x(6) {}
+        int32_t x;
+    };
+    struct Byte { char b; };
+    struct Word { int32_t w; };
+    struct alignas(4) Anchor { int32_t a; };
+    #pragma pack(push, 1)
+    struct Packed : Wide, Other {};
+    struct alignas(4) Realigned : Wide, Other {};
+    struct Anchored : Byte, Word, Anchor {};
+    #pragma pack(pop)
+    struct alignas(8) Aligned : Wide, Other { int32_t tail; };
+"};
+
+/// `#pragma pack` places a later base where a Rust field of its type cannot
+/// be, and an alignment specifier - on the class, on a base or, under MSVC,
+/// anywhere inside one - can raise the class's size and alignment back and
+/// hide it. `Packed` is smaller than its bases' fields where the ABI reuses
+/// `Wide`'s tail padding, and refused for that; every other class here has
+/// more than one base with data.
+#[test]
+fn test_pod_refuses_packed_and_aligned_classes_with_several_bases() {
+    let packed_reason = if cfg!(target_env = "msvc") {
+        "Type Packed could not be POD because it has more than one base class and at least one of them has data"
+    } else {
+        "Type Packed could not be POD because the C++ compiler leaves its base classes less room"
+    };
+    run_test_expect_fail_with_error(
+        "",
+        PACKED_BASES_HDR,
+        quote! {},
+        &[],
+        &["Packed"],
+        packed_reason,
+    );
+    for ty in ["Realigned", "Aligned"] {
+        run_test_expect_fail_with_error(
+            "",
+            PACKED_BASES_HDR,
+            quote! {},
+            &[],
+            &[ty],
+            &format!(
+                "Type {ty} could not be POD because it has more than one base class and at least one of them has data"
+            ),
+        );
+    }
+    // Refused for its packing, which shows, or for its several bases, by ABI.
+    run_test_expect_fail_with_error(
+        "",
+        PACKED_BASES_HDR,
+        quote! {},
+        &[],
+        &["Anchored"],
+        "Type Anchored could not be POD because",
+    );
+}
+
+/// An empty base gets no field, and its own alignment is not limited by the
+/// packing, so an aligned one raises a packed class's alignment back up.
+/// MSVC warns (C4324) for an empty class padded to its alignment specifier.
+#[cfg(not(target_env = "msvc"))]
+#[test]
+fn test_pod_refuses_packed_class_hidden_by_aligned_empty_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Wide {
+            Wide() : i(1), a(2), b(3), c(4) {}
+            int32_t i;
+            char a, b, c;
+        };
+        struct Other {
+            Other() : x(6) {}
+            int32_t x;
+        };
+        struct alignas(4) Empty {};
+        #pragma pack(push, 1)
+        struct Hidden : Empty, Wide, Other {};
+        #pragma pack(pop)
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["Hidden"],
+        "Type Hidden could not be POD because it has more than one base class and at least one of them has data",
+    );
+}
+
+/// An empty base takes no room beside a base with data unless the two hold
+/// empty subobjects of one type, which C++ keeps at different addresses, and
+/// then the base with data moves while Rust puts its field at offset zero.
+#[test]
+fn test_pod_refuses_base_with_data_beside_an_empty_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct E {};
+        struct Left : E {};
+        struct Data : E {
+            Data() : x(9) {}
+            int32_t x;
+        };
+        struct D : Left, Data {};
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["D"],
+        "Type D could not be POD because it has more than one base class and at least one of \
+         them has data",
+    );
+}
+
+/// A template instantiation counts as a base like any other.
+#[test]
+fn test_pod_refuses_base_with_data_beside_an_empty_instantiation() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Tag {};
+        struct Data {
+            int32_t x;
+        };
+        struct D : Tag<int>, Data {};
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["D"],
+        "Type D could not be POD because it has more than one base class and at least one of \
+         them has data",
+    );
+}
+
+/// Empty bases alone take no room, so the class's own fields stay where
+/// Rust puts them.
+#[test]
+fn test_pod_keeps_class_with_several_empty_bases() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct First {};
+        struct Second {};
+        struct D : First, Second {
+            int32_t x;
+        };
+        inline D make_d(int32_t x) {
+            D d;
+            d.x = x;
+            return d;
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::make_d(7).x, 7);
+    };
+    run_test("", hdr, rs, &["make_d"], &["D"]);
+}
+
+/// A single base sits at the start of the class, where its Rust field is,
+/// whatever the class's alignment.
+#[test]
+fn test_pod_keeps_aligned_class_with_one_base() {
+    let rs = quote! {
+        let single = ffi::make_single();
+        assert_eq!(single._base.i, 1);
+        assert_eq!(single._base.c, 4);
+    };
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Wide {
+            Wide() : i(1), a(2), b(3), c(4) {}
+            int32_t i;
+            char a, b, c;
+        };
+        struct alignas(8) Single : Wide {};
+        inline Single make_single() { return Single(); }
+    "};
+    run_test("", hdr, rs, &["make_single"], &["Single"]);
+}
+
+/// The same, where the earlier base is named through an alias.
+#[test]
+fn test_pod_refuses_aliased_base_which_may_lend_tail_padding() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Wide {
+            Wide() : i(1), a(2), b(3), c(4) {}
+            int32_t i;
+            char a, b, c;
+        };
+        struct Narrow {
+            Narrow() : x(true), y(false) {}
+            bool x, y;
+        };
+        using WideAlias = Wide;
+        struct Both : WideAlias, Narrow {
+            Both() : z(5) {}
+            int32_t z;
+        };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["Both"],
+        "Type Both could not be POD because its base class Narrow is less aligned than the base \
+         class Wide before it",
+    );
+}
+
+/// A member which bindgen names like a base field is not a base.
+#[test]
+fn test_pod_keeps_member_named_like_a_base_field() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Word {
+            Word() : i(1) {}
+            int32_t i;
+        };
+        struct Byte {
+            Byte() : c(2) {}
+            char c;
+        };
+        struct Holder : Word {
+            Holder() : z(3) {}
+            Byte _base_1;
+            char z;
+        };
+        inline Holder make_holder() { return Holder(); }
+    "};
+    let rs = quote! {
+        let holder = ffi::make_holder();
+        assert_eq!(holder._base.i, 1);
+        assert_eq!(holder._base_1.c, 2);
+        assert_eq!(holder.z, 3);
+    };
+    run_test("", hdr, rs, &["make_holder"], &["Holder"]);
 }
