@@ -620,3 +620,87 @@ fn test_subclass_of_class_abstract_through_unread_base_is_refused() {
         ],
     );
 }
+
+/// A virtual destructor a class template instantiation among the bases
+/// declares makes the class's destructor virtual, and virtual functions it
+/// declares make the class polymorphic: the first class is not noted, the
+/// second is.
+///
+/// Not built, as for the note's own test.
+#[test]
+fn test_destructor_and_virtuals_of_instantiation_base_are_seen() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct VdBase {
+            virtual ~VdBase() {}
+            virtual T f() const { return T(); }
+        };
+        struct VdMid : VdBase<int32_t> {
+            virtual int32_t g() const { return 1; }
+        };
+        struct VdLeaf : VdMid {};
+        template <class T> struct VnBase {
+            virtual T f() const { return T(); }
+        };
+        struct VnMid : VnBase<int32_t> {
+            int32_t g() const { return 2; }
+        };
+        struct VnLeaf : VnMid {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("VdMid")
+            generate!("VdLeaf")
+            generate!("VnMid")
+            generate!("VnLeaf")
+        },
+        None,
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "dropping a `UniquePtr<VnMid>` which holds an object".to_string()
+            ]),
+            make_string_absence_finder(vec!["`UniquePtr<VdMid>` which holds".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// Where a base is a class template specialization whose members autocxx does
+/// not read, the note says the destructor may be virtual through it rather
+/// than that none was found.
+///
+/// Not built, as for the note's own test.
+#[test]
+fn test_destructor_behind_explicit_specialization_is_not_claimed() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct VxBase {};
+        template <> struct VxBase<int32_t> {
+            virtual ~VxBase() {}
+        };
+        struct VxMid : VxBase<int32_t> {
+            virtual int32_t g() const { return 1; }
+        };
+        struct VxLeaf : VxMid {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("VxMid")
+            generate!("VxLeaf")
+        },
+        None,
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "whether its destructor is virtual depends on `VxBase<int>`".to_string(),
+            ]),
+            make_string_absence_finder(vec!["no virtual destructor was found for it".to_string()]),
+        ])),
+        None,
+    );
+}
