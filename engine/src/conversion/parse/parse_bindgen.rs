@@ -779,7 +779,18 @@ impl<'a> ParseBindgen<'a> {
             if !api_names.contains(&generate_directive)
                 && !names_an_overload(&generate_directive, &overloaded_stems)
             {
+                let skipped_for_its_convention = self
+                    .parse_callback_results
+                    .unsupported_convention_functions()
+                    .iter()
+                    .any(|name| name.to_cpp_name() == generate_directive);
                 return Err(match bindgen_spelling(&generate_directive) {
+                    _ if skipped_for_its_convention => {
+                        ConvertErrorFromCpp::DidNotGenerateAnythingUsable(
+                            generate_directive,
+                            Box::new(ConvertErrorFromCpp::UnsupportedCallingConvention),
+                        )
+                    }
                     Some(spelling) => ConvertErrorFromCpp::DidNotGenerateAnythingUnderKeywordName(
                         generate_directive,
                         spelling,

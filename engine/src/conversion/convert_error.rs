@@ -536,6 +536,8 @@ pub enum ConvertErrorFromCpp {
     DefaultedAssignmentOperator,
     #[error("autocxx calls an operator= through a pointer to member typed with its exact C++ signature, which cannot be written for this one: {0}.")]
     AssignmentInexact(String),
+    #[error("This function is declared with a calling convention which Rust has no ABI for, or which the Rust target autocxx generates for does not support, so bindgen generated nothing for it.")]
+    UnsupportedCallingConvention,
     #[error("This function was marked =delete")]
     Deleted,
     #[error("This special member function was declared =default, but the C++ rules define it as deleted - a member or base has no accessible version of it, or the class has a const or reference member with no initializer. See https://github.com/google/autocxx/issues/815.")]

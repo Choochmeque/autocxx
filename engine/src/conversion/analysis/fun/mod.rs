@@ -67,8 +67,8 @@ use crate::{
     minisyn::{minisynize_punctuated, FnArg},
     parse_callbacks::{
         comparison_operator_cpp_name, CallOperator, ConversionFunction, MemberFunctionTemplate,
-        TemplateMemberFunction, TemplateMemberOperator, UsingDeclaration, ASSIGNMENT_OPERATOR,
-        CALL_OPERATOR,
+        TemplateMemberFunction, TemplateMemberOperator, UnsupportedConventionMember,
+        UsingDeclaration, ASSIGNMENT_OPERATOR, ASSIGNMENT_RUST_NAME, CALL_OPERATOR,
     },
     types::validate_ident_ok_for_rust,
 };
@@ -4515,6 +4515,10 @@ impl<'a> FnAnalyzer<'a> {
     /// template's declaration, so `operator T` for an instantiation would name
     /// a type which exists nowhere.
     ///
+    /// Also notes each method and namespace-scope function bindgen generated
+    /// nothing for because of its calling convention, under the name a bound
+    /// one would have.
+    ///
     /// Runs beside the notes above, after every pass which gives a class a
     /// member, so those names are taken before these ask.
     fn add_operator_notes(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase1> {
@@ -4536,7 +4540,11 @@ impl<'a> FnAnalyzer<'a> {
                 _ => None,
             })
             .collect();
-        if self.operators.is_empty() && instantiations.is_empty() {
+        let reported = self.parse_callback_results;
+        if self.operators.is_empty()
+            && instantiations.is_empty()
+            && !reported.reports_unsupported_conventions()
+        {
             return apis;
         }
         let owners: Vec<QualifiedName> = apis
@@ -4596,6 +4604,25 @@ impl<'a> FnAnalyzer<'a> {
         }
         let mut notes = Vec::new();
         for self_ty in owners {
+            for method in reported.unsupported_convention_methods(&self_ty) {
+                let stem = match method {
+                    UnsupportedConventionMember::Named(name) => name.as_str(),
+                    UnsupportedConventionMember::Assignment => ASSIGNMENT_RUST_NAME,
+                    UnsupportedConventionMember::Call => CALL_OPERATOR_RUST_NAME,
+                    UnsupportedConventionMember::Conversion => "conversion_operator",
+                    UnsupportedConventionMember::Comparison(operator) => {
+                        comparison_operator_rust_name(*operator)
+                    }
+                    UnsupportedConventionMember::Overloaded(operator) => {
+                        overloaded_operator_rust_name(*operator)
+                    }
+                };
+                notes.push((
+                    self_ty.clone(),
+                    stem,
+                    ConvertErrorFromCpp::UnsupportedCallingConvention,
+                ));
+            }
             let Some(ReportedOperators {
                 conversions,
                 calls,
@@ -4609,7 +4636,8 @@ impl<'a> FnAnalyzer<'a> {
             // anything gets none: nothing generated outside the class may name
             // it, so there is nothing the reader could do about it.
             for conversion in conversions.iter().filter(|conversion| {
-                matches!(conversion.visibility, CppVisibility::Public)
+                !conversion.unsupported_convention
+                    && matches!(conversion.visibility, CppVisibility::Public)
                     && !(conversion.generated
                         && methods.contains(&(&self_ty, conversion.target_type.as_str())))
             }) {
@@ -4620,7 +4648,7 @@ impl<'a> FnAnalyzer<'a> {
                 ));
             }
             let mut bound = call_methods.get(&self_ty).copied().unwrap_or_default();
-            for call in calls {
+            for call in calls.iter().filter(|call| !call.unsupported_convention) {
                 if call.generated && bound > 0 {
                     bound -= 1;
                     continue;
@@ -4721,6 +4749,23 @@ impl<'a> FnAnalyzer<'a> {
                 name,
                 err,
                 ctx: Some(ctx),
+            });
+        }
+        for function in reported.unsupported_convention_functions() {
+            let stem = function.get_final_item();
+            let mut ident = stem.to_string();
+            let mut suffix = 1;
+            while !taken.insert(QualifiedName::new(
+                function.get_namespace(),
+                make_ident(&ident),
+            )) {
+                ident = generated_names::numbered(stem, suffix);
+                suffix += 1;
+            }
+            results.push(Api::IgnoredItem {
+                name: ApiName::new(function.get_namespace(), make_ident(&ident)),
+                err: ConvertErrorFromCpp::UnsupportedCallingConvention,
+                ctx: Some(ErrorContext::new_for_item(make_ident(ident))),
             });
         }
         results
