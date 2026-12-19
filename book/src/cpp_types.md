@@ -214,7 +214,21 @@ first check, because Rust never stores one.
   keeps the class out of your bindings; functions which name a blocked class are not generated
   either.
 
-Neither check looks at where the fields of a class are, only at the whole.
+A [POD type](#pod-and-non-pod) gets more, because Rust reads and writes its fields in place,
+and a field Rust puts somewhere other than C++ does would read the wrong bytes with nothing to say so:
+
+* The generated Rust holds each field to the offset clang measured for the member it holds, each base
+  class to the offset of its field, and each bitfield's accessors to the bit clang put the member at.
+  A failure names the class, the member and both offsets:
+  ``the Rust type autocxx generated for `Goldfish` puts its field for `fins` at byte ... and the C++
+  type puts the member at byte ...``. That too is a bug in `autocxx`; please report it, and use
+  `generate!` rather than `generate_pod!` for the class until it is fixed.
+* The generated C++ holds your compiler to the same offset for each public member, and checks that
+  the declared type of each public bitfield is as wide and as signed as the Rust accessor reads it.
+
+A class whose layout has no Rust rendering at all - a second base class with data, a base class whose
+tail padding holds the next member, a union member - is not made POD in the first place, and
+`generate_pod!` says why.
 
 ## Enums
 

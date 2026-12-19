@@ -1,0 +1,111 @@
+Subject: Report how each bitfield's accessors read it
+
+A bitfield has no field of its own. A run of them shares an allocation unit,
+and each is read through accessors which take bits out of that unit at a
+position bindgen worked out itself and widen them to the declared type,
+sign-extending or not. Neither choice appears in the bindings as a number a
+consumer can check, and either can differ from what the target does: the
+position wherever the target allocates bitfields other than bindgen assumes
+(MSVC starts a new unit when the declared type changes, so `short a : 3;
+char b : 3;` puts `b` at bit 16 where bindgen reads bit 3), the sign wherever
+the declared type is signed and bindgen does not sign-extend it (a bitfield
+of an enum with a signed underlying type reads -1 back as 3).
+
+Report, through a new callback `denote_bitfield_accessor`, the unit field the
+accessors read, the first bit they read within it, the width, whether the
+getter sign-extends, and the size of the type it returns. Reported from where
+the accessors are generated, so the facts are the ones the code uses. Together
+with the member's offset from `denote_data_member`, a consumer can compare the
+position against `offset_of!` on the unit and the signedness against the C++
+type. Nothing generated changes.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -375,6 +375,25 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report how the accessors bindgen generates for one bitfield read it.
++    ///
++    /// A bitfield has no field of its own: a run of them shares an allocation
++    /// unit, and each is read through accessors which take bits out of that
++    /// unit at a position bindgen worked out itself and widen them to the
++    /// declared type, sign-extending or not. Neither is visible in the
++    /// generated code as a number a consumer can check, and either can differ
++    /// from what C++ does: the position wherever the target allocates
++    /// bitfields other than as bindgen assumes, the sign wherever the declared
++    /// type's signedness is not the one bindgen saw.
++    ///
++    /// Called once for each named bitfield accessors are generated for.
++    fn denote_bitfield_accessor(
++        &self,
++        _parent: DiscoveredItemId,
++        _accessor: BitfieldAccessorInfo<'_>,
++    ) {
++    }
++
+     /// Report the size and alignment bindgen laid a type out to.
+     ///
+     /// That is the number the generated Rust is padded and aligned to hold.
+@@ -1166,6 +1185,26 @@ pub struct TypeLayout {
+     pub align: usize,
+ }
+ 
++/// What [`ParseCallbacks::denote_bitfield_accessor`] reports about the
++/// accessors of one bitfield.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub struct BitfieldAccessorInfo<'a> {
++    /// The member's name as C++ spells it.
++    pub cpp_name: &'a str,
++    /// The field holding the allocation unit the accessors read from.
++    pub unit_field: &'a str,
++    /// The first bit the accessors read, counted from the start of the unit.
++    pub offset_into_unit: usize,
++    /// How many bits they read.
++    pub width: u32,
++    /// Whether the getter sign-extends the bits it reads, as C++ does for a
++    /// bitfield of a signed type.
++    pub sign_extends: bool,
++    /// The size in bytes of the type the getter returns the bits as.
++    pub value_size: usize,
++}
++
+ /// What [`ParseCallbacks::denote_data_member`] reports about one data member
+ /// of a struct or union.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -21,7 +21,8 @@ use self::struct_layout::StructLayoutTracker;
+ use super::BindgenOptions;
+ 
+ use crate::callbacks::{
+-    AttributeInfo, BaseClassInfo, BaseInstantiation, BaseKind, DeriveInfo,
++    AttributeInfo, BaseClassInfo, BaseInstantiation, BaseKind,
++    BitfieldAccessorInfo, DeriveInfo,
+     DiscoveredItem, DiscoveredItemId, Explicitness, FieldAttributeInfo, FieldInfo, ItemInfo,
+     TypeKind as DeriveTypeKind,
+ };
+@@ -3554,6 +3555,22 @@ impl<'a> FieldCodegen<'a> for Bitfield {
+             None => quote! { #get as #bitfield_int_ty },
+         };
+ 
++        if let Some(cpp_name) = self.name() {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_bitfield_accessor(
++                    DiscoveredItemId::new(parent_item.id().as_usize()),
++                    BitfieldAccessorInfo {
++                        cpp_name,
++                        unit_field: unit_field_name,
++                        offset_into_unit: offset,
++                        width: self.width(),
++                        sign_extends: sign_extension.is_some(),
++                        value_size: bitfield_ty_layout.size,
++                    },
++                );
++            });
++        }
++
+         if parent.is_union() && !struct_layout.is_rust_union() {
+             let get = extended(quote! {
+                 self.#unit_field_ident.as_ref().get(#offset, #width)

@@ -1588,6 +1588,11 @@ impl<'a> CppCodeGenerator<'a> {
                 let _ = write!(declaration, "\nstatic_assert({condition}, \"{message}\");");
                 headers.push(Header::System("type_traits"));
             }
+            let bitfields = Self::bitfield_type_assertions(&cpp_name, assertion);
+            if !bitfields.is_empty() {
+                let _ = write!(declaration, "\n{bitfields}");
+                headers.push(Header::System("type_traits"));
+            }
             let offsets = Self::field_offset_assertions(&cpp_name, assertion);
             if !offsets.is_empty() {
                 let _ = write!(declaration, "\n{}", allow_offsetof_on_any_class(&offsets));
@@ -1601,6 +1606,67 @@ impl<'a> CppCodeGenerator<'a> {
                 ..Default::default()
             });
         }
+    }
+
+    /// `static_assert`s holding the declared type of each public bitfield of a
+    /// by-value type to what its generated getter reads it as: as wide, and
+    /// sign-extended exactly where the type, or an enum's underlying type, is
+    /// signed. A getter which zero-extends a signed bitfield reads -1 as a
+    /// positive number. A bitfield as wide as its type has no bits to extend
+    /// into, so only its size is held. `decltype` of a bitfield names its
+    /// declared type. Signedness is read off whether -1 converts to a negative
+    /// value: `std::is_signed` is false for `__int128` in strict standard
+    /// modes, and `bool` goes through `unsigned char` because MSVC warns about
+    /// comparing it.
+    fn bitfield_type_assertions(cpp_name: &str, assertion: &LayoutAssertion) -> String {
+        let mut code = String::new();
+        for bitfield in assertion
+            .bitfields
+            .iter()
+            .filter(|bitfield| bitfield.is_public)
+        {
+            let member = &bitfield.cpp_name;
+            let declared = format!("decltype({cpp_name}::{member})");
+            let value = format!(
+                "::std::conditional<::std::is_enum<{declared}>::value, \
+                 ::std::underlying_type<{declared}>, \
+                 ::std::common_type<{declared}>>::type::type"
+            );
+            let value = format!(
+                "::std::conditional<::std::is_same<{value}, bool>::value, unsigned char, \
+                 {value}>::type"
+            );
+            let size = bitfield.value_size;
+            let signed = bitfield.sign_extends;
+            let full_width = usize::try_from(bitfield.width).is_ok_and(|width| width >= size * 8);
+            let read_as = if full_width {
+                ""
+            } else if signed {
+                " and sign-extends it"
+            } else {
+                " and zero-extends it"
+            };
+            let message = format!(
+                "autocxx reads bitfield {member} of {cpp_name} as a {size}-byte \
+                 value{read_as}. This compiler declares it otherwise, so Rust would \
+                 read a value other than the one C++ stored. Please report it, with \
+                 the declaration of {cpp_name}, and use generate! rather than \
+                 generate_pod! for it meanwhile."
+            );
+            if !code.is_empty() {
+                code.push('\n');
+            }
+            let condition = if full_width {
+                format!("sizeof({declared}) == {size}")
+            } else {
+                format!(
+                    "sizeof({declared}) == {size} && \
+                     (static_cast<{value}>(-1) < static_cast<{value}>(0)) == {signed}"
+                )
+            };
+            let _ = write!(code, "static_assert({condition}, \"{message}\");");
+        }
+        code
     }
 
     /// `static_assert`s holding this compiler to the offset clang measured for

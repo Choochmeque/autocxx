@@ -89,6 +89,32 @@ pub const fn assert_base_offset(cpp_name: &str, base: &str, rust: usize, expecte
     }
 }
 
+/// Fail the build unless the accessors generated for the bitfield `member` of
+/// the C++ type `cpp_name` read it from the bit C++ puts it at.
+///
+/// `rust` is the first bit the accessors read, counted from the start of the
+/// object - the allocation unit's `offset_of!` in bits plus the accessors'
+/// offset into it - and `cpp` the bit clang measured when it read the header.
+pub const fn assert_bit_offset(cpp_name: &str, member: &str, rust: usize, cpp: usize) {
+    if rust != cpp {
+        let mut message = Message::new();
+        message.push("the Rust type autocxx generated for `");
+        message.push(cpp_name);
+        message.push("` reads its bitfield `");
+        message.push(member);
+        message.push("` from bit ");
+        message.push_number(rust);
+        message.push(" and the C++ type puts it at bit ");
+        message.push_number(cpp);
+        message.push(
+            ", by clang's measurement of the header. The two have to agree, or \
+             the accessors read and write a neighbour's bits.",
+        );
+        remedy(&mut message, cpp_name);
+        panic!("{}", message.as_str())
+    }
+}
+
 const fn mismatch(cpp_name: &str, property: &str, rust: usize, cpp: usize) -> ! {
     let mut message = Message::new();
     message.push("the Rust type autocxx generated for `");
@@ -249,6 +275,19 @@ mod tests {
     )]
     fn a_misplaced_base_says_both_offsets() {
         assert_base_offset("ns::Thing", "ns::Base", 8, 4);
+    }
+
+    #[test]
+    fn agreeing_bit_offsets_pass() {
+        assert_bit_offset("ns::Thing", "b", 16, 16);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the Rust type autocxx generated for `ns::Thing` reads its bitfield `b` from bit 3 and the C++ type puts it at bit 16"
+    )]
+    fn a_misplaced_bitfield_says_both_bits() {
+        assert_bit_offset("ns::Thing", "b", 3, 16);
     }
 
     #[test]

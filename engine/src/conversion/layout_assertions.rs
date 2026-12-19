@@ -53,6 +53,32 @@ pub struct LayoutAssertion {
     /// Where the generated struct puts each base class it holds a field for.
     /// See [`base_placements`].
     pub(crate) bases: Vec<BasePlacement>,
+    /// How the generated accessors read each bitfield. See
+    /// [`bitfield_placements`].
+    pub(crate) bitfields: Vec<BitfieldPlacement>,
+}
+
+/// How the generated accessors read one bitfield of a by-value type, and
+/// where clang put it.
+pub struct BitfieldPlacement {
+    /// The member as C++ spells it.
+    pub(crate) cpp_name: String,
+    /// The field holding the allocation unit the accessors read from.
+    pub(crate) unit_field: String,
+    /// The first bit the accessors read, counted from the start of the unit.
+    pub(crate) offset_into_unit: usize,
+    /// The member's first bit as clang placed it, counted from the start of
+    /// the object. `None` where clang gave no offset.
+    pub(crate) clang_bit_offset: Option<usize>,
+    /// How many bits the accessors read.
+    pub(crate) width: u32,
+    /// Whether the getter sign-extends what it reads.
+    pub(crate) sign_extends: bool,
+    /// The size in bytes of the type the getter returns.
+    pub(crate) value_size: usize,
+    /// Whether C++ declared the member `public`, so that code outside the
+    /// class may name it.
+    pub(crate) is_public: bool,
 }
 
 /// Where the generated struct puts one base class of a by-value type.
@@ -172,6 +198,11 @@ pub fn layout_assertions(
                         } else {
                             Vec::new()
                         },
+                        bitfields: if matches!(kind, TypeKind::Pod) {
+                            bitfield_placements(&name.name, parse_callback_results)
+                        } else {
+                            Vec::new()
+                        },
                     },
                 )
             }),
@@ -186,6 +217,7 @@ pub fn layout_assertions(
                         enum_underlying: Some(item.underlying),
                         fields: Vec::new(),
                         bases: Vec::new(),
+                        bitfields: Vec::new(),
                     },
                 )
             }),
@@ -320,6 +352,41 @@ fn packed_to(details: &StructDetails) -> Option<usize> {
             }
             None
         })
+}
+
+/// The bitfields of a by-value type, as its accessors read them.
+///
+/// A bitfield has no offset C++ can name and no field of its own, so neither
+/// half can ask where it is as for a member. What can be checked is what the
+/// accessors do: the bit they start at, held by the Rust half to the bit
+/// clang put the member at, which is what goes wrong where the target
+/// allocates bitfields differently from bindgen's assumptions; and whether
+/// they sign-extend, held by the C++ half to the declared type's signedness.
+fn bitfield_placements(
+    name: &QualifiedName,
+    parse_callback_results: &ParseCallbackResults,
+) -> Vec<BitfieldPlacement> {
+    let members = parse_callback_results.data_members(name).unwrap_or(&[]);
+    parse_callback_results
+        .bitfield_accessors(name)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|accessor| {
+            let member = members.iter().find(|member| {
+                member.is_bitfield && member.cpp_name.as_deref() == Some(&accessor.cpp_name)
+            })?;
+            Some(BitfieldPlacement {
+                cpp_name: accessor.cpp_name.clone(),
+                unit_field: accessor.unit_field.clone(),
+                offset_into_unit: accessor.offset_into_unit,
+                clang_bit_offset: member.offset_bits,
+                width: accessor.width,
+                sign_extends: accessor.sign_extends,
+                value_size: accessor.value_size,
+                is_public: member.is_public,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

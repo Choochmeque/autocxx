@@ -11,7 +11,7 @@
 //! generated code says so at compile time, and a type it would get wrong is
 //! refused or fails the build rather than reading the wrong bytes.
 
-use crate::builder_modifiers::make_bindgen_only_clang_arg_adder;
+use crate::builder_modifiers::{make_bindgen_only_clang_arg_adder, make_cpp17_adder};
 use crate::code_checkers::{
     make_checks, make_checks_without_building, make_rust_code_finder, CppMatcher,
 };
@@ -19,6 +19,7 @@ use autocxx_integration_tests::{
     directives_from_lists, do_run_test, run_test, run_test_ex, run_test_expect_fail_with_error,
 };
 use indoc::indoc;
+use proc_macro2::Literal;
 use quote::quote;
 
 /// Plain data members, a nested by-value type, an array and a member C++
@@ -532,5 +533,265 @@ fn test_layout_second_base_with_data_is_refused() {
         &[],
         &["lt_D", "lt_B", "lt_C"],
         "Type lt_D could not be POD because it has more than one base class and at least one of them has data",
+    );
+}
+
+/// Bitfields have no offset C++ can name, so the Rust half holds the bit the
+/// accessors start at to the bit clang put the member at, private members
+/// included, and the C++ half holds each public member's declared type to
+/// what the getter reads it as.
+#[test]
+fn test_layout_bitfields_are_placed_and_asserted() {
+    // Microsoft's bitfield layout, which both Windows targets follow, starts
+    // a new allocation unit where the declared type's size changes: `flag`
+    // at bit 32 and `h` at bit 64.
+    let h_bit = Literal::usize_suffixed(if cfg!(windows) { 64 } else { 9 });
+    let hdr = indoc! {"
+        #include <cstdint>
+        class lt_Bits {
+        public:
+            uint32_t a : 3;
+            int32_t b : 5;
+            bool flag : 1;
+            int32_t hidden() const { return h; }
+            void set_hidden(int32_t v) { h = v; }
+        private:
+            int32_t h : 4;
+        public:
+            int32_t after;
+        };
+        inline lt_Bits lt_make() {
+            lt_Bits d{};
+            d.a = 5;
+            d.b = -3;
+            d.flag = true;
+            d.set_hidden(-2);
+            d.after = 11;
+            return d;
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::lt_make();
+            assert_eq!(d.a(), 5);
+            assert_eq!(d.b(), -3);
+            assert!(d.flag());
+            assert_eq!(d.after, 11);
+        },
+        directives_from_lists(&["lt_make"], &["lt_Bits"], None),
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![
+                quote! {
+                    autocxx::layout::assert_bit_offset(
+                        "lt_Bits",
+                        "b",
+                        ::core::mem::offset_of!(lt_Bits, _bitfield_1) * 8 + 3usize,
+                        3usize,
+                    );
+                },
+                quote! {
+                    autocxx::layout::assert_bit_offset(
+                        "lt_Bits",
+                        "h",
+                        ::core::mem::offset_of!(lt_Bits, _bitfield_1) * 8 + #h_bit,
+                        #h_bit,
+                    );
+                },
+            ]),
+            Box::new(CppMatcher::new(
+                &[
+                    "static_assert(sizeof(decltype(lt_Bits::b)) == 4 && (static_cast<",
+                    "decltype(lt_Bits::a)>>::type::type>::type>(0)) == false,",
+                    "decltype(lt_Bits::b)>>::type::type>::type>(0)) == true,",
+                ],
+                &["decltype(lt_Bits::h)"],
+            )),
+        ])),
+        None,
+    );
+}
+
+/// A bitfield of an enum with a signed underlying type: C++ reads -1 back as
+/// -1, where a getter which zero-extended the bits would read 3. The C++ half
+/// holds the getter to sign-extending it.
+#[test]
+fn test_layout_signed_enum_bitfield_reads_as_cpp_does() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum lt_E : int8_t { lt_A = -1, lt_B = 1 };
+        struct lt_S { lt_E m : 2; int32_t pad; };
+        inline lt_S lt_make() { lt_S d; d.m = lt_A; d.pad = 3; return d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::lt_make();
+            assert_eq!(d.m().0, -1);
+            assert_eq!(d.pad, 3);
+        },
+        directives_from_lists(&["lt_make", "lt_E"], &["lt_S"], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["autocxx reads bitfield m of lt_S as a 1-byte value and sign-extends it"],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// A bitfield as wide as its signed enum leaves no bits to extend into, so
+/// the getter reads -1 whichever way it extends, and only the size is held.
+#[test]
+fn test_layout_full_width_signed_enum_bitfield_reads_as_cpp_does() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum lt_E : int8_t { lt_A = -1, lt_B = 1 };
+        struct lt_S { lt_E m : 8; int32_t pad; };
+        inline lt_S lt_make() { lt_S d; d.m = lt_A; d.pad = 3; return d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::lt_make();
+            assert_eq!(d.m().0, -1);
+            assert_eq!(d.pad, 3);
+        },
+        directives_from_lists(&["lt_make", "lt_E"], &["lt_S"], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["static_assert(sizeof(decltype(lt_S::m)) == 1, \"autocxx reads bitfield m of lt_S as a 1-byte value. "],
+            &["::std::is_enum<decltype(lt_S::m)>::value"],
+        ))),
+        None,
+    );
+}
+
+/// A signed 128-bit bitfield reads as C++ reads it, and its signedness is
+/// asked in a form which holds for it in strict standard modes too. Its
+/// 16-byte alignment needs C++17's aligned new.
+#[test]
+#[cfg(all(target_pointer_width = "64", not(target_env = "msvc")))]
+fn test_layout_int128_bitfield_reads_as_cpp_does() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_I { __int128 x : 3; int32_t pad; };
+        inline lt_I lt_make() { lt_I d; d.x = -3; d.pad = 3; return d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::lt_make();
+            assert_eq!(d.x(), -3);
+            assert_eq!(d.pad, 3);
+        },
+        directives_from_lists(&["lt_make"], &["lt_I"], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// A deprecated public bitfield is checked like any other, and naming it in
+/// `decltype` does not fail a build with `-Werror`.
+#[test]
+fn test_layout_deprecated_bitfield_is_asserted() {
+    let hdr = indoc! {"
+        struct lt_S { [[deprecated(\"old\")]] unsigned x : 3; int y; };
+        inline lt_S lt_make() { lt_S d{}; d.y = 4; return d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::lt_make().y, 4);
+        },
+        directives_from_lists(&["lt_make"], &["lt_S"], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["static_assert(sizeof(decltype(lt_S::x)) == 4"],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// A `wchar_t` bitfield reads as C++ reads it whether the target's
+/// `wchar_t` is signed or not, and the C++ half holds the getter to that.
+#[test]
+fn test_layout_wchar_bitfield_reads_as_cpp_does() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct lt_W { wchar_t w : 4; int32_t pad; };
+        inline lt_W lt_make(int32_t v) { lt_W d; d.w = static_cast<wchar_t>(v); d.pad = 3; return d; }
+        inline int64_t lt_read(lt_W d) { return d.w; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::lt_make(-3);
+            assert_eq!(i64::from(d.w().0), ffi::lt_read(ffi::lt_make(-3)));
+            assert_eq!(d.pad, 3);
+        },
+        directives_from_lists(&["lt_make", "lt_read"], &["lt_W"], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["static_assert(sizeof(decltype(lt_W::w)) == "],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// Microsoft's layout starts a new allocation unit where the declared type's
+/// size changes, which puts `fixed_unsigned` at bit 32 rather than 8. Read for
+/// that target, the accessors read it from bit 32 and the generated assertion
+/// holds them to clang's bit; the build is not run, as the host compiler
+/// cannot become that target.
+#[test]
+fn test_layout_microsoft_bitfield_placement_is_asserted() {
+    let hdr = indoc! {"
+        struct lt_M {
+            unsigned plain_unsigned : 4;
+            int plain_int : 4;
+            unsigned char fixed_unsigned : 3;
+            signed char fixed_signed : 3;
+            bool flag : 1;
+            unsigned long long counted : 5;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&[], &["lt_M"], None),
+        make_bindgen_only_clang_arg_adder(&["--target=x86_64-pc-windows-msvc"]),
+        Some(make_checks_without_building(vec![make_rust_code_finder(
+            vec![
+                quote! {
+                    autocxx::layout::assert_bit_offset(
+                        "lt_M",
+                        "fixed_unsigned",
+                        ::core::mem::offset_of!(lt_M, _bitfield_1) * 8 + 32usize,
+                        32usize,
+                    );
+                },
+                quote! {
+                    autocxx::layout::assert_bit_offset(
+                        "lt_M",
+                        "counted",
+                        ::core::mem::offset_of!(lt_M, _bitfield_1) * 8 + 64usize,
+                        64usize,
+                    );
+                },
+            ],
+        )])),
+        None,
     );
 }

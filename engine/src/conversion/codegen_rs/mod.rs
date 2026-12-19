@@ -4864,7 +4864,10 @@ impl<'a> RsCodeGenerator<'a> {
         layout_assertions: &HashMap<QualifiedName, LayoutAssertion>,
     ) {
         for (name, assertion) in layout_assertions {
-            if !assertion.assert_rust || (assertion.fields.is_empty() && assertion.bases.is_empty())
+            if !assertion.assert_rust
+                || (assertion.fields.is_empty()
+                    && assertion.bases.is_empty()
+                    && assertion.bitfields.is_empty())
             {
                 continue;
             }
@@ -4900,6 +4903,24 @@ impl<'a> RsCodeGenerator<'a> {
                         );
                     }
                 });
+            let bitfield_checks = assertion
+                .bitfields
+                .iter()
+                .filter(|bitfield| field_names.contains(&bitfield.unit_field))
+                .filter_map(|bitfield| {
+                    let clang = bitfield.clang_bit_offset?;
+                    let unit = make_ident(&bitfield.unit_field);
+                    let member = &bitfield.cpp_name;
+                    let into_unit = bitfield.offset_into_unit;
+                    Some(quote! {
+                        autocxx::layout::assert_bit_offset(
+                            #cpp_name,
+                            #member,
+                            ::core::mem::offset_of!(#id, #unit) * 8 + #into_unit,
+                            #clang,
+                        );
+                    })
+                });
             let checks: Vec<_> = assertion
                 .fields
                 .iter()
@@ -4918,6 +4939,7 @@ impl<'a> RsCodeGenerator<'a> {
                     }
                 })
                 .chain(base_checks)
+                .chain(bitfield_checks)
                 .collect();
             if !checks.is_empty() {
                 items.push(Item::Verbatim(quote! {
