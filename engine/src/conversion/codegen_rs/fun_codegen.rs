@@ -682,11 +682,11 @@ impl<'a> FnGenerator<'a> {
             };
             let wrapped_ret_type = match ret_type.as_ref() {
                 ReturnType::Default => {
-                    Cow::Owned(parse_quote! { -> Result<(), autocxx::Exception> })
+                    Cow::Owned(parse_quote! { -> ::core::result::Result<(), autocxx::Exception> })
                 }
-                ReturnType::Type(arrow, ty) => {
-                    Cow::Owned(parse_quote! { #arrow Result<#ty, autocxx::Exception> })
-                }
+                ReturnType::Type(arrow, ty) => Cow::Owned(
+                    parse_quote! { #arrow ::core::result::Result<#ty, autocxx::Exception> },
+                ),
             };
             (wrapped_body, wrapped_ret_type)
         } else {
@@ -790,7 +790,7 @@ impl<'a> FnGenerator<'a> {
             if self.may_throw {
                 (
                     std::borrow::Cow::Owned(parse_quote! {
-                        -> Result<::cxx::UniquePtr<Self>, autocxx::Exception>
+                        -> ::core::result::Result<::cxx::UniquePtr<Self>, autocxx::Exception>
                     }),
                     quote! { autocxx::TryWithinUniquePtr::try_within_unique_ptr(#call_body) },
                 )

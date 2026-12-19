@@ -869,11 +869,11 @@ fn test_function_value_in_msvc_shape() -> Result<(), Box<dyn std::error::Error>>
         "implUniquePtr<Callback>{}",
         "pubfntake_callback(c:&Callback);",
         "pubfntake_listener(l:&Listener);",
-        "pubfncall(self:&output::fv::Callback,arg0:i32)->Result<(),autocxx::Exception>",
+        "pubfncall(self:&output::fv::Callback,arg0:i32)->::core::result::Result<(),autocxx::Exception>",
         "pubfnis_empty(self:&output::fv::Callback)->bool",
-        "pubfncopy(self:&output::fv::Callback)->Result<cxx::UniquePtr<output::fv::Callback>,autocxx::Exception>",
-        "pubfnkeep_callback(c:implFn(i32)+Send+Sync+'static)",
-        "pubfnkeep_callback_fn(c:&output::fv::Callback)->Result<(),autocxx::Exception>",
+        "pubfncopy(self:&output::fv::Callback)->::core::result::Result<cxx::UniquePtr<output::fv::Callback>,autocxx::Exception>",
+        "pubfnkeep_callback(c:impl::core::ops::Fn(i32)+::core::marker::Send+::core::marker::Sync+'static)",
+        "pubfnkeep_callback_fn(c:&output::fv::Callback)->::core::result::Result<(),autocxx::Exception>",
     ] {
         assert!(tokens.contains(expected), "no `{expected}` in {rs}");
     }

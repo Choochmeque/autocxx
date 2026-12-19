@@ -1284,7 +1284,7 @@ fn test_vector_of_pointers_cpprefs() {
         make_checks(vec![make_rust_code_finder(vec![
             // The element as a raw pointer coming out...
             quote! {
-                pub fn get (& self , pos : usize) -> Option < * mut output :: fx_Goat >
+                pub fn get (& self , pos : :: core :: primitive :: usize) -> :: core :: option :: Option < * mut output :: fx_Goat >
             },
             // ...and `unsafe` demanded of anything taking one back in. The
             // parameter is part of the pattern so that this cannot be
@@ -1561,4 +1561,82 @@ fn test_returns_borrow_from_is_inert_cpprefs() {
         }),
     )
     .unwrap();
+}
+
+/// A `std::string_view` parameter lends C++ a view the wrapper builds for the
+/// call, so beside one reference parameter or `self` the function is a
+/// single-reference function, bound as one is in this mode: the returned
+/// `CppLtRef` may be read only in `unsafe` code, which vouches for the
+/// referent. Beside `self` and another reference it is declined, as without
+/// the view.
+#[test]
+fn test_reference_return_beside_string_view_cpprefs() {
+    if !arbitrary_self_types_supported() {
+        // "unsafe_references_wrapped" requires arbitrary_self_types, which requires nightly.
+        return;
+    }
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string_view>
+        struct Table {
+            uint32_t cells[4];
+            const uint32_t& get(const std::string_view& key) const {
+                return cells[key.size() % 4];
+            }
+            uint32_t& get_mut(std::string_view key) { return cells[key.size() % 4]; }
+            const uint32_t& pick_between(const Table& other, std::string_view key) const {
+                return key.empty() ? cells[0] : other.cells[0];
+            }
+        };
+        inline const uint32_t& pick_from(const Table& table, const std::string_view& key) {
+            return table.cells[key.size() % 4];
+        }
+        inline const uint32_t& pick(const std::string_view& key) {
+            static uint32_t found = 0;
+            found = static_cast<uint32_t>(key.size());
+            return found;
+        }
+    "};
+    let rs = quote! {
+        let table = CppPin::new(ffi::Table { cells: [10, 11, 12, 13] });
+        let from = ffi::pick_from(table.as_cpp_ref(), "ab");
+        // Safety: `table` outlives the reference, which points into it.
+        assert_eq!(unsafe { *from.as_ref() }, 12);
+        let got = table.as_cpp_ref().get("abc");
+        // Safety: as above.
+        assert_eq!(unsafe { *got.as_ref() }, 13);
+        let found = ffi::pick("abc");
+        // Safety: `pick` returns a reference to a static.
+        assert_eq!(unsafe { *found.as_ref() }, 3);
+    };
+    do_run_test(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["pick", "pick_from"], &["Table"], None),
+        crate::builder_modifiers::make_cpp17_adder(),
+        Some(make_rust_code_finder(vec![
+            quote! {
+                pub fn pick_from<'a>(
+                    table: autocxx::CppRef<output::Table>,
+                    key: impl AsCppStringView
+                ) -> autocxx::CppLtRef<'a, u32>
+            },
+            quote! {
+                pub fn get_mut<'a>(
+                    self: autocxx::CppMutRef<output::Table>,
+                    key: impl AsCppStringView
+                ) -> autocxx::CppMutLtRef<'a, u32>
+            },
+            quote! {
+                fn pick_between(_uhoh: autocxx::BindingGenerationFailure)
+            },
+        ])),
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .expect("the bindings build and the test body runs");
 }

@@ -967,6 +967,18 @@ impl TypeConversionPolicy {
         }
     }
 
+    /// Whether the bridge takes a reference the Rust wrapper makes for the
+    /// call: the bytes of a `std::string_view`, by value or not.
+    pub(crate) const fn borrowed_for_the_call(&self) -> bool {
+        matches!(
+            self,
+            Self::Whole {
+                cpp: WholeCppConversion::FromRustBytesToStringView { .. },
+                ..
+            }
+        )
+    }
+
     pub(crate) const fn rust_work_needed(&self) -> bool {
         match self {
             Self::Pointer { rust, .. } => !matches!(rust, PointerRustConversion::None),

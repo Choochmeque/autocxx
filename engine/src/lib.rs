@@ -1134,10 +1134,13 @@ impl IncludeCppEngine {
     /// Return the include directories used for this `include_cpp` invocation.
     #[cfg(any(test, feature = "build"))]
     fn include_dirs(&self) -> impl Iterator<Item = &PathBuf> {
-        match &self.state {
-            State::Generated(gen_results) => gen_results.inc_dirs.iter(),
-            _ => panic!("Must call generate() before include_dirs()"),
-        }
+        let inc_dirs: &[PathBuf] = match &self.state {
+            State::Generated(gen_results) => &gen_results.inc_dirs,
+            // A parse-only block's headers are compiled by nothing.
+            State::ParseOnly => &[],
+            State::NotGenerated => panic!("Must call generate() before include_dirs()"),
+        };
+        inc_dirs.iter()
     }
 
     fn dump_header_if_so_configured(
@@ -1343,7 +1346,8 @@ impl CppBuildable for IncludeCppEngine {
     ) -> Result<GeneratedCpp, cxx_gen::Error> {
         let mut files = Vec::new();
         match &self.state {
-            State::ParseOnly => panic!("Cannot generate C++ in parse-only mode"),
+            // A parse-only block generates no Rust either.
+            State::ParseOnly => {}
             State::NotGenerated => panic!("Call generate() first"),
             State::Generated(gen_results) => {
                 let rs = on_generation_stack(|| gen_results.item_mod.to_token_stream());
@@ -2823,5 +2827,23 @@ mod generation_stack_tests {
     fn the_red_zone_is_available() {
         let remaining = on_generation_stack(stacker::remaining_stack);
         assert!(remaining.is_some_and(|remaining| remaining >= super::GENERATION_RED_ZONE));
+    }
+}
+
+#[cfg(test)]
+mod parse_only_tests {
+    use super::{CppBuildable, CppCodegenOptions, IncludeCppEngine};
+
+    /// A `parse_only!` block has no C++ to generate, and asking for it is
+    /// what every builder does with every block it finds.
+    #[test]
+    fn parse_only_block_generates_no_cpp() {
+        let engine: IncludeCppEngine =
+            syn::parse_str("#include \"unused.h\" parse_only!()").expect("the block parses");
+        let cpp = engine
+            .generate_h_and_cxx(&CppCodegenOptions::default())
+            .expect("there is no C++ to fail on");
+        assert!(cpp.0.is_empty());
+        assert_eq!(engine.include_dirs().count(), 0);
     }
 }

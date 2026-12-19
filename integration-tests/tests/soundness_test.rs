@@ -736,3 +736,179 @@ fn test_pod_keeps_packed_class_without_its_own_alignment() {
     };
     run_test("", hdr, rs, &["make_packed"], &["Packed"]);
 }
+const STRING_VIEW_REFERENCE_RETURN_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <string_view>
+    struct Table {
+        uint32_t cells[4];
+    };
+    inline const uint32_t& pick(const std::string_view& key) {
+        static uint32_t found = 0;
+        found = static_cast<uint32_t>(key.size());
+        return found;
+    }
+    inline const uint32_t& pick_from(const Table& table, const std::string_view& key) {
+        return table.cells[key.size() % 4];
+    }
+"};
+
+/// A `const std::string_view&` parameter is built from the caller's bytes
+/// for the one call, so a returned reference cannot borrow from it: with no
+/// other reference parameter the function is bound as one returning a
+/// reference to nothing it takes, and beside one the reference borrows from
+/// that.
+#[test]
+fn test_reference_return_beside_string_view_parameter() {
+    use crate::builder_modifiers::make_cpp17_adder;
+    use autocxx_integration_tests::directives_from_lists;
+    let rs = quote! {
+        let table = ffi::Table { cells: [10, 11, 12, 13] };
+        assert_eq!(*ffi::pick_from(&table, "ab"), 12);
+        // Safety: `pick` returns a reference to a static.
+        let found: &'static u32 = unsafe { ffi::pick("abc") };
+        assert_eq!(*found, 3);
+    };
+    run_test_ex(
+        "",
+        STRING_VIEW_REFERENCE_RETURN_HDR,
+        rs,
+        directives_from_lists(&["pick", "pick_from"], &["Table"], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+const STRING_VIEW_BY_VALUE_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <string_view>
+    struct Table {
+        uint32_t cells[4];
+    };
+    inline const uint32_t& pick_by_value(const Table& table, std::string_view key) {
+        return table.cells[key.size() % 4];
+    }
+    inline const uint32_t& pick_alone(std::string_view key) {
+        static uint32_t found = 0;
+        found = static_cast<uint32_t>(key.size());
+        return found;
+    }
+    inline const uint32_t& pick_over(const Table& table, uint32_t i) {
+        return table.cells[i % 4];
+    }
+    inline const uint32_t& pick_over(const Table& other, const std::string_view& key) {
+        return other.cells[key.size() % 4];
+    }
+"};
+
+/// A `std::string_view` by value crosses the bridge as borrowed bytes too,
+/// so it lends a returned reference no more than a `const&` one does; nor
+/// does one in an overload a `returns_borrow_from!` directive does not
+/// cover.
+#[test]
+fn test_reference_return_beside_string_view_by_value() {
+    use crate::builder_modifiers::make_cpp17_adder;
+    let rs = quote! {
+        let table = ffi::Table { cells: [10, 11, 12, 13] };
+        assert_eq!(*ffi::pick_by_value(&table, "ab"), 12);
+        // Safety: `pick_alone` returns a reference to a static.
+        let found: &'static u32 = unsafe { ffi::pick_alone("abc") };
+        assert_eq!(*found, 3);
+        assert_eq!(*ffi::pick_over(&table, 1), 11);
+        assert_eq!(*ffi::pick_over1(&table, "abc"), 13);
+    };
+    run_test_ex(
+        "",
+        STRING_VIEW_BY_VALUE_HDR,
+        rs,
+        quote! {
+            generate!("pick_by_value")
+            generate!("pick_alone")
+            generate!("pick_over")
+            generate_pod!("Table")
+            returns_borrow_from!("pick_over", "table")
+        },
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+const PRELUDE_NAMES_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <functional>
+    #include <stdexcept>
+    #include <string_view>
+    #include <vector>
+    class Fn { public: uint32_t len() const { return 6; } };
+    class Send { public: uint32_t len() const { return 7; } };
+    class Sync { public: uint32_t len() const { return 8; } };
+    namespace n {
+    struct Item { uint32_t v; uint32_t value() const { return v; } };
+    class Vec { public: uint32_t len() const { return 1; } };
+    class Box { public: uint32_t len() const { return 2; } };
+    class Option { public: uint32_t len() const { return 3; } };
+    class Result { public: uint32_t len() const { return 4; } };
+    class Some { public: uint32_t len() const { return 5; } };
+    inline uint32_t view_len(std::string_view s) { return static_cast<uint32_t>(s.size()); }
+    inline uint32_t checked(uint32_t v) {
+        if (v == 0) throw std::runtime_error(\"zero\");
+        return v;
+    }
+    inline std::vector<Item*> items() { static Item a{6}; return { &a }; }
+    inline int32_t calls_twice(std::function<int32_t(int32_t)> f) { return f(f(1)); }
+    inline int32_t apply(int32_t (*f)(int32_t), int32_t v) { return f(v); }
+    } // namespace n
+"};
+
+/// Generated code spells the standard library types it uses in full, so a
+/// C++ type named after one of them, in the namespace whose module the code
+/// lands in or at the root, leaves it working.
+#[test]
+fn test_cpp_types_named_after_prelude_items() {
+    use crate::builder_modifiers::make_cpp17_adder;
+    let rs = quote! {
+        assert_eq!(ffi::n::view_len("abcd"), 4);
+        assert_eq!(ffi::n::view_len(::std::vec![1u8, 2u8]), 2);
+        assert_eq!(ffi::n::view_len(::std::string::String::from("ab")), 2);
+        assert_eq!(ffi::n::checked(7).ok(), ::core::option::Option::Some(7));
+        assert!(ffi::n::checked(0).is_err());
+        let items = ffi::n::items();
+        assert_eq!(unsafe { (*items.get(0).expect("one item")).value() }, 6);
+        assert_eq!(ffi::n::calls_twice(|x| x + 2), 5);
+        assert_eq!(ffi::n::apply(|x| x * 3, 2), 6);
+        assert_eq!(ffi::Fn::new().within_unique_ptr().len(), 6);
+        assert_eq!(ffi::Send::new().within_unique_ptr().len(), 7);
+        assert_eq!(ffi::Sync::new().within_unique_ptr().len(), 8);
+        assert_eq!(ffi::n::Vec::new().within_unique_ptr().len(), 1);
+        assert_eq!(ffi::n::Box::new().within_unique_ptr().len(), 2);
+        assert_eq!(ffi::n::Option::new().within_unique_ptr().len(), 3);
+        assert_eq!(ffi::n::Result::new().within_unique_ptr().len(), 4);
+        assert_eq!(ffi::n::Some::new().within_unique_ptr().len(), 5);
+    };
+    run_test_ex(
+        "",
+        PRELUDE_NAMES_HDR,
+        rs,
+        quote! {
+            generate!("n::view_len")
+            generate!("n::checked")
+            throws!("checked")
+            generate!("n::items")
+            generate!("n::calls_twice")
+            generate!("n::apply")
+            generate!("Fn")
+            generate!("Send")
+            generate!("Sync")
+            generate!("n::Item")
+            generate!("n::Vec")
+            generate!("n::Box")
+            generate!("n::Option")
+            generate!("n::Result")
+            generate!("n::Some")
+        },
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}

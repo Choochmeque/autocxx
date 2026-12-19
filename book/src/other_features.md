@@ -440,9 +440,10 @@ bind that instead of `f1`:
 inline int f_volatile(volatile int* const& p) { return f(p); }
 ```
 
-**Not yet handled.** A volatile-qualified *method* (`void f() volatile`).
-`libclang` exposes no way to ask, so where a class has both a plain and a
-volatile-qualified overload of one name, both bind to the plain one.
+A volatile-qualified *method* (`void f() volatile`) is not bound: bindgen
+does not report the qualifier, so a binding would call a plain overload of the
+same name instead. Its documentation stub says so. Bind a C++ function of your
+own which takes the class and calls the method there.
 
 ## String constants
 

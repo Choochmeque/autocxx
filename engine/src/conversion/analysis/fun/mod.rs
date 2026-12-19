@@ -5802,6 +5802,9 @@ impl<'a> FnAnalyzer<'a> {
                 &directive_name_for(&kind, &diagnostic_name),
                 return_analysis.was_mutable_reference,
             );
+            if undirected.is_none() {
+                name_sole_lender(&mut param_details);
+            }
             let has_no_source = matches!(
                 undirected,
                 Some(
@@ -11025,7 +11028,12 @@ fn undirected_reference_refusal(
     returns_mutable_reference: bool,
 ) -> Option<ConvertErrorFromCpp> {
     let mut refusal = None;
-    let num_input_references = param_details.iter().filter(|pd| pd.has_lifetime).count();
+    // The `impl AsCppStringView` of a `const std::string_view&` lends C++ a
+    // view built for the call, so a returned reference cannot borrow from it.
+    // Every other converted reference, a `CppRef` above all, still lends.
+    let lends_borrow =
+        |pd: &&ArgumentAnalysis| pd.has_lifetime && !pd.conversion.borrowed_for_the_call();
+    let num_input_references = param_details.iter().filter(lends_borrow).count();
     if num_input_references == 0 {
         refusal = Some(ConvertErrorFromCpp::NoInputReference(cpp_name.to_string()));
     }
@@ -11037,7 +11045,7 @@ fn undirected_reference_refusal(
     if returns_mutable_reference {
         let num_input_mutable_references = param_details
             .iter()
-            .filter(|pd| pd.has_lifetime && pd.is_mutable_reference)
+            .filter(|pd| lends_borrow(pd) && pd.is_mutable_reference)
             .count();
         if num_input_mutable_references == 0 {
             refusal = Some(ConvertErrorFromCpp::NoMutableInputReference(
@@ -11051,6 +11059,24 @@ fn undirected_reference_refusal(
         }
     }
     refusal
+}
+
+/// Beside a parameter the bridge takes as a reference the Rust wrapper makes
+/// for the call, and so lends nothing, marks the one reference parameter
+/// which does lend as the borrow source: the bridge declaration takes both as
+/// references, and Rust cannot elide a returned lifetime between two.
+fn name_sole_lender(param_details: &mut [ArgumentAnalysis]) {
+    if param_details
+        .iter()
+        .any(|pd| pd.conversion.borrowed_for_the_call())
+    {
+        if let Some(lender) = param_details
+            .iter_mut()
+            .find(|pd| pd.has_lifetime && !pd.conversion.borrowed_for_the_call())
+        {
+            lender.is_borrow_source = true;
+        }
+    }
 }
 
 /// Which parameter a `returns_borrow_from!` directive names, in this

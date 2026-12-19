@@ -48615,7 +48615,7 @@ fn test_vector_of_const_pointers() {
                 &["typedef std::vector<fx_Goat*>"],
             )),
             make_rust_code_finder(vec![quote! {
-                pub fn get (& self , pos : usize) -> Option < * const output :: fx_Goat >
+                pub fn get (& self , pos : :: core :: primitive :: usize) -> :: core :: option :: Option < * const output :: fx_Goat >
             }]),
             // No accessor hands back anything mutable. Matched on the two
             // shapes only an accessor has, because a `pod!` type gets a
@@ -48623,7 +48623,7 @@ fn test_vector_of_const_pointers() {
             // bare pointer type would find that instead.
             make_string_absence_finder(vec![
                 "Option < * mut".to_string(),
-                "get_unchecked (& self , pos : usize) -> * mut".to_string(),
+                "get_unchecked (& self , pos : :: core :: primitive :: usize) -> * mut".to_string(),
             ]),
         ])),
         None,
@@ -48809,10 +48809,10 @@ fn test_vector_of_pointers_lowers_to_an_opaque_holder() {
             Box::new(CppMatcher::new(&["typedef std::vector<fx_Goat*>"], &[])),
             make_rust_code_finder(vec![
                 quote! {
-                    pub fn len (& self) -> usize
+                    pub fn len (& self) -> :: core :: primitive :: usize
                 },
                 quote! {
-                    pub unsafe fn get_unchecked (& self , pos : usize) -> * mut output :: fx_Goat
+                    pub unsafe fn get_unchecked (& self , pos : :: core :: primitive :: usize) -> * mut output :: fx_Goat
                 },
             ]),
             // cxx is never asked for a vector of pointers, which is the thing

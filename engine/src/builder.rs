@@ -51,6 +51,8 @@ pub enum BuilderError {
     /// each define, one line for each.
     #[error("{}", .0.join("\n"))]
     SharedSupport(Vec<String>),
+    #[error("{0} is set in the environment. It tells the include_cpp! macro to read bindings the codegen tool (autocxx_gen) wrote, not the ones this build script generates, so it has no place in a build which runs autocxx_build. Unset {0} for this build.")]
+    MacroOnlyVariableSet(&'static str),
 }
 
 #[cfg_attr(feature = "nightly", doc(cfg(feature = "build")))]
@@ -443,7 +445,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
             .collect::<Vec<_>>();
         cxx_version_check()?;
         let gen_location_strategy = match self.custom_gendir {
-            None => FileLocationStrategy::new(),
+            None => location_for_codegen(FileLocationStrategy::new())?,
             Some(gendir) => {
                 FileLocationStrategy::Custom(gendir_for_macro(gendir, std::env::current_dir)?)
             }
@@ -594,6 +596,23 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
             registry.record_glue(blocks);
             Ok(BuilderSuccess(builder, generated_rs, generated_cpp))
         }
+    }
+}
+
+/// Where a build script writes what it generates, as the environment says;
+/// refused where the environment names bindings for the macro to read
+/// instead, which only the codegen tool writes.
+fn location_for_codegen(
+    strategy: FileLocationStrategy,
+) -> Result<FileLocationStrategy, BuilderError> {
+    match strategy {
+        FileLocationStrategy::FromAutocxxRsFile(_) => {
+            Err(BuilderError::MacroOnlyVariableSet("AUTOCXX_RS_FILE"))
+        }
+        FileLocationStrategy::FromAutocxxRsJsonArchive(_) => Err(
+            BuilderError::MacroOnlyVariableSet("AUTOCXX_RS_JSON_ARCHIVE"),
+        ),
+        strategy => Ok(strategy),
     }
 }
 
@@ -914,5 +933,49 @@ mod gendir_tests {
         let message = err.to_string();
         assert!(message.contains("/autocxx-gen-\u{fffd}"), "{message}");
         assert!(message.contains("not valid UTF-8"), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod location_tests {
+    use super::{location_for_codegen, BuilderError};
+    use autocxx_parser::file_locations::FileLocationStrategy;
+    use std::path::PathBuf;
+
+    /// A variable which points the macro at the codegen tool's output is an
+    /// error the build script reports, not a panic when it asks where to
+    /// write.
+    #[test]
+    fn macro_only_variables_are_refused() {
+        for (strategy, variable) in [
+            (
+                FileLocationStrategy::FromAutocxxRsFile(PathBuf::from("gen.rs")),
+                "AUTOCXX_RS_FILE",
+            ),
+            (
+                FileLocationStrategy::FromAutocxxRsJsonArchive(PathBuf::from("gen.rs.json")),
+                "AUTOCXX_RS_JSON_ARCHIVE",
+            ),
+        ] {
+            let Err(err) = location_for_codegen(strategy) else {
+                panic!("{variable} is not refused");
+            };
+            assert!(
+                matches!(err, BuilderError::MacroOnlyVariableSet(v) if v == variable),
+                "{err:?}"
+            );
+            assert!(err.to_string().contains("Unset"), "{err}");
+        }
+    }
+
+    /// The locations a build script writes to pass through.
+    #[test]
+    fn codegen_locations_pass() {
+        let out_dir = location_for_codegen(FileLocationStrategy::FromOutDir(PathBuf::from("out")))
+            .expect("OUT_DIR is where a build script writes");
+        assert_eq!(
+            out_dir.get_rs_dir(),
+            PathBuf::from("out").join("autocxx-build-dir").join("rs")
+        );
     }
 }
