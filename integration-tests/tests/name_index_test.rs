@@ -2381,3 +2381,38 @@ fn test_empty_namespace_named_like_an_alias_in_a_keyword_namespace_binds() {
         None,
     );
 }
+
+/// An instantiation member autocxx refuses keeps its note beside a C++
+/// function spelled as the key the member is filed under.
+#[test]
+fn test_refused_instantiation_member_beside_a_function_of_its_key_keeps_its_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Tmpl {
+            T v{};
+            T get() const { return v; }
+            int32_t value() const { return static_cast<int32_t>(v); }
+        };
+        inline Tmpl<int32_t> make_tmpl() { Tmpl<int32_t> t; t.v = 4; return t; }
+        inline int32_t IntTmpl_get() { return 11; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::make_tmpl().value(), 4);
+            assert_eq!(ffi::IntTmpl_get(), 11);
+        },
+        quote! {
+            concrete!("Tmpl<int32_t>", IntTmpl)
+            instantiable!("IntTmpl")
+            generate!("make_tmpl")
+            generate!("IntTmpl_get")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "mentions a template parameter".to_string(),
+        ])])),
+        None,
+    );
+}
