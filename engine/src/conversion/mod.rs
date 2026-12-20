@@ -322,6 +322,7 @@ impl<'a> BridgeConverter<'a> {
                         .iter()
                         .map(|name| QualifiedName::new(&Namespace::new(), make_ident(name))),
                 );
+                shadowed_types.extend(parse_callback_results.hidden_class_names().iter().cloned());
                 // Parse the bindgen mod.
                 let parser =
                     ParseBindgen::new(self.config, parse_callback_results, &opaque_constants)

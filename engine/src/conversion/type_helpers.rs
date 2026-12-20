@@ -8,8 +8,8 @@
 
 use indexmap::set::IndexSet as HashSet;
 use syn::{
-    AngleBracketedGenericArguments, GenericArgument, Path, PathArguments, PathSegment,
-    PointerMutability, Type, TypePath, TypePtr, TypeReference,
+    AngleBracketedGenericArguments, Expr, ExprLit, GenericArgument, Lit, Path, PathArguments,
+    PathSegment, PointerMutability, Type, TypePath, TypePtr, TypeReference,
 };
 
 use crate::types::QualifiedName;
@@ -261,6 +261,26 @@ pub fn is_volatile_through_aliases<'a>(
 /// [`crate::conversion::ConvertErrorFromCpp::WrittenArgumentsDiffer`].
 pub fn unwrap_written_arguments_differ(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_WrittenArgumentsDiffer")
+}
+
+/// If `ty` is an instantiation with an argument C++ names only with an
+/// elaborated type specifier, how that argument is spelled. See
+/// [`crate::conversion::ConvertErrorFromCpp::ClassNameHiddenInTemplateArgument`].
+pub fn hidden_class_argument(ty: &TypePath) -> Option<String> {
+    let segment = ty.path.segments.first()?;
+    if ty.path.segments.len() != 1 || segment.ident != "__bindgen_marker_HiddenClassArgument" {
+        return None;
+    }
+    let PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    args.args.iter().find_map(|arg| match arg {
+        GenericArgument::Const(Expr::Lit(ExprLit {
+            lit: Lit::Str(spelling),
+            ..
+        })) => Some(spelling.value()),
+        _ => None,
+    })
 }
 
 /// Whether `ty` mentions such an instantiation anywhere inside it.

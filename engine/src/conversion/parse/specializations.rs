@@ -295,11 +295,18 @@ fn resolve(ty: &mut Type, cx: Cx) {
                 } else {
                     let identity = identity_of_marker(written, arguments);
                     let misnamed = written_argument_misnamed(written, arguments);
+                    // Where the written form keeps every argument, the
+                    // generated C++ names a hidden class by its alias.
+                    let hidden = hidden_class_argument(arguments)
+                        .filter(|_| written_form_drops_a_parameter(written, cx.facts));
                     *ty = written.clone();
                     resolve(ty, cx);
                     cx.record.borrow_mut().record(ty, identity);
                     if misnamed {
                         *ty = parse_quote! { __bindgen_marker_WrittenArgumentsDiffer<#ty> };
+                    }
+                    if let Some(hidden) = hidden {
+                        *ty = parse_quote! { __bindgen_marker_HiddenClassArgument<#ty, #hidden> };
                     }
                 }
                 return;
@@ -893,6 +900,47 @@ fn allowed(
         .is_some_and(|expected| expected == spelling.value())
 }
 
+/// How the first class or enum among `arguments`, at any depth, is spelled
+/// where bindgen names it with an elaborated type specifier, `struct A`:
+/// a declaration of its scope hides its plain name.
+fn hidden_class_argument(arguments: &Type) -> Option<String> {
+    struct Find(Option<String>);
+    impl VisitMut for Find {
+        fn visit_lit_str_mut(&mut self, spelling: &mut syn::LitStr) {
+            if self.0.is_none() {
+                self.0 = elaborated_name(&spelling.value());
+            }
+        }
+    }
+    let mut find = Find(None);
+    find.visit_type_mut(&mut arguments.clone());
+    find.0
+}
+
+/// The first class or enum `spelling` names with an elaborated type
+/// specifier, with its keyword.
+fn elaborated_name(spelling: &str) -> Option<String> {
+    let starts_a_type = |before: &str| {
+        before.is_empty() || before.ends_with('<') || before.ends_with(' ') || before.ends_with(',')
+    };
+    ["struct ", "class ", "union ", "enum "]
+        .iter()
+        .flat_map(|keyword| {
+            spelling
+                .match_indices(keyword)
+                .filter(|(start, _)| starts_a_type(&spelling[..*start]))
+                .map(|(start, keyword)| (start, keyword.len()))
+        })
+        .min()
+        .map(|(start, keyword)| {
+            let name_start = start + keyword;
+            let name_len = spelling[name_start..]
+                .find(['<', '>', ',', '*', '&', ' '])
+                .unwrap_or(spelling.len() - name_start);
+            spelling[start..name_start + name_len].to_string()
+        })
+}
+
 /// The container and arguments, if `ty` is a map's specialization marker.
 fn nested_map(ty: &Type) -> Option<(MapContainer, &Type)> {
     let Type::Path(typ) = ty else {
@@ -1281,6 +1329,20 @@ mod tests {
         let text = analysed(map_taker(&syn::parse_str(value).unwrap()));
         assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
         text.contains("root :: std :: map <")
+    }
+
+    #[test]
+    fn elaborated_arguments_are_found_at_any_depth() {
+        assert_eq!(
+            super::elaborated_name("std::pair<const int, struct o3::D>"),
+            Some("struct o3::D".to_string())
+        );
+        assert_eq!(super::elaborated_name("enum E"), Some("enum E".to_string()));
+        assert_eq!(
+            super::elaborated_name("std::vector<structure::S, class C<int>>"),
+            Some("class C".to_string())
+        );
+        assert_eq!(super::elaborated_name("o3::D"), None);
     }
 
     #[test]

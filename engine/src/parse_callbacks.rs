@@ -907,6 +907,8 @@ pub struct UnindexedParseCallbackResults {
     anonymous_mods: HashSet<DiscoveredItemId>,
     /// Every name each module holding an anonymous namespace declares.
     declared_names: HashMap<DiscoveredItemId, Vec<DeclaredName>>,
+    /// The classes and enums a declaration of their scope hides.
+    hidden_class_names: HashSet<DiscoveredItemId>,
     /// What [`Self::find_shadowed`] finds, once indexing starts.
     shadowed: HashSet<DiscoveredItemId>,
     mods_for_items: HashMap<DiscoveredItemId, DiscoveredItemId>,
@@ -1316,6 +1318,12 @@ impl UnindexedParseCallbackResults {
                 .filter_map(|id| self.bindgen_mod_path(*id)),
         );
 
+        let hidden_class_names = self
+            .hidden_class_names
+            .iter()
+            .filter_map(|id| self.qualified_name(*id))
+            .collect();
+
         let bindgen_bases = self
             .bases
             .iter()
@@ -1382,6 +1390,7 @@ impl UnindexedParseCallbackResults {
             anonymous_namespaces,
             declared_names,
             bindgen_bases,
+            hidden_class_names,
             internal_types,
             namespace_variables,
             constant_cpp_names,
@@ -1604,6 +1613,9 @@ pub struct ParseCallbackResults {
     declared_names: HashMap<Namespace, Vec<DeclaredName>>,
     /// The bases of each class, by the paths bindgen emitted them at.
     bindgen_bases: HashMap<Namespace, Vec<BindgenBase>>,
+    /// The classes and enums a declaration of their scope hides, which C++
+    /// names only with an elaborated type specifier.
+    hidden_class_names: HashSet<QualifiedName>,
     /// The types declared in anonymous namespaces, by the names the
     /// enclosing scopes give them.
     internal_types: HashSet<QualifiedName>,
@@ -1820,6 +1832,12 @@ impl ParseCallbackResults {
     /// The modules which stand for anonymous namespaces.
     pub(crate) const fn anonymous_namespaces(&self) -> &AnonymousNamespaces {
         &self.anonymous_namespaces
+    }
+
+    /// The classes and enums a declaration of their scope hides, which C++
+    /// names only with an elaborated type specifier.
+    pub(crate) const fn hidden_class_names(&self) -> &HashSet<QualifiedName> {
+        &self.hidden_class_names
     }
 
     /// The bases of the class bindgen emitted at `path`.
@@ -2771,6 +2789,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_anonymous_namespace(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().anonymous_mods.insert(id);
+    }
+
+    fn denote_hidden_class_name(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().hidden_class_names.insert(id);
     }
 
     fn denote_declared_names(&self, id: DiscoveredItemId, names: &[DeclaredName]) {

@@ -518,6 +518,8 @@ pub enum ConvertErrorFromCpp {
     DeclaredInSeveralAnonymousNamespaces(String),
     #[error("This names {0}, which is not bound because another declaration of its scope has its name. See the note on that name.")]
     NamesUnboundItem(String),
+    #[error("This names a specialization of a template with the argument {0}: a function, variable or enumerator of its scope has the name of that class or enum, so C++ names it only with an elaborated type specifier, as here. autocxx does not write template arguments that way, so it does not bind the specialization.")]
+    ClassNameHiddenInTemplateArgument(String),
     #[error("extern_cpp_type! names {0}, which a header of this include_cpp! block declares in an anonymous namespace. A type declared there is a different type in each C++ file, so the type another bridge binds by that name is not this one. Bind it in this block instead, or declare it in a named namespace.")]
     ExternCppTypeInAnonymousNamespace(QualifiedName),
     #[error("This is declared in an anonymous namespace, and the enclosing scope declares the same name itself: {0}. C++ finds that declaration by the name of the scope, so this one is not bound.")]
