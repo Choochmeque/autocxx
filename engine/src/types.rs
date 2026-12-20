@@ -104,6 +104,17 @@ impl AnonymousNamespaces {
     }
 }
 
+/// `spelling`, a name or pattern handed to bindgen, as a pattern which also
+/// matches it through the modules bindgen makes for anonymous namespaces,
+/// which its allowlist paths include: C++ finds what one declares by the name
+/// of the enclosing scope, so a directive spelling that name reaches it.
+pub(crate) fn through_anonymous_namespaces(spelling: &str) -> String {
+    spelling
+        .split("::")
+        .map(|segment| format!("(?:_bindgen_mod_id_[0-9]+::)*{segment}"))
+        .join("::")
+}
+
 /// Whether a namespace segment is spelled like the module bindgen invents for
 /// an anonymous namespace: `_bindgen_mod_id_` and the item's decimal id.
 fn is_anonymous_namespace_segment(segment: &str) -> bool {
@@ -806,6 +817,36 @@ mod tests {
             let name = QualifiedName::new_from_cpp_name(name);
             assert_eq!(name.is_in_anonymous_namespace(), anonymous, "{name}");
             assert_eq!(name.to_cpp_name_for_diagnostics(), spelled);
+        }
+    }
+
+    /// A directive's name reaches what an anonymous namespace declares in
+    /// the scope it names, however deep, and nothing else.
+    #[test]
+    fn spellings_reach_through_anonymous_namespaces() {
+        for (spelling, path, matches) in [
+            ("A", "A", true),
+            ("A", "_bindgen_mod_id_17::A", true),
+            ("A", "_bindgen_mod_id_17::_bindgen_mod_id_18::A", true),
+            ("A", "ns::A", false),
+            ("A", "_bindgen_mod_id_17::B", false),
+            ("ns::A", "ns::_bindgen_mod_id_17::A", true),
+            ("ns::A", "_bindgen_mod_id_3::ns::A", true),
+            ("ns::A", "_bindgen_mod_id_3::ns::_bindgen_mod_id_4::A", true),
+            ("ns::A", "ns::_bindgen_mod_user::A", false),
+            ("ns::.*", "ns::_bindgen_mod_id_17::A", true),
+            (
+                "A_bindgen_original",
+                "_bindgen_mod_id_17::A_bindgen_original",
+                true,
+            ),
+        ] {
+            let pattern = regex::Regex::new(&format!(
+                "^({})$",
+                super::through_anonymous_namespaces(spelling)
+            ))
+            .expect("a valid pattern");
+            assert_eq!(pattern.is_match(path), matches, "{spelling} {path}");
         }
     }
 
