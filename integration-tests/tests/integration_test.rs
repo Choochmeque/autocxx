@@ -39513,19 +39513,11 @@ fn test_issue_264() {
     );
 }
 
-/// The refusal of anything naming a type in an anonymous namespace, which
-/// generated C++ has no spelling for.
-fn anonymous_namespace_refusal(cpp_name: &str) -> String {
-    format!(
-        "{cpp_name} is declared in an anonymous namespace. autocxx does not bind types in an anonymous namespace, nor anything which names one."
-    )
-}
-
 /// Free functions naming a class or an enum from an anonymous namespace, by
-/// value, by reference, through a pointer and as a return, are each refused
-/// with a note saying so, and the rest of the header still binds.
+/// value, by reference, through a pointer and as a return, bind: C++ finds
+/// both by the name of the enclosing scope.
 #[test]
-fn test_anonymous_namespace_types_in_signatures_are_refused() {
+fn test_anonymous_namespace_types_in_signatures_bind() {
     let hdr = indoc! {"
         namespace {
             struct A { int x; };
@@ -39542,68 +39534,56 @@ fn test_anonymous_namespace_types_in_signatures_are_refused() {
         "",
         hdr,
         quote! {
+            let mut a = ffi::make_a().within_unique_ptr();
+            assert_eq!(ffi::take_ref(&a), c_int(3));
+            assert_eq!(ffi::take_a(ffi::make_a().within_unique_ptr()), c_int(3));
+            assert_eq!(ffi::take_e(ffi::E::EY), c_int(1));
+            assert_eq!(unsafe { ffi::take_ptr(a.pin_mut().get_unchecked_mut()) }, c_int(3));
             assert_eq!(ffi::plain(), c_int(4));
         },
         quote! { generate_all!() },
         None,
-        Some(make_checks(vec![
-            make_error_finder("take_a"),
-            make_error_finder("make_a"),
-            make_error_finder("take_e"),
-            make_error_finder("take_ref"),
-            make_error_finder("take_ptr"),
-            make_string_finder(vec![
-                anonymous_namespace_refusal("(anonymous namespace)::A"),
-                anonymous_namespace_refusal("(anonymous namespace)::E"),
-            ]),
-        ])),
+        None,
         None,
     );
 }
 
 /// An anonymous namespace inside a named one, a named one inside an
-/// anonymous one and one anonymous namespace inside another.
+/// anonymous one and one anonymous namespace inside another: each type is
+/// named by the scope C++ finds it in.
 #[test]
-fn test_anonymous_namespace_types_in_nested_namespaces_are_refused() {
+fn test_anonymous_namespace_types_in_nested_namespaces_bind() {
     let hdr = indoc! {"
         namespace outer {
-            namespace { struct B { int x; }; }
+            namespace { struct B { int x = 1; }; }
             inline int take_b(const B& b) { return b.x; }
         }
-        namespace { namespace inner { struct C { int x; }; } }
+        namespace { namespace inner { struct C { int x = 2; }; } }
         inline int take_c(const inner::C& c) { return c.x; }
-        namespace { namespace { struct D { int x; }; } }
+        namespace { namespace { struct D { int x = 3; }; } }
         inline int take_d(const D& d) { return d.x; }
-        inline int plain() { return 4; }
     "};
     run_test_ex(
         "",
         hdr,
         quote! {
-            assert_eq!(ffi::plain(), c_int(4));
+            assert_eq!(ffi::outer::take_b(&ffi::outer::B::new().within_unique_ptr()), c_int(1));
+            assert_eq!(ffi::take_c(&ffi::inner::C::new().within_unique_ptr()), c_int(2));
+            assert_eq!(ffi::take_d(&ffi::D::new().within_unique_ptr()), c_int(3));
         },
         quote! { generate_all!() },
         None,
-        Some(make_checks(vec![
-            make_error_finder("take_b"),
-            make_error_finder("take_c"),
-            make_error_finder("take_d"),
-            make_string_finder(vec![
-                anonymous_namespace_refusal("outer::(anonymous namespace)::B"),
-                anonymous_namespace_refusal("(anonymous namespace)::inner::C"),
-                anonymous_namespace_refusal("(anonymous namespace)::(anonymous namespace)::D"),
-            ]),
-        ])),
+        None,
         None,
     );
 }
 
 /// A class holding, deriving from or taking a type from an anonymous
-/// namespace stays bound. Only the members which name the type go, each with
-/// the note. A class in a header holding or deriving from such a type is what
-/// GCC's `-Wsubobject-linkage` is about, so it is off for those two classes.
+/// namespace binds with every member. A class in a header holding or deriving
+/// from such a type is what GCC's `-Wsubobject-linkage` is about, so it is
+/// off for those two classes.
 #[test]
-fn test_anonymous_namespace_types_in_class_members_refuse_only_those_members() {
+fn test_anonymous_namespace_types_in_class_members_bind() {
     let hdr = indoc! {"
         #include <memory>
         namespace {
@@ -39638,30 +39618,34 @@ fn test_anonymous_namespace_types_in_class_members_refuse_only_those_members() {
         "",
         hdr,
         quote! {
-            assert_eq!(ffi::make_holder().get(), c_int(6));
+            let holder = ffi::make_holder();
+            assert_eq!(holder.get(), c_int(6));
+            assert_eq!(holder.a().x(), c_int(5));
+            assert!(holder.e() == ffi::E::EY);
             assert_eq!(ffi::Derived::new().within_unique_ptr().get_y(), c_int(5));
-            assert_eq!(ffi::User::new().within_unique_ptr().other(), c_int(1));
+            let user = ffi::User::new().within_unique_ptr();
+            assert_eq!(user.other(), c_int(1));
+            assert_eq!(user.take(holder.a()), c_int(5));
+            assert!(user.kind() == ffi::E::EX);
         },
-        directives_from_lists(&["Holder", "Derived", "User", "make_holder"], &[], None),
+        directives_from_lists(
+            &["Holder", "Derived", "User", "make_holder", "A", "E"],
+            &[],
+            None,
+        ),
         None,
-        Some(make_string_finder(vec![
-            anonymous_namespace_refusal("(anonymous namespace)::A"),
-            anonymous_namespace_refusal("(anonymous namespace)::E"),
-            "fn a (_uhoh".into(),
-            "fn e (_uhoh".into(),
-            "fn take (_uhoh".into(),
-            "fn kind (_uhoh".into(),
-        ])),
+        None,
         None,
     );
 }
 
-/// A type from an anonymous namespace as the argument of a template: a
-/// `std::vector`, the smart pointers and a `std::function`.
+/// A type from an anonymous namespace as the argument of a template binds: a
+/// `std::vector` and the smart pointers. A Rust closure for a `std::function`
+/// naming one is refused, as C++ calls it through a function it cannot
+/// define in its own file.
 #[test]
-fn test_anonymous_namespace_types_in_template_arguments_are_refused() {
+fn test_anonymous_namespace_types_in_template_arguments_bind() {
     let hdr = indoc! {"
-        #include <cstddef>
         #include <functional>
         #include <memory>
         #include <vector>
@@ -39670,7 +39654,7 @@ fn test_anonymous_namespace_types_in_template_arguments_are_refused() {
             enum E { EX, EY };
         }
         struct Maker {
-            std::size_t count(const std::vector<A>& v) const { return v.size(); }
+            int count(const std::vector<A>& v) const { return static_cast<int>(v.size()); }
             std::unique_ptr<A> make_unique() const { return std::unique_ptr<A>(new A{1}); }
             std::shared_ptr<A> make_shared() const { return std::make_shared<A>(); }
             int on_a(std::function<int(const A&)> f) const { A a{1}; return f(a); }
@@ -39682,18 +39666,19 @@ fn test_anonymous_namespace_types_in_template_arguments_are_refused() {
         "",
         hdr,
         quote! {
-            assert_eq!(ffi::Maker::new().within_unique_ptr().other(), c_int(1));
+            let maker = ffi::Maker::new().within_unique_ptr();
+            assert_eq!(maker.other(), c_int(1));
+            assert_eq!(maker.count(&cxx::CxxVector::<ffi::A>::new()), c_int(0));
+            assert_eq!(maker.make_unique().x(), c_int(1));
+            assert_eq!(maker.make_shared().x(), c_int(0));
         },
-        directives_from_lists(&["Maker"], &[], None),
+        directives_from_lists(&["Maker", "A"], &[], None),
         None,
         Some(make_string_finder(vec![
-            anonymous_namespace_refusal("(anonymous namespace)::A"),
-            anonymous_namespace_refusal("(anonymous namespace)::E"),
-            "fn count (_uhoh".into(),
-            "fn make_unique (_uhoh".into(),
-            "fn make_shared (_uhoh".into(),
             "fn on_a (_uhoh".into(),
             "fn on_e (_uhoh".into(),
+            "its signature names A, which is declared in an anonymous namespace".into(),
+            "its signature names E, which is declared in an anonymous namespace".into(),
         ])),
         None,
     );
@@ -39706,7 +39691,7 @@ fn test_anonymous_namespace_types_in_template_arguments_are_refused() {
 /// `-Wsubobject-linkage` is off for the class holding one, which is what it
 /// warns about.
 #[test]
-fn test_anonymous_namespace_types_in_user_template_arguments_are_refused() {
+fn test_anonymous_namespace_types_in_user_template_arguments_bind() {
     let hdr = indoc! {"
         namespace {
             struct A { int x; };
@@ -39738,21 +39723,18 @@ fn test_anonymous_namespace_types_in_user_template_arguments_are_refused() {
         hdr,
         quote! {
             assert_eq!(ffi::plain(), c_int(4));
+            assert_eq!(ffi::inspect(&ffi::make_wrap()), c_int(1));
         },
         quote! { generate_all!() },
         None,
         Some(make_checks(vec![
-            make_error_finder("inspect"),
-            make_error_finder("make_wrap"),
-            make_error_finder("nested"),
-            make_error_finder("through_pointer"),
-            make_error_finder("of_enum"),
             make_error_finder("of_function"),
-            make_error_finder("pointer_to_pointer"),
-            make_string_finder(vec![
-                anonymous_namespace_refusal("(anonymous namespace)::A"),
-                anonymous_namespace_refusal("(anonymous namespace)::E"),
-                "fn wrapped (_uhoh".into(),
+            make_string_absence_finder(vec![
+                "pub struct nested ;".to_string(),
+                "pub struct through_pointer ;".to_string(),
+                "pub struct of_enum ;".to_string(),
+                "pub struct pointer_to_pointer ;".to_string(),
+                "pub struct Holder ;".to_string(),
             ]),
         ])),
         None,
@@ -39760,9 +39742,10 @@ fn test_anonymous_namespace_types_in_user_template_arguments_are_refused() {
 }
 
 /// The standard library's own templates over such a type, each of which
-/// autocxx otherwise names by writing the arguments out again.
+/// autocxx names by writing the arguments out again. clang spells a map and
+/// a deque over it through the anonymous namespace, which C++ cannot name.
 #[test]
-fn test_anonymous_namespace_types_in_std_template_arguments_are_refused() {
+fn test_anonymous_namespace_types_in_std_template_arguments() {
     let hdr = indoc! {"
         #include <deque>
         #include <map>
@@ -39786,8 +39769,6 @@ fn test_anonymous_namespace_types_in_std_template_arguments_are_refused() {
         directives_from_lists(&["Reader"], &[], None),
         None,
         Some(make_string_finder(vec![
-            anonymous_namespace_refusal("(anonymous namespace)::A"),
-            "fn pair (_uhoh".into(),
             "fn map (_uhoh".into(),
             "fn deque (_uhoh".into(),
         ])),
@@ -39820,8 +39801,8 @@ fn test_anonymous_namespace_alias_in_template_argument_binds() {
 
 /// Alias templates declared in an anonymous namespace, nested and as the
 /// argument of a template, in parameters and returns, bind as what they name.
-/// One which names its own parameter reaches autocxx as the alias, which C++
-/// cannot spell outside the header, and is refused with the reason.
+/// One which names its own parameter reaches autocxx as the alias, which is
+/// refused as one declared anywhere else is.
 #[test]
 fn test_anonymous_namespace_alias_templates_bind() {
     let hdr = indoc! {"
@@ -39853,7 +39834,7 @@ fn test_anonymous_namespace_alias_templates_bind() {
         quote! {},
         &["twice"],
         &[],
-        &anonymous_namespace_refusal("(anonymous namespace)::Id"),
+        "Found an attempt at using a specialization of Id, a template autocxx could not generate: This typedef takes generic parameters",
     );
 }
 
@@ -39880,12 +39861,12 @@ fn test_namespace_named_like_a_bindgen_module_binds() {
     );
 }
 
-/// Asking for a function which names such a type, or for a POD holding one,
-/// fails with the reason rather than with C++ which does not compile. GCC's
-/// `-Wsubobject-linkage` is off for the two classes holding one, which are
-/// what it warns about.
+/// Directives name what an anonymous namespace declares by the name of the
+/// enclosing scope: the types themselves, as opaque types and as PODs, a
+/// function naming one and PODs holding them. GCC's `-Wsubobject-linkage` is
+/// off for the two classes holding one, which are what it warns about.
 #[test]
-fn test_anonymous_namespace_types_requested_by_directive_fail_readably() {
+fn test_anonymous_namespace_types_requested_by_directive_bind() {
     let hdr = indoc! {"
         namespace {
             struct A { int x; };
@@ -39901,27 +39882,31 @@ fn test_anonymous_namespace_types_requested_by_directive_fail_readably() {
         #if defined(__GNUC__) && !defined(__clang__)
         #pragma GCC diagnostic pop
         #endif
+        inline int sum(const HoldsA& h) { return h.a.x + h.y; }
+        inline int kind(const HoldsE& h) { return static_cast<int>(h.e) + h.y; }
     "};
-    let expected = anonymous_namespace_refusal("(anonymous namespace)::A");
-    run_test_expect_fail_with_error("", hdr, quote! {}, &["take_ref"], &[], &expected);
-    run_test_expect_fail_with_errors(
+    run_test(
         "",
         hdr,
-        quote! {},
-        &[],
-        &["HoldsA"],
-        &[
-            "Type HoldsA could not be POD because its dependent type (anonymous namespace)::A isn't safe to be POD.",
-            &expected,
-        ],
+        quote! {
+            let a = ffi::A { x: 3 };
+            assert_eq!(ffi::take_ref(&a), c_int(3));
+            let holds_a = ffi::HoldsA { a: ffi::A { x: 4 }, y: 5 };
+            assert_eq!(ffi::sum(&holds_a), c_int(9));
+            let holds_e = ffi::HoldsE { e: ffi::E::EY, y: 2 };
+            assert_eq!(ffi::kind(&holds_e), c_int(3));
+        },
+        &["take_ref", "sum", "kind"],
+        &["A", "HoldsA", "HoldsE"],
     );
-    run_test_expect_fail_with_error(
+    run_test(
         "",
         hdr,
-        quote! {},
+        quote! {
+            assert_eq!(ffi::take_ref(&ffi::A::new().within_unique_ptr()), c_int(0));
+        },
+        &["A", "take_ref"],
         &[],
-        &["HoldsE"],
-        &anonymous_namespace_refusal("(anonymous namespace)::E"),
     );
 }
 
@@ -103090,29 +103075,52 @@ const ANON_FNPTR_FIELDS_HDR: &str = indoc! {"
 "};
 
 /// A function pointer or callback whose signature names a type in an
-/// anonymous namespace is refused with the anonymous-namespace refusal,
-/// wherever it is: a parameter by either entry point, a function value, a
-/// return, a callback a `callback!` directive pairs with its context, a
-/// variable or an opaque class's field accessor. A POD struct's field of one is data, as one pointing at such a
+/// anonymous namespace is refused wherever it is: a parameter by either entry
+/// point, a return and a callback a `callback!` directive pairs with its
+/// context, as clang spells it relative to its scope; a Rust closure for a
+/// function value, which C++ calls through a function with internal linkage;
+/// a variable of one, which has internal linkage itself; an opaque class's
+/// field accessor. A POD struct's field of one is data, as one pointing at such a
 /// type is, and binds as bindgen wrote it.
 #[test]
 fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
-    let refusal = anonymous_namespace_refusal("an::(anonymous namespace)::Hidden");
-    for directives in [
-        quote! { generate!("an::fp_param") },
-        quote! { generate!("an::fp_ref_arg") },
-        quote! { generate!("an::fp_return") },
-        quote! { generate!("an::each") },
-        quote! { generate!("an::value") },
-        quote! { generate!("an::current") },
-        quote! { generate!("an::each") callback!("an::each", scope = call) },
-        quote! { generate!("an::each") callback!("an::each", scope = forever) },
-        quote! { generate!("an::each") callback!("an::each", scope = manual) },
-        quote! { generate!("an::each") callback!("an::each", scope = once) },
-        quote! {
-            generate!("an::kept")
-            callback!("an::kept", scope = notified, destroy = "destroy")
-        },
+    let unspellable = "C++ cannot name from outside its scope";
+    for (directives, reason) in [
+        (quote! { generate!("an::fp_param") }, unspellable),
+        (quote! { generate!("an::fp_ref_arg") }, unspellable),
+        (quote! { generate!("an::fp_return") }, unspellable),
+        (quote! { generate!("an::each") }, unspellable),
+        (
+            quote! { generate!("an::value") },
+            "its signature names an::Hidden, which is declared in an anonymous namespace",
+        ),
+        (
+            quote! { generate!("an::current") },
+            "The C++ variable current has internal linkage and is not `const`",
+        ),
+        (
+            quote! { generate!("an::each") callback!("an::each", scope = call) },
+            unspellable,
+        ),
+        (
+            quote! { generate!("an::each") callback!("an::each", scope = forever) },
+            unspellable,
+        ),
+        (
+            quote! { generate!("an::each") callback!("an::each", scope = manual) },
+            unspellable,
+        ),
+        (
+            quote! { generate!("an::each") callback!("an::each", scope = once) },
+            unspellable,
+        ),
+        (
+            quote! {
+                generate!("an::kept")
+                callback!("an::kept", scope = notified, destroy = "destroy")
+            },
+            unspellable,
+        ),
     ] {
         run_test_expect_fail_with_errors_ex(
             "",
@@ -103120,7 +103128,7 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
             quote! {},
             directives,
             None,
-            &[&refusal],
+            &[reason],
         );
     }
     // GCC cannot compile these classes at all, so they are built where the
@@ -103147,7 +103155,7 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
             make_rust_code_finder(vec![quote! {
                 fn f(_uhoh: autocxx::BindingGenerationFailure)
             }]),
-            make_string_finder(vec![refusal]),
+            make_string_finder(vec![unspellable.into()]),
         ])),
         None,
     );
