@@ -22177,10 +22177,8 @@ fn test_a_class_with_every_kind_of_operator() {
     );
 }
 
-/// A private conversion operator and a private call operator get no note, for
-/// the reason a private anything gets none: generated code outside the class
-/// may not name them, so there is nothing the user could do about it. Nor is
-/// the conversion operator bound.
+/// A private conversion operator and a private call operator are not bound,
+/// and each gets a note saying which operator it is and that it is private.
 #[test]
 fn test_private_operators_are_not_noted() {
     let hdr = indoc! {"
@@ -22205,10 +22203,16 @@ fn test_private_operators_are_not_noted() {
             generate!("Secretive")
         },
         None,
-        Some(make_string_absence_finder(vec![
-            "conversion operator".to_string(),
-            "call operator".to_string(),
-            "to_long_long".to_string(),
+        Some(make_checks(vec![
+            make_string_absence_finder(vec!["pub fn to_long_long".to_string()]),
+            make_string_finder(vec![
+                "C++ declares a conversion operator to long long here, which autocxx cannot bind: \
+                 This method is private"
+                    .to_string(),
+                "C++ declares a call operator here, which autocxx cannot bind: This method is \
+                 private"
+                    .to_string(),
+            ]),
         ])),
         None,
     );
@@ -26268,11 +26272,22 @@ fn test_nonpublic_pure_virtual_operators_make_a_class_abstract() {
             generate!("ImplementsProtectedCall")
         },
         None,
-        Some(make_string_absence_finder(vec![
-            "C++ declares a conversion operator".to_string(),
-            "C++ declares a call operator".to_string(),
-            "This method is private".to_string(),
-            "to_double1".to_string(),
+        Some(make_checks(vec![
+            make_string_absence_finder(vec!["to_double1".to_string()]),
+            make_string_finder(vec![
+                "C++ declares a conversion operator to uint32_t here, which autocxx cannot bind: \
+                 This method is private"
+                    .to_string(),
+                "C++ declares a conversion operator to double here, which autocxx cannot bind: \
+                 This method is protected"
+                    .to_string(),
+                "C++ declares a call operator here, which autocxx cannot bind: This method is \
+                 private"
+                    .to_string(),
+                "C++ declares a call operator here, which autocxx cannot bind: This method is \
+                 protected"
+                    .to_string(),
+            ]),
         ])),
         None,
     );
