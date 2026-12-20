@@ -43,6 +43,7 @@ use crate::conversion::analysis::fun::function_wrapper::{
 };
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
+use crate::conversion::cpp_name::Legacy;
 use crate::conversion::layout_assertions::LayoutAssertion;
 use crate::conversion::type_helpers::ptr_is_mut;
 use crate::layout_rules::{LayoutRules, ProbeNames};
@@ -633,8 +634,10 @@ impl<'a> CppCodeGenerator<'a> {
                 // typedef can't pick up a different type of the same name
                 // nested inside the namespace we're about to reopen.
                 let typedef = format!(
-                    "typedef {} ::{} {};",
-                    alias.tag, alias.original_cpp_name, alias.alias
+                    "typedef {} {} {};",
+                    alias.tag,
+                    alias.original.cpp(Legacy::Qualified),
+                    alias.alias
                 );
                 // Emit the typedef in the type's own namespace, so that only
                 // the final segment of its C++ name changes. Wrap innermost

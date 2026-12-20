@@ -437,7 +437,7 @@ impl<'a> RsCodeGenerator<'a> {
                 );
                 if let Some(assertion) = layout_assertions.get(&name) {
                     if assertion.assert_rust {
-                        let cpp_name = self.original_name_map.map(&name);
+                        let cpp_name = self.original_name_map.cpp_name(&name).written();
                         gen.output_mod_items
                             .push(Self::generate_layout_assertion(&name, &cpp_name, assertion));
                     }
@@ -4914,14 +4914,14 @@ impl<'a> RsCodeGenerator<'a> {
                 .iter()
                 .filter_map(|field| field.ident.as_ref().map(ToString::to_string))
                 .collect();
-            let cpp_name = cpp_names.map(name);
+            let cpp_name = cpp_names.cpp_name(name).written();
             let base_checks = assertion
                 .bases
                 .iter()
                 .filter(|base| field_names.contains(&base.rust_name))
                 .map(|base| {
                     let rust_field = make_ident(&base.rust_name);
-                    let base_name = cpp_names.map(&base.base);
+                    let base_name = cpp_names.cpp_name(&base.base).written();
                     let offset = base.offset;
                     quote! {
                         autocxx::layout::assert_base_offset(
@@ -4981,7 +4981,7 @@ impl<'a> RsCodeGenerator<'a> {
     }
 
     fn generate_extern_type_impl(&self, type_kind: TypeKind, tyname: &QualifiedName) -> Vec<Item> {
-        let tynamestring = self.original_name_map.map(tyname);
+        let tynamestring = self.original_name_map.cpp_name(tyname).type_id();
         let ty_ident = tyname.get_final_ident();
         let kind_item = match type_kind {
             TypeKind::Pod => "Trivial",

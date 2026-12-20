@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::cpp_name::Render;
 use crate::conversion::generated_names;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -633,7 +634,7 @@ fn holder_for(
     let rs_definition: Type = parse_quote! {
         std::reference_wrapper < __bindgen_marker_Const < #payload > >
     };
-    let cpp_definition = name_map.type_to_cpp(&rs_definition)?;
+    let cpp_definition = name_map.spell_type(&rs_definition, Render::Written)?;
     // Only a holder which already carries this surface can be reused: a
     // concrete type for the same C++ specialization made by the type converter
     // - which a header can ask for by writing the specialization out - carries
