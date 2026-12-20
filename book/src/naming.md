@@ -103,8 +103,10 @@ does a `generate_pod!` for a struct holding such a type. A `generate!` naming
 the type itself reports that nothing was generated.
 
 A typedef in an anonymous namespace to a type autocxx binds works like any
-other typedef, a template argument included. Functions and variables in an anonymous namespace are not bound
-either, because each file including the header gets its own copy of them.
+other typedef, a template argument included. Functions and variables in an
+anonymous namespace are not bound either: bindgen puts them in a module named
+after an internal id, `_bindgen_mod_id_<n>`, which changes as the header does
+and which no directive can name.
 
 To use such a type from Rust, move it into a named namespace. Where the header
 cannot change, write a wrapper in C++ which takes and returns only types

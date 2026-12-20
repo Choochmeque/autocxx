@@ -3001,9 +3001,14 @@ impl<'a> CppCodeGenerator<'a> {
                 Some(format!("{qualified_declaration} {definition_after_sig}")),
             )
         } else {
+            let linkage = if details.internal_linkage {
+                "static inline"
+            } else {
+                "inline"
+            };
             (
                 Some(format!(
-                    "{typed_callee_trait}inline {declaration} {definition_after_sig}"
+                    "{typed_callee_trait}{linkage} {declaration} {definition_after_sig}"
                 )),
                 None,
             )

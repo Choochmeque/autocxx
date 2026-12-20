@@ -516,6 +516,53 @@ than the default one like any other: the C++ override `autocxx` generates
 repeats the convention, as does the destructor it declares where the
 superclass's virtual destructor has one.
 
+## `static` functions
+
+A function declared `static` at namespace scope, `static inline` included, has
+no symbol other files can link against: every file including the header gets
+a copy of its own. autocxx calls one through a `static` wrapper in the C++ it
+generates, which includes the header, so the copy Rust calls is the generated
+file's. That shows where the function keeps state:
+
+* A `static` local variable inside the function is the generated file's. Calls
+  from Rust all see the same one, which is not the one C++ code elsewhere sees
+  when it calls the function from its own file.
+* A variable with internal linkage the function reads at namespace scope in
+  the header, one declared `static` or `const` without `extern`, is the
+  generated file's copy as well, at an address no other file's copy has.
+* Each `include_cpp!` block generates a file of its own, so two blocks
+  generating the same function call two copies with separate state.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+
+static inline int32_t next_id() {
+    static int32_t counter = 0;
+    return ++counter;
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("next_id")
+}
+
+fn main() {
+    assert_eq!(ffi::next_id(), 1);
+    assert_eq!(ffi::next_id(), 2);
+}
+}
+)
+```
+
+A function in an anonymous namespace is not bound, as Rust has no path to
+name it; see [anonymous namespaces](naming.md#anonymous-namespaces).
+
 ## Conversion operators
 
 A public conversion operator is bound as a method called `to_` and the type it
