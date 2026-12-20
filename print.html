@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a1abf69c.js";
+            window.path_to_searchindex_js = "searchindex-7fd684dd.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1700,6 +1700,13 @@ deleted - a member or base has no accessible version of it, or the class has a
 documentation stub says why. Clang’s
 <a href="https://clang.llvm.org/docs/DiagnosticsReference.html#wdefaulted-function-deleted">-Wdefaulted-function-deleted</a>
 flag (enabled by default) warns about such declarations too.</p>
+<p>Where the target is MSVC, a class holding a base both as a virtual base and as
+a base subobject of its own (<code>struct D : B, C {}</code> with <code>B : virtual A</code> and
+<code>C : A</code>) gets no copy or move constructor unless it writes one out, not as
+<code>= default</code>. The MSVC compiler rejects the ones it writes for such a class
+(error C2594) where clang and GCC accept them. The class’s documentation says
+so. A class deriving from one or holding one by value loses the copy and move
+constructors C++ would write for it too.</p>
 <p>A member whose type bindgen cannot represent is one <code>autocxx</code> cannot see
 inside. Which types those are depends on the standard library: with libc++
 they include <code>std::istringstream</code> and <code>std::atomic&lt;int&gt;</code>. An instantiation of a
