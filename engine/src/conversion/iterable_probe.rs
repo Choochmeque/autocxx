@@ -21,7 +21,7 @@ use super::{
     },
     api::{Api, OpaqueTypedefReason, TypedefKind},
     apivec::ApiVec,
-    std_containers::STD_STRING,
+    std_kinds::StdKind,
     ConvertErrorFromCpp,
 };
 use crate::types::QualifiedName;
@@ -305,13 +305,13 @@ fn is_std_string_specialization(ty: &Type) -> bool {
     let Type::Path(written) = written else {
         return false;
     };
-    let idents: Vec<String> = written
+    let in_std = written
         .path
         .segments
-        .iter()
-        .map(|s| s.ident.to_string())
-        .collect();
-    let in_std = matches!(idents.as_slice(), [root, std, .., last] if root == "root" && std == "std" && last == "basic_string");
+        .first()
+        .is_some_and(|root| root.ident == "root")
+        && StdKind::within_std(&QualifiedName::from_type_path(written))
+            == Some(StdKind::BasicString);
     let Type::Tuple(arguments) = arguments else {
         return false;
     };
@@ -325,7 +325,8 @@ fn is_std_string_specialization(ty: &Type) -> bool {
         .collect();
     in_std
         && spellings.is_some_and(|spellings| {
-            format!("std::basic_string<{}>", spellings.join(", ")) == STD_STRING
+            StdKind::of_spelling(&format!("std::basic_string<{}>", spellings.join(", ")))
+                == Some(StdKind::String)
         })
 }
 

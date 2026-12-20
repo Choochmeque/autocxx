@@ -63,6 +63,8 @@ use std::cell::RefCell;
 
 use super::identity::{identity_of_marker, WrittenIdentities};
 use crate::conversion::api::MapContainer;
+use crate::conversion::std_containers::StdContainer;
+use crate::conversion::std_kinds::{StdFunctor, StdKind};
 use crate::conversion::type_helpers::unwrap_written_arguments_differ;
 use crate::known_types::{known_types, CxxGenericType, TypeDatabase};
 use crate::types::QualifiedName;
@@ -461,17 +463,17 @@ impl VisitMut for WriteDirectly {
     }
 }
 
-/// The standard library templates whose specializations autocxx knows by
-/// another name: `std::string` and `std::string_view`. A specialization of
-/// one spelled through its template keeps the route that spelling always had
-/// rather than becoming a second Rust type for the same C++ type.
-const TEMPLATES_OF_KNOWN_TYPES: &[&str] = &["basic_string", "basic_string_view"];
-
-/// Whether `template` is one of [`TEMPLATES_OF_KNOWN_TYPES`], in `std` or a
-/// namespace a standard library nests within it.
+/// Whether `template` is one of the standard library templates whose
+/// specializations autocxx knows by another name, `std::basic_string` and
+/// `std::basic_string_view`, in `std` or a namespace a standard library nests
+/// within it. A specialization of one spelled through its template keeps the
+/// route that spelling always had rather than becoming a second Rust type for
+/// the same C++ type.
 fn is_template_of_a_known_type(template: &QualifiedName) -> bool {
-    template.ns_segment_iter().next() == Some("std")
-        && TEMPLATES_OF_KNOWN_TYPES.contains(&template.get_final_item())
+    matches!(
+        StdKind::within_std(template),
+        Some(StdKind::BasicString | StdKind::BasicStringView)
+    )
 }
 
 /// `std::string` or `std::string_view`, where the marker `written`,
@@ -482,19 +484,15 @@ fn standard_string(written: &Type, arguments: &Type) -> Option<Type> {
     let Type::Path(written) = written else {
         return None;
     };
-    let template = template_in_bindgen_mod(written)?;
-    if !template.ns_segment_iter().eq(["std"]) {
-        return None;
-    }
-    let spellings = argument_spellings(arguments)?;
-    let spellings: Vec<&str> = spellings.iter().map(String::as_str).collect();
-    match (template.get_final_item(), spellings.as_slice()) {
-        ("basic_string", ["char", "std::char_traits<char>", "std::allocator<char>"]) => {
-            Some(syn::parse_quote! { root::std::string })
-        }
-        ("basic_string_view", ["char", "std::char_traits<char>"]) => {
-            Some(syn::parse_quote! { root::std::string_view })
-        }
+    let template = StdKind::of(&template_in_bindgen_mod(written)?)?;
+    let spelling = format!(
+        "{}<{}>",
+        template.cpp_name(),
+        argument_spellings(arguments)?.join(", ")
+    );
+    match StdKind::of_spelling(&spelling)? {
+        StdKind::String => Some(syn::parse_quote! { root::std::string }),
+        StdKind::StringView => Some(syn::parse_quote! { root::std::string_view }),
         _ => None,
     }
 }
@@ -723,7 +721,7 @@ enum Maps {
 }
 
 /// Whether an argument may be a specialization of a class template other
-/// than [`STD_TEMPLATES`]'.
+/// than [`std_template_arguments`]' standard ones.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Templates {
     /// No: a key, a mapped type, or within either.
@@ -768,23 +766,26 @@ fn allowed_map_arguments(
         })
 }
 
-/// The standard library class templates an argument may instantiate, each
-/// with the number of arguments its specialization has.
-const STD_TEMPLATES: &[(&str, usize)] = &[
-    ("basic_string", 3),
-    ("char_traits", 1),
-    ("allocator", 1),
-    ("less", 1),
-    ("greater", 1),
-    ("less_equal", 1),
-    ("greater_equal", 1),
-    ("pair", 2),
-    ("vector", 2),
-];
-
-/// [`STD_TEMPLATES`] allowed only within a `std::unordered_map`'s
-/// arguments: its default hasher and key equality.
-const UNORDERED_STD_TEMPLATES: &[(&str, usize)] = &[("hash", 1), ("equal_to", 1)];
+/// The number of arguments a specialization of `template` has, where it is
+/// one of the standard library class templates an argument may instantiate.
+/// `std::hash` and `std::equal_to`, a `std::unordered_map`'s default hasher
+/// and key equality, only within one's arguments, where `unordered`.
+const fn std_template_arguments(template: StdKind, unordered: bool) -> Option<usize> {
+    match template {
+        StdKind::BasicString => Some(3),
+        StdKind::CharTraits
+        | StdKind::Allocator
+        | StdKind::Functor(
+            StdFunctor::Less
+            | StdFunctor::Greater
+            | StdFunctor::LessEqual
+            | StdFunctor::GreaterEqual,
+        ) => Some(1),
+        StdKind::Container(StdContainer::Pair) | StdKind::Vector => Some(2),
+        StdKind::Functor(StdFunctor::Hash | StdFunctor::EqualTo) if unordered => Some(1),
+        _ => None,
+    }
+}
 
 /// The builtins an argument may be, by bindgen's rendering and C++ spelling.
 const BUILTINS: &[(&str, &str)] = &[
@@ -852,8 +853,8 @@ fn allowed_arguments(
 /// declared as such and `Outer::Inner` are each matched only by their own
 /// spelling - which is not a template's specialization and does not share a
 /// name in [`RESERVED_NAMES`] or with a type autocxx knows; one of
-/// [`STD_TEMPLATES`]' specializations with arguments allowed in turn, or of
-/// [`UNORDERED_STD_TEMPLATES`]' if `unordered`; `void`
+/// the standard specializations [`std_template_arguments`] counts, with
+/// arguments allowed in turn; `void`
 /// as `std::less`'s argument, or as `std::equal_to`'s if `unordered`; or a
 /// pointer to any but `void` and pointers, with `const` at either level; a
 /// map's specialization where `maps` allows one; a specialization of a class
@@ -1048,8 +1049,8 @@ fn builtin_spelling(rendered: &str) -> Option<String> {
 }
 
 /// The spelling of the nested marker `written`, `arguments`, if it is one of
-/// [`STD_TEMPLATES`]' specializations with allowed arguments, or of
-/// [`UNORDERED_STD_TEMPLATES`]' if `unordered`. A map's specialization is
+/// the standard specializations [`std_template_arguments`] counts, with
+/// allowed arguments. A map's specialization is
 /// allowed as `maps` says in a `std::pair`, `std::vector` or `std::allocator`.
 fn std_specialization_spelling(
     written: &Type,
@@ -1079,21 +1080,14 @@ fn std_specialization_spelling(
     {
         return None;
     }
-    let name = idents.last().expect("checked above");
-    let unordered_templates: &[(&str, usize)] = if unordered {
-        UNORDERED_STD_TEMPLATES
-    } else {
-        &[]
-    };
-    let &(_, count) = STD_TEMPLATES
-        .iter()
-        .chain(unordered_templates)
-        .find(|(n, _)| n == name)?;
+    let name = idents.last()?;
+    let template = StdKind::of_item(name)?;
+    let count = std_template_arguments(template, unordered)?;
     let Type::Tuple(tuple) = arguments else {
         return None;
     };
-    let maps = match name.as_str() {
-        "pair" | "vector" | "allocator" => maps,
+    let maps = match template {
+        StdKind::Container(StdContainer::Pair) | StdKind::Vector | StdKind::Allocator => maps,
         _ => Maps::None,
     };
     if tuple.elems.len() != count

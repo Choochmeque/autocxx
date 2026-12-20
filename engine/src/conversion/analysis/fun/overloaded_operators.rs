@@ -19,6 +19,7 @@ use crate::conversion::apivec::ApiVec;
 use crate::conversion::convert_error::{ConvertErrorWithContext, ErrorContext};
 use crate::conversion::generated_names;
 use crate::conversion::name_index::{Entry, Kind, NameIndex, Phase, Scope};
+use crate::conversion::std_kinds::StdKind;
 use crate::conversion::ConvertErrorFromCpp;
 use crate::cpp_operators::{
     is_postfix, reflected_operator_rust_name, refused_operator, stream_operator_rust_name,
@@ -299,20 +300,9 @@ fn is_standard_stream(class: &TypePath) -> bool {
         .map(|segment| segment.ident.to_string())
         .collect();
     segments.iter().any(|segment| segment == "std")
-        && segments.last().is_some_and(|last| {
-            matches!(
-                last.as_str(),
-                "ostream"
-                    | "istream"
-                    | "iostream"
-                    | "basic_ostream"
-                    | "basic_istream"
-                    | "basic_iostream"
-                    | "wostream"
-                    | "wistream"
-                    | "wiostream"
-            )
-        })
+        && segments
+            .last()
+            .is_some_and(|last| StdKind::of_item(last) == Some(StdKind::Stream))
 }
 
 /// Withhold each operator whose operand is a class taken by value and is the

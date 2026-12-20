@@ -43,6 +43,7 @@ use super::{
     generated_names,
     parse::{CppRefQualifier, ParamSignature},
     std_containers::StdContainerFacts,
+    std_kinds::StdKind,
     ConvertErrorFromCpp, CppEffectiveName,
 };
 
@@ -301,19 +302,15 @@ pub enum MapContainer {
 impl MapContainer {
     /// The container `template`, an identity template, names.
     pub(crate) fn of(template: &QualifiedName) -> Option<Self> {
-        match template.to_cpp_name().as_str() {
-            "std::map" => Some(Self::Ordered),
-            "std::unordered_map" => Some(Self::Unordered),
+        match StdKind::of_cpp_name(template) {
+            Some(StdKind::Map(container)) => Some(container),
             _ => None,
         }
     }
 
     /// The template's C++ name.
     pub(crate) const fn cpp_name(self) -> &'static str {
-        match self {
-            Self::Ordered => "std::map",
-            Self::Unordered => "std::unordered_map",
-        }
+        StdKind::Map(self).cpp_name()
     }
 
     /// The standard header declaring it.

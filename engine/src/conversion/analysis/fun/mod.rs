@@ -31,6 +31,7 @@ use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::generated_names;
 use crate::conversion::is_accessible;
+use crate::conversion::std_kinds::StdKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use crate::vendored_bindgen::callbacks::{
     Explicitness, MethodKind as CppMethodKind, SpecialMemberKind, Virtualness,
@@ -8488,7 +8489,7 @@ impl<'a> FnAnalyzer<'a> {
         } else if self.enums.contains(&name) {
             refused("an enum, whose values C++ may pass outside its enumerators")
         } else if self.closure_referent_classes.contains(&name)
-            || name == QualifiedName::new_from_cpp_name("std::string")
+            || StdKind::of(&name) == Some(StdKind::String)
         {
             Ok(())
         } else {

@@ -16,6 +16,8 @@
 //! (`std::basic_string<char>`) and, where libc++ declares a preferred name,
 //! may print that instead (`std::string`). All three classify alike.
 
+use syn::Type;
+
 use super::{api::MapContainer, std_containers::StdContainer};
 use crate::types::QualifiedName;
 
@@ -91,6 +93,32 @@ impl StdKind {
         (ns.next() == Some("std") && ns.all(is_inline_namespace))
             .then(|| Self::of_item(name.get_final_item()))
             .flatten()
+    }
+
+    /// The kind `name` has by the C++ name autocxx gives it, which for a
+    /// type autocxx knows is the standard one it stands for (`cxx::WeakPtr`
+    /// is `std::weak_ptr`).
+    #[must_use]
+    pub fn of_cpp_name(name: &QualifiedName) -> Option<Self> {
+        Self::of(&QualifiedName::new_from_cpp_name(&name.to_cpp_name()))
+    }
+
+    /// The kind of `ty`, a path bindgen wrote for a C++ type (`root::std::..`).
+    #[must_use]
+    pub fn of_type(ty: &Type) -> Option<Self> {
+        match ty {
+            Type::Path(typ)
+                if typ.qself.is_none()
+                    && typ
+                        .path
+                        .segments
+                        .first()
+                        .is_some_and(|root| root.ident == "root") =>
+            {
+                Self::of(&QualifiedName::from_type_path(typ))
+            }
+            _ => None,
+        }
     }
 
     /// The kind of `name` by its last segment, where it is declared anywhere
@@ -417,5 +445,9 @@ mod tests {
         assert_eq!(StdKind::within_std(&nested), Some(StdKind::Vector));
         let outside = QualifiedName::new_from_cpp_name("mylib::std::vector");
         assert_eq!(StdKind::within_std(&outside), None);
+        // A stand-in autocxx knows has the kind of the type it stands for.
+        let stand_in = QualifiedName::new_from_cpp_name("cxx::WeakPtr");
+        assert_eq!(StdKind::of(&stand_in), None);
+        assert_eq!(StdKind::of_cpp_name(&stand_in), Some(StdKind::WeakPtr));
     }
 }

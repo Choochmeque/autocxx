@@ -40,6 +40,7 @@ use crate::{
         apivec::ApiVec,
         convert_error::InstantiationMemberWithheld,
         name_index::Scope,
+        std_kinds::is_within_std,
         ConvertErrorFromCpp, CppOriginalName,
     },
     cpp_operators::overloaded_operator_cpp_name,
@@ -904,13 +905,7 @@ fn members_of(
         .template
         .as_ref()
         .or(instantiable.template.as_ref())
-        .is_some_and(|template| {
-            template
-                .get_namespace()
-                .iter()
-                .next()
-                .is_some_and(|ns| ns == "std")
-        });
+        .is_some_and(is_within_std);
     if is_std {
         return InstantiationBaseMembers::Standard;
     }

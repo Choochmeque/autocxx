@@ -28,7 +28,8 @@ use crate::{
         parse::{
             cpp_name_parts, identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities,
         },
-        std_containers::is_std_string,
+        std_containers::{is_std_string, StdContainer},
+        std_kinds::StdKind,
         type_helpers::{
             extract_pinned_mutable_reference_type, find_in_paths, is_pointer,
             is_volatile_qualified, mentions_cpp_array, mentions_float128, mentions_long_double,
@@ -648,7 +649,7 @@ impl<'a> TypeConverter<'a> {
     fn identity_of(&self, ty: &Type, seen: &mut HashSet<QualifiedName>) -> String {
         if let Some((inner, spelling)) = cpp_name_parts(ty) {
             if is_std_string(inner, &spelling) {
-                return "std::string".into();
+                return StdKind::String.cpp_name().into();
             }
             return self.identity_of(inner, seen);
         }
@@ -2702,10 +2703,10 @@ impl<'a> TypeConverter<'a> {
         extra_apis.append(&mut payload.extra_apis);
         let ty = Box::new(payload.ty.into());
         let deps = payload.types_encountered;
-        Ok(match tn.to_cpp_name().as_str() {
-            "std::shared_ptr" => Some(HolderSurface::SharedPtr { payload: ty, deps }),
-            "std::unique_ptr" => Some(HolderSurface::UniquePtr { payload: ty, deps }),
-            "std::weak_ptr" => {
+        Ok(match StdKind::of_cpp_name(tn) {
+            Some(StdKind::SharedPtr) => Some(HolderSurface::SharedPtr { payload: ty, deps }),
+            Some(StdKind::UniquePtr) => Some(HolderSurface::UniquePtr { payload: ty, deps }),
+            Some(StdKind::WeakPtr) => {
                 // `lock` answers with a `std::shared_ptr<const T>`, so that
                 // holder has to exist for this one to have a surface at all -
                 // and the header need never have mentioned the specialization.
@@ -3940,7 +3941,8 @@ fn sole_pointer_generic_arg(typ: &TypePath) -> Option<Type> {
 /// about and which reached the generated C++ verbatim, as
 /// `typedef cxx::shared_ptr<CI> ...`.
 fn sibling_shared_ptr(typ: &TypePath) -> TypePath {
-    let mut sibling = QualifiedName::new_from_cpp_name("std::shared_ptr").to_type_path();
+    let mut sibling =
+        QualifiedName::new_from_cpp_name(StdKind::SharedPtr.cpp_name()).to_type_path();
     if let (Some(last), Some(original)) =
         (sibling.path.segments.last_mut(), typ.path.segments.last())
     {
@@ -4285,7 +4287,7 @@ pub enum MemberQualification {
 /// Whether `definition` is an instantiation of `std::pair`.
 fn is_pair(definition: &Type) -> bool {
     matches!(definition, Type::Path(typ) if typ.qself.is_none()
-        && QualifiedName::from_type_path(typ).to_cpp_name() == "std::pair")
+        && StdKind::of_cpp_name(&QualifiedName::from_type_path(typ)) == Some(StdKind::Container(StdContainer::Pair)))
 }
 
 #[cfg(test)]

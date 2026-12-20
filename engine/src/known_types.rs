@@ -6,15 +6,12 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::std_kinds::StdKind;
 use crate::types::{make_ident, QualifiedName};
 use indexmap::map::IndexMap as HashMap;
 use indoc::indoc;
 use std::sync::OnceLock;
 use syn::{parse_quote, TypePath};
-
-/// The class templates autocxx names by every argument of a specialization.
-/// See [`TypeDatabase::is_identity_template`].
-const IDENTITY_TEMPLATES: &[&str] = &["std::map", "std::unordered_map"];
 
 /// The C++ character types which no Rust primitive is, listed as
 /// `(C++ spelling, the name bindgen invents for it, our newtype's path)`.
@@ -559,7 +556,7 @@ impl TypeDatabase {
     /// refused, and naming one in C++ is all the binding there is - nothing
     /// about it has been checked beyond that.
     pub(crate) fn is_identity_template(ty: &QualifiedName) -> bool {
-        IDENTITY_TEMPLATES.contains(&ty.to_cpp_name().as_str())
+        matches!(StdKind::of_cpp_name(ty), Some(StdKind::Map(_)))
     }
 
     /// Whether this is the substitute type we made for some known type.

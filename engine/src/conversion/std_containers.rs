@@ -32,6 +32,7 @@ use syn::{GenericArgument, PathArguments, Type};
 use super::{
     api::{movable_statement, InsertedValue, MappedClass, WRAPPED_KEY},
     parse::cpp_name_parts,
+    std_kinds::StdKind,
     type_helpers::unwrap_const,
 };
 use crate::types::QualifiedName;
@@ -554,59 +555,28 @@ pub enum StdContainer {
     Pair,
 }
 
-const TABLE: &[(StdContainer, &str)] = &[
-    (StdContainer::Set, "std::set"),
-    (StdContainer::Multiset, "std::multiset"),
-    (StdContainer::UnorderedSet, "std::unordered_set"),
-    (StdContainer::UnorderedMultiset, "std::unordered_multiset"),
-    (StdContainer::List, "std::list"),
-    (StdContainer::Deque, "std::deque"),
-    (StdContainer::ForwardList, "std::forward_list"),
-    (StdContainer::Multimap, "std::multimap"),
-    (StdContainer::UnorderedMultimap, "std::unordered_multimap"),
-    (StdContainer::Pair, "std::pair"),
-];
-
-/// `std::string` as a completed specialization's argument spells it.
-pub const STD_STRING: &str =
-    "std::basic_string<char, std::char_traits<char>, std::allocator<char>>";
-
 /// Whether `ty`, a completed specialization's argument spelled `spelling`, is
 /// exactly `std::string`: `std::basic_string` over `char` with the standard
 /// traits and allocator, in whichever inline namespace the library keeps it.
 pub fn is_std_string(ty: &Type, spelling: &str) -> bool {
-    let Type::Path(typ) = ty else {
-        return false;
-    };
-    let idents: Vec<String> = typ
-        .path
-        .segments
-        .iter()
-        .map(|s| s.ident.to_string())
-        .collect();
-    typ.qself.is_none()
-        && matches!(idents.as_slice(), [root, std, .., last]
-            if root == "root" && std == "std" && last == "basic_string")
-        && spelling == STD_STRING
+    matches!(ty, Type::Path(typ) if typ.qself.is_none()
+        && typ.path.segments.first().is_some_and(|root| root.ident == "root")
+        && StdKind::within_std(&QualifiedName::from_type_path(typ)) == Some(StdKind::BasicString))
+        && StdKind::of_spelling(spelling) == Some(StdKind::String)
 }
 
 impl StdContainer {
     /// The table's entry for `template`, if it has one.
     pub(crate) fn of(template: &QualifiedName) -> Option<Self> {
-        let name = template.to_cpp_name();
-        TABLE
-            .iter()
-            .find(|(_, cpp)| *cpp == name)
-            .map(|(container, _)| *container)
+        match StdKind::of_cpp_name(template) {
+            Some(StdKind::Container(container)) => Some(container),
+            _ => None,
+        }
     }
 
     /// The template's C++ name.
-    pub(crate) fn cpp_name(self) -> &'static str {
-        TABLE
-            .iter()
-            .find(|(container, _)| *container == self)
-            .map(|(_, cpp)| *cpp)
-            .expect("every container is in the table")
+    pub(crate) const fn cpp_name(self) -> &'static str {
+        StdKind::Container(self).cpp_name()
     }
 
     /// Whether it has `size()`: every one but `std::forward_list`.
@@ -1059,20 +1029,8 @@ fn spelled(ty: &Type) -> (&Type, String) {
 /// The type arguments of `ty`, if it is `std::<template>` with or without
 /// any.
 pub fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
-    let Type::Path(typ) = ty else {
-        return None;
-    };
-    if typ.qself.is_some()
-        || !typ
-            .path
-            .segments
-            .iter()
-            .map(|s| s.ident.to_string())
-            .eq(["root", "std", template])
-    {
-        return None;
-    }
-    Some(template_arguments(ty))
+    let kind = StdKind::of_type(ty)?;
+    (StdKind::of_item(template) == Some(kind)).then(|| template_arguments(ty))
 }
 
 /// The type arguments of the last segment of `ty`.

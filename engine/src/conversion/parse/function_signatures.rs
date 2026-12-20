@@ -34,6 +34,7 @@ use syn::{
 
 use itertools::Itertools;
 
+use crate::conversion::std_kinds::StdKind;
 use crate::{
     conversion::{
         api::{AnalysisPhase, Api, NullPhase, OpaqueTypedefReason, Provenance},
@@ -51,9 +52,6 @@ use indexmap::set::IndexSet as HashSet;
 /// The markers' names.
 const MARKER: &str = "__bindgen_marker_FunctionSignature";
 const POINTER_MARKER: &str = "__bindgen_marker_FunctionPointer";
-
-/// The class template whose instantiations a Rust closure can stand in for.
-const STD_FUNCTION: &str = "std::function";
 
 /// Where a marker was found, within the namespace [`FoundSignature::ns`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,7 +175,7 @@ impl FunctionSignature {
     /// Whether this instantiation is one a Rust closure can stand in for:
     /// `std::function`, and no other template over a function type.
     pub(crate) fn is_closure_target(&self) -> bool {
-        self.template == STD_FUNCTION && self.pointer.is_none()
+        StdKind::of_spelling(&self.template) == Some(StdKind::Function) && self.pointer.is_none()
     }
 
     /// Whether this is a pointer to a function, the one kind of

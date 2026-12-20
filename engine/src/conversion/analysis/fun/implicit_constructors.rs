@@ -16,6 +16,7 @@ use itertools::Itertools;
 use syn::{PatType, Type};
 
 use crate::conversion::analysis::type_converter::TypeKind;
+use crate::conversion::std_kinds::StdKind;
 use crate::conversion::type_helpers::{
     array_element_type, is_volatile_qualified, ptr_is_mut, strip_qualifier_markers,
     unwrap_reference,
@@ -404,11 +405,15 @@ impl ItemsFound {
     }
 }
 
-/// Standard class templates no specialization of which C++ copies or moves.
-const NEVER_COPIED_OR_MOVED: &[&str] = &["std::atomic"];
+/// Whether `template` is `std::atomic`, no specialization of which C++
+/// copies or moves and every one of which has a default constructor. Other
+/// kinds C++ never copies or moves, the streams, have none.
+fn is_never_copied_or_moved(template: &str) -> bool {
+    StdKind::of(&QualifiedName::new_from_cpp_name(template)) == Some(StdKind::Atomic)
+}
 
-/// What a member of one of [`NEVER_COPIED_OR_MOVED`] has. Its destructor is
-/// not claimed trivial, which only costs a destructor call.
+/// What a member of a [`is_never_copied_or_moved`] template has. Its
+/// destructor is not claimed trivial, which only costs a destructor call.
 fn never_copied_or_moved_items_found(name: &ApiName) -> ItemsFound {
     ItemsFound {
         default_constructor: SpecialMemberFound::Implicit,
@@ -819,7 +824,7 @@ pub(super) fn find_constructors_present(
                 field_info
                     .instantiated_template
                     .as_deref()
-                    .is_some_and(|template| NEVER_COPIED_OR_MOVED.contains(&template))
+                    .is_some_and(is_never_copied_or_moved)
             };
             // The instantiations among the bases, where `instantiable!` names
             // every one autocxx cannot otherwise name: each has what that
@@ -879,7 +884,8 @@ pub(super) fn find_constructors_present(
                     let Type::Path(vector) = array_element_type(&field.ty) else {
                         return false;
                     };
-                    QualifiedName::from_type_path(vector).to_cpp_name() == "std::vector"
+                    StdKind::of_cpp_name(&QualifiedName::from_type_path(vector))
+                        == Some(StdKind::Vector)
                         && first_type_argument(vector)
                             .and_then(|element| match element {
                                 Type::Path(element) => {
