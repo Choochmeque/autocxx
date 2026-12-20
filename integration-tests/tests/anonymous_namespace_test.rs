@@ -617,3 +617,425 @@ fn test_namespace_an_anonymous_namespace_redeclares_is_left_to_the_scope() {
         None,
     );
 }
+
+/// A global class the directives do not reach still hides the anonymous
+/// namespace's class of its name, which an alias declared between the two
+/// names: `::A` finds the global one. The alias is not bound.
+#[test]
+fn test_anonymous_class_hidden_by_a_global_class_not_generated_is_refused() {
+    let hdr = indoc! {"
+        namespace { struct A { int v; }; }
+        using Wanted = A;
+        struct A { int w; };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("Wanted")
+        },
+        None,
+        &["This names (anonymous namespace)::A, which is not bound because another declaration of its scope has its name"],
+    );
+}
+
+/// The same in a named namespace, where the hidden class differs in size.
+#[test]
+fn test_anonymous_class_hidden_by_a_class_of_the_namespace_not_generated_is_refused() {
+    let hdr = indoc! {"
+        namespace n {
+            struct X { int a; };
+            namespace {
+                struct X { int b; int c; };
+                inline int f(const X& x) { return x.c; }
+            }
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("n::f")
+        },
+        None,
+        &["This names n::(anonymous namespace)::X, which is not bound because another declaration of its scope has its name"],
+    );
+}
+
+/// An unscoped enum's enumerator is declared in the enclosing namespace, so
+/// `n::C` names it and not the anonymous namespace's constant.
+#[test]
+fn test_anonymous_constant_hidden_by_an_enumerator_of_the_namespace_is_refused() {
+    let hdr = indoc! {"
+        namespace n {
+            enum E { C = 1 };
+            namespace { constexpr int C = 2; constexpr int K = 3; }
+            inline int c() { return n::C; }
+            inline int k() { return n::K; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::n::c(), c_int(1));
+            assert_eq!(c_int(ffi::n::K), ffi::n::k());
+        },
+        quote! {
+            generate_ns!("n")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "This is declared in an anonymous namespace, and the enclosing scope declares the same name itself: `n::C`".to_string(),
+            ]),
+            make_error_finder("C"),
+        ])),
+        None,
+    );
+}
+
+/// A class deriving from a hidden class is not bound, though bindgen writes
+/// no field for an empty base.
+#[test]
+fn test_class_deriving_from_a_hidden_empty_class_is_refused() {
+    let hdr = indoc! {"
+        namespace n {
+            struct A { int a = 1; };
+            namespace {
+                struct A {};
+                struct D : A { int value = 4; };
+            }
+            inline int read(const n::A& a) { return a.a; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::n::read(&ffi::n::A::new().within_unique_ptr()), c_int(1));
+        },
+        quote! {
+            generate_ns!("n")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "This names n::(anonymous namespace)::A, which is not bound".to_string(),
+            ]),
+            make_error_finder("D"),
+        ])),
+        None,
+    );
+}
+
+/// What a namespace hidden by one of its enclosing scope declares is listed
+/// as not bound, in the public module of that scope's namespace.
+#[test]
+fn test_contents_of_a_hidden_namespace_are_listed_as_not_bound() {
+    let hdr = indoc! {"
+        namespace a {
+            namespace b { inline int f() { return 1; } }
+            namespace { namespace b { inline int g() { return 2; } struct T { int x; }; } }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::a::b::f(), c_int(1));
+        },
+        quote! {
+            generate_ns!("a")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "This is declared in the namespace `a::(anonymous namespace)::b`, which C++ does not find by the name of its enclosing scope".to_string(),
+            ]),
+            make_error_finder("g"),
+            make_error_finder("T"),
+        ])),
+        None,
+    );
+}
+
+/// A class whose instantiated base names a hidden class is not bound, so the
+/// base's spelling, which names the class through the enclosing scope, is
+/// never matched against a `concrete!` name of another specialization.
+#[test]
+fn test_class_with_an_opaque_base_naming_a_hidden_class_is_refused() {
+    let hdr = indoc! {"
+        template <class T, int N>
+        struct Boxed { int get() const { return N; } };
+        namespace outer {
+            struct S {};
+            namespace {
+                struct S {};
+                struct Derived : Boxed<S, 1> {};
+            }
+            inline int other() { return 2; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::outer::other(), c_int(2));
+        },
+        quote! {
+            generate_ns!("outer")
+            concrete!("Boxed<outer::S, 1>", VisibleBox)
+            instantiable!("VisibleBox")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "This names outer::(anonymous namespace)::S, which is not bound".to_string(),
+            ]),
+            make_error_finder("Derived"),
+        ])),
+        None,
+    );
+}
+
+/// An alias an anonymous namespace declares for the scope's own type of the
+/// same name names that type: the type binds.
+#[test]
+fn test_anonymous_namespace_alias_of_the_scopes_own_name_binds() {
+    let hdr = indoc! {"
+        enum class E { X = 1, Y = 2 };
+        namespace { using E = ::E; }
+        inline int x(E e) { return static_cast<int>(e); }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::x(ffi::E::Y), c_int(2));
+        },
+        &["x", "E"],
+        &[],
+    );
+}
+
+/// `n::stat` finds the class `n` declares, so a function of that name an
+/// anonymous namespace inside `n` declares is not bound, and the class says
+/// so.
+#[test]
+fn test_anonymous_namespace_function_hidden_by_a_class_of_the_scope_is_noted_on_the_class() {
+    let hdr = indoc! {"
+        namespace n {
+            struct stat { int v = 3; };
+            namespace { inline int stat() { return 7; } }
+            inline int get(const n::stat& s) { return s.v; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::n::get(&ffi::n::stat::new().within_unique_ptr()), c_int(3));
+        },
+        quote! {
+            generate_ns!("n")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "An anonymous namespace of this scope declares the same name, `n::(anonymous namespace)::stat`".to_string(),
+            ]),
+            make_string_absence_finder(vec!["stat_autocxx_hidden".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A type declared in an anonymous namespace is a different type in each
+/// C++ file, so another bridge's binding of it cannot be imported.
+#[test]
+fn test_extern_cpp_type_of_an_anonymous_namespace_type_is_refused() {
+    let hdr = indoc! {"
+        namespace { struct Token { int t; }; }
+        inline int other() { return 1; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("other")
+            extern_cpp_type!("Token", crate::Token)
+        },
+        None,
+        &["extern_cpp_type! names Token, which a header of this include_cpp! block declares in an anonymous namespace"],
+    );
+}
+
+/// `extern_cpp_type!` of a specialization of an anonymous namespace template
+/// is refused.
+#[test]
+fn test_extern_cpp_type_of_an_anonymous_namespace_template_is_refused() {
+    let hdr = indoc! {"
+        namespace { template <typename T> struct Token { T t; }; }
+        inline int read(const Token<int>& token) { return token.t; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("read")
+            extern_cpp_type!("Token<int>", crate::TokenInt)
+        },
+        None,
+        &["extern_cpp_type! names Token, which a header of this include_cpp! block declares in an anonymous namespace"],
+    );
+}
+
+/// The same for a specialization with an argument declared there.
+#[test]
+fn test_extern_cpp_type_with_an_anonymous_namespace_argument_is_refused() {
+    let hdr = indoc! {"
+        namespace n { template <typename T> struct Holder { T t; }; }
+        namespace { struct Arg { int a; }; }
+        inline int read(const n::Holder<Arg>& holder) { return holder.t.a; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("read")
+            extern_cpp_type!("n::Holder<Arg>", crate::HolderArg)
+        },
+        None,
+        &["extern_cpp_type! names Arg, which a header of this include_cpp! block declares in an anonymous namespace"],
+    );
+}
+
+/// A class an anonymous namespace declares by a Rust keyword is compared with
+/// the enclosing namespace's names by its C++ name: beside a class named
+/// like its Rust identifier it is refused for its name alone.
+#[test]
+fn test_anonymous_namespace_class_named_by_a_rust_keyword_is_not_hidden() {
+    let hdr = indoc! {"
+        namespace n {
+            struct type_ { int unused; };
+            namespace { struct type { int x; }; }
+            inline int read(const type& a) { return a.x; }
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("n::read")
+        },
+        None,
+        &["The item name 'type' is a reserved word in Rust."],
+    );
+}
+
+/// A class an anonymous namespace declares by the Rust identifier of a
+/// class of the enclosing namespace named by a keyword binds.
+#[test]
+fn test_anonymous_namespace_class_named_like_an_escaped_keyword_binds() {
+    let hdr = indoc! {"
+        namespace n {
+            struct type { int unused; };
+            namespace { struct type_ { int x; }; }
+            inline int read(const type_& a) { return a.x; }
+            inline type_ make(int x) { type_ a; a.x = x; return a; }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let a = ffi::n::make(c_int(3)).within_box();
+            assert_eq!(ffi::n::read(&a), c_int(3));
+        },
+        &["n::read", "n::make"],
+        &[],
+    );
+}
+
+/// `extern_cpp_type!` of a class of a namespace whose anonymous namespace
+/// declares a class of the same name imports the namespace's own class,
+/// which C++ finds by that name.
+#[test]
+fn test_extern_cpp_type_of_a_class_hiding_an_anonymous_namespace_class_binds() {
+    let hdr = indoc! {"
+        namespace n {
+            struct Token { int x; };
+            namespace { struct Token { double y; }; }
+            inline int read(const n::Token& t) { return t.x; }
+            inline n::Token make(int x) { n::Token t; t.x = x; return t; }
+        }
+    "};
+    let hexathorpe = syn::Token![#](proc_macro2::Span::call_site());
+    let rs = quote! {
+        pub mod base {
+            autocxx::include_cpp! {
+                #hexathorpe include "input.h"
+                name!(ffi2)
+                safety!(unsafe_ffi)
+                generate!("n::make")
+            }
+            pub use ffi2::*;
+        }
+        pub mod dependent {
+            autocxx::include_cpp! {
+                #hexathorpe include "input.h"
+                safety!(unsafe_ffi)
+                generate!("n::read")
+                extern_cpp_type!("n::Token", crate::base::n::Token)
+            }
+            pub use ffi::*;
+        }
+        fn main() {
+            use autocxx::prelude::*;
+            let t = base::n::make(c_int(5)).within_box();
+            assert_eq!(dependent::n::read(&t), c_int(5));
+        }
+    };
+    autocxx_integration_tests::do_run_test_manual("", hdr, rs, None, None)
+        .expect("the namespace's own class imports");
+}
+
+/// A name an anonymous namespace and one nested in it both declare is
+/// refused in both with that reason.
+#[test]
+fn test_name_nested_anonymous_namespaces_declare_is_refused() {
+    let hdr = indoc! {"
+        namespace n {
+            namespace {
+                struct T { int a; };
+                namespace { struct T { int b; }; }
+            }
+            inline int other() { return 5; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::n::other(), c_int(5));
+        },
+        quote! {
+            generate_ns!("n")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "Anonymous namespaces hoisted into this scope declare this name more than once: `n::(anonymous namespace)::T`, `n::(anonymous namespace)::(anonymous namespace)::T`."
+                    .to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
