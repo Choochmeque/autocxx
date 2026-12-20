@@ -8,7 +8,8 @@
 
 //! Why a declaration was not bound, and what the user is told about it.
 
-use super::convert_error::ErrorContext;
+use super::api::ApiName;
+use super::convert_error::{ErrorContext, ErrorContextType};
 use autocxx_parser::{CALLBACK, DERIVE, ENUM_STYLE, MOVABLE, RETURNS_BORROW_FROM, SMART_POINTER};
 use std::fmt::Display;
 use syn::{ForeignItem, Ident, Item};
@@ -65,6 +66,24 @@ pub fn stub_doc(reason: &impl Display) -> String {
 #[must_use]
 pub fn cpp_name_doc(cpp_name: &str, why: &str) -> String {
     format!(" C++: `{cpp_name}`, {why}.")
+}
+
+/// The doc line naming the C++ declaration an item's stub stands for, where
+/// the stub's name is not that declaration's.
+#[must_use]
+pub fn stub_cpp_name_doc(name: &ApiName, stub: &ErrorContextType) -> Option<String> {
+    let (ErrorContextType::Item(id) | ErrorContextType::SanitizedItem { display: id, .. }) = stub
+    else {
+        return None;
+    };
+    // Only a C++ name bindgen reported: one rebuilt from a Rust name can be
+    // wrong.
+    let cpp_name = name
+        .nested_cpp_spelling()
+        .or_else(|| name.renamed_cpp_spelling())?;
+    let id = id.to_string();
+    let renamed = cpp_name.rsplit("::").next().is_some_and(|last| last != id);
+    renamed.then(|| cpp_name_doc(&cpp_name, &format!("noted as `{id}`")))
 }
 
 /// Kinds of declaration bindgen drops before autocxx sees them, so that no
