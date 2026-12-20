@@ -1244,27 +1244,32 @@ fn confirm_subclass_names_free<P: AnalysisPhase<SubclassAnalysis = SubclassAnaly
         let root = name.0.name.get_namespace();
         let super_ns = superclass.get_namespace();
         let sync = config.is_sync_subclass(&name.id().to_string());
+        // Generated only where a method has a superclass implementation to
+        // call.
+        let has_supers = apis.iter().any(|api| {
+            matches!(api, Api::SubclassTraitItem { details, .. }
+                if details.receiver == *superclass && details.has_super_helper)
+        });
         // The plain traits are generated beside the `sync` ones.
         let traits = [false]
             .into_iter()
             .chain(sync.then_some(true))
             .flat_map(|sync| {
-                [
-                    (
-                        "methods trait",
-                        super_ns,
-                        SubclassName::methods_trait_name(superclass, sync)
-                            .get_final_item()
-                            .to_string(),
-                    ),
-                    (
-                        "supers trait",
-                        super_ns,
-                        SubclassName::supers_trait_name(superclass, sync)
-                            .get_final_item()
-                            .to_string(),
-                    ),
-                ]
+                let methods = (
+                    "methods trait",
+                    super_ns,
+                    SubclassName::methods_trait_name(superclass, sync)
+                        .get_final_item()
+                        .to_string(),
+                );
+                let supers = (
+                    "supers trait",
+                    super_ns,
+                    SubclassName::supers_trait_name(superclass, sync)
+                        .get_final_item()
+                        .to_string(),
+                );
+                std::iter::once(methods).chain(has_supers.then_some(supers))
             });
         let mut needed = vec![
             (
