@@ -4075,8 +4075,8 @@ impl<'a> CppCodeGenerator<'a> {
         }
         // In future, for each superclass..
         let super_name = superclass.get_final_item();
-        let as_super = generated_names::subclass_as(super_name, "");
-        let as_super_mut = generated_names::subclass_as(super_name, "_mut");
+        let as_super = &analysis.upcasts.as_ref;
+        let as_super_mut = &analysis.upcasts.as_mut;
         method_decls.push(format!(
             "const {super_name}& {as_super}() const {{ return *this; }}",
         ));

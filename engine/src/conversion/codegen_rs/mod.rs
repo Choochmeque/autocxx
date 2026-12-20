@@ -2253,12 +2253,7 @@ impl<'a> RsCodeGenerator<'a> {
             Api::Subclass {
                 name,
                 superclass,
-                analysis:
-                    SubclassAnalysis {
-                        superclass_destructor_visibility,
-                        superclass_destructor_virtual,
-                        ..
-                    },
+                analysis,
             } => {
                 let methods = associated_methods.get(&superclass).map(|c| &c.methods);
                 // A subclass with no synthesized constructor at all - nothing
@@ -2268,14 +2263,7 @@ impl<'a> RsCodeGenerator<'a> {
                     .get(&name.0.name)
                     .copied()
                     .unwrap_or(PeerConstructorImpl::LeftToAuthor);
-                self.generate_subclass(
-                    &name,
-                    &superclass,
-                    superclass_destructor_visibility,
-                    superclass_destructor_virtual,
-                    methods,
-                    peer_constructor,
-                )
+                self.generate_subclass(&name, &superclass, &analysis, methods, peer_constructor)
             }
             Api::ExternCppType {
                 details: ExternCppType { rust_path, opaque },
@@ -2300,8 +2288,7 @@ impl<'a> RsCodeGenerator<'a> {
         &self,
         sub: &SubclassName,
         superclass: &QualifiedName,
-        superclass_destructor_visibility: Option<CppVisibility>,
-        superclass_destructor_virtual: bool,
+        analysis: &SubclassAnalysis,
         methods: Option<&Vec<SuperclassMethod>>,
         peer_constructor: PeerConstructorImpl,
     ) -> RsCodegenResult {
@@ -2477,11 +2464,11 @@ impl<'a> RsCodeGenerator<'a> {
         }
 
         // Once for each superclass, in future...
-        let as_id = make_ident(generated_names::subclass_as(super_name, ""));
+        let as_id = make_ident(&analysis.upcasts.as_ref);
         extern_c_mod_items.push(parse_quote! {
             fn #as_id(self: &#cpp_id) -> &#super_cxxxbridge_id;
         });
-        let as_mut_id = make_ident(generated_names::subclass_as(super_name, "_mut"));
+        let as_mut_id = make_ident(&analysis.upcasts.as_mut);
         extern_c_mod_items.push(parse_quote! {
             fn #as_mut_id(self: Pin<&mut #cpp_id>) -> Pin<&mut #super_cxxxbridge_id>;
         });
@@ -2509,9 +2496,9 @@ impl<'a> RsCodeGenerator<'a> {
         // `delete`ing it through a superclass pointer whose destructor is not
         // virtual runs the wrong one. The C++ side agrees; see
         // `CppCodeGenerator::generate_subclass`.
-        if superclass_destructor_virtual
+        if analysis.superclass_destructor_virtual
             && matches!(
-                superclass_destructor_visibility,
+                analysis.superclass_destructor_visibility,
                 Some(CppVisibility::Public)
             )
         {

@@ -492,6 +492,17 @@ pub struct SubclassAnalysis {
     /// no Rust subclass may override and which the superclass implements, by
     /// Rust name, each with why. Pure virtual ones refuse the subclass instead.
     pub(crate) virtuals_not_overridable: Vec<(String, ConvertErrorFromCpp)>,
+    /// The peer's upcasts to the superclass.
+    pub(crate) upcasts: PeerUpcasts,
+}
+
+/// The names of a peer's upcasts to its superclass, `As_<superclass>` and
+/// `As_<superclass>_mut`, each numbered past the names of virtual methods,
+/// which the peer declares to override them.
+#[derive(Clone, std::fmt::Debug)]
+pub struct PeerUpcasts {
+    pub as_ref: String,
+    pub as_mut: String,
 }
 
 /// A generated override of a pure virtual method.
@@ -1556,6 +1567,21 @@ impl<'a> FnAnalyzer<'a> {
     /// been converted, and that happens long after this. Erring wide only ever
     /// costs an unrelated helper an extra `autocxx` in a name nobody was going
     /// to collide with; erring narrow would let a real collision through.
+    /// The names of a peer's upcasts to `superclass`: see [`PeerUpcasts`].
+    fn peer_upcasts(&self, superclass: &QualifiedName) -> PeerUpcasts {
+        let free = |stem: String| {
+            name_index::first_free(&stem, 0, |candidate| {
+                self.cpp_names_taken_on_peer_classes.contains(candidate)
+            })
+            .0
+        };
+        let super_name = superclass.get_final_item();
+        PeerUpcasts {
+            as_ref: free(generated_names::subclass_as(super_name, "")),
+            as_mut: free(generated_names::subclass_as(super_name, "_mut")),
+        }
+    }
+
     fn build_virtual_method_cpp_names(apis: &ApiVec<PodPhase>) -> HashSet<String> {
         apis.iter()
             .filter_map(|api| match api {
@@ -2572,6 +2598,7 @@ impl<'a> FnAnalyzer<'a> {
                             .get(&superclass)
                             .cloned()
                             .unwrap_or_default(),
+                        upcasts: self.peer_upcasts(&superclass),
                     },
                     superclass,
                 })))
