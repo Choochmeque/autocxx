@@ -535,16 +535,6 @@ impl<'a> TypeConverter<'a> {
     where
         A::TypedefAnalysis: TypedefTarget,
     {
-        // A root typedef keeps out of the way of the instantiations as
-        // before: one C++ names as autocxx would name its own target is
-        // refused as recursive.
-        let root_typedefs: HashSet<String> = apis
-            .iter()
-            .filter(|api| matches!(api, Api::Typedef { .. }))
-            .map(Api::name)
-            .filter(|name| name.get_namespace().is_empty())
-            .map(|name| name.get_final_item().to_string())
-            .collect();
         let mut me = Self {
             types_found: find_types(apis),
             typedefs: Self::find_typedefs(apis),
@@ -607,7 +597,7 @@ impl<'a> TypeConverter<'a> {
             directive_identities: HashMap::new(),
             root_items: names
                 .given(&Scope::Items(Namespace::new()))
-                .filter(|(name, entry)| entry.kind != Kind::Note && !root_typedefs.contains(*name))
+                .filter(|(_, entry)| entry.kind != Kind::Note)
                 .map(|(name, _)| name.to_string())
                 .collect(),
         };

@@ -965,3 +965,74 @@ fn test_class_spelled_as_an_instantiation_is_named() {
         None,
     );
 }
+
+/// A typedef C++ names as autocxx would name its own target instantiation
+/// keeps its name, and the instantiation is named otherwise.
+#[test]
+fn test_typedef_named_as_its_instantiation_is_named() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        template<typename T> struct Crate { T t; };
+        using Crate_uint32_t_AutocxxConcrete = Crate<uint32_t>;
+        inline std::unique_ptr<Crate_uint32_t_AutocxxConcrete> make() {
+            return std::make_unique<Crate_uint32_t_AutocxxConcrete>(Crate<uint32_t>{3});
+        }
+        inline uint32_t read(const Crate_uint32_t_AutocxxConcrete& c) { return c.t; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let made = ffi::make();
+            let made: &ffi::Crate_uint32_t_AutocxxConcrete = made.as_ref().expect("a crate");
+            assert_eq!(ffi::read(made), 3);
+        },
+        quote! {
+            generate!("make")
+            generate!("read")
+            generate!("Crate_uint32_t_AutocxxConcrete")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A typedef of another type, named as autocxx would name an instantiation,
+/// keeps its name, and the instantiation is named otherwise.
+#[test]
+fn test_typedef_spelled_as_an_instantiation_is_named() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        template<typename T> struct Crate { T t; };
+        using Crate_uint32_t_AutocxxConcrete = uint16_t;
+        inline std::unique_ptr<Crate<uint32_t>> make() {
+            return std::make_unique<Crate<uint32_t>>(Crate<uint32_t>{3});
+        }
+        inline uint32_t read(const Crate<uint32_t>& c) { return c.t; }
+        inline Crate_uint32_t_AutocxxConcrete narrow(uint32_t x) {
+            return static_cast<Crate_uint32_t_AutocxxConcrete>(x);
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let made = ffi::make();
+            assert_eq!(ffi::read(made.as_ref().expect("a crate")), 3);
+            let narrowed: ffi::Crate_uint32_t_AutocxxConcrete = ffi::narrow(4);
+            assert_eq!(narrowed, 4u16);
+        },
+        quote! {
+            generate!("make")
+            generate!("read")
+            generate!("narrow")
+            generate!("Crate_uint32_t_AutocxxConcrete")
+        },
+        None,
+        None,
+        None,
+    );
+}
