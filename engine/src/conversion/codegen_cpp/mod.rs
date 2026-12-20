@@ -3207,7 +3207,7 @@ impl<'a> CppCodeGenerator<'a> {
                 } else {
                     format!(
                         "{}({field_assignments}), ",
-                        self.original_name_map.respelled(superclass_name).cpp()
+                        self.original_name_map.cpp_name(superclass_name).cpp()
                     )
                 };
                 format!(
@@ -4244,17 +4244,17 @@ impl<'a> CppCodeGenerator<'a> {
             }
         }
         // In future, for each superclass..
+        let peer_cpp = self.original_name_map.respelled(&subclass.cpp()).cpp();
         let super_name = superclass.get_final_item();
+        let super_cpp = self.original_name_map.cpp_name(superclass).cpp();
         let as_super = &analysis.upcasts.as_ref;
         let as_super_mut = &analysis.upcasts.as_mut;
         method_decls.push(format!(
-            "const {super_name}& {as_super}() const {{ return *this; }}",
+            "const {super_cpp}& {as_super}() const {{ return *this; }}",
         ));
-        method_decls.push(format!(
-            "{super_name}& {as_super_mut}() {{ return *this; }}"
-        ));
+        method_decls.push(format!("{super_cpp}& {as_super_mut}() {{ return *this; }}"));
         if analysis.superclass_assignment_using {
-            method_decls.push(format!("using {super_name}::operator=;"));
+            method_decls.push(format!("using {super_cpp}::operator=;"));
         }
         // The destructor C++ would declare implicitly has the default
         // convention, which an override of one declared with another may not.
@@ -4286,11 +4286,11 @@ impl<'a> CppCodeGenerator<'a> {
             )
         {
             let unique_ptr = CppName::std("unique_ptr").cpp();
-            let superclass_cpp = self.original_name_map.respelled(superclass).cpp();
+            let superclass_cpp = self.original_name_map.cpp_name(superclass).cpp();
             self.additional_functions.push(ExtraCpp {
                 declaration: Some(format!(
                     "inline {unique_ptr}<{superclass_cpp}> {}({unique_ptr}<{}> u) {{ return {unique_ptr}<{superclass_cpp}>(u.release()); }}",
-                    generated_names::subclass_as_unique_ptr(&subclass.cpp().to_string(), super_name).0, subclass.cpp(),
+                    generated_names::subclass_as_unique_ptr(&subclass.cpp().to_string(), super_name).0, peer_cpp,
                     )),
                     ..Default::default()
             });
@@ -4329,11 +4329,11 @@ impl<'a> CppCodeGenerator<'a> {
         };
         self.additional_functions.push(ExtraCpp {
             type_definition: Some(format!(
-                "class {}{} : public {}\n{{\npublic:\n{}\n{}\nvoid {}() const;\nprivate:{}<{}> obs;\nvoid really_remove_ownership();\n\n}};",
+                "class {}{} : public {}\n{{\npublic:\n{}\n{}\nvoid {}() const;\nprivate:\n{}<{}> obs;\nvoid really_remove_ownership();\n\n}};",
                 subclass.cpp(),
                 final_kw,
                 self.original_name_map
-                    .respelled(superclass)
+                    .cpp_name(superclass)
                     .cpp(),
                 constructor_decls.join("\n"),
                 method_decls.join("\n"),
@@ -4367,7 +4367,7 @@ impl<'a> CppCodeGenerator<'a> {
             // `autocxx::subclass::CppSubclassRustPeerHolderSync::release_ownership`.
             definition: Some(if self.config.is_sync_subclass(&subclass.id().to_string()) {
                 format!(
-                    "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` is never written: other threads may be reading it. Releasing\n// `owning` can destroy this object, so no statement follows it.\nconst ::rust::Box<{holder}> owning = {remove}(static_cast<const {holder}&>(*obs));\n}}\n",
+                    "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer_cpp}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` is never written: other threads may be reading it. Releasing\n// `owning` can destroy this object, so no statement follows it.\nconst ::rust::Box<{holder}> owning = {remove}(static_cast<const {holder}&>(*obs));\n}}\n",
                     peer = subclass.cpp(),
                     cpp_remove = subclass.cpp_remove_ownership(),
                     remove = CppName::global(&subclass.remove_ownership().to_string()).cpp(),
@@ -4375,7 +4375,7 @@ impl<'a> CppCodeGenerator<'a> {
                 )
             } else {
                 format!(
-                    "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` must be valid whenever Rust code can run. Releasing `owning` - the\n// first of these to be destroyed - can destroy this object, so no statement\n// follows it.\n::rust::Box<{holder}> replacement = {remove}(static_cast<const {holder}&>(*obs));\nconst ::rust::Box<{holder}> owning = ::std::move(obs);\nobs = ::std::move(replacement);\n}}\n",
+                    "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer_cpp}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` must be valid whenever Rust code can run. Releasing `owning` - the\n// first of these to be destroyed - can destroy this object, so no statement\n// follows it.\n::rust::Box<{holder}> replacement = {remove}(static_cast<const {holder}&>(*obs));\nconst ::rust::Box<{holder}> owning = ::std::move(obs);\nobs = ::std::move(replacement);\n}}\n",
                     peer = subclass.cpp(),
                     cpp_remove = subclass.cpp_remove_ownership(),
                     remove = CppName::global(&subclass.remove_ownership().to_string()).cpp(),
