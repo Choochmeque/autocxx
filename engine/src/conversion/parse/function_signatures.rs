@@ -171,6 +171,19 @@ impl FunctionPointerFacts {
     }
 }
 
+/// Whether `reason` is how a `std::function` itself is refused, which
+/// depends on how its standard library spells it: an opaque blob where the
+/// library hides it behind reserved names (libc++, libstdc++), or refused by
+/// name where bindgen keeps it as a named class (MSVC's library). Which one
+/// it is says nothing more: [`FunctionSignature::is_closure_target`] decides
+/// that a typedef names a `std::function`.
+const fn is_std_function_refusal(reason: &ConvertErrorFromCpp) -> bool {
+    matches!(
+        reason,
+        ConvertErrorFromCpp::BindgenOpaqueBlob(_) | ConvertErrorFromCpp::UnsupportedStdFunction
+    )
+}
+
 impl FunctionSignature {
     /// Whether this instantiation is one a Rust closure can stand in for:
     /// `std::function`, and no other template over a function type.
@@ -509,18 +522,16 @@ impl FunctionSignatures {
                     forward_declaration: true,
                     reason: Some(reason),
                 } => {
-                    let adopted = matches!(
-                        *reason.reason,
-                        ConvertErrorFromCpp::BindgenOpaqueBlob(_)
-                            | ConvertErrorFromCpp::UnsupportedStdFunction
-                    )
-                    .then(|| self.at_typedef(name.name.get_namespace(), name.name.get_final_item()))
-                    .flatten()
-                    .filter(|signature| {
-                        signature
-                            .identity()
-                            .is_some_and(|identity| taken.insert(identity))
-                    });
+                    let adopted = is_std_function_refusal(&reason.reason)
+                        .then(|| {
+                            self.at_typedef(name.name.get_namespace(), name.name.get_final_item())
+                        })
+                        .flatten()
+                        .filter(|signature| {
+                            signature
+                                .identity()
+                                .is_some_and(|identity| taken.insert(identity))
+                        });
                     match adopted {
                         Some(signature) => {
                             named.push((name.name.clone(), signature.clone()));
@@ -568,11 +579,7 @@ impl FunctionSignatures {
                 forward_declaration: true,
                 reason: Some(reason),
             } if name.cpp_name().is_nested()
-                && matches!(
-                    *reason.reason,
-                    ConvertErrorFromCpp::BindgenOpaqueBlob(_)
-                        | ConvertErrorFromCpp::UnsupportedStdFunction
-                )
+                && is_std_function_refusal(&reason.reason)
                 && is_function(&name.name)
                 && out_of_reach(&name.name) =>
             {

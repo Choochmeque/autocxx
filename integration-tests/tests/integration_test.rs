@@ -67271,6 +67271,42 @@ fn test_function_value_unsupported_shapes_are_refused() {
     }
 }
 
+/// A `std::function` passed or returned by non-const or rvalue reference is
+/// refused as a `std::function` whichever shape its standard library gives
+/// it: a blob of bytes on libc++ and libstdc++, a named class on MSVC's.
+#[test]
+fn test_std_function_by_reference_is_refused_as_std_function() {
+    let hdr = indoc! {"
+        #include <functional>
+        #include <utility>
+        inline void by_mutable_reference(std::function<void()>& f) { (void)f; }
+        inline void by_rvalue(std::function<void()>&& f) { (void)f; }
+        inline std::function<void(int)>& mutable_return() {
+            static std::function<void(int)> f;
+            return f;
+        }
+        inline std::function<void(int)>&& rvalue_return() {
+            static std::function<void(int)> f;
+            return std::move(f);
+        }
+    "};
+    for function in [
+        "by_mutable_reference",
+        "by_rvalue",
+        "mutable_return",
+        "rvalue_return",
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(&[function], &[], None),
+            None,
+            &["UnsupportedStdFunction"],
+        );
+    }
+}
+
 #[test]
 fn test_std_function_parameter_says_what_went_wrong() {
     // What autocxx used to report was whichever of bindgen's limits the type

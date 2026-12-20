@@ -9010,19 +9010,23 @@ impl<'a> FnAnalyzer<'a> {
         ) else {
             return converted;
         };
-        // Returned any other way, a `std::function` is refused. bindgen names
-        // MSVC's, which converts, so it is refused by name here as it is
-        // wherever else that library's one is met.
-        if !matches!(
-            function_type.passing,
-            Passing::Value | Passing::ConstReference
-        ) {
-            return match converted {
-                Ok(analysis) if analysis.deps.iter().any(is_std_function) => {
-                    Err(ConvertErrorFromCpp::UnsupportedStdFunction)
-                }
-                other => other,
-            };
+        // Returned any other way, a `std::function` is refused: by reference
+        // alike whichever shape the standard library gives it, behind a
+        // pointer by name where bindgen names it (MSVC's library), which
+        // converts.
+        match function_type.passing {
+            Passing::Value | Passing::ConstReference => {}
+            Passing::MutableReference | Passing::RValueReference => {
+                return Err(ConvertErrorFromCpp::UnsupportedStdFunction);
+            }
+            Passing::Other => {
+                return match converted {
+                    Ok(analysis) if analysis.deps.iter().any(is_std_function) => {
+                        Err(ConvertErrorFromCpp::UnsupportedStdFunction)
+                    }
+                    other => other,
+                };
+            }
         }
         // As for a parameter: a return bound some other way before keeps that
         // binding.
