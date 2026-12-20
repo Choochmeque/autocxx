@@ -19,7 +19,7 @@ use crate::{
         name_index::NameIndex,
         ConvertErrorFromCpp,
     },
-    types::{validate_ident_ok_for_cxx, InvalidIdentError, NamespaceSpellings},
+    types::{validate_ident_ok_for_cxx, InvalidIdentError, Namespace, NamespaceSpellings},
 };
 
 use super::bridge_type_names::{declares_bridge_type, fixed_bridge_names, BridgeTypeNames};
@@ -40,7 +40,35 @@ pub fn check_names(
     // currently it seems better to do it here to ensure we respect
     // the output of any such changes.
     let mut intermediate = ApiVec::new();
-    convert_item_apis(apis, &mut intermediate, |api| match api {
+    convert_item_apis(apis, &mut intermediate, |api| {
+        refuse_namespaces_reserved_for_bindings(api.name().get_namespace())?;
+        check_item_name(api, utilities)
+    });
+    finish_check_names(intermediate, names)
+}
+
+/// Refuses an item in a namespace whose Rust module would meet one of those
+/// the bindings are built from.
+fn refuse_namespaces_reserved_for_bindings(ns: &Namespace) -> Result<(), ConvertErrorFromCpp> {
+    for (depth, segment) in ns.iter().enumerate() {
+        if segment == "bindgen"
+            || segment == "output"
+            || segment.starts_with("cxxbridge")
+            || (depth == 0 && segment == "root")
+        {
+            return Err(ConvertErrorFromCpp::InvalidIdent(
+                InvalidIdentError::NamespaceReservedForBindings(segment.to_string()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_item_name(
+    api: Api<FnPhase>,
+    utilities: bool,
+) -> Result<Box<dyn Iterator<Item = Api<FnPhase>>>, ConvertErrorFromCpp> {
+    match api {
         Api::Typedef { ref name, .. }
         | Api::ForwardDeclaration { ref name, .. }
         | Api::OpaqueTypedef { ref name, .. }
@@ -93,8 +121,14 @@ pub fn check_names(
         | Api::SubclassTraitItem { .. }
         | Api::ExternCppType { .. }
         | Api::IgnoredItem { .. } => Ok(Box::new(std::iter::once(api))),
-    });
+    }
+}
 
+/// The part of [`check_names`] after each item's own name is checked.
+fn finish_check_names(
+    intermediate: ApiVec<FnPhase>,
+    names: &mut NameIndex,
+) -> (ApiVec<FnPhase>, BridgeTypeNames) {
     // Give each type its own name within the bridge mod, which has a flat
     // namespace - see google/autocxx#486.
     let (bridge_type_names, unnameable) = BridgeTypeNames::new(&intermediate, names);
