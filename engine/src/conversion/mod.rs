@@ -36,7 +36,7 @@ pub use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::ClassKey;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use analysis::fun::{BuildFacts, CallbackFacts, FnAnalyzer, Naming, OverrideInheritedGrant};
-pub use api::ConversionTarget;
+pub use api::{ConversionTarget, FunctionFacts, ObjectParameter, SpecialName};
 use autocxx_parser::{
     name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, MOVABLE,
     RETURNS_BORROW_FROM,
@@ -51,6 +51,7 @@ use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
 use name_index::NameIndex;
 pub use parse::escaped_variable_spelling;
+pub use parse::CppRefQualifier;
 use syn::{Item, ItemMod};
 
 use crate::layout_rules::LayoutRules;

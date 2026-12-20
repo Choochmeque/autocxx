@@ -69,15 +69,15 @@ impl Signature {
     ) -> Self {
         Self {
             conversion_to: fun
-                .conversion_target
-                .as_ref()
+                .facts
+                .conversion_target()
                 .map(|target| target.canonical.clone()),
             // bindgen names a call operator `operator_call`, and a comparison
             // operator `operator_eq` and the like, which a member may be
             // called too.
-            name: if fun.is_call_operator {
+            name: if fun.facts.is_call_operator() {
                 CppEffectiveName::of_call_operator()
-            } else if let Some(operator) = fun.operator {
+            } else if let Some(operator) = fun.facts.operator() {
                 CppEffectiveName::of_operator(operator)
             } else {
                 name.cpp_name()
@@ -619,17 +619,17 @@ pub fn mark_types_abstract(
                         ..
                     },
                 ..
-            } if fun.virtualness.is_some() => {
-                if matches!(fun.virtualness, Some(Virtualness::PureVirtual)) {
+            } if fun.facts.virtualness.is_some() => {
+                if matches!(fun.facts.virtualness, Some(Virtualness::PureVirtual)) {
                     pure_virtual_destructors.insert(self_ty_name.clone());
                 }
                 virtual_destructors.insert(self_ty_name.clone());
                 // A deleted one leaves the peer nothing to declare.
-                if !fun.calling_convention.is_default()
-                    && !matches!(fun.is_deleted, Some(Explicitness::Deleted))
+                if !fun.facts.calling_convention.is_default()
+                    && !matches!(fun.facts.is_deleted, Some(Explicitness::Deleted))
                 {
                     virtual_destructor_conventions
-                        .insert(self_ty_name.clone(), fun.calling_convention.clone());
+                        .insert(self_ty_name.clone(), fun.facts.calling_convention.clone());
                 }
             }
             _ => {}
@@ -1015,8 +1015,10 @@ pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
             // is a method only so that it counts toward the class being
             // abstract. It gets no note, nothing generated outside the class
             // being able to name it.
-            if (fun.conversion_target.is_some() || fun.is_call_operator || fun.operator.is_some())
-                && !matches!(fun.cpp_vis, CppVisibility::Public)
+            if (fun.facts.conversion_target().is_some()
+                || fun.facts.is_call_operator()
+                || fun.facts.operator().is_some())
+                && !matches!(fun.facts.cpp_vis, CppVisibility::Public)
                 && analysis.ignore_reason.is_err()
             {
                 return Ok(Box::new(std::iter::empty()));
@@ -1024,7 +1026,7 @@ pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
             // A conversion operator's note says what it converts to, which
             // nothing else in it does: bindgen names every one alike.
             if let (Some(target), Err(ConvertErrorWithContext(err, _))) =
-                (&fun.conversion_target, &mut analysis.ignore_reason)
+                (fun.facts.conversion_target(), &mut analysis.ignore_reason)
             {
                 *err = ConvertErrorFromCpp::ConversionOperatorNotBound {
                     target: target.written.clone(),
@@ -1034,14 +1036,14 @@ pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
             // A call operator's note says it is one: bindgen names it
             // `operator_call`.
             if let (true, Err(ConvertErrorWithContext(err, _))) =
-                (fun.is_call_operator, &mut analysis.ignore_reason)
+                (fun.facts.is_call_operator(), &mut analysis.ignore_reason)
             {
                 *err = ConvertErrorFromCpp::CallOperatorNotBound(Box::new(err.clone()));
             }
             // So does a comparison operator's, which bindgen names for its
             // comparison; one withheld for its name says so already.
             if let (Some(operator), Err(ConvertErrorWithContext(err, _))) =
-                (fun.operator, &mut analysis.ignore_reason)
+                (fun.facts.operator(), &mut analysis.ignore_reason)
             {
                 if !matches!(
                     err,

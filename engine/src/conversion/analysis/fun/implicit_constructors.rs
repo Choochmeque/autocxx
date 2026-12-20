@@ -1738,7 +1738,7 @@ pub(super) fn discard_deleted_defaulted_members(
     apis.into_iter()
         .map(|mut api| {
             if let Api::Function { fun, analysis, .. } = &mut api {
-                if !matches!(fun.is_deleted, Some(Explicitness::Defaulted))
+                if !matches!(fun.facts.is_deleted, Some(Explicitness::Defaulted))
                     || analysis.ignore_reason.is_err()
                 {
                     return api;
@@ -1770,7 +1770,11 @@ pub(super) fn discard_deleted_defaulted_members(
                         impl_for,
                         method_kind: MethodKind::Constructor { is_default: false },
                         ..
-                    } if matches!(fun.special_member, Some(SpecialMemberKind::CopyConstructor)) => {
+                    } if matches!(
+                        fun.facts.special_member,
+                        Some(SpecialMemberKind::CopyConstructor)
+                    ) =>
+                    {
                         (
                             all_items_found.get(impl_for).map(|i| {
                                 (
@@ -1885,8 +1889,8 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                         merge(
                             name.name.clone(),
                             kind,
-                            operator.explicitness,
-                            operator.visibility,
+                            operator.facts.is_deleted,
+                            operator.facts.cpp_vis,
                             false,
                         );
                     }
@@ -1927,7 +1931,10 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                     // class whose only copy constructor is `T(T&)` gets
                     // neither an implicit `T(const T&)` nor an implicit
                     // `T(T&&)`.
-                    if matches!(fun.special_member, Some(SpecialMemberKind::CopyConstructor)) {
+                    if matches!(
+                        fun.facts.special_member,
+                        Some(SpecialMemberKind::CopyConstructor)
+                    ) {
                         Some(ExplicitKind::NonConstCopyConstructor)
                     } else {
                         Some(ExplicitKind::OtherConstructor)
@@ -1939,9 +1946,9 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 merge(
                     impl_for.clone(),
                     explicit_kind,
-                    fun.is_deleted,
-                    fun.cpp_vis,
-                    fun.deprecation.is_some(),
+                    fun.facts.is_deleted,
+                    fun.facts.cpp_vis,
+                    fun.facts.deprecation.is_some(),
                 );
             }),
             Api::Function {
@@ -1990,9 +1997,9 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 merge(
                     impl_for.clone(),
                     explicit_kind,
-                    fun.is_deleted,
-                    fun.cpp_vis,
-                    fun.deprecation.is_some(),
+                    fun.facts.is_deleted,
+                    fun.facts.cpp_vis,
+                    fun.facts.deprecation.is_some(),
                 );
             }),
             _ => (),

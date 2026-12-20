@@ -230,7 +230,7 @@ fn overload<'a>(
         FnKind::TraitMethod { .. } => return None,
     };
     // Its object is a parameter bindgen reports like any other.
-    if fun.explicit_object {
+    if fun.facts.object.explicit_object {
         return None;
     }
     let calls_into = match analysis.cpp_wrapper.as_ref().map(|w| &w.payload) {
@@ -244,14 +244,14 @@ fn overload<'a>(
     let has_object = analysis.param_details.iter().any(|p| p.self_type.is_some());
     let receiver = if cpp_name.is_some() && has_object {
         Receiver::Instance {
-            rvalue_only: matches!(fun.ref_qualifier, CppRefQualifier::RValue),
+            rvalue_only: matches!(fun.facts.object.ref_qualifier, CppRefQualifier::RValue),
             qualifiers: (
                 analysis
                     .param_details
                     .iter()
                     .find_map(|p| p.self_type.as_ref().map(|(_, mutability)| *mutability)),
-                fun.is_volatile,
-                fun.ref_qualifier,
+                fun.facts.object.is_volatile,
+                fun.facts.object.ref_qualifier,
             ),
         }
     } else {
@@ -281,7 +281,7 @@ fn overload<'a>(
         calls_into,
         receiver,
         params,
-        defaulted: fun.defaulted_parameters,
+        defaulted: fun.facts.defaulted_parameters,
         rust_name: &analysis.rust_name,
     })
 }
@@ -643,14 +643,13 @@ pub fn refuse_ambiguous_overloads(
         .iter()
         .filter_map(|api| match api {
             Api::Function { fun, analysis, .. }
-                if matches!(fun.special_member, Some(SpecialMemberKind::MoveConstructor))
-                    && analysis.param_details.iter().any(|p| {
-                        p.self_type.is_none()
-                            && matches!(
-                                p.passing,
-                                ParamPassing::Reference(_, ReferenceKind::RValue)
-                            )
-                    }) =>
+                if matches!(
+                    fun.facts.special_member,
+                    Some(SpecialMemberKind::MoveConstructor)
+                ) && analysis.param_details.iter().any(|p| {
+                    p.self_type.is_none()
+                        && matches!(p.passing, ParamPassing::Reference(_, ReferenceKind::RValue))
+                }) =>
             {
                 match &analysis.kind {
                     FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => {

@@ -1808,15 +1808,7 @@ pub struct DeclaredAssignmentOperator {
     /// The receiver, then the parameters, as bindgen wrote them.
     pub(crate) inputs: Punctuated<FnArg, Comma>,
     pub(crate) output: ReturnType,
-    pub(crate) explicitness: Option<Explicitness>,
-    pub(crate) visibility: CppVisibility,
-    pub(crate) is_virtual: bool,
-    pub(crate) ref_qualifier: CppRefQualifier,
-    pub(crate) is_consteval: bool,
-    pub(crate) is_volatile: bool,
-    pub(crate) exception_specification: ExceptionSpecification,
-    pub(crate) explicit_object: bool,
-    pub(crate) calling_convention: CallingConvention,
+    pub(crate) facts: FunctionFacts,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2022,13 +2014,6 @@ pub struct FuncToConvert {
     pub(crate) variadic: bool,
     pub(crate) output: ReturnType,
     pub(crate) vis: Visibility,
-    pub(crate) virtualness: Option<Virtualness>,
-    pub(crate) cpp_vis: CppVisibility,
-    pub(crate) special_member: Option<SpecialMemberKind>,
-    /// What C++ says this is: a constructor, a destructor, a static method or
-    /// an ordinary one. `None` for a free function, which has no method kind,
-    /// and for a function autocxx synthesized, which bindgen never saw.
-    pub(crate) method_kind: Option<CppMethodKind>,
     pub(crate) original_name: Option<CppOriginalName>,
     /// Used for static functions only. For all other functons,
     /// this is figured out from the receiver type in the inputs.
@@ -2042,60 +2027,11 @@ pub struct FuncToConvert {
     /// If Some, this function didn't really exist in the original
     /// C++ and instead we're synthesizing it.
     pub(crate) synthetic_cpp: Option<(CppFunctionBody, CppFunctionKind)>,
-    /// =delete or =default
-    pub(crate) is_deleted: Option<Explicitness>,
-    /// What C++ marked this function `[[deprecated]]` with, where it did.
-    /// `None` for a function autocxx synthesized, which C++ never declared.
-    pub(crate) deprecation: Option<Deprecation>,
-    /// Whether this is a `void foo() &` or `void foo() &&` method. Recovered
-    /// from the mangled name, because bindgen doesn't tell us; see
-    /// [`crate::conversion::parse::CppRefQualifier`]. Always
-    /// [`CppRefQualifier::None`] for functions we synthesize ourselves.
-    pub(crate) ref_qualifier: CppRefQualifier,
-    /// The exception specification C++ declared this function with.
-    /// [`ExceptionSpecification::None`] for a function we synthesize
-    /// ourselves, which C++ never declared at all.
-    pub(crate) exception_specification: ExceptionSpecification,
-    /// Whether C++ declared this a C++23 explicit object member function,
-    /// whose first parameter after bindgen's `this` is the object parameter.
-    /// Always `false` for a function we synthesize ourselves.
-    pub(crate) explicit_object: bool,
-    /// Whether C++ declared this function `consteval`. Always `false` for a
-    /// function we synthesize ourselves.
-    pub(crate) is_consteval: bool,
-    /// Whether C++ declared this member function `volatile`, which its `this`
-    /// argument does not say. Always `false` for a function we synthesize
-    /// ourselves.
-    pub(crate) is_volatile: bool,
-    /// Whether C++ declared this member function `final`, which no override
-    /// may override. Always `false` for a function we synthesize ourselves.
-    pub(crate) is_final: bool,
-    /// For a conversion function, what it converts to. bindgen names every
-    /// conversion function alike, so this is what tells one from another.
-    /// `None` for every other function.
-    pub(crate) conversion_target: Option<ConversionTarget>,
-    /// Whether this is a call operator, which bindgen names `operator_call`
-    /// for want of an identifier to name it by.
-    pub(crate) is_call_operator: bool,
-    /// For a comparison operator or another overloaded operator bindgen
-    /// generated under a reserved name, which operator it is: bindgen names
-    /// each for its operator, which C++ may name a function too. A non-member
-    /// one is a method of the class one of its operands is by the time
-    /// functions are analyzed. `None` for every other function.
-    pub(crate) operator: Option<CppOperator>,
-    /// The calling convention it is declared with. Only one with the default
-    /// convention for its kind fits a pointer declared with none.
-    pub(crate) calling_convention: CallingConvention,
-    /// How many of its parameters, counting back from the last, have a
-    /// default argument.
-    pub(crate) defaulted_parameters: usize,
     /// For a form leaving out arguments C++ has defaults for, the Rust name of
     /// the full function.
     pub(crate) omitted_argument_form_of: Option<String>,
-    /// The name C++ declares each of `inputs` with, `None` for one it leaves
-    /// unnamed; empty where bindgen reported none, as for a function autocxx
-    /// made. `inputs` holds the names bindgen made fit for Rust.
-    pub(crate) cpp_param_names: Vec<Option<String>>,
+    /// What C++ declares of it.
+    pub(crate) facts: FunctionFacts,
     /// For each parameter, by position, the signature carried by its type if
     /// that is an instantiation over a function type, such as `std::function`,
     /// taken directly or through a typedef. Empty where there is none, and for
@@ -2103,6 +2039,122 @@ pub struct FuncToConvert {
     pub(crate) function_type_params: Vec<Option<ParamSignature>>,
     /// The same for the return type.
     pub(crate) function_type_return: Option<ParamSignature>,
+}
+
+/// What C++ declares of a function, as bindgen reported it: one record, read
+/// alike for a function bindgen generated, a class template's member and an
+/// `operator=`. A function autocxx synthesizes has [`Self::default`].
+#[derive(Clone, Debug)]
+pub struct FunctionFacts {
+    pub(crate) virtualness: Option<Virtualness>,
+    pub(crate) cpp_vis: CppVisibility,
+    pub(crate) special_member: Option<SpecialMemberKind>,
+    /// What C++ says this is: a constructor, a destructor, a static method or
+    /// an ordinary one. `None` for a free function, which has no method kind,
+    /// and for a function autocxx synthesized, which bindgen never saw.
+    pub(crate) method_kind: Option<CppMethodKind>,
+    /// =delete or =default
+    pub(crate) is_deleted: Option<Explicitness>,
+    /// What C++ marked this function `[[deprecated]]` with, where it did.
+    pub(crate) deprecation: Option<Deprecation>,
+    /// How a member function takes the object it is called on.
+    pub(crate) object: ObjectParameter,
+    /// The exception specification C++ declared this function with;
+    /// [`ExceptionSpecification::None`] where it declared none.
+    pub(crate) exception_specification: ExceptionSpecification,
+    /// Whether C++ declared this function `consteval`.
+    pub(crate) is_consteval: bool,
+    /// Whether C++ declared this member function `final`, which no override
+    /// may override.
+    pub(crate) is_final: bool,
+    /// The name C++ gives the function where bindgen names it by an
+    /// identifier of its own.
+    pub(crate) special_name: Option<SpecialName>,
+    /// The calling convention it is declared with. Only one with the default
+    /// convention for its kind fits a pointer declared with none.
+    pub(crate) calling_convention: CallingConvention,
+    /// How many of its parameters, counting back from the last, have a
+    /// default argument.
+    pub(crate) defaulted_parameters: usize,
+    /// The name C++ declares each input with, `None` for one it leaves
+    /// unnamed; empty where bindgen reported none, as for a function autocxx
+    /// made. [`FuncToConvert::inputs`] holds the names bindgen made fit for
+    /// Rust.
+    pub(crate) cpp_param_names: Vec<Option<String>>,
+}
+
+impl Default for FunctionFacts {
+    fn default() -> Self {
+        Self {
+            virtualness: None,
+            cpp_vis: CppVisibility::Public,
+            special_member: None,
+            method_kind: None,
+            is_deleted: None,
+            deprecation: None,
+            object: ObjectParameter::default(),
+            exception_specification: ExceptionSpecification::None,
+            is_consteval: false,
+            is_final: false,
+            special_name: None,
+            calling_convention: CallingConvention::Default,
+            defaulted_parameters: 0,
+            cpp_param_names: Vec::new(),
+        }
+    }
+}
+
+impl FunctionFacts {
+    /// For a conversion function, what it converts to.
+    pub(crate) const fn conversion_target(&self) -> Option<&ConversionTarget> {
+        match &self.special_name {
+            Some(SpecialName::Conversion(target)) => Some(target),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn is_call_operator(&self) -> bool {
+        matches!(self.special_name, Some(SpecialName::Call))
+    }
+
+    /// For a comparison operator or another overloaded operator, which one.
+    pub(crate) const fn operator(&self) -> Option<CppOperator> {
+        match self.special_name {
+            Some(SpecialName::Operator(operator)) => Some(operator),
+            _ => None,
+        }
+    }
+}
+
+/// How a member function takes the object it is called on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ObjectParameter {
+    /// Whether this is a `void foo() &` or `void foo() &&` method. Recovered
+    /// from the mangled name, because bindgen doesn't tell us; see
+    /// [`crate::conversion::parse::CppRefQualifier`].
+    pub(crate) ref_qualifier: CppRefQualifier,
+    /// Whether C++ declared this member function `volatile`, which its `this`
+    /// argument does not say.
+    pub(crate) is_volatile: bool,
+    /// Whether C++ declared this a C++23 explicit object member function,
+    /// whose first parameter after bindgen's `this` is the object parameter.
+    pub(crate) explicit_object: bool,
+}
+
+/// The C++ name of a function bindgen names by an identifier of its own,
+/// because C++ names it by no identifier.
+#[derive(Clone, Debug)]
+pub enum SpecialName {
+    /// A conversion function, by what it converts to: bindgen names every
+    /// conversion function alike.
+    Conversion(ConversionTarget),
+    /// A call operator, which bindgen names `operator_call`.
+    Call,
+    /// A comparison operator or another overloaded operator bindgen generated
+    /// under a reserved name, which C++ may name a function too. A non-member
+    /// one is a method of the class one of its operands is by the time
+    /// functions are analyzed.
+    Operator(CppOperator),
 }
 
 /// The type a conversion function converts to, as C++ spells it.

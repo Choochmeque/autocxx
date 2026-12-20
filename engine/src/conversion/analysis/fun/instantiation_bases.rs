@@ -667,8 +667,8 @@ impl FnAnalyzer<'_> {
                 }
                 Ok(mut fun) => {
                     // A member of the base: it overrides nothing on this class.
-                    fun.virtualness = None;
-                    fun.special_member = None;
+                    fun.facts.virtualness = None;
+                    fun.facts.special_member = None;
                     let method = template_member_cpp_name(member, &cpp_name);
                     fun.synthetic_cpp = Some(if matches!(member.kind, CppMethodKind::Static) {
                         // Called on the instantiation, which declares it.

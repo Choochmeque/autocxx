@@ -733,8 +733,10 @@ impl<'a> TypeConverter<'a> {
             .iter()
             .filter_map(|api| match api {
                 Api::Function { fun, .. }
-                    if matches!(fun.special_member, Some(SpecialMemberKind::Destructor))
-                        && fun.is_deleted.is_none() =>
+                    if matches!(
+                        fun.facts.special_member,
+                        Some(SpecialMemberKind::Destructor)
+                    ) && fun.facts.is_deleted.is_none() =>
                 {
                     fun.self_ty.clone()
                 }

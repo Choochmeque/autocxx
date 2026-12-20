@@ -6,7 +6,6 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::generated_names;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -15,7 +14,7 @@ use syn::parse_quote;
 use crate::{
     conversion::{
         api::{
-            Api, ApiName, ConcreteProvenance, CppVisibility, FuncToConvert, HolderSurface,
+            Api, ApiName, ConcreteProvenance, FuncToConvert, FunctionFacts, HolderSurface,
             NullPhase, Provenance, StaticMember, TypeKind,
         },
         apivec::ApiVec,
@@ -23,7 +22,6 @@ use crate::{
         convert_error::ErrorContext,
         error_reporter::convert_item_apis,
         name_index::{Entry, Kind, NameIndex, Phase},
-        parse::CppRefQualifier,
         parse::{FunctionSignatures, ParamSignature, Passing},
         type_helpers::{find_in_paths, strip_const_markers},
         ConvertErrorFromCpp, CppOriginalName,
@@ -38,7 +36,7 @@ use super::{
     pod::{PodAnalysis, PodPhase},
     type_converter::TypeConverter,
 };
-use crate::vendored_bindgen::callbacks::{ExceptionSpecification, MethodKind as CppMethodKind};
+use crate::vendored_bindgen::callbacks::MethodKind as CppMethodKind;
 
 /// Expose each [`Api::Static`] - a C++ variable with static storage duration -
 /// in the shape its type allows.
@@ -789,7 +787,7 @@ impl AnswersTo for FuncToConvert {
 
     fn member_of(mut self, class: &QualifiedName) -> Self {
         self.self_ty = Some(class.clone());
-        self.method_kind = Some(CppMethodKind::Static);
+        self.facts.method_kind = Some(CppMethodKind::Static);
         self
     }
 }
@@ -812,31 +810,14 @@ fn variable_accessor(
         variadic: false,
         output: output.into(),
         vis: parse_quote! { pub },
-        virtualness: None,
-        cpp_vis: CppVisibility::Public,
-        special_member: None,
-        method_kind: None,
         original_name: None,
         self_ty: None,
         synthesized_this_type: None,
         add_to_trait: None,
         synthetic_cpp: Some((body, CppFunctionKind::Function)),
-        is_deleted: None,
-        deprecation: None,
-        ref_qualifier: CppRefQualifier::None,
-        exception_specification: ExceptionSpecification::None,
-        explicit_object: false,
-        is_consteval: false,
-        is_volatile: false,
-        is_final: false,
-        conversion_target: None,
-        is_call_operator: false,
-        operator: None,
-        calling_convention: CallingConvention::Default,
-        defaulted_parameters: 0,
         omitted_argument_form_of: None,
-        cpp_param_names: Vec::new(),
         function_type_params,
         function_type_return,
+        facts: FunctionFacts::default(),
     }
 }
