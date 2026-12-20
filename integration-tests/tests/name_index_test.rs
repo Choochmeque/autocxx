@@ -2142,3 +2142,72 @@ fn test_sync_subclass_beside_a_class_of_the_plain_methods_trait_name_is_refused(
         &["autocxx names its methods trait Observer_methods, which C++ gives an item of its own"],
     );
 }
+
+/// A superclass with no virtual method a subclass could call through has no
+/// `_supers` trait, so a C++ class of that trait's name binds beside it.
+#[test]
+fn test_subclass_without_a_supers_trait_beside_a_class_of_its_name() {
+    let hdr = format!("{OBSERVER}struct Observer_supers {{ uint32_t x; }};\ninline uint32_t read(const Observer_supers& c) {{ return c.x; }}\n");
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            assert_eq!(ffi::read(&ffi::Observer_supers { x: 5 }), 5);
+            let _ = MyObserver::new_rust_owned(MyObserver { a: 1, cpp_peer: Default::default() });
+        },
+        quote! {
+            generate_pod!("Observer_supers")
+            generate!("read")
+            subclass!("Observer",MyObserver)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+                a: u32
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&mut self) {}
+            }
+        }),
+    );
+}
+
+/// A superclass whose virtual method a subclass may call through has a
+/// `_supers` trait, which a C++ class of its name refuses.
+#[test]
+fn test_subclass_with_a_supers_trait_beside_a_class_of_its_name_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Observer {
+        public:
+            Observer() {}
+            virtual uint32_t foo() { return 1; }
+            virtual ~Observer() {}
+        };
+        struct Observer_supers { uint32_t x; };
+        inline uint32_t read(const Observer_supers& c) { return c.x; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate_pod!("Observer_supers")
+            generate!("read")
+            subclass!("Observer",MyObserver)
+        },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+                a: u32
+            }
+            impl ffi::Observer_methods for MyObserver {}
+        }),
+        &["autocxx names its supers trait Observer_supers, which C++ gives an item of its own"],
+    );
+}
