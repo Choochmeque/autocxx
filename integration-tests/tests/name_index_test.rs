@@ -1985,6 +1985,92 @@ fn test_namespace_named_like_an_unshadowing_alias_binds() {
     );
 }
 
+/// As [`test_namespace_named_like_a_prelude_helper_is_refused`], for an empty
+/// inline namespace and for an empty namespace inside an inline one, which C++
+/// both declare in the global namespace.
+#[test]
+fn test_inline_namespace_named_like_a_prelude_helper_is_refused() {
+    for decl in [
+        "inline namespace autocxx_void {}",
+        "inline namespace v1 { namespace autocxx_void {} }",
+    ] {
+        let hdr = format!("#include <cstdint>\n{decl}\nstruct Big {{ Big() : v(3) {{}} ~Big() {{}} uint32_t get() const {{ return v; }} uint32_t v; }};\n");
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("Big") },
+            None,
+            &["C++ declares an item named 'autocxx_void' in the global namespace"],
+        );
+    }
+}
+
+/// As [`test_namespace_named_like_a_prelude_helper_is_refused`], for an empty
+/// namespace inside a linkage specification.
+#[test]
+fn test_namespace_in_a_linkage_block_named_like_a_prelude_helper_is_refused() {
+    for linkage in ["extern \"C++\"", "extern \"C\""] {
+        let hdr = format!("#include <cstdint>\n{linkage} {{ namespace autocxx_void {{}} }}\nstruct Big {{ Big() : v(3) {{}} ~Big() {{}} uint32_t get() const {{ return v; }} uint32_t v; }};\n");
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("Big") },
+            None,
+            &["C++ declares an item named 'autocxx_void' in the global namespace"],
+        );
+    }
+}
+
+/// As [`test_namespace_named_like_an_unshadowing_alias_binds`], for an empty
+/// namespace declared where its enclosing namespace is reopened.
+#[test]
+fn test_empty_namespace_named_like_an_alias_in_a_reopened_namespace_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace a {
+            struct T { uint32_t x; };
+            inline uint32_t T(uint32_t v) { return v; }
+        }
+        namespace a {
+            namespace T_autocxx_unshadowed {}
+            inline uint32_t read_t(const struct T& t) { return t.x; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::a::read_t(&ffi::a::T { x: 2 }), 2);
+        },
+        quote! { generate_pod!("a::T") generate!("a::read_t") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// As [`test_namespace_named_like_a_prelude_helper_is_refused`], for an empty
+/// namespace inside an anonymous one, which C++ finds in the global namespace.
+/// The anonymous namespace itself names nothing.
+#[test]
+fn test_namespace_in_an_anonymous_namespace_named_like_a_prelude_helper_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace { namespace autocxx_void {} }
+        struct Big { Big() : v(3) {} ~Big() {} uint32_t get() const { return v; } uint32_t v; };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("Big") },
+        None,
+        &["C++ declares an item named 'autocxx_void' in the global namespace"],
+    );
+}
+
 /// The utility `make_string` keeps its name beside a constant of that name,
 /// which takes the next numbered one.
 #[test]
