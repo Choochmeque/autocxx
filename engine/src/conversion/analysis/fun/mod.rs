@@ -5295,7 +5295,7 @@ impl<'a> FnAnalyzer<'a> {
                             trt: TraitImplSignature {
                                 ty: ty.into(),
                                 trait_signature: parse_quote! {
-                                    Drop
+                                    ::core::ops::Drop
                                 },
                                 unsafety: None,
                             },
@@ -7507,14 +7507,14 @@ impl<'a> FnAnalyzer<'a> {
                 let (trait_signature, ty, method_name) = match *mutable {
                     CastMutability::ConstToConst => (
                         parse_quote! {
-                            AsRef < #to_type >
+                            ::core::convert::AsRef < #to_type >
                         },
                         Type::Path(from_type_path),
                         "as_ref",
                     ),
                     CastMutability::MutToConst => (
                         parse_quote! {
-                            AsRef < #to_type >
+                            ::core::convert::AsRef < #to_type >
                         },
                         parse_quote! {
                             &'a mut ::core::pin::Pin < &'a mut #from_type_path >

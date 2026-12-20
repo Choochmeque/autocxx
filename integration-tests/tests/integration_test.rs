@@ -58399,12 +58399,10 @@ fn test_user_type_named_like_known_type_in_namespace() {
 }
 
 /// A type of the user's in the global namespace named after one of the types
-/// we substitute is a genuine collision: `bindgen` puts its replacement for
-/// `std::string` in the root mod under that same name, so there is nothing
-/// left to tell the two apart by. All we can do is say so rather than
-/// generating bindings for the wrong one.
+/// we substitute is the user's own: the stand-in bindgen names `string` stays
+/// out of the global namespace when no header declares `std::string`.
 #[test]
-fn test_global_type_named_like_known_type_is_rejected() {
+fn test_global_type_named_like_known_type_is_generated() {
     let hdr = indoc! {"
         #include <cstdint>
         struct string {
@@ -58412,13 +58410,36 @@ fn test_global_type_named_like_known_type_is_rejected() {
         };
         inline uint32_t take_string(string s) { return s.len; }
     "};
-    run_test_expect_fail_with_error(
+    let rs = quote! {
+        assert_eq!(ffi::take_string(ffi::string { len: 3 }), 3);
+    };
+    run_test("", hdr, rs, &["take_string"], &["string"]);
+}
+
+/// As above, in a header which also uses `std::string`, whose stand-in bindgen
+/// moves into `std`.
+#[test]
+fn test_global_type_named_like_known_type_beside_it_is_generated() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct string {
+            uint32_t len;
+        };
+        inline uint32_t take_string(string s) { return s.len; }
+        inline uint32_t text_len(const std::string& s) { return static_cast<uint32_t>(s.size()); }
+        inline std::string make_text() { return std::string(\"abcd\"); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::take_string(ffi::string { len: 3 }), 3);
+        assert_eq!(ffi::text_len(&ffi::make_text()), 4);
+    };
+    run_test(
         "",
         hdr,
-        quote! {},
-        &["take_string"],
+        rs,
+        &["take_string", "text_len", "make_text"],
         &["string"],
-        "DidNotGenerateAnything(\"string\")",
     );
 }
 

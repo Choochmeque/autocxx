@@ -13,6 +13,15 @@ use indoc::indoc;
 use std::sync::OnceLock;
 use syn::{parse_quote, TypePath};
 
+/// The namespace of the stand-ins in the prelude handed to bindgen. A stand-in
+/// replacing a type the headers declare is moved to that type's place; one
+/// replacing a type they do not stays here, out of the headers' way.
+pub const PRELUDE_NAMESPACE: &str = "__autocxx_known_types";
+
+/// The entries Rust code names by a bare identifier which this database
+/// records by full path, so that a C++ class of that name is its own.
+const RUST_SPELLED_IN_FULL: &[&str] = &["::std::string::String", "core::pin::Pin"];
+
 /// The C++ character types which no Rust primitive is, listed as
 /// `(C++ spelling, the name bindgen invents for it, our newtype's path)`.
 ///
@@ -223,7 +232,8 @@ struct TypeDetails {
     /// spelling reaches the entry at all. The fixed-width wrappers are the
     /// exception: `autocxx::c_u32` is a `uint32_t`, but that spelling belongs
     /// to `u32`, and claiming it would turn every `uint32_t` in the header
-    /// into the wrapper instead of only a `unique_ptr` payload.
+    /// into the wrapper instead of only a `unique_ptr` payload. `Pin` is the
+    /// other: C++ has no such type, so a user's class of that name is its own.
     owns_cpp_name: bool,
     /// Whether a cxx container of this type has the trait impls it needs.
     ///
@@ -426,12 +436,19 @@ impl TypeDatabase {
     /// give us the templated types (e.g. when faced with the STL
     /// `unique_ptr`, bindgen would normally give us `std_unique_ptr`
     /// as opposed to `std_unique_ptr<T>`.)
+    ///
+    /// The classes live in [`PRELUDE_NAMESPACE`], whose name C++ reserves to
+    /// the implementation, so that none of them is declared where a header's
+    /// own `Box` or `String` is.
     pub(crate) fn get_prelude(&self) -> String {
-        itertools::join(
-            self.by_rs_name
-                .values()
-                .filter_map(TypeDetails::get_prelude_entry),
-            "",
+        format!(
+            "namespace {PRELUDE_NAMESPACE} {{\n{}}}\n",
+            itertools::join(
+                self.by_rs_name
+                    .values()
+                    .filter_map(TypeDetails::get_prelude_entry),
+                "",
+            )
         )
     }
 
@@ -542,6 +559,20 @@ impl TypeDatabase {
         self.get(rs).map(|x| x.cpp_name.clone())
     }
 
+    /// The entry a type written in Rust by its bare name means, where that
+    /// is one of [`RUST_SPELLED_IN_FULL`].
+    pub(crate) fn rust_spelled(&self, ty: QualifiedName) -> QualifiedName {
+        if ty.get_namespace().is_empty() {
+            if let Some(full) = RUST_SPELLED_IN_FULL
+                .iter()
+                .find(|full| full.rsplit("::").next() == Some(ty.get_final_item()))
+            {
+                return QualifiedName::new_from_cpp_name(full);
+            }
+        }
+        ty
+    }
+
     pub(crate) fn is_known_type(&self, ty: &QualifiedName) -> bool {
         self.get(ty).is_some()
     }
@@ -561,24 +592,16 @@ impl TypeDatabase {
 
     /// Whether this is the substitute type we made for some known type.
     ///
-    /// This matches on the final name alone, because `bindgen` puts the
-    /// substitute under the name of the type it replaces and nothing else about
-    /// it says where it came from. A type of the user's own in the global
-    /// namespace with such a name therefore collides with the substitute and is
-    /// discarded along with it: `generate!` then reports that it generated
-    /// nothing, which is at least honest, but the type can't be bound. Only
-    /// the doc comment `bindgen` copies across (`<div rustbindgen="true"
-    /// replaces="std::string">`) distinguishes the two, and relying on a doc
-    /// comment surviving would be a good deal more fragile than this.
-    /// Namespaced types are unaffected - `mine::string` is nobody's
-    /// substitute. See `test_global_type_named_like_known_type_is_rejected`.
+    /// `bindgen` puts a substitute under the final name of the type it
+    /// replaces, and where that type is declared. A substitute for a type no
+    /// header declares stays in [`PRELUDE_NAMESPACE`], which is the only place
+    /// this looks: a type of the user's own, in the global namespace or any
+    /// other, is nobody's substitute. See
+    /// `test_global_type_named_like_known_type_is_generated`.
     ///
-    /// The price is paid only by the names `bindgen` actually substitutes
-    /// something for, which is the nine with a prelude entry - and not by the
-    /// rest of the database, which is every C++ type autocxx can spell. Asking
-    /// about all of them made the user's own `c_u32`, `c_int`, `c_wchar_t` and
-    /// the rest of the `autocxx::c_*` family unbindable, none of which
-    /// `bindgen` replaces anything with. See
+    /// Only the names `bindgen` actually substitutes something for are asked
+    /// about, which is the nine with a prelude entry - not the rest of the
+    /// database, which is every C++ type autocxx can spell. See
     /// `test_global_type_named_like_a_ctype_wrapper_is_generated`.
     ///
     /// The names in this database which have no namespace of their own -
@@ -591,13 +614,9 @@ impl TypeDatabase {
     /// bindgen escapes it to `u32_`, which is the name a `generate!` directive
     /// then has to use.
     ///
-    /// Measured: of those nine substitutes, `bindgen` puts `Str`, `String` and
-    /// `Box` in the root mod and the six `std` ones in `root::std`, so the
-    /// namespace test below leaves the latter to
-    /// [`Self::is_known_type`], which recognises them by their own names. A
-    /// global `struct string` is therefore nobody's substitute either, and is
-    /// declined here all the same; untangling that is a behaviour change which
-    /// the test named above pins as it stands.
+    /// A substitute moved to the place of a type the headers declare, such as
+    /// the `std` ones in `root::std`, is left to
+    /// [`Self::is_known_type`], which recognises it by its own name.
     ///
     /// One combination is refused rather than bound, and was refused before
     /// this narrowed too: a header with a global type named after one of the
@@ -612,7 +631,7 @@ impl TypeDatabase {
     /// user's global namespace, which is a change to every generated header.
     /// `test_ctype_wrapper_name_collision_is_refused` pins the refusal.
     pub(crate) fn is_known_substitute_type(&self, ty: &QualifiedName) -> bool {
-        ty.get_namespace().is_empty()
+        ty.get_namespace().iter().eq([PRELUDE_NAMESPACE])
             && self
                 .by_rs_name
                 .values()
@@ -821,7 +840,7 @@ impl TypeDatabase {
     }
 
     pub(crate) fn conflicts_with_built_in_type(&self, ty: &QualifiedName) -> bool {
-        self.get(ty).is_some()
+        self.get(ty).is_some() || self.rust_spelled(ty.clone()) != *ty
     }
 
     pub(crate) fn convertible_from_strs(&self, ty: &QualifiedName) -> bool {
@@ -943,8 +962,9 @@ fn create_type_database() -> TypeDatabase {
         true,
         false,
     ));
+    // Spelled in full so that a C++ class named `String` is not taken for it.
     db.insert(TypeDetails::new(
-        "String",
+        "::std::string::String",
         "rust::String",
         Behavior::RustString,
         None,
@@ -1030,14 +1050,17 @@ fn create_type_database() -> TypeDatabase {
         true,
     ));
 
-    db.insert(TypeDetails::new(
-        "core::pin::Pin",
-        "Pin",
-        Behavior::RustByValue, // because this is actually Pin<&something>
-        Some("std::pin::Pin".to_string()),
-        true,
-        false,
-    ));
+    db.insert(
+        TypeDetails::new(
+            "core::pin::Pin",
+            "Pin",
+            Behavior::RustByValue, // because this is actually Pin<&something>
+            Some("std::pin::Pin".to_string()),
+            true,
+            false,
+        )
+        .sharing_cpp_name(),
+    );
 
     let mut insert_ctype = |cname: &str| {
         let concatenated_name = cname.replace(' ', "");

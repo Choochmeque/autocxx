@@ -294,16 +294,19 @@ impl CppNameMap {
                 // its argument through.
                 let qual_name = QualifiedName::from_type_path(typ);
                 let root = self.cpp_name(&qual_name);
+                // Strip all Pins from type names when describing them in C++.
+                // Only cxx's carries an argument: a class of the user's named
+                // `Pin` is spelled as any other.
                 if root.written() == "Pin" {
-                    // Strip all Pins from type names when describing them in C++.
-                    let inner_type = &typ.path.segments.last().unwrap().arguments;
-                    if let syn::PathArguments::AngleBracketed(ab) = inner_type {
-                        let inner_type = ab.args.iter().next().unwrap();
-                        if let syn::GenericArgument::Type(gat) = inner_type {
+                    if let Some(syn::PathSegment {
+                        arguments: syn::PathArguments::AngleBracketed(ab),
+                        ..
+                    }) = typ.path.segments.last()
+                    {
+                        if let Some(syn::GenericArgument::Type(gat)) = ab.args.first() {
                             return self.spell_type(gat, render);
                         }
                     }
-                    panic!("Pin<...> didn't contain the inner types we expected");
                 }
                 let suffix = match &typ.path.segments.last().unwrap().arguments {
                     syn::PathArguments::AngleBracketed(ab) => {
