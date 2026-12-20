@@ -37,7 +37,9 @@ pub use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 
 use super::{
     analysis::fun::{
-        function_wrapper::{CppFunction, CppFunctionBody, CppFunctionKind, TypeConversionPolicy},
+        function_wrapper::{
+            CppFunction, CppFunctionBody, CppFunctionKind, DeclaredCppType, TypeConversionPolicy,
+        },
         ReceiverMutability,
     },
     convert_error::ConvertErrorWithContext,
@@ -2534,6 +2536,14 @@ pub enum ConcreteProvenance {
     Directive,
 }
 
+/// The signature of a `std::function`, as C++ declares its types.
+#[derive(Clone, Debug)]
+pub struct FunctionValueCpp {
+    pub params: Vec<DeclaredCppType>,
+    /// `None` for `void`.
+    pub ret: Option<DeclaredCppType>,
+}
+
 #[derive(std::fmt::Debug)]
 /// Different types of API we might encounter.
 ///
@@ -2581,6 +2591,10 @@ pub enum Api<T: AnalysisPhase> {
         name: ApiName,
         rs_definition: Option<Box<Type>>,
         cpp_definition: String,
+        /// For a `std::function` autocxx made, its signature, from which
+        /// generated C++ writes the definition: `cpp_definition` names the
+        /// type and is compared as a person writes it.
+        function_value: Option<Box<FunctionValueCpp>>,
         /// What this concrete type is, where it is an opaque holder we lower a
         /// template instantiation cxx cannot spell to. `None` for every other
         /// concrete type.

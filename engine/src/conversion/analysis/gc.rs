@@ -282,6 +282,7 @@ mod tests {
             )),
             rs_definition: None,
             cpp_definition: "Range<int>".into(),
+            function_value: None,
             holder_surface: None,
             constructor_and_allocator_deps: Vec::new(),
             incomplete_argument: None,

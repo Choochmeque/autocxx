@@ -66,9 +66,9 @@ use super::{
     },
     api::{
         bridge_alias_name, holder_companion_base, map_cursor_name, named_per_bridge, Api,
-        ConstRefShim, CustomPtrShim, EnumCharacter, EnumRepr, EnumUnderlying, HolderSurface,
-        InsertedValue, MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind,
-        UniquePtrShim, VectorShim, WeakPtrShim,
+        ConstRefShim, CustomPtrShim, EnumCharacter, EnumRepr, EnumUnderlying, FunctionValueCpp,
+        HolderSurface, InsertedValue, MapContainer, MapShim, Provenance, SharedPtrShim,
+        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -1426,15 +1426,17 @@ impl<'a> CppCodeGenerator<'a> {
                 Api::ConcreteType {
                     rs_definition,
                     cpp_definition,
+                    function_value,
                     holder_surface,
                     ..
                 } => {
-                    let effective_cpp_definition = match rs_definition {
-                        Some(rs_definition) => Cow::Owned(
+                    let effective_cpp_definition = match (rs_definition, function_value) {
+                        (Some(rs_definition), _) => Cow::Owned(
                             self.original_name_map
                                 .spell_type(rs_definition, Render::Cpp)?,
                         ),
-                        None => Cow::Borrowed(cpp_definition),
+                        (None, Some(signature)) => Cow::Owned(self.std_function(signature)?),
+                        (None, None) => Cow::Borrowed(cpp_definition),
                     };
 
                     self.generate_typedef(api.name(), &effective_cpp_definition);
@@ -4161,6 +4163,21 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             ..Default::default()
         });
+    }
+
+    /// The `std::function` of `signature`.
+    fn std_function(&self, signature: &FunctionValueCpp) -> Result<String, ConvertErrorFromCpp> {
+        let spell = |ty| self.original_name_map.spell_declared(ty, Render::Cpp);
+        let ret = signature
+            .ret
+            .as_ref()
+            .map_or_else(|| Ok("void".to_string()), spell)?;
+        let params: Vec<_> = signature.params.iter().map(spell).try_collect()?;
+        Ok(format!(
+            "{}<{ret}({})>",
+            CppName::std("function").cpp(),
+            params.join(", ")
+        ))
     }
 
     fn generate_typedef(&mut self, tn: &QualifiedName, definition: &str) {

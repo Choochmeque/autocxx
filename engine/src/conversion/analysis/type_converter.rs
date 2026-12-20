@@ -17,9 +17,9 @@ use crate::{
             name_check::check_type_name,
         },
         api::{
-            AnalysisPhase, Api, ApiName, CanonicalTemplate, ConcreteProvenance, HolderSurface,
-            MapContainer, MapLookup, MapLookupRefusal, MappedClass, NullPhase, OpaqueTypedefReason,
-            TypedefKind, UnanalyzedApi,
+            AnalysisPhase, Api, ApiName, CanonicalTemplate, ConcreteProvenance, FunctionValueCpp,
+            HolderSurface, MapContainer, MapLookup, MapLookupRefusal, MappedClass, NullPhase,
+            OpaqueTypedefReason, TypedefKind, UnanalyzedApi,
         },
         apivec::ApiVec,
         codegen_cpp::type_to_cpp::CppNameMap,
@@ -2901,6 +2901,7 @@ impl<'a> TypeConverter<'a> {
                 name,
                 rs_definition,
                 cpp_definition,
+                function_value: None,
                 holder_surface: surface,
                 constructor_and_allocator_deps: Vec::new(),
                 incomplete_argument,
@@ -2970,10 +2971,12 @@ impl<'a> TypeConverter<'a> {
     /// The concrete type for the `std::function` C++ spells `cpp_definition`:
     /// the one made for that spelling already, else `directive_name` where a
     /// `concrete!` directive named its signature, else a new one named as a
-    /// completed specialization is, from its definition alone.
+    /// completed specialization is, from its definition alone. `signature`
+    /// is the one `cpp_definition` writes.
     pub(crate) fn function_type(
         &mut self,
         cpp_definition: String,
+        signature: FunctionValueCpp,
         directive_name: Option<&QualifiedName>,
     ) -> (QualifiedName, Option<UnanalyzedApi>) {
         if let Some(made) = self.concrete_templates.get(&cpp_definition) {
@@ -2991,6 +2994,7 @@ impl<'a> TypeConverter<'a> {
         let api = UnanalyzedApi::ConcreteType {
             name: ApiName::new_in_root_namespace(make_ident(name)),
             cpp_definition: cpp_definition.clone(),
+            function_value: Some(Box::new(signature)),
             rs_definition: None,
             holder_surface: None,
             constructor_and_allocator_deps: Vec::new(),
@@ -3218,6 +3222,7 @@ impl<'a> TypeConverter<'a> {
             let api = UnanalyzedApi::ConcreteType {
                 name: ApiName::new_in_root_namespace(make_ident(synthetic_ident)),
                 cpp_definition: cpp_definition.clone(),
+                function_value: None,
                 rs_definition: Some(Box::new(rs_definition.clone().into())),
                 holder_surface,
                 constructor_and_allocator_deps: Vec::new(),
@@ -3941,6 +3946,7 @@ pub fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
                 name,
                 rs_definition,
                 cpp_definition,
+                function_value,
                 holder_surface: None,
                 constructor_and_allocator_deps,
                 incomplete_argument,
@@ -3952,6 +3958,7 @@ pub fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
                     name,
                     rs_definition,
                     cpp_definition,
+                    function_value,
                     holder_surface,
                     constructor_and_allocator_deps,
                     incomplete_argument,
@@ -3970,6 +3977,7 @@ pub fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
             name,
             rs_definition,
             cpp_definition,
+            function_value,
             holder_surface,
             constructor_and_allocator_deps,
             incomplete_argument,
@@ -3979,6 +3987,7 @@ pub fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
             name,
             rs_definition,
             cpp_definition,
+            function_value,
             holder_surface,
             constructor_and_allocator_deps,
             incomplete_argument,

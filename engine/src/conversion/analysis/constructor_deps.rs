@@ -73,6 +73,7 @@ pub fn decorate_types_with_constructor_deps(apis: ApiVec<FnPrePhase3>) -> ApiVec
                     name,
                     rs_definition,
                     cpp_definition,
+                    function_value: None,
                     holder_surface,
                     constructor_and_allocator_deps,
                     incomplete_argument,
