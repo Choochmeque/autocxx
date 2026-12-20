@@ -130,11 +130,23 @@ fn main() {
 Where the enclosing scope declares a name an anonymous namespace inside it
 declares too, C++ finds the scope's own by that name, and so does Rust: that
 declaration binds with a note naming the other, which is not bound, nor is
-anything naming it. At the top level the C++ autocxx generates writes such a
-name without qualification, which finds both, so neither binds; a constant is
-the exception, as it is read in Rust alone. A name two anonymous namespaces
-declare in one scope, one of them through an inline namespace, binds from
-neither. Each declaration left out has a note which says why.
+anything naming it, a class deriving from it included. This holds whether or
+not a directive reaches the scope's declaration, and a class of the scope
+hides a function or variable of the anonymous namespace as well. What a
+namespace left out this way declares is listed as not bound. At the top level
+the C++ autocxx generates writes such a name without qualification, which
+finds both, so neither binds; a constant is the exception, as it is read in
+Rust alone. A name two anonymous namespaces declare in one scope, one of them
+through an inline namespace or nested in the other, binds from neither. Each
+declaration left out has a note which says why.
+
+A class or enum whose name a function, variable or enumerator of its scope
+hides, `struct B` beside `enum E { B }`, binds and is written in the generated
+C++ as `struct B`. So does a member class hidden by a data member, member
+function or enumerator of its class, written `struct Outer::Node`, and a class
+beside a using-declaration which brings in only a function. As a template
+argument such a class is not bound, with a note: C++ would have to spell the
+specialization `std::map<int, struct B>`.
 
 These stay unbound, each with a note:
 
@@ -148,6 +160,12 @@ These stay unbound, each with a note:
   bindings, and each has a superclass of its own;
 * a variable C++ may assign, as Rust could reach only the generated file's
   copy. See [variables](other_features.md#variables-and-constants).
+
+An `extern_cpp_type!` naming a type a header of the block declares in an
+anonymous namespace, or a specialization of such a template or with such an
+argument, is an error: each C++ file has a type of its own by that name, so
+the type the other block binds is not this one. Where the enclosing scope
+declares a type of that name itself, that type is the one imported.
 
 ## Nested types
 
