@@ -161,7 +161,7 @@ fn test_static_thread_local_constant() {
         directives_from_lists(&["local_limit"], &[], None),
         None,
         Some(Box::new(CppMatcher::new(
-            &["static inline const int32_t* local_limit_autocxx_wrapper"],
+            &["static inline const ::int32_t* local_limit_autocxx_wrapper"],
             &[],
         ))),
         None,
