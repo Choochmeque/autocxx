@@ -16,6 +16,7 @@ use std::{fmt::Display, sync::Arc};
 use syn::{parse_quote, PathSegment, TypePath};
 use thiserror::Error;
 
+use crate::conversion::std_kinds::StdKind;
 use crate::known_types::known_types;
 
 pub fn make_ident<S: AsRef<str>>(id: S) -> Ident {
@@ -358,7 +359,7 @@ pub const FUNCTION_POINTER_ADVICE: &str = "A pointer to a function taken by valu
 /// to be read, so the diagnostic should say what the user wrote rather than
 /// which of bindgen's limits it landed on.
 pub fn is_std_function(name: &QualifiedName) -> bool {
-    name.get_final_item() == "function" && name.ns_segment_iter().eq(std::iter::once("std"))
+    StdKind::of(name) == Some(StdKind::Function)
 }
 
 /// What to tell a user who has run into `va_list`.

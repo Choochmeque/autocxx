@@ -28,6 +28,7 @@ use super::{
         WrittenIdentities,
     },
     std_containers::StdContainer,
+    std_kinds::StdKind,
 };
 use crate::known_types::known_types;
 use crate::types::{strip_bindgen_original_suffix, Namespace, QualifiedName};
@@ -851,8 +852,10 @@ fn outcome(target: &Type, items: &[Item], config: &IncludeCppConfig) -> ProbeOut
     let template = QualifiedName::from_type_path(written);
     let known = known_types();
     if known.is_known_type(&template)
-        || (template.ns_segment_iter().next() == Some("std")
-            && ["basic_string", "basic_string_view"].contains(&template.get_final_item()))
+        || matches!(
+            StdKind::within_std(&template),
+            Some(StdKind::BasicString | StdKind::BasicStringView)
+        )
         || config.is_smart_pointer_template(&template.to_cpp_name())
     {
         return ProbeOutcome::Text;

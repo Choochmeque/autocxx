@@ -31,6 +31,7 @@ use crate::conversion::{
     apivec::ApiVec,
     parse::cpp_name_parts,
     std_containers::{is_std_string, is_void, std_arguments, template_arguments, C_INTEGERS},
+    std_kinds::StdKind,
     type_helpers::unwrap_const,
     ConvertErrorFromCpp,
 };
@@ -90,7 +91,12 @@ fn kind(ty: &Type, spelling: &str) -> Kind {
         ["std", "os", "raw", "c_char"] => Kind::Character,
         ["std", "os", "raw", builtin] if C_INTEGERS.contains(builtin) => Kind::Integral,
         ["root", "std", .., "basic_string"] if is_std_string(ty, spelling) => Kind::String,
-        ["root", "std", .., "vector"] => Kind::Container,
+        ["root", "std", ..]
+            if StdKind::within_std(&QualifiedName::from_type_path(typ))
+                == Some(StdKind::Vector) =>
+        {
+            Kind::Container
+        }
         ["root", "std", ..] if !template_arguments(ty).is_empty() => {
             MapContainer::of(&QualifiedName::from_type_path(typ)).map_or(Kind::Other, Kind::Map)
         }
@@ -419,19 +425,6 @@ fn destruction_checks(
     Ok(())
 }
 
-/// The standard library templates a bound map's functor or allocator can
-/// specialize besides `std::hash`, each of which C++ can destroy whatever it
-/// is specialized over. A held map over a specialization of any other
-/// template withholds its holder's `new`.
-const STD_FUNCTION_OBJECTS: &[&str] = &[
-    "less",
-    "greater",
-    "less_equal",
-    "greater_equal",
-    "equal_to",
-    "allocator",
-];
-
 /// Adds to `checks` what destroying the held `container` specialization
 /// `map`, spelled `spelling`, waits on beyond its key and mapped type: every
 /// functor and allocator is destroyed with it. A class is left to analysis;
@@ -498,9 +491,12 @@ fn held_map_checks(
                     }
                 }
             }
-            _ if STD_FUNCTION_OBJECTS
-                .iter()
-                .any(|template| std_arguments(ty, template).is_some()) => {}
+            // Any other standard functor or `std::allocator`, which C++ can
+            // destroy whatever it is specialized over.
+            _ if matches!(
+                StdKind::of_type(ty),
+                Some(StdKind::Functor(_) | StdKind::Allocator)
+            ) => {}
             _ => {
                 return Err(refused(
                     "it is neither a class autocxx generates nor std::less, std::hash, std::equal_to or std::allocator",
