@@ -931,3 +931,37 @@ fn test_closure_beside_an_unreached_class_spelled_as_its_holder() {
         None,
     );
 }
+/// A class C++ spells as autocxx would name an instantiation keeps the name,
+/// and the instantiation is named otherwise.
+#[test]
+fn test_class_spelled_as_an_instantiation_is_named() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        template<typename T> struct Crate { T t; };
+        struct Crate_uint32_t_AutocxxConcrete { uint32_t x; };
+        inline std::unique_ptr<Crate<uint32_t>> make() {
+            return std::make_unique<Crate<uint32_t>>(Crate<uint32_t>{3});
+        }
+        inline uint32_t read(const Crate<uint32_t>& b) { return b.t; }
+        inline uint32_t spelled(const Crate_uint32_t_AutocxxConcrete& s) { return s.x; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let made = ffi::make();
+            assert_eq!(ffi::read(made.as_ref().expect("a crate")), 3);
+            assert_eq!(ffi::spelled(&ffi::Crate_uint32_t_AutocxxConcrete { x: 4 }), 4);
+        },
+        quote! {
+            generate!("make")
+            generate!("read")
+            generate_pod!("Crate_uint32_t_AutocxxConcrete")
+            generate!("spelled")
+        },
+        None,
+        None,
+        None,
+    );
+}
