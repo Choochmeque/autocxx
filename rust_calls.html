@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-7fd684dd.js";
+            window.path_to_searchindex_js = "searchindex-c52d90a7.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -290,6 +290,12 @@ virtual method in the trait or of another member of the superclass.</p>
 <p>A virtual method declared <code>final</code> is left to C++, since C++ lets no subclass
 override it. A superclass declared <code>final</code>, or whose destructor is, refuses the
 <code>subclass!</code> directive.</p>
+<p>A subclass <code>MyObserver</code> of <code>Observer</code> brings the names <code>MyObserverCpp</code>,
+<code>MyObserverHolder</code> and <code>MyObserver_remove_ownership</code> into the root namespace,
+and <code>Observer_methods</code> and <code>Observer_supers</code> into the superclass’s. Your code
+and the <code>#[subclass]</code> attribute spell them, so where the header already
+declares something under one of them the <code>subclass!</code> directive is refused,
+naming the clash. Name the subclass otherwise.</p>
 <h3 id="overriding-inherited-virtual-methods"><a class="header" href="#overriding-inherited-virtual-methods">Overriding inherited virtual methods</a></h3>
 <p>To override a virtual method the superclass inherits with an implementation,
 name the superclass and the method in an <code>override_inherited!</code> directive:</p>

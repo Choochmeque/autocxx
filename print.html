@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-7fd684dd.js";
+            window.path_to_searchindex_js = "searchindex-c52d90a7.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -4138,7 +4138,9 @@ inline int sample_celsius() { return sample().celsius; }
 <h2 id="nested-types"><a class="header" href="#nested-types">Nested types</a></h2>
 <p>There is support for generating bindings of nested types, with some
 restrictions. Currently the C++ type <code>A::B</code> will be given the Rust name
-<code>A_B</code> in the same module as its enclosing namespace.</p>
+<code>A_B</code> in the same module as its enclosing namespace.
+Where that namespace also declares a type <code>A_B</code>, that one keeps the name
+and the nested type is numbered, <code>A_B1</code>, saying why in its documentation.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">
 struct Turkey {
@@ -4176,10 +4178,18 @@ ends in an underscore keeps that name in Rust: <code>Range_</code> is <code>ffi:
 constructor is <code>ffi::Range_::new()</code> and a method <code>size_()</code> is called as
 <code>size_()</code>.</p>
 <p>A C++ name which is a Rust keyword gets a trailing underscore instead, so a
-method <code>type()</code> is called as <code>type_()</code>. Where a class also has a member C++
-really calls <code>type_</code>, the keyword keeps <code>type_</code> and the other is numbered,
-<code>type_1</code>, whichever of the two the header declares first. Between two free
-functions so named, the one the header declares first keeps <code>type_</code>.</p>
+method <code>type()</code> is called as <code>type_()</code>. Where a member, a free function or a
+variable C++ really calls <code>type_</code> sits beside it, that one keeps <code>type_</code>
+whichever of the two the header declares first. The keyword’s takes the next
+free numbered name, <code>type_1</code>, or one after every overload of <code>type_</code> where
+there are several. A directive may name such an item as C++ does:
+<code>generate!("type")</code> reaches the item C++ calls <code>type</code> whatever Rust calls it.</p>
+<p>A variable, constant or function numbered away from the name it asked for
+says why in its documentation, beside its C++ name, and so do a data member’s
+accessor numbered away from a method’s name, a type made for a template
+instantiation named otherwise because a class holds its name, and the note
+left for a function hidden by a type. Overloads say which overload they are
+instead.</p>
 <p>Where two overloads of a member ending in an underscore take the same number
 of arguments, the first one the header declares is numbered after the others: <code>bar_(uint32_t)</code>, <code>bar_(uint64_t)</code> and <code>bar_(uint16_t)</code> are
 <code>bar_2</code>, <code>bar_</code> and <code>bar_1</code>. The same goes for the constructors of a class
@@ -6104,6 +6114,12 @@ virtual method in the trait or of another member of the superclass.</p>
 <p>A virtual method declared <code>final</code> is left to C++, since C++ lets no subclass
 override it. A superclass declared <code>final</code>, or whose destructor is, refuses the
 <code>subclass!</code> directive.</p>
+<p>A subclass <code>MyObserver</code> of <code>Observer</code> brings the names <code>MyObserverCpp</code>,
+<code>MyObserverHolder</code> and <code>MyObserver_remove_ownership</code> into the root namespace,
+and <code>Observer_methods</code> and <code>Observer_supers</code> into the superclass’s. Your code
+and the <code>#[subclass]</code> attribute spell them, so where the header already
+declares something under one of them the <code>subclass!</code> directive is refused,
+naming the clash. Name the subclass otherwise.</p>
 <h3 id="overriding-inherited-virtual-methods"><a class="header" href="#overriding-inherited-virtual-methods">Overriding inherited virtual methods</a></h3>
 <p>To override a virtual method the superclass inherits with an implementation,
 name the superclass and the method in an <code>override_inherited!</code> directive:</p>
