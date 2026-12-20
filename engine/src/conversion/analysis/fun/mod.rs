@@ -5027,7 +5027,9 @@ impl<'a> FnAnalyzer<'a> {
         self.specialization_by_rvalue_reference = None;
         self.accessed_variable = match &fun.synthetic_cpp {
             Some((
-                CppFunctionBody::VariableRead { name, .. } | CppFunctionBody::VariableWrite(name),
+                CppFunctionBody::VariableRead { name, .. }
+                | CppFunctionBody::VariableWrite(name)
+                | CppFunctionBody::VariableAddress(name),
                 _,
             )) => Some(name.clone()),
             _ => None,
@@ -6355,7 +6357,8 @@ impl<'a> FnAnalyzer<'a> {
                 CppFunctionBody::FieldRead(_)
                     | CppFunctionBody::FieldWrite(_)
                     | CppFunctionBody::VariableRead { .. }
-                    | CppFunctionBody::VariableWrite(_),
+                    | CppFunctionBody::VariableWrite(_)
+                    | CppFunctionBody::VariableAddress(_),
                 _
             ))
         );
@@ -7119,7 +7122,8 @@ impl<'a> FnAnalyzer<'a> {
                     CppFunctionBody::VariableRead {
                         name: CppVariable::Namespaced(_),
                         ..
-                    },
+                    }
+                    | CppFunctionBody::VariableAddress(CppVariable::Namespaced(_)),
                     _,
                 )) = &fun.synthetic_cpp
                 {

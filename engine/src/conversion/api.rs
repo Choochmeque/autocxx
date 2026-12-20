@@ -2065,6 +2065,16 @@ pub enum VariableReach {
         /// bindgen's type for the variable, `const` marker included.
         ty: Box<crate::minisyn::Type>,
     },
+    /// Through an accessor returning a pointer to the calling thread's object
+    /// of a `thread_local` variable, which no symbol names.
+    PerThread {
+        /// bindgen's type for the variable, `const` marker included.
+        ty: Box<crate::minisyn::Type>,
+        /// Whether C++ may write the variable.
+        mutable: bool,
+        /// Whether it has internal linkage, as a `static thread_local` has.
+        internal: bool,
+    },
 }
 
 /// What C++ declares of a function, as bindgen reported it: one record, read

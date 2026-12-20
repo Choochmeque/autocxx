@@ -2826,6 +2826,12 @@ impl<'a> CppCodeGenerator<'a> {
                 String::new(),
                 false,
             ),
+            // `addressof`, because a class may overload `operator&`.
+            CppFunctionBody::VariableAddress(name) => (
+                format!("::std::addressof({})", self.variable_name(name)),
+                String::new(),
+                false,
+            ),
             CppFunctionBody::StaticMethodCall(ns, ty_id, fn_id) => {
                 // The bindgen name flattens nesting - a `struct B` inside
                 // `struct A` is `A_B` - so joining the namespace to it would
