@@ -7809,7 +7809,8 @@ fn test_unordered_map_member_enum_key_and_deep_member_class_value() {
 /// reached through a public alias, a public one inside a private one, one in
 /// an explicit specialization of a class template or in an unnamed class, and
 /// one a data member, member function or enumerator of an unnamed enum of the
-/// same name hides. Each map is refused.
+/// same name hides, which C++ names only as `struct Outer::Node`. Each map
+/// is refused.
 #[test]
 fn test_map_identity_unnameable_member_class_arguments_are_refused() {
     let hdr = indoc! {"
@@ -7841,17 +7842,19 @@ fn test_map_identity_unnameable_member_class_arguments_are_refused() {
         inline uint32_t in_unnamed(const std::map<int, decltype(Holder::unnamed)::Node>& m) { return static_cast<uint32_t>(m.size() + 8); }
         inline uint32_t by_enumerator(const std::map<int, struct ByEnum::Node>& m) { return static_cast<uint32_t>(m.size() + 9); }
     "};
-    for name in [
-        "hidden",
-        "prot",
-        "inner",
-        "specialized",
-        "by_field",
-        "by_method",
-        "in_unnamed",
-        "by_enumerator",
-    ] {
+    for name in ["hidden", "prot", "inner", "specialized", "in_unnamed"] {
         assert_map_marker_declined(hdr, &[name], name);
+    }
+    for (name, class) in [
+        ("by_field", "ByField"),
+        ("by_method", "ByMethod"),
+        ("by_enumerator", "ByEnum"),
+    ] {
+        let directive = format!("directive for '{name}' did not result in any usable code");
+        let reason = format!(
+            "This names a specialization of a template with the argument struct {class}::Node:"
+        );
+        run_test_expect_fail_with_errors("", hdr, quote! {}, &[name], &[], &[&directive, &reason]);
     }
 }
 
@@ -8080,7 +8083,8 @@ fn test_map_identity_value_hidden_by_a_function_is_refused() {
         Some(make_checks(vec![
             make_string_finder(vec![
                 "fn count (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-                MAP_REFUSAL_REASON.to_string(),
+                "This names a specialization of a template with the argument struct shadowed:"
+                    .to_string(),
             ]),
             Box::new(CppMatcher::new(&[], &["std::map<int, shadowed"])),
         ])),

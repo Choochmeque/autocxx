@@ -801,6 +801,237 @@ fn test_class_with_an_opaque_base_naming_a_hidden_class_is_refused() {
     );
 }
 
+/// A class whose name a value of its scope hides is named in the generated
+/// C++ through an elaborated type specifier, whether the hiding declaration
+/// is an enumerator or a function no directive reaches.
+#[test]
+fn test_classes_hidden_by_values_not_generated_bind() {
+    let hdr = indoc! {"
+        namespace outer {
+            struct B { int y; };
+            enum E { B };
+            inline int read_b(const struct B& b) { return b.y; }
+        }
+        namespace inner {
+            namespace { struct C { int y; }; }
+            enum F { C };
+            inline int read_c(const struct C& c) { return c.y; }
+        }
+        namespace o3 {
+            struct D { int y; };
+            inline int D(int a) { return a; }
+            inline int read_d(const struct D& d) { return d.y; }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::outer::read_b(&ffi::outer::B { y: 4 }), c_int(4));
+            assert_eq!(ffi::inner::read_c(&ffi::inner::C { y: 5 }), c_int(5));
+            assert_eq!(ffi::o3::read_d(&ffi::o3::D { y: 6 }), c_int(6));
+        },
+        &["outer::read_b", "inner::read_c", "o3::read_d"],
+        &["outer::B", "inner::C", "o3::D"],
+    );
+}
+
+/// A specialization with an argument whose name a global function hides is
+/// refused with that reason.
+#[test]
+fn test_class_hidden_by_a_global_function_as_template_argument_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        namespace { struct A { int x; }; }
+        inline int A(int a) { return a; }
+        inline int count_a(const std::map<int, struct A>& m) { return static_cast<int>(m.size()); }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("count_a")
+        },
+        None,
+        &["This names a specialization of a template with the argument struct A:"],
+    );
+}
+
+/// The same where an enumerator of the enclosing namespace or a variable of
+/// the same anonymous namespace hides it.
+#[test]
+fn test_hidden_class_as_template_argument_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        namespace outer {
+            namespace { struct B { int y; }; }
+            enum E { B };
+            inline int count_b(const std::map<int, struct B>& m) { return static_cast<int>(m.size()); }
+        }
+        namespace o4 {
+            namespace {
+                struct V { int z; };
+                const int V = 1;
+            }
+            inline int count_v(const std::map<int, struct V>& m) { return static_cast<int>(m.size()); }
+            inline int other() { return 7; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::o4::other(), c_int(7));
+        },
+        quote! {
+            generate_ns!("outer")
+            generate_ns!("o4")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "This names a specialization of a template with the argument struct outer::B:"
+                    .to_string(),
+                "This names a specialization of a template with the argument struct o4::V:"
+                    .to_string(),
+            ]),
+            make_error_finder("count_b"),
+            make_error_finder("count_v"),
+        ])),
+        None,
+    );
+}
+
+/// A function an anonymous namespace declares hides a global class of its
+/// name from the unqualified name the generated C++ writes: the class binds
+/// through an elaborated type specifier.
+#[test]
+fn test_global_class_hidden_by_an_anonymous_namespace_function_binds() {
+    let hdr = indoc! {"
+        struct Kept { int k; };
+        namespace { inline int Kept(int a) { return a; } }
+        inline int read(const struct Kept& k) { return k.k; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::read(&ffi::Kept { k: 8 }), c_int(8));
+        },
+        &["read"],
+        &["Kept"],
+    );
+}
+
+/// The same class as a template argument is refused with that reason.
+#[test]
+fn test_global_class_hidden_by_an_anonymous_namespace_function_in_template_arguments_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        struct Kept { int k; };
+        namespace { inline int Kept(int a) { return a; } }
+        inline int count(const std::map<int, struct Kept>& m) { return static_cast<int>(m.size()); }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("count")
+        },
+        None,
+        &["This names a specialization of a template with the argument struct Kept:"],
+    );
+}
+
+/// A using-declaration which brings in only a function leaves an anonymous
+/// namespace's class of that name to the elaborated name C++ finds it by.
+#[test]
+fn test_anonymous_namespace_class_beside_a_using_declaration_of_a_function_binds() {
+    let hdr = indoc! {"
+        namespace source { inline int A(int x) { return x; } }
+        namespace n {
+            namespace { struct A { int x; }; }
+            using source::A;
+            inline int read(const struct A& a) { return a.x; }
+            inline struct A make(int x) { struct A a; a.x = x; return a; }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let a = ffi::n::make(c_int(4)).within_box();
+            assert_eq!(ffi::n::read(&a), c_int(4));
+        },
+        &["n::read", "n::make"],
+        &[],
+    );
+}
+
+/// A class of an `extern "C"` block whose name a function of the enclosing
+/// namespace hides binds through its elaborated name.
+#[test]
+fn test_class_in_a_linkage_specification_hidden_by_a_function_binds() {
+    let hdr = indoc! {"
+        namespace n {
+            extern \"C\" { struct A { int x; }; }
+            inline int A(int x) { return x; }
+            inline int read(const struct A& a) { return a.x; }
+            inline struct A make(int x) { struct A a; a.x = x; return a; }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let a = ffi::n::make(c_int(6)).within_box();
+            assert_eq!(ffi::n::read(&a), c_int(6));
+        },
+        &["n::read", "n::make"],
+        &[],
+    );
+}
+
+/// A member class whose name a data member, a member function or an
+/// enumerator of its class hides binds through its elaborated name.
+#[test]
+fn test_member_classes_hidden_by_members_bind() {
+    let hdr = indoc! {"
+        struct ByField { struct Node { int f; }; int Node; };
+        struct ByMethod { struct Node { int m; }; int Node() const { return 0; } };
+        struct ByEnum { enum { Node }; struct Node { int e; }; };
+        inline struct ByField::Node make_field(int v) { struct ByField::Node n; n.f = v; return n; }
+        inline int read_field(const struct ByField::Node& n) { return n.f; }
+        inline struct ByMethod::Node make_method(int v) { struct ByMethod::Node n; n.m = v; return n; }
+        inline int read_method(const struct ByMethod::Node* n) { return n->m; }
+        inline struct ByEnum::Node make_enum(int v) { struct ByEnum::Node n; n.e = v; return n; }
+        inline int read_enum(struct ByEnum::Node& n) { return n.e; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let field = ffi::make_field(c_int(1)).within_box();
+            assert_eq!(ffi::read_field(&field), c_int(1));
+            let method = ffi::make_method(c_int(2)).within_box();
+            assert_eq!(unsafe { ffi::read_method(&*method) }, c_int(2));
+            let mut by_enum = ffi::make_enum(c_int(3)).within_box();
+            assert_eq!(ffi::read_enum(by_enum.as_mut()), c_int(3));
+        },
+        &[
+            "make_field",
+            "read_field",
+            "make_method",
+            "read_method",
+            "make_enum",
+            "read_enum",
+        ],
+        &[],
+    );
+}
+
 /// An alias an anonymous namespace declares for the scope's own type of the
 /// same name names that type: the type binds.
 #[test]
