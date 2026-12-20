@@ -231,43 +231,6 @@ impl CppNameMap {
         unaliased_cpp_name(&self.original_names, &self.namespace_spellings, qual_name)
     }
 
-    /// [`Self::spell`] in the form every caller of it writes.
-    pub(crate) fn map(&self, qual_name: &QualifiedName) -> String {
-        self.spell(qual_name, Legacy::Bare)
-    }
-
-    /// [`Self::name_in`] in the form every caller of it writes.
-    pub(crate) fn in_namespace(&self, ns: &Namespace, rest: &str) -> String {
-        self.name_in(ns, rest).cpp(Legacy::Bare)
-    }
-
-    /// [`Self::respelled`] in the form every caller of it writes.
-    pub(crate) fn respell_namespace(&self, name: &QualifiedName) -> String {
-        self.respelled(name).cpp(Legacy::Bare)
-    }
-
-    /// [`Self::spell_type`] in the form every caller of it writes.
-    pub(crate) fn type_to_cpp(&self, ty: &Type) -> Result<String, ConvertErrorFromCpp> {
-        self.spell_type(ty, Render::Cpp(Legacy::Bare))
-    }
-
-    /// [`Self::spell_pointee`] in the form every caller of it writes.
-    pub(crate) fn pointee_to_cpp(
-        &self,
-        pointee: &Type,
-        is_mut: bool,
-    ) -> Result<String, ConvertErrorFromCpp> {
-        self.spell_pointee(pointee, is_mut, Render::Cpp(Legacy::Bare))
-    }
-
-    /// [`Self::spell_declared`] in the form every caller of it writes.
-    pub(crate) fn declared_type_to_cpp(
-        &self,
-        ty: &DeclaredCppType,
-    ) -> Result<String, ConvertErrorFromCpp> {
-        self.spell_declared(ty, Render::Cpp(Legacy::Bare))
-    }
-
     /// [`Self::cpp_name`] rendered for generated C++.
     pub(crate) fn spell(&self, qual_name: &QualifiedName, legacy: Legacy) -> String {
         self.cpp_name(qual_name).cpp(legacy)
