@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+mod access;
 mod analysis;
 mod api;
 mod apivec;
@@ -35,7 +36,7 @@ mod utilities;
 
 pub use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::ClassKey;
-use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
+use access::AccessGate;
 use analysis::fun::{BuildFacts, CallbackFacts, FnAnalyzer, Naming, OverrideInheritedGrant};
 pub use api::{ConversionTarget, FunctionFacts, ObjectParameter, SpecialName};
 use autocxx_parser::{
@@ -1708,30 +1709,11 @@ pub fn fatal_attr_besides_a_dropped_parameter(
         // an opaque blob and `InvalidIdentError::BindgenOpaqueType` speaks
         // for it instead.)
         Some(ConvertErrorFromCpp::UnsupportedStdFunction)
-    } else if !is_accessible(callback_results, name) {
+    } else if !AccessGate::new(callback_results).type_reach(name).anyone() {
         Some(ConvertErrorFromCpp::NonPublicNestedType)
     } else if callback_results.is_class_in_specialization(name) {
         Some(ConvertErrorFromCpp::ClassInInstantiation)
     } else {
         None
     }
-}
-
-/// Whether `name` and every class enclosing it are public, so that generated
-/// C++ can name it: a public member of a private class is as far out of reach
-/// as the class.
-pub fn is_accessible(callback_results: &ParseCallbackResults, name: &QualifiedName) -> bool {
-    let public = |name: &QualifiedName| {
-        matches!(
-            callback_results.get_cpp_visibility(name),
-            CppVisibility::Public
-        )
-    };
-    public(name)
-        && callback_results
-            .get_original_name(name)
-            .is_none_or(|cpp_name| {
-                enclosing_scopes(name.get_namespace(), cpp_name.for_original_name_map())
-                    .all(|scope| public(&scope))
-            })
 }

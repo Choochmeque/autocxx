@@ -9,6 +9,7 @@
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
+        access::AccessGate,
         analysis::{
             fun::function_wrapper::DeclaredCppType,
             map_lookup::{construction, key_class, lookup_arguments, LookupArgument, MapArguments},
@@ -45,7 +46,6 @@ use crate::{
     parse_callbacks::ParseCallbackResults,
     types::{is_va_list, make_ident, Namespace, QualifiedName},
     vendored_bindgen::callbacks::SpecialMemberKind,
-    vendored_bindgen::callbacks::Visibility as CppVisibility,
 };
 use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
@@ -464,10 +464,10 @@ pub struct TypeConverter<'a> {
     /// Every class template bindgen emitted, generic or with its parameters
     /// dropped.
     class_templates: HashSet<QualifiedName>,
-    /// Every type declared protected or private in a class. Each is refused
-    /// in a later phase than the one which makes instantiations, so an
-    /// instantiation over one is refused by this instead.
-    non_public_types: HashSet<QualifiedName>,
+    /// Each type out of reach is refused in a later phase than the one which
+    /// makes instantiations, so an instantiation over one is refused by this
+    /// instead.
+    access: AccessGate<'a>,
     config: &'a IncludeCppConfig,
     original_name_map: CppNameMap,
     /// The names `concrete!` directives give the instantiations they name.
@@ -529,7 +529,7 @@ impl<'a> TypeConverter<'a> {
     pub(crate) fn new<A: AnalysisPhase>(
         config: &'a IncludeCppConfig,
         apis: &ApiVec<A>,
-        parse_callback_results: &ParseCallbackResults,
+        parse_callback_results: &'a ParseCallbackResults,
         concrete_names: &'a ConcreteNames,
         names: &NameIndex,
     ) -> Self
@@ -548,17 +548,7 @@ impl<'a> TypeConverter<'a> {
             inner_types_required: Self::find_inner_types_required(apis),
             ignored_types: Self::find_ignored_types(apis),
             dropping_templates: Self::find_dropping_templates(apis, parse_callback_results),
-            non_public_types: apis
-                .iter()
-                .map(Api::name)
-                .filter(|name| {
-                    !matches!(
-                        parse_callback_results.get_cpp_visibility(name),
-                        CppVisibility::Public
-                    )
-                })
-                .cloned()
-                .collect(),
+            access: AccessGate::new(parse_callback_results),
             deferred_surfaces: HashMap::new(),
             found_definitions: apis
                 .iter()
@@ -1700,7 +1690,7 @@ impl<'a> TypeConverter<'a> {
             if !is_template && self.has_no_cpp_spelling(&qn) {
                 return Err(ConvertErrorFromCpp::UnnameableTemplateArgument(qn));
             }
-            if self.is_inaccessible(&qn) {
+            if !self.access.type_reach(&qn).anyone() {
                 return refused(&ConvertErrorFromCpp::NonPublicNestedType);
             }
             // A private or protected typedef is not refused here: bindgen
@@ -1735,16 +1725,6 @@ impl<'a> TypeConverter<'a> {
             .filter(|path| path.path.segments.iter().all(|s| s.arguments.is_empty()))
             .map(|path| QualifiedName::from_type_path(&path))
             .find(|qn| !known_types().is_known_type(qn) && self.dropping_templates.contains_key(qn))
-    }
-
-    /// Whether `name` or a class enclosing it is protected or private, so that
-    /// generated C++ cannot name it.
-    fn is_inaccessible(&self, name: &QualifiedName) -> bool {
-        self.non_public_types.contains(name)
-            || self.original_name_map.get(name).is_some_and(|cpp_name| {
-                enclosing_scopes(name.get_namespace(), cpp_name.for_original_name_map())
-                    .any(|scope| self.non_public_types.contains(&scope))
-            })
     }
 
     /// Whether C++ has no spelling for `name`, written as a template argument:

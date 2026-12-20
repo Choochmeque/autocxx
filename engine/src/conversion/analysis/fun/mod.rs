@@ -27,10 +27,10 @@ pub use signature_check::{
     CheckedPosition, DeclaredType, Position, SignatureCheck, SignatureCheckTarget,
 };
 
+use crate::conversion::access::{AccessGate, Reach};
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::generated_names;
-use crate::conversion::is_accessible;
 use crate::conversion::std_kinds::StdKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use crate::vendored_bindgen::callbacks::{
@@ -5606,16 +5606,16 @@ impl<'a> FnAnalyzer<'a> {
         // cases. In each case, we continue to record the API, because it might
         // influence our later decisions to generate synthetic constructors
         // or note whether the type is abstract.
-        let externally_callable = match fun.facts.cpp_vis {
-            CppVisibility::Private => {
-                set_ignore_reason(ConvertErrorFromCpp::PrivateMethod);
-                false
-            }
-            CppVisibility::Protected => false,
-            CppVisibility::Public => true,
-        };
+        let reach = Reach::of(fun.facts.cpp_vis);
+        if reach == Reach::Nobody {
+            set_ignore_reason(ConvertErrorFromCpp::PrivateMethod);
+        }
+        let externally_callable = reach.anyone();
         if let FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } = &kind {
-            if !is_accessible(self.parse_callback_results, impl_for) {
+            if !AccessGate::new(self.parse_callback_results)
+                .type_reach(impl_for)
+                .anyone()
+            {
                 set_ignore_reason(ConvertErrorFromCpp::NonPublicNestedType);
             }
         }

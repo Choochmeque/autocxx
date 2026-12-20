@@ -37,10 +37,10 @@ use itertools::Itertools;
 use crate::conversion::std_kinds::StdKind;
 use crate::{
     conversion::{
+        access::AccessGate,
         api::{AnalysisPhase, Api, NullPhase, OpaqueTypedefReason, Provenance},
         apivec::ApiVec,
         convert_error::{ConvertErrorFromCpp, ErrorContext},
-        is_accessible,
         type_helpers::{mentions_volatile, ptr_is_mut},
     },
     parse_callbacks::ParseCallbackResults,
@@ -571,7 +571,8 @@ impl FunctionSignatures {
                 .is_some_and(FunctionSignature::is_closure_target)
         };
         let out_of_reach = |name: &QualifiedName| {
-            callback_results.is_non_public_alias(name) || !is_accessible(callback_results, name)
+            callback_results.is_non_public_alias(name)
+                || !AccessGate::new(callback_results).type_reach(name).anyone()
         };
         let (name, err, ctx) = match api {
             Api::OpaqueTypedef {
