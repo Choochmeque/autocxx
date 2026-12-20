@@ -9,7 +9,7 @@
 use crate::conversion::calling_convention::CallingConvention;
 use crate::cpp_operators::CppOperator;
 use crate::vendored_bindgen::callbacks::{
-    Deprecation, ExceptionSpecification, Explicitness, MethodKind as CppMethodKind,
+    CppLinkage, Deprecation, ExceptionSpecification, Explicitness, MethodKind as CppMethodKind,
     SpecialMemberKind, StandardFunctor, TypeLayout, Virtualness,
 };
 
@@ -2094,6 +2094,8 @@ pub struct FunctionFacts {
     /// made. [`FuncToConvert::inputs`] holds the names bindgen made fit for
     /// Rust.
     pub(crate) cpp_param_names: Vec<Option<String>>,
+    /// The linkage C++ gives the function; `None` for one autocxx made.
+    pub(crate) linkage: Option<CppLinkage>,
 }
 
 impl Default for FunctionFacts {
@@ -2113,11 +2115,22 @@ impl Default for FunctionFacts {
             calling_convention: CallingConvention::Default,
             defaulted_parameters: 0,
             cpp_param_names: Vec::new(),
+            linkage: None,
         }
     }
 }
 
 impl FunctionFacts {
+    /// Whether the function has no symbol outside the translation unit
+    /// defining it: `static` at namespace scope, or in an anonymous namespace.
+    /// Only a file including the header can call it.
+    pub(crate) const fn has_internal_linkage(&self) -> bool {
+        matches!(
+            self.linkage,
+            Some(CppLinkage::Internal | CppLinkage::UniqueExternal)
+        )
+    }
+
     /// For a conversion function, what it converts to.
     pub(crate) const fn conversion_target(&self) -> Option<&ConversionTarget> {
         match &self.special_name {

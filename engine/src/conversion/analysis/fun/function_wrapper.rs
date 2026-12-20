@@ -1651,6 +1651,11 @@ pub struct CppFunction {
     /// asked for the function is the one who hears about it. See
     /// google/autocxx#1403.
     pub(crate) calls_deprecated: bool,
+    /// Whether the body names something with internal linkage, so that the
+    /// wrapper is `static` too: every file including the generated header
+    /// gets a wrapper calling its own copy, where an `inline` one would be a
+    /// single definition naming a different entity in each.
+    pub(crate) internal_linkage: bool,
     /// Whether this is a subclass peer's override of a superclass virtual
     /// method, and so is declared `override`.
     ///

@@ -137,6 +137,14 @@ impl<'a> ParseForeignMod<'a> {
                 }
                 let doc_attrs = get_doc_attrs(&item.attrs);
                 let qn = QualifiedName::new(&self.ns, unsuffixed_name.clone().into());
+                // Turned down before anything moves it: an operator becomes a
+                // method of the class it takes, in the class's namespace.
+                if self.ns.is_within_anonymous_namespace() {
+                    return Err(ConvertErrorWithContext(
+                        ConvertErrorFromCpp::FunctionInAnonymousNamespace(qn),
+                        Some(ErrorContext::new_for_item(unsuffixed_name.into())),
+                    ));
+                }
                 self.funcs_to_convert.push(FuncToConvert {
                     provenance: Provenance::Bindgen,
                     self_ty: None,

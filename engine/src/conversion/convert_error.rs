@@ -902,6 +902,8 @@ pub enum ConvertErrorFromCpp {
     TypedefToTypeInAnonymousNamespace,
     #[error("{} is declared in an anonymous namespace. autocxx does not bind types in an anonymous namespace, nor anything which names one. To use this from Rust, move the type into a named namespace, or write a C++ wrapper which takes and returns only types autocxx can bind.", .0.to_cpp_name_for_diagnostics())]
     TypeInAnonymousNamespace(QualifiedName),
+    #[error("{} is declared in an anonymous namespace. bindgen puts it in a module named after an internal id, which changes as the header does and which no directive can name. To use it from Rust, declare it in a named namespace or write a function there which calls it.", .0.to_cpp_name_for_diagnostics())]
+    FunctionInAnonymousNamespace(QualifiedName),
     #[error("This type refers to a generic type parameter of an outer type, which is not yet supported.")]
     ReferringToGenericTypeParam,
     #[error("This forward declaration was nested within another struct/class. autocxx is unable to represent inner types if they are forward declarations.")]

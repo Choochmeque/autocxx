@@ -1367,7 +1367,14 @@ impl ParseCallbackResults {
             calling_convention,
             defaulted_parameters: self.defaulted_parameters(name),
             cpp_param_names: self.parameter_names(name),
+            linkage: self.function_linkage(name),
         }
+    }
+
+    fn function_linkage(&self, name: &QualifiedName) -> Option<CppLinkage> {
+        self.function_id(name)
+            .and_then(|id| self.results.linkages.get(&id))
+            .map(|facts| facts.linkage)
     }
 
     fn get_virtualness(&self, name: &QualifiedName) -> Option<Virtualness> {

@@ -6500,6 +6500,10 @@ impl<'a> FnAnalyzer<'a> {
             _ if !fun.facts.calling_convention.is_default() => true,
             // And a comparison operator's is `operator==` or the like.
             _ if fun.facts.operator().is_some() => true,
+            // A function with internal linkage has no symbol for Rust to link
+            // against. Our wrapper is in a file which includes the header, so
+            // it calls that file's own copy.
+            _ if fun.facts.has_internal_linkage() => true,
             _ => false,
         };
         // cxx's shim turns only a `std::exception` into an `Err`, and anything
@@ -6910,6 +6914,7 @@ impl<'a> FnAnalyzer<'a> {
                 exception_specification: CppExceptionSpecification::None,
                 is_virtual_override: false,
                 calls_deprecated: fun.facts.deprecation.is_some(),
+                internal_linkage: fun.facts.has_internal_linkage(),
                 catches_exceptions: may_throw,
                 returned_instantiation,
                 calling_convention: fun.facts.calling_convention.clone(),
