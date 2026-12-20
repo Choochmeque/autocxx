@@ -120,16 +120,33 @@ fn main() {
 )
 ```
 
-Two restrictions apply.
+A `static` of this kind links against the variable's symbol, which is why
+the header above says `extern` and the definition lives in a `.cc` file.
 
-The variable must have external linkage, which is why the header above says
-`extern` and the definition lives in a `.cc` file. A namespace-scope variable
-which is `static`, or which is `const` without `extern`, or which sits in an
-anonymous namespace, is a *different object in every translation unit* that
-includes the header - and in a translation unit which never uses it, the
-compiler emits nothing at all. There is no single symbol for Rust to link
-against, so `autocxx` reports the problem instead of generating code which
-fails to link.
+A namespace-scope variable which is `static`, or which is `const` without
+`extern`, has internal linkage instead: every file including the header has
+an object of its own, and none has a symbol other files can link against. A
+constant of that kind whose value the compiler does not know - `const int
+kLimit = compute_limit();` - appears as a *function* of its own name,
+`ffi::kLimit()`, which reads the copy in the C++ file autocxx generates. A
+scalar, an enumeration, a pointer of the kind a `static` above may be or a
+[POD](cpp_types.md) class comes back as a copy, which is `unsafe` for a POD
+class since C++ may write a `mutable` member of it. Another class comes back
+as the holder described below, on the terms a variable of non-POD type has.
+Being that file's copy shows:
+
+* Its address is not the address C++ code in any other file sees.
+* Its initializer runs once for each file. An initializer which gives a
+  different result each time, such as one reading a counter or a clock, may
+  leave the generated file's copy holding a value no other file's has.
+* Each `include_cpp!` block generates a file of its own, with a copy of its
+  own.
+
+A variable with internal linkage which C++ may assign, `static int count;`, is
+not bound: Rust could reach only the generated file's copy, and an assignment
+to it would be seen by no other file. Neither is a variable in an anonymous
+namespace, which Rust has no path to name; see
+[anonymous namespaces](naming.md#anonymous-namespaces).
 
 A variable of non-POD type is reached differently, because there is no
 non-POD value `autocxx` can hand Rust at all. Such a variable appears as a
