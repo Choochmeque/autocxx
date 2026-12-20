@@ -16,6 +16,7 @@ use crate::conversion::apivec::ApiVec;
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::doc_attr::get_doc_attrs;
 use crate::conversion::error_reporter::report_any_error;
+use crate::conversion::refusal::foreign_item_ident;
 use crate::conversion::{
     api::{FuncToConvert, UnanalyzedApi},
     convert_error::ConvertErrorWithContext,
@@ -284,7 +285,7 @@ impl<'a> ParseForeignMod<'a> {
             }
             _ => Err(ConvertErrorWithContext(
                 ConvertErrorFromCpp::UnexpectedForeignItem,
-                None,
+                foreign_item_ident(i).map(|id| ErrorContext::new_for_item(id.clone().into())),
             )),
         }
     }

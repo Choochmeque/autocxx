@@ -8,7 +8,7 @@
 
 //! Matching `derive!` directives against the types autocxx generated.
 
-use autocxx_parser::IncludeCppConfig;
+use autocxx_parser::{IncludeCppConfig, DERIVE};
 use indexmap::map::IndexMap as HashMap;
 use syn::Path;
 
@@ -93,9 +93,10 @@ pub fn resolve_derive_directives(
                 ))
             }
             None => {
-                return Err(ConvertErrorFromCpp::DeriveDirectiveMatchedNothing(
-                    cpp_name.to_string(),
-                ))
+                return Err(ConvertErrorFromCpp::DirectiveMatchedNothing {
+                    directive: DERIVE,
+                    request: cpp_name.to_string(),
+                })
             }
         };
         for path in traits {

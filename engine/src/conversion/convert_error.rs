@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::refusal::{directive_matched_nothing, unreported_declarations};
 use crate::conversion::{generated_names, name_index::Because};
 use indexmap::set::IndexSet as HashSet;
 
@@ -43,10 +44,12 @@ pub enum ConvertError {
 pub enum ConvertErrorFromCpp {
     #[error("An item was requested using 'generate_pod' which was not safe to hold by value in Rust. {0}")]
     UnsafePodType(String),
-    #[error("Bindgen generated some unexpected code in a foreign mod section. You may have specified something in a 'generate' directive which is not currently compatible with autocxx.")]
+    #[error("bindgen wrote an item of a kind autocxx does not expect among a namespace's functions and variables. This is a bug in autocxx: please report it with the declaration.")]
     UnexpectedForeignItem,
-    #[error("Bindgen generated some unexpected code in an inner namespace mod. You may have specified something in a 'generate' directive which is not currently compatible with autocxx.")]
+    #[error("bindgen wrote an item of a kind autocxx does not expect in a namespace. This is a bug in autocxx: please report it with the declaration.")]
     UnexpectedItemInMod,
+    #[error("{0} is a union with a bitfield member. bindgen writes such a union as a Rust 'union', which autocxx does not bind. Group the bitfields into a struct which is a member of the union, or reach the union through C++ functions which read and write its members.")]
+    UnionWithBitfield(String),
     #[error("Unexpected type for 'this' in the function {}.", .0.to_cpp_name_for_diagnostics())]
     UnexpectedThisType(QualifiedName),
     #[error("autocxx does not yet know how to support the built-in C++ type {} - please raise an issue on github", .0.to_cpp_name_for_diagnostics())]
@@ -141,8 +144,6 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("A 'callback' directive with scope = manual hands back the closure's CallbackHandle beside what the function returns, and this function builds its result in place: it is a constructor, or returns a class by value, which Rust receives as a recipe for making it. Use another scope, or a C++ function which takes the callback and returns the object through a smart pointer.")]
     CallbackManualInPlace,
-    #[error("The 'callback' directive for '{0}' matched no function autocxx saw, so it did nothing. Perhaps it was mis-spelled, or written without the namespace or class which declares the function, or names one no 'generate' directive brings in?")]
-    CallbackDirectiveMatchedNothing(String),
     #[error("The 'callback' directive for '{request}' names more than one function: {functions}. It has to name one function and its overloads, so that what it promises is about one declaration; write the name out in full.")]
     CallbackDirectiveAmbiguous { request: String, functions: String },
     #[error("The 'callback' directive for '{request}' reaches {function}, which autocxx did not bind: {reason}")]
@@ -251,7 +252,7 @@ pub enum ConvertErrorFromCpp {
     BuriedVolatile,
     #[error("Pointer pointed to something unsupported (autocxx only supports pointers to named types): {0}")]
     InvalidPointee(String),
-    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. Perhaps this was mis-spelled or you didn't qualify the name with any namespaces? Otherwise please report a bug.")]
+    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated: no declaration of that name reached autocxx. Perhaps it was mis-spelled, or written without the namespaces or classes which declare it? If it is spelled right, it is a declaration bindgen skips without telling autocxx: {skipped}. Reach such a declaration from Rust through a function with external linkage in a named namespace which uses it.", skipped = unreported_declarations())]
     DidNotGenerateAnything(String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. bindgen appends an underscore to the name of a namespace named after a Rust keyword. A directive has to use the name bindgen gave it: if '{0}' is spelled correctly, write '{1}' instead.")]
     DidNotGenerateAnythingUnderKeywordName(String, String),
@@ -389,14 +390,8 @@ pub enum ConvertErrorFromCpp {
     OverrideInheritedUnfollowedUsing(String),
     #[error("It is declared by {0}, a base which the superclass reaches through more than one path, or through one which is not public. A Rust subclass overrides an inherited virtual method only where the superclass reaches the base declaring it through exactly one path, a public one.")]
     OverrideInheritedPath(String),
-    #[error("The 'enum_style' directive for '{0}' matched no enum, so its style applies to nothing: none bindgen wrote out, and none with enumerators which the headers declare. Name the enum as C++ spells it, with its namespaces and any enclosing class: 'ns::Outer::Status'. An anonymous enum is named by one of its enumerators.")]
-    EnumStyleDirectiveMatchedNothing(String),
     #[error("The 'enum_style' directive for '{request}' would also apply to {other}: bindgen knows a nested enum by a name joining it to its enclosing classes with '_', so each way of reading '{request}' as one is matched, and {other} is one. Give {other} an 'enum_style' directive of its own in the same style, or in one bindgen prefers: BitfieldEnum, then NewtypeEnum, then RustifiedEnum, then RustifiedNonExhaustiveEnum.")]
     EnumStyleDirectiveMatchedAnotherEnum { request: String, other: String },
-    #[error("The 'derive' directive for '{0}' matched nothing autocxx generated. Perhaps this was mis-spelled, or you didn't qualify the name with any namespaces, or there is no 'generate' directive for it?")]
-    DeriveDirectiveMatchedNothing(String),
-    #[error("The 'smart_pointer' directive for '{0}' matched no template instantiation. Name the class template - 'smart_pointer!(\"MyPtr\")', not 'MyPtr<Widget>' - and check that something autocxx generates uses an instantiation of it; a directive which matches nothing would leave you without the accessor you asked for.")]
-    SmartPointerDirectiveMatchedNothing(String),
     #[error("The 'instantiable' directive for '{request}' names {cpp_definition}, which first appears in a function signature, after the point at which autocxx gives the instantiations an 'instantiable' directive names their constructors and members. Declare a typedef for it in the header, such as `typedef {cpp_definition} MyInstantiation;`, and name the typedef in the directive instead.")]
     InstantiableDirectiveOnSignatureInstantiation {
         /// The spelling the directive named the instantiation by.
@@ -411,11 +406,7 @@ pub enum ConvertErrorFromCpp {
         /// The instantiation as C++ spells it.
         cpp_definition: String,
     },
-    #[error("The 'returns_borrow_from' directive for '{0}' reached no function which returns a reference, so it promised nothing about anything. Perhaps it was mis-spelled, or written without the namespace or the class which declares the function, or names something no 'generate' directive brings in - or names a function which returns something other than a reference, which has no lifetime for a directive to be about.")]
-    BorrowSourceDirectiveMatchedNothing(String),
-    #[error("The 'movable' directive for '{0}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, the element of a std::list, std::deque or std::forward_list or the mapped type of a std::multimap or std::unordered_multimap, so it permitted nothing. Name the class in full as C++ spells it, with any enclosing class: 'ns::Outer::Value'.")]
-    MovableDirectiveMatchedNothing(String),
-    #[error("The '{directive}' directive for '{request}' matched nothing autocxx saw, so it did nothing. Perhaps it was mis-spelled, or written without the namespace which declares the item, or names something no 'generate' directive brings in?")]
+    #[error("{}", directive_matched_nothing(directive, request))]
     DirectiveMatchedNothing {
         /// The directive as written in `include_cpp!`, without its `!`.
         directive: &'static str,

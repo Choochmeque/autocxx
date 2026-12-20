@@ -30,6 +30,7 @@ pub mod iterables;
 mod layout_assertions;
 mod name_index;
 mod parse;
+mod refusal;
 mod std_containers;
 pub(crate) mod std_kinds;
 mod type_helpers;
@@ -41,8 +42,8 @@ use access::AccessGate;
 use analysis::fun::{BuildFacts, CallbackFacts, FnAnalyzer, Naming, OverrideInheritedGrant};
 pub use api::{ConversionTarget, FunctionFacts, ObjectParameter, SpecialName};
 use autocxx_parser::{
-    name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, MOVABLE,
-    RETURNS_BORROW_FROM,
+    name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, CALLBACK, ENUM_STYLE,
+    SMART_POINTER,
 };
 pub(crate) use codegen_cpp::prelude_globals;
 pub(crate) use codegen_cpp::type_to_cpp::{unshadowing_alias_names, UNSHADOWING_ALIAS_PATTERN};
@@ -1560,9 +1561,10 @@ fn confirm_smart_pointer_directives_obeyed(
             .filter(|template| name_matches_directive(&template.to_cpp_name(), directive))
             .peekable();
         if matched.peek().is_none() {
-            return Err(ConvertErrorFromCpp::SmartPointerDirectiveMatchedNothing(
-                directive.to_string(),
-            ));
+            return Err(ConvertErrorFromCpp::DirectiveMatchedNothing {
+                directive: SMART_POINTER,
+                request: directive.to_string(),
+            });
         }
     }
     Ok(())
@@ -1598,12 +1600,6 @@ fn confirm_name_matching_directives_matched(
     config: &IncludeCppConfig,
 ) -> Result<(), ConvertErrorFromCpp> {
     match config.unmatched_directives().into_iter().next() {
-        Some(UnmatchedDirective { directive, request }) if directive == RETURNS_BORROW_FROM => Err(
-            ConvertErrorFromCpp::BorrowSourceDirectiveMatchedNothing(request),
-        ),
-        Some(UnmatchedDirective { directive, request }) if directive == MOVABLE => {
-            Err(ConvertErrorFromCpp::MovableDirectiveMatchedNothing(request))
-        }
         Some(UnmatchedDirective { directive, request }) => {
             Err(ConvertErrorFromCpp::DirectiveMatchedNothing { directive, request })
         }
@@ -1666,9 +1662,10 @@ fn confirm_enum_style_directives_matched(
             }
         }
         if !matched && !parse_callback_results.declares_enum(request) {
-            return Err(ConvertErrorFromCpp::EnumStyleDirectiveMatchedNothing(
-                request.to_string(),
-            ));
+            return Err(ConvertErrorFromCpp::DirectiveMatchedNothing {
+                directive: ENUM_STYLE,
+                request: request.to_string(),
+            });
         }
     }
     Ok(())
@@ -1765,9 +1762,10 @@ fn confirm_callback_directives_obeyed(
             .filter(|outcome| outcome.request == index)
             .collect();
         if reached.is_empty() {
-            return Err(ConvertErrorFromCpp::CallbackDirectiveMatchedNothing(
-                request.to_string(),
-            ));
+            return Err(ConvertErrorFromCpp::DirectiveMatchedNothing {
+                directive: CALLBACK,
+                request: request.to_string(),
+            });
         }
         let functions: Vec<&str> = reached
             .iter()
