@@ -1239,3 +1239,210 @@ fn test_numbered_nested_types_say_why() {
         None,
     );
 }
+
+/// The string utilities' `make_string` is spelled in every set of bindings:
+/// a C++ function of that name beside it takes the next numbered name.
+#[test]
+fn test_function_named_like_the_make_string_utility_is_numbered() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        inline uint32_t make_string(uint32_t x) { return x + 1; }
+        inline uint32_t text_len(const std::string& s) { return static_cast<uint32_t>(s.size()); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::make_string1(1), 2);
+            assert_eq!(ffi::text_len(&ffi::make_string("abc")), 3);
+        },
+        quote! { generate!("make_string") generate!("text_len") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Every module of the bindings names the string utilities' traits, so a C++
+/// type of one of their names is refused.
+#[test]
+fn test_type_named_like_a_string_utility_trait_is_refused() {
+    for name in ["ToCppString", "AsCppStringView"] {
+        let hdr = format!("#include <cstdint>\nstruct {name} {{ uint32_t v; }};\n");
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate_pod!(#name) },
+            None,
+            &[&format!("The name '{name}' is reserved: autocxx gives it to a trait of its string utilities")],
+        );
+    }
+}
+
+/// Without the string utilities those names are free.
+#[test]
+fn test_type_named_like_a_string_utility_trait_binds_without_them() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct ToCppString { uint32_t v; };
+        struct AsCppStringView { uint32_t v; };
+        inline uint32_t sum(ToCppString a, AsCppStringView b) { return a.v + b.v; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::sum(ffi::ToCppString { v: 1 }, ffi::AsCppStringView { v: 2 }), 3);
+        },
+        quote! {
+            exclude_utilities!()
+            generate_pod!("ToCppString")
+            generate_pod!("AsCppStringView")
+            generate!("sum")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The bindings are built from Rust modules named `bindgen`, `cxxbridge`,
+/// `output` and `root`, so a C++ namespace which would be a module of one of
+/// those names is refused.
+#[test]
+fn test_namespace_named_like_a_module_of_the_bindings_is_refused() {
+    for ns in ["root", "output", "bindgen", "cxxbridge"] {
+        let hdr = format!(
+            "#include <cstdint>\nnamespace {ns} {{\nstruct Item {{ uint32_t v; }};\n}} // namespace {ns}\n"
+        );
+        let item = format!("{ns}::Item");
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate_pod!(#item) },
+            None,
+            &[&format!(
+                "The C++ namespace '{ns}' is a Rust module of that name"
+            )],
+        );
+    }
+}
+
+/// Below the top level a namespace `root` meets none of them, and binds.
+#[test]
+fn test_nested_namespace_named_root_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace a {
+        namespace root {
+        struct Item { uint32_t v; };
+        inline uint32_t read(const Item& i) { return i.v; }
+        } // namespace root
+        } // namespace a
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::a::root::read(&ffi::a::root::Item { v: 4 }), 4);
+        },
+        quote! { generate_pod!("a::root::Item") generate!("a::root::read") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A superclass with one pure virtual method, for a subclass `MyObserver`.
+const OBSERVER: &str = indoc! {"
+    #include <cstdint>
+    class Observer {
+    public:
+        Observer() {}
+        virtual void foo() = 0;
+        virtual ~Observer() {}
+    };
+"};
+
+/// The C++ helpers which allocate and free a class's storage are global
+/// templates named `new_appropriately` and `delete_appropriately`, always
+/// called with explicit template arguments, so global functions of those
+/// names are overloads beside them and bind.
+#[test]
+fn test_functions_named_like_the_allocation_helpers_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <cstddef>
+        inline uint32_t new_appropriately(uint32_t x) { return x + 1; }
+        inline uint32_t delete_appropriately(uint32_t x) { return x + 2; }
+        struct Big { Big() : v(3) {} ~Big() {} uint32_t get() const { return v; } uint32_t v; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::new_appropriately(1), 2);
+            assert_eq!(ffi::delete_appropriately(1), 3);
+            let b = ffi::Big::new().within_box();
+            assert_eq!(b.get(), 3);
+        },
+        quote! { generate!("new_appropriately") generate!("delete_appropriately") generate!("Big") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A class spelled as the methods trait of a `sync` subclass binds beside a
+/// subclass which is not one.
+#[test]
+fn test_class_named_like_the_sync_methods_trait_binds_beside_a_subclass() {
+    let hdr = format!("{OBSERVER}struct Observer_sync_methods {{ uint32_t x; }};\ninline uint32_t read(const Observer_sync_methods& c) {{ return c.x; }}\n");
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            assert_eq!(ffi::read(&ffi::Observer_sync_methods { x: 5 }), 5);
+        },
+        quote! { generate_pod!("Observer_sync_methods") generate!("read") subclass!("Observer",MyObserver) },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver { a: u32 }
+            impl Observer_methods for MyObserver { fn foo(&mut self) {} }
+        }),
+    );
+}
+
+/// A function spelled as the key autocxx files an upcast under keeps its name,
+/// and the cast is filed under the next numbered key.
+#[test]
+fn test_function_spelled_as_a_cast_key_binds_beside_the_cast() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Base { Base() : b(5) {} int32_t base_value() const { return b; } int32_t b; };
+        struct Derived : public Base { Derived() {} };
+        inline int32_t cast_Derived_to_Base() { return 9; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::Derived::new().within_unique_ptr();
+            let derived: &ffi::Derived = &d;
+            let b: &ffi::Base = derived.as_ref();
+            assert_eq!(b.base_value(), 5);
+            assert_eq!(ffi::cast_Derived_to_Base(), 9);
+        },
+        quote! { generate!("Base") generate!("Derived") generate!("cast_Derived_to_Base") },
+        None,
+        None,
+        None,
+    );
+}
