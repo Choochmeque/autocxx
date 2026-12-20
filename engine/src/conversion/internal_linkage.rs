@@ -86,10 +86,16 @@ impl InternalLinkage {
         definition: String,
     ) -> String {
         if held.into_iter().any(|name| self.holds(name)) {
-            format!("namespace {{\n{definition}\n}}")
+            Self::in_anonymous_namespace(&definition)
         } else {
             definition
         }
+    }
+
+    /// `definition` in an anonymous namespace.
+    #[must_use]
+    pub fn in_anonymous_namespace(definition: &str) -> String {
+        format!("namespace {{\n{definition}\n}}")
     }
 }
 
