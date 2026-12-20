@@ -50,7 +50,7 @@ use crate::{
             },
             type_converter::{Annotated, TypeKind, UnwrittenVolatile},
         },
-        api::{Api, ApiName, FuncToConvert},
+        api::{Api, ApiName, FuncToConvert, ObjectParameter},
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext},
         parse::CppRefQualifier,
@@ -187,7 +187,7 @@ enum Receiver {
     /// qualifiers of its implicit object.
     Instance {
         rvalue_only: bool,
-        qualifiers: (Option<ReceiverMutability>, bool, CppRefQualifier),
+        qualifiers: (Option<ReceiverMutability>, ObjectParameter),
     },
 }
 
@@ -250,8 +250,7 @@ fn overload<'a>(
                     .param_details
                     .iter()
                     .find_map(|p| p.self_type.as_ref().map(|(_, mutability)| *mutability)),
-                fun.facts.object.is_volatile,
-                fun.facts.object.ref_qualifier,
+                fun.facts.object,
             ),
         }
     } else {
@@ -259,19 +258,7 @@ fn overload<'a>(
     };
     // The parameters C++ declared, which the analysis may have dropped some
     // of, having failed to convert them, or added to, for a return.
-    let params: Vec<&ArgumentAnalysis> = analysis
-        .param_details
-        .iter()
-        .filter(|p| p.self_type.is_none() && !p.is_placement_return_destination)
-        .collect();
-    let declared = fun
-        .inputs
-        .iter()
-        .filter(|arg| !matches!(&arg.0, syn::FnArg::Typed(pt) if matches!(&*pt.pat, syn::Pat::Ident(i) if i.ident == "this")))
-        .count();
-    if params.len() != declared {
-        return None;
-    }
+    let params = super::signature_check::declared_params(fun, analysis)?;
     Some(Overload {
         key: OverloadKey {
             namespace: name.name.get_namespace().clone(),
@@ -486,11 +473,11 @@ fn ambiguous_parameter(
         // qualifiers is asked there.
         (
             Receiver::Instance {
-                qualifiers: (mutability, volatile, ref_qualifier),
+                qualifiers: (mutability, object),
                 ..
             },
             Receiver::Instance {
-                qualifiers: (other_mutability, other_volatile, other_ref_qualifier),
+                qualifiers: (other_mutability, other_object),
                 ..
             },
         ) => {
@@ -498,9 +485,11 @@ fn ambiguous_parameter(
                 |q: CppRefQualifier| matches!(q, CppRefQualifier::None | CppRefQualifier::LValue);
             (omitted > 0 || !through_base)
                 && mutability == other_mutability
-                && volatile == other_volatile
-                && (ref_qualifier == other_ref_qualifier
-                    || !through_base && lvalue(ref_qualifier) && lvalue(other_ref_qualifier))
+                && object.is_volatile == other_object.is_volatile
+                && (object.ref_qualifier == other_object.ref_qualifier
+                    || !through_base
+                        && lvalue(object.ref_qualifier)
+                        && lvalue(other_object.ref_qualifier))
         }
     };
     if !receivers_tie {

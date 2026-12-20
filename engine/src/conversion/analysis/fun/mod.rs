@@ -344,6 +344,14 @@ pub struct ArgumentAnalysis {
     pub(crate) copied_class: Option<QualifiedName>,
 }
 
+impl ArgumentAnalysis {
+    /// Whether C++ declared this parameter: neither the object parameter nor
+    /// the destination autocxx adds for a returned value.
+    pub(crate) const fn is_declared(&self) -> bool {
+        self.self_type.is_none() && !self.is_placement_return_destination
+    }
+}
+
 pub struct ReturnTypeAnalysis {
     rt: ReturnType,
     conversion: Option<TypeConversionPolicy>,
@@ -4160,7 +4168,7 @@ impl<'a> FnAnalyzer<'a> {
             let converted = analysis
                 .param_details
                 .iter()
-                .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
+                .filter(|param| param.is_declared())
                 .count()
                 + usize::from(receiver.is_some())
                 == fun.inputs.len();
@@ -11162,7 +11170,7 @@ fn cpp_signature(
 ) -> Option<String> {
     let params = params
         .iter()
-        .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
+        .filter(|param| param.is_declared())
         .map(|param| param.cpp_spelling.as_deref())
         .collect::<Option<Vec<_>>>()?
         .join(", ");
@@ -11287,7 +11295,7 @@ fn exact_signature(
     }
     let params: Vec<&ArgumentAnalysis> = param_details
         .iter()
-        .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
+        .filter(|param| param.is_declared())
         .collect();
     // `this` is the one input which is not a parameter.
     if params.len() + usize::from(receiver.is_some()) != fun.inputs.len() {
@@ -11748,7 +11756,7 @@ fn resolve_borrow_source(
             .iter()
             .zip(params.iter())
             .enumerate()
-            .filter(|(_, (pd, _))| pd.self_type.is_none() && !pd.is_placement_return_destination)
+            .filter(|(_, (pd, _))| pd.is_declared())
     };
     let not_a_parameter = || ConvertErrorFromCpp::BorrowSourceNotAParameter {
         function: function.clone(),

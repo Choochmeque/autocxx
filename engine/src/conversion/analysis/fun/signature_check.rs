@@ -27,7 +27,9 @@ use crate::conversion::type_helpers::extract_pinned_mutable_reference_type;
 use crate::types::{Namespace, QualifiedName};
 use crate::vendored_bindgen::callbacks::{Explicitness, Visibility as CppVisibility};
 
-use super::{conversion_names, ArgumentAnalysis, FnAnalyzer, FnKind, Inheritance, MethodKind};
+use super::{
+    conversion_names, ArgumentAnalysis, FnAnalysis, FnAnalyzer, FnKind, Inheritance, MethodKind,
+};
 use crate::parse_callbacks::CALL_OPERATOR;
 
 /// The checks for one function.
@@ -193,6 +195,20 @@ pub(super) fn member_key(name: &ApiName, fun: &FuncToConvert) -> String {
     }
 }
 
+/// The declared parameters of an analysed function, `None` where one did not
+/// convert.
+pub(super) fn declared_params<'a>(
+    fun: &FuncToConvert,
+    analysis: &'a FnAnalysis,
+) -> Option<Vec<&'a ArgumentAnalysis>> {
+    let params: Vec<&ArgumentAnalysis> = analysis
+        .param_details
+        .iter()
+        .filter(|param| param.is_declared())
+        .collect();
+    (params.len() == fun.declared_parameters()).then_some(params)
+}
+
 /// Where `fun` is declared, as [`bindgen_declaration_counts`] keys it.
 pub(super) fn declaration_scope(name: &ApiName, fun: &FuncToConvert) -> DeclarationScope {
     receiver_class(fun).map_or_else(
@@ -290,7 +306,7 @@ impl FnAnalyzer<'_> {
     ) -> Option<SignatureCheck> {
         let positions: Vec<CheckedPosition> = param_details
             .iter()
-            .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
+            .filter(|param| param.is_declared())
             .enumerate()
             .filter_map(|(index, param)| {
                 Some(CheckedPosition {
