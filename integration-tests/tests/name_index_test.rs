@@ -2230,3 +2230,69 @@ fn test_subclass_beside_a_namespace_of_its_methods_trait_name_is_refused() {
         &["autocxx names its methods trait Observer_methods, which C++ gives an item of its own"],
     );
 }
+
+/// As [`test_namespace_named_like_a_prelude_helper_is_refused`], for a
+/// namespace holding nothing the bindings make an item of, and for an empty
+/// one.
+#[test]
+fn test_namespace_with_no_bound_item_named_like_a_prelude_helper_is_refused() {
+    for content in ["union U { unsigned a : 1; unsigned b : 2; };", ""] {
+        let hdr = format!("#include <cstdint>\nnamespace autocxx_void {{ {content} }}\nstruct Big {{ Big() : v(3) {{}} ~Big() {{}} uint32_t get() const {{ return v; }} uint32_t v; }};\n");
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("Big") },
+            None,
+            &["C++ declares an item named 'autocxx_void' in the global namespace"],
+        );
+    }
+}
+
+/// As [`test_namespace_named_like_an_unshadowing_alias_binds`], for a
+/// namespace holding nothing the bindings make an item of, and for an empty
+/// one.
+#[test]
+fn test_namespace_with_no_bound_item_named_like_an_unshadowing_alias_binds() {
+    for content in ["union U { unsigned a : 1; unsigned b : 2; };", ""] {
+        let hdr = format!("#include <cstdint>\nstruct T {{ uint32_t x; }};\ninline uint32_t T(uint32_t v) {{ return v; }}\nnamespace T_autocxx_unshadowed {{ {content} }}\ninline uint32_t read_t(const struct T& t) {{ return t.x; }}\n");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {
+                assert_eq!(ffi::read_t(&ffi::T { x: 2 }), 2);
+            },
+            quote! { generate_pod!("T") generate!("read_t") },
+            None,
+            None,
+            None,
+        );
+    }
+}
+
+/// As [`test_namespace_with_no_bound_item_named_like_an_unshadowing_alias_binds`],
+/// in a namespace named like a Rust keyword, which C++ and the bindings
+/// spell apart.
+#[test]
+fn test_empty_namespace_named_like_an_alias_in_a_keyword_namespace_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace type {
+            struct T { uint32_t x; };
+            inline uint32_t T(uint32_t v) { return v; }
+            namespace T_autocxx_unshadowed {}
+            inline uint32_t read_t(const struct T& t) { return t.x; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::type_::read_t(&ffi::type_::T { x: 2 }), 2);
+        },
+        quote! { generate_pod!("type_::T") generate!("type_::read_t") },
+        None,
+        None,
+        None,
+    );
+}
