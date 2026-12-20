@@ -1,0 +1,351 @@
+Subject: Report the names declared in namespaces holding anonymous namespaces
+
+What an anonymous namespace declares is found through the name of the
+enclosing namespace, unless that namespace declares the same name
+itself, which qualified lookup finds first. A consumer which moves what
+an anonymous namespace declares into the enclosing scope has to know
+every name that scope declares, and bindgen generates only what the
+allowlist reaches: a class, a function, an enumerator or a namespace it
+does not generate still hides the anonymous namespace's declaration.
+
+Add `ParseCallbacks::denote_declared_names`, called for each module
+reported through `DiscoveredItem::Mod`, the root module included, which
+holds an anonymous namespace, directly or through an inline namespace.
+It reports every name the namespace declares in any of its declarations,
+those of its inline namespaces among them, and every name its anonymous
+namespaces declare, each with the modules of the anonymous namespaces it
+is declared in. A name is a type (a class, enum, typedef, alias, class
+template or namespace), a value (a function, function template, variable
+or unscoped enumerator). A using-declaration is what the declarations
+it brings in are, or either where it brings in a class and a function
+of one name. A typedef
+naming a class or enum of its own name which the namespace declares,
+`typedef struct A A;`, declares no second entity and is not reported.
+The generated code is unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -221,6 +221,18 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// C++ cannot write.
+     fn denote_anonymous_namespace(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report every name a namespace reported through [`DiscoveredItem::Mod`]
++    /// declares, the root module's being the global namespace's, when it
++    /// holds an anonymous namespace. Each is reported whether or not bindgen
++    /// generates anything for it, with those of its inline namespaces and of
++    /// the anonymous namespaces it holds, which C++ finds through its name.
++    fn denote_declared_names(
++        &self,
++        _id: DiscoveredItemId,
++        _names: &[DeclaredName],
++    ) {
++    }
++
+     /// The original C++ name of an item, and the module which reports it.
+     fn denote_cpp_name(
+         &self,
+@@ -1042,6 +1054,34 @@ pub trait ParseCallbacks: fmt::Debug {
+     // TODO add callback for ResolvedTypeRef
+ }
+ 
++/// A name a namespace declares, reported by
++/// [`ParseCallbacks::denote_declared_names`].
++#[derive(Debug, Clone, PartialEq, Eq, Hash)]
++pub struct DeclaredName {
++    /// The name as C++ spells it.
++    pub name: String,
++    /// Which lookup finds it.
++    pub kind: DeclaredNameKind,
++    /// The modules of the anonymous namespaces it is declared in, outermost
++    /// first, by the names bindgen gives them; empty for a name the
++    /// namespace or one of its inline namespaces declares itself.
++    pub anonymous_namespaces: Vec<String>,
++}
++
++/// Which lookup finds a [`DeclaredName`].
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++pub enum DeclaredNameKind {
++    /// A class, enum, typedef, alias, class template or namespace, or a
++    /// using-declaration bringing in only such declarations.
++    Type,
++    /// A function, function template, variable or unscoped enumerator, or a
++    /// using-declaration bringing in only such declarations.
++    Value,
++    /// A using-declaration bringing in both, a class and a function of one
++    /// name, or one whose declarations clang does not resolve.
++    Either,
++}
++
+ /// An identifier for a discovered item. Used to identify an aliased type (see [`DiscoveredItem::Alias`])
+ #[derive(Ord, PartialOrd, PartialEq, Eq, Hash, Debug, Clone, Copy)]
+ pub struct DiscoveredItemId(usize);
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -780,6 +780,12 @@ impl CodeGenerator for Module {
+             final_name: name.clone(),
+             parent_id,
+         });
++        if let Some(names) = ctx.declared_names(item.id()) {
++            let id = DiscoveredItemId::new(item.id().as_usize());
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_declared_names(id, names);
++            });
++        }
+         if parent_id.is_some() {
+             utils::callback_with_cpp_name(ctx, item, self.name());
+             if self.name().is_none() {
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -30,7 +30,8 @@ use super::ty::{FloatKind, Type, TypeKind};
+ use crate::callbacks::{
+     AttributeFacts, AttributeTarget, ComparisonFunction, ComparisonOperator,
+     CppAttribute,
+-    ComparisonOperatorInfo, DiscoveredItemId, OverloadedOperator,
++    ComparisonOperatorInfo, DeclaredName, DeclaredNameKind, DiscoveredItemId,
++    OverloadedOperator,
+     OverloadedOperatorFunction,
+ };
+ use crate::clang::{self, ABIKind, Cursor};
+@@ -434,6 +435,10 @@ pub(crate) struct BindgenContext {
+     /// found on first use. See `NamespaceScopeFacts`.
+     namespace_scope_facts: Option<NamespaceScopeFacts>,
+ 
++    /// Every name each module holding an anonymous namespace declares, found
++    /// before code generation. See `BindgenContext::declared_names`.
++    declared_names: HashMap<ItemId, Vec<DeclaredName>>,
++
+     /// Which parameters of each function, by its USR, have a default
+     /// argument in some declaration of it, found on first use.
+     redeclared_default_arguments: Option<HashMap<String, Vec<bool>>>,
+@@ -732,6 +737,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             in_codegen: false,
+             translation_unit,
+             namespace_scope_facts: None,
++            declared_names: HashMap::default(),
+             redeclared_default_arguments: None,
+             fallback_tu: None,
+             wchar_is_signed: std::cell::OnceCell::new(),
+@@ -1425,6 +1431,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         self.compute_cannot_derive_hash();
+         self.compute_cannot_derive_partialord_partialeq_or_eq();
+         self.choose_inner_type_traits();
++        self.compute_declared_names();
+ 
+         let ret = cb(&self)?;
+         Ok((ret, self.options))
+@@ -2786,6 +2793,37 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         self.namespace_scope_facts().hiding_names.contains(&key)
+     }
+ 
++    /// Every name the module `id` declares, if it holds an anonymous
++    /// namespace: see [`DeclaredName`].
++    pub(crate) fn declared_names(&self, id: ItemId) -> Option<&[DeclaredName]> {
++        self.declared_names.get(&id).map(Vec::as_slice)
++    }
++
++    /// Finds what [`BindgenContext::declared_names`] answers, in one walk over
++    /// the namespaces of the translation unit.
++    fn compute_declared_names(&mut self) {
++        if !self.options.enable_cxx_namespaces ||
++            self.options.parse_callbacks.is_empty()
++        {
++            return;
++        }
++        let _t = self.timer("compute_declared_names");
++        let mut walk = DeclaredNamesWalk {
++            ctx: self,
++            names: HashMap::default(),
++            holding_anonymous: HashSet::default(),
++        };
++        let root = walk.ctx.root_module.into();
++        walk.visit(walk.ctx.translation_unit.cursor(), root, &[]);
++        let DeclaredNamesWalk {
++            mut names,
++            holding_anonymous,
++            ..
++        } = walk;
++        names.retain(|id, _| holding_anonymous.contains(id));
++        self.declared_names = names;
++    }
++
+     /// The key a scope is known by in `NamespaceScopeFacts`.
+     fn scope_key(&self, scope: &Cursor) -> String {
+         if *scope == self.translation_unit.cursor() {
+@@ -4484,6 +4522,177 @@ fn unused_regex_diagnostic(item: &str, name: &str, _ctx: &BindgenContext) {
+     }
+ }
+ 
++/// Which lookup finds what the using-declaration `using` brings in: the
++/// declarations it names, which may be a class and a function of one name.
++fn using_declaration_kind(using: Cursor) -> DeclaredNameKind {
++    use clang_sys::*;
++    let (mut types, mut values) = (false, false);
++    for child in using.collect_children() {
++        if child.kind() != CXCursor_OverloadedDeclRef {
++            continue;
++        }
++        for declaration in child.overloaded_decls() {
++            match declaration.kind() {
++                CXCursor_FunctionDecl |
++                CXCursor_FunctionTemplate |
++                CXCursor_VarDecl |
++                CXCursor_EnumConstantDecl => values = true,
++                _ => types = true,
++            }
++        }
++    }
++    match (types, values) {
++        (true, false) => DeclaredNameKind::Type,
++        (false, true) => DeclaredNameKind::Value,
++        _ => DeclaredNameKind::Either,
++    }
++}
++
++/// The walk behind [`BindgenContext::declared_names`].
++struct DeclaredNamesWalk<'a> {
++    ctx: &'a BindgenContext,
++    names: HashMap<ItemId, Vec<DeclaredName>>,
++    holding_anonymous: HashSet<ItemId>,
++}
++
++impl DeclaredNamesWalk<'_> {
++    /// Records what `scope`, a namespace, linkage specification or the
++    /// translation unit, declares into `module`, through the anonymous
++    /// namespaces `through`.
++    fn visit(&mut self, scope: Cursor, module: ItemId, through: &[String]) {
++        use clang_sys::*;
++        scope.visit(|child| {
++            let kind = match child.kind() {
++                CXCursor_LinkageSpec => {
++                    self.visit(child, module, through);
++                    return CXChildVisit_Continue;
++                }
++                CXCursor_Namespace => {
++                    self.visit_namespace(child, module, through);
++                    return CXChildVisit_Continue;
++                }
++                CXCursor_EnumDecl => {
++                    if !child.is_scoped_enum() {
++                        child.visit(|enumerator| {
++                            if enumerator.kind() == CXCursor_EnumConstantDecl {
++                                self.declare(
++                                    module,
++                                    through,
++                                    enumerator.spelling(),
++                                    DeclaredNameKind::Value,
++                                );
++                            }
++                            CXChildVisit_Continue
++                        });
++                    }
++                    DeclaredNameKind::Type
++                }
++                CXCursor_TypedefDecl | CXCursor_TypeAliasDecl
++                    if self.renames_nothing(child, module) =>
++                {
++                    return CXChildVisit_Continue;
++                }
++                CXCursor_StructDecl |
++                CXCursor_ClassDecl |
++                CXCursor_UnionDecl |
++                CXCursor_TypedefDecl |
++                CXCursor_TypeAliasDecl |
++                CXCursor_ClassTemplate |
++                CXCursor_TypeAliasTemplateDecl |
++                CXCursor_NamespaceAlias => DeclaredNameKind::Type,
++                CXCursor_FunctionDecl |
++                CXCursor_FunctionTemplate |
++                CXCursor_VarDecl => DeclaredNameKind::Value,
++                CXCursor_UsingDeclaration => using_declaration_kind(child),
++                _ => return CXChildVisit_Continue,
++            };
++            if !child.is_anonymous() {
++                self.declare(module, through, child.spelling(), kind);
++            }
++            CXChildVisit_Continue
++        });
++    }
++
++    /// Whether the typedef `alias`, declared into `module`, names a class or
++    /// enum of its own name which `module`'s namespace declares, as
++    /// `typedef struct A A;` does: both names are one entity.
++    fn renames_nothing(&self, alias: Cursor, module: ItemId) -> bool {
++        use clang_sys::*;
++        let Some(target) = alias.typedef_type() else {
++            return false;
++        };
++        let target = target.canonical_type().declaration();
++        if target.spelling() != alias.spelling() {
++            return false;
++        }
++        let mut scope = target.semantic_parent();
++        while scope.kind() == CXCursor_LinkageSpec ||
++            (scope.kind() == CXCursor_Namespace &&
++                (scope.spelling().is_empty() ||
++                    (scope.is_inline_namespace() &&
++                        !self.ctx.options().conservative_inline_namespaces)))
++        {
++            scope = scope.semantic_parent();
++        }
++        if scope == self.ctx.translation_unit.cursor() {
++            return module == ItemId::from(self.ctx.root_module);
++        }
++        scope.kind() == CXCursor_Namespace &&
++            self.ctx
++                .modules
++                .get(&scope.canonical())
++                .is_some_and(|id| ItemId::from(*id) == module)
++    }
++
++    fn visit_namespace(
++        &mut self,
++        namespace: Cursor,
++        module: ItemId,
++        through: &[String],
++    ) {
++        let name = namespace.spelling();
++        let own_module = self.ctx.modules.get(&namespace.canonical()).copied();
++        if name.is_empty() {
++            let Some(anonymous) = own_module else {
++                return;
++            };
++            self.holding_anonymous.insert(module);
++            let mut through = through.to_vec();
++            through.push(
++                self.ctx.resolve_item(anonymous).canonical_name(self.ctx),
++            );
++            self.visit(namespace, module, &through);
++            return;
++        }
++        self.declare(module, through, name, DeclaredNameKind::Type);
++        if namespace.is_inline_namespace() &&
++            !self.ctx.options().conservative_inline_namespaces
++        {
++            self.visit(namespace, module, through);
++        } else if let Some(own_module) = own_module {
++            self.visit(namespace, own_module.into(), &[]);
++        }
++    }
++
++    fn declare(
++        &mut self,
++        module: ItemId,
++        through: &[String],
++        name: String,
++        kind: DeclaredNameKind,
++    ) {
++        let declared = DeclaredName {
++            name,
++            kind,
++            anonymous_namespaces: through.to_vec(),
++        };
++        let names = self.names.entry(module).or_default();
++        if !names.contains(&declared) {
++            names.push(declared);
++        }
++    }
++}
++
+ /// Facts about the whole translation unit the specialization marker needs,
+ /// gathered in one walk over it.
+ #[derive(Debug, Default)]
