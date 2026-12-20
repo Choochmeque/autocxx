@@ -715,6 +715,20 @@ pub struct Subclass {
     pub sync: bool,
 }
 
+/// The global function a subclass's peer is upcast through inside a
+/// `UniquePtr`, `<subclass>Cpp_As_<superclass>_UniquePtr`, joined as autocxx
+/// joins it: no `__` where the superclass's name ends in `_`.
+fn peer_unique_ptr_upcast(sc: &Subclass) -> String {
+    let superclass = sc
+        .superclass
+        .rsplit("::")
+        .next()
+        .unwrap_or(&sc.superclass)
+        .trim_start_matches('_');
+    let joint = if superclass.ends_with('_') { "" } else { "_" };
+    format!("{}Cpp_As_{superclass}{joint}UniquePtr", sc.subclass)
+}
+
 /// `sync` is hashed only when set, so a block with no `sync` subclass keeps
 /// the key it had before the flag existed.
 impl std::hash::Hash for Subclass {
@@ -941,15 +955,26 @@ impl IncludeCppConfig {
                     // deliberately absent: that names a Rust struct, and no
                     // C++ entity is ever emitted under it, so allowlisting it
                     // could only ever match a user's own type by coincidence.
+                    // A `sync` subclass's superclass has the plain traits
+                    // as well as the `sync` ones.
                     .chain(self.subclasses.iter().flat_map(|sc| {
+                        let sync_traits = sc.sync.then(|| {
+                            [
+                                format!("{}_sync_methods", sc.superclass),
+                                format!("{}_sync_supers", sc.superclass),
+                            ]
+                        });
                         [
                             format!("{}Cpp", sc.subclass),
                             format!("{}Holder", sc.subclass),
                             format!("{}_remove_ownership", sc.subclass),
                             format!("{}_methods", sc.superclass),
                             format!("{}_supers", sc.superclass),
+                            peer_unique_ptr_upcast(sc),
                             sc.superclass.clone(),
                         ]
+                        .into_iter()
+                        .chain(sync_traits.into_iter().flatten())
                     })),
             )),
             // `IncludeCppEngine::generate` settles the allowlist before

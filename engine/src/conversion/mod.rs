@@ -36,7 +36,7 @@ mod type_helpers;
 mod utilities;
 
 pub use super::parse_callbacks::CppOriginalName;
-use crate::vendored_bindgen::callbacks::ClassKey;
+use crate::vendored_bindgen::callbacks::{ClassKey, Visibility as CppVisibility};
 use access::AccessGate;
 use analysis::fun::{BuildFacts, CallbackFacts, FnAnalyzer, Naming, OverrideInheritedGrant};
 pub use api::{ConversionTarget, FunctionFacts, ObjectParameter, SpecialName};
@@ -426,7 +426,8 @@ impl<'a> BridgeConverter<'a> {
                     &function_signatures,
                     &mut names,
                 );
-                let analyzed_apis = add_assignment_operators(analyzed_apis, self.config, &mut names);
+                let analyzed_apis =
+                    add_assignment_operators(analyzed_apis, self.config, &mut names);
                 let analyzed_apis = create_alloc_and_frees(analyzed_apis, self.config, &mut names);
                 // Next, figure out how we materialize different functions.
                 // Some will be simple entries in the cxx::bridge module; others will
@@ -484,11 +485,13 @@ impl<'a> BridgeConverter<'a> {
                 // to generate UniquePtr implementations for the type, since it can't
                 // be instantiated.
                 Self::dump_apis("analyze fns", &analyzed_apis);
+                let analyzed_apis = mark_types_abstract(analyzed_apis, parse_callback_results);
                 // Before anything C++ declares under a subclass's names is
                 // garbage collected: C++ meets the declaration all the same.
-                confirm_subclass_names_free(&analyzed_apis, &mut names)
+                // After the superclass's destructor is known to be virtual,
+                // which one of the names depends on.
+                confirm_subclass_names_free(self.config, &analyzed_apis, &mut names)
                     .map_err(ConvertError::Cpp)?;
-                let analyzed_apis = mark_types_abstract(analyzed_apis, parse_callback_results);
                 Self::dump_apis("marking abstract", &analyzed_apis);
                 // Similarly, if a type's destructor turned out to be
                 // inaccessible, Rust must never own one, so withdraw the
@@ -1170,7 +1173,8 @@ fn note_discarded_pure_virtual_overrides(apis: ApiVec<FnPhase>) -> ApiVec<FnPhas
 /// The `#[subclass]` attribute and the user's code spell these, so none can be
 /// numbered away from an item; the directive is refused instead. The
 /// companions are reserved in the name index for the items generated later.
-fn confirm_subclass_names_free<P: AnalysisPhase>(
+fn confirm_subclass_names_free<P: AnalysisPhase<SubclassAnalysis = SubclassAnalysis>>(
+    config: &IncludeCppConfig,
     apis: &ApiVec<P>,
     names: &mut NameIndex,
 ) -> Result<(), ConvertErrorFromCpp> {
@@ -1182,16 +1186,39 @@ fn confirm_subclass_names_free<P: AnalysisPhase>(
     );
     for api in apis.iter() {
         let Api::Subclass {
-            name, superclass, ..
+            name,
+            superclass,
+            analysis,
         } = api
         else {
             continue;
         };
         let root = name.0.name.get_namespace();
         let super_ns = superclass.get_namespace();
-        let methods = SubclassName::get_methods_trait_name(superclass);
-        let supers = SubclassName::get_supers_trait_name(superclass);
-        let needed = [
+        let sync = config.is_sync_subclass(&name.id().to_string());
+        // The plain traits are generated beside the `sync` ones.
+        let traits = [false]
+            .into_iter()
+            .chain(sync.then_some(true))
+            .flat_map(|sync| {
+                [
+                    (
+                        "methods trait",
+                        super_ns,
+                        SubclassName::methods_trait_name(superclass, sync)
+                            .get_final_item()
+                            .to_string(),
+                    ),
+                    (
+                        "supers trait",
+                        super_ns,
+                        SubclassName::supers_trait_name(superclass, sync)
+                            .get_final_item()
+                            .to_string(),
+                    ),
+                ]
+            });
+        let mut needed = vec![
             (
                 "C++ peer class",
                 root,
@@ -1208,17 +1235,25 @@ fn confirm_subclass_names_free<P: AnalysisPhase>(
                 root,
                 name.remove_ownership().to_string(),
             ),
-            (
-                "methods trait",
-                super_ns,
-                methods.get_final_item().to_string(),
-            ),
-            (
-                "supers trait",
-                super_ns,
-                supers.get_final_item().to_string(),
-            ),
         ];
+        needed.extend(traits);
+        // Generated only where `generate_subclass` offers the conversion.
+        if analysis.superclass_destructor_virtual
+            && matches!(
+                analysis.superclass_destructor_visibility,
+                Some(CppVisibility::Public)
+            )
+        {
+            needed.push((
+                "peer's UniquePtr upcast",
+                root,
+                generated_names::subclass_as_unique_ptr(
+                    name.cpp().get_final_item(),
+                    superclass.get_final_item(),
+                )
+                .0,
+            ));
+        }
         for (role, ns, needed_name) in needed {
             let scope = name_index::Scope::Items(ns.clone());
             // A function wrapped for C++ is filed under its wrapper's name;
