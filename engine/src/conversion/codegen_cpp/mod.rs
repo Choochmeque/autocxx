@@ -216,6 +216,29 @@ static FOREIGN_EXCEPTION_MESSAGE: &str = "C++ threw an exception which is not a 
 /// The local a wrapper which calls through a typed pointer keeps it in.
 static TYPED_CALLEE: &str = "autocxx_callee";
 
+/// A constant pointer named [`TYPED_CALLEE`] a wrapper calls its callee
+/// through.
+struct TypedCallee {
+    /// `{declarator} = {target}; `.
+    declaration: String,
+    /// The declarator without the name: the pointer's type.
+    pointer_type: String,
+    /// What it points to.
+    target: String,
+}
+
+impl TypedCallee {
+    /// `declarator` spells the pointer's declarator around the name it is
+    /// given.
+    fn new(declarator: impl Fn(&str) -> String, target: String) -> Self {
+        Self {
+            declaration: format!("{} = {target}; ", declarator(TYPED_CALLEE)),
+            pointer_type: declarator(""),
+            target,
+        }
+    }
+}
+
 /// A pointer to a member formed from its name alone, which compiles only
 /// where the class declares nothing else of that name.
 static SOLE_CALLEE: &str = "autocxx_sole_callee";
@@ -308,6 +331,27 @@ fn with_postfix_int(
         format!("{arg_list}, 0")
     };
     (signature, arg_list)
+}
+
+/// A pointer of type `{ret} ({cc}*)({params})` to the function `target`,
+/// declared with a trailing return type where `trailing_return`.
+fn typed_function_callee(
+    cc: &str,
+    ret: &str,
+    params: &str,
+    trailing_return: bool,
+    target: &str,
+) -> TypedCallee {
+    TypedCallee::new(
+        |name| {
+            if trailing_return {
+                format!("auto ({cc}*const {name})({params}) -> {ret}")
+            } else {
+                format!("{ret} ({cc}*const {name})({params})")
+            }
+        },
+        format!("&::{target}"),
+    )
 }
 
 /// Whether `signature` returns a function pointer, whose type a typed
@@ -2203,6 +2247,7 @@ impl<'a> CppCodeGenerator<'a> {
             Ok((ret, params?.join(", ")))
         };
         let mut callee_declaration = String::new();
+        let mut typed_callee: Option<TypedCallee> = None;
         let payload = &details.payload;
         let (mut underlying_function_call, field_assignments, need_allocators) = match payload {
             CppFunctionBody::Cast => (arg_list, String::new(), false),
@@ -2302,8 +2347,10 @@ impl<'a> CppCodeGenerator<'a> {
                     self.original_name_map
                         .in_namespace(ns, id.to_string_for_cpp_generation())
                 );
-                callee_declaration =
-                    format!("{ret} ({cc}*const {TYPED_CALLEE})({params}) = {target}; ");
+                typed_callee = Some(TypedCallee::new(
+                    |name| format!("{ret} ({cc}*const {name})({params})"),
+                    target,
+                ));
                 (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
             }
             CppFunctionBody::MemberPointerCall {
@@ -2318,10 +2365,10 @@ impl<'a> CppCodeGenerator<'a> {
                     ReceiverMutability::Const => " const",
                     ReceiverMutability::Mutable => "",
                 };
-                callee_declaration = format!(
-                    "{ret} ({cc}::{class}::*const {TYPED_CALLEE})({params}){constness} = &::{class}::{}; ",
-                    method.to_string_for_cpp_generation()
-                );
+                typed_callee = Some(TypedCallee::new(
+                    |name| format!("{ret} ({cc}::{class}::*const {name})({params}){constness}"),
+                    format!("&::{class}::{}", method.to_string_for_cpp_generation()),
+                ));
                 (
                     format!("(({receiver}).*{TYPED_CALLEE})({arg_list})"),
                     String::new(),
@@ -2389,13 +2436,13 @@ impl<'a> CppCodeGenerator<'a> {
                     Some(class) if !ns.is_empty() => self.original_name_map.in_namespace(ns, class),
                     _ => base_cpp_spelling.clone(),
                 };
-                callee_declaration = self.typed_member_pointer(
+                typed_callee = Some(self.typed_member_pointer(
                     cc,
                     &base,
                     method,
                     signature,
                     ConvertErrorFromCpp::InheritedOverloadInexact,
-                )?;
+                )?);
                 let receiver = receiver.expect("an inherited overload call with no receiver");
                 let cast_constness = match receiver_mutability {
                     ReceiverMutability::Const => "const ",
@@ -2428,7 +2475,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let class = self.namespaced_name(class);
                 let method_name = method.to_string_for_cpp_generation();
                 if *by_name {
-                    callee_declaration = if *is_static {
+                    let typed = if *is_static {
                         self.typed_function_pointer(
                             cc,
                             &format!("{class}::{method_name}"),
@@ -2444,10 +2491,11 @@ impl<'a> CppCodeGenerator<'a> {
                             ConvertErrorFromCpp::InstantiationMemberInexact,
                         )?
                     };
-                    callee_declaration.push_str(&format!(
-                        "auto const {SOLE_CALLEE} = &::{class}::{method_name}; \
-                         static_cast<void>({TYPED_CALLEE}); static_cast<void>({SOLE_CALLEE}); "
-                    ));
+                    callee_declaration = format!(
+                        "{}auto const {SOLE_CALLEE} = &::{class}::{method_name}; \
+                         static_cast<void>({TYPED_CALLEE}); static_cast<void>({SOLE_CALLEE}); ",
+                        typed.declaration
+                    );
                     let call = if *is_static {
                         format!("::{class}::{method_name}({arg_list})")
                     } else {
@@ -2459,21 +2507,21 @@ impl<'a> CppCodeGenerator<'a> {
                     };
                     (call, String::new(), false)
                 } else if *is_static {
-                    callee_declaration = self.typed_function_pointer(
+                    typed_callee = Some(self.typed_function_pointer(
                         cc,
                         &format!("{class}::{method_name}"),
                         signature,
                         ConvertErrorFromCpp::InstantiationMemberInexact,
-                    )?;
+                    )?);
                     (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
                 } else {
-                    callee_declaration = self.typed_member_pointer(
+                    typed_callee = Some(self.typed_member_pointer(
                         cc,
                         &class,
                         method,
                         signature,
                         ConvertErrorFromCpp::InstantiationMemberInexact,
-                    )?;
+                    )?);
                     let receiver =
                         receiver.ok_or(ConvertErrorFromCpp::InstantiationMemberInexact(
                             "it has no receiver".to_string(),
@@ -2491,7 +2539,7 @@ impl<'a> CppCodeGenerator<'a> {
                 signature,
             } => {
                 let class = self.namespaced_name(class);
-                callee_declaration = self.typed_member_pointer(
+                typed_callee = Some(self.typed_member_pointer(
                     cc,
                     &class,
                     method,
@@ -2501,7 +2549,7 @@ impl<'a> CppCodeGenerator<'a> {
                     } else {
                         ConvertErrorFromCpp::OverloadInexact
                     },
-                )?;
+                )?);
                 let receiver = receiver.expect("an exact member call with no receiver");
                 (
                     format!("(({receiver}).*{TYPED_CALLEE})({arg_list})"),
@@ -2525,12 +2573,12 @@ impl<'a> CppCodeGenerator<'a> {
                         .original_name_map
                         .in_namespace(ns, function.to_string_for_cpp_generation()),
                 };
-                callee_declaration = self.typed_function_pointer(
+                typed_callee = Some(self.typed_function_pointer(
                     cc,
                     &target,
                     signature,
                     ConvertErrorFromCpp::OverloadInexact,
-                )?;
+                )?);
                 (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
             }
             // Not through a pointer to member function: MSVC refuses
@@ -2570,13 +2618,13 @@ impl<'a> CppCodeGenerator<'a> {
                             ns,
                             crate::parse_callbacks::comparison_operator_cpp_name(*operator),
                         );
-                        callee_declaration = self.typed_non_member_comparison_pointer(
+                        typed_callee = Some(self.typed_non_member_comparison_pointer(
                             cc,
                             &target,
                             &self.namespaced_name(class),
                             signature,
                             *receiver_by_value,
-                        )?;
+                        )?);
                         (
                             format!("{TYPED_CALLEE}({receiver}, {arg_list})"),
                             String::new(),
@@ -2632,14 +2680,14 @@ impl<'a> CppCodeGenerator<'a> {
                             )
                         })?;
                         let target = self.original_name_map.in_namespace(ns, name);
-                        callee_declaration = self.typed_non_member_operator_pointer(
+                        typed_callee = Some(self.typed_non_member_operator_pointer(
                             cc,
                             &target,
                             &self.namespaced_name(class),
                             signature,
                             *position,
                             *receiver_by_value,
-                        )?;
+                        )?);
                         let operands = std::iter::once(first).chain(second).join(", ");
                         format!("{TYPED_CALLEE}({operands})")
                     }
@@ -2709,13 +2757,13 @@ impl<'a> CppCodeGenerator<'a> {
                         "its signature was not analyzed".to_string(),
                     )
                 })?;
-                callee_declaration = self.typed_member_pointer(
+                typed_callee = Some(self.typed_member_pointer(
                     cc,
                     &self.namespaced_name(class),
                     &CppEffectiveName::of_assignment_operator(),
                     signature,
                     ConvertErrorFromCpp::AssignmentInexact,
-                )?;
+                )?);
                 let receiver = receiver.ok_or(ConvertErrorFromCpp::UnsupportedReceiver)?;
                 (
                     format!("(({receiver}).*{TYPED_CALLEE})({arg_list})"),
@@ -2773,6 +2821,7 @@ impl<'a> CppCodeGenerator<'a> {
                 true,
             ),
         };
+        let mut typed_callee_trait = String::new();
         let returned_check = match (&details.returned_instantiation, &conversion_direction) {
             (Some(declared), ConversionDirection::RustCallsCpp) => {
                 let expected = self.declared_type_to_cpp(declared).ok_or_else(|| {
@@ -2796,11 +2845,40 @@ impl<'a> CppCodeGenerator<'a> {
                     }
                     _ => String::new(),
                 };
-                format!(
-                    "static_assert(std::is_same<decltype({underlying_function_call}), {expected}>::value, \
-                     \"autocxx bound the return of {function} as {expected}, which is what clang said it was \
-                     when it read this header. This compiler gives it another type.\"); {destructible}"
-                )
+                // Through a typed pointer the call returns what the pointer's
+                // type spells, so a check of the call would compare that type
+                // with itself. Asked instead is whether the callee has a
+                // declaration of the pointer's type, before the pointer is
+                // declared: a compiler stopping at the pointer has then given
+                // the reason already.
+                match &typed_callee {
+                    Some(TypedCallee {
+                        pointer_type,
+                        target,
+                        ..
+                    }) => {
+                        let trait_name = format!("{name}_declared");
+                        typed_callee_trait = format!(
+                            "template <typename AutocxxP, typename = void> struct {trait_name} \
+                             : std::false_type {{}}; \
+                             template <typename AutocxxP> struct {trait_name}<AutocxxP, \
+                             decltype(static_cast<void>(static_cast<AutocxxP>({target})))> \
+                             : std::true_type {{}}; "
+                        );
+                        format!(
+                            "static_assert({trait_name}<{pointer_type}>::value, \
+                             \"autocxx bound the return of {function} as {expected}, which is what clang \
+                             said it was when it read this header, and calls {function} through a pointer \
+                             of the type clang read: {pointer_type}. This compiler declares no {function} \
+                             of that type.\"); {destructible}"
+                        )
+                    }
+                    None => format!(
+                        "static_assert(std::is_same<decltype({underlying_function_call}), {expected}>::value, \
+                         \"autocxx bound the return of {function} as {expected}, which is what clang said it was \
+                         when it read this header. This compiler gives it another type.\"); {destructible}"
+                    ),
+                }
             }
             _ => String::new(),
         };
@@ -2852,8 +2930,12 @@ impl<'a> CppCodeGenerator<'a> {
                  catch (...) {{ {capture}throw ::std::runtime_error(\"{FOREIGN_EXCEPTION_MESSAGE}\"); }}"
             );
         }
-        let underlying_function_call =
-            format!("{callee_declaration}{returned_check}{underlying_function_call}");
+        let underlying_function_call = format!(
+            "{returned_check}{}{callee_declaration}{underlying_function_call}",
+            typed_callee
+                .as_ref()
+                .map_or("", |callee| callee.declaration.as_str())
+        );
         let field_assignments =
             if let CppFunctionBody::ConstructSuperclass(superclass_name) = &details.payload {
                 let superclass_assignments = if field_assignments.is_empty() {
@@ -2876,7 +2958,9 @@ impl<'a> CppCodeGenerator<'a> {
             )
         } else {
             (
-                Some(format!("inline {declaration} {definition_after_sig}")),
+                Some(format!(
+                    "{typed_callee_trait}inline {declaration} {definition_after_sig}"
+                )),
                 None,
             )
         };
@@ -2891,6 +2975,9 @@ impl<'a> CppCodeGenerator<'a> {
         let mut headers = vec![Header::System("memory")];
         if need_placement_new {
             headers.push(Header::System("new"));
+        }
+        if !typed_callee_trait.is_empty() {
+            headers.push(Header::System("type_traits"));
         }
         if need_construct_if {
             headers.push(Header::System("type_traits"));
@@ -2977,7 +3064,7 @@ impl<'a> CppCodeGenerator<'a> {
         method: &CppEffectiveName,
         signature: &MemberSignature,
         inexact: fn(String) -> ConvertErrorFromCpp,
-    ) -> Result<String, ConvertErrorFromCpp> {
+    ) -> Result<TypedCallee, ConvertErrorFromCpp> {
         let (ret, params) = self.exact_signature_types(signature, inexact)?;
         let constness = if signature.is_const { " const" } else { "" };
         let ref_qualifier = if signature.lvalue_ref_qualified {
@@ -2986,15 +3073,19 @@ impl<'a> CppCodeGenerator<'a> {
             ""
         };
         let method = method.to_string_for_cpp_generation();
-        Ok(if returns_function_pointer(signature) {
-            format!(
-                "auto ({cc}::{class}::*const {TYPED_CALLEE})({params}){constness}{ref_qualifier} -> {ret} = &::{class}::{method}; "
-            )
-        } else {
-            format!(
-                "{ret} ({cc}::{class}::*const {TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{method}; "
-            )
-        })
+        let trailing_return = returns_function_pointer(signature);
+        Ok(TypedCallee::new(
+            |name| {
+                if trailing_return {
+                    format!("auto ({cc}::{class}::*const {name})({params}){constness}{ref_qualifier} -> {ret}")
+                } else {
+                    format!(
+                        "{ret} ({cc}::{class}::*const {name})({params}){constness}{ref_qualifier}"
+                    )
+                }
+            },
+            format!("&::{class}::{method}"),
+        ))
     }
 
     /// As [`Self::typed_member_pointer`], a pointer to the function `target`.
@@ -3004,13 +3095,15 @@ impl<'a> CppCodeGenerator<'a> {
         target: &str,
         signature: &MemberSignature,
         inexact: fn(String) -> ConvertErrorFromCpp,
-    ) -> Result<String, ConvertErrorFromCpp> {
+    ) -> Result<TypedCallee, ConvertErrorFromCpp> {
         let (ret, params) = self.exact_signature_types(signature, inexact)?;
-        Ok(if returns_function_pointer(signature) {
-            format!("auto ({cc}*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
-        } else {
-            format!("{ret} ({cc}*const {TYPED_CALLEE})({params}) = &::{target}; ")
-        })
+        Ok(typed_function_callee(
+            cc,
+            &ret,
+            &params,
+            returns_function_pointer(signature),
+            target,
+        ))
     }
 
     /// As [`Self::typed_function_pointer`], a pointer to the comparison
@@ -3024,7 +3117,7 @@ impl<'a> CppCodeGenerator<'a> {
         class: &str,
         signature: &MemberSignature,
         receiver_by_value: bool,
-    ) -> Result<String, ConvertErrorFromCpp> {
+    ) -> Result<TypedCallee, ConvertErrorFromCpp> {
         let (ret, params) =
             self.exact_signature_types(signature, ConvertErrorFromCpp::ComparisonOperatorInexact)?;
         let receiver = match (receiver_by_value, signature.is_const) {
@@ -3035,11 +3128,13 @@ impl<'a> CppCodeGenerator<'a> {
         let params = std::iter::once(receiver)
             .chain((!params.is_empty()).then_some(params))
             .join(", ");
-        Ok(if returns_function_pointer(signature) {
-            format!("auto ({cc}*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
-        } else {
-            format!("{ret} ({cc}*const {TYPED_CALLEE})({params}) = &::{target}; ")
-        })
+        Ok(typed_function_callee(
+            cc,
+            &ret,
+            &params,
+            returns_function_pointer(signature),
+            target,
+        ))
     }
 
     /// As [`Self::typed_non_member_comparison_pointer`], a pointer to the
@@ -3054,7 +3149,7 @@ impl<'a> CppCodeGenerator<'a> {
         signature: &MemberSignature,
         position: OperatorReceiver,
         receiver_by_value: bool,
-    ) -> Result<String, ConvertErrorFromCpp> {
+    ) -> Result<TypedCallee, ConvertErrorFromCpp> {
         let (ret, params) =
             self.exact_signature_types(signature, ConvertErrorFromCpp::OperatorInexact)?;
         let receiver = match (receiver_by_value, signature.is_const) {
@@ -3070,11 +3165,13 @@ impl<'a> CppCodeGenerator<'a> {
                 .chain(std::iter::once(receiver))
                 .join(", "),
         };
-        Ok(if returns_function_pointer(signature) {
-            format!("auto ({cc}*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
-        } else {
-            format!("{ret} ({cc}*const {TYPED_CALLEE})({params}) = &::{target}; ")
-        })
+        Ok(typed_function_callee(
+            cc,
+            &ret,
+            &params,
+            returns_function_pointer(signature),
+            target,
+        ))
     }
 
     /// The return type and the parameter list of `signature`, every name
@@ -3093,7 +3190,7 @@ impl<'a> CppCodeGenerator<'a> {
                 .ok_or_else(|| inexact(format!("autocxx cannot write `{spelled}` exactly")))
         };
         let ret = match &signature.ret {
-            Some(ty) => spell(ty)?,
+            Some(ty) => format!("{}{}", spell(ty)?, signature.ret_qualifiers.suffix()),
             None => "void".to_string(),
         };
         let params = signature

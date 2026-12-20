@@ -683,7 +683,7 @@ pub enum ConvertErrorFromCpp {
         /// nested base (`Outer_Base`) names nothing in C++.
         base: String,
     },
-    #[error("{base}'s member of this name is not bound on this class: this class's using-declaration brings it in beside a member function of its own of the name. C++ hides it behind an own member with the same parameter types, constness and ref-qualifier. autocxx tells two members apart only by the number of parameters, a trailing `...`, constness and differing ref-qualifiers; none of those tells an own member of this class apart from the base's here. Call it on a reference to {base} instead or bind a C++ function of your own which takes this class and calls it.")]
+    #[error("{base}'s member of this name is not bound on this class: this class's using-declaration brings it in beside a member function of its own of the name. C++ hides it behind an own member with the same parameter types, constness and ref-qualifier. autocxx tells two members apart by the number of parameters, a trailing `...`, `const` and `volatile`, differing ref-qualifiers and parameter types which cannot be one C++ type, such as a class and a number or `char` and `int`, but not two integer types of one signedness, which may be; none of those tells an own member of this class apart from the base's here. Call it on a reference to {base} instead or bind a C++ function of your own which takes this class and calls it.")]
     UsingDeclaredMemberMayBeHidden {
         /// The base's C++ spelling.
         base: String,

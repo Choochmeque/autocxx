@@ -92,8 +92,8 @@ use autocxx_parser::{
 use function_wrapper::{
     ClosureGlue, ContextGlue, CppExceptionSpecification, CppFunction, CppFunctionBody, CppVariable,
     DeclaredCppType, InexactSignature, MemberSignature, NonMemberComparisonCall,
-    NonMemberComparisonRefusal, OperatorCall, OperatorReceiver, PassObsField, TypeConversionPolicy,
-    RECEIVER_ARG_NAME,
+    NonMemberComparisonRefusal, OperatorCall, OperatorReceiver, PassObsField, ReturnQualifiers,
+    TypeConversionPolicy, RECEIVER_ARG_NAME,
 };
 use itertools::Itertools;
 use quote::{quote, ToTokens};
@@ -117,6 +117,7 @@ use crate::{
 
 use self::{
     bridge_name_tracker::BridgeNameTracker,
+    default_arguments::{GeneratedTypes, ParamIdentity},
     function_wrapper::{
         ForcedRustConversion, PointerCppConversion, PointerRustConversion, WholeCppConversion,
         WholeRustConversion,
@@ -363,6 +364,9 @@ pub struct ReturnTypeAnalysis {
     /// is spent once the value has been copied out of C++, so the wrapper
     /// returns the unqualified type and calls through.
     was_volatile: bool,
+    /// Whether a value returned is a scalar - arithmetic, an enumeration or a
+    /// pointer - which C++ copies out of a qualified result by reading it.
+    is_scalar_value: bool,
     deps: HashSet<QualifiedName>,
     placement_param_needed: Option<(FnArg, ArgumentAnalysis)>,
     /// The type a signature check holds the return to, where it names a
@@ -385,6 +389,7 @@ impl Default for ReturnTypeAnalysis {
             was_rvalue_reference: false,
             was_const: false,
             was_volatile: false,
+            is_scalar_value: false,
             deps: HashSet::default(),
             placement_param_needed: None,
             declared: None,
@@ -3267,13 +3272,14 @@ impl<'a> FnAnalyzer<'a> {
         let mut answered: HashSet<(QualifiedName, String)> = HashSet::new();
 
         // The member functions each class declares for itself, by name.
+        let types = GeneratedTypes::of(&apis);
         let mut declared: HashMap<(QualifiedName, String), Vec<HidingKey>> = HashMap::new();
         for api in apis.iter() {
             if let Api::Function {
                 name,
                 fun,
                 analysis:
-                    FnAnalysis {
+                    analysis @ FnAnalysis {
                         kind: FnKind::Method { impl_for, .. },
                         ..
                     },
@@ -3282,7 +3288,7 @@ impl<'a> FnAnalyzer<'a> {
                 declared
                     .entry((impl_for.clone(), signature_check::member_key(name, fun)))
                     .or_default()
-                    .push(HidingKey::of(fun));
+                    .push(HidingKey::of(fun, analysis, &types));
             }
         }
         let cpp_spellings = cpp_spellings_of_classes(&apis);
@@ -3319,7 +3325,7 @@ impl<'a> FnAnalyzer<'a> {
                 name,
                 fun,
                 analysis:
-                    FnAnalysis {
+                    analysis @ FnAnalysis {
                         kind:
                             FnKind::Method {
                                 impl_for: base,
@@ -3385,7 +3391,7 @@ impl<'a> FnAnalyzer<'a> {
                     matches!(fun.cpp_vis, CppVisibility::Public)
                         && reached_exactly_once(&self.ancestry, importer, base, Inheritance::Public)
                 });
-                let imported_key = HidingKey::of(fun);
+                let imported_key = HidingKey::of(fun, analysis, &types);
                 let declined = match (spelling, imported_key.receiver_mutability()) {
                     (None, _) => ConvertErrorFromCpp::UsingDeclaredMemberUnreachable {
                         base: cpp_spellings
@@ -9114,6 +9120,7 @@ impl<'a> FnAnalyzer<'a> {
                         was_rvalue_reference: false,
                         was_const,
                         was_volatile,
+                        is_scalar_value: false,
                         deps: annotated_type.types_encountered,
                         placement_param_needed: None,
                         declared,
@@ -9219,6 +9226,9 @@ impl<'a> FnAnalyzer<'a> {
                         } else {
                             TypeConversionPolicy::new_unconverted(ty.clone())
                         });
+                        let is_scalar_value = !was_reference
+                            && !was_rvalue_reference
+                            && self.copyable_out_of_volatile(ty);
                         ReturnTypeAnalysis {
                             rt: ReturnType::Type(*rarrow, boxed_type),
                             conversion,
@@ -9227,6 +9237,7 @@ impl<'a> FnAnalyzer<'a> {
                             was_rvalue_reference,
                             was_const,
                             was_volatile,
+                            is_scalar_value,
                             deps: annotated_type.types_encountered,
                             placement_param_needed: None,
                             declared,
@@ -10580,8 +10591,10 @@ fn cpp_spellings_of_classes<P: AnalysisPhase>(apis: &ApiVec<P>) -> HashMap<&Qual
 enum HidingReceiver {
     /// A static member, or one whose `this` could not be read.
     None,
-    Const,
-    Mutable,
+    Instance {
+        mutability: ReceiverMutability,
+        is_volatile: bool,
+    },
 }
 
 /// What of a member function decides whether it hides another of its name:
@@ -10589,6 +10602,8 @@ enum HidingReceiver {
 /// the same parameter-type-list, cv-qualifier and ref-qualifier.
 struct HidingKey {
     params: usize,
+    /// `None` where a parameter did not convert.
+    param_types: Option<Vec<ParamIdentity>>,
     variadic: bool,
     receiver: HidingReceiver,
     ref_qualifier: CppRefQualifier,
@@ -10598,14 +10613,17 @@ struct HidingKey {
 }
 
 impl HidingKey {
-    fn of(fun: &FuncToConvert) -> Self {
+    fn of(fun: &FuncToConvert, analysis: &FnAnalysis, types: &GeneratedTypes) -> Self {
         let this = fun.inputs.first().and_then(|arg| match &arg.0 {
             syn::FnArg::Typed(pt) => match (pt.pat.as_ref(), pt.ty.as_ref()) {
                 (syn::Pat::Ident(pp), Type::Ptr(ptr)) if pp.ident == "this" => {
-                    Some(if ptr_is_mut(&ptr.mutability) {
-                        HidingReceiver::Mutable
-                    } else {
-                        HidingReceiver::Const
+                    Some(HidingReceiver::Instance {
+                        mutability: if ptr_is_mut(&ptr.mutability) {
+                            ReceiverMutability::Mutable
+                        } else {
+                            ReceiverMutability::Const
+                        },
+                        is_volatile: fun.is_volatile,
                     })
                 }
                 _ => None,
@@ -10618,6 +10636,7 @@ impl HidingKey {
         };
         Self {
             params: fun.inputs.len() - usize::from(this.is_some()),
+            param_types: ParamIdentity::of_declaration(fun, analysis, types),
             variadic: fun.variadic,
             receiver,
             ref_qualifier: fun.ref_qualifier,
@@ -10639,14 +10658,22 @@ impl HidingKey {
                     (self.ref_qualifier, other.ref_qualifier),
                     (CppRefQualifier::LValue, CppRefQualifier::RValue)
                         | (CppRefQualifier::RValue, CppRefQualifier::LValue)
-                ))
+                )
+                || self
+                    .param_types
+                    .iter()
+                    .zip(other.param_types.iter())
+                    .any(|(mine, theirs)| {
+                        mine.iter()
+                            .zip(theirs.iter())
+                            .any(|(mine, theirs)| mine.differs_from(theirs))
+                    }))
     }
 
     const fn receiver_mutability(&self) -> Option<ReceiverMutability> {
         match self.receiver {
             HidingReceiver::None => None,
-            HidingReceiver::Const => Some(ReceiverMutability::Const),
-            HidingReceiver::Mutable => Some(ReceiverMutability::Mutable),
+            HidingReceiver::Instance { mutability, .. } => Some(mutability),
         }
     }
 }
@@ -11238,7 +11265,20 @@ fn exact_signature(
     if fun.variadic {
         return Err(InexactSignature::Variadic);
     }
-    if ret.was_const || ret.was_volatile {
+    // A reference's qualifiers are its referent's, spelled in its type. cxx's
+    // `rust::Str` and `rust::Slice<T>` are values Rust spells as references.
+    let ret_qualifiers =
+        if (ret.was_reference && !returns_cxx_view(&ret.rt)) || ret.was_rvalue_reference {
+            ReturnQualifiers::default()
+        } else {
+            ReturnQualifiers {
+                is_const: ret.was_const,
+                is_volatile: ret.was_volatile,
+            }
+        };
+    // A qualified class result has to be copied out by a constructor, which
+    // it may not have.
+    if !ret_qualifiers.suffix().is_empty() && !ret.is_scalar_value {
         return Err(InexactSignature::QualifiedReturn);
     }
     let params: Vec<&ArgumentAnalysis> = param_details
@@ -11266,6 +11306,11 @@ fn exact_signature(
         let (ty, spelled) = exact(ret.declared_cpp.as_ref(), "return type".to_string())?;
         (Some(ty), spelled)
     };
+    // A qualifier after a function pointer's spelling would qualify its
+    // return type.
+    if !ret_qualifiers.suffix().is_empty() && matches!(ret, Some(DeclaredCppType::Spelled(_))) {
+        return Err(InexactSignature::QualifiedReturn);
+    }
     let (params, spelled_params): (Vec<_>, Vec<_>) = params
         .iter()
         .enumerate()
@@ -11282,16 +11327,28 @@ fn exact_signature(
     let lvalue_ref_qualified = matches!(fun.ref_qualifier, CppRefQualifier::LValue);
     Ok(MemberSignature {
         ret,
+        ret_qualifiers,
         params,
         is_const,
         lvalue_ref_qualified,
         spelled: format!(
-            "{spelled_ret} ({}){}{}",
+            "{spelled_ret}{} ({}){}{}",
+            ret_qualifiers.suffix(),
             spelled_params.join(", "),
             if is_const { " const" } else { "" },
             if lvalue_ref_qualified { " &" } else { "" },
         ),
     })
+}
+
+/// Whether `rt` is a `rust::Str` or `rust::Slice<T>`, which Rust spells as a
+/// reference.
+fn returns_cxx_view(rt: &ReturnType) -> bool {
+    matches!(rt, ReturnType::Type(_, ty) if matches!(
+        &**ty,
+        Type::Reference(r) if matches!(&*r.elem, Type::Slice(_))
+            || matches!(&*r.elem, Type::Path(p) if p.path.is_ident("str"))
+    ))
 }
 
 /// The Rust name a note left in place of a C++ member would take, or `None`

@@ -10,6 +10,7 @@ mod builder_modifiers;
 mod calling_convention_test;
 mod code_checkers;
 mod cpprefs_test;
+mod declarations_test;
 mod default_arguments_test;
 mod implicit_move_test;
 mod inherited_members_test;

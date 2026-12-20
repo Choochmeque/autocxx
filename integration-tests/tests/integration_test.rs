@@ -91208,8 +91208,9 @@ fn test_instantiation_reference_return_is_checked() {
 
 /// The check fails the C++ build where the compiler gives the call another
 /// type than clang gave it reading the header: here, the defines differ. The
-/// method is overloaded, so the signature check taking its address does not
-/// apply.
+/// method is overloaded, so it is called through a pointer of the type clang
+/// read, and the check asks whether the compiler declares one of that type
+/// before the pointer is declared.
 #[test]
 fn test_instantiation_reference_return_mismatch_fails_the_build() {
     let hdr = format!(
@@ -91247,6 +91248,48 @@ fn test_instantiation_reference_return_mismatch_fails_the_build() {
     assert!(
         reported.contains("autocxx bound the return of set"),
         "{reported}"
+    );
+}
+
+/// An overloaded method returning one is called through a typed pointer, whose
+/// type the check names; a class whose name starts with the pointer's own
+/// name keeps its spelling there.
+#[test]
+fn test_instantiation_reference_return_through_typed_pointer() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <set>
+            class autocxx_callee_shelf {
+            public:
+                autocxx_callee_shelf() : set_{Item(1)} {}
+                const std::set<Item>& set() const { return set_; }
+                const std::set<Item>& set(int) const { return set_; }
+            private:
+                std::set<Item> set_;
+            };
+            inline uint32_t set_size(const std::set<Item>& s) { return static_cast<uint32_t>(s.size()); }
+        "}
+    );
+    let rs = quote! {
+        let shelf = ffi::autocxx_callee_shelf::new().within_unique_ptr();
+        assert_eq!(ffi::set_size(shelf.set()), 1);
+        assert_eq!(ffi::set_size(shelf.set1(c_int(2))), 1);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(&["autocxx_callee_shelf", "set_size"], &[], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &[
+                "_declared<const ::std_set_Item_",
+                "(::autocxx_callee_shelf::*const )() const>::value, \"autocxx bound the return of set as const std_set_Item_",
+            ],
+            &[],
+        ))),
+        None,
     );
 }
 
