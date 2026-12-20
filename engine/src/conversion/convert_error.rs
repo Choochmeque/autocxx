@@ -6,7 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::conversion::generated_names;
+use crate::conversion::{generated_names, name_index::Because};
 use indexmap::set::IndexSet as HashSet;
 
 use crate::minisyn::Ident;
@@ -827,7 +827,7 @@ pub enum ConvertErrorFromCpp {
     TemplateMemberWithDependentSignature,
     #[error("bindgen generated multiple different APIs (functions/types) with this name. autocxx doesn't know how to disambiguate them, so we won't generate bindings for any of them.")]
     DuplicateItemsFoundInParsing,
-    #[error("C++ declares a type of this name in the same scope, which hides this function. Only one of the two can keep the name in the bindings we generate, and it has to be the type, because other bindings may depend on it. Rename the function in C++ if you need to call it from Rust.{}", .numbered_from.as_ref().map(|stem| format!(" This note is numbered because another item holds `{stem}`.")).unwrap_or_default())]
+    #[error("C++ declares a type of this name in the same scope, which hides this function. Only one of the two can keep the name in the bindings we generate, and it has to be the type, because other bindings may depend on it. Rename the function in C++ if you need to call it from Rust.{}", .numbered_from.as_deref().and_then(|stem| Because::Taken.why(stem)).map(|why| format!(" This note is numbered because {why}.")).unwrap_or_default())]
     FunctionHiddenByType { numbered_from: Option<String> },
     #[error(
         "bindgen generated a move or copy constructor with an unexpected number of parameters."

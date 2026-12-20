@@ -117,6 +117,31 @@ pub enum Because {
     Outranked,
     /// Something else already holds the stem.
     Taken,
+    /// Another type is the stem, which a nested type's name joined to the
+    /// names of its classes makes: `A_B1` for `A::B` beside a class `A_B`.
+    Flattened,
+}
+
+impl Because {
+    /// Why a name numbered from `stem` is not `stem`, as a note says it.
+    /// `None` for an overload, whose notes say so in their own words.
+    #[must_use]
+    pub fn why(&self, stem: &str) -> Option<String> {
+        match self {
+            Self::Outranked => Some(format!("C++ spells another item `{stem}`")),
+            Self::Taken => Some(format!("another item holds `{stem}`")),
+            Self::Flattened => Some(format!("another type is `{stem}`")),
+            Self::Overload { .. } => None,
+        }
+    }
+
+    /// The doc line for an item C++ calls `cpp_name` whose name is numbered
+    /// from `stem` for this reason.
+    #[must_use]
+    pub fn rename_note(&self, cpp_name: &str, stem: &str) -> Option<String> {
+        let why = self.why(stem)?;
+        Some(format!(" C++: `{cpp_name}`, numbered because {why}."))
+    }
 }
 
 /// How a name was arrived at.
@@ -192,13 +217,7 @@ impl Entry {
         let Derivation::Numbered { stem, because } = &self.derivation else {
             return None;
         };
-        let why = match because {
-            Because::Outranked => format!("C++ spells another item `{stem}`"),
-            Because::Taken => format!("another item holds `{stem}`"),
-            Because::Overload { .. } => return None,
-        };
-        let cpp_name = self.cpp_name.as_deref().unwrap_or(stem);
-        Some(format!(" C++: `{cpp_name}`, numbered because {why}."))
+        because.rename_note(self.cpp_name.as_deref().unwrap_or(stem), stem)
     }
 
     /// Whether C++ spells the name this entry holds: neither derived nor
@@ -639,6 +658,19 @@ mod tests {
         );
         let overload = escaped.numbered("type_", Because::Overload { ordinal: None });
         assert_eq!(overload.rename_note(), None);
+    }
+
+    #[test]
+    fn test_every_numbering_reason_but_an_overload_has_a_note() {
+        assert_eq!(
+            Because::Flattened.rename_note("A::B", "A_B").as_deref(),
+            Some(" C++: `A::B`, numbered because another type is `A_B`.")
+        );
+        assert_eq!(
+            Because::Taken.why("f").as_deref(),
+            Some("another item holds `f`")
+        );
+        assert_eq!(Because::Overload { ordinal: Some(1) }.why("f"), None);
     }
 
     #[test]
