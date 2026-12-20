@@ -6,9 +6,10 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::calling_convention::CallingConvention;
 use crate::vendored_bindgen::callbacks::{
-    InstantiationKind, MethodKind as CppMethodKind, OverriddenTemplateMember, Virtualness,
-    Visibility as CppVisibility,
+    Explicitness, InstantiationKind, MethodKind as CppMethodKind, OverriddenTemplateMember,
+    Virtualness, Visibility as CppVisibility,
 };
 use indexmap::map::IndexMap as HashMap;
 use syn::{punctuated::Punctuated, token::Comma};
@@ -555,6 +556,8 @@ pub fn mark_types_abstract(
     let mut abstract_classes = HashSet::new();
     let mut pure_virtual_destructors: HashSet<QualifiedName> = HashSet::new();
     let mut virtual_destructors: HashSet<QualifiedName> = HashSet::new();
+    let mut virtual_destructor_conventions: HashMap<QualifiedName, CallingConvention> =
+        HashMap::new();
     let mut abstract_through_instantiation: HashMap<QualifiedName, AbstractThroughInstantiation> =
         HashMap::new();
 
@@ -621,6 +624,13 @@ pub fn mark_types_abstract(
                     pure_virtual_destructors.insert(self_ty_name.clone());
                 }
                 virtual_destructors.insert(self_ty_name.clone());
+                // A deleted one leaves the peer nothing to declare.
+                if !fun.calling_convention.is_default()
+                    && !matches!(fun.is_deleted, Some(Explicitness::Deleted))
+                {
+                    virtual_destructor_conventions
+                        .insert(self_ty_name.clone(), fun.calling_convention.clone());
+                }
             }
             _ => {}
         }
@@ -851,6 +861,11 @@ pub fn mark_types_abstract(
                     let superclass = resolve_typedefs(&typedef_targets, superclass);
                     analysis.superclass_destructor_virtual =
                         virtual_destructors.contains(&superclass);
+                    analysis.superclass_destructor_calling_convention =
+                        virtual_destructor_conventions
+                            .get(&superclass)
+                            .cloned()
+                            .unwrap_or_default();
                     // A pure virtual the superclass inherits unimplemented
                     // leaves the peer abstract unless the peer was given an
                     // override of it.

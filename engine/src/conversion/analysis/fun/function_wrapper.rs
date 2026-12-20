@@ -1662,7 +1662,8 @@ pub struct CppFunction {
     /// since the `std::unique_ptr` it arrives in destroys it.
     pub(crate) returned_instantiation: Option<DeclaredType>,
     /// The calling convention of the function the body calls, which a pointer
-    /// it takes to the function must be declared with.
+    /// it takes to the function must be declared with; for a subclass peer's
+    /// override, that of the function it overrides, which it repeats.
     pub(crate) calling_convention: CallingConvention,
 }
 

@@ -241,6 +241,7 @@ pub(super) fn create_subclass_function(
     unsafe_policy: &UnsafePolicy,
     ref_qualifier: CppRefQualifier,
     exception_specification: CppExceptionSpecification,
+    calling_convention: CallingConvention,
     cpp_super_fn_name: Option<Ident>,
     superclass_fn_is_deprecated: bool,
     sync: bool,
@@ -320,7 +321,8 @@ pub(super) fn create_subclass_function(
                 // C++ calling Rust, which reports no C++ exception.
                 catches_exceptions: false,
                 returned_instantiation: None,
-                calling_convention: CallingConvention::Default,
+                // Repeated by the override, as C++ requires.
+                calling_convention,
             },
             superclass: superclass.clone(),
             receiver_mutability,

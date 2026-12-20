@@ -503,9 +503,10 @@ These are refused by design, with an error or note giving the reason:
   write in C++;
 * a variadic function, whatever its convention.
 
-A Rust subclass leaves a virtual function declared with a convention other
-than the default one to the class declaring it, saying why. It cannot
-subclass a class with such a pure virtual function.
+A Rust subclass overrides a virtual function declared with a convention other
+than the default one like any other: the C++ override `autocxx` generates
+repeats the convention, as does the destructor it declares where the
+superclass's virtual destructor has one.
 
 ## Conversion operators
 

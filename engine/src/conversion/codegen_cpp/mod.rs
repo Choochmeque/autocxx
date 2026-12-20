@@ -2111,8 +2111,11 @@ impl<'a> CppCodeGenerator<'a> {
             CppExceptionSpecification::None => "",
             CppExceptionSpecification::Noexcept => " noexcept",
         };
+        // An override repeats the convention of the function it overrides,
+        // on its definition too.
+        let override_convention = if details.is_virtual_override { cc } else { "" };
         let declaration = format!(
-            "{ret_type} {name}({args}){constness}{ref_qualifier}{exception_specification}{override_keyword}"
+            "{ret_type} {override_convention}{name}({args}){constness}{ref_qualifier}{exception_specification}{override_keyword}"
         );
         let qualification = if let Some(qualification) = &details.qualification {
             format!(
@@ -2123,7 +2126,7 @@ impl<'a> CppCodeGenerator<'a> {
             String::new()
         };
         let qualified_declaration = format!(
-            "{ret_type} {qualification}{name}({args}){constness}{ref_qualifier}{exception_specification}"
+            "{ret_type} {override_convention}{qualification}{name}({args}){constness}{ref_qualifier}{exception_specification}"
         );
         // Whether there's a placement param in which to put the return value
         let placement_param =
@@ -3843,6 +3846,22 @@ impl<'a> CppCodeGenerator<'a> {
         ));
         if analysis.superclass_assignment_using {
             method_decls.push(format!("using {super_name}::operator=;"));
+        }
+        // The destructor C++ would declare implicitly has the default
+        // convention, which an override of one declared with another may not.
+        let destructor_convention = &analysis.superclass_destructor_calling_convention;
+        if !destructor_convention.is_default() {
+            method_decls.push(format!(
+                "{}~{}() override = default;",
+                destructor_convention.cpp_declarator_prefix(),
+                subclass.cpp()
+            ));
+            self.additional_functions.push(ExtraCpp {
+                headers: vec![Header::CallingConventionPrelude(
+                    destructor_convention.clone(),
+                )],
+                ..Default::default()
+            });
         }
         // `std::unique_ptr<Superclass>` requires the superclass to be
         // destructible from wherever the deleter is instantiated, so only offer
