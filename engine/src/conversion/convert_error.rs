@@ -333,6 +333,12 @@ pub enum ConvertErrorFromCpp {
         subclass: String,
         superclass: QualifiedName,
     },
+    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. autocxx names its {role} {name}, which C++ gives an item of its own. Name the subclass otherwise.")]
+    SubclassNameTaken {
+        subclass: String,
+        role: &'static str,
+        name: String,
+    },
     #[error("override_inherited!(\"{superclass}\", \"{method}\") names {superclass}, which no subclass! directive in this include_cpp! block names. Name the class a subclass! directive names, spelled the same way, with its namespaces.")]
     OverrideInheritedNoSubclass { superclass: String, method: String },
     #[error("override_inherited!(\"{superclass}\", \"{method}\") cannot be obeyed. {reason}")]

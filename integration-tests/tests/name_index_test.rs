@@ -10,7 +10,9 @@
 //! called instead.
 
 use crate::builder_modifiers::make_cpp17_adder;
-use autocxx_integration_tests::{run_test_ex, run_test_expect_fail_with_error};
+use autocxx_integration_tests::{
+    run_test_ex, run_test_expect_fail_with_error, run_test_expect_fail_with_errors_ex,
+};
 use indoc::indoc;
 use quote::quote;
 
@@ -719,6 +721,210 @@ fn test_nested_type_numbered_past_a_namespace() {
             generate_pod!("A_B1::C")
             generate!("read_b")
             generate!("read_c")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The `#[subclass]` attribute and the code using a subclass spell its peer,
+/// holder and traits by fixed names, so a C++ item holding one of them is
+/// refused with the directive rather than numbered.
+#[test]
+fn test_subclass_beside_a_class_of_its_peer_name_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Observer {
+        public:
+            Observer() {}
+            virtual void foo() = 0;
+            virtual ~Observer() {}
+        };
+        struct MyObserverCpp { uint32_t x; };
+        inline uint32_t read(const MyObserverCpp& c) { return c.x; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate_pod!("MyObserverCpp")
+            generate!("read")
+            subclass!("Observer",MyObserver)
+        },
+        Some(subclass_of_observer()),
+        &["autocxx names its C++ peer class MyObserverCpp, which C++ gives an item of its own"],
+    );
+}
+
+/// As above, for the superclass's methods trait.
+#[test]
+fn test_subclass_beside_a_class_of_its_methods_trait_name_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Observer {
+        public:
+            Observer() {}
+            virtual void foo() = 0;
+            virtual ~Observer() {}
+        };
+        struct Observer_methods { uint32_t x; };
+        inline uint32_t read(const Observer_methods& c) { return c.x; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate_pod!("Observer_methods")
+            generate!("read")
+            subclass!("Observer",MyObserver)
+        },
+        Some(subclass_of_observer()),
+        &["autocxx names its methods trait Observer_methods, which C++ gives an item of its own"],
+    );
+}
+
+/// A C++ class of the name a subclass's holder needs is refused with the
+/// directive, though nothing else reaches it: C++ meets both declarations.
+#[test]
+fn test_subclass_beside_an_unreached_class_of_its_holder_name_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Observer {
+        public:
+            Observer() {}
+            virtual void foo() = 0;
+            virtual ~Observer() {}
+        };
+        struct MyObserverHolder { uint32_t x; };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            subclass!("Observer",MyObserver)
+        },
+        Some(subclass_of_observer()),
+        &["autocxx names its holder MyObserverHolder, which C++ gives an item of its own"],
+    );
+}
+
+/// As above, for the function a subclass's peer gives up ownership through.
+#[test]
+fn test_subclass_beside_a_function_of_its_ownership_helper_name_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Observer {
+        public:
+            Observer() {}
+            virtual void foo() = 0;
+            virtual ~Observer() {}
+        };
+        inline void MyObserver_remove_ownership() {}
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            subclass!("Observer",MyObserver)
+        },
+        Some(subclass_of_observer()),
+        &["autocxx names its ownership helper MyObserver_remove_ownership, which C++ gives an item of its own"],
+    );
+}
+
+/// A C++ class of a companion's name in another namespace leaves the
+/// subclass alone.
+#[test]
+fn test_subclass_beside_a_namespaced_class_of_its_holder_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Observer {
+        public:
+            Observer() {}
+            virtual void foo() = 0;
+            virtual ~Observer() {}
+        };
+        namespace other { struct MyObserverHolder { uint32_t x; }; }
+        inline uint32_t read(const other::MyObserverHolder& h) { return h.x; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            MyObserver::new_rust_owned(MyObserver { a: 3, cpp_peer: Default::default() });
+            assert_eq!(ffi::read(&ffi::other::MyObserverHolder { x: 2 }), 2);
+        },
+        quote! {
+            generate!("read")
+            generate_pod!("other::MyObserverHolder")
+            subclass!("Observer",MyObserver)
+        },
+        None,
+        None,
+        Some(subclass_of_observer()),
+    );
+}
+
+fn subclass_of_observer() -> proc_macro2::TokenStream {
+    quote! {
+        use autocxx::subclass::CppSubclass;
+        use ffi::Observer_methods;
+        #[autocxx::subclass::subclass]
+        pub struct MyObserver {
+            a: u32
+        }
+        impl Observer_methods for MyObserver {
+            fn foo(&mut self) {}
+        }
+    }
+}
+
+/// A closure holder's name carries the configuration hash, which no C++ name
+/// may: a C++ class spelled as one is refused beside a closure.
+#[test]
+fn test_class_spelled_as_a_closure_holder_is_refused_beside_a_closure() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        struct AutocxxClosure0_0x1 { uint32_t x; };
+        inline uint32_t call(std::function<uint32_t(uint32_t)> f) { return f(2); }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("call")
+            generate_pod!("AutocxxClosure0_0x1")
+        },
+        None,
+        &["The name 'AutocxxClosure0_0x1' is reserved: autocxx names the glue it generates for a closure"],
+    );
+}
+
+/// The closure binds beside a C++ class spelled as a holder which nothing
+/// reaches.
+#[test]
+fn test_closure_beside_an_unreached_class_spelled_as_its_holder() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        struct AutocxxClosure0_0x1 { uint32_t x; };
+        inline uint32_t call(std::function<uint32_t(uint32_t)> f) { return f(2); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::call(|x| x + 1), 3);
+        },
+        quote! {
+            generate!("call")
         },
         None,
         None,

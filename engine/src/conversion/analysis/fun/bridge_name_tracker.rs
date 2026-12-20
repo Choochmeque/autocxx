@@ -7,55 +7,19 @@
 // except according to those terms.
 
 use crate::conversion::generated_names;
+use crate::conversion::name_index::{Entry, Kind, NameIndex, Phase, Scope};
 use crate::types::Namespace;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-/// Type to generate unique names for entries in the [`cxx::bridge`]
-/// mod which is flat.
-///
-/// # All about the names involved in autocxx
-///
-/// A given function may have many, many names. From C++ to Rust...
-///
-/// 1. The actual C++ name. Fixed, obviously.
-/// 2. The name reported by bindgen. Not always the same, as
-///    bindgen may generate a different name for different overloads.
-///    See `overload_tracker` for the conversion here.
-/// 3. The name in the `cxx::bridge` mod. This is a flat namespace,
-///    and it's the responsibility of this type to generate a
-///    suitable name here.
-///    If this is different from the C++ name in (1), we'll
-///    add a `#[cxx_name]` attribute to the `cxx::bridge` declaration.
-/// 4. The name we wish to present to Rust users. Again, we have
-///    to take stock of the fact Rust doesn't support overloading
-///    so two different functions called 'get' may end up being
-///    'get' and 'get1'. Yet, this may not be the same as the
-///    bindgen name in (2) because we wish to generate such number
-///    sequences on a per-type basis, whilst bindgen does it globally.
-///
-/// This fourth name, the final Rust user name, may be finagled
-/// into place in three different ways:
-/// 1. For methods, we generate an 'impl' block where the
-///    method name is the intended name, but it calls the
-///    cxxbridge name.
-/// 2. For simple functions, we use the `#[rust_name]` attribute.
-/// 3. Occasionally, there can be conflicts in the `rust_name`
-///    namespace (if there are two identically named functions
-///    in different C++ namespaces). That's detected by
-///    `rust_name_tracker.rs`. In such a case, we'll omit the
-///    `#[rust_name]` attribute and instead generate a 'use A = B;'
-///    declaration in the mod which we generate for the output
-///    namespace.
+/// Numbers the names functions take in the bridge. The names themselves live
+/// in the [`NameIndex`], in [`Scope::Bridge`], beside the bridge's types.
 #[derive(Default)]
 pub struct BridgeNameTracker {
     next_cxx_bridge_name_for_prefix: HashMap<String, usize>,
-    /// Every name handed out, numbered ones included: a real function may be
-    /// called what another's numbering produces.
-    assigned: HashSet<String>,
 }
 
 impl BridgeNameTracker {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
@@ -73,12 +37,17 @@ impl BridgeNameTracker {
     /// may even allow us to remove whole impl blocks. So we may wish to try
     /// harder to find better names in future instead of always prepending
     /// the namespace.
-    pub(crate) fn get_unique_cxx_bridge_name(
+    ///
+    /// Every name handed out, numbered ones included, is given in the index:
+    /// a real function may be called what another's numbering produces.
+    pub fn get_unique_cxx_bridge_name(
         &mut self,
+        names: &mut NameIndex,
         type_name: Option<&str>,
         found_name: &str,
         ns: &Namespace,
     ) -> String {
+        let entry = || Entry::generated(Kind::Function, Phase::Functions);
         let found_name = if found_name == "new" {
             "new_autocxx"
         } else {
@@ -88,10 +57,10 @@ impl BridgeNameTracker {
             .next_cxx_bridge_name_for_prefix
             .entry(found_name.to_string())
             .or_default();
-        if *count == 0 && !self.assigned.contains(found_name) {
+        if *count == 0 && !names.is_given(&Scope::Bridge, found_name) {
             // Oh, good, we can use this function name as-is.
             *count += 1;
-            self.assigned.insert(found_name.to_string());
+            names.give(&Scope::Bridge, found_name, entry());
             return found_name.to_string();
         }
         let type_name = type_name.map(std::string::ToString::to_string);
@@ -106,14 +75,14 @@ impl BridgeNameTracker {
             .or_default();
         if *count == 0 {
             *count += 1;
-            if self.assigned.insert(prefix.clone()) {
+            if names.give(&Scope::Bridge, &prefix, entry()) {
                 return prefix;
             }
         }
         loop {
             let candidate = generated_names::numbered_bridge_name(&prefix, *count);
             *count += 1;
-            if self.assigned.insert(candidate.clone()) {
+            if names.give(&Scope::Bridge, &candidate, entry()) {
                 return candidate;
             }
         }
@@ -122,45 +91,52 @@ impl BridgeNameTracker {
 
 #[cfg(test)]
 mod tests {
-    use crate::types::Namespace;
+    use crate::{conversion::name_index::NameIndex, types::Namespace};
 
     use super::BridgeNameTracker;
 
     #[test]
     fn test() {
         let mut bnt = BridgeNameTracker::new();
+        let mut names = NameIndex::default();
         let ns_root = Namespace::new();
         let ns_a = Namespace::from_user_input("A");
         let ns_b = Namespace::from_user_input("B");
         let ns_ab = Namespace::from_user_input("A::B");
-        assert_eq!(bnt.get_unique_cxx_bridge_name(None, "do", &ns_root), "do");
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(None, "do", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "do", &ns_root),
+            "do"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "do", &ns_root),
             "do_autocxx1"
         );
-        assert_eq!(bnt.get_unique_cxx_bridge_name(None, "did", &ns_root), "did");
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("ty1"), "do", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "did", &ns_root),
+            "did"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("ty1"), "do", &ns_root),
             "ty1_do"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("ty1"), "do", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("ty1"), "do", &ns_root),
             "ty1_do_autocxx1"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("ty2"), "do", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("ty2"), "do", &ns_root),
             "ty2_do"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("ty"), "do", &ns_a),
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("ty"), "do", &ns_a),
             "A_ty_do"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("ty"), "do", &ns_b),
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("ty"), "do", &ns_b),
             "B_ty_do"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("ty"), "do", &ns_ab),
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("ty"), "do", &ns_ab),
             "A_B_ty_do"
         );
     }
@@ -168,32 +144,36 @@ mod tests {
     #[test]
     fn test_skips_names_already_handed_out() {
         let mut bnt = BridgeNameTracker::new();
+        let mut names = NameIndex::default();
         let ns_root = Namespace::new();
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(None, "foo1", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "foo1", &ns_root),
             "foo1"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(None, "Bob_foo1", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "Bob_foo1", &ns_root),
             "Bob_foo1"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(None, "Bob_foo1_autocxx1", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "Bob_foo1_autocxx1", &ns_root),
             "Bob_foo1_autocxx1"
         );
         // Qualified and first numbered names both taken by real functions.
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("Bob"), "foo1", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("Bob"), "foo1", &ns_root),
             "Bob_foo1_autocxx2"
         );
         // A real function arriving after a numbered name took its name.
-        assert_eq!(bnt.get_unique_cxx_bridge_name(None, "do", &ns_root), "do");
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(None, "do", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "do", &ns_root),
+            "do"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "do", &ns_root),
             "do_autocxx1"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(None, "do_autocxx1", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "do_autocxx1", &ns_root),
             "do_autocxx1_autocxx1"
         );
     }
@@ -201,31 +181,32 @@ mod tests {
     #[test]
     fn test_names_ending_or_starting_in_underscore() {
         let mut bnt = BridgeNameTracker::new();
+        let mut names = NameIndex::default();
         let ns_root = Namespace::new();
         let ns_underscored = Namespace::from_user_input("ns_");
         let ns = Namespace::from_user_input("ns");
         for _ in 0..2 {
-            bnt.get_unique_cxx_bridge_name(None, "y_", &ns_root);
-            bnt.get_unique_cxx_bridge_name(None, "new", &ns_root);
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "y_", &ns_root);
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "new", &ns_root);
         }
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("Range_"), "y_", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("Range_"), "y_", &ns_root),
             "Range_y_"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("Range_"), "y_", &ns_root),
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("Range_"), "y_", &ns_root),
             "Range_y_autocxx_underscored1"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("Inner"), "new", &ns_underscored),
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("Inner"), "new", &ns_underscored),
             "ns_Inner_new_autocxx"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("_Lead"), "new", &ns),
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("_Lead"), "new", &ns),
             "ns_Lead_new_autocxx"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(Some("Lead"), "new", &ns),
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("Lead"), "new", &ns),
             "ns_Lead_new_autocxx_autocxx1"
         );
     }

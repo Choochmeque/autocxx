@@ -8,10 +8,13 @@
 
 use crate::conversion::generated_names;
 use indexmap::map::IndexMap as HashMap;
-use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
 
-use crate::conversion::{api::Api, apivec::ApiVec};
+use crate::conversion::{
+    api::Api,
+    apivec::ApiVec,
+    name_index::{Entry, Kind, NameIndex, Phase, Scope},
+};
 use crate::minisyn::Ident;
 use crate::types::{make_ident, validate_ident_ok_for_cxx, InvalidIdentError, QualifiedName};
 
@@ -96,17 +99,30 @@ impl BridgeTypeNames {
     /// Also answers the types we could not find a legal bridge name for, so
     /// that they can be rejected with the same diagnostic a badly-named type
     /// gets rather than reaching `cxx`.
-    pub(crate) fn new(apis: &ApiVec<FnPhase>) -> (Self, HashMap<QualifiedName, InvalidIdentError>) {
-        let mut taken: HashSet<String> = CXX_RESERVED_NAMES
-            .iter()
-            .map(std::string::ToString::to_string)
-            .chain(apis.iter().flat_map(fixed_bridge_names))
-            .collect();
+    ///
+    /// The bridge's names are settled afresh in `index`: the functions
+    /// analysis named and then discarded declare nothing there.
+    pub(crate) fn new(
+        apis: &ApiVec<FnPhase>,
+        index: &mut NameIndex,
+    ) -> (Self, HashMap<QualifiedName, InvalidIdentError>) {
+        index.forget(&Scope::Bridge);
+        for reserved in CXX_RESERVED_NAMES {
+            let entry = Entry::from_cpp(Kind::Type, Phase::Bridge, reserved, Some(reserved));
+            index.reserve(&Scope::Bridge, reserved, entry);
+        }
+        for fixed in apis.iter().flat_map(fixed_bridge_names) {
+            index.give(
+                &Scope::Bridge,
+                &fixed,
+                Entry::generated(Kind::Item, Phase::Bridge),
+            );
+        }
         let mut names = HashMap::new();
         let mut unnameable = HashMap::new();
         for api in apis.iter().filter(|api| declares_bridge_type(api)) {
             let name = api.name();
-            match allocate(name, &mut taken) {
+            match allocate(name, index) {
                 Ok(chosen) => {
                     names.insert(name.clone(), make_ident(&chosen));
                 }
@@ -190,12 +206,14 @@ pub(super) fn fixed_bridge_names(api: &Api<FnPhase>) -> Vec<String> {
 /// joining segments is an easy way to produce one - so every candidate but the
 /// first is squashed and checked. The first needs neither: it is the type's own
 /// name, which `check_names` has already validated by the time we run.
-fn allocate(
-    name: &QualifiedName,
-    taken: &mut HashSet<String>,
-) -> Result<String, InvalidIdentError> {
+fn allocate(name: &QualifiedName, index: &mut NameIndex) -> Result<String, InvalidIdentError> {
     let preferred = name.get_final_item().to_string();
-    if taken.insert(preferred.clone()) {
+    let entry = Entry::from_cpp(Kind::Type, Phase::Bridge, &preferred, Some(&preferred));
+    let take = |candidate: &str, index: &mut NameIndex| {
+        !index.is_taken(&Scope::Bridge, candidate)
+            && index.give(&Scope::Bridge, candidate, entry.clone())
+    };
+    if take(&preferred, index) {
         return Ok(preferred);
     }
     let qualified = collapse_underscore_runs(
@@ -207,7 +225,7 @@ fn allocate(
     // Number whichever of the two is a legal identifier. The type's own name
     // always is, so there is always something to fall back on.
     let stem = if validate_ident_ok_for_cxx(&qualified).is_ok() {
-        if taken.insert(qualified.clone()) {
+        if take(&qualified, index) {
             return Ok(qualified);
         }
         qualified
@@ -218,7 +236,7 @@ fn allocate(
         let candidate =
             collapse_underscore_runs(&generated_names::numbered_bridge_name(&stem, counter));
         validate_ident_ok_for_cxx(&candidate)?;
-        if taken.insert(candidate.clone()) {
+        if take(&candidate, index) {
             return Ok(candidate);
         }
     }
@@ -243,18 +261,22 @@ fn collapse_underscore_runs(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::allocate;
+    use crate::conversion::name_index::{Entry, Kind, NameIndex, Phase, Scope};
     use crate::types::QualifiedName;
-    use indexmap::set::IndexSet as HashSet;
 
     fn allocate_all(names: &[&str], already_taken: &[&str]) -> Vec<String> {
-        let mut taken: HashSet<String> = already_taken
-            .iter()
-            .map(std::string::ToString::to_string)
-            .collect();
+        let mut index = NameIndex::default();
+        for taken in already_taken {
+            index.give(
+                &Scope::Bridge,
+                taken,
+                Entry::generated(Kind::Item, Phase::Bridge),
+            );
+        }
         names
             .iter()
             .map(|name| {
-                allocate(&QualifiedName::new_from_cpp_name(name), &mut taken)
+                allocate(&QualifiedName::new_from_cpp_name(name), &mut index)
                     .expect("could not name this type")
             })
             .collect()

@@ -6404,6 +6404,7 @@ mod map_surface_tests {
     };
     use crate::conversion::apivec::ApiVec;
     use crate::conversion::codegen_cpp::type_to_cpp::CppNameMap;
+    use crate::conversion::name_index::NameIndex;
     use crate::conversion::{
         analysis::bridge_type_names::BridgeTypeNames,
         derives::DeriveRequests,
@@ -6439,7 +6440,7 @@ mod map_surface_tests {
     fn surface(lookup: &MapLookup, policy: &UnsafePolicy) -> Vec<String> {
         let config = IncludeCppConfig::default();
         let apis = ApiVec::new();
-        let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
+        let (bridge_type_names, _) = BridgeTypeNames::new(&apis, &mut NameIndex::default());
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
         let newtype_enums = indexmap::IndexMap::new();
@@ -6587,7 +6588,7 @@ mod map_surface_tests {
     fn test_exception_class_items() {
         let config = IncludeCppConfig::default();
         let apis = ApiVec::new();
-        let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
+        let (bridge_type_names, _) = BridgeTypeNames::new(&apis, &mut NameIndex::default());
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
         let newtype_enums = indexmap::IndexMap::new();
@@ -6669,7 +6670,7 @@ mod map_surface_tests {
     fn test_exception_value_items() {
         let config = IncludeCppConfig::default();
         let apis = ApiVec::new();
-        let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
+        let (bridge_type_names, _) = BridgeTypeNames::new(&apis, &mut NameIndex::default());
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
         let newtype_enums = indexmap::IndexMap::new();

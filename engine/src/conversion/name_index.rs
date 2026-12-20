@@ -39,6 +39,8 @@ pub enum Scope {
     Members(Namespace, String),
     /// The parameters of the function of that name in that namespace.
     Params(Namespace, String),
+    /// The `#[cxx::bridge]` module, one namespace for every kind of item.
+    Bridge,
 }
 
 impl std::fmt::Display for Scope {
@@ -51,6 +53,7 @@ impl std::fmt::Display for Scope {
             Self::Params(ns, function) => {
                 write!(f, "parameters of `{}`", qualified(ns, function))
             }
+            Self::Bridge => write!(f, "the bridge"),
         }
     }
 }
@@ -131,6 +134,7 @@ pub enum Phase {
     Casts,
     Accessors,
     Functions,
+    Bridge,
 }
 
 /// What the index knows about one name in one scope.
@@ -306,10 +310,14 @@ impl NameIndex {
     }
 
     /// Drop every item key, which a pass is about to note afresh from the
-    /// items it holds: a key an item has since given up is free again.
+    /// items it holds: a key an item has since given up is free again. The
+    /// names reserved for items still to come stay.
     pub fn forget_items(&mut self) {
-        self.scopes
-            .retain(|scope, _| !matches!(scope, Scope::Items(_)));
+        for (scope, table) in &mut self.scopes {
+            if matches!(scope, Scope::Items(_)) {
+                table.given.clear();
+            }
+        }
     }
 
     /// Take `name` back from the `kind` of item holding it, whose place an

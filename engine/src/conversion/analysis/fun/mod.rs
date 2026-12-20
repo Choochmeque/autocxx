@@ -1894,7 +1894,7 @@ impl<'a> FnAnalyzer<'a> {
         ns: &Namespace,
     ) -> String {
         self.bridge_name_tracker
-            .get_unique_cxx_bridge_name(type_name, found_name, ns)
+            .get_unique_cxx_bridge_name(self.names, type_name, found_name, ns)
     }
 
     fn is_on_allowlist(&self, type_name: &QualifiedName) -> bool {
@@ -7763,6 +7763,23 @@ impl<'a> FnAnalyzer<'a> {
         Ok((arg, analysis))
     }
 
+    /// The holder of the closures of signature `key`, one per signature. Its
+    /// name carries the configuration hash, which no C++ name may, and the
+    /// index keeps it off every other item all the same.
+    fn closure_holder(&mut self, key: &str) -> String {
+        if let Some(holder) = self.closure_holders.get(key) {
+            return holder.clone();
+        }
+        let stem = generated_names::closure_holder(self.config, self.closure_holders.len());
+        let holder = self.names.allocate(
+            &Scope::Items(Namespace::new()),
+            &stem,
+            Entry::generated(Kind::Holder, Phase::Functions),
+        );
+        self.closure_holders.insert(key.to_string(), holder.clone());
+        holder
+    }
+
     /// A `std::function` parameter, by value or by `const` reference, which
     /// Rust passes a closure: see [`ClosureGlue`]. Every other way of taking
     /// one, and every other template over a function type, is converted as
@@ -7801,12 +7818,7 @@ impl<'a> FnAnalyzer<'a> {
             ns,
             ConvertErrorFromCpp::UnsupportedClosureSignature,
         )?;
-        let next = self.closure_holders.len();
-        let holder = self
-            .closure_holders
-            .entry(key.clone())
-            .or_insert_with(|| generated_names::closure_holder(self.config, next))
-            .clone();
+        let holder = self.closure_holder(&key);
         let glue = ClosureGlue {
             holder,
             params,
@@ -7929,12 +7941,7 @@ impl<'a> FnAnalyzer<'a> {
                 UnsafetyNeeded::Always,
             )
         } else {
-            let next = self.closure_holders.len();
-            let holder = self
-                .closure_holders
-                .entry(key)
-                .or_insert_with(|| generated_names::closure_holder(self.config, next))
-                .clone();
+            let holder = self.closure_holder(&key);
             let glue = ClosureGlue {
                 holder,
                 params,

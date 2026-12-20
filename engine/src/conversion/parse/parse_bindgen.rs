@@ -534,6 +534,22 @@ impl<'a> ParseBindgen<'a> {
                     self.push_enum(name, item);
                     return Ok(());
                 }
+                if ns.is_empty() && self.config.is_subclass_holder(&s.ident.to_string()) {
+                    // A C++ class of the name a subclass's holder needs, kept
+                    // as a note for the subclass to be refused over.
+                    return Err(ConvertErrorWithContext(
+                        ConvertErrorFromCpp::SubclassNameTaken {
+                            subclass: s
+                                .ident
+                                .to_string()
+                                .strip_suffix("Holder")
+                                .map_or_else(|| s.ident.to_string(), ToString::to_string),
+                            role: "holder",
+                            name: s.ident.to_string(),
+                        },
+                        Some(ErrorContext::new_for_item(s.ident.clone().into())),
+                    ));
+                }
                 let mut err = check_for_fatal_attrs(self.parse_callback_results, &name.name).err();
                 let api = if (ns.is_empty() && self.config.is_rust_type(&s.ident))
                     || known_types().is_known_type(&name.name)
