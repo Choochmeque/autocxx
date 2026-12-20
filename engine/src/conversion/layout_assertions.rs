@@ -213,7 +213,9 @@ pub fn layout_assertions(
                         size: layout.size,
                         align: layout.align,
                         assert_rust: true,
-                        assert_cpp: !name.name.is_in_anonymous_namespace(),
+                        assert_cpp: !parse_callback_results
+                            .anonymous_namespaces()
+                            .declare(&name.name),
                         enum_underlying: Some(item.underlying),
                         fields: Vec::new(),
                         bases: Vec::new(),

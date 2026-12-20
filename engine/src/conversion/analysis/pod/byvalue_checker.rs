@@ -19,7 +19,7 @@ use crate::{
             unwrap_function_pointer, unwrap_has_opaque,
         },
     },
-    types::{Namespace, QualifiedName},
+    types::{AnonymousNamespaces, Namespace, QualifiedName},
     ParseCallbackResults,
 };
 use autocxx_parser::IncludeCppConfig;
@@ -114,6 +114,7 @@ pub struct ByValueChecker {
     base_counts: HashMap<QualifiedName, usize>,
     /// Classes with a data member packing moved off its alignment.
     misaligned_members: HashSet<QualifiedName>,
+    anonymous_namespaces: AnonymousNamespaces,
 }
 
 impl ByValueChecker {
@@ -137,6 +138,7 @@ impl ByValueChecker {
             class_templates: HashSet::new(),
             alignments: HashMap::new(),
             member_fields: HashMap::new(),
+            anonymous_namespaces: AnonymousNamespaces::default(),
             base_counts: HashMap::new(),
             misaligned_members: HashSet::new(),
         }
@@ -150,6 +152,8 @@ impl ByValueChecker {
         parse_callback_results: &ParseCallbackResults,
     ) -> Result<Self, ConvertErrorFromCpp> {
         let mut byvalue_checker = Self::new();
+        byvalue_checker.anonymous_namespaces =
+            parse_callback_results.anonymous_namespaces().clone();
         byvalue_checker.virtually_inherited = parse_callback_results
             .types_inheriting_virtually()
             .cloned()
@@ -284,7 +288,9 @@ impl ByValueChecker {
                         None => byvalue_checker.ingest_nonpod_type(name.clone()),
                     }
                 }
-                Api::Enum { name, .. } if name.name.is_in_anonymous_namespace() => {
+                Api::Enum { name, .. }
+                    if byvalue_checker.anonymous_namespaces.declare(&name.name) =>
+                {
                     byvalue_checker.results.insert(
                         name.name.clone(),
                         StructDetails::new(anonymous_namespace_problem(&name.name)),
@@ -421,7 +427,7 @@ impl ByValueChecker {
         // struct re-exports those accessors as they stand, and they read and
         // write the bits without any of what `volatile` asked for. The walk
         // below only ever replaces this with a problem of its own.
-        let mut field_safety_problem = if tyname.is_in_anonymous_namespace() {
+        let mut field_safety_problem = if self.anonymous_namespaces.declare(&tyname) {
             anonymous_namespace_problem(&tyname)
         } else if refused_by_volatile(
             CvPosition::PodBitfield,
