@@ -29,6 +29,9 @@ mod layout_assertions;
 mod name_index;
 mod parse;
 mod std_containers;
+// Callers arrive with the next change; until then only its tests use it.
+#[cfg(test)]
+mod std_kinds;
 mod type_helpers;
 mod utilities;
 
