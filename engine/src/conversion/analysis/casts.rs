@@ -8,7 +8,6 @@
 
 use crate::conversion::generated_names;
 use crate::minisyn::FnArg;
-use itertools::Itertools;
 use quote::quote;
 use syn::parse_quote;
 
@@ -16,9 +15,10 @@ use crate::{
     conversion::{
         api::{Api, ApiName, CastMutability, Provenance, TraitSynthesis},
         apivec::ApiVec,
+        name_index::{Entry, Kind, NameIndex, Phase},
         parse::CppRefQualifier,
     },
-    types::{make_ident, QualifiedName},
+    types::QualifiedName,
 };
 
 /// If A is a base of B, we might want to be able to cast from
@@ -34,33 +34,37 @@ use super::{
 };
 use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 
-pub fn add_casts(apis: ApiVec<PodPhase>) -> ApiVec<PodPhase> {
-    apis.into_iter()
-        .flat_map(|api| {
-            let mut resultant_apis = match api {
-                Api::Struct {
-                    ref name,
-                    details: _,
-                    ref analysis,
-                } => create_casts(&name.name, analysis).collect_vec(),
-                _ => Vec::new(),
-            };
-            resultant_apis.push(api);
-            resultant_apis.into_iter()
-        })
-        .collect()
+/// Adds the casts from each class to its bases. Two bases may share a final
+/// name, from different namespaces; the second cast to one is numbered.
+pub fn add_casts(apis: ApiVec<PodPhase>, names: &mut NameIndex) -> ApiVec<PodPhase> {
+    names.forget_items();
+    names.note_items(apis.iter(), Phase::Casts);
+    let mut results = ApiVec::new();
+    for api in apis.into_iter() {
+        if let Api::Struct {
+            ref name,
+            ref analysis,
+            ..
+        } = api
+        {
+            for (base, mutable) in create_casts(analysis) {
+                results.push(create_cast(&name.name, base, mutable, names));
+            }
+        }
+        results.push(api);
+    }
+    results
 }
 
-fn create_casts<'a>(
-    name: &'a QualifiedName,
-    analysis: &'a PodAnalysis,
-) -> impl Iterator<Item = Api<PodPhase>> + 'a {
+fn create_casts(
+    analysis: &PodAnalysis,
+) -> impl Iterator<Item = (&QualifiedName, CastMutability)> + '_ {
     // Create casts only to base classes which are on the allowlist
     // because otherwise we won't know for sure whether they're abstract or not.
     analysis
         .castable_bases
         .iter()
-        .flat_map(move |base| cast_types().map(|mutable| create_cast(name, base, mutable)))
+        .flat_map(|base| cast_types().map(move |mutable| (base, mutable)))
 }
 
 /// Iterate through the types of cast we should make.
@@ -77,8 +81,13 @@ fn cast_types() -> impl Iterator<Item = CastMutability> {
     }
 }
 
-fn create_cast(from: &QualifiedName, to: &QualifiedName, mutable: CastMutability) -> Api<PodPhase> {
-    let name = name_for_cast(from, to, mutable);
+fn create_cast(
+    from: &QualifiedName,
+    to: &QualifiedName,
+    mutable: CastMutability,
+    names: &mut NameIndex,
+) -> Api<PodPhase> {
+    let name = name_for_cast(from, to, mutable, names);
     let ident = name.get_final_ident();
     let from_typ = from.to_type_path();
     let to_typ = to.to_type_path();
@@ -143,13 +152,14 @@ fn name_for_cast(
     from: &QualifiedName,
     to: &QualifiedName,
     mutable: CastMutability,
+    names: &mut NameIndex,
 ) -> QualifiedName {
     let suffix = match mutable {
         CastMutability::ConstToConst => "",
         CastMutability::MutToConst => "_to_const",
         CastMutability::MutToMut => "_mut",
     };
-    let name = generated_names::cast(from.get_final_item(), to.get_final_item(), suffix);
-    let name = make_ident(name);
-    QualifiedName::new(from.get_namespace(), name)
+    let stem = generated_names::cast(from.get_final_item(), to.get_final_item(), suffix);
+    let entry = Entry::generated(Kind::Function, Phase::Casts);
+    names.allocate_item(from.get_namespace(), &stem, entry)
 }

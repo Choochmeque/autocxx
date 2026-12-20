@@ -20,13 +20,14 @@ use crate::{
         check_for_fatal_attrs,
         concrete_probe::ConcreteNames,
         convert_error::LocatedConvertErrorFromRust,
+        name_index::{NameIndex, Scope},
         type_helpers::type_is_reference,
         utilities::generate_utilities,
-        ConvertError, ConvertErrorFromCpp,
+        ConvertError, ConvertErrorFromCpp, CppOriginalName,
     },
     known_types, minisyn,
     parse_callbacks::UsingBehindName,
-    types::{Namespace, QualifiedName},
+    types::{make_ident, Namespace, QualifiedName},
     vendored_bindgen::callbacks::{EnumCharacterType, EnumRepresentation, NamespaceTemplateKind},
     ParseCallbackResults,
 };
@@ -55,6 +56,8 @@ pub struct ParseBindgen<'a> {
     blocked_enums: HashSet<QualifiedName>,
     newtype_enums: HashMap<QualifiedName, EnumUnderlying>,
     assignment_operators: HashMap<QualifiedName, Vec<DeclaredAssignmentOperator>>,
+    /// The C++ name of each variable at namespace scope, by its Rust name.
+    variable_cpp_names: HashMap<QualifiedName, String>,
 }
 
 /// What [`ParseBindgen::parse_items`] found.
@@ -105,6 +108,7 @@ impl<'a> ParseBindgen<'a> {
             blocked_enums: HashSet::new(),
             newtype_enums: HashMap::new(),
             assignment_operators: HashMap::new(),
+            variable_cpp_names: HashMap::new(),
         }
     }
 
@@ -119,6 +123,7 @@ impl<'a> ParseBindgen<'a> {
         source_file_contents: &str,
         text_directives: &HashSet<String>,
         concrete_names: &ConcreteNames,
+        names: &NameIndex,
     ) -> Result<ParsedItems, ConvertError> {
         let items = Self::find_items_in_root(items);
         if !self.config.exclude_utilities() {
@@ -126,9 +131,19 @@ impl<'a> ParseBindgen<'a> {
         }
         self.add_apis_from_config(source_file_contents, text_directives)
             .map_err(ConvertError::Rust)?;
+        self.variable_cpp_names = names
+            .variables()
+            .map(|(ns, name, cpp_name)| {
+                (
+                    QualifiedName::new(ns, make_ident(name)),
+                    cpp_name.to_string(),
+                )
+            })
+            .collect();
         let root_ns = Namespace::new();
         self.parse_mod_items(items, &root_ns);
         self.note_namespace_templates();
+        self.note_variables_cpp_names(names);
         self.confirm_all_generate_directives_obeyed()
             .map_err(ConvertError::Cpp)?;
         self.replace_extern_cpp_types(concrete_names);
@@ -321,7 +336,14 @@ impl<'a> ParseBindgen<'a> {
     fn parse_mod_items(&mut self, items: Option<&Vec<Item>>, ns: &Namespace) {
         // This object maintains some state specific to this namespace, i.e.
         // this particular mod.
-        let mut mod_converter = ParseForeignMod::new(ns.clone(), self.parse_callback_results);
+        let variable_cpp_names = self
+            .variable_cpp_names
+            .iter()
+            .filter(|(name, _)| name.get_namespace() == ns)
+            .map(|(name, cpp_name)| (name.get_final_item().to_string(), cpp_name.clone()))
+            .collect();
+        let mut mod_converter =
+            ParseForeignMod::new(ns.clone(), self.parse_callback_results, variable_cpp_names);
         let mut more_apis = ApiVec::new();
         let empty_vec = vec![];
         let items = items.unwrap_or(&empty_vec);
@@ -798,6 +820,56 @@ impl<'a> ParseBindgen<'a> {
         }
     }
 
+    /// Gives each variable or constant whose Rust name is not its C++ one that
+    /// C++ name, which directives reach it by: the name the index has for it.
+    fn note_variables_cpp_names(&mut self, names: &NameIndex) {
+        let with_cpp_name = |name: ApiName| {
+            let cpp_name = names
+                .entry(
+                    &Scope::Values(name.name.get_namespace().clone()),
+                    name.name.get_final_item(),
+                )
+                .and_then(|entry| entry.cpp_name.as_deref())
+                .filter(|cpp| *cpp != name.name.get_final_item());
+            match cpp_name {
+                Some(cpp_name) => ApiName::new_from_qualified_name_and_cpp_name(
+                    name.name.clone(),
+                    Some(CppOriginalName::of_variable(cpp_name)),
+                ),
+                None => name,
+            }
+        };
+        let apis = std::mem::replace(&mut self.apis, ApiVec::new());
+        self.apis = apis
+            .into_iter()
+            .map(|api| match api {
+                Api::Static {
+                    name,
+                    cpp_ty,
+                    name_is_cpp_name,
+                    member: None,
+                } => Api::Static {
+                    name: with_cpp_name(name),
+                    cpp_ty,
+                    name_is_cpp_name,
+                    member: None,
+                },
+                Api::Const {
+                    name,
+                    const_item,
+                    written,
+                    member: None,
+                } => Api::Const {
+                    name: with_cpp_name(name),
+                    const_item,
+                    written,
+                    member: None,
+                },
+                api => api,
+            })
+            .collect();
+    }
+
     fn confirm_all_generate_directives_obeyed(&self) -> Result<(), ConvertErrorFromCpp> {
         let mut api_names: HashSet<String> = HashSet::new();
         // Names shared by the overloads which bindgen had to rename apart.
@@ -818,6 +890,11 @@ impl<'a> ParseBindgen<'a> {
             // Both spellings of a nested type, so that a directive naming one
             // the way C++ does isn't reported as having matched nothing.
             api_names.extend(api.name_info().cpp_spellings());
+            // And an item named after a keyword by the name C++ gives it.
+            if let Api::Static { name, .. } | Api::Const { name, .. } = api {
+                api_names.extend(name.renamed_cpp_spelling());
+            }
+            api_names.extend(api.name_info().keyword_cpp_spelling());
         }
         for generate_directive in self.config.must_generate_list() {
             if !api_names.contains(&generate_directive)
@@ -941,21 +1018,42 @@ impl ImplFacts {
 /// `BindgenContext::rust_mangle` does, and matches allowlist entries against
 /// the renamed path. The last segment is left alone: autocxx refuses an item
 /// of such a name whatever the directive says.
+/// The names bindgen escapes with a trailing `_`: Rust's keywords and the
+/// names of its primitive types.
+const BINDGEN_ESCAPED: &[&str] = &[
+    "abstract", "alignof", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "offsetof", "override",
+    "priv", "proc", "pub", "pure", "ref", "return", "Self", "self", "sizeof", "static", "struct",
+    "super", "trait", "true", "try", "type", "typeof", "unsafe", "unsized", "use", "virtual",
+    "where", "while", "yield", "str", "bool", "f32", "f64", "usize", "isize", "u128", "i128",
+    "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8",
+];
+
+/// The name C++ gave an identifier bindgen escaped: `type` for `type_`.
+pub fn unescaped_keyword(ident: &str) -> Option<String> {
+    ident
+        .strip_suffix('_')
+        .filter(|name| BINDGEN_ESCAPED.contains(name))
+        .map(ToString::to_string)
+}
+
+/// The name bindgen gives the variable a directive names by its C++ name,
+/// where that is a Rust keyword: bindgen allowlists a variable by the escape.
+#[must_use]
+pub fn escaped_variable_spelling(directive: &str) -> Option<String> {
+    let item = directive.rsplit("::").next()?;
+    BINDGEN_ESCAPED
+        .contains(&item)
+        .then(|| format!("{directive}_"))
+}
+
 fn bindgen_spelling(directive: &str) -> Option<String> {
-    const RENAMED: &[&str] = &[
-        "abstract", "alignof", "as", "async", "await", "become", "box", "break", "const",
-        "continue", "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for",
-        "gen", "if", "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut",
-        "offsetof", "override", "priv", "proc", "pub", "pure", "ref", "return", "Self", "self",
-        "sizeof", "static", "struct", "super", "trait", "true", "try", "type", "typeof", "unsafe",
-        "unsized", "use", "virtual", "where", "while", "yield", "str", "bool", "f32", "f64",
-        "usize", "isize", "u128", "i128", "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8",
-    ];
     let (namespaces, item) = directive.rsplit_once("::")?;
     let segments: Vec<String> = namespaces
         .split("::")
         .map(|segment| {
-            if RENAMED.contains(&segment) {
+            if BINDGEN_ESCAPED.contains(&segment) {
                 format!("{segment}_")
             } else {
                 segment.to_string()

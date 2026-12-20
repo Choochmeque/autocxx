@@ -22,6 +22,7 @@ use crate::conversion::{
 };
 use crate::known_types::known_types;
 use crate::minisyn::{minisynize_punctuated, minisynize_vec};
+use crate::parse_callbacks::CppOriginalName;
 use crate::types::strip_bindgen_original_suffix_from_ident;
 use crate::vendored_bindgen::callbacks::VariableLinkage;
 use crate::ParseCallbackResults;
@@ -66,11 +67,18 @@ pub struct ParseForeignMod<'a> {
     /// Whether the functions of the block being read have the default
     /// calling convention.
     default_calling_convention: bool,
+    /// The C++ name of each variable of the mod, by its Rust one.
+    variable_cpp_names: HashMap<String, String>,
 }
 
 impl<'a> ParseForeignMod<'a> {
-    pub(crate) fn new(ns: Namespace, parse_callback_results: &'a ParseCallbackResults) -> Self {
+    pub(crate) fn new(
+        ns: Namespace,
+        parse_callback_results: &'a ParseCallbackResults,
+        variable_cpp_names: HashMap<String, String>,
+    ) -> Self {
         Self {
+            variable_cpp_names,
             ns,
             funcs_to_convert: Vec::new(),
             assignment_operators: Vec::new(),
@@ -190,7 +198,19 @@ impl<'a> ParseForeignMod<'a> {
                 // verbatim, so all we need to do is note it as an API so that
                 // we re-export it - see google/autocxx#93.
                 let generated = QualifiedName::new(&self.ns, item.ident.clone().into());
-                let linkage = self.parse_callback_results.get_variable_linkage(&generated);
+                // A variable at namespace scope is known by its C++ name, which
+                // tells the escape of `type` from a variable C++ spells `type_`.
+                let facts = self
+                    .variable_cpp_names
+                    .get(&item.ident.to_string())
+                    .and_then(|cpp_name| {
+                        self.parse_callback_results
+                            .namespace_variable(&self.ns, cpp_name)
+                    });
+                let linkage = facts.map_or_else(
+                    || self.parse_callback_results.get_variable_linkage(&generated),
+                    |facts| facts.linkage,
+                );
                 if let Some(member) = static_member_api(
                     &generated,
                     &item.ty,
@@ -200,17 +220,43 @@ impl<'a> ParseForeignMod<'a> {
                 ) {
                     self.statics.push(member);
                 }
-                let thread_local = self
-                    .parse_callback_results
-                    .is_thread_local_variable(&generated);
-                let cpp_ty =
-                    analyze_static(linkage, thread_local, &item.ty, &item.ident.to_string())
-                        .map_err(|e| {
-                            ConvertErrorWithContext(
-                                e,
-                                Some(ErrorContext::new_for_item(item.ident.clone().into())),
-                            )
-                        })?;
+                let thread_local = facts.map_or_else(
+                    || {
+                        self.parse_callback_results
+                            .is_thread_local_variable(&generated)
+                    },
+                    |facts| facts.is_thread_local,
+                );
+                let cpp_ty = match analyze_static(
+                    linkage,
+                    thread_local,
+                    &item.ty,
+                    &item.ident.to_string(),
+                ) {
+                    Ok(cpp_ty) => cpp_ty,
+                    Err(err) => {
+                        let ctx = ErrorContext::new_for_item(item.ident.clone().into());
+                        // Under the name C++ gives it, where Rust's is
+                        // another, so that a directive naming it so
+                        // finds why it is refused.
+                        let Some(cpp_name) = self
+                            .variable_cpp_names
+                            .get(&item.ident.to_string())
+                            .filter(|cpp_name| item.ident != cpp_name.as_str())
+                        else {
+                            return Err(ConvertErrorWithContext(err, Some(ctx)));
+                        };
+                        self.ignored_apis.push(UnanalyzedApi::IgnoredItem {
+                            name: ApiName::new_from_qualified_name_and_cpp_name(
+                                generated,
+                                Some(CppOriginalName::of_variable(cpp_name)),
+                            ),
+                            err,
+                            ctx: Some(ctx),
+                        });
+                        return Ok(());
+                    }
+                };
                 self.statics.push(UnanalyzedApi::Static {
                     // Not `api_name`: what bindgen reported of a type or function
                     // the variable's name is shared with is no fact of it.
@@ -518,7 +564,7 @@ fn reference_spelling(typ: &TypePath) -> Option<String> {
 /// accounts for - a symbol given by hand with `asm`, a mangling autocxx does
 /// not know - answers `false`, which costs a variable of non-POD type its
 /// getter and nothing else.
-fn cpp_name_is_the_rust_ident(attrs: &[Attribute], ns: &Namespace, ident: &Ident) -> bool {
+pub fn cpp_name_is_the_rust_ident(attrs: &[Attribute], ns: &Namespace, ident: &Ident) -> bool {
     let Some(link_name) = link_name_from_attrs(attrs) else {
         return true;
     };
@@ -594,7 +640,7 @@ fn is_abi_tags(mut tags: &str) -> bool {
 
 /// The mangled symbol name which bindgen recorded for an item, if it differed
 /// from the item's Rust name.
-fn link_name_from_attrs(attrs: &[Attribute]) -> Option<String> {
+pub fn link_name_from_attrs(attrs: &[Attribute]) -> Option<String> {
     attrs.iter().find_map(|attr| match &attr.meta {
         Meta::NameValue(MetaNameValue {
             path,
@@ -766,7 +812,8 @@ mod test {
     #[test]
     fn test_only_called_functions_are_methods() {
         let results = UnindexedParseCallbackResults::with_only_a_root_mod().index(true);
-        let mut converter = ParseForeignMod::new(Namespace::new(), &results);
+        let mut converter =
+            ParseForeignMod::new(Namespace::new(), &results, std::collections::HashMap::new());
         converter.convert_impl_items(parse_quote! {
             impl<Storage> __BindgenBitfieldUnit<Storage> {
                 pub fn get(&self, index: usize) -> bool {
