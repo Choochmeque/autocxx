@@ -841,6 +841,8 @@ pub enum ConvertErrorFromCpp {
     ConstCxxContainerPayload(QualifiedName),
     #[error("Variadic functions are not supported by cxx or autocxx.")]
     Variadic,
+    #[error("autocxx does not bind this declaration: {0}.")]
+    RefusedByAttribute(crate::attributes::AttributeRefusal),
     #[error("A type had a template inside a std::vector, which is not supported.")]
     GenericsWithinVector,
     #[error("This typedef takes generic parameters, not yet supported by autocxx.")]

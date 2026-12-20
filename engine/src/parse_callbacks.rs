@@ -1052,6 +1052,37 @@ impl UnindexedParseCallbackResults {
                 .map(|(id, _)| *id)
                 .collect(),
         );
+        let variable_attributes = self
+            .attribute_facts
+            .iter()
+            .filter_map(|(id, facts)| {
+                Some((
+                    NameAndParent {
+                        parent: *self.mods_for_items.get(id)?,
+                        name: self.variable_names.get(id)?.clone(),
+                    },
+                    facts.clone(),
+                ))
+            })
+            .collect();
+        // By the C++ name, which tells a keyword's escape from the variable
+        // C++ spells that way, as the Rust name does not.
+        let namespace_value_attributes = self
+            .attribute_facts
+            .iter()
+            .filter(|(id, _)| {
+                !self.static_data_members.contains_key(*id) && self.variable_names.contains_key(*id)
+            })
+            .filter_map(|(id, facts)| {
+                Some((
+                    NameAndParent {
+                        parent: *self.mods_for_items.get(id)?,
+                        name: self.original_names.get(id)?.0.clone(),
+                    },
+                    facts.clone(),
+                ))
+            })
+            .collect();
         let initialized_variables = variables(&self.initialized_variables);
         // Each variable at namespace scope by the name C++ gives it, which a
         // keyword's escape shares with no other: bindgen generates `type` and
@@ -1200,6 +1231,8 @@ impl UnindexedParseCallbackResults {
             static_data_members,
             template_static_data_members,
             thread_local_variables,
+            variable_attributes,
+            namespace_value_attributes,
             initialized_variables,
             misaligned_members,
             namespace_variables,
@@ -1285,6 +1318,11 @@ pub struct ParseCallbackResults {
     template_static_data_members: HashMap<QualifiedName, Vec<TemplateStaticDataMember>>,
     /// The `thread_local` variables at namespace scope.
     thread_local_variables: HashSet<NameAndParent>,
+    /// What C++ wrote on each variable which has anything written on it, by
+    /// the name bindgen generated it under.
+    variable_attributes: HashMap<NameAndParent, AttributeFacts>,
+    /// The same, for each at namespace scope, by its C++ name.
+    namespace_value_attributes: HashMap<NameAndParent, AttributeFacts>,
     /// The variables generated as statics whose initializers clang evaluated.
     initialized_variables: HashSet<NameAndParent>,
     misaligned_members: HashSet<QualifiedName>,
@@ -1778,6 +1816,44 @@ impl ParseCallbackResults {
                     self.exception_specifications_are_part_of_the_type,
                 )
             })
+    }
+
+    /// What C++ wrote on the variable or constant bindgen generated as
+    /// `generated`, whose C++ name is `cpp_name` where that is another; nothing
+    /// where it wrote nothing. One at namespace scope is found by its C++
+    /// name, which tells a keyword's escape from the one C++ spells that way;
+    /// a static data member by the name bindgen generated it under, which
+    /// its class keeps apart from any other.
+    pub(crate) fn value_attributes(
+        &self,
+        generated: &QualifiedName,
+        cpp_name: Option<&str>,
+    ) -> AttributeFacts {
+        let (map, name) = if self.static_data_member(generated).is_some() {
+            (&self.variable_attributes, generated.get_final_item())
+        } else {
+            (
+                &self.namespace_value_attributes,
+                cpp_name.unwrap_or_else(|| generated.get_final_item()),
+            )
+        };
+        self.mod_id_by_namespace(generated.get_namespace())
+            .and_then(|parent| {
+                map.get(&NameAndParent {
+                    parent,
+                    name: name.to_string(),
+                })
+            })
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// What C++ wrote on the struct, union, enum or alias `name`; nothing
+    /// where bindgen reported nothing for it.
+    pub(crate) fn type_attributes(&self, name: &QualifiedName) -> AttributeFacts {
+        self.type_id(name)
+            .and_then(|id| self.results.attribute_facts.get(&id).cloned())
+            .unwrap_or_default()
     }
 
     /// What C++ wrote on the function `name`; nothing where bindgen reported

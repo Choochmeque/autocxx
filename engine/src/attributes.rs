@@ -66,11 +66,24 @@ pub struct AttributeFacts {
     attributes: Vec<Attribute>,
 }
 
+/// What autocxx does about one attribute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Recorded; the binding is what it would be without it.
+    Ignore,
+    /// Carried onto the Rust binding.
+    Carry,
+    /// The declaration is not bound, and a note says why.
+    Refuse,
+}
+
 /// One row of [`POLICY`].
 #[derive(Debug, Clone, Copy)]
 pub struct Rule {
     /// The attribute's name as [`Attribute::name`] gives it.
     pub name: &'static str,
+    /// What autocxx does about it.
+    pub action: Action,
     /// Whether C++ still lets a function carrying it have its address taken,
     /// in every spelling, under clang and GCC at `-Wall -Wextra -Werror`, and
     /// with clang for its MSVC and MinGW targets for the ones only Windows
@@ -78,122 +91,63 @@ pub struct Rule {
     pub address_safe: bool,
 }
 
-/// What autocxx does about each attribute it knows. An attribute not listed
-/// is [`UNKNOWN`].
+const fn row(name: &'static str, action: Action, address_safe: bool) -> Rule {
+    Rule {
+        name,
+        action,
+        address_safe,
+    }
+}
+
+use Action::{Carry, Ignore, Refuse};
+
+/// What autocxx does about each attribute it knows, by name, sorted. An
+/// attribute not listed is [`UNKNOWN`].
+#[rustfmt::skip]
 pub const POLICY: &[Rule] = &[
-    Rule {
-        name: "always_inline",
-        address_safe: true,
-    },
-    Rule {
-        name: "cold",
-        address_safe: true,
-    },
-    Rule {
-        name: "const",
-        address_safe: true,
-    },
-    // becomes `#[deprecated]` on the binding; read from the declaration's availability, which
-    // also sees a macro's spelling. Naming the function warns, so its address is not taken
-    Rule {
-        name: "deprecated",
-        address_safe: false,
-    },
-    Rule {
-        name: "dllexport",
-        address_safe: true,
-    },
-    Rule {
-        name: "dllimport",
-        address_safe: true,
-    },
-    // read from bindgen's own report of `final`
-    Rule {
-        name: "final",
-        address_safe: true,
-    },
-    Rule {
-        name: "flatten",
-        address_safe: true,
-    },
-    Rule {
-        name: "format",
-        address_safe: true,
-    },
-    Rule {
-        name: "hot",
-        address_safe: true,
-    },
-    Rule {
-        name: "malloc",
-        address_safe: true,
-    },
-    Rule {
-        name: "maybe_unused",
-        address_safe: true,
-    },
-    Rule {
-        name: "nodiscard",
-        address_safe: true,
-    },
-    Rule {
-        name: "noinline",
-        address_safe: true,
-    },
-    // a pointer parameter stays a raw pointer, which may be null on the Rust side whatever C++
-    // promises
-    Rule {
-        name: "nonnull",
-        address_safe: true,
-    },
-    Rule {
-        name: "noreturn",
-        address_safe: true,
-    },
-    Rule {
-        name: "nothrow",
-        address_safe: true,
-    },
-    // read from bindgen's own report of virtual functions
-    Rule {
-        name: "override",
-        address_safe: true,
-    },
-    Rule {
-        name: "pure",
-        address_safe: true,
-    },
-    // the result stays a raw pointer: C++ promises it is not null, which Rust cannot check
-    Rule {
-        name: "returns_nonnull",
-        address_safe: true,
-    },
-    Rule {
-        name: "unused",
-        address_safe: true,
-    },
-    Rule {
-        name: "used",
-        address_safe: true,
-    },
-    // bindgen leaves out a function whose visibility is not the default
-    Rule {
-        name: "visibility",
-        address_safe: true,
-    },
-    Rule {
-        name: "warn_unused_result",
-        address_safe: true,
-    },
+    row("always_inline", Ignore, true),
+    row("cold", Ignore, true),
+    row("const", Ignore, true),
+    // `#[deprecated]` on the binding. Read from the declaration's
+    // availability, which also sees a macro's spelling. Naming the function
+    // warns, so its address is not taken.
+    row("deprecated", Carry, false),
+    row("dllexport", Ignore, true),
+    row("dllimport", Ignore, true),
+    // Read from bindgen's own report of `final`.
+    row("final", Ignore, true),
+    row("flatten", Ignore, true),
+    row("format", Ignore, true),
+    row("hot", Ignore, true),
+    row("malloc", Ignore, true),
+    row("maybe_unused", Ignore, true),
+    row("nodiscard", Ignore, true),
+    row("noinline", Ignore, true),
+    // A pointer parameter stays a raw pointer, which Rust lets be null
+    // whatever C++ promises.
+    row("nonnull", Ignore, true),
+    row("noreturn", Ignore, true),
+    row("nothrow", Ignore, true),
+    // Read from bindgen's own report of virtual functions.
+    row("override", Ignore, true),
+    row("pure", Ignore, true),
+    // The result stays a raw pointer: Rust cannot check C++'s promise.
+    row("returns_nonnull", Ignore, true),
+    // Naming the declaration is an error, so there is nothing to bind. Read
+    // from the declaration's availability, which also sees an `availability`
+    // attribute making it unavailable for the target, and a macro's spelling.
+    row("unavailable", Refuse, false),
+    row("unused", Ignore, true),
+    row("used", Ignore, true),
+    // bindgen leaves out a function whose visibility is not the default.
+    row("visibility", Ignore, true),
+    row("warn_unused_result", Ignore, true),
 ];
 
 /// What autocxx does about an attribute [`POLICY`] does not list: it is
 /// recorded and changes nothing, except that a function carrying one is not
 /// taken to allow its address to be taken.
-pub const UNKNOWN: Rule = Rule {
-    name: "",
-    address_safe: false,
-};
+pub const UNKNOWN: Rule = row("", Ignore, false);
 
 /// The row of [`POLICY`] for `name`, or [`UNKNOWN`].
 #[must_use]
@@ -279,6 +233,26 @@ impl AttributeFacts {
         }
     }
 
+    /// Why the declaration is not bound, where an attribute on it says it
+    /// cannot be: one [`POLICY`] refuses, or an availability making naming it
+    /// an error.
+    #[must_use]
+    pub fn refusal(&self) -> Option<AttributeRefusal> {
+        if let Availability::Unavailable { message } = &self.availability {
+            return Some(AttributeRefusal {
+                attribute: "unavailable".to_owned(),
+                message: message.clone(),
+            });
+        }
+        self.attributes
+            .iter()
+            .find(|attribute| rule(&attribute.name).action == Action::Refuse)
+            .map(|attribute| AttributeRefusal {
+                attribute: attribute.name.clone(),
+                message: attribute.message.clone(),
+            })
+    }
+
     /// Whether C++ lets the function these are the facts of have its address
     /// taken, as far as its attributes say.
     #[must_use]
@@ -286,6 +260,26 @@ impl AttributeFacts {
         self.attributes
             .iter()
             .all(|attribute| leaves_the_address_alone(&attribute.name))
+    }
+}
+
+/// An attribute which stops autocxx binding the declaration carrying it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttributeRefusal {
+    /// The attribute's name.
+    pub attribute: String,
+    /// What the attribute was written with, where it was written with a
+    /// message.
+    pub message: Option<String>,
+}
+
+impl std::fmt::Display for AttributeRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "C++ marks it `{}`", self.attribute)?;
+        if let Some(message) = &self.message {
+            write!(f, " (\"{message}\")")?;
+        }
+        f.write_str(", so naming it, as a binding has to, is an error")
     }
 }
 

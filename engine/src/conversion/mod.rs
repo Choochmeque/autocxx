@@ -1720,6 +1720,8 @@ pub fn fatal_attr_besides_a_dropped_parameter(
         // an opaque blob and `InvalidIdentError::BindgenOpaqueType` speaks
         // for it instead.)
         Some(ConvertErrorFromCpp::UnsupportedStdFunction)
+    } else if let Some(refusal) = callback_results.type_attributes(name).refusal() {
+        Some(ConvertErrorFromCpp::RefusedByAttribute(refusal))
     } else if !AccessGate::new(callback_results)
         .target_reach(name)
         .anyone()
