@@ -23675,8 +23675,8 @@ fn test_comparison_operators_of_a_nested_class() {
     );
 }
 
-/// A class in an anonymous namespace stays unbound, with its comparison
-/// operators, under `generate_ns!`; the namespace's other classes are bound.
+/// A class in an anonymous namespace binds with its comparison operators
+/// under `generate_ns!`, as do the namespace's other classes.
 #[test]
 fn test_comparison_operators_in_an_anonymous_namespace() {
     let hdr = indoc! {"
@@ -23703,6 +23703,10 @@ fn test_comparison_operators_in_an_anonymous_namespace() {
         hdr,
         quote! {
             assert_eq!(ffi::an::Shown::new().within_unique_ptr().get(), 2);
+            let a = ffi::an::Hidden::new().within_unique_ptr();
+            let b = ffi::an::Hidden::new().within_unique_ptr();
+            assert!(a.operator_eq(&b));
+            assert!(a.operator_lt(&b));
         },
         quote! {
             generate_ns!("an")
