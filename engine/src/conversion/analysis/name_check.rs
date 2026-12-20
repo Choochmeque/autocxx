@@ -41,16 +41,24 @@ pub fn check_names(
     // the output of any such changes.
     let mut intermediate = ApiVec::new();
     convert_item_apis(apis, &mut intermediate, |api| {
-        refuse_namespaces_reserved_for_bindings(api.name().get_namespace())?;
+        refuse_namespaces_reserved_for_bindings(api.name().get_namespace(), utilities)?;
         check_item_name(api, utilities)
     });
     finish_check_names(intermediate, names)
 }
 
 /// Refuses an item in a namespace whose Rust module would meet one of those
-/// the bindings are built from.
-fn refuse_namespaces_reserved_for_bindings(ns: &Namespace) -> Result<(), ConvertErrorFromCpp> {
+/// the bindings are built from, or a trait of the string utilities.
+fn refuse_namespaces_reserved_for_bindings(
+    ns: &Namespace,
+    utilities: bool,
+) -> Result<(), ConvertErrorFromCpp> {
     for (depth, segment) in ns.iter().enumerate() {
+        if utilities && generated_names::STRING_UTILITY_TRAITS.contains(&segment) {
+            return Err(ConvertErrorFromCpp::InvalidIdent(
+                InvalidIdentError::ReservedForStringUtility(segment.to_string()),
+            ));
+        }
         if segment == "bindgen"
             || segment == "output"
             || segment.starts_with("cxxbridge")
