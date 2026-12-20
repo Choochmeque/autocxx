@@ -1184,7 +1184,31 @@ impl UnindexedParseCallbackResults {
             Vec<UnsupportedConventionMember>,
         > = HashMap::new();
         let mut unsupported_convention_functions = HashSet::new();
+        let mut convention_skipped_members: HashMap<QualifiedName, Vec<ConventionSkippedMember>> =
+            HashMap::new();
         for reported in &self.unsupported_calling_conventions {
+            // Private ones too: a constructor of any access stops C++ declaring
+            // the default one, and a pure virtual of any access leaves its
+            // class abstract.
+            let skipped = match self.method_kinds.get(&reported.id) {
+                Some(MethodKind::Constructor) => Some(ConventionSkippedMember::Constructor),
+                Some(MethodKind::Virtual { pure_virtual }) => {
+                    Some(ConventionSkippedMember::Virtual {
+                        name: reported.member.cpp_name(),
+                        pure: *pure_virtual,
+                    })
+                }
+                _ => None,
+            };
+            if let (Some(skipped), Some(class)) = (
+                skipped,
+                reported.class.and_then(|class| self.qualified_name(class)),
+            ) {
+                convention_skipped_members
+                    .entry(class)
+                    .or_default()
+                    .push(skipped);
+            }
             match reported.class {
                 // A private member gets no note, as any other gets none.
                 Some(_) if self.visibility.contains_key(&reported.id) => {}
@@ -1250,6 +1274,7 @@ impl UnindexedParseCallbackResults {
             ungenerated_overloaded_operators,
             unsupported_convention_methods,
             unsupported_convention_functions,
+            convention_skipped_members,
         }
     }
 
@@ -1313,6 +1338,31 @@ pub enum UnsupportedConventionMember {
     Conversion,
     Comparison(ComparisonOperator),
     Overloaded(OverloadedOperator),
+}
+
+impl UnsupportedConventionMember {
+    /// The name C++ declares it by, or for an operator bindgen reported only
+    /// by kind, `operator` and that kind.
+    fn cpp_name(&self) -> String {
+        match self {
+            Self::Named(name) => name.clone(),
+            Self::Assignment => "operator=".to_string(),
+            Self::Call => "operator()".to_string(),
+            Self::Conversion => "a conversion function".to_string(),
+            Self::Comparison(operator) => format!("operator {operator:?}"),
+            Self::Overloaded(operator) => format!("operator {operator:?}"),
+        }
+    }
+}
+
+/// A member of a class which bindgen generated nothing for because of its
+/// calling convention, and which still decides what the class can do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConventionSkippedMember {
+    /// A constructor, which stops C++ declaring the default one.
+    Constructor,
+    /// A virtual function, which a subclass would have to override.
+    Virtual { name: String, pure: bool },
 }
 
 /// Which of the two readings bindgen reports for a function answers.
@@ -1380,6 +1430,10 @@ pub struct ParseCallbackResults {
     /// The functions at namespace scope bindgen generated nothing for because
     /// of their calling convention.
     unsupported_convention_functions: HashSet<QualifiedName>,
+    /// The constructors and virtual functions of each class bindgen
+    /// generated nothing for because of their calling convention, of any
+    /// access.
+    convention_skipped_members: HashMap<QualifiedName, Vec<ConventionSkippedMember>>,
 }
 
 impl ParseCallbackResults {
@@ -2131,6 +2185,18 @@ impl ParseCallbackResults {
     /// of their calling convention.
     pub(crate) const fn unsupported_convention_functions(&self) -> &HashSet<QualifiedName> {
         &self.unsupported_convention_functions
+    }
+
+    /// The constructors and virtual functions of a class which bindgen
+    /// generated nothing for because of their calling convention.
+    pub(crate) fn convention_skipped_members(
+        &self,
+        class: &QualifiedName,
+    ) -> &[ConventionSkippedMember] {
+        self.convention_skipped_members
+            .get(class)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     /// What qualified lookup of `name` in `ns` finds. `ns` is a namespace

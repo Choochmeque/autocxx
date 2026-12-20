@@ -55139,7 +55139,7 @@ fn test_function_with_the_other_x86_64_convention_is_bound() {
             directives_from_lists(&["fx_other"], &[], None),
             make_bindgen_only_clang_arg_adder(&[&format!("--target={target}")]),
             Some(make_checks_without_building(vec![
-                make_string_finder(vec!["fn fx_other (".to_string()]),
+                make_string_finder(vec!["fx_other_autocxx_wrapper".to_string()]),
                 make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
             ])),
             None,

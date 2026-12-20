@@ -7,6 +7,7 @@
 // except according to those terms.
 
 mod builder_modifiers;
+mod calling_convention_test;
 mod code_checkers;
 mod cpprefs_test;
 mod default_arguments_test;
