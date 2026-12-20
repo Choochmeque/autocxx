@@ -756,7 +756,7 @@ pub enum ConvertErrorFromCpp {
         #[source]
         reason: Box<Self>,
     },
-    #[error("autocxx cannot write the type this conversion operator converts to, {0}, in the C++ it generates: a pointer or reference to a function or an array, or a type in an unnamed namespace, cannot follow `operator` in a name qualified from the global namespace.")]
+    #[error("autocxx cannot write the type this conversion operator converts to, {0}, in the C++ it generates: a pointer or reference to a function or an array cannot follow `operator` in a name qualified from the global namespace.")]
     ConversionTargetNotSpellable(String),
     #[error("The class holds more than one {base} base subobject, reached through different paths, and {base} declares this member, so C++ finds a call of it on the class ambiguous. Call it on a reference to {base} reached through one of the paths instead.")]
     InheritedFromSeveralSubobjects { base: String },
