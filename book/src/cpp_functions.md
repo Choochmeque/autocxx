@@ -487,6 +487,7 @@ applies the convention. That covers the conventions Rust has no ABI for, such
 as `preserve_most`, `preserve_all`, `preserve_none`, `swiftcall`, `regcall`,
 `intel_ocl_bicc` and `aarch64_vector_pcs`, as well as those the Rust target
 lacks, such as `__vectorcall` or `sysv_abi` on Windows and `ms_abi` elsewhere.
+The members of a class template bound for an instantiation are no exception.
 
 Where the generated C++ takes the function's address, to select one overload
 among several, it declares the pointer with the same convention, spelled for
@@ -501,7 +502,14 @@ These are refused by design, with an error or note giving the reason:
   Rust has none of;
 * a convention libclang reports only as unexposed, which `autocxx` cannot
   write in C++;
-* a variadic function, whatever its convention.
+* a variadic function, whatever its convention;
+* `__clrcall`, the convention of code compiled for the .NET runtime, which
+  clang does not parse;
+* a pointer to a function or to a member function declared with any
+  convention other than the default one, as a parameter or return:
+  [callbacks](rust_calls.md#callbacks) carry the default convention only. One
+  whose convention Rust has no ABI for is a
+  [type bindgen cannot name](cpp_types.md#types-bindgen-cannot-name).
 
 A Rust subclass overrides a virtual function declared with a convention other
 than the default one like any other: the C++ override `autocxx` generates

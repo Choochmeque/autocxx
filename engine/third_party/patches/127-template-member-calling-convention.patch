@@ -1,0 +1,73 @@
+Subject: Report the calling convention of a class template's member function
+
+`denote_template_member_function` reported what a consumer needs to call a
+member of a class template's instantiation, and the signature it can be
+called through, but not the calling convention it is declared with. A
+consumer which takes the member's address declares a pointer of the
+default convention, which C++ refuses for a member declared with another.
+
+Report it as `calling_convention`: the name an `extern` block declaring a
+member of an instantiation would give it, or `None` for the default one.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 283aea5..dca5038 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1488,6 +1488,13 @@ pub struct TemplateMemberFunctionInfo<'a> {
+     /// [`ParseCallbacks::denote_overridden_template_members`] names the
+     /// members a class overrides by.
+     pub usr: Option<&'a str>,
++
++    /// The calling convention C++ declared the member with, where it is not
++    /// the default one: the name an `extern` block declaring a member of an
++    /// instantiation would give it, Rust's for an ABI Rust knows, otherwise
++    /// the clang attribute's, such as `preserve_most`. A consumer which takes
++    /// the member's address has to declare the pointer with it.
++    pub calling_convention: Option<&'a str>,
+ }
+ 
+ /// An operator bindgen generates a method for under an identifier of its own,
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 830bcf2..ba814fa 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -9979,6 +9979,14 @@ pub(crate) mod utils {
+                 }
+                 ref ty => Some(ty.to_token_stream().to_string()),
+             };
++            let calling_convention =
++                match signature.overridden_abi(ctx, Some(function.name())) {
++                    crate::ir::function::ClangAbi::Known(
++                        crate::ir::function::Abi::C |
++                        crate::ir::function::Abi::CUnwind,
++                    ) => None,
++                    abi => Some(abi.name()),
++                };
+             let member = crate::callbacks::TemplateMemberFunctionInfo {
+                 name: function.name(),
+                 kind: method.kind(),
+@@ -10014,6 +10022,7 @@ pub(crate) mod utils {
+                 parameter_names: &parameter_names,
+                 is_friend,
+                 usr: function.usr(),
++                calling_convention: calling_convention.as_deref(),
+             };
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_template_member_function(parent, member);
+diff --git a/ir/function.rs b/ir/function.rs
+index cab49a2..0df8ac1 100644
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -1613,7 +1613,11 @@ impl FunctionSig {
+     }
+ 
+     /// This signature's ABI, or the one an ABI override gives it.
+-    fn overridden_abi(&self, ctx: &BindgenContext, name: Option<&str>) -> ClangAbi {
++    pub(crate) fn overridden_abi(
++        &self,
++        ctx: &BindgenContext,
++        name: Option<&str>,
++    ) -> ClangAbi {
+         // FIXME (pvdrz): Try to do this check lazily instead. Maybe store the ABI inside `ctx`
+         // instead?.
+         if let Some(name) = name {

@@ -8,6 +8,7 @@
 
 use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 
+use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::ConversionTarget;
 use crate::cpp_operators::CppOperator;
 use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace, NamespaceSpellings};
@@ -456,6 +457,8 @@ pub struct TemplateMemberFunction {
     /// The member's Unified Symbol Resolution, where libclang gives one: what
     /// [`ParseCallbackResults::overridden_template_members`] names it by.
     pub(crate) usr: Option<String>,
+    /// The calling convention the member is declared with.
+    pub(crate) calling_convention: CallingConvention,
 }
 
 /// Which operator a class template's member is, where bindgen reports it
@@ -2662,6 +2665,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 defaulted_parameters: member.defaulted_parameters,
                 parameter_names: member.parameter_names.to_vec(),
                 usr: member.usr.map(str::to_string),
+                calling_convention: CallingConvention::from_name(member.calling_convention),
             });
     }
 
