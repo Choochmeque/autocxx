@@ -308,3 +308,33 @@ fn test_function_pointer_constant_with_internal_linkage() {
         None,
     );
 }
+
+/// A variable the header defines with external linkage is defined in the
+/// generated file, which is its one definition while nothing else includes the
+/// header: a known value is a Rust `const`, another is reached through its
+/// symbol.
+#[test]
+fn test_extern_constant_defined_in_the_header() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t compute() { return 7; }
+        extern const int32_t EXT_KNOWN = 5;
+        extern const int32_t EXT_COMPUTED = compute();
+        inline const int32_t* ext_computed_here() { return &EXT_COMPUTED; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::EXT_KNOWN, 5);
+        assert_eq!(unsafe { ffi::EXT_COMPUTED }, 7);
+        assert_eq!(
+            unsafe { std::ptr::addr_of!(ffi::EXT_COMPUTED) },
+            ffi::ext_computed_here()
+        );
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["EXT_KNOWN", "EXT_COMPUTED", "ext_computed_here"],
+        &[],
+    );
+}
