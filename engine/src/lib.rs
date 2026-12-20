@@ -852,6 +852,12 @@ impl IncludeCppEngine {
                     builder = builder.allowlist_var(escape);
                 }
             }
+            // So that a C++ item spelled as an unshadowing alias is among the
+            // items the alias is numbered past.
+            builder = builder
+                .allowlist_type(conversion::UNSHADOWING_ALIAS_PATTERN)
+                .allowlist_function(conversion::UNSHADOWING_ALIAS_PATTERN)
+                .allowlist_var(conversion::UNSHADOWING_ALIAS_PATTERN);
             builder = builder
                 .allowlist_var(cpp_standard::PARSE_STANDARD_PROBE)
                 .allowlist_var(layout_rules::ProbeNames::new(&self.config).constant());

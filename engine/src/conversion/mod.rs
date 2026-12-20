@@ -44,6 +44,7 @@ use autocxx_parser::{
     name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, MOVABLE,
     RETURNS_BORROW_FROM,
 };
+pub(crate) use codegen_cpp::type_to_cpp::{unshadowing_alias_names, UNSHADOWING_ALIAS_PATTERN};
 pub use codegen_cpp::CppCodeGenerator;
 pub(crate) use codegen_cpp::{define_generated_source, silence_availability};
 pub use convert_error::ConvertError;
@@ -344,8 +345,9 @@ impl<'a> BridgeConverter<'a> {
                 // Rust codegen needs it to repair the bindgen mod.
                 let names_duplicated_by_bindgen = find_names_duplicated_by_bindgen(&apis);
                 let parsed_cpp_names = parsed_cpp_names(&apis, parse_callback_results);
+                let shadowed_types = unshadowing_alias_names(&apis, shadowed_types);
                 let shadowed_classes = shadowed_types
-                    .iter()
+                    .keys()
                     .filter(|name| {
                         parse_callback_results.get_class_key(name) == Some(ClassKey::Class)
                     })
@@ -735,9 +737,9 @@ impl<'a> BridgeConverter<'a> {
 pub struct ParseObservations {
     /// The type names C++ won't look up unqualified because a variable or
     /// function of the same name hides them, per [`find_shadowed_types`], and
-    /// the global names of [`CXX_OWN_VECTOR_ELEMENTS`]: the generated code
-    /// spells a type of either kind through its unshadowing alias.
-    pub(crate) shadowed_types: HashSet<QualifiedName>,
+    /// the global names of [`CXX_OWN_VECTOR_ELEMENTS`], each with the alias
+    /// the generated code names it by instead.
+    pub(crate) shadowed_types: HashMap<QualifiedName, String>,
     /// Those of [`Self::shadowed_types`] which C++ defined with the class-key
     /// `class`, which the elaborated type specifier naming one has to repeat.
     pub(crate) shadowed_classes: HashSet<QualifiedName>,
@@ -759,7 +761,7 @@ pub struct ParseObservations {
 /// What the C++ code generator needs to know beyond the `Api`s themselves.
 pub struct CppCodegenInputs<'a> {
     /// See [`ParseObservations::shadowed_types`].
-    pub(crate) shadowed_types: &'a HashSet<QualifiedName>,
+    pub(crate) shadowed_types: &'a HashMap<QualifiedName, String>,
     /// See [`ParseObservations::shadowed_classes`].
     pub(crate) shadowed_classes: &'a HashSet<QualifiedName>,
     /// The width of `wchar_t` the bindings were generated for.

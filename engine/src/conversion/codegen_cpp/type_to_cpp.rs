@@ -13,11 +13,12 @@ use crate::{
     conversion::{
         api::Api,
         apivec::ApiVec,
+        name_index,
         type_helpers::{is_pointer, ptr_is_mut, unwrap_const, unwrap_reference, unwrap_volatile},
         AnalysisPhase, ConvertErrorFromCpp,
     },
     parse_callbacks::CppOriginalName,
-    types::{Namespace, NamespaceSpellings, QualifiedName},
+    types::{make_ident, Namespace, NamespaceSpellings, QualifiedName},
 };
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -29,6 +30,49 @@ use syn::Type;
 /// to it even though its own name is hidden by a variable. See
 /// [`UnshadowingAlias`].
 const UNSHADOWING_ROLE: &str = "unshadowed";
+
+/// The alias of each of `shadowed`, the types C++ won't look up by name: the
+/// first form of `<type>_autocxx_unshadowed` no item of `apis` in the type's
+/// namespace has, nor another alias. bindgen reports a C++ item of any such
+/// name.
+pub fn unshadowing_alias_names<P: AnalysisPhase>(
+    apis: &ApiVec<P>,
+    shadowed: HashSet<QualifiedName>,
+) -> HashMap<QualifiedName, String> {
+    let mut taken: HashSet<QualifiedName> = apis
+        .iter()
+        .flat_map(|api| {
+            let name = api.name();
+            namespaces_as_items(name.get_namespace()).chain(std::iter::once(name.clone()))
+        })
+        .collect();
+    shadowed
+        .into_iter()
+        .map(|name| {
+            let ns = name.get_namespace();
+            let stem = generated_names::companion(name.get_final_item(), UNSHADOWING_ROLE);
+            let (alias, _) = name_index::first_free(&stem, 0, |candidate| {
+                taken.contains(&QualifiedName::new(ns, make_ident(candidate)))
+            });
+            taken.insert(QualifiedName::new(ns, make_ident(&alias)));
+            (name, alias)
+        })
+        .collect()
+}
+
+/// Each namespace enclosing an item of `ns`, as an item of its own enclosing
+/// namespace.
+fn namespaces_as_items(ns: &Namespace) -> impl Iterator<Item = QualifiedName> + '_ {
+    ns.iter().scan(Namespace::new(), |outer, segment| {
+        let item = QualifiedName::new(outer, make_ident(segment));
+        *outer = outer.push(segment.to_string());
+        Some(item)
+    })
+}
+
+/// A pattern matching every name [`unshadowing_alias_names`] gives, for
+/// bindgen's allowlist.
+pub const UNSHADOWING_ALIAS_PATTERN: &str = ".*autocxx_(underscored_)?unshadowed[0-9]*";
 
 /// A typedef we generate so that a type whose name is hidden by a same-named
 /// variable or function can still be named.
@@ -99,12 +143,13 @@ pub struct CppNameMap {
 
 impl CppNameMap {
     /// Look through the APIs we've found to assemble the original name
-    /// map. `shadowed_types` is the set of names which C++ won't look
-    /// up as types, per [`crate::conversion::parse::find_shadowed_types`], and
-    /// `shadowed_classes` those of them C++ defined as a `class`.
+    /// map. `shadowed_types` holds the names which C++ won't look up as
+    /// types, per [`crate::conversion::parse::find_shadowed_types`], each with
+    /// its alias, per [`unshadowing_alias_names`], and `shadowed_classes`
+    /// those of them C++ defined as a `class`.
     pub(crate) fn new_from_apis<T: AnalysisPhase>(
         apis: &ApiVec<T>,
-        shadowed_types: &HashSet<QualifiedName>,
+        shadowed_types: &HashMap<QualifiedName, String>,
         shadowed_classes: &HashSet<QualifiedName>,
     ) -> Self {
         let original_names: HashMap<_, _> = apis
@@ -116,8 +161,8 @@ impl CppNameMap {
             .collect();
         let unshadowing_aliases = apis
             .iter()
-            .filter(|api| shadowed_types.contains(api.name()))
             .filter_map(|api| {
+                let alias = shadowed_types.get(api.name())?;
                 // Only a class, struct, union or enum can be named with an
                 // elaborated type specifier, so those are the only kinds we can
                 // rescue. A typedef whose name is shadowed cannot be named at
@@ -143,7 +188,7 @@ impl CppNameMap {
                             &NamespaceSpellings::default(),
                             name,
                         ),
-                        alias: generated_names::companion(name.get_final_item(), UNSHADOWING_ROLE),
+                        alias: alias.clone(),
                     },
                 ))
             })
@@ -199,7 +244,7 @@ impl CppNameMap {
     /// unshadowing aliases don't exist yet at that point and would only make
     /// those keys harder to match up.
     pub(crate) fn new_for_analysis<T: AnalysisPhase>(apis: &ApiVec<T>) -> Self {
-        Self::new_from_apis(apis, &HashSet::new(), &HashSet::new())
+        Self::new_from_apis(apis, &HashMap::new(), &HashSet::new())
     }
 
     /// The aliases we need to emit typedefs for, in the order the types were
