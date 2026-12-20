@@ -16,7 +16,7 @@
 //! declared first keeps it. The loser is numbered, and its entry says from
 //! which stem and why.
 
-use indexmap::map::IndexMap as HashMap;
+use indexmap::{map::IndexMap as HashMap, IndexSet};
 
 use crate::types::{make_ident, Namespace, QualifiedName};
 
@@ -101,6 +101,8 @@ pub enum Kind {
     /// A getter or setter of a data member.
     Accessor,
     Parameter,
+    /// A namespace, filed as an item of its enclosing one.
+    Namespace,
     /// Anything else filed in a namespace.
     Item,
 }
@@ -332,6 +334,27 @@ impl NameIndex {
                 rust_name,
                 entry,
             );
+        }
+    }
+
+    /// Record each namespace enclosing an item of `apis` as an item of its
+    /// own enclosing namespace, where it is a module of the bindings.
+    pub fn note_namespaces<'b, P: AnalysisPhase + 'b>(
+        &mut self,
+        apis: impl IntoIterator<Item = &'b Api<P>>,
+        phase: Phase,
+    ) {
+        let namespaces: IndexSet<&Namespace> = apis
+            .into_iter()
+            .map(|api| api.name().get_namespace())
+            .collect();
+        for ns in namespaces {
+            let mut outer = Namespace::new();
+            for segment in ns.iter() {
+                let entry = Entry::from_cpp(Kind::Namespace, phase, segment, Some(segment));
+                self.give(&Scope::Items(outer.clone()), segment, entry);
+                outer = outer.push(segment.to_string());
+            }
         }
     }
 

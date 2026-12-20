@@ -1232,6 +1232,7 @@ fn confirm_subclass_names_free<P: AnalysisPhase<SubclassAnalysis = SubclassAnaly
             .filter(|api| !matches!(api, Api::Subclass { .. } | Api::SubclassTraitItem { .. })),
         name_index::Phase::Functions,
     );
+    names.note_namespaces(apis.iter(), name_index::Phase::Functions);
     for api in apis.iter() {
         let Api::Subclass {
             name,
