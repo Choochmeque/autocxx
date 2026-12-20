@@ -75,7 +75,7 @@ impl Namespace {
     }
 
     /// Whether `self` is `outer` or inside it.
-    fn starts_with(&self, outer: &Self) -> bool {
+    pub(crate) fn starts_with(&self, outer: &Self) -> bool {
         self.0.starts_with(&outer.0)
     }
 }
@@ -88,6 +88,12 @@ pub struct AnonymousNamespaces(Vec<Namespace>);
 impl AnonymousNamespaces {
     pub(crate) fn new(namespaces: impl IntoIterator<Item = Namespace>) -> Self {
         Self(namespaces.into_iter().collect())
+    }
+
+    /// Whether `ns` is the module of an anonymous namespace.
+    #[must_use]
+    pub(crate) fn is(&self, ns: &Namespace) -> bool {
+        self.0.contains(ns)
     }
 
     /// Whether `ns` is, or is inside, an anonymous namespace.

@@ -44,6 +44,7 @@ use crate::conversion::analysis::fun::function_wrapper::{
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::cpp_name::{ClangSpelling, CppName, Legacy, Render};
+use crate::conversion::internal_linkage::InternalLinkage;
 use crate::conversion::layout_assertions::LayoutAssertion;
 use crate::conversion::type_helpers::ptr_is_mut;
 use crate::layout_rules::{LayoutRules, ProbeNames};
@@ -546,6 +547,8 @@ pub struct CppCodeGenerator<'a> {
     exception_classes: &'a ExceptionClasses,
     /// See [`Self::generate_iterables`].
     iterables: &'a Iterables,
+    /// See [`InternalLinkage`].
+    internal_linkage: &'a InternalLinkage,
     /// See [`named_per_bridge`].
     named_per_bridge: HashSet<QualifiedName>,
     /// Each class's implicitly declared special members which autocxx
@@ -640,6 +643,7 @@ impl<'a> CppCodeGenerator<'a> {
             layout_rules: inputs.layout_rules,
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
+            internal_linkage: inputs.internal_linkage,
             named_per_bridge: named_per_bridge(apis, config),
             synthesized_members: synthesized_members(apis),
         };
@@ -863,9 +867,20 @@ impl<'a> CppCodeGenerator<'a> {
             "inline void {capture}({copies}** {slot}) noexcept {{\n{captures}\n}}\n\
              inline void {destroy}({copies}* copies) noexcept {{\n{destroys}delete copies;\n}}"
         ));
+        let held = self
+            .exception_classes
+            .iter()
+            .filter_map(|entry| match entry {
+                ExceptionEntry::Enum(name, _) => Some(name),
+                _ => None,
+            });
+        let definition = self.internal_linkage.scope_definition(
+            held,
+            format!("struct {copies} {{ void* copies[{count}];{members} }};"),
+        );
         self.additional_functions.push(ExtraCpp {
             type_definition: Some(format!(
-                "struct {copies} {{ void* copies[{count}];{members} }};\n\
+                "{definition}\n\
                  {assertions}\n\
                  {functions}"
             )),

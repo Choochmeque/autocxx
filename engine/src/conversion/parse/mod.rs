@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+mod anonymous_namespaces;
 mod extern_fun_signatures;
 mod function_signatures;
 mod identity;
@@ -18,6 +19,7 @@ mod specializations;
 mod static_members;
 mod variable_names;
 
+pub use anonymous_namespaces::hoist_anonymous_namespaces;
 pub use function_signatures::{
     closure_referent, is_scalar as is_signature_scalar, read_and_strip_function_signatures,
     FunctionPointerKind, FunctionSignature, FunctionSignatures, ParamSignature, Passing,
