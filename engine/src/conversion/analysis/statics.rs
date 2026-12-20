@@ -10,6 +10,7 @@ use crate::attributes::AttributeFacts;
 use crate::conversion::cpp_name::Render;
 use crate::conversion::generated_names;
 use crate::conversion::parse::member_setter_key;
+use crate::conversion::refusal::Note;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use syn::parse_quote;
@@ -642,7 +643,7 @@ fn member_refusal<P: crate::conversion::api::AnalysisPhase>(
     Api::IgnoredItem {
         name,
         err,
-        ctx: Some(ErrorContext::new_for_method(
+        note: Note::Stub(ErrorContext::new_for_method(
             member.class.get_final_ident(),
             make_ident(&member.cpp_name),
         )),
@@ -802,8 +803,8 @@ pub fn function_pointer_variables(
         };
         if !name_is_cpp_name {
             let err = ConvertErrorFromCpp::StaticDataWithUnknownCppName(name.name.clone());
-            let ctx = Some(ErrorContext::new_for_item(name.name.get_final_ident()));
-            results.push(Api::IgnoredItem { name, err, ctx });
+            let note = Note::Stub(ErrorContext::new_for_item(name.name.get_final_ident()));
+            results.push(Api::IgnoredItem { name, err, note });
             continue;
         }
         let function_type = ParamSignature {

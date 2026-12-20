@@ -7,6 +7,7 @@
 // except according to those terms.
 
 use crate::conversion::calling_convention::CallingConvention;
+use crate::conversion::refusal::Note;
 use crate::cpp_operators::CppOperator;
 use crate::vendored_bindgen::callbacks::{
     CppLinkage, ExceptionSpecification, Explicitness, MethodKind as CppMethodKind,
@@ -39,7 +40,7 @@ use super::{
         function_wrapper::{CppFunction, CppFunctionBody, CppFunctionKind, TypeConversionPolicy},
         ReceiverMutability,
     },
-    convert_error::{ConvertErrorWithContext, ErrorContext},
+    convert_error::ConvertErrorWithContext,
     generated_names,
     parse::{CppRefQualifier, ParamSignature},
     std_containers::StdContainerFacts,
@@ -2694,7 +2695,7 @@ pub enum Api<T: AnalysisPhase> {
     IgnoredItem {
         name: ApiName,
         err: ConvertErrorFromCpp,
-        ctx: Option<ErrorContext>,
+        note: Note,
     },
     /// A Rust type which is not a C++ type.
     RustType { name: ApiName, path: RustPath },

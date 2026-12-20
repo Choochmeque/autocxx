@@ -35,6 +35,7 @@
 //! is where C++ writes the destructor which destroys that member. Each class
 //! carries its own reason, because they read differently to whoever hits one.
 
+use crate::conversion::refusal::{Note, Quiet};
 use indexmap::map::IndexMap as HashMap;
 use syn::Type;
 
@@ -154,7 +155,7 @@ pub fn remove_ownership_of_non_destructible_types(
                 return Api::IgnoredItem {
                     name: api.name_info().clone(),
                     err,
-                    ctx: None,
+                    note: Note::Quiet(Quiet::SubclassMember),
                 };
             }
             if let Api::Function { fun, analysis, .. } = &mut api {

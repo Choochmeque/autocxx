@@ -7,6 +7,7 @@
 // except according to those terms.
 
 use crate::conversion::calling_convention::CallingConvention;
+use crate::conversion::refusal::Note;
 use crate::vendored_bindgen::callbacks::{
     Explicitness, InstantiationKind, MethodKind as CppMethodKind, OverriddenTemplateMember,
     Virtualness,
@@ -1053,7 +1054,7 @@ pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
                             fun.original_name.clone(),
                         ),
                         err: err.clone(),
-                        ctx: Some(ctx.clone()),
+                        note: Note::Stub(ctx.clone()),
                     })));
                 }
             }

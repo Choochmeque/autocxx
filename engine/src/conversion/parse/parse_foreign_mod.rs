@@ -17,6 +17,7 @@ use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::doc_attr::get_doc_attrs;
 use crate::conversion::error_reporter::report_any_error;
 use crate::conversion::refusal::foreign_item_ident;
+use crate::conversion::refusal::Note;
 use crate::conversion::{
     api::{FuncToConvert, UnanalyzedApi},
     convert_error::ConvertErrorWithContext,
@@ -263,7 +264,7 @@ impl<'a> ParseForeignMod<'a> {
                                 Some(CppOriginalName::of_variable(cpp_name)),
                             ),
                             err,
-                            ctx: Some(ctx),
+                            note: Note::Stub(ctx),
                         });
                         return Ok(());
                     }

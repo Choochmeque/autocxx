@@ -14,6 +14,7 @@
 //! a vector is then Rust which does not compile. A reference to one asks
 //! nothing of the element and is left alone.
 
+use crate::conversion::refusal::{Note, Quiet};
 use indexmap::map::IndexMap as HashMap;
 use syn::{GenericArgument, PathArguments, Type};
 
@@ -73,7 +74,7 @@ pub fn refuse_vectors_of_unsupported_elements(apis: ApiVec<FnPrePhase3>) -> ApiV
                 return Api::IgnoredItem {
                     name: api.name_info().clone(),
                     err,
-                    ctx: None,
+                    note: Note::Quiet(Quiet::SubclassMember),
                 };
             }
             if let Api::Function { analysis, .. } = &mut api {

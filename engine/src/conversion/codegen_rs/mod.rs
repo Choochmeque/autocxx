@@ -26,6 +26,7 @@ use crate::conversion::iterables::{
     ContainerLookup, ContainerMutation, ContainerNew, ContainerSize, IterableEntry, IterableOrigin,
     Iterables, KeyedShim, MutatorShims, PairAccessors,
 };
+use crate::conversion::refusal::Note;
 use crate::conversion::std_containers::{Mutator, Operand, Withheld};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
@@ -2277,10 +2278,18 @@ impl<'a> RsCodeGenerator<'a> {
             }
             Api::IgnoredItem {
                 err,
-                ctx: Some(ctx),
+                note: Note::Stub(ctx),
                 ..
             } => Self::generate_error_entry(&err, ctx),
-            Api::IgnoredItem { .. } | Api::SubclassTraitItem { .. } => RsCodegenResult::default(),
+            Api::IgnoredItem {
+                name,
+                err,
+                note: Note::Quiet(why),
+            } => {
+                log::info!("No note for {}, {why}: {err}", name.name);
+                RsCodegenResult::default()
+            }
+            Api::SubclassTraitItem { .. } => RsCodegenResult::default(),
         }
     }
 

@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::refusal::Note;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
@@ -191,7 +192,7 @@ fn ignore_typedefs_to_alias_templates(mut apis: ApiVec<TypedefPhase>) -> ApiVec<
                     Api::IgnoredItem {
                         name: api.name_info().clone(),
                         err: ConvertErrorFromCpp::UnusedTemplateParam,
-                        ctx: Some(ErrorContext::new_for_item(name.name.get_final_ident())),
+                        note: Note::Stub(ErrorContext::new_for_item(name.name.get_final_ident())),
                     }
                 }
                 _ => api,

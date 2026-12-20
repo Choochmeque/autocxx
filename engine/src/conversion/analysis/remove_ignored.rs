@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::refusal::{Note, Quiet};
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
@@ -143,21 +144,21 @@ fn create_ignore_item(api: Api<FnPhase>, err: ConvertErrorFromCpp) -> Api<FnPhas
         // which the user's `generate!` directives find this item afterwards
         // (see `Api::name_for_allowlist`), so it has to be the name the user
         // knows the function by - its Rust name.
-        ctx: match api {
+        note: match api {
             Api::Function {
                 analysis: FnAnalysis {
                     kind, rust_name, ..
                 },
                 ..
             } => match kind {
-                FnKind::TraitMethod { .. } => None,
-                FnKind::Method { impl_for, .. } => Some(ErrorContext::new_for_method(
+                FnKind::TraitMethod { .. } => Note::Quiet(Quiet::SubclassMember),
+                FnKind::Method { impl_for, .. } => Note::Stub(ErrorContext::new_for_method(
                     impl_for.get_final_ident(),
                     make_ident(rust_name),
                 )),
-                FnKind::Function => Some(ErrorContext::new_for_item(make_ident(rust_name))),
+                FnKind::Function => Note::Stub(ErrorContext::new_for_item(make_ident(rust_name))),
             },
-            _ => Some(ErrorContext::new_for_item(id)),
+            _ => Note::Stub(ErrorContext::new_for_item(id)),
         },
     }
 }

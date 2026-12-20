@@ -32,6 +32,7 @@ use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::cpp_name::{ClangSpelling, CppName, Legacy};
 use crate::conversion::generated_names;
+use crate::conversion::refusal::{Note, Quiet};
 use crate::conversion::std_kinds::StdKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use crate::vendored_bindgen::callbacks::{
@@ -2862,7 +2863,7 @@ impl<'a> FnAnalyzer<'a> {
                             ),
                         )),
                         err: err.clone(),
-                        ctx: None,
+                        note: Note::Quiet(Quiet::SubclassMember),
                     });
                     continue;
                 }
@@ -4376,7 +4377,7 @@ impl<'a> FnAnalyzer<'a> {
             results.push(Api::IgnoredItem {
                 name: ApiName::new_from_qualified_name(item),
                 err,
-                ctx: Some(ctx),
+                note: Note::Stub(ctx),
             });
         }
     }
@@ -4410,7 +4411,7 @@ impl<'a> FnAnalyzer<'a> {
             results.push(Api::IgnoredItem {
                 name: ApiName::new_from_qualified_name_and_cpp_name(item, Some(cpp_name)),
                 err,
-                ctx: Some(ctx),
+                note: Note::Stub(ctx),
             });
         }
     }
@@ -4687,7 +4688,7 @@ impl<'a> FnAnalyzer<'a> {
                     results.push(Api::IgnoredItem {
                         name,
                         err,
-                        ctx: Some(ctx),
+                        note: Note::Stub(ctx),
                     });
                 }
             }
@@ -4816,7 +4817,7 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     ConvertErrorFromCpp::MemberFunctionTemplate(template_parameters)
                 },
-                ctx: Some(ctx),
+                note: Note::Stub(ctx),
             });
         }
         results
@@ -5041,7 +5042,7 @@ impl<'a> FnAnalyzer<'a> {
             results.push(Api::IgnoredItem {
                 name,
                 err,
-                ctx: Some(ctx),
+                note: Note::Stub(ctx),
             });
         }
         results
@@ -11809,7 +11810,7 @@ impl Api<FnPhase> {
             } => member.class.clone(),
             Self::IgnoredItem {
                 name,
-                ctx: Some(ctx),
+                note: Note::Stub(ctx),
                 ..
             } => match ctx.get_type() {
                 ErrorContextType::Method { self_ty, .. } => {
@@ -11879,7 +11880,7 @@ impl Api<FnPhase> {
             // to `int8_t`. The user wrote the Rust name, so offer that too.
             Self::IgnoredItem {
                 name,
-                ctx: Some(ctx),
+                note: Note::Stub(ctx),
                 ..
             } => match ctx.get_type() {
                 ErrorContextType::Item(id) | ErrorContextType::SanitizedItem { lookup: id, .. } => {

@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::refusal::Note;
 use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -77,13 +78,13 @@ pub fn replace_hopeless_typedef_targets(
                     Api::IgnoredItem {
                         name: api.name_info().clone(),
                         err: *blame.reason,
-                        ctx: Some(ErrorContext::new_for_item(name_id)),
+                        note: Note::Stub(ErrorContext::new_for_item(name_id)),
                     }
                 } else if api.effective_cpp_name().is_nested() {
                     Api::IgnoredItem {
                         name: api.name_info().clone(),
                         err: ConvertErrorFromCpp::NestedOpaqueTypedef,
-                        ctx: Some(ErrorContext::new_for_item(name_id)),
+                        note: Note::Stub(ErrorContext::new_for_item(name_id)),
                     }
                 } else {
                     Api::OpaqueTypedef {
@@ -106,7 +107,11 @@ pub fn replace_hopeless_typedef_targets(
             Api::ForwardDeclaration {
                 name,
                 err: Some(ConvertErrorWithContext(err, ctx)),
-            } => Api::IgnoredItem { name, err, ctx },
+            } => Api::IgnoredItem {
+                name,
+                err,
+                note: Note::for_context(ctx),
+            },
             _ => api,
         })
         .collect()

@@ -8,6 +8,7 @@
 
 use crate::attributes::AttributeFacts;
 use crate::conversion::generated_names;
+use crate::conversion::refusal::Note;
 use crate::vendored_bindgen::callbacks::MethodKind as CppMethodKind;
 use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
@@ -314,7 +315,7 @@ fn refusal(
     Api::IgnoredItem {
         name: ApiName::new_from_qualified_name(api_name),
         err,
-        ctx: Some(ErrorContext::new_for_method(
+        note: Note::Stub(ErrorContext::new_for_method(
             self_ty.get_final_ident(),
             make_ident(name),
         )),
