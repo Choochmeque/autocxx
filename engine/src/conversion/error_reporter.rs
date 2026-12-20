@@ -154,11 +154,13 @@ pub fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
                 cpp_ty,
                 name_is_cpp_name,
                 member,
+                reach,
             } => Ok(Box::new(std::iter::once(Api::Static {
                 name,
                 cpp_ty,
                 name_is_cpp_name,
                 member,
+                reach,
             }))),
             Api::CType { name, typename } => {
                 Ok(Box::new(std::iter::once(Api::CType { name, typename })))

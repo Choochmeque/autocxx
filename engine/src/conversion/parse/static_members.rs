@@ -16,7 +16,7 @@ use crate::{
             fun::instantiated_template,
             tdef::{instantiable_concrete_types, TypedefAnalysis},
         },
-        api::{AnalysisPhase, Api, ApiName, StaticMember, UnanalyzedApi},
+        api::{AnalysisPhase, Api, ApiName, StaticMember, UnanalyzedApi, VariableReach},
         apivec::ApiVec,
         convert_error::ErrorContext,
         generated_names,
@@ -29,7 +29,7 @@ use crate::{
 };
 
 use super::function_signatures::contains_marker;
-use super::parse_foreign_mod::{analyze_static, refuse_unrepresentable_variable};
+use super::parse_foreign_mod::{analyze_static, refuse_unrepresentable_variable, StaticFacts};
 use crate::conversion::analysis::field_accessors::{
     has_member, setter_name_clash, withheld_setter_text,
 };
@@ -109,15 +109,18 @@ pub fn static_member_api(
             member: Some(member),
         });
     }
-    Some(match member_type(ty, facts.is_thread_local, &display) {
-        Ok(cpp_ty) => UnanalyzedApi::Static {
-            name,
-            cpp_ty,
-            name_is_cpp_name: true,
-            member: Some(member),
+    Some(
+        match member_type(ty, facts.is_thread_local, !facts.is_const, &display) {
+            Ok((cpp_ty, reach)) => UnanalyzedApi::Static {
+                name,
+                cpp_ty,
+                name_is_cpp_name: true,
+                member: Some(member),
+                reach,
+            },
+            Err(err) => refuse(err),
         },
-        Err(err) => refuse(err),
-    })
+    )
 }
 
 /// The Rust name of the associated constant or getter of `class`'s member
@@ -149,15 +152,21 @@ fn member_rust_name(
 fn member_type(
     ty: &Type,
     thread_local: bool,
+    mutable: bool,
     display: &str,
-) -> Result<Option<QualifiedName>, ConvertErrorFromCpp> {
+) -> Result<(Option<QualifiedName>, VariableReach), ConvertErrorFromCpp> {
     refuse_unrepresentable_variable(ty, display)?;
+    let facts = StaticFacts {
+        thread_local,
+        mutable,
+        in_anonymous_namespace: false,
+    };
     match strip_const_markers(ty) {
         Type::Array(_) => Err(ConvertErrorFromCpp::StaticDataMemberOfArrayType(
             display.to_string(),
         )),
-        Type::Ptr(_) if !thread_local => Ok(None),
-        _ => analyze_static(None, thread_local, ty, display),
+        Type::Ptr(_) if !thread_local => Ok((None, VariableReach::Symbol)),
+        _ => analyze_static(None, facts, ty, display),
     }
 }
 
@@ -245,12 +254,18 @@ fn instantiation_static_member<P: AnalysisPhase>(
                 Ok(ty)
             }
         })
-        .and_then(|ty| Ok((ty, member_type(ty, member.is_thread_local, &display)?)));
+        .and_then(|ty| {
+            Ok((
+                ty,
+                member_type(ty, member.is_thread_local, !member.is_const, &display)?,
+            ))
+        });
     match result {
-        Ok((ty, cpp_ty)) => Api::Static {
+        Ok((ty, (cpp_ty, reach))) => Api::Static {
             name,
             cpp_ty,
             name_is_cpp_name: true,
+            reach,
             member: Some(Box::new(StaticMember {
                 class: class.clone(),
                 cpp_name: member.cpp_name.clone(),

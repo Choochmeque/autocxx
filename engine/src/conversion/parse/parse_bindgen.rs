@@ -884,11 +884,13 @@ impl<'a> ParseBindgen<'a> {
                     cpp_ty,
                     name_is_cpp_name,
                     member: None,
+                    reach,
                 } => Api::Static {
                     name: with_cpp_name(name),
                     cpp_ty,
                     name_is_cpp_name,
                     member: None,
+                    reach,
                 },
                 Api::Const {
                     name,

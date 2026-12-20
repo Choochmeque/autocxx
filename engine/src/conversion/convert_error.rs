@@ -191,13 +191,15 @@ pub enum ConvertErrorFromCpp {
     VolatileRValueReference,
     #[error("Encountered static data whose type autocxx can't represent - only variables of POD type, or of a type which bindgen expresses directly in Rust, are supported")]
     StaticDataOfUnsupportedType,
-    #[error("The C++ variable {0} has internal linkage, so there is no symbol for Rust to link against. (A namespace-scope variable declared `static`, or declared `const` without `extern`, or declared in an anonymous namespace, exists separately in each translation unit which includes the header.) Declare it `extern` and define it in exactly one C++ file if you want to use it from Rust.")]
+    #[error("The C++ variable {0} has internal linkage and is not `const`. (A namespace-scope variable declared `static` exists separately in each translation unit which includes the header.) Rust could reach only the copy in the C++ file autocxx generates, and a write to it would be seen by no other file. Declare it `extern` and define it in exactly one C++ file if you want to use it from Rust.")]
     StaticDataWithInternalLinkage(String),
+    #[error("The C++ variable {0} is declared in an anonymous namespace, which Rust has no path to name. Declare it in a named namespace to use it from Rust.")]
+    VariableInAnonymousNamespace(String),
     #[error("The public C++ data member {0} is {1}, so autocxx generates no accessor for it. Add a C++ member function which returns something autocxx can express, and use that instead.")]
     UnrepresentableDataMember(String, UnrepresentableMember),
     #[error("The public C++ data member {0} is of type {ty}, which is not on the allowlist, so autocxx generates no accessor for it. autocxx generates no methods for a type it was not asked for, and hands out no references to one either; name it in a generate! or generate_pod! directive if you want to read this member.", ty = .1.to_cpp_name_for_diagnostics())]
     DataMemberOfNonAllowlistedType(String, QualifiedName),
-    #[error("autocxx does not know what C++ calls the variable {}, and a variable of non-POD type is reached through a getter whose C++ has to name it. bindgen reports no C++ spelling for a variable, and the name it gave this one is not the one in the mangled symbol - which is so for a static data member of a class, whose name bindgen flattens into the enclosing namespace. Such a member is bound on its class instead, as `Class::member()`, when a directive names the class.", .0.to_cpp_name_for_diagnostics())]
+    #[error("autocxx does not know what C++ calls the variable {}, and a variable of non-POD type and a constant with internal linkage are each reached through a function whose C++ has to name it. The name bindgen gave this one is not the one in the mangled symbol - which is so for a static data member of a class, whose name bindgen flattens into the enclosing namespace. Such a member is bound on its class instead, as `Class::member()`, when a directive names the class.", .0.to_cpp_name_for_diagnostics())]
     StaticDataWithUnknownCppName(QualifiedName),
     #[error("The C++ variable {0} is a reference, {1}, and autocxx binds no variable of reference type. Add a function returning the reference, and bind that.")]
     ReferenceVariable(String, String),
