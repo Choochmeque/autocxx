@@ -843,7 +843,8 @@ impl<'a> CppCodeGenerator<'a> {
         if self.exception_classes.is_empty() {
             return;
         }
-        let copies = generated_names::exception_copies(self.config);
+        let copies_decl = generated_names::exception_copies(self.config);
+        let copies = CppName::global(&copies_decl).cpp();
         let capture = generated_names::exception_capture(self.config);
         let destroy = generated_names::exception_destroy(self.config);
         let slot = generated_names::EXCEPTION_SLOT;
@@ -950,7 +951,7 @@ impl<'a> CppCodeGenerator<'a> {
             });
         let definition = self.internal_linkage.scope_definition(
             held,
-            format!("struct {copies} {{ void* copies[{count}];{members} }};"),
+            format!("struct {copies_decl} {{ void* copies[{count}];{members} }};"),
         );
         self.additional_functions.push(ExtraCpp {
             type_definition: Some(format!(
@@ -985,9 +986,10 @@ impl<'a> CppCodeGenerator<'a> {
         if self.iterables.is_empty() {
             return Ok(());
         }
-        let helpers = generated_names::iterable_helpers(self.config);
+        let helpers_decl = generated_names::iterable_helpers(self.config);
+        let helpers = CppName::global(&helpers_decl).cpp();
         let mut lines = vec![
-            format!("namespace {helpers} {{"),
+            format!("namespace {helpers_decl} {{"),
             "using ::std::begin;".to_string(),
             "using ::std::end;".to_string(),
             "template <typename R> auto adl_begin(const R& r) -> decltype(begin(r)) { return begin(r); }".to_string(),
@@ -1007,7 +1009,8 @@ impl<'a> CppCodeGenerator<'a> {
             let item = self
                 .original_name_map
                 .spell_type(&entry.item, Render::Cpp)?;
-            let cursor = &entry.cursor;
+            let cursor_decl = &entry.cursor;
+            let cursor = CppName::global(cursor_decl).cpp();
             let (directive, resolved) = match &entry.origin {
                 IterableOrigin::Requested(request) => {
                     let directive = format!("autocxx: iterable!(\\\"{request}\\\")");
@@ -1022,7 +1025,7 @@ impl<'a> CppCodeGenerator<'a> {
                 ),
             };
             let cursor_definition = format!(
-                "struct {cursor} {{ decltype({helpers}::first(::std::declval<const {range}&>(), 0)) current; decltype({helpers}::last(::std::declval<const {range}&>(), 0)) end; }};"
+                "struct {cursor_decl} {{ decltype({helpers}::first(::std::declval<const {range}&>(), 0)) current; decltype({helpers}::last(::std::declval<const {range}&>(), 0)) end; }};"
             );
             lines.push(match &entry.origin {
                 // Its iterator is whatever the range's `begin` returns, which
@@ -1113,7 +1116,8 @@ impl<'a> CppCodeGenerator<'a> {
     /// may throw: any exception which escapes terminates the process, as the
     /// shim is `noexcept`.
     fn generate_container_sizes(&mut self) {
-        let helpers = generated_names::size_helpers(self.config);
+        let helpers_decl = generated_names::size_helpers(self.config);
+        let helpers = CppName::global(&helpers_decl).cpp();
         let mut lines = Vec::new();
         for (range, new) in self.iterables.constructions() {
             let range = self.original_name_map.spell(range);
@@ -1307,7 +1311,7 @@ impl<'a> CppCodeGenerator<'a> {
         if lines.is_empty() {
             return;
         }
-        lines.insert(0, size_helpers(&helpers));
+        lines.insert(0, size_helpers(&helpers_decl));
         let mut headers = vec![
             Header::System("cstddef"),
             Header::System("limits"),
@@ -1986,6 +1990,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// bridge binding no map gets nothing here.
     fn generate_signature_checks(&mut self, apis: &ApiVec<FnPhase>) {
         let traits = generated_names::signature_traits(self.config);
+        let traits_cpp = CppName::global(&traits).cpp();
         let mut member_checks = 0;
         let mut checks = Vec::new();
         for api in apis.iter() {
@@ -2004,7 +2009,7 @@ impl<'a> CppCodeGenerator<'a> {
             };
             for position in &check.positions {
                 if let Some(text) =
-                    self.signature_check(&traits, check, position, &mut member_checks)
+                    self.signature_check(&traits_cpp, check, position, &mut member_checks)
                 {
                     checks.push(text);
                 }
@@ -2073,6 +2078,7 @@ impl<'a> CppCodeGenerator<'a> {
             ),
             SignatureCheckTarget::Method { class, .. } => {
                 let name = generated_names::member_signature_check(self.config, *member_checks);
+                let name_cpp = CppName::global(&name).cpp();
                 *member_checks += 1;
                 let class = self.original_name_map.spell(class);
                 let true_type = CppName::std("true_type").cpp();
@@ -2081,7 +2087,7 @@ impl<'a> CppCodeGenerator<'a> {
                     "template <class C, class = void> struct {name} : {true_type} {{}};\n\
                      template <class C> struct {name}<C, decltype({traits}::single({address}))> \
                      : {integral_constant}<bool, {traits}::{query}(static_cast<decltype({address})>(nullptr))> {{}};\n\
-                     static_assert({name}<{class}>::value, \"{message}\");"
+                     static_assert({name_cpp}<{class}>::value, \"{message}\");"
                 )
             }
         })
@@ -2319,7 +2325,7 @@ impl<'a> CppCodeGenerator<'a> {
         if exception_slot {
             args.push(format!(
                 "{}** {}",
-                generated_names::exception_copies(self.config),
+                CppName::global(&generated_names::exception_copies(self.config)).cpp(),
                 generated_names::EXCEPTION_SLOT
             ));
         }
@@ -3184,7 +3190,7 @@ impl<'a> CppCodeGenerator<'a> {
             let capture = if exception_slot {
                 format!(
                     "{}({}); ",
-                    generated_names::exception_capture(self.config),
+                    CppName::global(&generated_names::exception_capture(self.config)).cpp(),
                     generated_names::EXCEPTION_SLOT
                 )
             } else {
@@ -3811,7 +3817,8 @@ impl<'a> CppCodeGenerator<'a> {
     /// code of the header's, and the allocation failing aborts.
     fn generate_map_shims(&mut self, tn: &QualifiedName, which: &MapShims) {
         let holder = CppName::global(tn.get_final_item()).cpp();
-        let cursor = map_cursor_name(tn, self.config);
+        let cursor_decl = map_cursor_name(tn, self.config);
+        let cursor = CppName::global(&cursor_decl).cpp();
         let mut shims = Vec::new();
         let mut lines = vec![format!(
             "typedef {holder} {};",
@@ -3951,7 +3958,7 @@ impl<'a> CppCodeGenerator<'a> {
             lines.push(self.internal_linkage.scope_definition(
                 [tn],
                 format!(
-                    "struct {cursor} {{ {holder}::const_iterator current; {holder}::const_iterator end; }};"
+                    "struct {cursor_decl} {{ {holder}::const_iterator current; {holder}::const_iterator end; }};"
                 ),
             ));
             shims.extend([MapShim::Iter, MapShim::Next]);
