@@ -41702,8 +41702,8 @@ fn test_subclass_of_class_name_with_trailing_underscore() {
 }
 
 /// A member named after a Rust keyword and one named with its escape, in
-/// either order, static or not: the escape always reaches the keyword, and the
-/// member C++ names with the escape is numbered.
+/// either order, static or not: the name C++ spells reaches the member which
+/// spells it, and the keyword's escape is numbered.
 #[test]
 fn test_keyword_member_beside_its_escaped_twin() {
     let hdr = indoc! {"
@@ -41725,15 +41725,15 @@ fn test_keyword_member_beside_its_escaped_twin() {
     "};
     let rs = quote! {
         let a = ffi::KwFirst::new().within_unique_ptr();
-        assert_eq!(a.type_(), 1);
-        assert_eq!(a.type_1(), 2);
-        assert_eq!(ffi::KwFirst::match_(), 3);
-        assert_eq!(ffi::KwFirst::match_1(), 4);
+        assert_eq!(a.type_(), 2);
+        assert_eq!(a.type_1(), 1);
+        assert_eq!(ffi::KwFirst::match_(), 4);
+        assert_eq!(ffi::KwFirst::match_1(), 3);
         let b = ffi::EscFirst::new().within_unique_ptr();
-        assert_eq!(b.type_(), 1);
-        assert_eq!(b.type_1(), 2);
-        assert_eq!(ffi::EscFirst::match_(), 3);
-        assert_eq!(ffi::EscFirst::match_1(), 4);
+        assert_eq!(b.type_(), 2);
+        assert_eq!(b.type_1(), 1);
+        assert_eq!(ffi::EscFirst::match_(), 4);
+        assert_eq!(ffi::EscFirst::match_1(), 3);
     };
     run_test("", hdr, rs, &["KwFirst", "EscFirst"], &[]);
 }
