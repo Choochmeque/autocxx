@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::generated_names;
 use std::ops::DerefMut;
 
@@ -146,7 +147,7 @@ pub(super) fn create_subclass_fn_wrapper(
         conversion_target: None,
         is_call_operator: false,
         operator: None,
-        default_calling_convention: true,
+        calling_convention: CallingConvention::Default,
         defaulted_parameters: 0,
         omitted_argument_form_of: None,
         cpp_param_names: Vec::new(),
@@ -319,6 +320,7 @@ pub(super) fn create_subclass_function(
                 // C++ calling Rust, which reports no C++ exception.
                 catches_exceptions: false,
                 returned_instantiation: None,
+                calling_convention: CallingConvention::Default,
             },
             superclass: superclass.clone(),
             receiver_mutability,
@@ -395,6 +397,8 @@ pub(super) fn create_subclass_constructor(
         // is the one which catches, where designated.
         catches_exceptions: false,
         returned_instantiation: None,
+        // The peer's constructor overrides nothing.
+        calling_convention: CallingConvention::Default,
     };
     let subclass_constructor_details = Box::new(SubclassConstructorDetails {
         subclass: sub.clone(),
@@ -456,7 +460,7 @@ pub(super) fn create_subclass_constructor(
         conversion_target: None,
         is_call_operator: false,
         operator: None,
-        default_calling_convention: true,
+        calling_convention: CallingConvention::Default,
         defaulted_parameters: 0,
         omitted_argument_form_of: None,
         cpp_param_names: Vec::new(),

@@ -815,7 +815,11 @@ impl IncludeCppEngine {
             // A program's specialization of std::hash, std::less or
             // std::equal_to for an enum replaces what a map keyed by it
             // calls, so the map gets no get.
-            .report_standard_functor_specializations(true);
+            .report_standard_functor_specializations(true)
+            // A function whose calling convention Rust lacks is called from
+            // the C++ wrapper autocxx generates, by name, and the compiler
+            // applies the convention.
+            .emit_functions_with_unsupported_abi(true);
 
         // 3. Passes allowlist and other options to the bindgen::Builder equivalent
         //    to --output-style=cxx --allowlist=<as passed in>

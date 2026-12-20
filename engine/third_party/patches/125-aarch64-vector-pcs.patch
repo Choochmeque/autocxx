@@ -1,0 +1,27 @@
+Subject: Do not map aarch64_vector_pcs to the vectorcall ABI
+
+clang reports `__attribute__((aarch64_vector_pcs))` as
+`CXCallingConv_AArch64VectorCall`, which bindgen mapped to `Abi::Vectorcall`,
+Rust's `extern "vectorcall"`: an x86 convention, which no aarch64 target
+has and which is not the AArch64 vector procedure call standard. With a Rust
+target supporting `vectorcall` a function declared with it was bound as one
+declared `__vectorcall`.
+
+Rust has no ABI for the AArch64 vector PCS, so it is now an unknown
+convention, as `aarch64_sve_pcs` already is.
+
+diff --git a/ir/function.rs b/ir/function.rs
+index 0248f17..9a35c7b 100644
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -1181,9 +1181,7 @@ fn get_abi(cc: CXCallingConv) -> ClangAbi {
+         CXCallingConv_X86StdCall => ClangAbi::Known(Abi::Stdcall),
+         CXCallingConv_X86FastCall => ClangAbi::Known(Abi::Fastcall),
+         CXCallingConv_X86ThisCall => ClangAbi::Known(Abi::ThisCall),
+-        CXCallingConv_X86VectorCall | CXCallingConv_AArch64VectorCall => {
+-            ClangAbi::Known(Abi::Vectorcall)
+-        }
++        CXCallingConv_X86VectorCall => ClangAbi::Known(Abi::Vectorcall),
+         CXCallingConv_AAPCS => ClangAbi::Known(Abi::Aapcs),
+         CXCallingConv_X86_64Win64 => ClangAbi::Known(Abi::Win64),
+         CXCallingConv_X86_64SysV => ClangAbi::Known(Abi::SysV64),

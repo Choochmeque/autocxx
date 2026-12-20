@@ -132,7 +132,7 @@ fn assignment(
             conversion_target: None,
             is_call_operator: false,
             operator: None,
-            default_calling_convention: operator.default_calling_convention,
+            calling_convention: operator.calling_convention.clone(),
             defaulted_parameters: 0,
             omitted_argument_form_of: None,
             cpp_param_names: Vec::new(),

@@ -8,6 +8,7 @@
 
 //! Code to create functions to alloc and free while unitialized.
 
+use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::generated_names;
 use autocxx_parser::IncludeCppConfig;
 use syn::{parse_quote, punctuated::Punctuated, token::Comma, FnArg, ReturnType};
@@ -116,7 +117,7 @@ fn create_alloc_and_free(ty_name: &QualifiedName) -> impl Iterator<Item = Api<Po
                     conversion_target: None,
                     is_call_operator: false,
                     operator: None,
-                    default_calling_convention: true,
+                    calling_convention: CallingConvention::Default,
                     defaulted_parameters: 0,
                     omitted_argument_form_of: None,
                     cpp_param_names: Vec::new(),

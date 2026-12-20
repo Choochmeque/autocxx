@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::generated_names;
 use crate::minisyn::FnArg;
 use quote::quote;
@@ -137,7 +138,7 @@ fn create_cast(
             conversion_target: None,
             is_call_operator: false,
             operator: None,
-            default_calling_convention: true,
+            calling_convention: CallingConvention::Default,
             defaulted_parameters: 0,
             omitted_argument_form_of: None,
             cpp_param_names: Vec::new(),

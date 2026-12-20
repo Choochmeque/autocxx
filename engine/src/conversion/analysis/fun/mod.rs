@@ -27,6 +27,7 @@ pub use signature_check::{
     CheckedPosition, DeclaredType, Position, SignatureCheck, SignatureCheckTarget,
 };
 
+use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::generated_names;
 use crate::conversion::is_accessible;
@@ -67,8 +68,8 @@ use crate::{
     minisyn::{minisynize_punctuated, FnArg},
     parse_callbacks::{
         comparison_operator_cpp_name, CallOperator, ConversionFunction, MemberFunctionTemplate,
-        TemplateMemberFunction, TemplateMemberOperator, UnsupportedConventionMember,
-        UsingDeclaration, ASSIGNMENT_OPERATOR, ASSIGNMENT_RUST_NAME, CALL_OPERATOR,
+        TemplateMemberFunction, TemplateMemberOperator, UsingDeclaration, ASSIGNMENT_OPERATOR,
+        CALL_OPERATOR,
     },
     types::validate_ident_ok_for_rust,
 };
@@ -282,8 +283,8 @@ pub struct FnAnalysis {
     /// The compile-time check of this function's map-typed positions, where
     /// one is made. See [`signature_check`].
     pub(crate) signature_check: Option<SignatureCheck>,
-    /// This member function's type as C++ declares it, or why it has no
-    /// exact spelling. See [`member_signature`].
+    /// This member function's type as a pointer to it is declared with, or why
+    /// it has no exact spelling. See [`member_signature`].
     pub(crate) member_signature: Result<MemberSignature, InexactSignature>,
     /// The `callback!` requests naming this function, which hold it to
     /// binding with the closure they ask for.
@@ -2201,7 +2202,7 @@ impl<'a> FnAnalyzer<'a> {
             .or_else(|| operator_override_refusal(fun))
             .or_else(|| fun.is_final.then_some(ConvertErrorFromCpp::OverrideOfFinal))
             .or_else(|| {
-                (!fun.default_calling_convention)
+                (!fun.calling_convention.is_default())
                     .then_some(ConvertErrorFromCpp::OverrideWithCallingConvention)
             })
     }
@@ -4733,11 +4734,7 @@ impl<'a> FnAnalyzer<'a> {
                 _ => None,
             })
             .collect();
-        let reported = self.parse_callback_results;
-        if self.operators.is_empty()
-            && instantiations.is_empty()
-            && !reported.reports_unsupported_conventions()
-        {
+        if self.operators.is_empty() && instantiations.is_empty() {
             return apis;
         }
         let owners: Vec<QualifiedName> = apis
@@ -4793,25 +4790,6 @@ impl<'a> FnAnalyzer<'a> {
         }
         let mut notes = Vec::new();
         for self_ty in owners {
-            for method in reported.unsupported_convention_methods(&self_ty) {
-                let stem = match method {
-                    UnsupportedConventionMember::Named(name) => name.as_str(),
-                    UnsupportedConventionMember::Assignment => ASSIGNMENT_RUST_NAME,
-                    UnsupportedConventionMember::Call => CALL_OPERATOR_RUST_NAME,
-                    UnsupportedConventionMember::Conversion => "conversion_operator",
-                    UnsupportedConventionMember::Comparison(operator) => {
-                        comparison_operator_rust_name(*operator)
-                    }
-                    UnsupportedConventionMember::Overloaded(operator) => {
-                        overloaded_operator_rust_name(*operator)
-                    }
-                };
-                notes.push((
-                    self_ty.clone(),
-                    stem,
-                    ConvertErrorFromCpp::UnsupportedCallingConvention,
-                ));
-            }
             let Some(ReportedOperators {
                 conversions,
                 calls,
@@ -4825,8 +4803,7 @@ impl<'a> FnAnalyzer<'a> {
             // anything gets none: nothing generated outside the class may name
             // it, so there is nothing the reader could do about it.
             for conversion in conversions.iter().filter(|conversion| {
-                !conversion.unsupported_convention
-                    && matches!(conversion.visibility, CppVisibility::Public)
+                matches!(conversion.visibility, CppVisibility::Public)
                     && !(conversion.generated
                         && methods.contains(&(&self_ty, conversion.target_type.as_str())))
             }) {
@@ -4837,7 +4814,7 @@ impl<'a> FnAnalyzer<'a> {
                 ));
             }
             let mut bound = call_methods.get(&self_ty).copied().unwrap_or_default();
-            for call in calls.iter().filter(|call| !call.unsupported_convention) {
+            for call in calls {
                 if call.generated && bound > 0 {
                     bound -= 1;
                     continue;
@@ -4930,15 +4907,6 @@ impl<'a> FnAnalyzer<'a> {
             results.push(Api::IgnoredItem {
                 name,
                 err,
-                ctx: Some(ctx),
-            });
-        }
-        for function in reported.unsupported_convention_functions() {
-            let name = self.allocate_note_item(function.get_namespace(), function.get_final_item());
-            let ctx = ErrorContext::new_for_item(make_ident(name.get_final_item()));
-            results.push(Api::IgnoredItem {
-                name: ApiName::new_from_qualified_name(name),
-                err: ConvertErrorFromCpp::UnsupportedCallingConvention,
                 ctx: Some(ctx),
             });
         }
@@ -5603,6 +5571,9 @@ impl<'a> FnAnalyzer<'a> {
         if fun.variadic {
             set_ignore_reason(ConvertErrorFromCpp::Variadic);
         }
+        if let Some(err) = fun.calling_convention.refusal() {
+            set_ignore_reason(err);
+        }
         // A call by name passing nothing, which needs no object either, is a
         // constant expression; any other call of an immediate function is not.
         if fun.is_consteval
@@ -5877,6 +5848,14 @@ impl<'a> FnAnalyzer<'a> {
             )
         } else {
             Err(InexactSignature::Unspellable("return type".to_string()))
+        };
+        // As the type of a pointer to a member function, which not every
+        // convention may be declared for.
+        let member_pointer_signature = match fun.calling_convention.without_member_pointers() {
+            Some(name) if member_signature.is_ok() => {
+                Err(InexactSignature::MemberPointerConvention(name.to_string()))
+            }
+            _ => member_signature.clone(),
         };
         let receiverless_signature = match kind {
             FnKind::Function
@@ -6463,7 +6442,7 @@ impl<'a> FnAnalyzer<'a> {
             // cxx takes that address into a pointer of the default calling
             // convention, which C++ refuses for a function declared with
             // another. Our wrapper calls it by name.
-            _ if !fun.default_calling_convention => true,
+            _ if !fun.calling_convention.is_default() => true,
             // And a comparison operator's is `operator==` or the like.
             _ if fun.operator.is_some() => true,
             _ => false,
@@ -6510,14 +6489,12 @@ impl<'a> FnAnalyzer<'a> {
             Some((CppFunctionBody::InstantiationMemberCall { is_static, .. }, _)) => {
                 Some(if fun.is_consteval {
                     Err("it is `consteval`, so its address may not be taken".to_string())
-                } else if !fun.default_calling_convention {
-                    Err("it is declared with a calling convention of its own".to_string())
                 } else if *is_static {
                     receiverless_signature
                         .clone()
                         .ok_or_else(|| "autocxx could not convert its return type".to_string())
                 } else {
-                    member_signature
+                    member_pointer_signature
                         .clone()
                         .map_err(|inexact| inexact.to_string())
                 })
@@ -6529,8 +6506,6 @@ impl<'a> FnAnalyzer<'a> {
             || fun.conversion_target.is_some()
             // Its address may not be taken.
             || fun.is_consteval
-            // The pointer is declared with the default convention.
-            || !fun.default_calling_convention
         {
             None
         } else {
@@ -6585,7 +6560,7 @@ impl<'a> FnAnalyzer<'a> {
                 } => None,
                 FnKind::Method { .. } => {
                     let class = param_details.iter().find_map(|pd| pd.self_type.clone());
-                    match (&member_signature, class) {
+                    match (&member_pointer_signature, class) {
                         (Ok(exact), Some((class, _))) => Some((
                             CppFunctionBody::ExactMemberCall {
                                 class,
@@ -6622,7 +6597,7 @@ impl<'a> FnAnalyzer<'a> {
             // has others a call by name might resolve to instead.
             let exact_call_operator = if selects_among_call_operators {
                 let class = param_details.iter().find_map(|pd| pd.self_type.clone());
-                match (&member_signature, class) {
+                match (&member_pointer_signature, class) {
                     (Ok(exact), Some((class, _))) => Some((
                         CppFunctionBody::ExactMemberCall {
                             class,
@@ -6652,7 +6627,7 @@ impl<'a> FnAnalyzer<'a> {
                 && exact_overload_call.is_none()
                 && overloaded
             {
-                let inexact = member_signature.as_ref().err().map_or_else(
+                let inexact = member_pointer_signature.as_ref().err().map_or_else(
                     || "its address may not be taken".to_string(),
                     ToString::to_string,
                 );
@@ -6720,14 +6695,9 @@ impl<'a> FnAnalyzer<'a> {
                 _,
             )) = &mut synthetic_cpp
             {
-                match &member_signature {
+                match &member_pointer_signature {
                     // Refused already, with a reason of their own.
                     _ if fun.explicit_object || fun.is_volatile => {}
-                    Ok(_) if !fun.default_calling_convention => {
-                        set_ignore_reason(ConvertErrorFromCpp::AssignmentInexact(
-                            "it is declared with a calling convention of its own".to_string(),
-                        ));
-                    }
                     Ok(exact) => *signature = Some(Box::new(exact.clone())),
                     Err(inexact) => set_ignore_reason(ConvertErrorFromCpp::AssignmentInexact(
                         inexact.to_string(),
@@ -6742,7 +6712,7 @@ impl<'a> FnAnalyzer<'a> {
                 _,
             )) = &mut synthetic_cpp
             {
-                match &member_signature {
+                match &member_pointer_signature {
                     Ok(exact) => *signature = Some(Box::new(exact.clone())),
                     Err(inexact) => set_ignore_reason(
                         ConvertErrorFromCpp::InheritedOverloadInexact(inexact.to_string()),
@@ -6887,6 +6857,7 @@ impl<'a> FnAnalyzer<'a> {
                 calls_deprecated: fun.deprecation.is_some(),
                 catches_exceptions: may_throw,
                 returned_instantiation,
+                calling_convention: fun.calling_convention.clone(),
             })
         } else {
             None
@@ -6972,7 +6943,7 @@ impl<'a> FnAnalyzer<'a> {
             named_throws_request,
             rename_doc,
             signature_check,
-            member_signature,
+            member_signature: member_pointer_signature,
             callback_requests,
         };
         // For everything other than functions, the API name is immutable.
@@ -9290,7 +9261,6 @@ impl<'a> FnAnalyzer<'a> {
             &apis,
             &self.instantiable_concrete_types,
             &virtual_bases_held_twice,
-            self.parse_callback_results,
         );
         let (apis, ambiguous_super_calls) =
             refuse_ambiguous_overloads(apis, &all_items_found, &self.super_helpers);
@@ -9518,7 +9488,7 @@ impl<'a> FnAnalyzer<'a> {
                         conversion_target: None,
                         is_call_operator: false,
                         operator: None,
-                        default_calling_convention: true,
+                        calling_convention: CallingConvention::Default,
                         defaulted_parameters: 0,
                         omitted_argument_form_of: None,
                         cpp_param_names: Vec::new(),
@@ -10055,7 +10025,7 @@ fn function_value_member(
         conversion_target: None,
         is_call_operator: false,
         operator: None,
-        default_calling_convention: true,
+        calling_convention: CallingConvention::Default,
         defaulted_parameters: 0,
         omitted_argument_form_of: None,
         cpp_param_names: Vec::new(),
@@ -10113,7 +10083,7 @@ fn function_value_from_pointer(
         conversion_target: None,
         is_call_operator: false,
         operator: None,
-        default_calling_convention: true,
+        calling_convention: CallingConvention::Default,
         defaulted_parameters: 0,
         omitted_argument_form_of: None,
         cpp_param_names: Vec::new(),
@@ -10307,7 +10277,7 @@ fn template_member_function(
             }
             _ => None,
         },
-        default_calling_convention: true,
+        calling_convention: CallingConvention::Default,
         defaulted_parameters: member.defaulted_parameters,
         omitted_argument_form_of: None,
         // By input, the receiver's first.

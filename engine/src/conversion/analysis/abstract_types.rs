@@ -38,8 +38,8 @@ use crate::{
     known_types::{known_types, CxxGenericType},
     minisyn::FnArg,
     parse_callbacks::{
-        ConventionSkippedMember, CppOriginalName, InstantiationBase, ParseCallbackResults,
-        TemplateMemberFunction, TemplateMemberOperator, CALL_OPERATOR,
+        CppOriginalName, InstantiationBase, ParseCallbackResults, TemplateMemberFunction,
+        TemplateMemberOperator, CALL_OPERATOR,
     },
 };
 use crate::{
@@ -516,10 +516,6 @@ pub fn mark_types_abstract(
         /// The bases of this class or of a base whose members autocxx does
         /// not read, described for a note.
         unread_bases: HashSet<String>,
-        /// Pure virtuals bindgen generated nothing for because of their
-        /// calling convention, by name, with no overrider found. Only one with
-        /// the same convention overrides one, which bindgen skips alike.
-        undefined_skipped_for_convention: HashSet<String>,
     }
     impl ClassAbstractState {
         /// Drops the virtual functions reached through an instantiation which
@@ -674,8 +670,6 @@ pub fn mark_types_abstract(
         {
             // resolve virtuals for a class: start with new pure virtuals in this class
             let mut self_cs = class_states.get(&name.name).cloned().unwrap_or_default();
-            let skipped_for_convention =
-                parse_callback_results.convention_skipped_members(&name.name);
             if *has_unnamed_base {
                 self_cs
                     .unread_bases
@@ -726,20 +720,6 @@ pub fn mark_types_abstract(
                     self_cs
                         .unread_bases
                         .extend(base_cs.unread_bases.iter().cloned());
-                    self_cs
-                        .undefined_skipped_for_convention
-                        .extend(base_cs.undefined_skipped_for_convention.iter().cloned());
-                }
-            }
-            for skipped in skipped_for_convention {
-                if let ConventionSkippedMember::Virtual { name, pure } = skipped {
-                    if *pure {
-                        self_cs
-                            .undefined_skipped_for_convention
-                            .insert(name.clone());
-                    } else {
-                        self_cs.undefined_skipped_for_convention.shift_remove(name);
-                    }
                 }
             }
 
@@ -781,7 +761,6 @@ pub fn mark_types_abstract(
             // abstract because of it.
             if !self_cs.undefined.is_empty()
                 || !self_cs.undefined_through_virtual_base.is_empty()
-                || !self_cs.undefined_skipped_for_convention.is_empty()
                 || pure_virtual_destructors.contains(&name.name)
             {
                 abstract_classes.insert(name.name.clone());
@@ -929,17 +908,6 @@ pub fn mark_types_abstract(
                             err: ConvertErrorFromCpp::OverrideOfInstantiationVirtual(
                                 pure.base.clone(),
                             ),
-                        });
-                    }
-                    let skipped_for_convention = class_states
-                        .get(&superclass)
-                        .and_then(|state| state.undefined_skipped_for_convention.first());
-                    if let (None, Some(method)) =
-                        (&analysis.unoverridable_pure_virtual, skipped_for_convention)
-                    {
-                        analysis.unoverridable_pure_virtual = Some(UnoverridablePureVirtual {
-                            method: method.clone(),
-                            err: ConvertErrorFromCpp::UnsupportedCallingConvention,
                         });
                     }
                     if let (None, Some(pure)) = (&analysis.unoverridable_pure_virtual, inherited) {
