@@ -237,7 +237,7 @@ fn copy_refusal(
     all_items_found: &HashMap<QualifiedName, ItemsFound>,
     instantiations: &HashSet<QualifiedName>,
 ) -> Option<ConvertErrorFromCpp> {
-    let spelling = class.to_cpp_name_for_diagnostics();
+    let spelling = class.to_cpp_name();
     if instantiations.contains(class) {
         return Some(ConvertErrorFromCpp::ComparisonOperandCopyUnknown(spelling));
     }

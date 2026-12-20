@@ -518,7 +518,7 @@ impl<'a> ParseBindgen<'a> {
         let name = api_name(ns, u.ident.clone(), self.parse_callback_results);
         let cpp_name = name
             .nested_cpp_spelling()
-            .unwrap_or_else(|| name.name.to_cpp_name_for_diagnostics());
+            .unwrap_or_else(|| name.name.to_cpp_name());
         refused.push(UnanalyzedApi::IgnoredItem {
             name,
             err: ConvertErrorFromCpp::UnionWithBitfield(cpp_name),

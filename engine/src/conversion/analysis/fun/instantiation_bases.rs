@@ -538,7 +538,6 @@ impl FnAnalyzer<'_> {
     fn may_import_into(&self, class: &QualifiedName) -> bool {
         self.is_on_allowlist(class)
             && !self.is_generic_type(class)
-            && !self.types_in_anonymous_namespace.contains(class)
             && known_types().is_cxx_acceptable_receiver(class)
     }
 

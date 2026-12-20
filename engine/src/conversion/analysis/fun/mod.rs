@@ -789,7 +789,6 @@ pub struct FnAnalyzer<'a> {
     /// For each template instantiation, the typedefs naming it, under which a
     /// `throws!` may designate its members.
     concrete_type_aliases: HashMap<QualifiedName, Vec<QualifiedName>>,
-    types_in_anonymous_namespace: HashSet<QualifiedName>,
     existing_superclass_trait_api_names: HashSet<QualifiedName>,
     /// The key each superclass trait item is filed under, by the key it
     /// asks for: see [`Self::superclass_trait_item_key`].
@@ -1119,7 +1118,6 @@ impl<'a> FnAnalyzer<'a> {
             function_types_by_identity: HashMap::new(),
             function_type_directives: HashMap::new(),
             pure_virtual_overrides: HashMap::new(),
-            types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
             using_declared_bases: HashMap::new(),
             ancestry,
@@ -1802,22 +1800,6 @@ impl<'a> FnAnalyzer<'a> {
                         },
                     )
                 })
-            })
-            .collect()
-    }
-
-    fn build_types_in_anonymous_namespace(apis: &ApiVec<PodPhase>) -> HashSet<QualifiedName> {
-        apis.iter()
-            .filter_map(|api| match api {
-                Api::Struct {
-                    analysis:
-                        PodAnalysis {
-                            in_anonymous_namespace: true,
-                            ..
-                        },
-                    ..
-                } => Some(api.name().clone()),
-                _ => None,
             })
             .collect()
     }
@@ -3718,13 +3700,12 @@ impl<'a> FnAnalyzer<'a> {
                     .is_some_and(|ancestry| !ancestry.public_bases.is_empty())
             })
             // A class off the allowlist has its own members discarded, so an
-            // imported one would be discarded too; and a generic class, a
-            // class in an anonymous namespace and a class standing in for one
-            // of cxx's own types each refuse every method they are given.
+            // imported one would be discarded too; and a generic class and a
+            // class standing in for one of cxx's own types each refuse every
+            // method they are given.
             .filter(|name| {
                 self.is_on_allowlist(name)
                     && !self.is_generic_type(name)
-                    && !self.types_in_anonymous_namespace.contains(*name)
                     && known_types().is_cxx_acceptable_receiver(name)
             })
             .cloned()
@@ -5975,9 +5956,6 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     if self.is_generic_type(impl_for) {
                         set_ignore_reason(ConvertErrorFromCpp::MethodOfGenericType);
-                    }
-                    if self.types_in_anonymous_namespace.contains(impl_for) {
-                        set_ignore_reason(ConvertErrorFromCpp::MethodInAnonymousNamespace);
                     }
                 }
                 FnKind::Function => {}
@@ -8393,7 +8371,7 @@ impl<'a> FnAnalyzer<'a> {
                 ConvertErrorFromCpp::UnsupportedFunctionPointerSignature(reason)
                 | ConvertErrorFromCpp::UnsupportedFunctionPointerReturnSignature(reason),
             ) => ConvertErrorFromCpp::UnsupportedFunctionPointerVariable {
-                variable: variable.to_cpp_name_for_diagnostics(),
+                variable: variable.to_cpp_name(),
                 written: written.to_string(),
                 reason,
             },
@@ -12379,10 +12357,10 @@ fn directive_name_for(kind: &FnKind, diagnostic_name: &QualifiedName) -> String 
     match kind {
         FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => format!(
             "{}::{}",
-            impl_for.to_cpp_name_for_diagnostics(),
+            impl_for.to_cpp_name(),
             diagnostic_name.get_final_item()
         ),
-        FnKind::Function => diagnostic_name.to_cpp_name_for_diagnostics(),
+        FnKind::Function => diagnostic_name.to_cpp_name(),
     }
 }
 

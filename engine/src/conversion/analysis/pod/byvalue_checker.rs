@@ -19,7 +19,7 @@ use crate::{
             unwrap_function_pointer, unwrap_has_opaque,
         },
     },
-    types::{AnonymousNamespaces, Namespace, QualifiedName},
+    types::{Namespace, QualifiedName},
     ParseCallbackResults,
 };
 use autocxx_parser::IncludeCppConfig;
@@ -114,7 +114,6 @@ pub struct ByValueChecker {
     base_counts: HashMap<QualifiedName, usize>,
     /// Classes with a data member packing moved off its alignment.
     misaligned_members: HashSet<QualifiedName>,
-    anonymous_namespaces: AnonymousNamespaces,
 }
 
 impl ByValueChecker {
@@ -138,7 +137,6 @@ impl ByValueChecker {
             class_templates: HashSet::new(),
             alignments: HashMap::new(),
             member_fields: HashMap::new(),
-            anonymous_namespaces: AnonymousNamespaces::default(),
             base_counts: HashMap::new(),
             misaligned_members: HashSet::new(),
         }
@@ -152,8 +150,6 @@ impl ByValueChecker {
         parse_callback_results: &ParseCallbackResults,
     ) -> Result<Self, ConvertErrorFromCpp> {
         let mut byvalue_checker = Self::new();
-        byvalue_checker.anonymous_namespaces =
-            parse_callback_results.anonymous_namespaces().clone();
         byvalue_checker.virtually_inherited = parse_callback_results
             .types_inheriting_virtually()
             .cloned()
@@ -288,14 +284,6 @@ impl ByValueChecker {
                         None => byvalue_checker.ingest_nonpod_type(name.clone()),
                     }
                 }
-                Api::Enum { name, .. }
-                    if byvalue_checker.anonymous_namespaces.declare(&name.name) =>
-                {
-                    byvalue_checker.results.insert(
-                        name.name.clone(),
-                        StructDetails::new(anonymous_namespace_problem(&name.name)),
-                    );
-                }
                 Api::Enum { .. } | Api::ExternCppType { pod: true, .. } => {
                     byvalue_checker
                         .results
@@ -420,16 +408,14 @@ impl ByValueChecker {
     fn ingest_struct(&mut self, def: &ItemStruct, ns: &Namespace) {
         // For this struct, work out whether it _could_ be safe as a POD.
         let tyname = QualifiedName::new(ns, def.ident.clone().into());
-        let shown = tyname.to_cpp_name_for_diagnostics();
+        let shown = tyname.to_cpp_name();
         // Settled before the fields are walked, because a bitfield is not among
         // them: a run of bitfields is one allocation unit, and the accessors
         // bindgen writes over it are what carry the member's own type. A POD
         // struct re-exports those accessors as they stand, and they read and
         // write the bits without any of what `volatile` asked for. The walk
         // below only ever replaces this with a problem of its own.
-        let mut field_safety_problem = if self.anonymous_namespaces.declare(&tyname) {
-            anonymous_namespace_problem(&tyname)
-        } else if refused_by_volatile(
+        let mut field_safety_problem = if refused_by_volatile(
             CvPosition::PodBitfield,
             self.volatile_bitfields.contains(&tyname),
         ) {
@@ -524,7 +510,7 @@ impl ByValueChecker {
                             || {
                                 format!(
                                 "Type {shown} could not be POD because its dependent type {} isn't known",
-                                ty_id.to_cpp_name_for_diagnostics()
+                                ty_id.to_cpp_name()
                             )
                             },
                         ),
@@ -533,7 +519,7 @@ impl ByValueChecker {
                 }
                 Some(_) if self.class_templates.contains(ty_id) => {
                     let subject = field_subject(&tyname, dependency, &self.has_bases);
-                    let template = ty_id.to_cpp_name_for_diagnostics();
+                    let template = ty_id.to_cpp_name();
                     field_safety_problem = PodState::UnsafeToBePod(format!(
                         "Type {shown} could not be POD because {subject} a specialization of \
                          the class template {template}, and autocxx holds no class template \
@@ -546,7 +532,7 @@ impl ByValueChecker {
                     if let PodState::UnsafeToBePod(reason) = &deets.state {
                         let new_reason = format!(
                             "Type {shown} could not be POD because its dependent type {} isn't safe to be POD. Because: {reason}",
-                            ty_id.to_cpp_name_for_diagnostics()
+                            ty_id.to_cpp_name()
                         );
                         field_safety_problem = PodState::UnsafeToBePod(new_reason);
                         break;
@@ -615,8 +601,8 @@ impl ByValueChecker {
             .then(|| self.base_in_tail_padding(&tyname, def))
             .flatten()
         {
-            let earlier = earlier.to_cpp_name_for_diagnostics();
-            let later = later.to_cpp_name_for_diagnostics();
+            let earlier = earlier.to_cpp_name();
+            let later = later.to_cpp_name();
             // Only the target knows whether `later` really sits inside
             // `earlier`'s tail padding, and libclang reports base offsets only
             // from version 20; a field of `earlier`'s type puts it after all
@@ -665,7 +651,7 @@ impl ByValueChecker {
     fn ingest_nonpod_type(&mut self, tyname: QualifiedName) {
         let new_reason = format!(
             "Type {} is a typedef to a complex type",
-            tyname.to_cpp_name_for_diagnostics()
+            tyname.to_cpp_name()
         );
         self.results.insert(
             tyname,
@@ -687,7 +673,7 @@ impl ByValueChecker {
                 None => {
                     return Err(format!(
                         "Unable to make {} POD because we never saw a struct definition",
-                        ty_id.to_cpp_name_for_diagnostics()
+                        ty_id.to_cpp_name()
                     ))
                 }
                 Some(deets) => match &deets.state {
@@ -713,8 +699,8 @@ impl ByValueChecker {
                         let state = match state {
                             PodState::UnsafeToBePod(reason) => PodState::UnsafeToBePod(format!(
                                 "Type {} could not be POD because it is a typedef to {}. Because: {reason}",
-                                ty_id.to_cpp_name_for_diagnostics(),
-                                alias.to_cpp_name_for_diagnostics()
+                                ty_id.to_cpp_name(),
+                                alias.to_cpp_name()
                             )),
                             state => state.clone(),
                         };
@@ -732,7 +718,7 @@ impl ByValueChecker {
                         if !aliases_awaiting_target.insert(ty_id.clone()) {
                             return Err(format!(
                                 "Unable to make {} POD because it is part of a circular chain of typedefs",
-                                ty_id.to_cpp_name_for_diagnostics()
+                                ty_id.to_cpp_name()
                             ));
                         }
                         requests.push(ty_id);
@@ -744,8 +730,8 @@ impl ByValueChecker {
                     None => {
                         return Err(format!(
                             "Unable to make {} POD because it is a typedef to {}, which we know nothing about",
-                            ty_id.to_cpp_name_for_diagnostics(),
-                            alias.to_cpp_name_for_diagnostics()
+                            ty_id.to_cpp_name(),
+                            alias.to_cpp_name()
                         ))
                     }
                 }
@@ -981,7 +967,7 @@ fn marker_field_reason(
         }
         _ => return None,
     };
-    let tyname = tyname.to_cpp_name_for_diagnostics();
+    let tyname = tyname.to_cpp_name();
     Some(format!(
         "Type {tyname} could not be POD because {subject} {detail}. `generate!` still \
          binds {tyname}; only holding it by value is out."
@@ -1013,16 +999,6 @@ fn field_subject(
         (false, Some(field)) => format!("its member `{field}` is"),
         (false, None) => "one of its members is".to_string(),
     }
-}
-
-/// Why a type in an anonymous namespace cannot be POD: the generated C++
-/// which checks that it may be would have to name it.
-fn anonymous_namespace_problem(tyname: &QualifiedName) -> PodState {
-    PodState::UnsafeToBePod(format!(
-        "Type {} could not be POD. {}",
-        tyname.to_cpp_name_for_diagnostics(),
-        ConvertErrorFromCpp::TypeInAnonymousNamespace(tyname.clone())
-    ))
 }
 
 /// Why a struct with a `volatile` member cannot be POD.

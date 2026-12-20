@@ -137,7 +137,7 @@ pub fn refuse_unreachable_aliases<P: AnalysisPhase>(
 pub fn pass_over_non_public_data_member(class: &QualifiedName, cpp_name: &str) {
     log::info!(
         "No accessors for {}::{cpp_name}: {}",
-        class.to_cpp_name_for_diagnostics(),
+        class.to_cpp_name(),
         ConvertErrorFromCpp::NonPublicDataMember
     );
 }

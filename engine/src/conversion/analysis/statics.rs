@@ -436,7 +436,7 @@ fn file_copy_getter(
         "Reads the C++ constant `{}`. It has internal linkage, so every C++ file \
          including the header has a copy of its own; this is the copy in the \
          C++ file autocxx generates.",
-        variable.to_cpp_name_for_diagnostics()
+        variable.to_cpp_name()
     );
     let fun = variable_accessor(
         name.name.get_final_ident(),
@@ -488,7 +488,7 @@ fn per_thread_accessor(
         "Returns a pointer to the calling thread's object of the C++ \
          `thread_local` variable `{}`. It is valid on the calling thread until \
          that thread exits.",
-        variable.to_cpp_name_for_diagnostics()
+        variable.to_cpp_name()
     );
     let fun = variable_accessor(
         name.name.get_final_ident(),
@@ -563,11 +563,7 @@ fn member_accessors(
         }
         MemberShape::Copied { class } => class,
         MemberShape::Array => {
-            let display = format!(
-                "{}::{}",
-                member.class.to_cpp_name_for_diagnostics(),
-                member.cpp_name
-            );
+            let display = format!("{}::{}", member.class.to_cpp_name(), member.cpp_name);
             return vec![member_refusal(
                 name,
                 member,
@@ -576,11 +572,7 @@ fn member_accessors(
         }
     };
     let ty = strip_const_markers(&member.ty);
-    let cpp_name = format!(
-        "{}::{}",
-        member.class.to_cpp_name_for_diagnostics(),
-        member.cpp_name
-    );
+    let cpp_name = format!("{}::{}", member.class.to_cpp_name(), member.cpp_name);
     let read = getter_doc(
         format!("Reads the C++ static data member `{cpp_name}`."),
         member,
@@ -727,7 +719,7 @@ fn holder_getter(
          the variable's type reaches Rust as an opaque one, which Rust cannot \
          be handed by value; what comes back refers to the variable rather \
          than copying it.",
-        variable.to_cpp_name_for_diagnostics()
+        variable.to_cpp_name()
     );
     let fun = variable_accessor(
         name.name.get_final_ident(),
@@ -909,7 +901,7 @@ fn member_function_pointer_accessors(
     let read = getter_doc(
         format!(
             "Reads the C++ static data member `{}`, a function pointer.",
-            variable.to_cpp_name_for_diagnostics()
+            variable.to_cpp_name()
         ),
         member,
     );
@@ -939,7 +931,7 @@ fn member_function_pointer_accessors(
     if member.mutable && member.withheld_setter.is_none() {
         let write = format!(
             "Writes the C++ static data member `{}`, a function pointer.",
-            variable.to_cpp_name_for_diagnostics()
+            variable.to_cpp_name()
         );
         accessors.push(Api::Function {
             fun: Box::new(

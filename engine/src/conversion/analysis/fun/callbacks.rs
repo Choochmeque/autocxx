@@ -139,7 +139,7 @@ impl FnAnalyzer<'_> {
             |base| {
                 format!(
                     "{}::{}",
-                    base.to_cpp_name_for_diagnostics(),
+                    base.to_cpp_name(),
                     diagnostic_name.get_final_item()
                 )
             },

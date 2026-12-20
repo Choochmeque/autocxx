@@ -140,7 +140,6 @@ pub struct PodAnalysis {
     /// its own type was, is bindgen's per-member report.
     pub(crate) bitfields: Vec<DataMember>,
     pub(crate) num_generics: usize,
-    pub(crate) in_anonymous_namespace: bool,
     /// The function pointer fields of a POD class whose signature autocxx
     /// does not bind, each with why: they keep their place and size as an
     /// `autocxx::UnboundFunctionPointer`. Filled in by function analysis.
@@ -452,9 +451,6 @@ fn analyze_struct(
         .map(|(base, _)| base.clone())
         .collect();
     let num_generics = details.item.generics.params.len();
-    let in_anonymous_namespace = parse_callback_results
-        .anonymous_namespaces()
-        .declare(&name.name);
     Ok(Box::new(std::iter::once(Api::Struct {
         name,
         details,
@@ -474,7 +470,6 @@ fn analyze_struct(
             unconverted_fields,
             bitfields,
             num_generics,
-            in_anonymous_namespace,
             unbound_function_pointer_fields: Vec::new(),
         },
     })))

@@ -27,15 +27,15 @@ use crate::{
         name_index::{Entry, Kind, NameIndex, Phase},
         parse::FunctionSignatures,
         type_helpers::{
-            find_in_paths, is_pointer_like, nullptr_target, strip_const_markers,
-            strip_layout_markers, strip_qualifier_markers,
+            is_pointer_like, nullptr_target, strip_const_markers, strip_layout_markers,
+            strip_qualifier_markers,
         },
         ConvertErrorFromCpp, CppOriginalName,
     },
     known_types::known_types,
     minisyn::{Attribute, FnArg, ReturnType},
     parse_callbacks::DataMember,
-    types::{make_ident, AnonymousNamespaces, QualifiedName},
+    types::{make_ident, QualifiedName},
     ParseCallbackResults,
 };
 
@@ -209,32 +209,11 @@ fn accessor_for(
     // a refusal is not fatal to a non-POD class - the class is opaque and the
     // field is never rendered, so the reason is dropped rather than reported -
     // and there is no type here to write a signature with. A member which is
-    // unusable because its own type is unusable says nothing about itself,
-    // unless that type names one from an anonymous namespace.
-    let Some(field_info) = analysis
+    // unusable because its own type is unusable says nothing about itself.
+    let field_info = analysis
         .field_info
         .iter()
-        .find(|info| info.name.as_deref() == Some(name.as_str()))
-    else {
-        let anonymous = find_in_paths(&field.ty, &mut |path| {
-            let qn = QualifiedName::from_type_path(path);
-            facts
-                .parse_callback_results
-                .anonymous_namespaces()
-                .declare(&qn)
-                .then_some(qn)
-        })?;
-        let api_name = allocate_accessor_item(self_ty, name, ACCESSOR_ROLE, names);
-        return Some((
-            refusal(
-                self_ty,
-                api_name,
-                name,
-                ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous),
-            ),
-            None,
-        ));
-    };
+        .find(|info| info.name.as_deref() == Some(name.as_str()))?;
     let api_name = allocate_accessor_item(self_ty, name, ACCESSOR_ROLE, names);
     if facts.function_signatures.is_data_member_pointer_field(
         self_ty.get_namespace(),
@@ -299,10 +278,7 @@ fn accessor_for(
                 self_ty,
                 api_name,
                 name,
-                reason.into_error(
-                    format!("{}::{cpp_name}", self_ty.to_cpp_name_for_diagnostics()),
-                    facts.parse_callback_results.anonymous_namespaces(),
-                ),
+                reason.into_error(format!("{}::{cpp_name}", self_ty.to_cpp_name())),
             ),
             None,
         ),
@@ -517,7 +493,7 @@ fn withheld_setter_doc(self_ty: &QualifiedName, clash: &SetterClash) -> Attribut
 
 /// Why `self_ty` has no setter where `clash` took its name.
 pub fn withheld_setter_text(self_ty: &QualifiedName, clash: &SetterClash) -> String {
-    let class_name = self_ty.to_cpp_name_for_diagnostics();
+    let class_name = self_ty.to_cpp_name();
     match clash {
         SetterClash::Member { setter } => {
             format!("autocxx generated no setter: `{class_name}` already has a member called `{setter}`.")
@@ -674,12 +650,9 @@ enum Refusal {
 }
 
 impl Refusal {
-    fn into_error(self, member: String, anonymous: &AnonymousNamespaces) -> ConvertErrorFromCpp {
+    fn into_error(self, member: String) -> ConvertErrorFromCpp {
         match self {
             Self::Kind(kind) => ConvertErrorFromCpp::UnrepresentableDataMember(member, kind),
-            Self::NotNameable(ty) if anonymous.declare(&ty) => {
-                ConvertErrorFromCpp::TypeInAnonymousNamespace(ty)
-            }
             Self::NotNameable(ty) => {
                 ConvertErrorFromCpp::DataMemberOfNonAllowlistedType(member, ty)
             }

@@ -1712,9 +1712,6 @@ impl<'a> CppCodeGenerator<'a> {
             });
         }
         for (name, assertion) in assertions {
-            if !assertion.assert_cpp {
-                continue;
-            }
             let name = self.original_name_map.cpp_name(name);
             let cpp_name = name.cpp(Legacy::Bare);
             let written = name.written();

@@ -3392,21 +3392,17 @@ mod tests {
         let anonymous = results.anonymous_namespaces();
         for (ns, expected) in [
             ("ns::_bindgen_mod_id_5", true),
-            ("ns::_bindgen_mod_id_5::inner", true),
+            ("ns::_bindgen_mod_id_5::inner", false),
             ("ns", false),
             ("_bindgen_mod_id_7", false),
             ("_bindgen_mod_id_5", false),
         ] {
             assert_eq!(
-                anonymous.contain(&Namespace::from_user_input(ns)),
+                anonymous.is(&Namespace::from_user_input(ns)),
                 expected,
                 "{ns}"
             );
         }
-        assert!(anonymous.declare(&QualifiedName::new_from_cpp_name(
-            "ns::_bindgen_mod_id_5::A"
-        )));
-        assert!(!anonymous.declare(&QualifiedName::new_from_cpp_name("_bindgen_mod_id_7::A")));
     }
 
     /// Reports a module, a struct of a class key and a constant into

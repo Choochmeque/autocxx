@@ -36,11 +36,7 @@ pub(super) fn associated_const(member: &StaticMember, const_item: &ItemConst) ->
     .visit_type_mut(&mut ty);
     let value = find_output_mod_root(ns).chain(member.generated.get_bindgen_path_idents());
     let ident = make_ident(&member.rust_name);
-    let cpp_name = format!(
-        "{}::{}",
-        member.class.to_cpp_name_for_diagnostics(),
-        member.cpp_name
-    );
+    let cpp_name = format!("{}::{}", member.class.to_cpp_name(), member.cpp_name);
     let doc = if member.rust_name == member.cpp_name {
         format!("The C++ static data member `{cpp_name}`.")
     } else {
