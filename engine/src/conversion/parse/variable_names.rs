@@ -20,7 +20,7 @@ use itertools::Itertools;
 use syn::{parse_quote, Attribute, ForeignItem, ForeignItemStatic, Item};
 
 use crate::{
-    conversion::name_index::{Entry, Kind, NameIndex, Phase, Scope},
+    conversion::name_index::{Entry, Kind, NameIndex, Origin, Phase, Scope},
     parse_callbacks::ParseCallbackResults,
     types::{make_ident, Namespace},
 };
@@ -57,7 +57,6 @@ fn name_in_mod(
     names: &mut NameIndex,
 ) {
     let scope = Scope::Values(ns.clone());
-    let spelled = |ident: &str| Entry::from_cpp(Kind::Variable, Phase::Parse, ident, Some(ident));
     // The keyword each constant is the escape of, in the order of the items:
     // bindgen emits the constants of one name in the order it reports them.
     let mut emitted: HashMap<String, usize> = HashMap::new();
@@ -107,9 +106,14 @@ fn name_in_mod(
                         Some(keyword) => {
                             escapes.push((&mut variable.attrs, &mut variable.ident, keyword));
                         }
-                        None => {
-                            names.give(&scope, &ident, spelled(&ident));
+                        None if !give_spelled(names, &scope, &ident) => {
+                            // Its symbol is the name it gives up.
+                            if link_name_from_attrs(&variable.attrs).is_none() {
+                                variable.attrs.push(parse_quote! { #[link_name = #ident] });
+                            }
+                            escapes.push((&mut variable.attrs, &mut variable.ident, ident));
                         }
+                        None => {}
                     }
                 }
             }
@@ -117,7 +121,9 @@ fn name_in_mod(
                 Some(keyword) => escapes.push((&mut constant.attrs, &mut constant.ident, keyword)),
                 None => {
                     let ident = constant.ident.to_string();
-                    names.give(&scope, &ident, spelled(&ident));
+                    if !give_spelled(names, &scope, &ident) {
+                        escapes.push((&mut constant.attrs, &mut constant.ident, ident));
+                    }
                 }
             },
             Item::Mod(inner) => {
@@ -142,6 +148,17 @@ fn name_in_mod(
             );
         }
     }
+}
+
+/// Give a variable the name C++ spells, unless a name the conversion made up
+/// holds it: `false` then, for the variable to be numbered past that. Two
+/// variables of one name both keep it, which reports them as duplicates.
+fn give_spelled(names: &mut NameIndex, scope: &Scope, ident: &str) -> bool {
+    let entry = Entry::from_cpp(Kind::Variable, Phase::Parse, ident, Some(ident));
+    names.give(scope, ident, entry)
+        || !names
+            .entry(scope, ident)
+            .is_some_and(|holder| holder.origin == Origin::Generated)
 }
 
 /// The keyword C++ names `variable` after, where bindgen escaped one: its
@@ -176,7 +193,7 @@ fn is_requested(ns: &Namespace, ident: &str, config: &IncludeCppConfig) -> bool 
 
 /// Gives a variable or constant the Rust name `name`, with `note` saying why.
 /// A variable keeps the symbol it had, which bindgen wrote out because the
-/// escape is not it.
+/// escape is not it, or which was written out for it above.
 fn rename(attrs: &mut Vec<Attribute>, ident: &mut syn::Ident, name: &str, note: Option<String>) {
     if let Some(note) = note {
         attrs.push(parse_quote! { #[doc = #note] });
