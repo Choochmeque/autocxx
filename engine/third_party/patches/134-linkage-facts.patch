@@ -1,0 +1,314 @@
+Subject: Report one linkage fact for every function and variable
+
+bindgen decides from a function's linkage whether to write it out and
+reports a variable's linkage only where it writes the variable as an
+`extern` static, and whether it is `thread_local` through a callback of
+its own. A consumer which binds an entity with no symbol to link against
+another way, or refuses it, needs the same fact for both kinds and for a
+variable bindgen writes as a constant.
+
+Replace `denote_variable_linkage` and `denote_thread_local_variable` with
+one additive `ParseCallbacks::denote_linkage` carrying `LinkageFacts`: the
+`CppLinkage` libclang gives the entity, which `VariableLinkage` becomes,
+and whether it is `thread_local`. It is reported for every function
+codegen considers, before codegen decides whether to write it out, for
+every variable C++ declared that codegen writes out and for every static
+data member of a class template. The generated code is unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -9,7 +9,7 @@
+ };
+ pub use crate::ir::enum_ty::{EnumVariantCustomBehavior, EnumVariantValue};
+ pub use crate::ir::int::IntKind;
+-pub use crate::ir::var::VariableLinkage;
++pub use crate::ir::var::CppLinkage;
+ pub use cexpr::token::Kind as TokenKind;
+ pub use cexpr::token::Token;
+ use std::fmt;
+@@ -756,21 +756,24 @@
+     ) {
+     }
+ 
+-    /// Report the linkage of a variable bindgen declares as an `extern`
+-    /// static.
++    /// Report the linkage and storage of a function or a variable.
+     ///
+-    /// bindgen declares a variable the same way whatever its linkage, but only
+-    /// one with external linkage has a symbol to link against: a `static`
+-    /// variable, a non-`extern` `const` one at namespace scope or one in an
+-    /// anonymous namespace exists separately in each translation unit, if at
+-    /// all. The mangled name in a `#[link_name]` encodes the difference on some
+-    /// ABIs and not on others.
+-    fn denote_variable_linkage(
+-        &self,
+-        _id: DiscoveredItemId,
+-        _linkage: VariableLinkage,
+-    ) {
+-    }
++    /// bindgen declares a function or a variable the same way whatever its
++    /// linkage, but only one with external linkage has a symbol to link
++    /// against: a `static` one, a non-`extern` `const` variable at namespace
++    /// scope or one in an anonymous namespace exists separately in each
++    /// translation unit, if at all. A `thread_local` variable's symbol does
++    /// not name the object of the thread reading it. The mangled name in a
++    /// `#[link_name]` encodes these differences on some ABIs and not on
++    /// others.
++    ///
++    /// Called for each function codegen considers, before deciding whether to
++    /// write it out; for each variable C++ declared that codegen writes out,
++    /// whether as a constant or as a static, before it is written; and for
++    /// each static data member of a class template reported through
++    /// [`ParseCallbacks::denote_template_static_data_member`], after it is
++    /// reported.
++    fn denote_linkage(&self, _id: DiscoveredItemId, _facts: LinkageFacts) {}
+ 
+     /// Report that a variable is a static data member of a class.
+     ///
+@@ -806,22 +809,6 @@
+     ) {
+     }
+ 
+-    /// Report that a variable has thread storage duration: C++ declared it
+-    /// `thread_local`.
+-    ///
+-    /// bindgen declares such a variable as an ordinary `extern` static, but
+-    /// each thread has an object of its own, which the symbol does not name
+-    /// the way an ordinary variable's does: an `extern` static linked to it
+-    /// either fails to link or reads the wrong object. A consumer has to
+-    /// reach the variable some other way, or not at all.
+-    ///
+-    /// Called for each such variable codegen writes out, whether as a
+-    /// constant or as a static, before it is written, and for each static
+-    /// data member of a class template reported through
+-    /// [`ParseCallbacks::denote_template_static_data_member`], after it is
+-    /// reported.
+-    fn denote_thread_local_variable(&self, _id: DiscoveredItemId) {}
+-
+     /// Report a function template or variable template declared at namespace
+     /// scope outside a system header.
+     ///
+@@ -2235,4 +2222,14 @@
+     Function,
+     /// A variable template.
+     Variable,
++}
++
++/// What [`ParseCallbacks::denote_linkage`] reports.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct LinkageFacts {
++    /// The linkage C++ gave it.
++    pub linkage: CppLinkage,
++    /// Whether it is a variable with thread storage duration: C++ declared it
++    /// `thread_local`.
++    pub is_thread_local: bool,
+ }
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -893,10 +893,14 @@
+                 cb.denote_static_data_member(id, member);
+             });
+         }
+-        if self.is_thread_local() {
++        if let Some(linkage) = self.linkage() {
+             let id = DiscoveredItemId::new(item.id().as_usize());
++            let facts = crate::callbacks::LinkageFacts {
++                linkage,
++                is_thread_local: self.is_thread_local(),
++            };
+             ctx.options().for_each_callback(|cb| {
+-                cb.denote_thread_local_variable(id);
++                cb.denote_linkage(id, facts);
+             });
+         }
+ 
+@@ -1048,12 +1052,6 @@
+                     cb.denote_initialized_variable(id);
+                 });
+             }
+-            if let Some(linkage) = self.linkage() {
+-                let id = DiscoveredItemId::new(item.id().as_usize());
+-                ctx.options().for_each_callback(|cb| {
+-                    cb.denote_variable_linkage(id, linkage);
+-                });
+-            }
+ 
+             let symbol: &str = self.link_name().unwrap_or_else(|| {
+                 let link_name =
+@@ -7251,6 +7249,14 @@
+         debug_assert!(item.is_enabled_for_codegen(ctx));
+ 
+         let is_internal = matches!(self.linkage(), Linkage::Internal);
++        {
++            let id = DiscoveredItemId::new(item.id().as_usize());
++            let facts = crate::callbacks::LinkageFacts {
++                linkage: self.cpp_linkage(),
++                is_thread_local: false,
++            };
++            ctx.options().for_each_callback(|cb| cb.denote_linkage(id, facts));
++        }
+ 
+         let signature_item = ctx.resolve_item(self.signature());
+         let signature = signature_item.kind().expect_type().canonical_type(ctx);
+@@ -9887,8 +9893,14 @@
+             };
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_template_static_data_member(parent, member);
+-                if var.is_thread_local() {
+-                    cb.denote_thread_local_variable(member.id);
++                if let Some(linkage) = var.linkage() {
++                    cb.denote_linkage(
++                        member.id,
++                        crate::callbacks::LinkageFacts {
++                            linkage,
++                            is_thread_local: var.is_thread_local(),
++                        },
++                    );
+                 }
+             });
+         }
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -6,6 +6,7 @@
+ use super::item::Item;
+ use super::traversal::{EdgeKind, Trace, Tracer};
+ use super::ty::TypeKind;
++use super::var::CppLinkage;
+ use crate::callbacks::{
+     ComparisonOperator, ItemInfo, ItemKind, MemberOperator,
+     OverloadedOperator,
+@@ -865,6 +866,10 @@
+     /// The linkage of the function.
+     linkage: Linkage,
+ 
++    /// The linkage C++ gave the function, which `linkage` reduces to whether
++    /// there is a symbol to call.
++    cpp_linkage: CppLinkage,
++
+     /// The deprecation C++ marked the function with, if it marked it at all.
+     deprecation: Option<Deprecation>,
+ 
+@@ -881,6 +886,7 @@
+         signature: TypeId,
+         kind: FunctionKind,
+         linkage: Linkage,
++        cpp_linkage: CppLinkage,
+         deprecation: Option<Deprecation>,
+         autocxx: AutocxxFuncInfo,
+     ) -> Self {
+@@ -891,6 +897,7 @@
+             signature,
+             kind,
+             linkage,
++            cpp_linkage,
+             deprecation,
+             autocxx,
+         }
+@@ -926,6 +933,11 @@
+         self.linkage
+     }
+ 
++    /// The linkage C++ gave this function.
++    pub(crate) fn cpp_linkage(&self) -> CppLinkage {
++        self.cpp_linkage
++    }
++
+     /// The deprecation C++ marked this function with, if any.
+     pub(crate) fn deprecation(&self) -> Option<&Deprecation> {
+         self.deprecation.as_ref()
+@@ -1858,6 +1870,7 @@
+             sig,
+             kind,
+             linkage,
++            CppLinkage::of(&cursor),
+             cursor.deprecation(),
+             autocxx_info,
+         );
+--- a/ir/var.rs
++++ b/ir/var.rs
+@@ -30,24 +30,37 @@
+     String(Vec<u8>),
+ }
+ 
+-/// The linkage C++ gave a variable, which says whether there is a symbol for
+-/// it which code outside the translation unit can link against.
++/// The linkage C++ gave a function or a variable, which says whether there is
++/// a symbol for it which code outside the translation unit can link against.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+-pub enum VariableLinkage {
+-    /// External linkage: one object, named by one symbol, shared by every
++pub enum CppLinkage {
++    /// External linkage: one entity, named by one symbol, shared by every
+     /// translation unit which declares it.
+     External,
+     /// External linkage within an anonymous namespace: unique to each
+     /// translation unit, so there is no symbol another can link against.
+     UniqueExternal,
+-    /// Internal linkage, such as a `static` variable or a non-`extern` `const`
+-    /// one at namespace scope: each translation unit has its own object, and
+-    /// one which does not use it may emit nothing at all.
++    /// Internal linkage, such as a `static` function or variable or a
++    /// non-`extern` `const` variable at namespace scope: each translation
++    /// unit has its own, and one which does not use it may emit nothing at
++    /// all.
+     Internal,
+     /// No linkage at all.
+     None,
+ }
+ 
++impl CppLinkage {
++    /// The linkage libclang reports for `cursor`.
++    pub(crate) fn of(cursor: &crate::clang::Cursor) -> Self {
++        match cursor.linkage() {
++            clang_sys::CXLinkage_External => Self::External,
++            clang_sys::CXLinkage_UniqueExternal => Self::UniqueExternal,
++            clang_sys::CXLinkage_Internal => Self::Internal,
++            _ => Self::None,
++        }
++    }
++}
++
+ /// A `Var` is our intermediate representation of a variable.
+ #[derive(Debug)]
+ pub(crate) struct Var {
+@@ -64,7 +77,7 @@
+     /// Whether this variable is const.
+     is_const: bool,
+     /// The linkage of a variable C++ declared, as opposed to a macro.
+-    linkage: Option<VariableLinkage>,
++    linkage: Option<CppLinkage>,
+     /// Whether C++ code outside the variable's class may name it: `false` for
+     /// a `private` or `protected` static data member.
+     is_public: bool,
+@@ -81,7 +94,7 @@
+         ty: TypeId,
+         val: Option<VarType>,
+         is_const: bool,
+-        linkage: Option<VariableLinkage>,
++        linkage: Option<CppLinkage>,
+     ) -> Var {
+         assert!(!name.is_empty());
+         Var {
+@@ -128,7 +141,7 @@
+     }
+ 
+     /// The linkage C++ gave this variable, or `None` for a macro.
+-    pub(crate) fn linkage(&self) -> Option<VariableLinkage> {
++    pub(crate) fn linkage(&self) -> Option<CppLinkage> {
+         self.linkage
+     }
+ 
+@@ -409,12 +422,7 @@
+                 };
+ 
+                 let mangling = cursor_mangling(ctx, &cursor);
+-                let linkage = match cursor.linkage() {
+-                    CXLinkage_External => VariableLinkage::External,
+-                    CXLinkage_UniqueExternal => VariableLinkage::UniqueExternal,
+-                    CXLinkage_Internal => VariableLinkage::Internal,
+-                    _ => VariableLinkage::None,
+-                };
++                let linkage = CppLinkage::of(&cursor);
+                 let mut var = Var::new(
+                     name,
+                     mangling,

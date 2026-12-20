@@ -25,7 +25,7 @@ use crate::known_types::known_types;
 use crate::minisyn::{minisynize_punctuated, minisynize_vec};
 use crate::parse_callbacks::CppOriginalName;
 use crate::types::strip_bindgen_original_suffix_from_ident;
-use crate::vendored_bindgen::callbacks::VariableLinkage;
+use crate::vendored_bindgen::callbacks::CppLinkage;
 use crate::ParseCallbackResults;
 use crate::{
     conversion::ConvertErrorFromCpp,
@@ -366,7 +366,7 @@ fn this_class(
 /// `thread_local` says whether C++ declared the variable so: each thread has
 /// an object of its own, which no `extern` static can name.
 pub(super) fn analyze_static(
-    linkage: Option<VariableLinkage>,
+    linkage: Option<CppLinkage>,
     thread_local: bool,
     ty: &Type,
     display: &str,
@@ -379,7 +379,7 @@ pub(super) fn analyze_static(
     }
     if matches!(
         linkage,
-        Some(VariableLinkage::Internal | VariableLinkage::UniqueExternal)
+        Some(CppLinkage::Internal | CppLinkage::UniqueExternal)
     ) {
         return Err(ConvertErrorFromCpp::StaticDataWithInternalLinkage(
             display.to_string(),

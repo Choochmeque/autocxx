@@ -26,8 +26,9 @@ use crate::vendored_bindgen::callbacks::{
     OverriddenTemplateMember, RefQualifier, SpecialMemberKind, SpecializedArgument,
     StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
     TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
-    UngeneratedOverloadedOperator, UsingDeclarationInfo, VariableLinkage, Visibility,
+    UngeneratedOverloadedOperator, UsingDeclarationInfo, Visibility,
 };
+use crate::vendored_bindgen::callbacks::{CppLinkage, LinkageFacts};
 use crate::vendored_bindgen::callbacks::{
     IntKind, ItemInfo, ItemKind, NamespaceTemplateKind, ParseCallbacks, SourceLocation, Token,
     TokenKind,
@@ -609,7 +610,7 @@ struct NameAndParent {
 pub(crate) struct VariableFacts {
     pub(crate) is_thread_local: bool,
     pub(crate) is_initialized: bool,
-    pub(crate) linkage: Option<VariableLinkage>,
+    pub(crate) linkage: Option<CppLinkage>,
 }
 
 /// Which sort of item a name is indexed for. C++ lets a function share its
@@ -862,11 +863,11 @@ pub struct UnindexedParseCallbackResults {
     variable_names: HashMap<DiscoveredItemId, String>,
     /// The name bindgen generated each constant under.
     constant_names: HashMap<DiscoveredItemId, String>,
-    variable_linkages: HashMap<DiscoveredItemId, VariableLinkage>,
+    /// The linkage of each function and variable.
+    linkages: HashMap<DiscoveredItemId, LinkageFacts>,
     static_data_members: HashMap<DiscoveredItemId, ReportedStaticDataMember>,
     /// By the class template's id.
     template_static_data_members: HashMap<DiscoveredItemId, Vec<ReportedTemplateStaticDataMember>>,
-    thread_local_variables: HashSet<DiscoveredItemId>,
     initialized_variables: HashSet<DiscoveredItemId>,
     class_keys: HashMap<DiscoveredItemId, ClassKey>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
@@ -919,6 +920,13 @@ pub(crate) enum UsingBehindName {
 }
 
 impl UnindexedParseCallbackResults {
+    /// Whether bindgen reported the variable `id` as `thread_local`.
+    fn is_thread_local(&self, id: DiscoveredItemId) -> bool {
+        self.linkages
+            .get(&id)
+            .is_some_and(|facts| facts.is_thread_local)
+    }
+
     /// What bindgen would have reported for a mod hand-written in a test.
     /// Every name lookup starts from the root mod, so a
     /// [`Default::default()`] instance panics on the first one; nothing else
@@ -976,15 +984,15 @@ impl UnindexedParseCallbackResults {
         // A linkage (68-variable-linkage.patch) is indexed only under the name
         // 71-variable-cpp-name.patch reports for the same variable.
         let variable_linkages = self
-            .variable_linkages
+            .linkages
             .iter()
-            .filter_map(|(id, linkage)| {
+            .filter_map(|(id, facts)| {
                 Some((
                     NameAndParent {
                         parent: *self.mods_for_items.get(id)?,
                         name: self.variable_names.get(id)?.clone(),
                     },
-                    *linkage,
+                    facts.linkage,
                 ))
             })
             .collect();
@@ -999,7 +1007,7 @@ impl UnindexedParseCallbackResults {
                     .map(|member| TemplateStaticDataMember {
                         cpp_name: member.cpp_name.clone(),
                         is_const: member.is_const,
-                        is_thread_local: self.thread_local_variables.contains(&member.id),
+                        is_thread_local: self.is_thread_local(member.id),
                         ty: member.ty.clone(),
                     })
                     .collect();
@@ -1020,7 +1028,7 @@ impl UnindexedParseCallbackResults {
                         cpp_name: member.cpp_name.clone(),
                         is_public: member.is_public,
                         is_const: member.is_const,
-                        is_thread_local: self.thread_local_variables.contains(id),
+                        is_thread_local: self.is_thread_local(*id),
                     },
                 ))
             })
@@ -1035,7 +1043,14 @@ impl UnindexedParseCallbackResults {
                 })
                 .collect()
         };
-        let thread_local_variables = variables(&self.thread_local_variables);
+        let thread_local_variables = variables(
+            &self
+                .linkages
+                .iter()
+                .filter(|(_, facts)| facts.is_thread_local)
+                .map(|(id, _)| *id)
+                .collect(),
+        );
         let initialized_variables = variables(&self.initialized_variables);
         // Each variable at namespace scope by the name C++ gives it, which a
         // keyword's escape shares with no other: bindgen generates `type` and
@@ -1068,9 +1083,9 @@ impl UnindexedParseCallbackResults {
                     name: self.original_names.get(id)?.0.clone(),
                 };
                 let facts = VariableFacts {
-                    is_thread_local: self.thread_local_variables.contains(id),
+                    is_thread_local: self.is_thread_local(*id),
                     is_initialized: self.initialized_variables.contains(id),
-                    linkage: self.variable_linkages.get(id).copied(),
+                    linkage: self.linkages.get(id).map(|facts| facts.linkage),
                 };
                 Some((key, facts))
             })
@@ -1264,7 +1279,7 @@ pub struct ParseCallbackResults {
     /// [`Self::get_exception_specification`] can resolve a `noexcept(expr)`.
     exception_specifications_are_part_of_the_type: bool,
     index: HashMap<IndexKey, DiscoveredItemId>,
-    variable_linkages: HashMap<NameAndParent, VariableLinkage>,
+    variable_linkages: HashMap<NameAndParent, CppLinkage>,
     static_data_members: HashMap<NameAndParent, StaticDataMember>,
     template_static_data_members: HashMap<QualifiedName, Vec<TemplateStaticDataMember>>,
     /// The `thread_local` variables at namespace scope.
@@ -1633,7 +1648,7 @@ impl ParseCallbackResults {
     }
 
     /// The linkage C++ gave a variable bindgen declared as an `extern` static.
-    pub(crate) fn get_variable_linkage(&self, name: &QualifiedName) -> Option<VariableLinkage> {
+    pub(crate) fn get_variable_linkage(&self, name: &QualifiedName) -> Option<CppLinkage> {
         let parent = self.mod_id_by_namespace(name.get_namespace())?;
         self.variable_linkages
             .get(&NameAndParent {
@@ -2447,11 +2462,8 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         self.results.borrow_mut().class_keys.insert(id, class_key);
     }
 
-    fn denote_variable_linkage(&self, id: DiscoveredItemId, linkage: VariableLinkage) {
-        self.results
-            .borrow_mut()
-            .variable_linkages
-            .insert(id, linkage);
+    fn denote_linkage(&self, id: DiscoveredItemId, facts: LinkageFacts) {
+        self.results.borrow_mut().linkages.insert(id, facts);
     }
 
     fn denote_template_static_data_member(
@@ -2490,10 +2502,6 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 is_const: member.is_const,
             },
         );
-    }
-
-    fn denote_thread_local_variable(&self, id: DiscoveredItemId) {
-        self.results.borrow_mut().thread_local_variables.insert(id);
     }
 
     fn denote_namespace_template(&self, qualified_name: &str, kind: NamespaceTemplateKind) {
@@ -2907,11 +2915,11 @@ fn unqualified(name: &str) -> &str {
 mod tests {
     use super::{
         resolve_exception_specification, AutocxxParseCallbacks, ClassKey, ComparisonOperator,
-        ComparisonOperatorInfo, DiscoveredItem, DiscoveredItemId, ExceptionSpecification,
-        ExceptionSpecifications, Explicitness, FunctorSpecialization, ParseCallbackResults,
-        ParseCallbacks, RefQualifier, SpecialMemberKind, SpecializedArgument, StandardFunctor,
-        StandardFunctorSpecializationInfo, UnindexedParseCallbackResults, VariableLinkage,
-        Virtualness, Visibility,
+        ComparisonOperatorInfo, CppLinkage, DiscoveredItem, DiscoveredItemId,
+        ExceptionSpecification, ExceptionSpecifications, Explicitness, FunctorSpecialization,
+        LinkageFacts, ParseCallbackResults, ParseCallbacks, RefQualifier, SpecialMemberKind,
+        SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
+        UnindexedParseCallbackResults, Virtualness, Visibility,
     };
     use crate::types::{Namespace, QualifiedName};
     use std::{cell::RefCell, rc::Rc};
@@ -3115,9 +3123,9 @@ mod tests {
         );
         callbacks.denote_cpp_name(stat, Some("stat"), Some(root));
         for (id, parent, name, linkage) in [
-            (3, root, "stat", Some(VariableLinkage::External)),
-            (4, ns, "stat", Some(VariableLinkage::Internal)),
-            (5, ns, "anon", Some(VariableLinkage::UniqueExternal)),
+            (3, root, "stat", Some(CppLinkage::External)),
+            (4, ns, "stat", Some(CppLinkage::Internal)),
+            (5, ns, "anon", Some(CppLinkage::UniqueExternal)),
             (6, root, "unreported", None),
         ] {
             let id = DiscoveredItemId::new(id);
@@ -3130,15 +3138,21 @@ mod tests {
             );
             callbacks.denote_cpp_name(id, Some(name), Some(parent));
             if let Some(linkage) = linkage {
-                callbacks.denote_variable_linkage(id, linkage);
+                callbacks.denote_linkage(
+                    id,
+                    LinkageFacts {
+                        linkage,
+                        is_thread_local: false,
+                    },
+                );
             }
         }
         drop(callbacks);
         let results = Rc::try_unwrap(results).unwrap().into_inner().index(true);
         for (name, linkage) in [
-            ("stat", Some(VariableLinkage::External)),
-            ("ns::stat", Some(VariableLinkage::Internal)),
-            ("ns::anon", Some(VariableLinkage::UniqueExternal)),
+            ("stat", Some(CppLinkage::External)),
+            ("ns::stat", Some(CppLinkage::Internal)),
+            ("ns::anon", Some(CppLinkage::UniqueExternal)),
             ("unreported", None),
             ("ns::missing", None),
         ] {
