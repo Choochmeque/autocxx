@@ -30454,8 +30454,9 @@ fn test_pod_constant() {
     run_test(cxx, hdr, rs, &["BOB"], &["Bob"]);
 }
 
-/// A namespace-scope variable with internal linkage has no symbol to link
-/// against, so we must say so rather than emitting Rust which fails to link.
+/// A namespace-scope constant with internal linkage has no symbol to link
+/// against, so it is read through a getter in the generated C++ file, which
+/// has a copy of its own.
 #[test]
 fn test_pod_constant_internal_linkage() {
     let hdr = indoc! {"
@@ -30465,15 +30466,10 @@ fn test_pod_constant_internal_linkage() {
         };
         const Bob BOB = Bob { 10 };
     "};
-    let rs = quote! {};
-    run_test_expect_fail_with_error(
-        "",
-        hdr,
-        rs,
-        &["BOB"],
-        &["Bob"],
-        "StaticDataWithInternalLinkage",
-    );
+    let rs = quote! {
+        assert_eq!(unsafe { ffi::BOB() }.a, 10);
+    };
+    run_test("", hdr, rs, &["BOB"], &["Bob"]);
 }
 
 #[test]
@@ -30789,8 +30785,8 @@ fn test_non_pod_constant_of_templated_type_is_refused() {
     run_test_expect_fail_with_error(cxx, hdr, quote! {}, &["VALUES"], &[], "template arguments");
 }
 
-/// The internal-linkage story for a variable of non-POD type, which is the POD
-/// one unchanged.
+/// The internal-linkage story for a constant of non-POD type: the getter an
+/// extern one has, reading the generated file's copy.
 #[test]
 fn test_non_pod_constant_internal_linkage() {
     let hdr = indoc! {"
@@ -30802,14 +30798,12 @@ fn test_non_pod_constant_internal_linkage() {
         };
         const Bob BOB(\"hello\");
     "};
-    run_test_expect_fail_with_error(
-        "",
-        hdr,
-        quote! {},
-        &["BOB", "Bob"],
-        &[],
-        "StaticDataWithInternalLinkage",
-    );
+    let rs = quote! {
+        let bob = ffi::BOB();
+        let bob = unsafe { &*bob.as_ref().expect("a holder").get() };
+        assert_eq!(bob.get().to_str().expect("UTF-8"), "hello");
+    };
+    run_test("", hdr, rs, &["BOB", "Bob"], &[]);
 }
 
 /// A static data member of non-POD type is turned down. Its getter would have
