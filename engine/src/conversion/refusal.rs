@@ -41,6 +41,16 @@ pub enum Quiet {
     /// An item with no name a stub could go under.
     #[error("it has no name a note could go under")]
     Unnamed,
+    /// A constructor of an abstract class, which C++ cannot call.
+    #[error("its class is abstract")]
+    AbstractConstructor,
+    /// A type an `extern_cpp_type!` directive binds to a Rust type instead.
+    #[error("an extern_cpp_type! directive names a Rust type for it")]
+    ReplacedByExternCppType,
+    /// A second refusal, or a second variable, under a name already holding
+    /// one.
+    #[error("another item under its name is already noted")]
+    Duplicate,
 }
 
 /// The doc line of the stub standing in for a declaration which was not

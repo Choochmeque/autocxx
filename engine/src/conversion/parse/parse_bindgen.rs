@@ -6,7 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::conversion::refusal::Note;
+use crate::conversion::refusal::{Note, Quiet};
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
@@ -333,8 +333,11 @@ impl<'a> ParseBindgen<'a> {
                 )
             })
             .collect();
-        self.apis
-            .retain(|api| !replacements.contains_key(api.name()));
+        self.apis.remove_quietly(|api| {
+            replacements
+                .contains_key(api.name())
+                .then_some(Quiet::ReplacedByExternCppType)
+        });
         self.apis.extend(replacements.into_iter().map(|(_, v)| v));
     }
 

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::conversion::refusal::Note;
+use crate::conversion::refusal::{Note, Quiet};
 use crate::conversion::{generated_names, name_index};
 use indexmap::set::IndexSet as HashSet;
 
@@ -121,7 +121,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
         if api.discard_duplicates() {
             // This is already an IgnoredItem or something else where
             // we can silently drop it.
-            log::info!("Discarding duplicate API for {name}");
+            log::info!("Discarding duplicate API for {name}: {}", Quiet::Duplicate);
             return;
         }
 
@@ -277,13 +277,28 @@ impl<P: AnalysisPhase> ApiVec<P> {
         self.apis.is_empty()
     }
 
-    pub fn retain<F>(&mut self, f: F)
+    fn retain<F>(&mut self, f: F)
     where
         F: FnMut(&Api<P>) -> bool,
     {
         self.apis.retain(f);
         self.names.clear();
         self.names.extend(self.apis.iter().map(Api::name).cloned());
+    }
+
+    /// Removes each API for which `why` gives a reason it goes without a
+    /// note. The only way to drop an API in place, so that each such removal
+    /// is a decision with a name.
+    pub fn remove_quietly<F>(&mut self, mut why: F)
+    where
+        F: FnMut(&Api<P>) -> Option<Quiet>,
+    {
+        self.retain(|api| {
+            why(api).is_none_or(|reason| {
+                log::info!("Removing {} without a note: {reason}", api.name());
+                false
+            })
+        });
     }
 }
 
@@ -315,7 +330,7 @@ mod tests {
         VariableReach,
     };
     use crate::conversion::convert_error::ErrorContextType;
-    use crate::conversion::refusal::Note;
+    use crate::conversion::refusal::{Note, Quiet};
 
     use crate::conversion::ConvertErrorFromCpp;
     use crate::types::QualifiedName;
@@ -374,6 +389,23 @@ mod tests {
             }),
             analysis: (),
         }
+    }
+
+    /// What `remove_quietly` removes is gone, names and all, so the name is
+    /// free again; everything else stays in its order.
+    #[test]
+    fn removal_with_a_reason_frees_the_name() {
+        let mut apis = ApiVec::new();
+        apis.push(struct_api("first"));
+        apis.push(fn_api("gone"));
+        apis.push(struct_api("last"));
+        apis.remove_quietly(|api| {
+            (api.name().get_final_item() == "gone").then_some(Quiet::AbstractConstructor)
+        });
+        let kept: Vec<_> = apis.iter().map(|api| api.name().get_final_item()).collect();
+        assert_eq!(kept, ["first", "last"]);
+        apis.push(struct_api("gone"));
+        assert_eq!(apis.iter().count(), 3);
     }
 
     /// C++ lets a variable share a name with a type - `struct stat {...};
