@@ -18,6 +18,7 @@ use crate::conversion::api::{Api, ApiName, FuncToConvert, Provenance};
 use crate::conversion::apivec::ApiVec;
 use crate::conversion::convert_error::{ConvertErrorWithContext, ErrorContext};
 use crate::conversion::generated_names;
+use crate::conversion::name_index::{Entry, Kind, NameIndex, Phase, Scope};
 use crate::conversion::ConvertErrorFromCpp;
 use crate::cpp_operators::{
     is_postfix, reflected_operator_rust_name, refused_operator, stream_operator_rust_name,
@@ -119,7 +120,7 @@ pub(super) fn attach(
     operator: OverloadedOperator,
     classes: &HashSet<QualifiedName>,
     enums: &HashSet<QualifiedName>,
-    taken: &mut HashSet<QualifiedName>,
+    names: &mut NameIndex,
     lookup: Option<OperatorLookup>,
 ) -> (ApiName, Box<FuncToConvert>) {
     // A literal operator takes no class, and stays a free function whose note
@@ -159,15 +160,11 @@ pub(super) fn attach(
         };
     let class_name = QualifiedName::from_type_path(&host.class);
     let stem = generated_names::member_item(class_name.get_final_item(), &fun.ident.to_string());
-    let mut ident = stem.clone();
-    let mut suffix = 1;
-    while !taken.insert(QualifiedName::new(
-        class_name.get_namespace(),
-        make_ident(&ident),
-    )) {
-        ident = generated_names::numbered(&stem, suffix);
-        suffix += 1;
-    }
+    let ident = names.allocate(
+        &Scope::Items(class_name.get_namespace().clone()),
+        &stem,
+        Entry::generated(Kind::Method, Phase::Functions),
+    );
     let mut inputs = fun.inputs.iter().cloned();
     let this = FnArg::from(host.this);
     fun.inputs = match receiver_position {

@@ -18,6 +18,7 @@ use crate::conversion::api::{Api, ApiName, Provenance};
 use crate::conversion::apivec::ApiVec;
 use crate::conversion::convert_error::{ConvertErrorWithContext, ErrorContext};
 use crate::conversion::generated_names;
+use crate::conversion::name_index::{Entry, Kind, NameIndex, Phase, Scope};
 use crate::conversion::type_helpers::{ptr_is_mut, unwrap_const};
 use crate::conversion::ConvertErrorFromCpp;
 use crate::cpp_operators::CppOperator;
@@ -53,6 +54,7 @@ use super::{FnKind, FnPrePhase1};
 pub(super) fn attach_non_member_comparison_operators(
     apis: ApiVec<PodPhase>,
     parse_callback_results: &ParseCallbackResults,
+    names: &mut NameIndex,
 ) -> ApiVec<PodPhase> {
     let classes: HashSet<QualifiedName> = apis
         .iter()
@@ -68,7 +70,8 @@ pub(super) fn attach_non_member_comparison_operators(
             _ => None,
         })
         .collect();
-    let mut taken: HashSet<QualifiedName> = apis.iter().map(|api| api.name().clone()).collect();
+    names.forget_items();
+    names.note_items(apis.iter(), Phase::Functions);
     let mut results = ApiVec::new();
     for api in apis.into_iter() {
         let Api::Function {
@@ -105,7 +108,7 @@ pub(super) fn attach_non_member_comparison_operators(
                     .overloaded_operator_function(&name.name)
                     .map(overloaded_operators::OperatorLookup::from);
                 let (name, fun) = overloaded_operators::attach(
-                    name, fun, operator, &classes, &enums, &mut taken, lookup,
+                    name, fun, operator, &classes, &enums, names, lookup,
                 );
                 results.push(Api::Function {
                     name,
@@ -151,15 +154,11 @@ pub(super) fn attach_non_member_comparison_operators(
         };
         let stem =
             generated_names::member_item(class_name.get_final_item(), &fun.ident.to_string());
-        let mut ident = stem.clone();
-        let mut suffix = 1;
-        while !taken.insert(QualifiedName::new(
-            class_name.get_namespace(),
-            make_ident(&ident),
-        )) {
-            ident = generated_names::numbered(&stem, suffix);
-            suffix += 1;
-        }
+        let ident = names.allocate(
+            &Scope::Items(class_name.get_namespace().clone()),
+            &stem,
+            Entry::generated(Kind::Method, Phase::Functions),
+        );
         let rest = fun.inputs.iter().skip(1).cloned();
         fun.inputs = std::iter::once(FnArg::from(first.this))
             .chain(rest)

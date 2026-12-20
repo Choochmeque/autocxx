@@ -25,6 +25,7 @@ mod inner_type_traits;
 pub mod iterable_probe;
 pub mod iterables;
 mod layout_assertions;
+mod name_index;
 mod parse;
 mod std_containers;
 mod type_helpers;
@@ -33,7 +34,7 @@ mod utilities;
 pub use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::ClassKey;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
-use analysis::fun::{BuildFacts, CallbackFacts, FnAnalyzer, OverrideInheritedGrant};
+use analysis::fun::{BuildFacts, CallbackFacts, FnAnalyzer, Naming, OverrideInheritedGrant};
 pub use api::ConversionTarget;
 use autocxx_parser::{
     name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, MOVABLE,
@@ -47,6 +48,7 @@ use exception_classes::ExceptionClasses;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
+use name_index::NameIndex;
 use syn::{Item, ItemMod};
 
 use crate::layout_rules::LayoutRules;
@@ -268,6 +270,8 @@ impl<'a> BridgeConverter<'a> {
                 // variable or function of the same name hides them. This has to
                 // happen before parsing, which discards the hiding declaration.
                 let shadowed_types = find_shadowed_types(items);
+                // Every name the conversion gives out.
+                let mut names = NameIndex::default();
                 // Parse the bindgen mod.
                 let parser =
                     ParseBindgen::new(self.config, parse_callback_results, &opaque_constants);
@@ -351,8 +355,11 @@ impl<'a> BridgeConverter<'a> {
                     self.config,
                     parse_callback_results,
                 );
-                let analyzed_apis =
-                    expose_statics(analyzed_apis, &parse_observations.namespace_spellings);
+                let analyzed_apis = expose_statics(
+                    analyzed_apis,
+                    &parse_observations.namespace_spellings,
+                    &mut names,
+                );
                 Self::dump_apis("static data", &analyzed_apis);
                 let analyzed_apis = replace_hopeless_typedef_targets(self.config, analyzed_apis);
                 // What `iterable!` asked about, read now that the probe's
@@ -369,6 +376,7 @@ impl<'a> BridgeConverter<'a> {
                     self.config,
                     parse_callback_results,
                     &function_signatures,
+                    &mut names,
                 );
                 let analyzed_apis = add_assignment_operators(analyzed_apis, self.config);
                 let analyzed_apis = create_alloc_and_frees(analyzed_apis, self.config);
@@ -397,7 +405,6 @@ impl<'a> BridgeConverter<'a> {
                     unsafe_policy,
                     self.config,
                     parse_callback_results,
-                    &concrete_names,
                     BuildFacts {
                         force_wrapper_generation: codegen_options.force_wrapper_gen,
                         msvc_target: self.msvc_target,
@@ -406,7 +413,13 @@ impl<'a> BridgeConverter<'a> {
                         named_function_types,
                         pod_function_pointer_fields,
                     },
+                    Naming {
+                        concrete: &concrete_names,
+                        index: &mut names,
+                    },
                 );
+                // Nothing reads the index after this.
+                drop(names);
                 // A pure virtual method a Rust subclass cannot be given an
                 // override for leaves no subclass to generate, so that is
                 // settled before anything is made of what was analyzed.

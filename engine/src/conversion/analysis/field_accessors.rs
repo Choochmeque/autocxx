@@ -21,6 +21,7 @@ use crate::{
         },
         apivec::ApiVec,
         convert_error::{ErrorContext, UnrepresentableMember},
+        name_index::{Entry, Kind, NameIndex, Phase},
         parse::CppRefQualifier,
         parse::FunctionSignatures,
         type_helpers::{
@@ -111,6 +112,7 @@ pub fn add_field_accessors(
     config: &IncludeCppConfig,
     parse_callback_results: &ParseCallbackResults,
     function_signatures: &FunctionSignatures,
+    names: &mut NameIndex,
 ) -> ApiVec<PodPhase> {
     let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let facts = AccessorFacts {
@@ -127,8 +129,8 @@ pub fn add_field_accessors(
         function_signatures,
         parse_callback_results,
     };
-    let mut names_taken: HashSet<QualifiedName> =
-        apis.iter().map(|api| api.name().clone()).collect();
+    names.forget_items();
+    names.note_items(apis.iter(), Phase::Accessors);
     let mut accessors = ApiVec::new();
     for api in apis.iter() {
         let Api::Struct {
@@ -154,14 +156,9 @@ pub fn add_field_accessors(
             .data_members(&name.name)
             .unwrap_or_default()
         {
-            if let Some((getter, setter)) = accessor_for(
-                &name.name,
-                details,
-                analysis,
-                member,
-                &facts,
-                &mut names_taken,
-            ) {
+            if let Some((getter, setter)) =
+                accessor_for(&name.name, details, analysis, member, &facts, names)
+            {
                 accessors.push(getter);
                 if let Some(setter) = setter {
                     accessors.push(setter);
@@ -188,7 +185,7 @@ fn accessor_for(
     analysis: &PodAnalysis,
     member: &DataMember,
     facts: &AccessorFacts,
-    names_taken: &mut HashSet<QualifiedName>,
+    names: &mut NameIndex,
 ) -> Option<(Api<PodPhase>, Option<Api<PodPhase>>)> {
     if !member.is_public || member.is_bitfield {
         return None;
@@ -217,8 +214,7 @@ fn accessor_for(
             let qn = QualifiedName::from_type_path(path);
             qn.is_in_anonymous_namespace().then_some(qn)
         })?;
-        let api_name = first_free_name(self_ty, name, ACCESSOR_ROLE, names_taken);
-        names_taken.insert(api_name.clone());
+        let api_name = allocate_accessor_item(self_ty, name, ACCESSOR_ROLE, names);
         return Some((
             refusal(
                 self_ty,
@@ -229,8 +225,7 @@ fn accessor_for(
             None,
         ));
     };
-    let api_name = first_free_name(self_ty, name, ACCESSOR_ROLE, names_taken);
-    names_taken.insert(api_name.clone());
+    let api_name = allocate_accessor_item(self_ty, name, ACCESSOR_ROLE, names);
     if facts.function_signatures.is_data_member_pointer_field(
         self_ty.get_namespace(),
         self_ty.get_final_item(),
@@ -249,7 +244,7 @@ fn accessor_for(
     Some(match member_shape(field, field_info, &facts.types) {
         Ok(shape) => {
             let setter = setter_type(field, field_info, member, &shape, &facts.types)
-                .map(|ty| setter_for(self_ty, name, cpp_name, &ty, facts, names_taken));
+                .map(|ty| setter_for(self_ty, name, cpp_name, &ty, facts, names));
             let mut doc_attrs = accessor_doc(cpp_name);
             if let Some(Err(clash)) = &setter {
                 doc_attrs.push(withheld_setter_doc(self_ty, clash));
@@ -353,14 +348,13 @@ fn setter_for(
     cpp_name: &str,
     ty: &Type,
     facts: &AccessorFacts,
-    names_taken: &mut HashSet<QualifiedName>,
+    names: &mut NameIndex,
 ) -> Result<Api<PodPhase>, SetterClash> {
     let setter_name = generated_names::field_setter(cpp_name);
     if let Some(clash) = setter_name_clash(self_ty, &setter_name, facts.parse_callback_results) {
         return Err(clash);
     }
-    let api_name = first_free_name(self_ty, name, SETTER_ROLE, names_taken);
-    names_taken.insert(api_name.clone());
+    let api_name = allocate_accessor_item(self_ty, name, SETTER_ROLE, names);
     Ok(setter(self_ty, &api_name, ty, cpp_name))
 }
 
@@ -766,26 +760,20 @@ fn member_shape(
     }
 }
 
-/// A name for the API carrying one of a member's accessors, in `role`, which
+/// The key of the API carrying one of a member's accessors, in `role`, which
 /// nothing else has taken.
-fn first_free_name(
+fn allocate_accessor_item(
     self_ty: &QualifiedName,
     field_name: &str,
     role: &str,
-    names_taken: &HashSet<QualifiedName>,
+    names: &mut NameIndex,
 ) -> QualifiedName {
     let stem = generated_names::companion(
         &generated_names::member_item(self_ty.get_final_item(), field_name),
         role,
     );
-    let ns = self_ty.get_namespace();
-    let mut candidate = QualifiedName::new(ns, make_ident(&stem));
-    let mut n = 1;
-    while names_taken.contains(&candidate) {
-        candidate = QualifiedName::new(ns, make_ident(generated_names::numbered(&stem, n)));
-        n += 1;
-    }
-    candidate
+    let entry = Entry::generated(Kind::Accessor, Phase::Accessors);
+    names.allocate_item(self_ty.get_namespace(), &stem, entry)
 }
 
 fn accessor_doc(cpp_name: &str) -> Vec<Attribute> {

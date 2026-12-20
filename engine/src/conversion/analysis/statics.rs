@@ -21,6 +21,7 @@ use crate::{
         codegen_cpp::type_to_cpp::CppNameMap,
         convert_error::ErrorContext,
         error_reporter::convert_item_apis,
+        name_index::{Entry, Kind, NameIndex, Phase},
         parse::CppRefQualifier,
         parse::{FunctionSignatures, ParamSignature, Passing},
         type_helpers::{find_in_paths, strip_const_markers},
@@ -69,6 +70,7 @@ use crate::vendored_bindgen::callbacks::{ExceptionSpecification, MethodKind as C
 pub fn expose_statics(
     apis: ApiVec<PodPhase>,
     namespace_spellings: &NamespaceSpellings,
+    names: &mut NameIndex,
 ) -> ApiVec<PodPhase> {
     let representable = representable_static_types(&apis);
     let name_map =
@@ -94,8 +96,8 @@ pub fn expose_statics(
             _ => None,
         })
         .collect();
-    let mut names_taken: HashSet<QualifiedName> =
-        apis.iter().map(|api| api.name().clone()).collect();
+    names.forget_items();
+    names.note_items(apis.iter(), Phase::Statics);
     let holdable = holdable_static_types(&apis);
     let member_types = MemberTypes {
         representable: &representable,
@@ -112,7 +114,7 @@ pub fn expose_statics(
         name_map: &name_map,
         holdable: &holdable,
         holders: &mut existing,
-        names_taken: &mut names_taken,
+        names,
         new_holders: &mut new_holders,
     };
     let mut results = ApiVec::new();
@@ -208,7 +210,7 @@ struct Holders<'a> {
     name_map: &'a CppNameMap,
     holdable: &'a HashSet<QualifiedName>,
     holders: &'a mut HashMap<String, Option<QualifiedName>>,
-    names_taken: &'a mut HashSet<QualifiedName>,
+    names: &'a mut NameIndex,
     new_holders: &'a mut ApiVec<PodPhase>,
 }
 
@@ -232,7 +234,7 @@ impl Holders<'_> {
             cpp_ty,
             self.name_map,
             self.holders,
-            self.names_taken,
+            self.names,
             self.new_holders,
         )
     }
@@ -461,7 +463,7 @@ fn holder_for(
     cpp_ty: &QualifiedName,
     name_map: &CppNameMap,
     holders: &mut HashMap<String, Option<QualifiedName>>,
-    names_taken: &mut HashSet<QualifiedName>,
+    names: &mut NameIndex,
     new_holders: &mut ApiVec<PodPhase>,
 ) -> Result<QualifiedName, ConvertErrorFromCpp> {
     let payload = cpp_ty.to_type_path();
@@ -480,16 +482,11 @@ fn holder_for(
             .ok_or_else(|| ConvertErrorFromCpp::StaticDataHolderAlreadyTaken(cpp_ty.clone()));
     }
     let stem = generated_names::concrete_type(&cpp_definition);
-    let mut name = QualifiedName::new(&Namespace::new(), make_ident(&stem));
-    let mut n = 1;
-    while names_taken.contains(&name) {
-        name = QualifiedName::new(
-            &Namespace::new(),
-            make_ident(generated_names::numbered(&stem, n)),
-        );
-        n += 1;
-    }
-    names_taken.insert(name.clone());
+    let name = names.allocate_item(
+        &Namespace::new(),
+        &stem,
+        Entry::generated(Kind::Holder, Phase::Statics),
+    );
     holders.insert(cpp_definition.clone(), Some(name.clone()));
     new_holders.push(Api::ConcreteType {
         name: ApiName::new_from_qualified_name(name.clone()),

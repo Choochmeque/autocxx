@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::conversion::generated_names;
+use crate::conversion::{generated_names, name_index};
 use indexmap::set::IndexSet as HashSet;
 
 use crate::{
@@ -223,19 +223,11 @@ impl<P: AnalysisPhase> ApiVec<P> {
 
     /// The first name in this family which nothing has claimed.
     fn first_free_name(&self, base: &QualifiedName) -> QualifiedName {
-        if !self.already_contains(base) {
-            return base.clone();
-        }
-        for counter in 1.. {
-            let candidate = QualifiedName::new(
-                base.get_namespace(),
-                make_ident(generated_names::numbered(base.get_final_item(), counter)),
-            );
-            if !self.already_contains(&candidate) {
-                return candidate;
-            }
-        }
-        unreachable!("an unbounded sequence of candidate names cannot run out")
+        let ns = base.get_namespace();
+        let (name, _) = name_index::first_free(base.get_final_item(), 0, |candidate| {
+            self.already_contains(&QualifiedName::new(ns, make_ident(candidate)))
+        });
+        QualifiedName::new(ns, make_ident(name))
     }
 
     /// Whether we already hold, under this name, a type which C++ can still
