@@ -306,11 +306,15 @@ impl<'a> BridgeConverter<'a> {
                 // happen before parsing, which discards the hiding declaration.
                 // A global type named like one of cxx's own vector elements
                 // is spelled through its alias too, so that its vector's
-                // symbols are not cxx's.
+                // symbols are not cxx's, and so is a global class named like
+                // the prelude's function templates, which hide it as a
+                // function does.
                 let mut shadowed_types = find_shadowed_types(items);
                 shadowed_types.extend(
                     CXX_OWN_VECTOR_ELEMENTS
                         .iter()
+                        .copied()
+                        .chain(codegen_cpp::overloadable_prelude_globals())
                         .map(|name| QualifiedName::new(&Namespace::new(), make_ident(name))),
                 );
                 // Parse the bindgen mod.
