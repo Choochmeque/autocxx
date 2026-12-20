@@ -2268,6 +2268,13 @@ impl<'a> FnAnalyzer<'a> {
                 .or(analysis.passes_specialization_by_rvalue_reference.as_ref()),
             fun,
         )
+        .or_else(|| {
+            analysis
+                .deps
+                .iter()
+                .find(|dep| self.parse_callback_results.has_internal_linkage(dep))
+                .map(|dep| ConvertErrorFromCpp::OverrideNamesInternalType(dep.clone()))
+        })
         .or_else(|| self.wrapped_smart_pointer_rvalue_refusal(analysis))
         .or_else(|| {
             analysis
