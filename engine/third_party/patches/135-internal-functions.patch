@@ -1,0 +1,30 @@
+Subject: Write out functions with internal linkage
+
+A function with internal linkage, `static` at namespace scope or declared
+in an anonymous namespace, has no symbol outside the translation unit
+which defines it, so bindgen writes nothing for one unless it wraps
+static functions itself. A consumer which calls such a function through
+its own wrapper, in a file including the header, needs bindgen's
+declaration of it as of any other function.
+
+Write internal functions out as external ones are. `wrap_static_fns`
+keeps its own handling. The linkage reported through `denote_linkage`
+tells a consumer which functions have no symbol to link against.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -7264,13 +7264,7 @@
+             panic!("Signature kind is not a Function: {signature:?}")
+         };
+ 
+-        if is_internal {
+-            if !ctx.options().wrap_static_fns {
+-                // We cannot do anything with internal functions if we are not wrapping them so
+-                // just avoid generating anything for them.
+-                return None;
+-            }
+-
++        if is_internal && ctx.options().wrap_static_fns {
+             if signature.is_variadic() {
+                 // We cannot generate wrappers for variadic static functions so we avoid
+                 // generating any code for them.
