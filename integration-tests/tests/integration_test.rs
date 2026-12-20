@@ -49106,6 +49106,38 @@ fn test_extern_rust_fn_name_is_not_reused_for_a_type() {
     do_run_test_manual("", hdr, rs, None, None).unwrap();
 }
 
+/// An `extern_rust_function` taking and returning Rust's `String`, which
+/// autocxx records by its full path.
+#[test]
+fn test_extern_rust_fn_string() {
+    let cpp = indoc! {"
+        rust::String shout_it(rust::String s) {
+            return shout(std::move(s));
+        }
+    "};
+    let hdr = indoc! {"
+        #include <cxx.h>
+        #include <utility>
+        rust::String shout_it(rust::String s);
+    "};
+    run_test_ex(
+        cpp,
+        hdr,
+        quote! {
+            assert_eq!(ffi::shout_it("hi".to_string()), "HI");
+        },
+        directives_from_lists(&["shout_it"], &[], None),
+        Some(Box::new(EnableAutodiscover)),
+        None,
+        Some(quote! {
+            #[autocxx::extern_rust::extern_rust_function]
+            pub fn shout(s: String) -> String {
+                s.to_uppercase()
+            }
+        }),
+    );
+}
+
 /// An `extern_rust_function` taking `&mut` a Rust type. C++ receives a
 /// `RustType&` and hands it straight back to Rust, so the increment has to
 /// land on the caller's own object. This is the mutable counterpart to
@@ -58315,7 +58347,7 @@ fn test_issue_1097() {
     impl CodeCheckerFns for NoBindingsForStr {
         fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
             let text = quote::quote!(#rs).to_string();
-            if text.contains("impl Drop for str") {
+            if text.contains("impl :: core :: ops :: Drop for str") {
                 return Err(TestError::RsCodeExaminationFail(
                     "generated a Drop impl for Rust's str".into(),
                 ));
@@ -71021,8 +71053,8 @@ fn test_trivially_destructible_pod_has_no_drop_impl() {
         directives_from_lists(&[], &["fx_Inner", "fx_Outer"], None),
         None,
         Some(make_string_absence_finder(vec![
-            "impl Drop for output :: fx_Outer".to_string(),
-            "impl Drop for output :: fx_Inner".to_string(),
+            "impl :: core :: ops :: Drop for output :: fx_Outer".to_string(),
+            "impl :: core :: ops :: Drop for output :: fx_Inner".to_string(),
         ])),
         None,
     );
@@ -71047,7 +71079,7 @@ fn test_pod_whose_field_has_a_destructor_keeps_drop_impl() {
         fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
             if quote::quote!(#rs)
                 .to_string()
-                .contains("impl Drop for output :: fx_HoldsNoisy")
+                .contains("impl :: core :: ops :: Drop for output :: fx_HoldsNoisy")
             {
                 Ok(())
             } else {
@@ -71169,7 +71201,7 @@ fn test_trivially_destructible_non_pod_keeps_drop_impl() {
         directives_from_lists(&["fx_Plain"], &[], None),
         None,
         Some(make_string_finder(vec![
-            "impl Drop for output :: fx_Plain".to_string()
+            "impl :: core :: ops :: Drop for output :: fx_Plain".to_string(),
         ])),
         None,
     );
