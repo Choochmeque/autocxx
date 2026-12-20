@@ -259,3 +259,78 @@ fn test_generate_of_unreported_declaration_names_the_kinds() {
         ],
     );
 }
+
+/// The stub for a nested type names the C++ type it stands for, which is not
+/// the flattened name the stub goes under.
+#[test]
+fn test_nested_type_note_names_the_cpp_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct rn_Outer {
+            struct Abstract {
+                virtual ~Abstract() {}
+                virtual uint32_t get() const = 0;
+            };
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate_all!() },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            " C++: `rn_Outer::Abstract`, noted as `rn_Outer_Abstract`.".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// The stub for a refused overload, numbered after the first, names the C++
+/// function it stands for.
+#[test]
+fn test_numbered_overload_note_names_the_cpp_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rn_ns {
+            inline uint32_t rn_over(uint32_t x) { return x; }
+            inline void rn_over(volatile uint32_t** p) { (void)p; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::rn_ns::rn_over(2), 2);
+        },
+        quote! { generate_ns!("rn_ns") },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            " C++: `rn_ns::rn_over`, noted as `rn_over1`.".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A stub under the C++ name itself carries no second line. The standard
+/// library's own overloaded internals are numbered and carry one, so the
+/// check names the stub.
+#[test]
+fn test_note_under_the_cpp_name_adds_nothing() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline void rn_take(volatile uint32_t** p) { (void)p; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate_all!() },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec!["autocxx bindings couldn't be generated".to_string()]),
+            make_string_absence_finder(vec![" C++: `rn_take".to_string()]),
+        ])),
+        None,
+    );
+}
