@@ -357,7 +357,9 @@ fn this_class(
 /// in the generated C++ file, which includes the header and so reads that
 /// file's copy; see google/autocxx#93. A mutable one is turned down, as
 /// writes through that copy would be seen by no other file. A `thread_local`
-/// variable has an object for each thread, which no `extern` static can name.
+/// variable has an object for each thread, which no `extern` static can name;
+/// an accessor in the generated file hands back a pointer to the calling
+/// thread's.
 /// `linkage` is what bindgen reported; `None` if it reported nothing.
 ///
 /// Beyond that, the variable's type must be one which our own output mod
@@ -390,11 +392,6 @@ pub(super) fn analyze_static(
             display.to_string(),
         ));
     }
-    if facts.thread_local {
-        return Err(ConvertErrorFromCpp::ThreadLocalVariable(
-            display.to_string(),
-        ));
-    }
     let internal = matches!(
         linkage,
         Some(CppLinkage::Internal | CppLinkage::UniqueExternal)
@@ -404,7 +401,13 @@ pub(super) fn analyze_static(
             display.to_string(),
         ));
     }
-    let reach = if internal {
+    let reach = if facts.thread_local {
+        VariableReach::PerThread {
+            ty: Box::new(ty.clone().into()),
+            mutable: facts.mutable,
+            internal,
+        }
+    } else if internal {
         VariableReach::FileCopy {
             ty: Box::new(ty.clone().into()),
         }

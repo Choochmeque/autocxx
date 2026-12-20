@@ -169,10 +169,26 @@ undefined behaviour, and so is reading one whose value C++ changes through a
 `mutable` member of an otherwise `const` object - legal C++, but not something
 you can expose this way. Use a getter function for anything C++ writes to.
 
-A `thread_local` variable is not bound: every thread has an object of its own,
-which `autocxx` cannot name the way it names a variable. Write a C++ function
-which reads it, or which returns a pointer to the calling thread's object, and
-bind that.
+A `thread_local` variable has an object for each thread, which no symbol
+Rust links against can name. It appears as a function of its own name which
+returns a raw pointer to the calling thread's object: `*const T` where C++
+declared it `const`, `*mut T` otherwise. The pointer is valid on the calling
+thread until that thread exits, and reading or writing through it is
+`unsafe`. Only the thread which asked for the pointer may use it: a raw
+pointer is neither `Send` nor `Sync`, which stops it moving to another
+thread as a pointer but not as an address. Another thread calls the function
+for its own. A `thread_local` function pointer is read and written as any
+other variable of function pointer type is, on the calling thread's object.
+
+```rust,ignore
+let mine: *mut i32 = ffi::tl_count();
+unsafe { *mine = 10 };
+let theirs = std::thread::spawn(|| unsafe { *ffi::tl_count() }).join();
+```
+
+A `static thread_local` constant is read the same way, through the generated
+file's copy; one C++ may write is not bound, as no variable with internal
+linkage C++ may write is.
 
 ### Static data members
 
@@ -190,6 +206,8 @@ class in `generate!` or `generate_pod!` is enough.
 * A member of a scalar, enumeration or pointer type which C++ may assign also
   has `set_counter(value)`. A POD class member has no setter, since assigning
   one calls an operator which may be deleted.
+* A `thread_local` member's function returns a pointer to the calling
+  thread's object, as a `thread_local` variable's does.
 * Copying or assigning a member C++ may write is `unsafe`, since C++ may be
   writing it on another thread. Copying a POD class member is `unsafe` even
   where it is `const`, as C++ may write a `mutable` member of it. Copying a
@@ -233,9 +251,8 @@ fn main() {
 ```
 
 A member C++ code outside the class may not name - `private` or `protected` -
-is left out. One `autocxx` cannot bind - an array, a reference, a `volatile` or
-`thread_local` member, or one whose type has no Rust counterpart - is listed on
-the class with the reason.
+is left out. One `autocxx` cannot bind - an array, a reference, a `volatile` member, or one
+whose type has no Rust counterpart - is listed on the class with the reason.
 
 A member named after a Rust keyword takes the name with an underscore
 appended, as a method does: `static const int type` is `ffi::Anna::type_`.

@@ -121,6 +121,27 @@ pub fn expose_statics(
         let (name, cpp_ty) = match api {
             Api::Static {
                 name,
+                name_is_cpp_name,
+                member,
+                reach:
+                    VariableReach::PerThread {
+                        ty,
+                        mutable,
+                        internal,
+                    },
+                ..
+            } => {
+                let accessor =
+                    per_thread_accessor(name, member.as_deref(), &ty, mutable, name_is_cpp_name)?;
+                let accessor = if internal {
+                    reading_internal(accessor)
+                } else {
+                    accessor
+                };
+                return Ok(Box::new(std::iter::once(accessor)));
+            }
+            Api::Static {
+                name,
                 cpp_ty,
                 member: Some(member),
                 ..
@@ -397,6 +418,63 @@ fn file_copy_getter(
     }))
 }
 
+/// The accessor of a `thread_local` variable or static data member, which
+/// returns a pointer to the calling thread's object: `*const` where C++ may
+/// not write it. Nothing about the pointer may cross threads, and a raw
+/// pointer is neither `Send` nor `Sync`.
+fn per_thread_accessor(
+    name: ApiName,
+    member: Option<&StaticMember>,
+    ty: &crate::minisyn::Type,
+    mutable: bool,
+    name_is_cpp_name: bool,
+) -> Result<Api<PodPhase>, ConvertErrorFromCpp> {
+    let variable = match member {
+        Some(member) => CppVariable::Member {
+            class: member.class.clone(),
+            name: member.cpp_name.clone(),
+        },
+        None if name_is_cpp_name => CppVariable::Namespaced(name.name.clone()),
+        None => return Err(ConvertErrorFromCpp::StaticDataWithUnknownCppName(name.name)),
+    };
+    let ty = strip_const_markers(ty);
+    let output: syn::ReturnType = if mutable {
+        parse_quote! { -> *mut #ty }
+    } else {
+        parse_quote! { -> *const #ty }
+    };
+    let doc = format!(
+        "Returns a pointer to the calling thread's object of the C++ \
+         `thread_local` variable `{}`. It is valid on the calling thread until \
+         that thread exits.",
+        variable.to_cpp_name_for_diagnostics()
+    );
+    let fun = variable_accessor(
+        name.name.get_final_ident(),
+        &doc,
+        parse_quote! {},
+        output,
+        CppFunctionBody::VariableAddress(variable),
+        Vec::new(),
+        None,
+    );
+    let (fun, name) = match member {
+        Some(member) => (
+            fun.member_of(&member.class),
+            ApiName::new_from_qualified_name_and_cpp_name(
+                name.name,
+                Some(CppOriginalName::from_data_member_name(&member.rust_name)),
+            ),
+        ),
+        None => (fun, name),
+    };
+    Ok(Api::Function {
+        fun: Box::new(fun),
+        name,
+        analysis: (),
+    })
+}
+
 /// `getter`, recorded as naming a variable with internal linkage, so that its
 /// C++ is `static` as the variable is.
 fn reading_internal<P: crate::conversion::api::AnalysisPhase>(getter: Api<P>) -> Api<P> {
@@ -650,7 +728,7 @@ fn holder_getter(
 /// `unsafe` setter `set_<name>` taking one as a parameter's `_fn` entry point
 /// does. Reading a variable C++ may write is `unsafe` too, as reading any
 /// other pointer variable is: nothing orders it against a write on another
-/// thread.
+/// thread. Of a `thread_local` variable, both reach the calling thread's.
 pub fn function_pointer_variables(
     apis: ApiVec<NullPhase>,
     signatures: &FunctionSignatures,
@@ -703,8 +781,12 @@ pub fn function_pointer_variables(
         };
         for accessor in accessors {
             results.push(match reach {
-                VariableReach::FileCopy { .. } => reading_internal(accessor),
-                _ => accessor,
+                VariableReach::FileCopy { .. }
+                | VariableReach::PerThread { internal: true, .. } => reading_internal(accessor),
+                VariableReach::Symbol
+                | VariableReach::PerThread {
+                    internal: false, ..
+                } => accessor,
             });
         }
     }

@@ -31374,7 +31374,7 @@ fn test_static_members_without_accessors_are_documented() {
         None,
         Some(make_string_finder(vec![
             "Anna::table is an array".to_string(),
-            "Anna::per_thread is `thread_local`".to_string(),
+            "`thread_local` variable `Anna::per_thread`".to_string(),
             "Anna::alias is a reference".to_string(),
             "fn flag (_uhoh".to_string(),
             "fn values (_uhoh".to_string(),
@@ -31927,7 +31927,7 @@ fn test_static_members_of_an_instantiation_without_accessors_are_documented() {
             make_string_finder(vec![
                 "static data member HolderInt::zero belongs to a class template".to_string(),
                 "static data member HolderInt::last belongs to a class template".to_string(),
-                "HolderInt::per_thread is `thread_local`".to_string(),
+                "fn per_thread".to_string(),
                 "`HolderInt` already has a member called `set_total`".to_string(),
                 "`HolderInt` already has a member called `set_level`".to_string(),
                 "HolderInt::hook belongs to a class template and its type has a function pointer"

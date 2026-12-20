@@ -1539,6 +1539,9 @@ pub enum CppFunctionBody {
     /// The body of the setter synthesized for a variable which C++ may write;
     /// see `analysis::statics`.
     VariableWrite(CppVariable),
+    /// The address of the calling thread's object of a `thread_local`
+    /// variable; see `analysis::statics`.
+    VariableAddress(CppVariable),
     /// A function value type's `from_function_pointer`, whose argument, cast
     /// to the function pointer type, is what the `std::function` is built
     /// from.
