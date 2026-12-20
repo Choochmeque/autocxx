@@ -128,6 +128,13 @@ A virtual method declared `final` is left to C++, since C++ lets no subclass
 override it. A superclass declared `final`, or whose destructor is, refuses the
 `subclass!` directive.
 
+A subclass `MyObserver` of `Observer` brings the names `MyObserverCpp`,
+`MyObserverHolder` and `MyObserver_remove_ownership` into the root namespace,
+and `Observer_methods` and `Observer_supers` into the superclass's. Your code
+and the `#[subclass]` attribute spell them, so where the header already
+declares something under one of them the `subclass!` directive is refused,
+naming the clash. Name the subclass otherwise.
+
 ### Overriding inherited virtual methods
 
 To override a virtual method the superclass inherits with an implementation,

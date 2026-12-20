@@ -1792,13 +1792,22 @@ impl<'a> RsCodeGenerator<'a> {
                 output_mod_items: vec![Self::generate_bindgen_use_stmt(&name)],
                 ..Default::default()
             },
-            Api::Typedef { .. } => RsCodegenResult {
-                output_mod_items: vec![concrete_typedefs.get(&name).map_or_else(
+            Api::Typedef { name: api_name, .. } => {
+                let mut item = concrete_typedefs.get(&name).map_or_else(
                     || Self::generate_bindgen_use_stmt(&name),
                     |target| Self::generate_concrete_typedef(&name, target),
-                )],
-                ..Default::default()
-            },
+                );
+                if let (Item::Use(use_item), Some(note)) = (
+                    &mut item,
+                    crate::conversion::parse::flattened_name_note(&api_name),
+                ) {
+                    use_item.attrs.push(note);
+                }
+                RsCodegenResult {
+                    output_mod_items: vec![item],
+                    ..Default::default()
+                }
+            }
             Api::Static { .. } => RsCodegenResult {
                 output_mod_items: vec![Self::generate_static_use_stmt(&name)],
                 ..Default::default()
@@ -2028,6 +2037,17 @@ impl<'a> RsCodeGenerator<'a> {
                 // refused during analysis. See
                 // `ConvertErrorFromCpp::InstantiationOnIncompleteType`.
                 let mut doc_attrs = Vec::new();
+                if !is_named_by_directive(&name, self.config)
+                    && generated_names::concrete_type_is_renamed(
+                        name.get_final_item(),
+                        &cpp_definition,
+                    )
+                {
+                    doc_attrs.extend(make_doc_attrs(&format!(
+                        " C++: `{cpp_definition}`, named otherwise because another item holds `{}`.",
+                        generated_names::concrete_type(&cpp_definition)
+                    )));
+                }
                 if generated_names::concrete_type_is_hashed_for_length(&cpp_definition) {
                     doc_attrs.extend(make_doc_attrs(&format!(
                         "The C++ type `{cpp_definition}`, named by a hash of that spelling \

@@ -125,6 +125,8 @@ inline int sample_celsius() { return sample().celsius; }
 There is support for generating bindings of nested types, with some
 restrictions. Currently the C++ type `A::B` will be given the Rust name
 `A_B` in the same module as its enclosing namespace.
+Where that namespace also declares a type `A_B`, that one keeps the name
+and the nested type is numbered, `A_B1`, saying why in its documentation.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -171,10 +173,19 @@ constructor is `ffi::Range_::new()` and a method `size_()` is called as
 `size_()`.
 
 A C++ name which is a Rust keyword gets a trailing underscore instead, so a
-method `type()` is called as `type_()`. Where a class also has a member C++
-really calls `type_`, the keyword keeps `type_` and the other is numbered,
-`type_1`, whichever of the two the header declares first. Between two free
-functions so named, the one the header declares first keeps `type_`.
+method `type()` is called as `type_()`. Where a member, a free function or a
+variable C++ really calls `type_` sits beside it, that one keeps `type_`
+whichever of the two the header declares first. The keyword's takes the next
+free numbered name, `type_1`, or one after every overload of `type_` where
+there are several. A directive may name such an item as C++ does:
+`generate!("type")` reaches the item C++ calls `type` whatever Rust calls it.
+
+A variable, constant or function numbered away from the name it asked for
+says why in its documentation, beside its C++ name, and so do a data member's
+accessor numbered away from a method's name, a type made for a template
+instantiation named otherwise because a class holds its name, and the note
+left for a function hidden by a type. Overloads say which overload they are
+instead.
 
 Where two overloads of a member ending in an underscore take the same number
 of arguments, the first one the header declares is numbered after the others: `bar_(uint32_t)`, `bar_(uint64_t)` and `bar_(uint16_t)` are

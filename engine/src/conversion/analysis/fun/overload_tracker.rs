@@ -187,7 +187,13 @@ impl OverloadTracker {
             return (found_name, None);
         }
         let because = if this_offset == 0 {
-            Because::Taken
+            if names.entry(scope, &found_name).is_some_and(|holder| {
+                holder.is_spelled_as_requested() && holder.origin > entry.origin
+            }) {
+                Because::Outranked
+            } else {
+                Because::Taken
+            }
         } else {
             Because::Overload {
                 ordinal: declaration_ordinal,

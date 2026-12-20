@@ -5398,14 +5398,28 @@ impl<'a> FnAnalyzer<'a> {
                 fun.ref_qualifier,
                 base_cpp_spelling,
             ),
-            (None, _) => rename_doc(
-                &rust_name,
-                documented_name,
-                &fun.provenance,
-                &kind,
-                overload_index,
-                overload.as_deref(),
-            ),
+            (None, _) => {
+                let scope = match &kind {
+                    FnKind::Method { impl_for, .. } => Some(Scope::Members(
+                        ns.clone(),
+                        impl_for.get_final_item().to_string(),
+                    )),
+                    FnKind::Function => Some(Scope::Values(ns.clone())),
+                    FnKind::TraitMethod { .. } => None,
+                };
+                let index_note = scope
+                    .and_then(|scope| self.names.entry(&scope, &rust_name))
+                    .and_then(Entry::rename_note);
+                rename_doc(
+                    &rust_name,
+                    documented_name,
+                    &fun.provenance,
+                    &kind,
+                    overload_index,
+                    overload.as_deref(),
+                    index_note,
+                )
+            }
         };
 
         // Whether this is C++'s `operator=`, which three of the ignore
@@ -7777,6 +7791,9 @@ impl<'a> FnAnalyzer<'a> {
             &stem,
             Entry::generated(Kind::Holder, Phase::Functions),
         );
+        // Never numbered, so it needs no note: C++ names of this form are
+        // refused, and nothing else autocxx names takes the form.
+        debug_assert_eq!(holder, stem, "a closure holder's name was taken");
         self.closure_holders.insert(key.to_string(), holder.clone());
         holder
     }
@@ -11032,7 +11049,8 @@ fn conversion_doc(
 /// method. An ordinal of 0 means no earlier declaration shares the C++ name at
 /// all: the requested Rust name was taken by something else, as `type`'s
 /// keyword rename `type_` is by a genuine `type_`, and calling that an
-/// overload would number a set of one - so only the name is said.
+/// overload would number a set of one - so the name is said with
+/// `index_note`, the name index's reason, where it has one.
 fn rename_doc(
     rust_name: &str,
     cpp_original_name: Option<&CppOriginalName>,
@@ -11040,10 +11058,15 @@ fn rename_doc(
     kind: &FnKind,
     overload_index: Option<usize>,
     overload: Option<&str>,
+    index_note: Option<String>,
 ) -> Vec<Attribute> {
     if !matches!(provenance, Provenance::Bindgen) {
-        // autocxx synthesized this; there is no C++ declaration to point at.
-        return Vec::new();
+        // autocxx synthesized this; there is no C++ declaration to point at,
+        // only the index's reason where the name it asked for was taken.
+        return index_note
+            .map(|note| parse_quote! { #[doc = #note] })
+            .into_iter()
+            .collect();
     }
     let Some(cpp_name) = cpp_original_name.map(CppOriginalName::for_validation) else {
         return Vec::new();
@@ -11102,7 +11125,7 @@ fn rename_doc(
         // Renamed although no earlier declaration shares the C++ name: the
         // requested Rust name was taken by something else. Nothing to number.
         (Some(0), true) => format!(" C++: a constructor of `{cpp_name}`."),
-        (Some(0), false) => format!(" C++: `{cpp_name}`."),
+        (Some(0), false) => index_note.unwrap_or_else(|| format!(" C++: `{cpp_name}`.")),
         // A lone constructor is the only one a reader could mean.
         (None, true) => return Vec::new(),
         (None, false) if rust_name != cpp_name => format!(" C++: `{cpp_name}`."),

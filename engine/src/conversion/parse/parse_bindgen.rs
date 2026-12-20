@@ -77,6 +77,24 @@ fn api_name(ns: &Namespace, id: Ident, callback_results: &ParseCallbackResults) 
     ApiName::new_from_qualified_name_and_cpp_name(qn, cpp_name)
 }
 
+/// The doc line for a nested type bindgen numbered because another type of
+/// its namespace has the name its classes' names joined to its own make,
+/// `A_B1` for `A::B` beside a class `A_B`.
+pub(crate) fn flattened_name_note(name: &ApiName) -> Option<syn::Attribute> {
+    let cpp_name = name.cpp_name_if_present()?.for_validation();
+    let flattened = cpp_name.replace("::", "_");
+    let numbered = name
+        .name
+        .get_final_item()
+        .strip_prefix(&flattened)
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
+    if !cpp_name.contains("::") || !numbered {
+        return None;
+    }
+    let note = format!(" C++: `{cpp_name}`, numbered because another type is `{flattened}`.");
+    Some(syn::parse_quote! { #[doc = #note] })
+}
+
 pub fn api_name_qualified(
     ns: &Namespace,
     id: Ident,
@@ -577,10 +595,12 @@ impl<'a> ParseBindgen<'a> {
                 } else {
                     let has_rvalue_reference_fields = Self::spot_rvalue_reference_fields(&s.fields);
                     let layout = self.parse_callback_results.get_layout(&name.name);
+                    let mut s = s.clone();
+                    s.attrs.extend(flattened_name_note(&name));
                     Some(UnanalyzedApi::Struct {
                         name,
                         details: Box::new(StructDetails {
-                            item: s.clone().into(),
+                            item: s.into(),
                             has_rvalue_reference_fields,
                             layout,
                             assignment_operators: Vec::new(),

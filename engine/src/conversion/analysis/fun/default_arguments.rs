@@ -569,7 +569,8 @@ fn take_name(names: &mut NameIndex, kind: &FnKind, ns_of: &QualifiedName, rust_n
 }
 
 /// A name for a note's own item, `stem` or the first numbered form of it which
-/// is free.
+/// is free. The note is shown under the method it stands for, never under
+/// this name, so a numbered one needs no note of its own.
 fn item_for_note(names: &mut NameIndex, ns_of: &QualifiedName, stem: &str) -> QualifiedName {
     let [items, values, modules] = item_scopes(ns_of.get_namespace());
     let entry = Entry::generated(Kind::Note, Phase::Functions);

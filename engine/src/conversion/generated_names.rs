@@ -221,6 +221,22 @@ pub fn concrete_type_hashed(cpp_definition: &str) -> String {
     format!("AutocxxConcrete_{:x}", stable_hash(&cpp_definition))
 }
 
+/// Whether `name` is one a concrete type for `cpp_definition` is given in
+/// place of [`concrete_type`], which another item held: a numbered or hashed
+/// retry, or that name numbered.
+pub fn concrete_type_is_renamed(name: &str, cpp_definition: &str) -> bool {
+    let stem = concrete_type(cpp_definition);
+    let is_numbered_form = |of: &str| {
+        name.strip_prefix(of)
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    };
+    name != stem
+        && (is_numbered_form("AutocxxConcrete")
+            || name == concrete_type_hashed(cpp_definition)
+            || is_numbered_form(&concrete_type_hashed(cpp_definition))
+            || is_numbered_form(&stem))
+}
+
 /// `<stem><n>`: the `n`th retry of a name which was taken.
 pub fn numbered(stem: &str, n: usize) -> String {
     format!("{stem}{n}")
@@ -555,6 +571,26 @@ mod tests {
         assert!(!is_reserved_for_holder_companions(&holder));
         assert!(!is_reserved_for_holder_companions("foo_autocxx_hidden"));
         assert!(!is_reserved_for_holder_companions("AutocxxConcrete"));
+    }
+
+    #[test]
+    fn renamed_concrete_types_are_told_apart() {
+        let definition = "Crate<uint32_t>";
+        let stem = super::concrete_type(definition);
+        assert!(!super::concrete_type_is_renamed(&stem, definition));
+        assert!(super::concrete_type_is_renamed(
+            &format!("{stem}1"),
+            definition
+        ));
+        assert!(super::concrete_type_is_renamed(
+            "AutocxxConcrete0",
+            definition
+        ));
+        assert!(super::concrete_type_is_renamed(
+            &super::concrete_type_hashed(definition),
+            definition
+        ));
+        assert!(!super::concrete_type_is_renamed("MyCrate", definition));
     }
 
     #[test]

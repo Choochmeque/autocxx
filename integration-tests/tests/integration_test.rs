@@ -84870,8 +84870,8 @@ fn test_functions_renamed_off_a_rust_keyword_say_their_cpp_name() {
 
 /// The two renames colliding: `type`'s keyword rename requests `type_`, which
 /// the genuine `type_` beside it already holds. C++ declares each name once,
-/// so there is no overload to number - the note is the name alone, not
-/// "declaration 2" of a `type` C++ declares one of.
+/// so there is no overload to number - the note is the name and why it is
+/// numbered, not "declaration 2" of a `type` C++ declares one of.
 #[test]
 fn test_keyword_rename_colliding_with_a_genuine_name_is_not_called_an_overload() {
     let hdr = indoc! {"
@@ -84892,7 +84892,9 @@ fn test_keyword_rename_colliding_with_a_genuine_name_is_not_called_an_overload()
         },
         None,
         Some(make_checks(vec![
-            make_string_finder(vec!["\" C++: `type`.\"".to_string()]),
+            make_string_finder(vec![
+                "\" C++: `type`, numbered because C++ spells another item `type_`.\"".to_string(),
+            ]),
             make_string_absence_finder(vec![
                 "of that name".to_string(),
                 "\" C++: constructor".to_string(),
