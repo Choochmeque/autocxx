@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c52d90a7.js";
+            window.path_to_searchindex_js = "searchindex-f5f454a4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1162,6 +1162,9 @@ follow. It follows one written at namespace scope for a type C++ declared;
 what is left is one written in a class, one whose target is not a declared
 type (an alias for a pointer, say) and a name several of them answer to.
 Spell the type in the header through the namespace which declares it;</li>
+<li>a pointer to a function or to a member function declared with a calling
+convention Rust has no ABI for, such as <code>preserve_most</code>. A C++ function of
+your own can take or return what calls through it;</li>
 <li><code>std::function</code> with libstdc++ or libc++, outside the forms
 <a href="rust_calls.html#callbacks">callbacks</a> describes.</li>
 </ul>

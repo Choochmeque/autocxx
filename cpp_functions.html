@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c52d90a7.js";
+            window.path_to_searchindex_js = "searchindex-f5f454a4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -490,13 +490,15 @@ match both, or <code>foo(X)</code> beside <code>foo(const X&amp;)</code>. The C+
 it calls through a pointer typed with that declaration, which selects exactly
 that overload; a virtual member still dispatches to its override. A
 declaration is called by name where <code>autocxx</code> cannot write its type out
-exactly, where it has a calling convention other than the default and where
+exactly, where it is a member function declared <code>preserve_none</code> and where
 <code>consteval</code> or an attribute such as <code>pass_object_size</code> forbids taking the
 address of one of its name. So is a constructor, which has no address to select it by. Where such a
 call cannot tell two declarations apart, because the other takes the same
 parameters followed by ones with default arguments, as <code>T(uint32_t)</code> beside
 <code>T(uint32_t, uint32_t = 0)</code> does, the shorter one is left out with a note
 naming the other, which binds and is called with every argument written out.
+Where one takes by value a parameter the other takes by reference, as
+<code>T(X)</code> beside <code>T(const X&amp;)</code> does, both are left out with a note.
 A default argument counts wherever the header gives it, as in C++: on the
 first declaration, on a later one or on the out-of-line definition of a
 member function.</p>
@@ -599,6 +601,40 @@ its own in <code>generate!</code> is an error saying why. A Rust subclass cannot
 override a <code>consteval</code> virtual; a class declaring a pure one cannot be
 subclassed from Rust. A Rust subclass of a class with a <code>consteval</code> virtual is
 not exercised on MSVC. <code>constexpr</code> functions are bound like any other.</p>
+<h2 id="calling-conventions"><a class="header" href="#calling-conventions">Calling conventions</a></h2>
+<p>A function, method, constructor or operator declared with a calling convention
+other than the default one binds like any other. Rust calls C++ which
+<code>autocxx</code> generates and which calls the function by name, so the C++ compiler
+applies the convention. That covers the conventions Rust has no ABI for, such
+as <code>preserve_most</code>, <code>preserve_all</code>, <code>preserve_none</code>, <code>swiftcall</code>, <code>regcall</code>,
+<code>intel_ocl_bicc</code> and <code>aarch64_vector_pcs</code>, as well as those the Rust target
+lacks, such as <code>__vectorcall</code> or <code>sysv_abi</code> on Windows and <code>ms_abi</code> elsewhere.
+The members of a class template bound for an instantiation are no exception.</p>
+<p>Where the generated C++ takes the function’s address, to select one overload
+among several, it declares the pointer with the same convention, spelled for
+whichever of clang, GCC and MSVC builds it. clang declares no pointer to a
+member function with <code>preserve_none</code>, so such a member is called by name; one
+which only such a pointer could select among its overloads is left out with a
+note saying so.</p>
+<p>These are refused by design, with an error or note giving the reason:</p>
+<ul>
+<li><code>aarch64_sve_pcs</code> and <code>riscv_vector_cc</code>, which pass scalable vectors, a type
+Rust has none of;</li>
+<li>a convention libclang reports only as unexposed, which <code>autocxx</code> cannot
+write in C++;</li>
+<li>a variadic function, whatever its convention;</li>
+<li><code>__clrcall</code>, the convention of code compiled for the .NET runtime, which
+clang does not parse;</li>
+<li>a pointer to a function or to a member function declared with any
+convention other than the default one, as a parameter or return:
+<a href="rust_calls.html#callbacks">callbacks</a> carry the default convention only. One
+whose convention Rust has no ABI for is a
+<a href="cpp_types.html#types-bindgen-cannot-name">type bindgen cannot name</a>.</li>
+</ul>
+<p>A Rust subclass overrides a virtual function declared with a convention other
+than the default one like any other: the C++ override <code>autocxx</code> generates
+repeats the convention, as does the destructor it declares where the
+superclass’s virtual destructor has one.</p>
 <h2 id="conversion-operators"><a class="header" href="#conversion-operators">Conversion operators</a></h2>
 <p>A public conversion operator is bound as a method called <code>to_</code> and the type it
 converts to:</p>
