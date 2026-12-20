@@ -47,16 +47,10 @@ pub enum ConvertErrorFromCpp {
     UnexpectedForeignItem,
     #[error("Bindgen generated some unexpected code in an inner namespace mod. You may have specified something in a 'generate' directive which is not currently compatible with autocxx.")]
     UnexpectedItemInMod,
-    #[error("autocxx was unable to produce a typdef pointing to the complex type {0}.")]
-    ComplexTypedefTarget(String),
     #[error("Unexpected type for 'this' in the function {}.", .0.to_cpp_name_for_diagnostics())]
     UnexpectedThisType(QualifiedName),
     #[error("autocxx does not yet know how to support the built-in C++ type {} - please raise an issue on github", .0.to_cpp_name_for_diagnostics())]
     UnsupportedBuiltInType(QualifiedName),
-    #[error("Type {} has templated arguments and so does the typedef to which it points", .0.to_cpp_name_for_diagnostics())]
-    ConflictingTemplatedArgsWithTypedef(QualifiedName),
-    #[error("Function {0} has a parameter or return type which is either on the blocklist or a forward declaration")]
-    UnacceptableParam(String),
     #[error("Function {0} has a reference return value, but no reference parameters, so the lifetime of the output reference cannot be deduced.")]
     NoInputReference(String),
     #[error("Function {0} has a reference return value, but >1 input reference parameters, so the lifetime of the output reference cannot be deduced. If it borrows from one of them, say which with `returns_borrow_from!(\"{0}\", \"self\")`, naming the parameter as C++ declares it, \"self\" for the object a member function is called on, or \"#0\" for the first parameter by position.")]
@@ -237,8 +231,6 @@ pub enum ConvertErrorFromCpp {
     StaticDataHolderAlreadyTaken(QualifiedName),
     #[error("Encountered typedef to itself - this is a known bindgen bug: {0}")]
     InfinitelyRecursiveTypedef(QualifiedName),
-    #[error("Unexpected 'use' statement encountered: {}", .0.as_ref().map_or("<unknown>", |s| s.as_str()))]
-    UnexpectedUseStatement(Option<String>),
     #[error("Type {} was parameterized over something complex which we don't yet support", .0.to_cpp_name_for_diagnostics())]
     TemplatedTypeContainingNonPathArg(QualifiedName),
     #[error("Pointer pointed to an array, which is not yet supported")]
