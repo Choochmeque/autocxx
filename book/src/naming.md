@@ -86,41 +86,68 @@ which item that is, or which enumeration an enumerator comes from.
 
 ## Anonymous namespaces
 
-autocxx does not bind a type declared in an anonymous namespace, whether that
-namespace is at the top level, inside a named namespace or inside another
-anonymous one, nor a type in a named namespace inside an anonymous one. Nor
-does it bind anything which names such a type: a function, a method or a data
-member's accessor which takes or returns one by value, by reference or through
-a pointer. A template argument naming one counts too, at any depth, in the
-standard library's templates such as `std::vector<A>`, `std::map<int, A>` or
-`std::function<int(const A&)>` and in the header's own such as `Wrap<A*>`.
+What an anonymous namespace declares is named in Rust as C++ names it, by the
+enclosing scope: a struct `Reading` declared in a `namespace {}` inside
+`namespace sensors` is `ffi::sensors::Reading`, and a directive names it
+`sensors::Reading`. Types, functions, methods, constants, variables C++ cannot
+assign and anything naming such a type bind as they would anywhere else,
+template arguments, function pointers and callbacks included. Each C++ file
+has a copy of what an anonymous namespace declares, and the bindings reach the
+copy in the file autocxx generates, which includes the header.
 
-Each of those appears in the bindings as an item whose documentation names
-the type that stopped it. The rest of the header binds as usual, so a class
-holding one, deriving from one or with a method taking one keeps its other
-members. A `generate!` naming such a function fails with the same reason, as
-does a `generate_pod!` for a struct holding such a type. A `generate!` naming
-the type itself reports that nothing was generated.
-
-A typedef in an anonymous namespace to a type autocxx binds works like any
-other typedef, a template argument included. Functions and variables in an
-anonymous namespace are not bound either: bindgen puts them in a module named
-after an internal id, `_bindgen_mod_id_<n>`, which changes as the header does
-and which no directive can name.
-
-To use such a type from Rust, move it into a named namespace. Where the header
-cannot change, write a wrapper in C++ which takes and returns only types
-autocxx binds:
-
-```cpp
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+namespace sensors {
 namespace {
 struct Reading { int celsius; };
-inline Reading sample() { return Reading{21}; }
+constexpr int OFFSET = 2;
+inline int adjusted(const Reading& r) { return r.celsius + OFFSET; }
+}
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate_pod!("sensors::Reading")
+    generate!("sensors::adjusted")
+    generate!("sensors::OFFSET")
 }
 
-// Bound: its signature names nothing from the anonymous namespace.
-inline int sample_celsius() { return sample().celsius; }
+fn main() {
+    let r = ffi::sensors::Reading { celsius: 19 };
+    assert_eq!(ffi::sensors::adjusted(&r), autocxx::c_int(21));
+    assert_eq!(ffi::sensors::OFFSET, 2);
+}
+}
+)
 ```
+
+Where the enclosing scope declares a name an anonymous namespace inside it
+declares too, C++ finds the scope's own by that name, and so does Rust: that
+declaration binds with a note naming the other, which is not bound, nor is
+anything naming it. At the top level the C++ autocxx generates writes such a
+name without qualification, which finds both, so neither binds; a constant is
+the exception, as it is read in Rust alone. A name two anonymous namespaces
+declare in one scope, one of them through an inline namespace, binds from
+neither. Each declaration left out has a note which says why.
+
+These stay unbound, each with a note:
+
+* a Rust closure for a `std::function` whose signature names such a type, and
+  a Rust subclass's override of a virtual method which does. C++ calls either
+  through a function naming the type, which has internal linkage and so has to
+  be defined in each C++ file which calls it, while the Rust side's is defined
+  in the one cxx generates;
+* a `subclass!` of a class declared in an anonymous namespace, as the C++
+  subclass autocxx generates is one class shared by the C++ files of the
+  bindings, and each has a superclass of its own;
+* a variable C++ may assign, as Rust could reach only the generated file's
+  copy. See [variables](other_features.md#variables-and-constants).
 
 ## Nested types
 

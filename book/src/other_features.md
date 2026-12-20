@@ -154,8 +154,9 @@ Being that file's copy shows:
 
 A variable with internal linkage which C++ may assign, `static int count;`, is
 not bound: Rust could reach only the generated file's copy, and an assignment
-to it would be seen by no other file. Neither is a variable in an anonymous
-namespace, which Rust has no path to name; see
+to it would be seen by no other file. A variable in an anonymous namespace has
+internal linkage, so it binds by the name of the enclosing scope where it is
+`const` and not where C++ may assign it; see
 [anonymous namespaces](naming.md#anonymous-namespaces).
 
 A variable of non-POD type is reached differently, because there is no

@@ -760,8 +760,8 @@ instead, as every `concrete!` did before: the C++ typedef is that text, and a
 signature gets the type only where it spells it the same way. That is a class
 nested in an instantiation, such as `Outer<int>::Inner`; an instantiation with
 a non-type or template template argument or a parameter pack; one with an
-argument the headers only declare, or declare inside a class, a function or an
-unnamed namespace; one with an argument of a kind autocxx does not tell from
+argument the headers only declare, or declare inside a class or a function;
+one with an argument of a kind autocxx does not tell from
 others, such as a reference, a function type, `wchar_t`, `long double` or
 anything `volatile`; and a type autocxx binds as a `cxx` type, such as
 `std::vector<int>`, or through a [`smart_pointer!`](#your-own-smart-pointers)

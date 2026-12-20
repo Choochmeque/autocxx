@@ -560,8 +560,9 @@ fn main() {
 )
 ```
 
-A function in an anonymous namespace is not bound, as Rust has no path to
-name it; see [anonymous namespaces](naming.md#anonymous-namespaces).
+A function in an anonymous namespace binds by the name of the enclosing scope,
+and calls the copy in the C++ file autocxx generates; see
+[anonymous namespaces](naming.md#anonymous-namespaces).
 
 ## Conversion operators
 
