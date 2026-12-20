@@ -15,7 +15,7 @@ use crate::{
     conversion::{
         api::{
             Api, ApiName, ConcreteProvenance, FuncToConvert, FunctionFacts, HolderSurface,
-            NullPhase, Provenance, StaticMember, TypeKind,
+            NullPhase, Provenance, StaticMember, TypeKind, VariableReach,
         },
         apivec::ApiVec,
         codegen_cpp::type_to_cpp::CppNameMap,
@@ -36,7 +36,7 @@ use super::{
     pod::{PodAnalysis, PodPhase},
     type_converter::TypeConverter,
 };
-use crate::vendored_bindgen::callbacks::MethodKind as CppMethodKind;
+use crate::vendored_bindgen::callbacks::{CppLinkage, MethodKind as CppMethodKind};
 
 /// Expose each [`Api::Static`] - a C++ variable with static storage duration -
 /// in the shape its type allows.
@@ -133,9 +133,26 @@ pub fn expose_statics(
             }
             Api::Static {
                 name,
+                cpp_ty,
+                name_is_cpp_name,
+                member: None,
+                reach: VariableReach::FileCopy { ty },
+            } => {
+                if !name_is_cpp_name {
+                    return Err(ConvertErrorFromCpp::StaticDataWithUnknownCppName(name.name));
+                }
+                let shape = cpp_ty.map_or(MemberShape::Copied { class: false }, |cpp_ty| {
+                    member_types.shape(cpp_ty)
+                });
+                let getter = file_copy_getter(name, shape, &ty, &mut holders)?;
+                return Ok(Box::new(std::iter::once(getter)));
+            }
+            Api::Static {
+                name,
                 cpp_ty: Some(cpp_ty),
                 name_is_cpp_name,
                 member: None,
+                reach: VariableReach::Symbol,
             } if !representable.contains(&cpp_ty) && !member_types.reexportable(&cpp_ty) => {
                 if !name_is_cpp_name {
                     return Err(ConvertErrorFromCpp::StaticDataWithUnknownCppName(name.name));
@@ -328,6 +345,75 @@ impl MemberTypes<'_> {
             }
         }
         false
+    }
+}
+
+/// The getter of a constant with internal linkage, which reads the generated
+/// C++ file's copy of it: a copy of a scalar, an enumeration, a pointer or a
+/// POD class, as a static data member of one is read, and a holder referring
+/// to the constant for any other type.
+fn file_copy_getter(
+    name: ApiName,
+    shape: MemberShape,
+    ty: &crate::minisyn::Type,
+    holders: &mut Holders,
+) -> Result<Api<PodPhase>, ConvertErrorFromCpp> {
+    let variable = CppVariable::Namespaced(name.name.clone());
+    let copies_class = match shape {
+        MemberShape::Held(cpp_ty) => {
+            let holder = holders.holder(&cpp_ty)?;
+            return Ok(reading_internal(holder_getter(
+                name, variable, None, &holder,
+            )));
+        }
+        MemberShape::Copied { class } => class,
+        MemberShape::Array => return Err(ConvertErrorFromCpp::StaticDataOfUnsupportedType),
+    };
+    let ty = strip_const_markers(ty);
+    let doc = format!(
+        "Reads the C++ constant `{}`. It has internal linkage, so every C++ file \
+         including the header has a copy of its own; this is the copy in the \
+         C++ file autocxx generates.",
+        variable.to_cpp_name_for_diagnostics()
+    );
+    let fun = variable_accessor(
+        name.name.get_final_ident(),
+        &doc,
+        parse_quote! {},
+        parse_quote! { -> #ty },
+        // C++ may write a `mutable` member of a class however `const` the
+        // constant is.
+        CppFunctionBody::VariableRead {
+            name: variable,
+            unsynchronized: copies_class,
+        },
+        Vec::new(),
+        None,
+    );
+    Ok(reading_internal(Api::Function {
+        fun: Box::new(fun),
+        name,
+        analysis: (),
+    }))
+}
+
+/// `getter`, recorded as naming a variable with internal linkage, so that its
+/// C++ is `static` as the variable is.
+fn reading_internal<P: crate::conversion::api::AnalysisPhase>(getter: Api<P>) -> Api<P> {
+    match getter {
+        Api::Function {
+            mut fun,
+            name,
+            analysis,
+        } => {
+            fun.facts.linkage = Some(CppLinkage::Internal);
+            Api::Function {
+                fun,
+                name,
+                analysis,
+            }
+        }
+        other => other,
     }
 }
 
@@ -576,6 +662,7 @@ pub fn function_pointer_variables(
             cpp_ty,
             name_is_cpp_name,
             member,
+            reach,
         } = api
         else {
             results.push(api);
@@ -594,6 +681,7 @@ pub fn function_pointer_variables(
                 cpp_ty,
                 name_is_cpp_name,
                 member,
+                reach,
             });
             continue;
         };
@@ -614,7 +702,10 @@ pub fn function_pointer_variables(
             None => variable_function_pointer_accessors(name, mutable, &function_type),
         };
         for accessor in accessors {
-            results.push(accessor);
+            results.push(match reach {
+                VariableReach::FileCopy { .. } => reading_internal(accessor),
+                _ => accessor,
+            });
         }
     }
     results

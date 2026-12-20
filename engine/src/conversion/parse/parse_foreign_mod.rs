@@ -6,7 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::conversion::api::{ApiName, DeclaredAssignmentOperator, NullPhase, Provenance};
+use crate::conversion::api::{
+    ApiName, DeclaredAssignmentOperator, NullPhase, Provenance, VariableReach,
+};
 use crate::conversion::apivec::ApiVec;
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::doc_attr::get_doc_attrs;
@@ -202,13 +204,18 @@ impl<'a> ParseForeignMod<'a> {
                     },
                     |facts| facts.is_thread_local,
                 );
-                let cpp_ty = match analyze_static(
-                    linkage,
+                let static_facts = StaticFacts {
                     thread_local,
+                    mutable: matches!(item.mutability, syn::StaticMutability::Mut(_)),
+                    in_anonymous_namespace: self.ns.is_within_anonymous_namespace(),
+                };
+                let (cpp_ty, reach) = match analyze_static(
+                    linkage,
+                    static_facts,
                     &item.ty,
                     &item.ident.to_string(),
                 ) {
-                    Ok(cpp_ty) => cpp_ty,
+                    Ok(analyzed) => analyzed,
                     Err(err) => {
                         let ctx = ErrorContext::new_for_item(item.ident.clone().into());
                         // Under the name C++ gives it, where Rust's is
@@ -243,6 +250,7 @@ impl<'a> ParseForeignMod<'a> {
                         &item.ident,
                     ),
                     member: None,
+                    reach,
                 });
                 Ok(())
             }
@@ -337,23 +345,23 @@ fn this_class(
     Some(QualifiedName::new(ns, class.clone().into()))
 }
 
-/// Decide whether we can re-export a variable with static storage duration,
-/// and if so what its C++ type is.
+/// Decide how Rust reaches a variable with static storage duration, and if it
+/// can, what its C++ type is.
 ///
-/// We expose a C++ variable to Rust by re-exporting the `extern "C"` static
-/// which `bindgen` declared for it, which works only if there is a symbol for
-/// the linker to resolve. A variable with internal linkage - `static` at
-/// namespace scope, `const` at namespace scope (which is implicitly `static`
-/// in C++), or anything in an anonymous namespace - has no such symbol. It is
-/// a separate object in every translation unit which includes the header, and
-/// in a translation unit which doesn't use it the compiler emits nothing at
-/// all. Re-exporting it produces an undefined symbol error at link time, which
-/// is a poor way to learn that autocxx can't do this. See google/autocxx#93.
+/// A variable with external linkage is re-exported as the `extern "C"` static
+/// which `bindgen` declared for it, which the linker resolves to its symbol. A
+/// variable with internal linkage - `static` at namespace scope, `const` at
+/// namespace scope (which is implicitly `static` in C++), or anything in an
+/// anonymous namespace - has no such symbol: every translation unit including
+/// the header has an object of its own. A constant is read through a getter
+/// in the generated C++ file, which includes the header and so reads that
+/// file's copy; see google/autocxx#93. A mutable one is turned down, as
+/// writes through that copy would be seen by no other file. A `thread_local`
+/// variable has an object for each thread, which no `extern` static can name.
 /// `linkage` is what bindgen reported; `None` if it reported nothing.
 ///
-/// We can only do it if there will be a symbol to link against, and if
-/// `bindgen`'s declaration of the variable names a type which our own output
-/// mod exposes unchanged. The type is a path either rooted at `root` (a C++
+/// Beyond that, the variable's type must be one which our own output mod
+/// exposes unchanged. The type is a path either rooted at `root` (a C++
 /// type, for which `autocxx` generates its own representation) or a plain Rust
 /// type such as `::std::os::raw::c_int`. In the former case we return its
 /// [`QualifiedName`], so that we can later check it is POD and record a
@@ -370,29 +378,57 @@ fn this_class(
 /// bindgen writes for either is a marker aliasing a type of the right width
 /// and the wrong kind. See [`ConvertErrorFromCpp::LongDouble`] and
 /// [`ConvertErrorFromCpp::Float128`].
-///
-/// `thread_local` says whether C++ declared the variable so: each thread has
-/// an object of its own, which no `extern` static can name.
 pub(super) fn analyze_static(
     linkage: Option<CppLinkage>,
-    thread_local: bool,
+    facts: StaticFacts,
     ty: &Type,
     display: &str,
-) -> Result<Option<QualifiedName>, ConvertErrorFromCpp> {
+) -> Result<(Option<QualifiedName>, VariableReach), ConvertErrorFromCpp> {
     refuse_unrepresentable_variable(ty, display)?;
-    if thread_local {
+    if facts.in_anonymous_namespace {
+        return Err(ConvertErrorFromCpp::VariableInAnonymousNamespace(
+            display.to_string(),
+        ));
+    }
+    if facts.thread_local {
         return Err(ConvertErrorFromCpp::ThreadLocalVariable(
             display.to_string(),
         ));
     }
-    if matches!(
+    let internal = matches!(
         linkage,
         Some(CppLinkage::Internal | CppLinkage::UniqueExternal)
-    ) {
+    );
+    if internal && facts.mutable {
         return Err(ConvertErrorFromCpp::StaticDataWithInternalLinkage(
             display.to_string(),
         ));
     }
+    let reach = if internal {
+        VariableReach::FileCopy {
+            ty: Box::new(ty.clone().into()),
+        }
+    } else {
+        VariableReach::Symbol
+    };
+    reachable_type(ty, display).map(|cpp_ty| (cpp_ty, reach))
+}
+
+/// What C++ declares of a variable, beyond its linkage and type, that
+/// decides how Rust reaches it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct StaticFacts {
+    /// Whether C++ declared it `thread_local`.
+    pub(super) thread_local: bool,
+    /// Whether C++ may write it: it is not `const`.
+    pub(super) mutable: bool,
+    /// Whether it is declared in an anonymous namespace, which Rust has no
+    /// path to name.
+    pub(super) in_anonymous_namespace: bool,
+}
+
+/// The type of a variable, as [`analyze_static`] answers it.
+fn reachable_type(ty: &Type, display: &str) -> Result<Option<QualifiedName>, ConvertErrorFromCpp> {
     // A `const` variable arrives wrapped in bindgen's const marker, which says
     // nothing about whether we can re-export the declaration - `const Fred` is
     // the same type to us as `Fred` - and would hide the `root::` prefix the
@@ -548,18 +584,35 @@ pub fn cpp_name_is_the_rust_ident(attrs: &[Attribute], ns: &Namespace, ident: &I
     // is compared against both spellings rather than searched for.
     let link_name = link_name.trim_start_matches('\u{1}');
     let name = ident.to_string();
-    let itanium = if ns.is_empty() {
-        // Itanium leaves an unqualified variable's name alone.
-        name.clone()
+    let nested: String = ns.iter().fold(String::new(), |mut out, segment| {
+        let _ = write!(out, "{}{segment}", segment.len());
+        out
+    });
+    let own = format!("{}{name}", name.len());
+    // Itanium leaves an unqualified variable's name alone. Internal linkage
+    // puts an `L` before the variable's own component: `_ZL1x`, `_ZN2nsL1xE`.
+    // An ABI tag, which libstdc++ puts on a variable whose type is its
+    // `std::string`, follows the name: `_Z8global_sB5cxx11`. Each form is the
+    // whole symbol and the prefix a tagged one starts with; only the nested
+    // name's terminator follows the tags, as the name may end in `E` too.
+    let forms = if ns.is_empty() {
+        [
+            (name.clone(), format!("_Z{own}"), ""),
+            (format!("_ZL{own}"), format!("_ZL{own}"), ""),
+        ]
     } else {
-        let components = ns.iter().chain(std::iter::once(name.as_str())).fold(
-            String::new(),
-            |mut out, segment| {
-                let _ = write!(out, "{}{segment}", segment.len());
-                out
-            },
-        );
-        format!("_ZN{components}E")
+        [
+            (
+                format!("_ZN{nested}{own}E"),
+                format!("_ZN{nested}{own}"),
+                "E",
+            ),
+            (
+                format!("_ZN{nested}L{own}E"),
+                format!("_ZN{nested}L{own}"),
+                "E",
+            ),
+        ]
     };
     // MSVC writes the scopes after the name, innermost first, and then encodes
     // the type - so this is a prefix rather than the whole symbol.
@@ -574,27 +627,17 @@ pub fn cpp_name_is_the_rust_ident(attrs: &[Attribute], ns: &Namespace, ident: &I
                 out
             })
     );
-    // An ABI tag, which libstdc++ puts on a variable whose type is its
-    // `std::string`, follows the name: `_Z8global_sB5cxx11`.
-    let (tagged_prefix, tagged_suffix) = if ns.is_empty() {
-        (format!("_Z{}{name}", name.len()), "")
-    } else {
-        // Only the nested name's terminator: the name may end in `E` too.
-        (
-            itanium.strip_suffix('E').unwrap_or(&itanium).to_string(),
-            "E",
-        )
+    let is_form = |symbol: &str| {
+        forms.iter().any(|(whole, tagged_prefix, tagged_suffix)| {
+            symbol == whole
+                || symbol
+                    .strip_prefix(tagged_prefix.as_str())
+                    .and_then(|rest| rest.strip_suffix(tagged_suffix))
+                    .is_some_and(|tags| !tags.is_empty() && is_abi_tags(tags))
+        })
     };
-    let tagged = |symbol: &str| {
-        symbol
-            .strip_prefix(tagged_prefix.as_str())
-            .and_then(|rest| rest.strip_suffix(tagged_suffix))
-            .is_some_and(|tags| !tags.is_empty() && is_abi_tags(tags))
-    };
-    link_name == itanium
-        || link_name.strip_prefix('_') == Some(itanium.as_str())
-        || tagged(link_name)
-        || link_name.strip_prefix('_').is_some_and(tagged)
+    is_form(link_name)
+        || link_name.strip_prefix('_').is_some_and(is_form)
         || link_name.starts_with(&msvc)
 }
 
@@ -716,6 +759,19 @@ mod test {
             &["ns"],
             "TREE"
         ));
+    }
+
+    /// Internal linkage puts an `L` before the variable's own component.
+    #[test]
+    fn test_internal_variable_symbols_name_the_variable() {
+        assert!(names_the_variable("\u{1}_ZL8global_s", &[]));
+        assert!(names_the_variable("\u{1}__ZL8global_s", &[]));
+        assert!(names_the_variable("\u{1}_ZN2nsL8global_sE", &["ns"]));
+        assert!(names_the_variable("\u{1}_ZN2nsL8global_sB5cxx11E", &["ns"]));
+        assert!(names_the_variable("\u{1}_ZL8global_sB5cxx11", &[]));
+        assert!(!names_the_variable("\u{1}_ZL8global_t", &[]));
+        assert!(!names_the_variable("\u{1}_ZN2nsL8global_sE", &["other"]));
+        assert!(!names_the_variable("\u{1}_ZN2nsL8global_s", &["ns"]));
     }
 
     #[test]

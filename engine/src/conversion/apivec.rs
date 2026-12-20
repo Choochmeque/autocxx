@@ -308,6 +308,7 @@ mod tests {
     use super::{is_displaced_function, ApiVec};
     use crate::conversion::api::{
         Api, ApiName, FuncToConvert, FunctionFacts, NullPhase, Provenance, StructDetails,
+        VariableReach,
     };
     use crate::conversion::convert_error::ErrorContextType;
 
@@ -340,6 +341,7 @@ mod tests {
             cpp_ty: None,
             name_is_cpp_name: true,
             member: None,
+            reach: VariableReach::Symbol,
         }
     }
 

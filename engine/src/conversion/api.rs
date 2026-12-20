@@ -2054,6 +2054,19 @@ pub(crate) fn is_this(arg: &syn::FnArg) -> bool {
     matches!(arg, syn::FnArg::Typed(pt) if matches!(&*pt.pat, syn::Pat::Ident(i) if i.ident == "this"))
 }
 
+/// How Rust reaches a variable with static storage duration.
+#[derive(Clone, Debug)]
+pub enum VariableReach {
+    /// Through the symbol bindgen declared, which Rust links against.
+    Symbol,
+    /// Through a getter in the generated C++ file, which reads that file's
+    /// copy of a constant with internal linkage: there is no symbol.
+    FileCopy {
+        /// bindgen's type for the variable, `const` marker included.
+        ty: Box<crate::minisyn::Type>,
+    },
+}
+
 /// What C++ declares of a function, as bindgen reported it: one record, read
 /// alike for a function bindgen generated, a class template's member and an
 /// `operator=`. A function autocxx synthesizes has [`Self::default`].
@@ -2094,7 +2107,8 @@ pub struct FunctionFacts {
     /// made. [`FuncToConvert::inputs`] holds the names bindgen made fit for
     /// Rust.
     pub(crate) cpp_param_names: Vec<Option<String>>,
-    /// The linkage C++ gives the function; `None` for one autocxx made.
+    /// The linkage C++ gives the function; for an accessor autocxx made, that
+    /// of the variable it names where that is internal, and `None` otherwise.
     pub(crate) linkage: Option<CppLinkage>,
 }
 
@@ -2631,6 +2645,8 @@ pub enum Api<T: AnalysisPhase> {
         /// The static data member this is, reached through accessors on its
         /// class rather than under bindgen's name for it.
         member: Option<Box<StaticMember>>,
+        /// How Rust reaches the variable.
+        reach: VariableReach,
     },
     /// A typedef found in the bindgen output which we wish
     /// to pass on in our output
