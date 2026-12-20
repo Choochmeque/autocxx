@@ -581,6 +581,8 @@ pub enum ConvertErrorFromCpp {
     DefaultedButDeleted,
     #[error("This special member function was declared =default, but autocxx cannot tell whether C++ defines it or deletes it, because it does not understand {0}. Write it out in the C++ source instead, or make one through a C++ factory function.")]
     DefaultedBesideInstantiationBase(String),
+    #[error("This special member function was declared =default, and the class holds {0} both as a virtual base and as a base subobject of its own. The MSVC compiler rejects the definition it writes for it: it converts the source to {0}, which is ambiguous (error C2594). Clang and GCC accept it, so this applies only where the target is MSVC. Write it out in the C++ source instead.")]
+    DefaultedRejectedByMsvc(String),
     #[error("This structure has an rvalue reference field (&&) which is not yet supported.")]
     RValueReferenceField,
     #[error("A function pointer appears in this signature where autocxx does not bind one: it binds a pointer to a function taken or returned by value, and holds one as struct field data, but not a pointer or reference to a function pointer or an array of them. {advice}", advice = FUNCTION_POINTER_ADVICE)]

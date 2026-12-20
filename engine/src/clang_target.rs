@@ -7,9 +7,9 @@
 // except according to those terms.
 
 //! Which target we are generating bindings for: telling clang about it in the
-//! case where it cannot work that out for itself, and answering the one
-//! question about it that the generated C++ has to be told the answer to (see
-//! [`expected_wchar_t_size`]).
+//! case where it cannot work that out for itself, and answering the questions
+//! about it that the generated code has to be told the answers to (see
+//! [`expected_wchar_t_size`] and [`generated_code_targets_msvc`]).
 //!
 //! # The problem
 //!
@@ -309,10 +309,28 @@ pub fn expected_wchar_t_size(extra_clang_args: &[&str]) -> u32 {
     ))
 }
 
-/// Whether flags for `target` take cl.exe's spellings rather than gcc's.
+/// Whether the generated code is for an MSVC target, given the extra clang
+/// arguments the caller supplied: the C++ which cl.exe rejects where clang and
+/// gcc accept it is then not generated.
 ///
-/// Gated as [`crate::builder`] is, which is the only thing that asks.
-#[cfg(any(test, feature = "build"))]
+/// cargo's `TARGET` where it is set, as for [`build_target_is_msvc`]: in a
+/// build script it is what cc picks the compiler from. Otherwise the target
+/// clang parses for, which is where `autocxx-gen` is told it when generating
+/// for another machine. A statement about the target, not the compiler.
+pub fn generated_code_targets_msvc(extra_clang_args: &[&str]) -> bool {
+    if let Ok(target) = std::env::var("TARGET") {
+        return target_is_msvc(&target);
+    }
+    let bindgen_env_args = bindgen_extra_clang_args(None);
+    target_is_msvc(target_to_describe(
+        None,
+        COMPILED_TARGET,
+        extra_clang_args,
+        &bindgen_env_args,
+    ))
+}
+
+/// Whether flags for `target` take cl.exe's spellings rather than gcc's.
 fn target_is_msvc(target: &str) -> bool {
     target.contains("msvc")
 }

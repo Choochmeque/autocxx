@@ -1099,6 +1099,7 @@ impl IncludeCppEngine {
             &self.config,
             clang_target::expected_wchar_t_size(extra_clang_args),
             parse_cplusplus,
+            clang_target::generated_code_targets_msvc(extra_clang_args),
         )
         .with_layout_rules(layout_rules);
 

@@ -30,8 +30,9 @@ fn do_test(input: ItemMod) {
     // asking whether anything is allowlisted panics.
     let tc = parse_quote! { generate_all!() };
     // Any `wchar_t` width: these tests read the Rust side of the conversion and
-    // never the generated C++.
-    let bc = BridgeConverter::new(&[], &tc, 4, Some(201703));
+    // never the generated C++. Not cl.exe, whose answer differs only for a
+    // class holding a virtual base, which none here does.
+    let bc = BridgeConverter::new(&[], &tc, 4, Some(201703), false);
     let inclusions = String::new();
     // Any answer about exception specifications: these results are hand-written
     // and report no function which has one.
