@@ -2096,6 +2096,30 @@ fn test_class_named_like_a_storage_helper_binds() {
     );
 }
 
+/// A class named like the storage helpers' function templates, which hide
+/// its name in the generated C++, is spelled there through an alias.
+#[test]
+fn test_reached_class_named_like_a_storage_helper_binds() {
+    for name in ["new_appropriately", "delete_appropriately"] {
+        let ty = quote::format_ident!("{name}");
+        let hdr = format!(
+            "#include <cstdint>\nstruct {name} {{ {name}() : x(4) {{}} ~{name}() {{}} uint32_t x; }};\ninline uint32_t read(const {name}& c) {{ return c.x; }}\n"
+        );
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {
+                let c = ffi::#ty::new().within_box();
+                assert_eq!(ffi::read(&c), 4);
+            },
+            quote! { generate!(#name) generate!("read") },
+            None,
+            None,
+            None,
+        );
+    }
+}
+
 /// A `sync` subclass's superclass has the plain traits as well, so a C++
 /// class of the plain methods trait's name refuses the subclass too.
 #[test]
