@@ -1446,3 +1446,675 @@ fn test_function_spelled_as_a_cast_key_binds_beside_the_cast() {
         None,
     );
 }
+
+/// A virtual method spelled as the peer's upcast to its class: the peer
+/// overrides the method under its own name, and the upcasts are numbered.
+#[test]
+fn test_virtual_method_named_like_the_peer_upcast_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Observer {
+        public:
+            Observer() {}
+            virtual void foo() = 0;
+            virtual uint32_t As_Observer() const { return 8; }
+            virtual uint32_t As_Observer_mut() const { return 9; }
+            virtual ~Observer() {}
+        };
+        inline uint32_t call_as(const Observer& o) { return o.As_Observer() + o.As_Observer_mut(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = MyObserver::default_rust_owned();
+            assert_eq!(o.borrow().As_Observer(), 8);
+            let borrowed = o.borrow();
+            let sup: &ffi::Observer = borrowed.as_ref();
+            assert_eq!(ffi::call_as(sup), 17);
+        },
+        quote! { generate!("Observer") generate!("call_as") subclass!("Observer",MyObserver) },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            #[derive(Default)]
+            pub struct MyObserver { a: u32 }
+            impl Observer_methods for MyObserver { fn foo(&mut self) {} }
+        }),
+    );
+}
+
+/// A function spelled as the key a superclass method's trait item is filed
+/// under keeps its name beside a subclass, and the trait item is filed under
+/// the next numbered key.
+#[test]
+fn test_function_named_like_a_trait_item_key_binds_beside_a_subclass() {
+    let hdr = format!("{OBSERVER}inline uint32_t Observer_foo_trait_item() {{ return 6; }}\n");
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            assert_eq!(ffi::Observer_foo_trait_item(), 6);
+            let _o = MyObserver::new_rust_owned(MyObserver { a: 0, cpp_peer: Default::default() });
+        },
+        quote! { generate!("Observer_foo_trait_item") subclass!("Observer",MyObserver) },
+        None,
+        None,
+        Some(subclass_of_observer()),
+    );
+}
+
+/// Functions spelled as the keys the members of an instantiation and of a
+/// class deriving from it are filed under bind beside them.
+#[test]
+fn test_functions_named_like_instantiation_member_keys_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Tmpl {
+            T v{};
+            int32_t value() const { return static_cast<int32_t>(v); }
+        };
+        struct DerivedT : Tmpl<int32_t> {};
+        inline Tmpl<int32_t> make_tmpl() { Tmpl<int32_t> t; t.v = 4; return t; }
+        inline int32_t IntTmpl_value() { return 11; }
+        inline int32_t DerivedT_IntTmpl_value() { return 12; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::make_tmpl().value(), 4);
+            let d = ffi::DerivedT::new().within_unique_ptr();
+            assert_eq!(d.value(), 0);
+            assert_eq!(ffi::IntTmpl_value(), 11);
+            assert_eq!(ffi::DerivedT_IntTmpl_value(), 12);
+        },
+        quote! {
+            concrete!("Tmpl<int32_t>", IntTmpl)
+            instantiable!("IntTmpl")
+            generate!("make_tmpl")
+            generate!("DerivedT")
+            generate!("IntTmpl_value")
+            generate!("DerivedT_IntTmpl_value")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Functions spelled as the keys of a class's storage helpers keep their
+/// names, and the helpers are filed under the next numbered keys.
+#[test]
+fn test_functions_named_like_storage_helper_keys_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Big { Big() : v(3) {} ~Big() {} uint32_t get() const { return v; } uint32_t v; };
+        inline uint32_t Big_autocxx_alloc() { return 1; }
+        inline uint32_t Big_autocxx_free() { return 2; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let b = ffi::Big::new().within_box();
+            assert_eq!(b.get(), 3);
+            assert_eq!(ffi::Big_autocxx_alloc(), 1);
+            assert_eq!(ffi::Big_autocxx_free(), 2);
+        },
+        quote! { generate!("Big") generate!("Big_autocxx_alloc") generate!("Big_autocxx_free") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// As above, for the key an assignment operator is filed under.
+#[test]
+fn test_function_named_like_an_assignment_key_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct A {
+            A() : v(1) {}
+            A(const A& o) : v(o.v) {}
+            A& operator=(const A& o) { v = o.v + 10; return *this; }
+            ~A() {}
+            uint32_t get() const { return v; }
+            uint32_t v;
+        };
+        inline uint32_t A_operator_assign_autocxx_assignment() { return 4; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut a = ffi::A::new().within_box();
+            let b = ffi::A::new().within_box();
+            a.as_mut().operator_assign(&b);
+            assert_eq!(a.get(), 11);
+            assert_eq!(ffi::A_operator_assign_autocxx_assignment(), 4);
+        },
+        quote! { generate!("A") generate!("A_operator_assign_autocxx_assignment") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// As above, for the keys of a static data member's getter and setter.
+#[test]
+fn test_functions_named_like_static_member_keys_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct S { static uint32_t count; uint32_t x; };
+        inline uint32_t S_count_autocxx_static() { return 5; }
+        inline uint32_t S_count_autocxx_static_setter() { return 6; }
+    "};
+    let cxx = indoc! {"
+        uint32_t S::count = 3;
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            // SAFETY: nothing else reads or writes the member.
+            unsafe {
+                assert_eq!(ffi::S::count(), 3);
+                ffi::S::set_count(7);
+                assert_eq!(ffi::S::count(), 7);
+            }
+            assert_eq!(ffi::S_count_autocxx_static(), 5);
+            assert_eq!(ffi::S_count_autocxx_static_setter(), 6);
+        },
+        quote! {
+            generate_pod!("S")
+            generate!("S_count_autocxx_static")
+            generate!("S_count_autocxx_static_setter")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A function spelled as the key of the form of a function which takes a
+/// function value binds beside it.
+#[test]
+fn test_function_named_like_a_function_value_form_key_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        inline uint32_t call(std::function<uint32_t(uint32_t)> f) { return f(2); }
+        inline uint32_t call_autocxx_function_value() { return 8; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::call(|x| x + 1), 3);
+            assert_eq!(ffi::call_autocxx_function_value(), 8);
+        },
+        quote! { generate!("call") generate!("call_autocxx_function_value") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Functions spelled as the keys of a function value type's members bind
+/// beside them.
+#[test]
+fn test_functions_named_like_function_value_member_keys_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        inline uint32_t call(std::function<uint32_t(uint32_t)> f) { return f(2); }
+        inline uint32_t Cb_call() { return 12; }
+        inline uint32_t Cb_is_empty() { return 13; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::call(|x| x + 1), 3);
+            assert_eq!(ffi::Cb_call(), 12);
+            assert_eq!(ffi::Cb_is_empty(), 13);
+        },
+        quote! {
+            concrete!("std::function<uint32_t(uint32_t)>", Cb)
+            generate!("call")
+            generate!("Cb_call")
+            generate!("Cb_is_empty")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The generated C++ defines helpers such as `autocxx_void` in the global
+/// namespace. A C++ item of one of those names there is refused, whether or
+/// not anything generates it.
+#[test]
+fn test_global_named_like_a_prelude_helper_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Big { Big() : v(3) {} ~Big() {} uint32_t get() const { return v; } uint32_t v; };
+        inline uint32_t autocxx_void() { return 1; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("Big") },
+        None,
+        &["C++ declares an item named 'autocxx_void' in the global namespace, where the C++ autocxx generates defines a helper of that name"],
+    );
+}
+
+/// As above, for a class named like the helper which destroys objects.
+#[test]
+fn test_global_class_named_like_a_prelude_helper_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct autocxx_destroyer { uint32_t x; };
+        struct Big { Big() : v(3) {} ~Big() {} uint32_t get() const { return v; } uint32_t v; };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("Big") generate_pod!("autocxx_destroyer") },
+        None,
+        &["C++ declares an item named 'autocxx_destroyer' in the global namespace"],
+    );
+}
+
+/// Bindings which need no prelude defining the name bind beside it.
+#[test]
+fn test_global_named_like_a_prelude_helper_binds_where_none_is_needed() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline uint32_t autocxx_void() { return 1; }
+        inline uint32_t add(uint32_t a, uint32_t b) { return a + b; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::add(2, 3), 5);
+            assert_eq!(ffi::autocxx_void(), 1);
+        },
+        quote! { generate!("add") generate!("autocxx_void") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A type hidden by a function of its name is spelled through an alias. A
+/// class C++ spells as that alias keeps the name, and the alias is numbered.
+#[test]
+fn test_class_named_like_an_unshadowing_alias_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct T { uint32_t x; };
+        inline uint32_t T(uint32_t v) { return v; }
+        struct T_autocxx_unshadowed { uint32_t y; };
+        inline uint32_t read_t(const struct T& t) { return t.x; }
+        inline uint32_t read_u(const T_autocxx_unshadowed& u) { return u.y; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::read_t(&ffi::T { x: 2 }), 2);
+            assert_eq!(ffi::read_u(&ffi::T_autocxx_unshadowed { y: 3 }), 3);
+        },
+        quote! {
+            generate_pod!("T")
+            generate_pod!("T_autocxx_unshadowed")
+            generate!("read_t")
+            generate!("read_u")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// As above, for a class nothing generates.
+#[test]
+fn test_unreached_class_named_like_an_unshadowing_alias() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct T { uint32_t x; };
+        inline uint32_t T(uint32_t v) { return v; }
+        struct T_autocxx_unshadowed { uint32_t y; };
+        inline uint32_t read_t(const struct T& t) { return t.x; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::read_t(&ffi::T { x: 2 }), 2);
+        },
+        quote! { generate_pod!("T") generate!("read_t") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The traits of a `sync` subclass are its superclass's `_sync_methods` and
+/// `_sync_supers`; a C++ class of one of those names refuses the subclass.
+#[test]
+fn test_sync_subclass_beside_a_class_of_its_methods_trait_name_is_refused() {
+    let hdr = format!("{OBSERVER}struct Observer_sync_methods {{ uint32_t x; }};\ninline uint32_t read(const Observer_sync_methods& c) {{ return c.x; }}\n");
+    run_test_expect_fail_with_errors_ex(
+        "",
+        &hdr,
+        quote! {},
+        quote! {
+            generate_pod!("Observer_sync_methods")
+            generate!("read")
+            subclass!("Observer",MyObserver,sync)
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[autocxx::subclass::subclass(sync)]
+            pub struct MyObserver {}
+        }),
+        &["autocxx names its methods trait Observer_sync_methods, which C++ gives an item of its own"],
+    );
+}
+
+/// The peer of a superclass with a public virtual destructor is upcast in a
+/// `UniquePtr` through a global function; a C++ function of its name refuses
+/// the subclass.
+#[test]
+fn test_subclass_beside_a_function_of_its_unique_ptr_upcast_name_is_refused() {
+    let hdr = format!(
+        "{OBSERVER}inline uint32_t MyObserverCpp_As_Observer_UniquePtr() {{ return 3; }}\n"
+    );
+    run_test_expect_fail_with_errors_ex(
+        "",
+        &hdr,
+        quote! {},
+        quote! { subclass!("Observer",MyObserver) },
+        Some(subclass_of_observer()),
+        &["autocxx names its peer's UniquePtr upcast MyObserverCpp_As_Observer_UniquePtr, which C++ gives an item of its own"],
+    );
+}
+
+/// Where the superclass's destructor is not virtual there is no such
+/// function, and a C++ function of its name binds.
+#[test]
+fn test_function_of_the_unique_ptr_upcast_name_binds_beside_a_plain_destructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Observer {
+        public:
+            Observer() {}
+            virtual void foo() = 0;
+        protected:
+            ~Observer() {}
+        };
+        inline uint32_t MyObserverCpp_As_Observer_UniquePtr() { return 3; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::MyObserverCpp_As_Observer_UniquePtr(), 3);
+            let _o = MyObserver::new_rust_owned(MyObserver { a: 0, cpp_peer: Default::default() });
+        },
+        quote! { generate!("MyObserverCpp_As_Observer_UniquePtr") subclass!("Observer",MyObserver) },
+        None,
+        None,
+        Some(subclass_of_observer()),
+    );
+}
+
+/// A method is no global: one named like a helper of the generated C++ binds.
+#[test]
+fn test_method_named_like_a_prelude_helper_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Big { Big() : v(3) {} ~Big() {} uint32_t autocxx_void() const { return v; } uint32_t v; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let b = ffi::Big::new().within_box();
+            assert_eq!(b.autocxx_void(), 3);
+        },
+        quote! { generate!("Big") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// As [`test_unreached_class_named_like_an_unshadowing_alias`], for a
+/// function.
+#[test]
+fn test_unreached_function_named_like_an_unshadowing_alias() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct T { uint32_t x; };
+        inline uint32_t T(uint32_t v) { return v; }
+        inline uint32_t T_autocxx_unshadowed() { return 4; }
+        inline uint32_t read_t(const struct T& t) { return t.x; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::read_t(&ffi::T { x: 2 }), 2);
+        },
+        quote! { generate_pod!("T") generate!("read_t") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The storage helpers `new_appropriately` and `delete_appropriately` are
+/// function templates, which a function overloads but a variable clashes with.
+#[test]
+fn test_global_variable_named_like_a_storage_helper_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern uint32_t new_appropriately;
+        struct Big { Big() : v(3) {} ~Big() {} uint32_t get() const { return v; } uint32_t v; };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "uint32_t new_appropriately = 0;",
+        hdr,
+        quote! {},
+        quote! { generate!("Big") },
+        None,
+        &["C++ declares an item named 'new_appropriately' in the global namespace"],
+    );
+}
+
+/// As [`test_global_named_like_a_prelude_helper_is_refused`], for a namespace.
+#[test]
+fn test_namespace_named_like_a_prelude_helper_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace autocxx_void { struct Item { uint32_t x; }; }
+        struct Big { Big() : v(3) {} ~Big() {} uint32_t get() const { return v; } uint32_t v; };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("Big") generate_pod!("autocxx_void::Item") },
+        None,
+        &["C++ declares an item named 'autocxx_void' in the global namespace"],
+    );
+}
+
+/// As [`test_class_named_like_an_unshadowing_alias_binds`], for a namespace.
+#[test]
+fn test_namespace_named_like_an_unshadowing_alias_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct T { uint32_t x; };
+        inline uint32_t T(uint32_t v) { return v; }
+        namespace T_autocxx_unshadowed { struct I { uint32_t y; }; }
+        inline uint32_t read_t(const struct T& t) { return t.x; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::read_t(&ffi::T { x: 2 }), 2);
+            let _ = ffi::T_autocxx_unshadowed::I { y: 1 };
+        },
+        quote! { generate_pod!("T") generate!("read_t") generate_pod!("T_autocxx_unshadowed::I") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The utility `make_string` keeps its name beside a constant of that name,
+/// which takes the next numbered one.
+#[test]
+fn test_constant_named_make_string_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        constexpr uint32_t make_string = 7;
+        inline uint32_t read_make_string() { return make_string; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::make_string1, 7);
+            assert_eq!(ffi::make_string("a").to_str().ok(), Some("a"));
+        },
+        quote! { generate!("make_string") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// As [`test_type_named_like_a_string_utility_trait_is_refused`], for a
+/// namespace.
+#[test]
+fn test_namespace_named_like_a_string_utility_trait_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace ToCppString { struct Item { uint32_t x; }; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate_pod!("ToCppString::Item") },
+        None,
+        &["The name 'ToCppString' is reserved: autocxx gives it to a trait of its string utilities"],
+    );
+}
+
+/// The setter's key alone taken moves both accessors' keys, which share a stem.
+#[test]
+fn test_function_named_like_a_static_setter_key_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct S { static uint32_t count; uint32_t x; };
+        inline uint32_t S_count_autocxx_static_setter() { return 6; }
+    "};
+    run_test_ex(
+        "uint32_t S::count = 3;",
+        hdr,
+        quote! {
+            // SAFETY: nothing else reads or writes the member.
+            unsafe {
+                ffi::S::set_count(7);
+                assert_eq!(ffi::S::count(), 7);
+            }
+            assert_eq!(ffi::S_count_autocxx_static_setter(), 6);
+        },
+        quote! { generate_pod!("S") generate!("S_count_autocxx_static_setter") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// As above, for a variable, which keeps its symbol.
+#[test]
+fn test_variable_named_make_string_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        extern uint32_t make_string;
+    "};
+    run_test_ex(
+        "uint32_t make_string = 7;",
+        hdr,
+        quote! {
+            // SAFETY: nothing else reads or writes the variable.
+            assert_eq!(unsafe { ffi::make_string1 }, 7);
+            assert_eq!(ffi::make_string("a").to_str().ok(), Some("a"));
+        },
+        quote! { generate!("make_string") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A class may share its name with the storage helpers' function templates.
+#[test]
+fn test_class_named_like_a_storage_helper_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct new_appropriately { uint32_t x; };
+        struct Big { Big() : v(3) {} ~Big() {} uint32_t get() const { return v; } uint32_t v; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let b = ffi::Big::new().within_box();
+            assert_eq!(b.get(), 3);
+        },
+        quote! { generate!("Big") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A `sync` subclass's superclass has the plain traits as well, so a C++
+/// class of the plain methods trait's name refuses the subclass too.
+#[test]
+fn test_sync_subclass_beside_a_class_of_the_plain_methods_trait_name_is_refused() {
+    let hdr = format!("{OBSERVER}struct Observer_methods {{ uint32_t x; }};\ninline uint32_t read(const Observer_methods& c) {{ return c.x; }}\n");
+    run_test_expect_fail_with_errors_ex(
+        "",
+        &hdr,
+        quote! {},
+        quote! {
+            generate_pod!("Observer_methods")
+            generate!("read")
+            subclass!("Observer",MyObserver,sync)
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[autocxx::subclass::subclass(sync)]
+            pub struct MyObserver {}
+        }),
+        &["autocxx names its methods trait Observer_methods, which C++ gives an item of its own"],
+    );
+}
