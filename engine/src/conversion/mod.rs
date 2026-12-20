@@ -350,8 +350,19 @@ impl<'a> BridgeConverter<'a> {
                 // Rust codegen needs it to repair the bindgen mod.
                 let names_duplicated_by_bindgen = find_names_duplicated_by_bindgen(&apis);
                 let parsed_cpp_names = parsed_cpp_names(&apis, parse_callback_results);
-                let shadowed_types = unshadowing_alias_names(&apis, shadowed_types);
-                let global_cpp_names = prelude_globals_declared(&apis);
+                let declared_namespaces: HashSet<&str> =
+                    parse_callback_results.declared_namespaces().collect();
+                let namespace_spellings = parse_callback_results.namespace_spellings();
+                let shadowed_types = unshadowing_alias_names(
+                    &apis,
+                    |ns, name| {
+                        let qualified =
+                            CppName::in_namespace(&namespace_spellings.cpp_path(ns), name);
+                        declared_namespaces.contains(qualified.written().as_str())
+                    },
+                    shadowed_types,
+                );
+                let global_cpp_names = prelude_globals_declared(&apis, &declared_namespaces);
                 let shadowed_classes = shadowed_types
                     .keys()
                     .filter(|name| {
@@ -951,8 +962,13 @@ fn parsed_cpp_names(
 /// Which of the names a prelude may define in the global namespace C++ gives
 /// an item there: a namespace, or an item other than a method. A function or
 /// a class may share its name with a prelude's function template, which only
-/// a variable or a typedef clashes with.
-fn prelude_globals_declared(apis: &ApiVec<NullPhase>) -> HashSet<String> {
+/// a variable or a typedef clashes with. `declared_namespaces` are the C++
+/// names of the namespaces C++ declares, including those no item of `apis`
+/// is in.
+fn prelude_globals_declared(
+    apis: &ApiVec<NullPhase>,
+    declared_namespaces: &HashSet<&str>,
+) -> HashSet<String> {
     let reserved: HashSet<&str> = codegen_cpp::prelude_globals().collect();
     let overloadable: HashSet<&str> = codegen_cpp::overloadable_prelude_globals().collect();
     let items = apis.iter().filter_map(|api| {
@@ -973,7 +989,13 @@ fn prelude_globals_declared(apis: &ApiVec<NullPhase>) -> HashSet<String> {
     });
     let namespaces = apis
         .iter()
-        .filter_map(|api| api.name().get_namespace().iter().next());
+        .filter_map(|api| api.name().get_namespace().iter().next())
+        .chain(
+            declared_namespaces
+                .iter()
+                .copied()
+                .filter(|name| !name.contains("::")),
+        );
     items
         .chain(namespaces)
         .filter(|name| reserved.contains(name))

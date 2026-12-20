@@ -33,10 +33,11 @@ const UNSHADOWING_ROLE: &str = "unshadowed";
 
 /// The alias of each of `shadowed`, the types C++ won't look up by name: the
 /// first form of `<type>_autocxx_unshadowed` no item of `apis` in the type's
-/// namespace has, nor another alias. bindgen reports a C++ item of any such
-/// name.
+/// namespace has, nor a namespace there `is_declared_namespace` names, nor
+/// another alias. bindgen reports a C++ item of any such name.
 pub fn unshadowing_alias_names<P: AnalysisPhase>(
     apis: &ApiVec<P>,
+    is_declared_namespace: impl Fn(&Namespace, &str) -> bool,
     shadowed: HashSet<QualifiedName>,
 ) -> HashMap<QualifiedName, String> {
     let mut taken: HashSet<QualifiedName> = apis
@@ -53,6 +54,7 @@ pub fn unshadowing_alias_names<P: AnalysisPhase>(
             let stem = generated_names::companion(name.get_final_item(), UNSHADOWING_ROLE);
             let (alias, _) = name_index::first_free(&stem, 0, |candidate| {
                 taken.contains(&QualifiedName::new(ns, make_ident(candidate)))
+                    || is_declared_namespace(ns, candidate)
             });
             taken.insert(QualifiedName::new(ns, make_ident(&alias)));
             (name, alias)
