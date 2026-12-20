@@ -2211,3 +2211,22 @@ fn test_subclass_with_a_supers_trait_beside_a_class_of_its_name_is_refused() {
         &["autocxx names its supers trait Observer_supers, which C++ gives an item of its own"],
     );
 }
+
+/// A namespace of the name of a subclass's methods trait meets the trait in
+/// the root of the bindings, and refuses the subclass.
+#[test]
+fn test_subclass_beside_a_namespace_of_its_methods_trait_name_is_refused() {
+    let hdr =
+        format!("{OBSERVER}namespace Observer_methods {{ struct Item {{ uint32_t x; }}; }}\n");
+    run_test_expect_fail_with_errors_ex(
+        "",
+        &hdr,
+        quote! {},
+        quote! {
+            generate_pod!("Observer_methods::Item")
+            subclass!("Observer",MyObserver)
+        },
+        Some(subclass_of_observer()),
+        &["autocxx names its methods trait Observer_methods, which C++ gives an item of its own"],
+    );
+}
