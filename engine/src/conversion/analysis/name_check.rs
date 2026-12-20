@@ -31,6 +31,7 @@ use super::fun::FnPhase;
 pub fn check_names(
     apis: ApiVec<FnPhase>,
     names: &mut NameIndex,
+    utilities: bool,
 ) -> (ApiVec<FnPhase>, BridgeTypeNames) {
     // If any items have names which can't be represented by cxx,
     // abort. This check should ideally be done at the times we fill in the
@@ -46,6 +47,12 @@ pub fn check_names(
         | Api::Enum { ref name, .. }
         | Api::Struct { ref name, .. } => {
             check_type_name(name)?;
+            let id = name.name.get_final_item();
+            if utilities && generated_names::STRING_UTILITY_TRAITS.contains(&id) {
+                return Err(ConvertErrorFromCpp::InvalidIdent(
+                    InvalidIdentError::ReservedForStringUtility(id.to_string()),
+                ));
+            }
             Ok(Box::new(std::iter::once(api)))
         }
         // A variable's or constant's C++ name reaches C++ alone, never cxx,

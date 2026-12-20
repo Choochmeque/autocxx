@@ -511,7 +511,8 @@ impl<'a> BridgeConverter<'a> {
                 Self::dump_apis("ignoring ignorable fns", &analyzed_apis);
                 // Remove any APIs whose names are not compatible with cxx, and
                 // settle on the name each type goes by within the bridge mod.
-                let (analyzed_apis, bridge_type_names) = check_names(analyzed_apis, &mut names);
+                let (analyzed_apis, bridge_type_names) =
+                    check_names(analyzed_apis, &mut names, !self.config.exclude_utilities());
                 Self::dump_names("checking names", &names);
                 // Nothing reads the index after this.
                 drop(names);

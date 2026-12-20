@@ -428,6 +428,8 @@ pub enum InvalidIdentError {
     ReservedName(String),
     #[error("The name '{0}' is reserved: autocxx names what it generates beside a type it manufactures '<type>_autocxx_<role>', where '<type>' contains 'AutocxxConcrete'")]
     ReservedForGeneratedName(String),
+    #[error("The name '{0}' is reserved: autocxx gives it to a trait of its string utilities in every module of the bindings. Rename the C++ type, or add exclude_utilities!() if the utilities are not wanted.")]
+    ReservedForStringUtility(String),
     #[error("The name '{0}' is reserved: autocxx names the glue it generates for a closure passed as a std::function 'AutocxxClosure<n>_0x<hash>'")]
     ReservedForClosureGlue(String),
     #[error("This item is in the namespace autocxx calls '{namespace}', which is one Rust module for the C++ namespaces {}: Rust names a namespace after a keyword with a trailing underscore, so the two cannot be told apart. Rename one of the namespaces, or generate nothing from either.", .cpp_spellings.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(" and "))]
