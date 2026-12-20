@@ -18,10 +18,12 @@ use crate::{
             NestedCppNames, Provenance,
         },
         apivec::ApiVec,
-        generated_names, CppOriginalName,
+        generated_names,
+        name_index::{Entry, Kind, NameIndex, Phase},
+        CppOriginalName,
     },
     parse_callbacks::ASSIGNMENT_RUST_NAME,
-    types::{make_ident, QualifiedName},
+    types::QualifiedName,
     vendored_bindgen::callbacks::MethodKind as CppMethodKind,
 };
 
@@ -40,8 +42,11 @@ const ASSIGNMENT_ROLE: &str = "assignment";
 pub fn add_assignment_operators(
     mut apis: ApiVec<PodPhase>,
     config: &IncludeCppConfig,
+    names: &mut NameIndex,
 ) -> ApiVec<PodPhase> {
     let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
+    names.forget_items();
+    names.note_items(apis.iter(), Phase::Assignments);
     let mut assignments = ApiVec::new();
     for api in apis.iter() {
         let Api::Struct {
@@ -63,31 +68,32 @@ pub fn add_assignment_operators(
             .assignment_operators
             .iter()
             .filter(|operator| matches!(operator.facts.cpp_vis, CppVisibility::Public));
-        for (index, operator) in public.enumerate() {
-            assignments.push(assignment(&name.name, index, operator));
+        for operator in public {
+            assignments.push(assignment(&name.name, operator, names));
         }
     }
     apis.append(&mut assignments);
     apis
 }
 
-/// The `index`th public `operator=` of `class`, as a method whose shim calls
-/// it through a pointer to member.
+/// A public `operator=` of `class`, as a method whose shim calls it through
+/// a pointer to member, filed under the first free form of
+/// `<class>_operator_assign_autocxx_assignment`.
 fn assignment(
     class: &QualifiedName,
-    index: usize,
     operator: &DeclaredAssignmentOperator,
+    names: &mut NameIndex,
 ) -> Api<PodPhase> {
     let stem = generated_names::companion(
         &generated_names::member_item(class.get_final_item(), ASSIGNMENT_RUST_NAME),
         ASSIGNMENT_ROLE,
     );
-    let api_ident = if index == 0 {
-        make_ident(&stem)
-    } else {
-        make_ident(generated_names::numbered(&stem, index))
-    };
-    let api_name = QualifiedName::new(class.get_namespace(), api_ident.clone());
+    let api_name = names.allocate_item(
+        class.get_namespace(),
+        &stem,
+        Entry::generated(Kind::Method, Phase::Assignments),
+    );
+    let api_ident = api_name.get_final_ident();
     let doc: syn::Attribute = parse_quote! {
         #[doc = "Assigns the argument to this object through the `operator=` C++ declares for its type."]
     };

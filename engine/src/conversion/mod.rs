@@ -426,8 +426,8 @@ impl<'a> BridgeConverter<'a> {
                     &function_signatures,
                     &mut names,
                 );
-                let analyzed_apis = add_assignment_operators(analyzed_apis, self.config);
-                let analyzed_apis = create_alloc_and_frees(analyzed_apis, self.config);
+                let analyzed_apis = add_assignment_operators(analyzed_apis, self.config, &mut names);
+                let analyzed_apis = create_alloc_and_frees(analyzed_apis, self.config, &mut names);
                 // Next, figure out how we materialize different functions.
                 // Some will be simple entries in the cxx::bridge module; others will
                 // require C++ wrapper functions. This is probably the most complex

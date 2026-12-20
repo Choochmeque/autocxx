@@ -135,6 +135,8 @@ pub enum Phase {
     Types,
     Casts,
     Accessors,
+    Assignments,
+    Allocators,
     Functions,
     Bridge,
 }
