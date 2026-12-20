@@ -771,6 +771,10 @@ pub struct FnAnalyzer<'a> {
     /// The key each superclass trait item is filed under, by the key it
     /// asks for: see [`Self::superclass_trait_item_key`].
     superclass_trait_item_keys: HashMap<QualifiedName, QualifiedName>,
+    /// The key each member of an `instantiable!` instantiation is filed
+    /// under, by position among its class template's members. See
+    /// [`instantiation_bases::instantiation_member_idents`].
+    instantiation_member_idents: HashMap<QualifiedName, Vec<Option<String>>>,
     cpp_names_taken_on_peer_classes: HashSet<String>,
     /// For each class, the first pure virtual method it declares which a Rust
     /// subclass could not be given an override for. Recorded for every class,
@@ -1073,6 +1077,7 @@ impl<'a> FnAnalyzer<'a> {
             concrete_type_aliases: concrete_type_aliases(&apis),
             existing_superclass_trait_api_names: HashSet::new(),
             superclass_trait_item_keys: HashMap::new(),
+            instantiation_member_idents: HashMap::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
             all_unoverridable_pure_virtuals: Vec::new(),
@@ -4465,7 +4470,14 @@ impl<'a> FnAnalyzer<'a> {
             // name; this name only has to be an identifier and to be unique,
             // since the Rust name comes from the C++ name and the overload
             // tracker numbers that.
-            let idents = instantiation_bases::instantiation_member_idents(&name.name, members);
+            let items = Scope::Items(name.name.get_namespace().clone());
+            let idents = instantiation_bases::instantiation_member_idents(
+                &name.name,
+                members,
+                |candidate| self.names.is_given(&items, candidate),
+            );
+            self.instantiation_member_idents
+                .insert(name.name.clone(), idents.clone());
             // The name each member wants in Rust before the overload tracker
             // numbers it, worked out as it is for a method which is analyzed:
             // a refused member never reaches the analysis, and the note
