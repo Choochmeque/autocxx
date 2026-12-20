@@ -9,6 +9,7 @@
 use crate::conversion::analysis::fun::signature_check::DeclaredType;
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::calling_convention::CallingConvention;
+use crate::conversion::cpp_name::ClangSpelling;
 use crate::conversion::parse::CppRefQualifier;
 use crate::conversion::{ConvertErrorFromCpp, CppEffectiveName};
 use crate::cpp_operators::OperatorWithheld;
@@ -318,11 +319,11 @@ pub enum WholeCppConversion {
     /// [`crate::conversion::parse::FunctionSignature::pointer`]. Pairs with
     /// [`WholeRustConversion::FromFunctionPointer`] and
     /// [`WholeRustConversion::FromStatelessClosure`].
-    FromVoidPtrToFunctionPointer(String),
+    FromVoidPtrToFunctionPointer(ClangSpelling),
     /// `reinterpret_cast` a returned function pointer, of the type spelled
     /// here, to the `void*` the bridge carries. Pairs with
     /// [`WholeRustConversion::ToFunctionPointer`].
-    FromFunctionPointerToVoidPtr(String),
+    FromFunctionPointerToVoidPtr(ClangSpelling),
 }
 
 /// What one `std::function` signature needs in one bridge, shared by every
@@ -735,7 +736,7 @@ impl TypeConversionPolicy {
     /// A function pointer parameter passed a Rust function or a closure
     /// capturing nothing: the bridge carries the `void*` `carrier`, which
     /// C++ casts to `cpp`.
-    pub(crate) fn stateless_closure(carrier: Type, glue: ClosureGlue, cpp: String) -> Self {
+    pub(crate) fn stateless_closure(carrier: Type, glue: ClosureGlue, cpp: ClangSpelling) -> Self {
         Self::whole(
             carrier,
             WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
@@ -745,7 +746,7 @@ impl TypeConversionPolicy {
 
     /// A function pointer parameter passed `raw`, the
     /// `Option<unsafe extern "C" fn(..)>` C++'s type is in Rust.
-    pub(crate) fn raw_function_pointer(carrier: Type, raw: Type, cpp: String) -> Self {
+    pub(crate) fn raw_function_pointer(carrier: Type, raw: Type, cpp: ClangSpelling) -> Self {
         Self::whole(
             carrier,
             WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
@@ -760,7 +761,7 @@ impl TypeConversionPolicy {
         carrier: Type,
         raw: Type,
         function: Type,
-        cpp: String,
+        cpp: ClangSpelling,
     ) -> Self {
         Self::whole(
             carrier,
@@ -771,7 +772,11 @@ impl TypeConversionPolicy {
 
     /// A function pointer parameter passed `function`, a non-null
     /// `unsafe extern "C" fn(..)`.
-    pub(crate) fn non_null_function_pointer(carrier: Type, function: Type, cpp: String) -> Self {
+    pub(crate) fn non_null_function_pointer(
+        carrier: Type,
+        function: Type,
+        cpp: ClangSpelling,
+    ) -> Self {
         Self::whole(
             carrier,
             WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
@@ -794,7 +799,7 @@ impl TypeConversionPolicy {
     /// A function pointer parameter passed a closure reaching its state
     /// through a context: the bridge carries the `void*` `carrier`, which
     /// C++ casts to `cpp`.
-    pub(crate) fn context_closure(carrier: Type, glue: ContextGlue, cpp: String) -> Self {
+    pub(crate) fn context_closure(carrier: Type, glue: ContextGlue, cpp: ClangSpelling) -> Self {
         Self::whole(
             carrier,
             WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
@@ -818,14 +823,14 @@ impl TypeConversionPolicy {
             Self::Whole {
                 cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
                 ..
-            } => Some(cpp),
+            } => Some(cpp.as_str()),
             _ => None,
         }
     }
 
     /// The destroy function parameter of a `scope = notified` callback,
     /// which the bridge carries as `carrier` and C++ casts to `cpp`.
-    pub(crate) fn callback_destroy(carrier: Type, cpp: String) -> Self {
+    pub(crate) fn callback_destroy(carrier: Type, cpp: ClangSpelling) -> Self {
         Self::whole(
             carrier,
             WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
@@ -1170,7 +1175,7 @@ pub enum DeclaredCppType {
     Plain(crate::minisyn::Type),
     /// Spelled by analysis already, every name qualified from the global
     /// namespace: a function pointer, whose C++ type comes from bindgen.
-    Spelled(String),
+    Spelled(ClangSpelling),
     /// `T&&`, which converts to the pointer a `T&` does.
     RValueReference {
         pointee: crate::minisyn::Type,
@@ -1282,7 +1287,7 @@ pub enum OperatorCall {
     /// C++ spells it and with the cast's constness, for one a base declares:
     /// a postfix member.
     Member {
-        base: Option<(String, ReceiverMutability)>,
+        base: Option<(ClangSpelling, ReceiverMutability)>,
     },
     /// As the operator expression, `receiver + arg`: a hidden friend, which
     /// only argument-dependent lookup finds, over operands no other
@@ -1413,7 +1418,7 @@ pub enum CppFunctionBody {
     /// reference to `const` for a `const` member.
     BaseClassMethodCall {
         base: QualifiedName,
-        base_cpp_spelling: String,
+        base_cpp_spelling: ClangSpelling,
         method: CppEffectiveName,
         receiver_mutability: ReceiverMutability,
     },
@@ -1429,7 +1434,7 @@ pub enum CppFunctionBody {
     /// global namespace, so nothing the class declares can stand in for one;
     /// see `conversion_names::globally_qualified`.
     ConversionFunctionCall {
-        target: String,
+        target: ClangSpelling,
     },
     /// A call of a comparison operator C++ declares outside the receiver's
     /// class, with the receiver as its first operand and the argument as its
@@ -1466,7 +1471,7 @@ pub enum CppFunctionBody {
     /// [`Self::InstantiationMemberCall`].
     InheritedOverloadCall {
         base: QualifiedName,
-        base_cpp_spelling: String,
+        base_cpp_spelling: ClangSpelling,
         method: CppEffectiveName,
         receiver_mutability: ReceiverMutability,
         signature: Option<Box<MemberSignature>>,

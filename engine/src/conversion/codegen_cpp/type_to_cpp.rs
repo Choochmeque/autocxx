@@ -7,7 +7,7 @@
 // except according to those terms.
 
 use crate::conversion::analysis::fun::function_wrapper::DeclaredCppType;
-use crate::conversion::cpp_name::{CppName, Legacy, Render, ScopeKind};
+use crate::conversion::cpp_name::{ClangSpelling, CppName, Legacy, Render, ScopeKind};
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
@@ -288,7 +288,7 @@ impl CppNameMap {
                 // spelling is the argument, and the Rust path beside it -
                 // bindgen's flattened name - is not consulted.
                 if let Some(spelling) = cpp_name_of(typ) {
-                    return Ok(spelling);
+                    return Ok(spelling.as_str().to_string());
                 }
                 // If this is a std::unique_ptr we do need to pass
                 // its argument through.
@@ -407,7 +407,7 @@ impl CppNameMap {
     ) -> Result<String, ConvertErrorFromCpp> {
         match ty {
             DeclaredCppType::Plain(ty) => self.spell_type(ty, render),
-            DeclaredCppType::Spelled(spelled) => Ok(spelled.clone()),
+            DeclaredCppType::Spelled(spelled) => Ok(spelled.as_str().to_string()),
             DeclaredCppType::RValueReference { pointee, mutable } => self
                 .spell_pointee(pointee, *mutable, render)
                 .map(|pointee| format!("{pointee}&&")),
@@ -514,7 +514,7 @@ fn cpp_name_type(typ: &syn::TypePath) -> Option<&Type> {
 
 /// The C++ spelling bindgen gave a specialization's argument, if `typ` is
 /// its `__bindgen_marker_CppName<T, "spelling">`.
-fn cpp_name_of(typ: &syn::TypePath) -> Option<String> {
+fn cpp_name_of(typ: &syn::TypePath) -> Option<ClangSpelling> {
     let last = typ.path.segments.last()?;
     if last.ident != "__bindgen_marker_CppName" {
         return None;
@@ -526,7 +526,7 @@ fn cpp_name_of(typ: &syn::TypePath) -> Option<String> {
         syn::GenericArgument::Const(syn::Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Str(spelling),
             ..
-        })) => Some(spelling.value()),
+        })) => Some(ClangSpelling::new(spelling.value())),
         _ => None,
     })
 }

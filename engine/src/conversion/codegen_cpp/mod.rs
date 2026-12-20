@@ -43,7 +43,7 @@ use crate::conversion::analysis::fun::function_wrapper::{
 };
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
-use crate::conversion::cpp_name::{CppName, Legacy, Render};
+use crate::conversion::cpp_name::{ClangSpelling, CppName, Legacy, Render};
 use crate::conversion::layout_assertions::LayoutAssertion;
 use crate::conversion::type_helpers::ptr_is_mut;
 use crate::layout_rules::{LayoutRules, ProbeNames};
@@ -2669,7 +2669,7 @@ impl<'a> CppCodeGenerator<'a> {
             CppFunctionBody::ConversionFunctionCall { target } => {
                 let receiver = receiver.expect("a conversion function call with no receiver");
                 (
-                    format!("({receiver}).operator {target}()"),
+                    format!("({receiver}).operator {}()", target.as_str()),
                     String::new(),
                     false,
                 )
@@ -2788,7 +2788,10 @@ impl<'a> CppCodeGenerator<'a> {
                             ReceiverMutability::Const => "const ",
                             ReceiverMutability::Mutable => "",
                         };
-                        format!("static_cast<{constness}{base}&>({first}).{name}(0)")
+                        format!(
+                            "static_cast<{constness}{}&>({first}).{name}(0)",
+                            base.as_str()
+                        )
                     }
                     // Argument-dependent lookup finds a hidden friend here,
                     // and the operands' types select it.
@@ -3316,7 +3319,8 @@ impl<'a> CppCodeGenerator<'a> {
     /// The base class a call is made through: the engine's name for it where
     /// clang's spelling is that name inside the base's namespace, otherwise
     /// clang's spelling, named from the global namespace.
-    fn base_class(&self, base: &QualifiedName, spelling: &str) -> CppName {
+    fn base_class(&self, base: &QualifiedName, spelling: &ClangSpelling) -> CppName {
+        let spelling = spelling.as_str();
         let ns = base.get_namespace();
         match spelling.strip_prefix(&format!("{ns}::")) {
             Some(class) if !ns.is_empty() => self.original_name_map.name_in(ns, class),

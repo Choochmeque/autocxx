@@ -109,7 +109,7 @@ impl TypeConversionPolicy {
             Self::Whole {
                 cpp: WholeCppConversion::FromFunctionPointerToVoidPtr(cpp),
                 ..
-            } => Ok(cpp.clone()),
+            } => Ok(cpp.as_str().to_string()),
             // The rvalue reference the overridden method declares; the
             // reference to the same pointer is what the bridge carries.
             Self::Whole {
@@ -145,7 +145,7 @@ impl TypeConversionPolicy {
             Self::Whole {
                 cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
                 ..
-            } => Ok(cpp.clone()),
+            } => Ok(cpp.as_str().to_string()),
             Self::Pointer {
                 pointer,
                 cpp:
@@ -360,7 +360,7 @@ impl TypeConversionPolicy {
             Self::Whole {
                 cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
                 ..
-            } => Some(format!("reinterpret_cast<{cpp}>({var_name})")),
+            } => Some(format!("reinterpret_cast<{}>({var_name})", cpp.as_str())),
             Self::Whole {
                 cpp: WholeCppConversion::FromFunctionPointerToVoidPtr(_),
                 ..

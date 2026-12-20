@@ -20,6 +20,7 @@
 //! with its signature, so one the specialization does not have fails to
 //! compile rather than calling something else.
 
+use crate::conversion::cpp_name::ClangSpelling;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use syn::Type;
@@ -696,7 +697,7 @@ impl FnAnalyzer<'_> {
                         (
                             CppFunctionBody::InheritedOverloadCall {
                                 base: base.concrete.clone(),
-                                base_cpp_spelling: base.base.clone(),
+                                base_cpp_spelling: ClangSpelling::new(base.base.clone()),
                                 method,
                                 receiver_mutability: if member.is_const {
                                     ReceiverMutability::Const

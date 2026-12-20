@@ -9,6 +9,7 @@
 //! The `callback!` directive: a function pointer parameter and the `void*`
 //! C++ hands back to it, passed one Rust closure.
 
+use crate::conversion::cpp_name::ClangSpelling;
 use autocxx_parser::{BorrowSource, CallbackMatch, CallbackRequest};
 use syn::{punctuated::Punctuated, token::Comma, Type};
 
@@ -425,8 +426,11 @@ fn apply_pairing(
     } else {
         UnsafetyNeeded::JustBridge
     };
-    callback.conversion =
-        TypeConversionPolicy::context_closure(callback.conversion.cxxbridge_type(), glue, cpp);
+    callback.conversion = TypeConversionPolicy::context_closure(
+        callback.conversion.cxxbridge_type(),
+        glue,
+        ClangSpelling::new(cpp),
+    );
     let carrier = param_type(params.iter().nth(pairing.context).expect("in range"))
         .expect("a declared parameter")
         .clone();
@@ -441,8 +445,10 @@ fn apply_pairing(
             .function_pointer_cpp()
             .expect("a function pointer parameter is cast to its exact type")
             .to_string();
-        destroy.conversion =
-            TypeConversionPolicy::callback_destroy(destroy.conversion.cxxbridge_type(), cpp);
+        destroy.conversion = TypeConversionPolicy::callback_destroy(
+            destroy.conversion.cxxbridge_type(),
+            ClangSpelling::new(cpp),
+        );
         destroy.requires_unsafe = UnsafetyNeeded::JustBridge;
     }
 }

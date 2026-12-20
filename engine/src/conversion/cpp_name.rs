@@ -12,6 +12,9 @@
 //! it, each a namespace or a class, and its own name. It is rendered for
 //! generated C++ by [`CppName::cpp`] and for text a person reads by
 //! [`CppName::written`]. No other code joins names with `::`.
+//!
+//! Text clang printed is not a [`CppName`]: it arrives as a
+//! [`ClangSpelling`] and is written as clang printed it.
 
 /// The form a site of generated C++ writes names in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,6 +235,24 @@ fn split_scopes(text: &str) -> (Vec<&str>, &str) {
         }
     }
     (segments, &text[start..])
+}
+
+/// C++ text clang or bindgen printed, written into generated C++ as it was
+/// printed.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ClangSpelling(String);
+
+impl ClangSpelling {
+    #[must_use]
+    pub const fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    /// The text as clang printed it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[cfg(test)]
