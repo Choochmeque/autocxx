@@ -320,7 +320,8 @@ fn test_keyword_variable_beside_a_thread_local_escape() {
 }
 
 /// A `thread_local` variable `type` beside one C++ spells `type_`: the
-/// `type_` C++ spells is bound, and the `thread_local` one is refused.
+/// `type_` C++ spells is bound, and the `thread_local` one, whose accessor
+/// would have to name it in C++, is refused.
 #[test]
 fn test_thread_local_keyword_variable_beside_its_escape() {
     let cxx = indoc! {"
@@ -345,7 +346,14 @@ fn test_thread_local_keyword_variable_beside_its_escape() {
         None,
         None,
     );
-    run_test_expect_fail_with_error(cxx, hdr, quote! {}, &["type"], &[], "is `thread_local`");
+    run_test_expect_fail_with_error(
+        cxx,
+        hdr,
+        quote! {},
+        &["type"],
+        &[],
+        "autocxx does not know what C++ calls the variable",
+    );
 }
 
 /// Constants `type` and `type_`: the one C++ spells `type_` keeps that name,
