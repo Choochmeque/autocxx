@@ -349,6 +349,78 @@ fn test_layout_base_is_placed_and_asserted() {
     );
 }
 
+/// A member class and its base are named in the assertions as C++ spells
+/// them, not by the flattened name their generated structs take, which
+/// beside a class declared under that name is numbered.
+#[test]
+fn test_layout_assertions_name_a_member_class_as_cpp_spells_it() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Outer {
+            struct Inner { int8_t a; int32_t b; };
+            struct Derived : Inner { int8_t d; };
+        };
+        struct Outer_Inner { int8_t c; int64_t d; };
+        inline Outer::Inner make_nested() { Outer::Inner i; i.a = 1; i.b = 2; return i; }
+        inline Outer_Inner make_flat() { Outer_Inner i; i.c = 3; i.d = 4; return i; }
+        inline Outer::Derived make_derived() {
+            Outer::Derived x; x.a = 5; x.b = 6; x.d = 7; return x;
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let n = ffi::make_nested();
+            assert_eq!((n.a, n.b), (1, 2));
+            let f = ffi::make_flat();
+            assert_eq!((f.c, f.d), (3, 4));
+            let x = ffi::make_derived();
+            assert_eq!((x._base.a, x._base.b, x.d), (5, 6, 7));
+        },
+        directives_from_lists(
+            &["make_nested", "make_flat", "make_derived"],
+            &["Outer::Inner", "Outer_Inner", "Outer::Derived"],
+            None,
+        ),
+        None,
+        Some(make_rust_code_finder(vec![
+            quote! {
+                autocxx::layout::assert_size(
+                    "Outer::Inner",
+                    ::std::mem::size_of::<Outer_Inner1>(),
+                    8usize
+                );
+            },
+            quote! {
+                autocxx::layout::assert_offset(
+                    "Outer::Inner",
+                    "b",
+                    ::core::mem::offset_of!(Outer_Inner1, b),
+                    4usize,
+                );
+            },
+            quote! {
+                autocxx::layout::assert_offset(
+                    "Outer_Inner",
+                    "d",
+                    ::core::mem::offset_of!(Outer_Inner, d),
+                    8usize,
+                );
+            },
+            quote! {
+                autocxx::layout::assert_base_offset(
+                    "Outer::Derived",
+                    "Outer::Inner",
+                    ::core::mem::offset_of!(Outer_Derived, _base),
+                    0usize,
+                );
+            },
+        ])),
+        None,
+    );
+}
+
 /// A base whose members are all private gives the C++ half nothing to name,
 /// and the Rust half still holds its field where `repr(C)` puts it. A sole
 /// base with no virtual functions about sits at offset 0 under every ABI.
