@@ -1,0 +1,212 @@
+Subject: Spell classes and enums from anonymous namespaces in markers
+
+The specialization marker declines an argument declared in an anonymous
+namespace, and the function signature marker leaves the template empty
+for a class template declared in one. C++ names what an anonymous
+namespace declares by the name of the enclosing scope, so a consumer
+which leaves the anonymous namespace out of a spelling can write either
+back to C++, as it does for the anonymous namespaces clang writes in the
+canonical spellings these markers carry already.
+
+Let both through and spell each anonymous namespace as clang does,
+`(anonymous namespace)`: `outer::(anonymous namespace)::A`. A name an
+anonymous namespace declares is looked up from the enclosing scope, so a
+function, variable or enumerator of that name declared there or in an
+anonymous namespace of that scope hides it, and the marker is not written
+for it, as for a name hidden in its own scope. A class the enclosing
+scope declares itself is still hidden only by what that scope declares:
+qualified lookup finds it before it looks into an anonymous namespace.
+A global class is the exception, as it is named unqualified.
+Inline namespaces outside `std` are still declined.
+
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -2608,12 +2608,25 @@
+ 
+     /// Whether a function, variable, data member or enumerator declared in
+     /// the same scope as the class or enum `declaration` has its name, and so
+-    /// hides it from its plain name.
++    /// hides it from its plain name. What an anonymous namespace declares is
++    /// named through the scope enclosing it, where C++ finds it: one of those
++    /// declared there or in an anonymous namespace of it hides it. So does
++    /// one for a global class, which is named unqualified.
+     pub(crate) fn is_hidden_class_name(&mut self, declaration: &Cursor) -> bool {
+-        let key = (
+-            self.scope_key(&declaration.semantic_parent()),
+-            declaration.spelling(),
+-        );
++        let parent = declaration.semantic_parent();
++        if is_anonymous_namespace(parent) ||
++            parent == self.translation_unit.cursor()
++        {
++            let key = (
++                self.scope_key(&through_anonymous_namespaces(parent)),
++                declaration.spelling(),
++            );
++            return self
++                .namespace_scope_facts()
++                .hiding_names_through_anonymous_namespaces
++                .contains(&key);
++        }
++        let key = (self.scope_key(&parent), declaration.spelling());
+         self.namespace_scope_facts().hiding_names.contains(&key)
+     }
+ 
+@@ -2655,10 +2665,12 @@
+                 CXCursor_FunctionTemplate |
+                 CXCursor_VarDecl |
+                 CXCursor_UsingDeclaration => {
+-                    facts.hiding_names.insert((
+-                        scope_key(cursor.semantic_parent()),
++                    note_hiding_name(
++                        &mut facts,
++                        &scope_key,
++                        cursor.semantic_parent(),
+                         cursor.spelling(),
+-                    ));
++                    );
+                     CXChildVisit_Continue
+                 }
+                 // A member function or data member hides a member class of
+@@ -2670,9 +2682,12 @@
+                     while scope.is_anonymous_record_decl() {
+                         scope = scope.semantic_parent();
+                     }
+-                    facts
+-                        .hiding_names
+-                        .insert((scope_key(scope), cursor.spelling()));
++                    note_hiding_name(
++                        &mut facts,
++                        &scope_key,
++                        scope,
++                        cursor.spelling(),
++                    );
+                     CXChildVisit_Continue
+                 }
+                 // An unscoped enum's enumerators are declared in the scope
+@@ -2684,9 +2699,12 @@
+                     } else {
+                         enumeration.semantic_parent()
+                     };
+-                    facts
+-                        .hiding_names
+-                        .insert((scope_key(scope), cursor.spelling()));
++                    note_hiding_name(
++                        &mut facts,
++                        &scope_key,
++                        scope,
++                        cursor.spelling(),
++                    );
+                     CXChildVisit_Continue
+                 }
+                 CXCursor_Namespace |
+@@ -4318,5 +4336,36 @@
+     /// function, variable, data member, using-declaration or enumerator
+     /// declared in it.
+     hiding_names: HashSet<(String, String)>,
++    /// The same names by the scope C++ finds them through: the first one
++    /// enclosing an anonymous namespace which is not one.
++    hiding_names_through_anonymous_namespaces: HashSet<(String, String)>,
++}
++
++/// Records that `name`, declared in `scope`, hides a class or enum name.
++fn note_hiding_name(
++    facts: &mut NamespaceScopeFacts,
++    scope_key: &impl Fn(Cursor) -> String,
++    scope: Cursor,
++    name: String,
++) {
++    facts
++        .hiding_names_through_anonymous_namespaces
++        .insert((scope_key(through_anonymous_namespaces(scope)), name.clone()));
++    facts.hiding_names.insert((scope_key(scope), name));
+ }
+ 
++/// Whether `scope` is an anonymous namespace.
++fn is_anonymous_namespace(scope: Cursor) -> bool {
++    scope.kind() == clang_sys::CXCursor_Namespace && scope.spelling().is_empty()
++}
++
++/// The scope in which C++ finds by plain name what `scope` declares: the
++/// first scope enclosing it which is not an anonymous namespace.
++fn through_anonymous_namespaces(scope: Cursor) -> Cursor {
++    let mut scope = scope;
++    while is_anonymous_namespace(scope) {
++        scope = scope.semantic_parent();
++    }
++    scope
++}
++
+--- a/ir/template.rs
++++ b/ir/template.rs
+@@ -224,8 +224,8 @@
+ #[derive(Clone, Debug)]
+ pub(crate) struct FunctionSignatureFacts {
+     /// The qualified name of the class template, with the standard library's
+-    /// inline namespaces left out, or empty if it is not declared directly in
+-    /// the global namespace or a named one.
++    /// inline namespaces left out and an anonymous namespace spelled as clang
++    /// spells it, or empty if it is not declared directly in a namespace.
+     pub(crate) template: String,
+     /// What makes the function type more than `R(Args...)`: each of
+     /// `variadic`, `noexcept`, `const`, `volatile`, `&` and `&&` it has.
+@@ -671,6 +671,9 @@
+         match parent.kind() {
+             CXCursor_LinkageSpec => {}
+             CXCursor_Namespace if parent.is_inline_namespace() => {}
++            CXCursor_Namespace if parent.spelling().is_empty() => {
++                scopes.push(ANONYMOUS_NAMESPACE.to_owned())
++            }
+             CXCursor_Namespace => scopes.push(parent.spelling()),
+             CXCursor_StructDecl | CXCursor_ClassDecl | CXCursor_UnionDecl
+                 if is_nameable_member(member, parent) =>
+@@ -731,14 +734,22 @@
+     }
+ }
+ 
++/// How clang spells an anonymous namespace in a qualified name. A consumer
++/// writing C++ leaves it out: C++ finds what one declares by the name of the
++/// enclosing scope.
++const ANONYMOUS_NAMESPACE: &str = "(anonymous namespace)";
++
+ /// Whether the class or enum `declaration` is named, and declared in the
+-/// global namespace or a named one, directly or as a member of classes
+-/// declared there which [`is_nameable_member`] lets through: not in a class
+-/// template, a function or an unnamed namespace, nor in an inline namespace
+-/// outside `std`, whose name its path leaves out and where two may declare
+-/// the same name. Within `std` inline namespaces are the implementation's
+-/// own versioning namespaces, which a program may not add to and which
+-/// declare each name once.
++/// global namespace, a named one or an anonymous one, directly or as a
++/// member of classes declared there which [`is_nameable_member`] lets
++/// through: not in a class template or a function, nor in an inline
++/// namespace outside `std`, whose name its path leaves out and where two may
++/// declare the same name. Within `std` inline namespaces are the
++/// implementation's own versioning namespaces, which a program may not add
++/// to and which declare each name once. An anonymous namespace is spelled as
++/// clang spells it, and a name one declares is hidden where its enclosing
++/// scope declares a function, variable or enumerator of that name: see
++/// `BindgenContext::is_hidden_class_name`.
+ fn is_declared_in_a_namespace(declaration: clang::Cursor) -> bool {
+     use clang_sys::*;
+ 
+@@ -751,9 +762,7 @@
+             _ if parent == current.translation_unit() => return true,
+             CXCursor_LinkageSpec => {}
+             CXCursor_Namespace => {
+-                if parent.spelling().is_empty() ||
+-                    (parent.is_inline_namespace() && !is_within_std(parent))
+-                {
++                if parent.is_inline_namespace() && !is_within_std(parent) {
+                     return false;
+                 }
+             }
+@@ -791,7 +800,7 @@
+         match parent.kind() {
+             CXCursor_LinkageSpec => {}
+             CXCursor_Namespace if parent.spelling().is_empty() => {
+-                return String::new()
++                scopes.push(ANONYMOUS_NAMESPACE.to_owned())
+             }
+             CXCursor_Namespace
+                 if parent.is_inline_namespace() && is_within_std(parent) => {}
