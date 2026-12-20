@@ -97,6 +97,9 @@ pub fn per_bridge(config: &IncludeCppConfig, name: &str) -> String {
     config.uniquify_name_per_mod(name)
 }
 
+/// The Rust name of the utility making a C++ string from a `&str`.
+pub const MAKE_STRING_RUST_NAME: &str = "make_string";
+
 /// The C++ function making a `std::string` from Rust,
 /// `autocxx_make_string_0x<hash>`. The parser crate owns the spelling.
 pub fn make_string_function(config: &IncludeCppConfig) -> String {

@@ -1763,7 +1763,7 @@ impl<'a> RsCodeGenerator<'a> {
                     global_items: get_string_items(),
                     output_mod_items: vec![generate_cxx_use_stmt(
                         &name,
-                        Some(&make_ident("make_string").0),
+                        Some(&make_ident(generated_names::MAKE_STRING_RUST_NAME).0),
                     )],
                     ..Default::default()
                 }

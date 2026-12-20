@@ -243,6 +243,15 @@ impl<'a> BridgeConverter<'a> {
         let concrete_outcomes = concrete_probes.outcomes(&bindgen_mod, self.config);
         // Every name the conversion gives out.
         let mut names = NameIndex::default();
+        if !self.config.exclude_utilities() {
+            // The utilities' Rust function, which a C++ function of the
+            // name gives way to.
+            names.give(
+                &name_index::Scope::Values(Namespace::new()),
+                generated_names::MAKE_STRING_RUST_NAME,
+                name_index::Entry::generated(name_index::Kind::Function, name_index::Phase::Parse),
+            );
+        }
         if let Some((_, items)) = &mut bindgen_mod.content {
             parse::name_variables(items, self.config, parse_callback_results, &mut names);
         }
