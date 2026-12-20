@@ -16,6 +16,7 @@
 //! declared first keeps it. The loser is numbered, and its entry says from
 //! which stem and why.
 
+use crate::conversion::refusal::cpp_name_doc;
 use indexmap::{map::IndexMap as HashMap, IndexSet};
 
 use crate::types::{make_ident, Namespace, QualifiedName};
@@ -145,7 +146,7 @@ impl Because {
     #[must_use]
     pub fn rename_note(&self, cpp_name: &str, stem: &str) -> Option<String> {
         let why = self.why(stem)?;
-        Some(format!(" C++: `{cpp_name}`, numbered because {why}."))
+        Some(cpp_name_doc(cpp_name, &format!("numbered because {why}")))
     }
 }
 

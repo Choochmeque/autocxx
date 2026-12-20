@@ -10,6 +10,7 @@
 
 use super::convert_error::ErrorContext;
 use autocxx_parser::{CALLBACK, DERIVE, ENUM_STYLE, MOVABLE, RETURNS_BORROW_FROM, SMART_POINTER};
+use std::fmt::Display;
 use syn::{ForeignItem, Ident, Item};
 
 /// What the user is told about a declaration which was not bound.
@@ -40,6 +41,20 @@ pub enum Quiet {
     /// An item with no name a stub could go under.
     #[error("it has no name a note could go under")]
     Unnamed,
+}
+
+/// The doc line of the stub standing in for a declaration which was not
+/// bound because of `reason`.
+#[must_use]
+pub fn stub_doc(reason: &impl Display) -> String {
+    format!(" autocxx bindings couldn't be generated: {reason}")
+}
+
+/// The doc line saying which C++ declaration an item stands for and why its
+/// name is not that declaration's: `why` completes the sentence.
+#[must_use]
+pub fn cpp_name_doc(cpp_name: &str, why: &str) -> String {
+    format!(" C++: `{cpp_name}`, {why}.")
 }
 
 /// Kinds of declaration bindgen drops before autocxx sees them, so that no
