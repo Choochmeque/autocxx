@@ -324,7 +324,13 @@ impl<'a> BridgeConverter<'a> {
                 );
                 // Parse the bindgen mod.
                 let parser =
-                    ParseBindgen::new(self.config, parse_callback_results, &opaque_constants);
+                    ParseBindgen::new(self.config, parse_callback_results, &opaque_constants)
+                        .leaving_out(
+                            left_out_by_hoist
+                                .iter()
+                                .map(|unbound| unbound.name.to_cpp_name())
+                                .collect(),
+                        );
                 let parse::ParsedItems {
                     mut apis,
                     blocked_enums,

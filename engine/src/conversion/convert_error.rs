@@ -518,6 +518,12 @@ pub enum ConvertErrorFromCpp {
     DeclaredInSeveralAnonymousNamespaces(String),
     #[error("This names {0}, which is not bound because another declaration of its scope has its name. See the note on that name.")]
     NamesUnboundItem(String),
+    #[error("extern_cpp_type! names {0}, which a header of this include_cpp! block declares in an anonymous namespace. A type declared there is a different type in each C++ file, so the type another bridge binds by that name is not this one. Bind it in this block instead, or declare it in a named namespace.")]
+    ExternCppTypeInAnonymousNamespace(QualifiedName),
+    #[error("This is declared in an anonymous namespace, and the enclosing scope declares the same name itself: {0}. C++ finds that declaration by the name of the scope, so this one is not bound.")]
+    HiddenByEnclosingScope(String),
+    #[error("This is declared in the namespace {0}, which C++ does not find by the name of its enclosing scope because another declaration there has the same name, so it is not bound.")]
+    DeclaredInHiddenNamespace(String),
     #[error("A std::function parameter is passed a Rust closure only outside safety!(unsafe_references_wrapped): under that policy a reference handed to the closure would reach it as a CppRef, which carries no lifetime and so could be kept after the call. {advice}", advice = STD_FUNCTION_ADVICE)]
     ClosureUnderWrappedReferences,
     #[error("This std::function has a signature autocxx cannot call from Rust: {0}. {advice}", advice = STD_FUNCTION_ADVICE)]

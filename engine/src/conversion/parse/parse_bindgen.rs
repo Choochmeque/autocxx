@@ -62,6 +62,9 @@ pub struct ParseBindgen<'a> {
     assignment_operators: HashMap<QualifiedName, Vec<DeclaredAssignmentOperator>>,
     /// The C++ name of each variable at namespace scope, by its Rust name.
     variable_cpp_names: HashMap<QualifiedName, String>,
+    /// What the hoist of anonymous namespaces left out, which a directive
+    /// may name: it is noted as not bound.
+    left_out_by_hoist: HashSet<String>,
 }
 
 /// What [`ParseBindgen::parse_items`] found.
@@ -131,7 +134,15 @@ impl<'a> ParseBindgen<'a> {
             newtype_enums: HashMap::new(),
             assignment_operators: HashMap::new(),
             variable_cpp_names: HashMap::new(),
+            left_out_by_hoist: HashSet::new(),
         }
+    }
+
+    /// Takes the C++ names the hoist of anonymous namespaces left out.
+    #[must_use]
+    pub(crate) fn leaving_out(mut self, names: HashSet<String>) -> Self {
+        self.left_out_by_hoist = names;
+        self
     }
 
     /// Parses items found in the `bindgen` output and returns a set of
@@ -168,7 +179,8 @@ impl<'a> ParseBindgen<'a> {
         self.note_variables_cpp_names(names);
         self.confirm_all_generate_directives_obeyed()
             .map_err(ConvertError::Cpp)?;
-        self.replace_extern_cpp_types(concrete_names);
+        self.replace_extern_cpp_types(concrete_names)
+            .map_err(ConvertError::Cpp)?;
         let mut assignment_operators = self.assignment_operators;
         let apis = self
             .apis
@@ -253,7 +265,10 @@ impl<'a> ParseBindgen<'a> {
 
     /// We do this last, _after_ we've parsed all the APIs, because we might want to actually
     /// replace some of the existing APIs (structs/enums/etc.) with replacements.
-    fn replace_extern_cpp_types(&mut self, concrete_names: &ConcreteNames) {
+    fn replace_extern_cpp_types(
+        &mut self,
+        concrete_names: &ConcreteNames,
+    ) -> Result<(), ConvertErrorFromCpp> {
         let pod_requests: HashSet<_> = self.config.get_pod_requests().collect();
         // Which API each spelling a user might have written names. A nested
         // type has two - see [`cpp_spellings`] - and the one C++ itself uses
@@ -268,6 +283,30 @@ impl<'a> ParseBindgen<'a> {
                     .map(move |spelling| (spelling, api_name.clone()))
             })
             .collect();
+        // A type with internal linkage is another type in each C++ file, so
+        // the one another bridge binds is not this one, nor is a
+        // specialization of such a template or with such an argument.
+        if let Some(internal) = self
+            .config
+            .externs
+            .0
+            .keys()
+            .flat_map(|cpp_definition| written_names(cpp_definition))
+            .map(|cpp_name| {
+                apis_by_spelling.get(cpp_name).map_or_else(
+                    || QualifiedName::new_from_cpp_name(cpp_name),
+                    |name| name.name.clone(),
+                )
+            })
+            .find(|name| {
+                self.parse_callback_results
+                    .declares_type_in_anonymous_namespace(name)
+            })
+        {
+            return Err(ConvertErrorFromCpp::ExternCppTypeInAnonymousNamespace(
+                internal,
+            ));
+        }
         let replacements: HashMap<_, _> = self
             .config
             .externs
@@ -339,6 +378,7 @@ impl<'a> ParseBindgen<'a> {
                 .then_some(Quiet::ReplacedByExternCppType)
         });
         self.apis.extend(replacements.into_iter().map(|(_, v)| v));
+        Ok(())
     }
 
     fn find_items_in_root(items: &[Item]) -> Option<&Vec<Item>> {
@@ -995,6 +1035,7 @@ impl<'a> ParseBindgen<'a> {
         }
         for generate_directive in self.config.must_generate_list() {
             if !api_names.contains(&generate_directive)
+                && !self.left_out_by_hoist.contains(&generate_directive)
                 && !names_an_overload(&generate_directive, &overloaded_stems)
             {
                 return Err(match bindgen_spelling(&generate_directive) {
@@ -1140,6 +1181,36 @@ fn declared_idents(items: &[Item]) -> HashSet<String> {
     declared
 }
 
+/// The names a C++ type spelling writes, `n::Holder` and `Arg` in
+/// `n::Holder<Arg>`, other than a member of a specialization.
+fn written_names(spelling: &str) -> Vec<&str> {
+    let is_name_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == ':';
+    let mut names = Vec::new();
+    let mut start = None;
+    let mut previous = ' ';
+    for (index, c) in spelling
+        .char_indices()
+        .chain(std::iter::once((spelling.len(), ' ')))
+    {
+        match start {
+            None if is_name_char(c) => start = Some((index, previous == '>')),
+            Some((from, member)) if !is_name_char(c) => {
+                let name = &spelling[from..index];
+                let first = name.trim_start_matches(':').chars().next();
+                if !member && first.is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+                    names.push(name);
+                }
+                start = None;
+            }
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            previous = c;
+        }
+    }
+    names
+}
+
 /// `directive` with each namespace bindgen renames written as bindgen names
 /// it, where there is one. bindgen appends an underscore to a name which is a
 /// Rust keyword or the name of a Rust primitive type, as
@@ -1210,7 +1281,7 @@ fn names_an_overload(directive: &str, overloaded_stems: &HashSet<String>) -> boo
 
 #[cfg(test)]
 mod tests {
-    use super::{bindgen_spelling, names_an_overload};
+    use super::{bindgen_spelling, names_an_overload, written_names};
     use indexmap::set::IndexSet as HashSet;
 
     #[test]
@@ -1259,5 +1330,18 @@ mod tests {
         assert!(!names_an_overload("foo1", &stems));
         assert!(!names_an_overload("foo1x", &stems));
         assert!(!names_an_overload("foo2", &stems));
+    }
+
+    #[test]
+    fn test_written_names_are_a_template_and_its_arguments() {
+        assert_eq!(written_names("n::Token"), ["n::Token"]);
+        assert_eq!(
+            written_names("n::Holder<const ::m::Arg*, 3>"),
+            ["n::Holder", "const", "::m::Arg"]
+        );
+        assert_eq!(
+            written_names("std::map<int, Arg>::value_type"),
+            ["std::map", "int", "Arg"]
+        );
     }
 }

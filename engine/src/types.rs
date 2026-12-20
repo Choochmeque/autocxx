@@ -102,6 +102,21 @@ impl AnonymousNamespaces {
     pub(crate) fn is(&self, ns: &Namespace) -> bool {
         self.0.contains(ns)
     }
+
+    /// The bindgen path `ns` without its anonymous namespaces: the scope C++
+    /// finds what it declares by.
+    #[must_use]
+    pub(crate) fn flattened(&self, ns: &Namespace) -> Namespace {
+        let mut bindgen_path = Namespace::new();
+        let mut flattened = Namespace::new();
+        for segment in ns.iter() {
+            bindgen_path = bindgen_path.push(segment.to_string());
+            if !self.is(&bindgen_path) {
+                flattened = flattened.push(segment.to_string());
+            }
+        }
+        flattened
+    }
 }
 
 /// `spelling`, a name or pattern handed to bindgen, as a pattern which also
