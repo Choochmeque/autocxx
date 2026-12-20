@@ -1355,13 +1355,15 @@ impl<'a> CppCodeGenerator<'a> {
     fn generate_pair_accessors(&mut self) -> Result<(), ConvertErrorFromCpp> {
         let mut lines = Vec::new();
         for (pair, accessors) in self.iterables.accessors() {
-            let pair = self.original_name_map.spell(pair);
+            let pair_name = self.original_name_map.cpp_name(pair);
+            let pair = pair_name.cpp();
+            let pair_written = pair_name.written();
             for (member, accessor) in accessors.iter() {
                 let member_type = self
                     .original_name_map
                     .spell_type(&accessor.member, Render::Cpp)?;
                 let declared = format!("decltype({pair}::{member})");
-                let directive = format!("autocxx: {member}() of {pair}");
+                let directive = format!("autocxx: {member}() of {pair_written}");
                 lines.extend([
                     format!(
                         "static_assert(!::std::is_reference<{declared}>::value && !::std::is_volatile<{declared}>::value, \"{directive}: the member is a reference or volatile, which a Rust reference cannot refer to\");"
@@ -2056,7 +2058,7 @@ impl<'a> CppCodeGenerator<'a> {
                 format!("&C::{name}"),
             ),
         };
-        let function = function.cpp();
+        let function = function.written();
         let (subject, query) = match position.position {
             Position::Param(index) => (
                 format!("parameter {index} of {function}"),
@@ -3489,8 +3491,13 @@ impl<'a> CppCodeGenerator<'a> {
             if !matches!(ty, DeclaredCppType::Plain(plain) if holds_clang_spelling(plain)) {
                 return Ok(spelled);
             }
-            globally_qualified(&spelled)
-                .ok_or_else(|| inexact(format!("autocxx cannot write `{spelled}` exactly")))
+            globally_qualified(&spelled).ok_or_else(|| {
+                let written = self
+                    .original_name_map
+                    .spell_declared(ty, Render::Written)
+                    .unwrap_or(spelled);
+                inexact(format!("autocxx cannot write `{written}` exactly"))
+            })
         };
         let ret = match &signature.ret {
             Some(ty) => format!("{}{}", spell(ty)?, signature.ret_qualifiers.suffix()),

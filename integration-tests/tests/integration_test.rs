@@ -21022,8 +21022,8 @@ fn test_map_signature_check_fails_the_build_on_a_mismatch() {
     let reported = format!("{err:?}");
     assert!(matches!(err, TestError::CppBuild(_)), "{reported}");
     for expected in [
-        "autocxx bound parameter 0 of ::count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
-        "autocxx bound parameter 0 of ::Shelf::count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
+        "autocxx bound parameter 0 of count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
+        "autocxx bound parameter 0 of Shelf::count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
     ] {
         assert!(reported.contains(expected), "wanted {expected:?} in {reported}");
     }
