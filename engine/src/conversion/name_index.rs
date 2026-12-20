@@ -41,6 +41,10 @@ pub enum Scope {
     Params(Namespace, String),
     /// The `#[cxx::bridge]` module, one namespace for every kind of item.
     Bridge,
+    /// The C++ members of the peer classes of Rust subclasses: the virtual
+    /// methods they override and the helpers they add. One set for every
+    /// peer, as wide as any peer could need.
+    PeerMembers,
 }
 
 impl std::fmt::Display for Scope {
@@ -54,6 +58,7 @@ impl std::fmt::Display for Scope {
                 write!(f, "parameters of `{}`", qualified(ns, function))
             }
             Self::Bridge => write!(f, "the bridge"),
+            Self::PeerMembers => write!(f, "members of the peer classes"),
         }
     }
 }
@@ -618,6 +623,22 @@ mod tests {
         assert_eq!(index.allocate(&Scope::Values(ns), "A", generated()), "A");
         assert_eq!(index.allocate(&class, "A", generated()), "A");
         assert_eq!(class.to_string(), "members of `A`");
+    }
+
+    #[test]
+    fn test_peer_members_are_a_scope_of_their_own() {
+        let class = Scope::members_of(&QualifiedName::new(&Namespace::new(), make_ident("A")));
+        let mut index = NameIndex::default();
+        index.give(&Scope::PeerMembers, "foo", generated());
+        assert!(!index.is_given(&class, "foo"));
+        assert_eq!(
+            index.allocate(&Scope::PeerMembers, "foo", generated()),
+            "foo1"
+        );
+        assert_eq!(
+            Scope::PeerMembers.to_string(),
+            "members of the peer classes"
+        );
     }
 
     #[test]

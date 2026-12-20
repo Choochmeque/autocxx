@@ -775,7 +775,6 @@ pub struct FnAnalyzer<'a> {
     /// under, by position among its class template's members. See
     /// [`instantiation_bases::instantiation_member_idents`].
     instantiation_member_idents: HashMap<QualifiedName, Vec<Option<String>>>,
-    cpp_names_taken_on_peer_classes: HashSet<String>,
     /// For each class, the first pure virtual method it declares which a Rust
     /// subclass could not be given an override for. Recorded for every class,
     /// subclassed or not, and handed to each `subclass!` of one by
@@ -1078,7 +1077,6 @@ impl<'a> FnAnalyzer<'a> {
             existing_superclass_trait_api_names: HashSet::new(),
             superclass_trait_item_keys: HashMap::new(),
             instantiation_member_idents: HashMap::new(),
-            cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
             all_unoverridable_pure_virtuals: Vec::new(),
             ambiguous_super_calls: HashMap::new(),
@@ -1167,6 +1165,7 @@ impl<'a> FnAnalyzer<'a> {
                 }),
             ),
         };
+        me.note_virtual_method_cpp_names(&apis);
         me.reserve_ideal_names(&apis);
         me.read_named_function_types(function_type_directives);
         let apis = me.check_pod_function_pointer_fields(apis, pod_function_pointer_fields);
@@ -1601,7 +1600,7 @@ impl<'a> FnAnalyzer<'a> {
     fn peer_upcasts(&self, superclass: &QualifiedName) -> PeerUpcasts {
         let free = |stem: String| {
             name_index::first_free(&stem, 0, |candidate| {
-                self.cpp_names_taken_on_peer_classes.contains(candidate)
+                self.names.is_given(&Scope::PeerMembers, candidate)
             })
             .0
         };
@@ -1612,15 +1611,20 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    fn build_virtual_method_cpp_names(apis: &ApiVec<PodPhase>) -> HashSet<String> {
-        apis.iter()
-            .filter_map(|api| match api {
-                Api::Function { name, fun, .. } if fun.facts.virtualness.is_some() => {
-                    Some(name.cpp_name().to_string_for_cpp_generation().to_string())
-                }
-                _ => None,
-            })
-            .collect()
+    /// Note the C++ name of every virtual method, which a peer class
+    /// declares to override it.
+    fn note_virtual_method_cpp_names(&mut self, apis: &ApiVec<PodPhase>) {
+        for api in apis.iter() {
+            let Api::Function { name, fun, .. } = api else {
+                continue;
+            };
+            if fun.facts.virtualness.is_none() {
+                continue;
+            }
+            let cpp_name = name.cpp_name().to_string_for_cpp_generation().to_string();
+            let entry = Entry::from_cpp(Kind::Method, Phase::Functions, &cpp_name, Some(&cpp_name));
+            self.names.give(&Scope::PeerMembers, &cpp_name, entry);
+        }
     }
 
     /// Return the set of 'moveit safe' types. That must include only types where
@@ -2816,10 +2820,13 @@ impl<'a> FnAnalyzer<'a> {
             let name = SubclassName::get_cpp_super_fn_name(
                 &Namespace::new(),
                 &analysis.rust_name,
-                |candidate| self.cpp_names_taken_on_peer_classes.contains(candidate),
+                |candidate| self.names.is_given(&Scope::PeerMembers, candidate),
             );
-            self.cpp_names_taken_on_peer_classes
-                .insert(name.get_final_item().to_string());
+            self.names.give(
+                &Scope::PeerMembers,
+                name.get_final_item(),
+                Entry::generated(Kind::Method, Phase::Functions),
+            );
             name
         });
 
