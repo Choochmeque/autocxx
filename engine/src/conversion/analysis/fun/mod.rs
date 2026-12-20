@@ -126,7 +126,8 @@ use self::{
         WholeRustConversion,
     },
     implicit_constructors::{
-        discard_deleted_defaulted_members, find_constructors_present, ItemsFound, WhyNoConstructors,
+        discard_deleted_defaulted_members, find_constructors_present,
+        refuse_uncopyable_const_returns, ItemsFound, WhyNoConstructors,
     },
     overload_ambiguity::{refuse_ambiguous_overloads, ParamPassing},
     overload_tracker::{NotedMember, OverloadTracker},
@@ -261,6 +262,9 @@ pub struct FnAnalysis {
     /// Whether C++ declared the return type an lvalue reference, `T&` or
     /// `const T&`.
     pub(crate) returns_reference: bool,
+    /// Whether C++ returns a value whose own type is `const`. A reference's
+    /// `const` belongs to its referent.
+    pub(crate) returns_const_value: bool,
     pub(crate) requires_unsafe: UnsafetyNeeded,
     pub(crate) vis: Visibility,
     pub(crate) cpp_wrapper: Option<CppFunction>,
@@ -6200,6 +6204,8 @@ impl<'a> FnAnalyzer<'a> {
         let ret_type_conversion = return_analysis.conversion;
         let ret_type_was_const = return_analysis.was_const;
         let ret_type_was_volatile = return_analysis.was_volatile;
+        let returns_const_value =
+            ret_type_was_const && !returns_reference && !return_analysis.was_rvalue_reference;
 
         // Do we need to convert either parameters or return type?
         let param_conversion_needed = param_details.iter().any(|b| b.conversion.cpp_work_needed());
@@ -6996,6 +7002,7 @@ impl<'a> FnAnalyzer<'a> {
             unsettled_reference_return,
             unbounded_reference_return,
             returns_reference,
+            returns_const_value,
             kind,
             ret_type: ret_type.into(),
             param_details,
@@ -9386,6 +9393,17 @@ impl<'a> FnAnalyzer<'a> {
             &all_items_found,
             &self.instantiable_concrete_types,
         );
+        let constructor_templates: HashSet<QualifiedName> = self
+            .member_function_templates
+            .iter()
+            .filter(|(_, members)| {
+                members
+                    .iter()
+                    .any(|member| matches!(member.kind, CppMethodKind::Constructor))
+            })
+            .map(|(class, _)| class.clone())
+            .collect();
+        let apis = refuse_uncopyable_const_returns(apis, &all_items_found, &constructor_templates);
         // Bindgen reports no special members of any of them.
         let concrete_types: HashSet<QualifiedName> = apis
             .iter()

@@ -11,7 +11,9 @@
 //! overload whose return type is itself qualified.
 
 use crate::code_checkers::{make_string_absence_finder, make_string_finder};
-use autocxx_integration_tests::{directives_from_lists, run_test, run_test_ex};
+use autocxx_integration_tests::{
+    directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error,
+};
 use indoc::indoc;
 use quote::quote;
 
@@ -322,5 +324,253 @@ fn test_no_omission_beside_an_overload_of_a_maybe_equal_integer() {
             "fn dd_f_omit1 (a".to_string()
         ])),
         None,
+    );
+}
+
+const CONST_RETURN_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <memory>
+    #include <string>
+    struct cr_MoveOnly {
+        explicit cr_MoveOnly(int32_t value) : v(new int32_t(value)) {}
+        cr_MoveOnly(cr_MoveOnly&&) = default;
+        cr_MoveOnly(const cr_MoveOnly&) = delete;
+        int32_t get() const { return *v; }
+        std::unique_ptr<int32_t> v;
+    };
+    struct cr_ConstMovable {
+        explicit cr_ConstMovable(int32_t value) : v(value) {}
+        cr_ConstMovable(const cr_ConstMovable&& other) : v(other.v + 1) {}
+        cr_ConstMovable(const cr_ConstMovable&) = delete;
+        int32_t get() const { return v; }
+        int32_t v;
+    };
+    struct cr_Copyable {
+        explicit cr_Copyable(int32_t value) : v(value) {}
+        int32_t get() const { return v; }
+        int32_t v;
+    };
+    inline const cr_MoveOnly cr_make_move_only(int32_t value) { return cr_MoveOnly(value); }
+    inline const cr_ConstMovable cr_make_const_movable(int32_t value) {
+        return cr_ConstMovable(value);
+    }
+    inline const cr_Copyable cr_make_copyable(int32_t value) { return cr_Copyable(value); }
+    struct cr_Factory {
+        const cr_MoveOnly made() const { return cr_MoveOnly(5); }
+        int32_t other() const { return 6; }
+    };
+    struct cr_BothMoves {
+        cr_BothMoves(int32_t value) : v(value) {}
+        cr_BothMoves(cr_BothMoves&&) = delete;
+        cr_BothMoves(const cr_BothMoves&& other) : v(other.v + 10) {}
+        cr_BothMoves(const cr_BothMoves&) = delete;
+        int32_t get() const { return v; }
+        int32_t v;
+    };
+    inline const cr_BothMoves cr_make_both_moves(int32_t value) { return {value}; }
+    struct cr_VolatileCopy {
+        cr_VolatileCopy() : v(0) {}
+        cr_VolatileCopy(cr_VolatileCopy&&) = default;
+        cr_VolatileCopy(const volatile cr_VolatileCopy& other) : v(other.v) {}
+        int32_t get() const { return v; }
+        int32_t v;
+    };
+    inline const cr_VolatileCopy cr_make_volatile_copy(int32_t value) {
+        cr_VolatileCopy made;
+        made.v = value;
+        return made;
+    }
+    struct cr_Forwarding {
+        explicit cr_Forwarding(int32_t value) : v(value) {}
+        template <typename U> cr_Forwarding(U&& other) : v(other.v + 20) {}
+        cr_Forwarding(cr_Forwarding&&) = default;
+        cr_Forwarding(const cr_Forwarding&) = delete;
+        int32_t get() const { return v; }
+        int32_t v;
+    };
+    inline const cr_Forwarding cr_make_forwarding(int32_t value) { return cr_Forwarding(value); }
+    struct cr_OnlyMutableCopy {
+        cr_OnlyMutableCopy() = default;
+        cr_OnlyMutableCopy(cr_OnlyMutableCopy&) = delete;
+    };
+    struct cr_ConvertsBack {
+        cr_ConvertsBack(int32_t value) : v(value) {}
+        operator int32_t() const { return v + 30; }
+        int32_t get() const { return v; }
+        cr_OnlyMutableCopy m;
+        int32_t v;
+    };
+    inline const cr_ConvertsBack cr_make_converts_back(int32_t value) { return {value}; }
+    template <typename T> struct cr_Box {
+        T t;
+    };
+    struct cr_BoxHolder {
+        cr_Box<int32_t> box;
+        int32_t get() const { return box.t; }
+    };
+    inline const cr_BoxHolder cr_make_box_holder(int32_t value) {
+        cr_BoxHolder holder;
+        holder.box.t = value;
+        return holder;
+    }
+    struct cr_StringHolder {
+        std::string s;
+        int32_t v;
+        int32_t get() const { return v; }
+    };
+    inline const cr_StringHolder cr_make_string_holder(int32_t value) {
+        cr_StringHolder holder;
+        holder.v = value;
+        return holder;
+    }
+"};
+
+/// A class returned `const` by value is constructed from that `const` object,
+/// through `T(const T&&)` where the class declares one and `T(const T&)`
+/// otherwise.
+#[test]
+fn test_const_class_return_constructed_from_a_const_source() {
+    let rs = quote! {
+        let movable = ffi::cr_make_const_movable(3).within_unique_ptr();
+        assert!(movable.get() >= 3);
+        let copyable = ffi::cr_make_copyable(4).within_unique_ptr();
+        assert_eq!(copyable.get(), 4);
+    };
+    run_test(
+        "",
+        CONST_RETURN_HDR,
+        rs,
+        &[
+            "cr_make_const_movable",
+            "cr_make_copyable",
+            "cr_ConstMovable",
+            "cr_Copyable",
+        ],
+        &[],
+    );
+}
+
+/// A move-only class returned `const` by value cannot be constructed from the
+/// `const` object at C++14, so the function is turned down with a note.
+#[test]
+fn test_const_move_only_return_is_refused() {
+    run_test_expect_fail_with_error(
+        "",
+        CONST_RETURN_HDR,
+        quote! {},
+        &["cr_make_move_only", "cr_MoveOnly"],
+        &[],
+        "returns `const cr_MoveOnly` by value",
+    );
+}
+
+/// A method doing the same is left out of its class, with the note on it.
+#[test]
+fn test_const_move_only_method_return_is_refused() {
+    let rs = quote! {
+        let factory = ffi::cr_Factory::new().within_unique_ptr();
+        assert_eq!(factory.other(), 6);
+    };
+    run_test_ex(
+        "",
+        CONST_RETURN_HDR,
+        rs,
+        directives_from_lists(&["cr_Factory", "cr_MoveOnly"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "returns `const cr_MoveOnly` by value".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// Beside a deleted `T(T&&)`, a declared `T(const T&&)` is still the
+/// constructor C++ picks for the `const` object.
+#[test]
+fn test_const_return_with_both_move_constructors() {
+    let rs = quote! {
+        let made = ffi::cr_make_both_moves(3).within_unique_ptr();
+        // C++14 may elide the call to the constructor it checked.
+        assert!(made.get() == 3 || made.get() == 13);
+    };
+    run_test(
+        "",
+        CONST_RETURN_HDR,
+        rs,
+        &["cr_make_both_moves", "cr_BothMoves"],
+        &[],
+    );
+}
+
+/// `T(const volatile T&)` binds to no rvalue, so a class whose only other
+/// constructor is `T(T&&)` cannot be made from its `const` result.
+#[test]
+fn test_const_return_with_only_a_volatile_copy_is_refused() {
+    run_test_expect_fail_with_error(
+        "",
+        CONST_RETURN_HDR,
+        quote! {},
+        &["cr_make_volatile_copy", "cr_VolatileCopy"],
+        &[],
+        "returns `const cr_VolatileCopy` by value",
+    );
+}
+
+/// A class with a member whose type is not fully understood keeps its
+/// implicit copy constructor, so its `const` result is bound.
+#[test]
+fn test_const_return_of_class_with_unanalysed_members() {
+    let rs = quote! {
+        let boxed = ffi::cr_make_box_holder(7).within_unique_ptr();
+        assert_eq!(boxed.get(), 7);
+        let strung = ffi::cr_make_string_holder(8).within_unique_ptr();
+        assert_eq!(strung.get(), 8);
+    };
+    run_test(
+        "",
+        CONST_RETURN_HDR,
+        rs,
+        &[
+            "cr_make_box_holder",
+            "cr_BoxHolder",
+            "cr_make_string_holder",
+            "cr_StringHolder",
+        ],
+        &[],
+    );
+}
+
+/// A constructor template may take the `const` object where the class's own
+/// copy constructor cannot, so C++ is left to decide.
+#[test]
+fn test_const_return_of_class_with_a_constructor_template() {
+    let rs = quote! {
+        let made = ffi::cr_make_forwarding(4).within_unique_ptr();
+        assert!(made.get() == 4 || made.get() == 24);
+    };
+    run_test(
+        "",
+        CONST_RETURN_HDR,
+        rs,
+        &["cr_make_forwarding", "cr_Forwarding"],
+        &[],
+    );
+}
+
+/// A deleted implicit copy constructor may be `T(T&)`, which takes no `const`
+/// object, so a converting constructor reached through a conversion function
+/// may still make the class from it.
+#[test]
+fn test_const_return_made_through_a_conversion_function() {
+    let rs = quote! {
+        let made = ffi::cr_make_converts_back(5).within_unique_ptr();
+        assert_eq!(made.get(), 35);
+    };
+    run_test(
+        "",
+        CONST_RETURN_HDR,
+        rs,
+        &["cr_make_converts_back", "cr_ConvertsBack"],
+        &[],
     );
 }
