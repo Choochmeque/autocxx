@@ -9,7 +9,7 @@
 use crate::conversion::calling_convention::CallingConvention;
 use crate::vendored_bindgen::callbacks::{
     Explicitness, InstantiationKind, MethodKind as CppMethodKind, OverriddenTemplateMember,
-    Virtualness, Visibility as CppVisibility,
+    Virtualness,
 };
 use indexmap::map::IndexMap as HashMap;
 use syn::{punctuated::Punctuated, token::Comma};
@@ -1002,6 +1002,32 @@ pub fn mark_types_abstract(
     results
 }
 
+/// Make the note on an operator say which one it is: bindgen names every
+/// conversion operator alike, a call operator `operator_call` and a comparison
+/// for what it compares. One withheld for its name says so already.
+pub fn describe_operator(fun: &FuncToConvert, err: &mut ConvertErrorFromCpp) {
+    if let Some(target) = fun.facts.conversion_target() {
+        *err = ConvertErrorFromCpp::ConversionOperatorNotBound {
+            target: target.written.clone(),
+            reason: Box::new(err.clone()),
+        };
+    } else if fun.facts.is_call_operator() {
+        *err = ConvertErrorFromCpp::CallOperatorNotBound(Box::new(err.clone()));
+    } else if let Some(operator) = fun.facts.operator() {
+        if !matches!(
+            err,
+            ConvertErrorFromCpp::ComparisonOperatorNameTaken { .. }
+                | ConvertErrorFromCpp::OperatorRefused { .. }
+                | ConvertErrorFromCpp::OperatorWithheld { .. }
+        ) {
+            *err = ConvertErrorFromCpp::ComparisonOperatorNotBound {
+                operator: operator.cpp_name().to_string(),
+                reason: Box::new(err.clone()),
+            };
+        }
+    }
+}
+
 pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
     // Some APIs can't be generated, e.g. because they're protected.
     // Now we've finished analyzing abstract types and constructors, we'll
@@ -1011,51 +1037,8 @@ pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
         apis,
         &mut apis_new,
         |name, fun, mut analysis| {
-            // A conversion, call or comparison operator which is not public
-            // is a method only so that it counts toward the class being
-            // abstract. It gets no note, nothing generated outside the class
-            // being able to name it.
-            if (fun.facts.conversion_target().is_some()
-                || fun.facts.is_call_operator()
-                || fun.facts.operator().is_some())
-                && !matches!(fun.facts.cpp_vis, CppVisibility::Public)
-                && analysis.ignore_reason.is_err()
-            {
-                return Ok(Box::new(std::iter::empty()));
-            }
-            // A conversion operator's note says what it converts to, which
-            // nothing else in it does: bindgen names every one alike.
-            if let (Some(target), Err(ConvertErrorWithContext(err, _))) =
-                (fun.facts.conversion_target(), &mut analysis.ignore_reason)
-            {
-                *err = ConvertErrorFromCpp::ConversionOperatorNotBound {
-                    target: target.written.clone(),
-                    reason: Box::new(err.clone()),
-                };
-            }
-            // A call operator's note says it is one: bindgen names it
-            // `operator_call`.
-            if let (true, Err(ConvertErrorWithContext(err, _))) =
-                (fun.facts.is_call_operator(), &mut analysis.ignore_reason)
-            {
-                *err = ConvertErrorFromCpp::CallOperatorNotBound(Box::new(err.clone()));
-            }
-            // So does a comparison operator's, which bindgen names for its
-            // comparison; one withheld for its name says so already.
-            if let (Some(operator), Err(ConvertErrorWithContext(err, _))) =
-                (fun.facts.operator(), &mut analysis.ignore_reason)
-            {
-                if !matches!(
-                    err,
-                    ConvertErrorFromCpp::ComparisonOperatorNameTaken { .. }
-                        | ConvertErrorFromCpp::OperatorRefused { .. }
-                        | ConvertErrorFromCpp::OperatorWithheld { .. }
-                ) {
-                    *err = ConvertErrorFromCpp::ComparisonOperatorNotBound {
-                        operator: operator.cpp_name().to_string(),
-                        reason: Box::new(err.clone()),
-                    };
-                }
+            if let Err(ConvertErrorWithContext(err, _)) = &mut analysis.ignore_reason {
+                describe_operator(&fun, err);
             }
             // A refused free function keeps the C++ name it shares with its
             // overloads, so that the directive naming that keeps its stub.

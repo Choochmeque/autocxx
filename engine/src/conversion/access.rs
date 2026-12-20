@@ -16,10 +16,15 @@ use crate::parse_callbacks::ParseCallbackResults;
 use crate::types::QualifiedName;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 
+use super::analysis::abstract_types::describe_operator;
+use super::analysis::destructibility::function_error_context;
+use super::analysis::fun::{FnKind, FnPhase};
 use super::analysis::type_converter::enclosing_scopes;
-use super::api::{AnalysisPhase, Api};
+use super::api::{AnalysisPhase, Api, ApiName};
 use super::apivec::ApiVec;
 use super::convert_error::{ConvertErrorFromCpp, ErrorContext};
+use super::generated_names;
+use crate::types::make_ident;
 
 /// Who C++ lets use a declaration from outside its class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +128,61 @@ pub fn refuse_unreachable_aliases<P: AnalysisPhase>(
             other => other,
         })
         .collect()
+}
+
+/// Log why the data member `cpp_name` of `class` has no accessors: C++ keeps
+/// it from generated code. Such a member gets no note, as a class with a
+/// private field is no failure.
+pub fn pass_over_non_public_data_member(class: &QualifiedName, cpp_name: &str) {
+    log::info!(
+        "No accessors for {}::{cpp_name}: {}",
+        class.to_cpp_name_for_diagnostics(),
+        ConvertErrorFromCpp::NonPublicDataMember
+    );
+}
+
+/// The role of the name a protected method's note is filed under.
+const PROTECTED_NOTE_ROLE: &str = "protected";
+
+/// Add a note for each protected method, which stays for the subclasses that
+/// may call or override it and is otherwise out of reach. Run once refused
+/// items' dependents are gone, as a method refused for its signature has a
+/// note already.
+pub fn note_protected_methods(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+    let mut notes = ApiVec::new();
+    for api in apis.iter() {
+        let Api::Function {
+            name,
+            fun,
+            analysis,
+        } = api
+        else {
+            continue;
+        };
+        if analysis.ignore_reason.is_err()
+            || analysis.externally_callable
+            || !matches!(analysis.kind, FnKind::Method { .. })
+        {
+            continue;
+        }
+        let mut err = ConvertErrorFromCpp::ProtectedMethod;
+        describe_operator(fun, &mut err);
+        // Filed aside: the method keeps its own name.
+        notes.push(Api::IgnoredItem {
+            name: ApiName::new_from_qualified_name(QualifiedName::new(
+                name.name.get_namespace(),
+                make_ident(generated_names::companion(
+                    name.name.get_final_item(),
+                    PROTECTED_NOTE_ROLE,
+                )),
+            )),
+            err,
+            ctx: Some(function_error_context(analysis)),
+        });
+    }
+    let mut apis = apis;
+    apis.append(&mut notes);
+    apis
 }
 
 #[cfg(test)]

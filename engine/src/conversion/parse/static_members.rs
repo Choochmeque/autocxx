@@ -12,6 +12,7 @@ use autocxx_parser::IncludeCppConfig;
 
 use crate::{
     conversion::{
+        access::pass_over_non_public_data_member,
         analysis::{
             fun::instantiated_template,
             tdef::{instantiable_concrete_types, TypedefAnalysis},
@@ -58,6 +59,7 @@ pub fn static_member_api(
     let facts = results.static_data_member(generated)?;
     // As a data member which is not public gets no accessor.
     if !facts.is_public {
+        pass_over_non_public_data_member(&facts.class, &facts.cpp_name);
         return None;
     }
     let name = ApiName::new_from_qualified_name(QualifiedName::new(
@@ -202,6 +204,10 @@ pub fn add_instantiation_static_members<P: AnalysisPhase<TypedefAnalysis = Typed
             continue;
         };
         for member in results.template_static_data_members(&template) {
+            if !member.is_public {
+                pass_over_non_public_data_member(&name.name, &member.cpp_name);
+                continue;
+            }
             added.push(instantiation_static_member(
                 &name.name, &template, member, results,
             ));
