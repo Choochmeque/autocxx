@@ -9,7 +9,7 @@
 //! The notes standing in for what could not be generated.
 
 use crate::code_checkers::{make_checks, make_string_absence_finder, make_string_finder};
-use autocxx_integration_tests::run_test_ex;
+use autocxx_integration_tests::{run_test_ex, run_test_expect_fail_with_errors_ex};
 use indoc::indoc;
 use quote::quote;
 
@@ -128,5 +128,134 @@ fn test_omitted_argument_form_of_refused_function_points_at_it() {
                 .to_string(),
         ])])),
         None,
+    );
+}
+
+/// A union with a bitfield member, which bindgen writes as a Rust `union`,
+/// is noted under its own name instead of vanishing.
+#[test]
+fn test_union_with_bitfield_is_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        union rn_Bits {
+            uint32_t low : 3;
+            uint32_t high : 5;
+        };
+        inline uint32_t rn_keep(uint32_t x) { return x; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::rn_keep(3), 3);
+        },
+        quote! { generate_all!() },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "rn_Bits is a union with a bitfield member".to_string(),
+            "pub struct rn_Bits".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A directive naming a union with a bitfield member hears why nothing was
+/// generated for it.
+#[test]
+fn test_generate_of_union_with_bitfield_says_why() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        union rn_Packed {
+            uint32_t low : 3;
+            uint32_t high : 5;
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("rn_Packed") },
+        None,
+        &[
+            "UnionWithBitfield",
+            "rn_Packed is a union with a bitfield member",
+        ],
+    );
+}
+
+/// A constant hiding a union with a bitfield member of the same name keeps
+/// the name: the union's note is the one which yields.
+#[test]
+fn test_constant_beside_union_with_bitfield_keeps_its_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        union rn_Shared {
+            uint32_t low : 3;
+        };
+        constexpr uint32_t rn_Shared = 7;
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::rn_Shared, 7);
+        },
+        quote! { generate!("rn_Shared") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A union with a bitfield member nested in a class is found by the name C++
+/// gives it.
+#[test]
+fn test_generate_of_nested_union_with_bitfield_says_why() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct rn_Holder {
+            union Bits {
+                uint32_t low : 3;
+                uint32_t high : 5;
+            };
+            uint32_t value;
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("rn_Holder::Bits") },
+        None,
+        &[
+            "UnionWithBitfield",
+            "rn_Holder::Bits is a union with a bitfield member",
+        ],
+    );
+}
+
+/// A `generate!` naming a declaration bindgen skips without a word is told
+/// which declarations those are, rather than only that the name may be
+/// mis-spelled.
+#[test]
+fn test_generate_of_unreported_declaration_names_the_kinds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct rn_Friendly {
+            uint32_t v;
+            friend uint32_t rn_peek(const rn_Friendly& f) { return f.v; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("rn_peek") },
+        None,
+        &[
+            "DidNotGenerateAnything(\"rn_peek\")",
+            "a friend function defined only inside its class",
+            "a function-like macro",
+        ],
     );
 }
