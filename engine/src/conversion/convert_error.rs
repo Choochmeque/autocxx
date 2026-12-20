@@ -539,9 +539,7 @@ pub enum ConvertErrorFromCpp {
     AbstractNestedType,
     #[error("This typedef was nested within another struct/class. autocxx is unable to represent inner types if they might be abstract. Unfortunately, autocxx couldn't prove that this type isn't abstract, so it can't represent it.")]
     NestedOpaqueTypedef,
-    #[error(
-        "This type is nested within another struct/class with protected or private visibility."
-    )]
+    #[error("This type is declared protected or private in a class, is nested in a class which is, or names such a type. Code autocxx generates is outside every class, so C++ does not let it name the type.")]
     NonPublicNestedType,
     #[error("A mutable C++ reference to rust::Str appears here. cxx spells Rust's `&str` as a `rust::Str` value, so `rust::Str&` would become `Pin<&mut &str>` in Rust: C++ owns that slot and may write a (pointer, length) pair of its own into it, leaving Rust holding a `&str` whose lifetime nothing has checked. As a parameter, take the `rust::Str` by value - that is how cxx hands a `&str` across - or write `const rust::Str&` if C++ only reads it; the `safety!(unsafe_references_wrapped)` policy accepts the mutable reference as well, wrapping it in a C++ reference type out of which a `&str` can only be got by an unsafe call the caller vouches for. As a return, a borrowed string needs some input reference for autocxx to give it a lifetime, and without one a `rust::Str` or `const rust::Str&` return is turned down too, so return an owned `rust::String`.")]
     MutableReferenceToRustStr,

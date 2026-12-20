@@ -789,10 +789,6 @@ pub struct UnindexedParseCallbackResults {
     visibility: HashMap<DiscoveredItemId, Visibility>,
     /// Every typedef and alias bindgen reported.
     aliases: HashSet<DiscoveredItemId>,
-    /// The access of each typedef declared private or protected in a class.
-    /// Apart from `visibility`: such a typedef is still bound where only Rust
-    /// names it.
-    alias_visibility: HashMap<DiscoveredItemId, Visibility>,
     special_member_kinds: HashMap<DiscoveredItemId, SpecialMemberKind>,
     method_kinds: HashMap<DiscoveredItemId, MethodKind>,
     alias_templates: HashMap<DiscoveredItemId, AliasTemplateParams>,
@@ -1463,7 +1459,13 @@ impl ParseCallbackResults {
         }
     }
 
-    /// The access C++ gave the type bindgen generated as `name`.
+    /// Whether bindgen generated `name` for a typedef or alias.
+    pub(crate) fn is_alias(&self, name: &QualifiedName) -> bool {
+        self.type_id(name)
+            .is_some_and(|id| self.results.aliases.contains(&id))
+    }
+
+    /// The access C++ gave the type or typedef bindgen generated as `name`.
     pub(crate) fn get_cpp_visibility(&self, name: &QualifiedName) -> Visibility {
         self.type_id(name)
             .and_then(|id| self.results.visibility.get(&id).copied())
@@ -1475,12 +1477,6 @@ impl ParseCallbackResults {
         self.function_id(name)
             .and_then(|id| self.results.visibility.get(&id).copied())
             .unwrap_or(Visibility::Public)
-    }
-
-    /// Whether the typedef `name` is declared private or protected in a class.
-    pub(crate) fn is_non_public_alias(&self, name: &QualifiedName) -> bool {
-        self.type_id(name)
-            .is_some_and(|id| self.results.alias_visibility.contains_key(&id))
     }
 
     /// What bindgen reported of the `operator=` it declared as `ident` in
@@ -2358,12 +2354,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
     fn denote_visibility(&self, id: DiscoveredItemId, visibility: Visibility) {
         if !matches!(visibility, Visibility::Public) {
             // Public is the default; no need to record
-            let mut results = self.results.borrow_mut();
-            if results.aliases.contains(&id) {
-                results.alias_visibility.insert(id, visibility);
-            } else {
-                results.visibility.insert(id, visibility);
-            }
+            self.results.borrow_mut().visibility.insert(id, visibility);
         }
     }
 
