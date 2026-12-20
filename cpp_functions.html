@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f5f454a4.js";
+            window.path_to_searchindex_js = "searchindex-f2b16c2d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -635,6 +635,48 @@ whose convention Rust has no ABI for is a
 than the default one like any other: the C++ override <code>autocxx</code> generates
 repeats the convention, as does the destructor it declares where the
 superclass’s virtual destructor has one.</p>
+<h2 id="static-functions"><a class="header" href="#static-functions"><code>static</code> functions</a></h2>
+<p>A function declared <code>static</code> at namespace scope, <code>static inline</code> included, has
+no symbol other files can link against: every file including the header gets
+a copy of its own. autocxx calls one through a <code>static</code> wrapper in the C++ it
+generates, which includes the header, so the copy Rust calls is the generated
+file’s. That shows where the function keeps state:</p>
+<ul>
+<li>A <code>static</code> local variable inside the function is the generated file’s. Calls
+from Rust all see the same one, which is not the one C++ code elsewhere sees
+when it calls the function from its own file.</li>
+<li>A variable with internal linkage the function reads at namespace scope in
+the header, one declared <code>static</code> or <code>const</code> without <code>extern</code>, is the
+generated file’s copy as well, at an address no other file’s copy has.</li>
+<li>Each <code>include_cpp!</code> block generates a file of its own, so two blocks
+generating the same function call two copies with separate state.</li>
+</ul>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+
+static inline int32_t next_id() {
+    static int32_t counter = 0;
+    return ++counter;
+}
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("next_id")
+}
+
+fn main() {
+    assert_eq!(ffi::next_id(), 1);
+    assert_eq!(ffi::next_id(), 2);
+}
+</code></pre>
+<p>A function in an anonymous namespace is not bound, as Rust has no path to
+name it; see <a href="naming.html#anonymous-namespaces">anonymous namespaces</a>.</p>
 <h2 id="conversion-operators"><a class="header" href="#conversion-operators">Conversion operators</a></h2>
 <p>A public conversion operator is bound as a method called <code>to_</code> and the type it
 converts to:</p>

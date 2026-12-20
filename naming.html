@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f5f454a4.js";
+            window.path_to_searchindex_js = "searchindex-f2b16c2d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -274,8 +274,10 @@ members. A <code>generate!</code> naming such a function fails with the same rea
 does a <code>generate_pod!</code> for a struct holding such a type. A <code>generate!</code> naming
 the type itself reports that nothing was generated.</p>
 <p>A typedef in an anonymous namespace to a type autocxx binds works like any
-other typedef, a template argument included. Functions and variables in an anonymous namespace are not bound
-either, because each file including the header gets its own copy of them.</p>
+other typedef, a template argument included. Functions and variables in an
+anonymous namespace are not bound either: bindgen puts them in a module named
+after an internal id, <code>_bindgen_mod_id_&lt;n&gt;</code>, which changes as the header does
+and which no directive can name.</p>
 <p>To use such a type from Rust, move it into a named namespace. Where the header
 cannot change, write a wrapper in C++ which takes and returns only types
 autocxx binds:</p>
