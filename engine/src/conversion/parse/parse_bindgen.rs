@@ -27,7 +27,7 @@ use crate::{
     },
     known_types, minisyn,
     parse_callbacks::UsingBehindName,
-    types::{make_ident, Namespace, QualifiedName},
+    types::{make_ident, strip_bindgen_original_suffix_from_ident, Namespace, QualifiedName},
     vendored_bindgen::callbacks::{EnumCharacterType, EnumRepresentation, NamespaceTemplateKind},
     ParseCallbackResults,
 };
@@ -40,7 +40,7 @@ use crate::{
     types::validate_ident_ok_for_cxx,
 };
 use autocxx_parser::{IncludeCppConfig, RustPath};
-use syn::{parse_quote, Fields, Ident, ImplItem, Item, Type, TypePath, UseTree};
+use syn::{parse_quote, Fields, ForeignItem, Ident, ImplItem, Item, Type, TypePath, UseTree};
 
 use super::opaque_constants::OpaqueTypedConstants;
 use super::parse_foreign_mod::ParseForeignMod;
@@ -360,12 +360,16 @@ impl<'a> ParseBindgen<'a> {
             .filter(|(name, _)| name.get_namespace() == ns)
             .map(|(name, cpp_name)| (name.get_final_item().to_string(), cpp_name.clone()))
             .collect();
-        let mut mod_converter =
-            ParseForeignMod::new(ns.clone(), self.parse_callback_results, variable_cpp_names);
-        let mut more_apis = ApiVec::new();
         let empty_vec = vec![];
         let items = items.unwrap_or(&empty_vec);
         let impls = ImplFacts::of(items);
+        let mut mod_converter = ParseForeignMod::new(
+            ns.clone(),
+            self.parse_callback_results,
+            variable_cpp_names,
+            impls.declared.clone(),
+        );
+        let mut more_apis = ApiVec::new();
         for item in items {
             report_any_error(ns, &mut more_apis, || {
                 self.parse_item(item, &mut mod_converter, ns, &impls)
@@ -742,6 +746,7 @@ impl<'a> ParseBindgen<'a> {
                     Some(const_item),
                     opaque.then_some(ConvertErrorFromCpp::ConstantOfOpaqueType),
                     self.parse_callback_results,
+                    |candidate| impls.declared.contains(candidate),
                 ) {
                     self.apis.push(member);
                 }
@@ -1020,6 +1025,9 @@ impl<'a> ParseBindgen<'a> {
 /// it, keyed by the type's identifier.
 #[derive(Default)]
 struct ImplFacts {
+    /// The identifier of every item bindgen declares in the mod, which a key
+    /// made up for an item of the mod must not repeat.
+    declared: HashSet<String>,
     /// The associated constants of each type, in the order bindgen wrote them:
     /// a newtype enum's enumerators, aliases included, and a Rust enum's
     /// aliases.
@@ -1031,7 +1039,10 @@ struct ImplFacts {
 
 impl ImplFacts {
     fn of(items: &[Item]) -> Self {
-        let mut facts = Self::default();
+        let mut facts = Self {
+            declared: declared_idents(items),
+            ..Self::default()
+        };
         for item in items {
             let Item::Impl(imp) = item else { continue };
             let Some(ty) = Self::self_ident(imp) else {
@@ -1065,6 +1076,42 @@ impl ImplFacts {
     fn is_enum_trait_impl(&self, imp: &syn::ItemImpl) -> bool {
         Self::self_ident(imp).is_some_and(|ty| self.bitwise.contains(ty))
     }
+}
+
+/// The identifier of each item of a mod bindgen generated, functions both
+/// as bindgen names them and without the suffix it adds to some.
+fn declared_idents(items: &[Item]) -> HashSet<String> {
+    let mut declared = HashSet::new();
+    for item in items {
+        let ident = match item {
+            Item::Struct(s) => &s.ident,
+            Item::Enum(e) => &e.ident,
+            Item::Union(u) => &u.ident,
+            Item::Type(t) => &t.ident,
+            Item::Const(c) => &c.ident,
+            Item::Mod(m) => &m.ident,
+            Item::ForeignMod(fm) => {
+                for foreign_item in &fm.items {
+                    match foreign_item {
+                        ForeignItem::Fn(f) => {
+                            declared.insert(f.sig.ident.to_string());
+                            declared.insert(
+                                strip_bindgen_original_suffix_from_ident(&f.sig.ident).to_string(),
+                            );
+                        }
+                        ForeignItem::Static(s) => {
+                            declared.insert(s.ident.to_string());
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        declared.insert(ident.to_string());
+    }
+    declared
 }
 
 /// `directive` with each namespace bindgen renames written as bindgen names

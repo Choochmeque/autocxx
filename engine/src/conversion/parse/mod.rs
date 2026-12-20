@@ -32,5 +32,5 @@ pub use shadowed_types::find_shadowed_types;
 pub use specializations::{
     cpp_name_parts, items_for_analysis, strip_specialization_markers, TemplateFacts,
 };
-pub use static_members::add_instantiation_static_members;
+pub use static_members::{add_instantiation_static_members, member_setter_key};
 pub use variable_names::name_variables;

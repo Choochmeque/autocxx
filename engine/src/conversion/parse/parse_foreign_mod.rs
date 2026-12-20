@@ -33,6 +33,7 @@ use crate::{
     conversion::ConvertErrorFromCpp,
     types::{Namespace, QualifiedName},
 };
+use indexmap::set::IndexSet as HashSet;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use syn::{
@@ -64,6 +65,8 @@ pub struct ParseForeignMod<'a> {
     method_receivers: HashMap<Ident, QualifiedName>,
     // Variables with static storage duration which we'll re-export.
     statics: ApiVec<NullPhase>,
+    /// The identifier of every item bindgen declares in the mod.
+    declared: HashSet<String>,
     ignored_apis: ApiVec<NullPhase>,
     parse_callback_results: &'a ParseCallbackResults,
     /// The calling convention of the functions of the block being read.
@@ -77,9 +80,11 @@ impl<'a> ParseForeignMod<'a> {
         ns: Namespace,
         parse_callback_results: &'a ParseCallbackResults,
         variable_cpp_names: HashMap<String, String>,
+        declared: HashSet<String>,
     ) -> Self {
         Self {
             variable_cpp_names,
+            declared,
             ns,
             funcs_to_convert: Vec::new(),
             assignment_operators: Vec::new(),
@@ -188,12 +193,14 @@ impl<'a> ParseForeignMod<'a> {
                     || self.parse_callback_results.get_variable_linkage(&generated),
                     |facts| facts.linkage,
                 );
+                let declared = &self.declared;
                 if let Some(member) = static_member_api(
                     &generated,
                     &item.ty,
                     None,
                     None,
                     self.parse_callback_results,
+                    |candidate| declared.contains(candidate),
                 ) {
                     self.statics.push(member);
                 }
@@ -842,8 +849,12 @@ mod test {
     #[test]
     fn test_only_called_functions_are_methods() {
         let results = UnindexedParseCallbackResults::with_only_a_root_mod().index(true);
-        let mut converter =
-            ParseForeignMod::new(Namespace::new(), &results, std::collections::HashMap::new());
+        let mut converter = ParseForeignMod::new(
+            Namespace::new(),
+            &results,
+            std::collections::HashMap::new(),
+            indexmap::IndexSet::new(),
+        );
         converter.convert_impl_items(parse_quote! {
             impl<Storage> __BindgenBitfieldUnit<Storage> {
                 pub fn get(&self, index: usize) -> bool {
