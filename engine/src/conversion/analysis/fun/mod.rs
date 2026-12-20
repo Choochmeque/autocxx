@@ -111,7 +111,7 @@ use syn::{
 use crate::{
     conversion::{
         api::{AnalysisPhase, Api, TypeKind},
-        name_index::{self, Because, Entry, Kind, NameIndex, Phase, Scope},
+        name_index::{self, Because, Entry, Kind, NameIndex, Origin, Phase, Scope},
         ConvertErrorFromCpp,
     },
     types::{is_std_function, make_ident, validate_ident_ok_for_cxx, Namespace, QualifiedName},
@@ -7446,34 +7446,30 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut names = HashMap::new();
         for (class, functions) in targets {
-            let mut taken = taken(&class);
+            let mut taken = OperatorNames::past(&taken(&class));
             let by_target =
                 conversion_names::conversion_names(functions.iter().map(|(_, target)| *target));
             for (function, target) in functions {
-                names.insert(function.clone(), free_name(&by_target[target], &mut taken));
+                names.insert(function.clone(), taken.allocate(&by_target[target]));
             }
         }
         for (class, functions) in calls {
-            let mut taken = taken(&class);
+            let mut taken = OperatorNames::past(&taken(&class));
             for function in functions {
-                names.insert(
-                    function.clone(),
-                    free_name(CALL_OPERATOR_RUST_NAME, &mut taken),
-                );
+                names.insert(function.clone(), taken.allocate(CALL_OPERATOR_RUST_NAME));
             }
         }
         let mut withheld = HashSet::new();
         for (class, mut functions) in comparisons {
-            let declared = taken(&class);
-            let mut taken = declared.clone();
+            let mut taken = OperatorNames::past(&taken(&class));
             // The members first, in declaration order, then the operators
             // declared outside the class.
             functions.sort_by_key(|(_, _, is_member)| !is_member);
             for (function, stem, _) in functions {
-                if declared.contains(stem) {
+                if taken.member_holds(stem) {
                     withheld.insert(function.clone());
                 }
-                names.insert(function.clone(), free_name(stem, &mut taken));
+                names.insert(function.clone(), taken.allocate(stem));
             }
         }
         (names, withheld)
@@ -10593,8 +10589,7 @@ fn template_member_rust_names(
         .filter(|(member, _)| member.operator.is_none())
         .filter_map(|(_, name)| name.clone())
         .collect();
-    let declared = names_given_to(&requested);
-    let mut taken = declared.clone();
+    let mut taken = OperatorNames::past(&names_given_to(&requested));
     let mut withheld = HashSet::new();
     let conversion_names = conversion_names::conversion_names(members.iter().filter_map(
         |member| match &member.operator {
@@ -10611,28 +10606,28 @@ fn template_member_rust_names(
         };
         match &member.operator {
             Some(TemplateMemberOperator::Call) => {
-                *name = free_name(CALL_OPERATOR_RUST_NAME, &mut taken);
+                *name = taken.allocate(CALL_OPERATOR_RUST_NAME);
             }
             Some(TemplateMemberOperator::Comparison(operator)) => {
                 let stem = comparison_operator_rust_name(*operator);
-                if declared.contains(stem) {
+                if taken.member_holds(stem) {
                     withheld.insert(index);
                 }
-                *name = free_name(stem, &mut taken);
+                *name = taken.allocate(stem);
             }
             Some(TemplateMemberOperator::Overloaded(operator)) => {
                 let stem = overloaded_operator_rust_name(*operator);
-                if declared.contains(stem) {
+                if taken.member_holds(stem) {
                     withheld.insert(index);
                 }
-                *name = free_name(stem, &mut taken);
+                *name = taken.allocate(stem);
             }
             Some(TemplateMemberOperator::Conversion {
                 target_type: Some(target),
                 ..
             }) => {
                 if let Some(stem) = conversion_names.get(target.as_str()) {
-                    *name = free_name(stem, &mut taken);
+                    *name = taken.allocate(stem);
                 }
             }
             Some(TemplateMemberOperator::Conversion { .. }) | None => {}
@@ -11092,33 +11087,63 @@ fn give_member_item(names: &mut NameIndex, name: &ApiName) {
     );
 }
 
-/// `stem`, or its first numbered form not in `taken`, which it then joins.
-fn free_name(stem: &str, taken: &mut HashSet<String>) -> String {
-    let (name, _) = name_index::first_free(stem, 0, |candidate| taken.contains(candidate));
-    taken.insert(name.clone());
-    name
-}
-
 /// The names the overload tracker gives members requesting `requested`, in
 /// that order: the first of each name keeps it, and each later one takes the
 /// next numbered form no member requests.
 fn names_given_to(requested: &[String]) -> HashSet<String> {
-    let reserved: HashSet<&String> = requested.iter().collect();
-    let mut given: HashSet<String> = HashSet::new();
-    let mut seen: HashMap<&String, usize> = HashMap::new();
+    let scope = OperatorNames::scope();
+    let mut index = NameIndex::default();
     for name in requested {
-        let count = seen.entry(name).or_default();
-        *count += 1;
-        if *count == 1 && !given.contains(name) {
-            given.insert(name.clone());
-            continue;
-        }
-        let (candidate, _) = name_index::first_free(name, (*count - 1).max(1), |candidate| {
-            reserved.contains(&candidate.to_string()) || given.contains(candidate)
-        });
-        given.insert(candidate);
+        index.reserve(&scope, name, OperatorNames::member(name));
     }
-    given
+    let mut tracker = OverloadTracker::default();
+    requested
+        .iter()
+        .map(|name| tracker.get_name(&mut index, &scope, name.clone(), None).0)
+        .collect()
+}
+
+/// The names of one class's operators: each the first free form of its stem
+/// past the names the class's other members hold and the operators named
+/// before it.
+struct OperatorNames {
+    index: NameIndex,
+}
+
+impl OperatorNames {
+    /// The one scope of the index: the class's members.
+    fn scope() -> Scope {
+        Scope::Members(Namespace::new(), String::new())
+    }
+
+    fn member(name: &str) -> Entry {
+        Entry::from_cpp(Kind::Method, Phase::Functions, name, Some(name))
+    }
+
+    /// Past `members`, the names the class's other members hold.
+    fn past<'n>(members: impl IntoIterator<Item = &'n String>) -> Self {
+        let mut index = NameIndex::default();
+        for name in members {
+            index.give(&Self::scope(), name, Self::member(name));
+        }
+        Self { index }
+    }
+
+    /// Whether one of the other members holds `stem`, not an operator.
+    fn member_holds(&self, stem: &str) -> bool {
+        self.index
+            .entry(&Self::scope(), stem)
+            .is_some_and(|entry| entry.origin > Origin::Generated)
+    }
+
+    /// The first free form of `stem`, which no later operator gets.
+    fn allocate(&mut self, stem: &str) -> String {
+        self.index.allocate(
+            &Self::scope(),
+            stem,
+            Entry::generated(Kind::Method, Phase::Functions),
+        )
+    }
 }
 
 /// Whether a using-declaration naming `declared` names this member. bindgen
@@ -12372,5 +12397,36 @@ mod parameter_name_tests {
         assert_eq!(find_named("other", &cpp, &rust, 0..2), None);
         // Only the candidates, the declared parameters, are asked.
         assert_eq!(find_named("fn", &cpp, &rust, 1..2), None);
+    }
+}
+
+#[cfg(test)]
+mod operator_name_tests {
+    use super::{names_given_to, HashSet, OperatorNames};
+
+    fn set(names: &[&str]) -> HashSet<String> {
+        names.iter().map(ToString::to_string).collect()
+    }
+
+    /// A later request of a name takes the next numbered form no member
+    /// requests, and a requested numbered form keeps its name.
+    #[test]
+    fn test_names_given_to_skip_requested_names() {
+        let requested: Vec<String> = ["f", "f", "f1", "f"].map(String::from).to_vec();
+        assert_eq!(names_given_to(&requested), set(&["f", "f2", "f1", "f3"]));
+    }
+
+    /// An operator is numbered past the members and the operators before it,
+    /// and only a member's name counts as one a member holds.
+    #[test]
+    fn test_operator_names_are_numbered_past_members_and_operators() {
+        let members = set(&["eq", "call1"]);
+        let mut names = OperatorNames::past(&members);
+        assert!(names.member_holds("eq"));
+        assert_eq!(names.allocate("eq"), "eq1");
+        assert_eq!(names.allocate("call"), "call");
+        assert_eq!(names.allocate("call"), "call2");
+        assert!(!names.member_holds("call"));
+        assert!(!names.member_holds("eq1"));
     }
 }
