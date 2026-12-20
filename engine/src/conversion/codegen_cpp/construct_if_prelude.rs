@@ -31,7 +31,7 @@ pub(super) fn construct_if_prelude() -> String {
 static CONSTRUCT_IF: &str = indoc! {"
     template <bool> struct autocxx_construct_if {
       template <typename T, typename... A> static void construct(T* p, A&&... a) {
-        ::new (static_cast<void*>(p)) T(std::forward<A>(a)...);
+        ::new (static_cast<void*>(p)) T(::std::forward<A>(a)...);
       }
     };
     template <> struct autocxx_construct_if<false> {

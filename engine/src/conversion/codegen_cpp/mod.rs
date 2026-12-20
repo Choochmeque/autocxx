@@ -36,7 +36,7 @@ use indoc::indoc;
 use itertools::Itertools;
 use std::borrow::Cow;
 use std::fmt::Write as _;
-use type_to_cpp::CppNameMap;
+use type_to_cpp::{holds_clang_spelling, CppNameMap};
 
 use crate::conversion::analysis::fun::conversion_names::globally_qualified;
 use crate::conversion::analysis::fun::function_wrapper::{
@@ -45,7 +45,7 @@ use crate::conversion::analysis::fun::function_wrapper::{
 };
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
-use crate::conversion::cpp_name::{ClangSpelling, CppName, Legacy, Render};
+use crate::conversion::cpp_name::{ClangSpelling, CppName, Render};
 use crate::conversion::internal_linkage::InternalLinkage;
 use crate::conversion::layout_assertions::LayoutAssertion;
 use crate::conversion::type_helpers::ptr_is_mut;
@@ -322,12 +322,12 @@ fn signature_traits_definition(name: &str) -> String {
             .iter()
             .map(|qualifiers| {
                 format!(
-                    "template <std::size_t N, class T, class R, class C, class... A> \
+                    "template <::std::size_t N, class T, class R, class C, class... A> \
                      static constexpr bool param_is(R (C::*)(A...){qualifiers}{noexcept}) {{ \
-                     return std::is_same<typename nth<N, A...>::type, T>::value; }}\n\
+                     return ::std::is_same<typename nth<N, A...>::type, T>::value; }}\n\
                      template <class T, class R, class C, class... A> \
                      static constexpr bool return_is(R (C::*)(A...){qualifiers}{noexcept}) {{ \
-                     return std::is_same<R, T>::value; }}"
+                     return ::std::is_same<R, T>::value; }}"
                 )
             })
             .join("\n")
@@ -335,18 +335,18 @@ fn signature_traits_definition(name: &str) -> String {
     format!(
         indoc! {"
             struct {name} {{
-            template <std::size_t N, class... P> struct nth;
+            template <::std::size_t N, class... P> struct nth;
             template <class P0, class... P> struct nth<0, P0, P...> {{ typedef P0 type; }};
-            template <std::size_t N, class P0, class... P> struct nth<N, P0, P...> : nth<N - 1, P...> {{}};
-            template <std::size_t N, class T, class F> static constexpr bool param_is(F) {{ return true; }}
+            template <::std::size_t N, class P0, class... P> struct nth<N, P0, P...> : nth<N - 1, P...> {{}};
+            template <::std::size_t N, class T, class F> static constexpr bool param_is(F) {{ return true; }}
             template <class T, class F> static constexpr bool return_is(F) {{ return true; }}
             template <class F> static void single(F);
-            template <std::size_t N, class T, class R, class... A> static constexpr bool param_is(R (*)(A...)) {{ return std::is_same<typename nth<N, A...>::type, T>::value; }}
-            template <class T, class R, class... A> static constexpr bool return_is(R (*)(A...)) {{ return std::is_same<R, T>::value; }}
+            template <::std::size_t N, class T, class R, class... A> static constexpr bool param_is(R (*)(A...)) {{ return ::std::is_same<typename nth<N, A...>::type, T>::value; }}
+            template <class T, class R, class... A> static constexpr bool return_is(R (*)(A...)) {{ return ::std::is_same<R, T>::value; }}
             {members}
             #if defined(__cpp_noexcept_function_type)
-            template <std::size_t N, class T, class R, class... A> static constexpr bool param_is(R (*)(A...) noexcept) {{ return std::is_same<typename nth<N, A...>::type, T>::value; }}
-            template <class T, class R, class... A> static constexpr bool return_is(R (*)(A...) noexcept) {{ return std::is_same<R, T>::value; }}
+            template <::std::size_t N, class T, class R, class... A> static constexpr bool param_is(R (*)(A...) noexcept) {{ return ::std::is_same<typename nth<N, A...>::type, T>::value; }}
+            template <class T, class R, class... A> static constexpr bool return_is(R (*)(A...) noexcept) {{ return ::std::is_same<R, T>::value; }}
             {noexcept_members}
             #endif
             }};"},
@@ -431,10 +431,17 @@ fn render_declaration(pointer: &TypedPointer) -> TypedCallee {
     )
 }
 
+/// The name an out-of-line definition of `name`, a member of `class` where
+/// there is one, declares. It follows the return type, so it carries no
+/// leading `::`: see [`CppName::declarator`].
+fn defined_name(class: Option<&CppName>, name: &str) -> String {
+    class.map_or_else(|| name.to_string(), |class| class.member(name).declarator())
+}
+
 /// The parameter a non-member operator takes `class` by: by value where
 /// `by_value`, otherwise by a reference, `const` where `is_const`.
 fn operand_parameter(class: &CppName, by_value: bool, is_const: bool) -> String {
-    let class = class.cpp(Legacy::Qualified);
+    let class = class.cpp();
     match (by_value, is_const) {
         (true, _) => class,
         (false, true) => format!("const {class}&"),
@@ -750,7 +757,7 @@ impl<'a> CppCodeGenerator<'a> {
                 // the anonymous namespace declaring it, the unqualified name
                 // finds that scope's own type first.
                 let target = if alias.anonymous_namespaces.is_empty() {
-                    alias.original.cpp(Legacy::Qualified)
+                    alias.original.cpp()
                 } else {
                     alias.original.in_its_namespace()
                 };
@@ -842,7 +849,7 @@ impl<'a> CppCodeGenerator<'a> {
         let slot = generated_names::EXCEPTION_SLOT;
         // From the global namespace: a class named like one of the helpers'
         // own locals would otherwise be hidden by it.
-        let global = |name: &QualifiedName| self.original_name_map.spell(name, Legacy::Qualified);
+        let global = |name: &QualifiedName| self.original_name_map.spell(name);
         let mut assertions = Vec::new();
         let mut members = String::new();
         let mut captures = Vec::new();
@@ -886,7 +893,7 @@ impl<'a> CppCodeGenerator<'a> {
                     let ty = if cpp.ends_with("_t") {
                         add_header(&mut headers, Header::System("cstddef"));
                         add_header(&mut headers, Header::System("cstdint"));
-                        CppName::std(cpp).cpp(Legacy::Qualified)
+                        CppName::std(cpp).cpp()
                     } else {
                         cpp.to_string()
                     };
@@ -996,12 +1003,10 @@ impl<'a> CppCodeGenerator<'a> {
         ];
         let mut functions = Vec::new();
         for entry in self.iterables.iter() {
-            let range = self
-                .original_name_map
-                .spell(&entry.range, Legacy::Qualified);
+            let range = self.original_name_map.spell(&entry.range);
             let item = self
                 .original_name_map
-                .spell_type(&entry.item, Render::Cpp(Legacy::Bare))?;
+                .spell_type(&entry.item, Render::Cpp)?;
             let cursor = &entry.cursor;
             let (directive, resolved) = match &entry.origin {
                 IterableOrigin::Requested(request) => {
@@ -1111,14 +1116,14 @@ impl<'a> CppCodeGenerator<'a> {
         let helpers = generated_names::size_helpers(self.config);
         let mut lines = Vec::new();
         for (range, new) in self.iterables.constructions() {
-            let range = self.original_name_map.spell(range, Legacy::Qualified);
+            let range = self.original_name_map.spell(range);
             let shim = &new.shim;
             lines.push(format!(
                 "inline ::std::unique_ptr<{range}> {shim}() noexcept {{ return ::std::unique_ptr<{range}>(new {range}()); }}"
             ));
         }
         for (range, size) in self.iterables.sizes() {
-            let range = self.original_name_map.spell(range, Legacy::Qualified);
+            let range = self.original_name_map.spell(range);
             if let Some(len) = &size.len {
                 lines.push(format!(
                     "inline ::std::size_t {len}(const {range}& container) noexcept {{ return {helpers}::to_size_t(container.size()); }}"
@@ -1132,7 +1137,7 @@ impl<'a> CppCodeGenerator<'a> {
         }
         let mut string_keys = false;
         for (range, lookup) in self.iterables.lookups() {
-            let range = self.original_name_map.spell(range, Legacy::Qualified);
+            let range = self.original_name_map.spell(range);
             let key = format!("const {range}::key_type& key");
             let mut shims = Vec::new();
             if let Some(contains) = &lookup.contains {
@@ -1173,7 +1178,7 @@ impl<'a> CppCodeGenerator<'a> {
             }
         }
         for (range, mutation) in self.iterables.mutations() {
-            let range = self.original_name_map.spell(range, Legacy::Qualified);
+            let range = self.original_name_map.spell(range);
             let string = mutation
                 .operand
                 .as_ref()
@@ -1346,11 +1351,11 @@ impl<'a> CppCodeGenerator<'a> {
     fn generate_pair_accessors(&mut self) -> Result<(), ConvertErrorFromCpp> {
         let mut lines = Vec::new();
         for (pair, accessors) in self.iterables.accessors() {
-            let pair = self.original_name_map.spell(pair, Legacy::Qualified);
+            let pair = self.original_name_map.spell(pair);
             for (member, accessor) in accessors.iter() {
                 let member_type = self
                     .original_name_map
-                    .spell_type(&accessor.member, Render::Cpp(Legacy::Bare))?;
+                    .spell_type(&accessor.member, Render::Cpp)?;
                 let declared = format!("decltype({pair}::{member})");
                 let directive = format!("autocxx: {member}() of {pair}");
                 lines.extend([
@@ -1427,7 +1432,7 @@ impl<'a> CppCodeGenerator<'a> {
                     let effective_cpp_definition = match rs_definition {
                         Some(rs_definition) => Cow::Owned(
                             self.original_name_map
-                                .spell_type(rs_definition, Render::Cpp(Legacy::Bare))?,
+                                .spell_type(rs_definition, Render::Cpp)?,
                         ),
                         None => Cow::Borrowed(cpp_definition),
                     };
@@ -1455,7 +1460,7 @@ impl<'a> CppCodeGenerator<'a> {
                         Some(HolderSurface::CustomPtr { payload_cpp, .. }) => {
                             let payload_cpp = self
                                 .original_name_map
-                                .spell_type(payload_cpp, Render::Cpp(Legacy::Bare))?;
+                                .spell_type(payload_cpp, Render::Cpp)?;
                             self.generate_custom_ptr_shims(api.name(), &payload_cpp);
                         }
                         Some(HolderSurface::ConstRef { .. }) => {
@@ -1682,9 +1687,9 @@ impl<'a> CppCodeGenerator<'a> {
             let (ret, params) =
                 function_wrapper_cpp::closure_signature(&glue, &self.original_name_map)?;
             let holder = &glue.holder;
-            let global_holder = CppName::global(holder).cpp(Legacy::Qualified);
+            let global_holder = CppName::global(holder).cpp();
             let callable = glue.callable();
-            let trampoline = CppName::global(&glue.trampoline()).cpp(Legacy::Qualified);
+            let trampoline = CppName::global(&glue.trampoline()).cpp();
             let declared_params = params
                 .iter()
                 .enumerate()
@@ -1744,7 +1749,7 @@ impl<'a> CppCodeGenerator<'a> {
 
     fn generate_array_element_witnesses(&mut self, apis: &ApiVec<FnPhase>) {
         for name in array_element_witnesses(apis) {
-            let cpp_name = self.original_name_map.spell(&name, Legacy::Bare);
+            let cpp_name = self.original_name_map.spell(&name);
             let witness = witness_name(self.config, &name);
             self.additional_functions.push(ExtraCpp {
                 declaration: Some(format!("inline void {witness}({cpp_name}) {{}}")),
@@ -1780,7 +1785,7 @@ impl<'a> CppCodeGenerator<'a> {
         }
         for (name, assertion) in assertions {
             let name = self.original_name_map.cpp_name(name);
-            let cpp_name = name.cpp(Legacy::Bare);
+            let cpp_name = name.cpp();
             let written = name.written();
             let size = assertion.size;
             let align = assertion.align;
@@ -1898,7 +1903,7 @@ impl<'a> CppCodeGenerator<'a> {
             .filter(|bitfield| bitfield.is_public)
         {
             let member = &bitfield.cpp_name;
-            let declared = format!("decltype({})", name.member(member).cpp(Legacy::Bare));
+            let declared = format!("decltype({})", name.member(member).cpp());
             let value = format!(
                 "::std::conditional<::std::is_enum<{declared}>::value, \
                  ::std::underlying_type<{declared}>, \
@@ -1948,7 +1953,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// clang with the compiler which builds the C++, which reads the header
     /// under its own options and ABI. A private member cannot be named here.
     fn field_offset_assertions(name: &CppName, assertion: &LayoutAssertion) -> String {
-        let cpp_name = name.cpp(Legacy::Bare);
+        let cpp_name = name.cpp();
         let written = name.written();
         let mut code = String::new();
         for field in assertion.fields.iter().filter(|field| field.is_public) {
@@ -2031,12 +2036,12 @@ impl<'a> CppCodeGenerator<'a> {
         position: &CheckedPosition,
         member_checks: &mut usize,
     ) -> Option<String> {
-        let expected = self.declared_type_to_cpp(&position.declared, Render::Cpp(Legacy::Bare))?;
+        let expected = self.declared_type_to_cpp(&position.declared, Render::Cpp)?;
         let expected_written = self.declared_type_to_cpp(&position.declared, Render::Written)?;
         let (function, address) = match &check.target {
             SignatureCheckTarget::Function { ns, name } => {
                 let function = self.original_name_map.name_in(ns, name);
-                let address = format!("&{}", function.cpp(Legacy::Qualified));
+                let address = format!("&{}", function.cpp());
                 (function, address)
             }
             SignatureCheckTarget::Method { class, name } => (
@@ -2044,7 +2049,7 @@ impl<'a> CppCodeGenerator<'a> {
                 format!("&C::{name}"),
             ),
         };
-        let function = function.cpp(Legacy::Qualified);
+        let function = function.cpp();
         let (subject, query) = match position.position {
             Position::Param(index) => (
                 format!("parameter {index} of {function}"),
@@ -2067,9 +2072,9 @@ impl<'a> CppCodeGenerator<'a> {
             SignatureCheckTarget::Method { class, .. } => {
                 let name = generated_names::member_signature_check(self.config, *member_checks);
                 *member_checks += 1;
-                let class = self.original_name_map.spell(class, Legacy::Qualified);
-                let true_type = CppName::std("true_type").cpp(Legacy::Bare);
-                let integral_constant = CppName::std("integral_constant").cpp(Legacy::Bare);
+                let class = self.original_name_map.spell(class);
+                let true_type = CppName::std("true_type").cpp();
+                let integral_constant = CppName::std("integral_constant").cpp();
                 format!(
                     "template <class C, class = void> struct {name} : {true_type} {{}};\n\
                      template <class C> struct {name}<C, decltype({traits}::single({address}))> \
@@ -2098,7 +2103,7 @@ impl<'a> CppCodeGenerator<'a> {
 
     fn generate_pod_assertion(&mut self, name: &CppName) {
         let written = name.written();
-        let name = name.cpp(Legacy::Bare);
+        let name = name.cpp();
         // These assertions are generated by cxx for trivial ExternTypes but
         // *only if* such types are used as trivial types in the cxx::bridge.
         // It's possible for types which we generate to be used even without
@@ -2130,7 +2135,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// that destructor, and nothing would say so. Now C++ does.
     fn generate_trivial_destructor_assertion(&mut self, name: &CppName) {
         let written = name.written();
-        let name = name.cpp(Legacy::Bare);
+        let name = name.cpp();
         let declaration = Some(format!(
             "static_assert(::std::is_trivially_destructible<{name}>::value, \"autocxx generated no destructor call for {written}, because it worked out that C++ destroys one trivially, and this assertion says C++ disagrees. Something {written} owns - most likely through a member whose type bindgen replaced with a blob of bytes - has a destructor which does work, and Rust would never have run it. Use generate! rather than generate_pod! for this type.\");"
         ));
@@ -2216,9 +2221,9 @@ impl<'a> CppCodeGenerator<'a> {
 
     fn generate_string_constructor(&mut self) {
         let makestring_name = generated_names::make_string_function(self.config);
-        let unique_ptr = CppName::std("unique_ptr").cpp(Legacy::Bare);
-        let string = CppName::std("string").cpp(Legacy::Bare);
-        let make_unique = CppName::std("make_unique").cpp(Legacy::Bare);
+        let unique_ptr = CppName::std("unique_ptr").cpp();
+        let string = CppName::std("string").cpp();
+        let make_unique = CppName::std("make_unique").cpp();
         let declaration = Some(format!("inline {unique_ptr}<{string}> {makestring_name}(::rust::Str str) {{ return {make_unique}<{string}>({string}(str)); }}"));
         self.additional_functions.push(ExtraCpp {
             declaration,
@@ -2378,18 +2383,13 @@ impl<'a> CppCodeGenerator<'a> {
         let declaration = format!(
             "{ret_type} {override_convention}{name}({args}){constness}{ref_qualifier}{exception_specification}{override_keyword}"
         );
-        let qualification = if let Some(qualification) = &details.qualification {
-            format!(
-                "{}::",
-                self.original_name_map
-                    .respelled(qualification)
-                    .cpp(Legacy::Bare)
-            )
-        } else {
-            String::new()
-        };
+        let qualification = details
+            .qualification
+            .as_ref()
+            .map(|class| self.original_name_map.respelled(class));
+        let qualified_name = defined_name(qualification.as_ref(), &name);
         let qualified_declaration = format!(
-            "{ret_type} {override_convention}{qualification}{name}({args}){constness}{ref_qualifier}{exception_specification}"
+            "{ret_type} {override_convention}{qualified_name}({args}){constness}{ref_qualifier}{exception_specification}"
         );
         // Whether there's a placement param in which to put the return value
         let placement_param =
@@ -2421,7 +2421,7 @@ impl<'a> CppCodeGenerator<'a> {
                 {
                     Ok(Some(format!(
                         "{}({})",
-                        CppName::std("move").cpp(Legacy::Bare),
+                        CppName::std("move").cpp(),
                         get_arg_name(counter)
                     )))
                 }
@@ -2498,7 +2498,7 @@ impl<'a> CppCodeGenerator<'a> {
             ),
             CppFunctionBody::PlacementNew(ns, id) => {
                 let ty_id = QualifiedName::new(ns, id.clone());
-                let ty_id = self.original_name_map.spell(&ty_id, Legacy::Bare);
+                let ty_id = self.original_name_map.spell(&ty_id);
                 // `::new` (not plain `new`) so that we always get the global
                 // placement operator new from <new>. A class-specific
                 // `operator new` hides all the global forms, including the
@@ -2518,7 +2518,7 @@ impl<'a> CppCodeGenerator<'a> {
             CppFunctionBody::PlacementNewIf(ns, id, message) => {
                 let ty_id = self
                     .original_name_map
-                    .spell(&QualifiedName::new(ns, id.clone()), Legacy::Bare);
+                    .spell(&QualifiedName::new(ns, id.clone()));
                 need_placement_new = true;
                 need_construct_if = true;
                 // The argument exactly as the constructor is given it, so that
@@ -2556,7 +2556,7 @@ impl<'a> CppCodeGenerator<'a> {
                     let underlying_function_call = self
                         .original_name_map
                         .name_in(ns, id.to_string_for_cpp_generation())
-                        .cpp(Legacy::Qualified);
+                        .cpp();
                     // Qualified, so that argument-dependent lookup adds no
                     // candidate whose signature does not compile.
                     (
@@ -2571,7 +2571,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let target = self
                     .original_name_map
                     .name_in(ns, id.to_string_for_cpp_generation())
-                    .cpp(Legacy::Qualified);
+                    .cpp();
                 typed_callee = Some(render_declaration(&TypedPointer {
                     calling_convention: cc,
                     member_of: None,
@@ -2597,16 +2597,14 @@ impl<'a> CppCodeGenerator<'a> {
                 };
                 typed_callee = Some(render_declaration(&TypedPointer {
                     calling_convention: cc,
-                    member_of: Some(&class.cpp(Legacy::Qualified)),
+                    member_of: Some(&class.cpp()),
                     ret: &ret,
                     trailing_return: false,
                     params: &params,
                     qualifiers: constness,
                     initializer: &format!(
                         "&{}",
-                        class
-                            .member(method.to_string_for_cpp_generation())
-                            .cpp(Legacy::Qualified)
+                        class.member(method.to_string_for_cpp_generation()).cpp()
                     ),
                 }));
                 (
@@ -2644,7 +2642,7 @@ impl<'a> CppCodeGenerator<'a> {
                 (
                     format!(
                         "static_cast<{constness}{}&>({receiver}).{}({arg_list})",
-                        base.cpp(Legacy::Bare),
+                        base.cpp(),
                         id.to_string_for_cpp_generation()
                     ),
                     String::new(),
@@ -2696,10 +2694,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let receiver = if named_through.is_some() {
                     format!("({receiver})")
                 } else {
-                    format!(
-                        "static_cast<{cast_constness}{}&>({receiver})",
-                        base.cpp(Legacy::Qualified)
-                    )
+                    format!("static_cast<{cast_constness}{}&>({receiver})", base.cpp())
                 };
                 (
                     format!("({receiver}.*{TYPED_CALLEE})({arg_list})"),
@@ -2725,7 +2720,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let signature = &signature;
                 let class = self.original_name_map.cpp_name(class);
                 let method_name = method.to_string_for_cpp_generation();
-                let member = class.member(method_name).cpp(Legacy::Qualified);
+                let member = class.member(method_name).cpp();
                 if *by_name {
                     let typed = if *is_static {
                         self.typed_function_pointer(
@@ -2944,10 +2939,7 @@ impl<'a> CppCodeGenerator<'a> {
                     }
                     // A postfix operator's, with the `int` it is told apart by.
                     OperatorCall::Qualified(ns) => {
-                        let target = self
-                            .original_name_map
-                            .name_in(ns, name)
-                            .cpp(Legacy::Qualified);
+                        let target = self.original_name_map.name_in(ns, name).cpp();
                         format!("{target}({first}, 0)")
                     }
                     OperatorCall::Member { base: None } => format!("({first}).{name}(0)"),
@@ -3032,19 +3024,16 @@ impl<'a> CppCodeGenerator<'a> {
             // whatever gets it to Rust - for a non-POD type, construction of
             // the holder which refers to it.
             CppFunctionBody::VariableRead { name, .. } => {
-                (self.variable_name(name, Legacy::Bare), String::new(), false)
+                (self.variable_name(name), String::new(), false)
             }
             CppFunctionBody::VariableWrite(name) => (
-                format!("{} = {arg_list}", self.variable_name(name, Legacy::Bare)),
+                format!("{} = {arg_list}", self.variable_name(name)),
                 String::new(),
                 false,
             ),
             // `addressof`, because a class may overload `operator&`.
             CppFunctionBody::VariableAddress(name) => (
-                format!(
-                    "::std::addressof({})",
-                    self.variable_name(name, Legacy::Bare)
-                ),
+                format!("::std::addressof({})", self.variable_name(name)),
                 String::new(),
                 false,
             ),
@@ -3059,7 +3048,7 @@ impl<'a> CppCodeGenerator<'a> {
                     .original_name_map
                     .cpp_name(&ty_name)
                     .member(fn_id.to_string_for_cpp_generation())
-                    .cpp(Legacy::Bare);
+                    .cpp();
                 (
                     format!("{underlying_function_call}({arg_list})"),
                     String::new(),
@@ -3071,7 +3060,7 @@ impl<'a> CppCodeGenerator<'a> {
             // could offer a template of that name, which explicit template
             // arguments leave to compete.
             CppFunctionBody::AllocUninitialized(ty) => {
-                let namespaced_ty = self.original_name_map.spell(ty, Legacy::Bare);
+                let namespaced_ty = self.original_name_map.spell(ty);
                 (
                     format!("::autocxx_new_appropriately<{namespaced_ty}>();"),
                     String::new(),
@@ -3081,7 +3070,7 @@ impl<'a> CppCodeGenerator<'a> {
             CppFunctionBody::FreeUninitialized(ty) => (
                 format!(
                     "::autocxx_delete_appropriately<{}>(arg0);",
-                    self.original_name_map.spell(ty, Legacy::Bare)
+                    self.original_name_map.spell(ty)
                 ),
                 String::new(),
                 true,
@@ -3096,15 +3085,15 @@ impl<'a> CppCodeGenerator<'a> {
                     )
                 };
                 let expected = self
-                    .declared_type_to_cpp(declared, Render::Cpp(Legacy::Bare))
+                    .declared_type_to_cpp(declared, Render::Cpp)
                     .ok_or_else(unsupported)?;
                 let written = self
                     .declared_type_to_cpp(declared, Render::Written)
                     .ok_or_else(unsupported)?;
-                let is_destructible = CppName::std("is_destructible").cpp(Legacy::Bare);
-                let false_type = CppName::std("false_type").cpp(Legacy::Bare);
-                let true_type = CppName::std("true_type").cpp(Legacy::Bare);
-                let is_same = CppName::std("is_same").cpp(Legacy::Bare);
+                let is_destructible = CppName::std("is_destructible").cpp();
+                let false_type = CppName::std("false_type").cpp();
+                let true_type = CppName::std("true_type").cpp();
+                let is_same = CppName::std("is_same").cpp();
                 let function = details.original_cpp_name.to_string_for_cpp_generation();
                 let destructible = match &declared.ty {
                     syn::Type::Path(by_value)
@@ -3174,7 +3163,7 @@ impl<'a> CppCodeGenerator<'a> {
                 Some(placement_param) => {
                     let tyname = self
                         .original_name_map
-                        .spell_type(&ret.cxxbridge_type(), Render::Cpp(Legacy::Bare))?;
+                        .spell_type(&ret.cxxbridge_type(), Render::Cpp)?;
                     // `::new` for the same reason as in `PlacementNew` above.
                     need_placement_new = true;
                     format!("::new (static_cast<void*>({placement_param})) {tyname}({call_itself})")
@@ -3218,14 +3207,12 @@ impl<'a> CppCodeGenerator<'a> {
                 } else {
                     format!(
                         "{}({field_assignments}), ",
-                        self.original_name_map
-                            .respelled(superclass_name)
-                            .cpp(Legacy::Bare)
+                        self.original_name_map.respelled(superclass_name).cpp()
                     )
                 };
                 format!(
                     ": {superclass_assignments}obs({}(arg0))",
-                    CppName::std("move").cpp(Legacy::Bare)
+                    CppName::std("move").cpp()
                 )
             } else {
                 String::new()
@@ -3382,17 +3369,17 @@ impl<'a> CppCodeGenerator<'a> {
         let method = method.to_string_for_cpp_generation();
         let pointer = render_declaration(&TypedPointer {
             calling_convention: cc,
-            member_of: Some(&class.cpp(Legacy::Qualified)),
+            member_of: Some(&class.cpp()),
             ret: &ret,
             trailing_return: returns_function_pointer(signature),
             params: &params,
             qualifiers: &format!("{constness}{ref_qualifier}"),
-            initializer: &format!("&{}", named_on.member(method).cpp(Legacy::Qualified)),
+            initializer: &format!("&{}", named_on.member(method).cpp()),
         });
         Ok(if named_on == class {
             pointer
         } else {
-            pointer.through_importer(named_on.cpp(Legacy::Qualified))
+            pointer.through_importer(named_on.cpp())
         })
     }
 
@@ -3412,7 +3399,7 @@ impl<'a> CppCodeGenerator<'a> {
             trailing_return: returns_function_pointer(signature),
             params: &params,
             qualifiers: "",
-            initializer: &format!("&{}", target.cpp(Legacy::Qualified)),
+            initializer: &format!("&{}", target.cpp()),
         }))
     }
 
@@ -3441,7 +3428,7 @@ impl<'a> CppCodeGenerator<'a> {
             trailing_return: returns_function_pointer(signature),
             params: &params,
             qualifiers: "",
-            initializer: &format!("&{}", target.cpp(Legacy::Qualified)),
+            initializer: &format!("&{}", target.cpp()),
         }))
     }
 
@@ -3476,7 +3463,7 @@ impl<'a> CppCodeGenerator<'a> {
             trailing_return: returns_function_pointer(signature),
             params: &params,
             qualifiers: "",
-            initializer: &format!("&{}", target.cpp(Legacy::Qualified)),
+            initializer: &format!("&{}", target.cpp()),
         }))
     }
 
@@ -3488,10 +3475,10 @@ impl<'a> CppCodeGenerator<'a> {
         inexact: fn(String) -> ConvertErrorFromCpp,
     ) -> Result<(String, String), ConvertErrorFromCpp> {
         let spell = |ty| {
-            let spelled = self
-                .original_name_map
-                .spell_declared(ty, Render::Cpp(Legacy::Bare))?;
-            if matches!(ty, DeclaredCppType::Spelled(_)) {
+            let spelled = self.original_name_map.spell_declared(ty, Render::Cpp)?;
+            // The names the engine builds are qualified already; a
+            // specialization argument clang spelled is not.
+            if !matches!(ty, DeclaredCppType::Plain(plain) if holds_clang_spelling(plain)) {
                 return Ok(spelled);
             }
             globally_qualified(&spelled)
@@ -3528,21 +3515,19 @@ impl<'a> CppCodeGenerator<'a> {
 
     /// A variable as C++ names it. A member's class is looked up as a type is,
     /// which restores the nesting bindgen flattened.
-    fn variable_name(&self, variable: &CppVariable, legacy: Legacy) -> String {
+    fn variable_name(&self, variable: &CppVariable) -> String {
         match variable {
-            CppVariable::Namespaced(name) => self.original_name_map.spell(name, legacy),
-            CppVariable::Member { class, name } => self
-                .original_name_map
-                .cpp_name(class)
-                .member(name)
-                .cpp(legacy),
+            CppVariable::Namespaced(name) => self.original_name_map.spell(name),
+            CppVariable::Member { class, name } => {
+                self.original_name_map.cpp_name(class).member(name).cpp()
+            }
         }
     }
 
     /// Uses a variable Rust links against, so that C++ defines it here if it is
     /// `inline`: an `inline` variable is defined only where it is used.
     fn generate_variable_use(&mut self, name: &QualifiedName) {
-        let variable = self.variable_name(&CppVariable::Namespaced(name.clone()), Legacy::Bare);
+        let variable = self.variable_name(&CppVariable::Namespaced(name.clone()));
         let user = generated_names::per_bridge(
             self.config,
             &generated_names::companion(
@@ -3562,7 +3547,7 @@ impl<'a> CppCodeGenerator<'a> {
 
     fn generate_ctype_typedef(&mut self, tn: &QualifiedName) {
         let name = self.original_name_map.cpp_name(tn);
-        self.generate_typedef(tn, &name.cpp(Legacy::Bare));
+        self.generate_typedef(tn, &name.cpp());
         if name.written() == WCHAR_T {
             self.assert_wchar_t_width();
         }
@@ -3600,7 +3585,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// again. See google/autocxx#799.
     fn generate_shared_ptr_shims(&mut self, tn: &QualifiedName) {
         let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
-        let holder = CppName::global(tn.get_final_item()).cpp(Legacy::Bare);
+        let holder = CppName::global(tn.get_final_item()).cpp();
         let declaration = SharedPtrShim::ALL
             .iter()
             .map(|shim| {
@@ -3643,7 +3628,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// See google/autocxx#799.
     fn generate_unique_ptr_shims(&mut self, tn: &QualifiedName) {
         let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
-        let holder = CppName::global(tn.get_final_item()).cpp(Legacy::Bare);
+        let holder = CppName::global(tn.get_final_item()).cpp();
         let declaration = UniquePtrShim::ALL
             .iter()
             .map(|shim| {
@@ -3682,8 +3667,8 @@ impl<'a> CppCodeGenerator<'a> {
     /// null. See google/autocxx#799.
     fn generate_weak_ptr_shims(&mut self, tn: &QualifiedName, shared_holder: &QualifiedName) {
         let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
-        let holder = CppName::global(tn.get_final_item()).cpp(Legacy::Bare);
-        let shared = CppName::global(shared_holder.get_final_item()).cpp(Legacy::Bare);
+        let holder = CppName::global(tn.get_final_item()).cpp();
+        let shared = CppName::global(shared_holder.get_final_item()).cpp();
         let declaration = WeakPtrShim::ALL
             .iter()
             .map(|shim| {
@@ -3717,7 +3702,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// the slot a later mutation would move. See google/autocxx#330.
     fn generate_vector_shims(&mut self, tn: &QualifiedName) {
         let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
-        let holder = CppName::global(tn.get_final_item()).cpp(Legacy::Bare);
+        let holder = CppName::global(tn.get_final_item()).cpp();
         let declaration = VectorShim::ALL
             .iter()
             .map(|shim| {
@@ -3755,10 +3740,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// by: see [`bridge_alias_name`].
     fn generate_bridge_alias(&mut self, tn: &QualifiedName) {
         let alias = QualifiedName::new_from_cpp_name(&bridge_alias_name(tn, self.config));
-        self.generate_typedef(
-            &alias,
-            &CppName::global(tn.get_final_item()).cpp(Legacy::Bare),
-        );
+        self.generate_typedef(&alias, &CppName::global(tn.get_final_item()).cpp());
     }
 
     /// The C++ helpers behind the methods of a bound `std::map` or
@@ -3826,7 +3808,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// key equality and allocator are the standard library's, so that runs no
     /// code of the header's, and the allocation failing aborts.
     fn generate_map_shims(&mut self, tn: &QualifiedName, which: &MapShims) {
-        let holder = CppName::global(tn.get_final_item()).cpp(Legacy::Bare);
+        let holder = CppName::global(tn.get_final_item()).cpp();
         let cursor = map_cursor_name(tn, self.config);
         let mut shims = Vec::new();
         let mut lines = vec![format!(
@@ -4118,7 +4100,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// google/autocxx#94.
     fn generate_const_ref_shims(&mut self, tn: &QualifiedName) {
         let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
-        let holder = CppName::global(tn.get_final_item()).cpp(Legacy::Bare);
+        let holder = CppName::global(tn.get_final_item()).cpp();
         let declaration = ConstRefShim::ALL
             .iter()
             .map(|shim| {
@@ -4162,7 +4144,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// google/autocxx#670.
     fn generate_custom_ptr_shims(&mut self, tn: &QualifiedName, payload_cpp: &str) {
         let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
-        let holder = CppName::global(tn.get_final_item()).cpp(Legacy::Bare);
+        let holder = CppName::global(tn.get_final_item()).cpp();
         let declaration = CustomPtrShim::ALL
             .iter()
             .map(|shim| {
@@ -4185,8 +4167,9 @@ impl<'a> CppCodeGenerator<'a> {
         let our_name = tn.get_final_item();
         // A function value type autocxx made for a function pointer's
         // signature may be the only `std::function` the headers never name.
-        let std_function = CppName::std("function").cpp(Legacy::Bare);
-        let headers = if definition.starts_with(&format!("{std_function}<")) {
+        let std_function = CppName::std("function").written();
+        let unqualified = definition.strip_prefix("::").unwrap_or(definition);
+        let headers = if unqualified.starts_with(&format!("{std_function}<")) {
             vec![Header::System("functional")]
         } else {
             Vec::new()
@@ -4302,11 +4285,8 @@ impl<'a> CppCodeGenerator<'a> {
                 Some(CppVisibility::Public)
             )
         {
-            let unique_ptr = CppName::std("unique_ptr").cpp(Legacy::Bare);
-            let superclass_cpp = self
-                .original_name_map
-                .respelled(superclass)
-                .cpp(Legacy::Bare);
+            let unique_ptr = CppName::std("unique_ptr").cpp();
+            let superclass_cpp = self.original_name_map.respelled(superclass).cpp();
             self.additional_functions.push(ExtraCpp {
                 declaration: Some(format!(
                     "inline {unique_ptr}<{superclass_cpp}> {}({unique_ptr}<{}> u) {{ return {unique_ptr}<{superclass_cpp}>(u.release()); }}",
@@ -4354,11 +4334,11 @@ impl<'a> CppCodeGenerator<'a> {
                 final_kw,
                 self.original_name_map
                     .respelled(superclass)
-                    .cpp(Legacy::Bare),
+                    .cpp(),
                 constructor_decls.join("\n"),
                 method_decls.join("\n"),
                 subclass.cpp_remove_ownership(),
-                CppName::rust("Box").cpp(Legacy::Bare),
+                CppName::rust("Box").cpp(),
                 holder
             )),
             // An exchange, not an assignment: `obs` is what every virtual
@@ -4390,16 +4370,16 @@ impl<'a> CppCodeGenerator<'a> {
                     "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` is never written: other threads may be reading it. Releasing\n// `owning` can destroy this object, so no statement follows it.\nconst ::rust::Box<{holder}> owning = {remove}(static_cast<const {holder}&>(*obs));\n}}\n",
                     peer = subclass.cpp(),
                     cpp_remove = subclass.cpp_remove_ownership(),
-                    remove = CppName::global(&subclass.remove_ownership().to_string()).cpp(Legacy::Qualified),
-                    holder = CppName::global(&holder.to_string()).cpp(Legacy::Qualified),
+                    remove = CppName::global(&subclass.remove_ownership().to_string()).cpp(),
+                    holder = CppName::global(&holder.to_string()).cpp(),
                 )
             } else {
                 format!(
                     "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` must be valid whenever Rust code can run. Releasing `owning` - the\n// first of these to be destroyed - can destroy this object, so no statement\n// follows it.\n::rust::Box<{holder}> replacement = {remove}(static_cast<const {holder}&>(*obs));\nconst ::rust::Box<{holder}> owning = ::std::move(obs);\nobs = ::std::move(replacement);\n}}\n",
                     peer = subclass.cpp(),
                     cpp_remove = subclass.cpp_remove_ownership(),
-                    remove = CppName::global(&subclass.remove_ownership().to_string()).cpp(Legacy::Qualified),
-                    holder = CppName::global(&holder.to_string()).cpp(Legacy::Qualified),
+                    remove = CppName::global(&subclass.remove_ownership().to_string()).cpp(),
+                    holder = CppName::global(&holder.to_string()).cpp(),
                 )
             }),
             cpp_headers: vec![Header::CxxgenH],
@@ -4508,7 +4488,10 @@ fn operator_expression(
 
 #[cfg(test)]
 mod tests {
-    use super::{size_helpers, Header};
+    use super::{
+        defined_name, operand_parameter, render_declaration, size_helpers, Header, TypedPointer,
+    };
+    use crate::conversion::cpp_name::CppName;
 
     /// Each name a prelude spells with the `autocxx_` marker is one it says
     /// it defines in the global namespace.
@@ -4544,6 +4527,55 @@ mod tests {
                 assert!(header.globals().contains(&word), "{word} is not listed");
             }
         }
+    }
+
+    /// Where a qualified name follows a type, the two must not read as one
+    /// name: `::ns::R ::Peer::f` is `::ns::R::Peer::f` to C++.
+    #[test]
+    fn a_defined_member_does_not_extend_its_return_type() {
+        let ret = CppName::in_namespace("ns", "R").cpp();
+        let peer = CppName::global("Peer");
+        let head = format!("{ret} {}", defined_name(Some(&peer), "f"));
+        assert_eq!(head, "::ns::R Peer::f");
+        let nested = CppName::in_namespace("ns", "Peer");
+        assert_eq!(defined_name(Some(&nested), "f"), "ns::Peer::f");
+        assert_eq!(defined_name(None, "f"), "f");
+    }
+
+    /// A typed pointer's declarator is parenthesized, so the class after the
+    /// return type and after a calling convention starts its own name.
+    #[test]
+    fn a_member_pointer_declarator_keeps_its_class_apart() {
+        let class = CppName::in_namespace("n", "C").cpp();
+        let declare = |calling_convention| {
+            render_declaration(&TypedPointer {
+                calling_convention,
+                member_of: Some(&class),
+                ret: "::n::R",
+                trailing_return: false,
+                params: "const ::n::C&",
+                qualifiers: " const",
+                initializer: "&::n::C::f",
+            })
+        };
+        assert_eq!(
+            declare("").pointer_type,
+            "::n::R (::n::C::*const )(const ::n::C&) const"
+        );
+        assert_eq!(
+            declare("AUTOCXX_CALLING_CONVENTION_STDCALL ").declaration,
+            "::n::R (AUTOCXX_CALLING_CONVENTION_STDCALL ::n::C::*const autocxx_callee)(const ::n::C&) const = &::n::C::f; "
+        );
+    }
+
+    /// A cv-qualifier or a reference stays apart from the class it applies
+    /// to.
+    #[test]
+    fn an_operand_parameter_is_qualified() {
+        let class = CppName::in_namespace("n", "A");
+        assert_eq!(operand_parameter(&class, true, false), "::n::A");
+        assert_eq!(operand_parameter(&class, false, true), "const ::n::A&");
+        assert_eq!(operand_parameter(&class, false, false), "::n::A&");
     }
 
     /// A `size_type` no wider than `std::size_t` is cast, a wider one

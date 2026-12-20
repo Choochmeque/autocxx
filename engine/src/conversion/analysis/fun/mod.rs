@@ -30,7 +30,7 @@ pub use signature_check::{
 use crate::conversion::access::{AccessGate, Reach};
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::concrete_probe::ConcreteNames;
-use crate::conversion::cpp_name::{ClangSpelling, CppName, Legacy};
+use crate::conversion::cpp_name::{ClangSpelling, CppName};
 use crate::conversion::generated_names;
 use crate::conversion::refusal::{Note, Quiet};
 use crate::conversion::std_kinds::StdKind;
@@ -9011,7 +9011,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 format!(
                     "{}<{ret_spelling}({})>",
-                    CppName::std("function").cpp(Legacy::Bare),
+                    CppName::std("function").written(),
                     spellings.join(", ")
                 )
             });

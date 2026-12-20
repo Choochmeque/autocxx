@@ -35,9 +35,9 @@ pub(super) static MOVE_OR_COPY_PRELUDE: &str = indoc! {"
     // Hand over a parameter as an rvalue if the type can be built from one,
     // and as an lvalue - const if that will do, mutable if it won't - if not.
     template <typename T>
-    using autocxx_move_or_copy_t = typename std::conditional<
-        std::is_constructible<T, T&&>::value, T&&,
-        typename std::conditional<std::is_constructible<T, const T&>::value,
+    using autocxx_move_or_copy_t = typename ::std::conditional<
+        ::std::is_constructible<T, T&&>::value, T&&,
+        typename ::std::conditional<::std::is_constructible<T, const T&>::value,
                                   const T&, T&>::type>::type;
     template <typename T> autocxx_move_or_copy_t<T> autocxx_move_or_copy(T& t) {
       return static_cast<autocxx_move_or_copy_t<T>>(t);

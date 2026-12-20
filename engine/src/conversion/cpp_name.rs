@@ -10,26 +10,18 @@
 //!
 //! A [`CppName`] is an entity's identity as C++ names it: the scopes around
 //! it, each a namespace or a class, and its own name. It is rendered for
-//! generated C++ by [`CppName::cpp`] and for text a person reads by
-//! [`CppName::written`]. No other code joins names with `::`.
+//! generated C++ by [`CppName::cpp`], always from the global namespace, and
+//! for text a person reads by [`CppName::written`]. No other code joins names
+//! with `::`.
 //!
 //! Text clang printed is not a [`CppName`]: it arrives as a
 //! [`ClangSpelling`] and is written as clang printed it.
 
-/// The form a site of generated C++ writes names in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Legacy {
-    /// `ns::A`: found by lookup from wherever the text lands.
-    Bare,
-    /// `::ns::A`: found from the global namespace.
-    Qualified,
-}
-
 /// The text a name is rendered into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Render {
-    /// Generated C++.
-    Cpp(Legacy),
+    /// Generated C++: `::ns::A`.
+    Cpp,
     /// Text a person reads, or a key compared with other such text: no
     /// leading `::`.
     Written,
@@ -60,7 +52,7 @@ pub struct CppName {
 /// The words fundamental C++ types are spelled with.
 const FUNDAMENTAL_WORDS: &[&str] = &[
     "void", "bool", "char", "wchar_t", "char8_t", "char16_t", "char32_t", "short", "int", "long",
-    "signed", "unsigned", "float", "double",
+    "signed", "unsigned", "float", "double", "__int128",
 ];
 
 impl CppName {
@@ -171,21 +163,27 @@ impl CppName {
     /// rather than along this name.
     #[must_use]
     pub fn member_through(&self, template: &str, item: &str) -> Self {
-        Self::global(&format!("{template}<{}>", self.cpp(Legacy::Qualified)))
+        Self::global(&format!("{template}<{}>", self.cpp()))
             .member("type")
             .member(item)
     }
 
-    /// The name in generated C++.
+    /// The name in generated C++, from the global namespace: `::ns::A`, so
+    /// that no declaration of the same name in a scope the text lands in can
+    /// take its place.
     #[must_use]
-    pub fn cpp(&self, legacy: Legacy) -> String {
+    pub fn cpp(&self) -> String {
         if self.builtin {
             return self.item.clone();
         }
+        format!("::{}", self.written())
+    }
+
+    /// The name as a person writes it, in messages and directives: no
+    /// leading `::`.
+    #[must_use]
+    pub fn written(&self) -> String {
         let mut out = String::new();
-        if legacy == Legacy::Qualified {
-            out.push_str("::");
-        }
         for scope in &self.scopes {
             out.push_str(&scope.name);
             out.push_str("::");
@@ -211,11 +209,14 @@ impl CppName {
             .join("::")
     }
 
-    /// The name as a person writes it, in messages and directives: no
-    /// leading `::`.
+    /// The qualified name of a member being defined, `Peer::f`, for the
+    /// declarator of an out-of-line definition: it directly follows the
+    /// return type, which a leading `::` would extend (`::R ::Peer::f` is
+    /// `::R::Peer::f`). The definition is at global scope, where this finds
+    /// the same entity.
     #[must_use]
-    pub fn written(&self) -> String {
-        self.cpp(Legacy::Bare)
+    pub fn declarator(&self) -> String {
+        self.written()
     }
 
     /// The name `cxx::type_id!` takes. cxx drops a leading `::`, so none is
@@ -229,7 +230,7 @@ impl CppName {
     #[must_use]
     pub fn render(&self, render: Render) -> String {
         match render {
-            Render::Cpp(legacy) => self.cpp(legacy),
+            Render::Cpp => self.cpp(),
             Render::Written => self.written(),
         }
     }
@@ -242,8 +243,10 @@ fn is_fundamental(text: &str) -> bool {
 }
 
 /// `text` split at each `::` outside template arguments and parentheses: the
-/// segments before the last, and the last.
+/// segments before the last, and the last. A leading `::` names the global
+/// namespace, which is no segment.
 pub fn split_scopes(text: &str) -> (Vec<&str>, &str) {
+    let text = text.strip_prefix("::").unwrap_or(text);
     let mut segments = Vec::new();
     let mut depth = 0usize;
     let mut start = 0;
@@ -283,48 +286,55 @@ impl ClangSpelling {
 
 #[cfg(test)]
 mod tests {
-    use super::{CppName, Legacy, ScopeKind};
+    use super::{CppName, ScopeKind};
 
     #[test]
     fn renders_each_form() {
         let name = CppName::in_namespace("a::b", "Outer::Inner");
-        assert_eq!(name.cpp(Legacy::Bare), "a::b::Outer::Inner");
-        assert_eq!(name.cpp(Legacy::Qualified), "::a::b::Outer::Inner");
+        assert_eq!(name.cpp(), "::a::b::Outer::Inner");
         assert_eq!(name.written(), "a::b::Outer::Inner");
         assert_eq!(name.in_its_namespace(), "Outer::Inner");
         assert_eq!(CppName::in_namespace("a", "A").in_its_namespace(), "A");
         assert_eq!(CppName::in_namespace("", "O::I").in_its_namespace(), "O::I");
-        assert_eq!(
-            name.member("f").cpp(Legacy::Qualified),
-            "::a::b::Outer::Inner::f"
-        );
+        assert_eq!(name.declarator(), "a::b::Outer::Inner");
+        assert_eq!(name.member("f").cpp(), "::a::b::Outer::Inner::f");
     }
 
     #[test]
     fn global_names_and_libraries() {
-        assert_eq!(CppName::global("A").cpp(Legacy::Qualified), "::A");
-        assert_eq!(CppName::in_namespace("", "A").cpp(Legacy::Bare), "A");
-        assert_eq!(CppName::in_namespace("", "::A").cpp(Legacy::Bare), "::A");
+        assert_eq!(CppName::global("A").cpp(), "::A");
+        assert_eq!(CppName::global("A").written(), "A");
+        assert_eq!(CppName::in_namespace("", "A").cpp(), "::A");
+        assert_eq!(CppName::in_namespace("", "::A").cpp(), "::A");
+        assert_eq!(CppName::in_namespace("ns", "::A").cpp(), "::ns::A");
         assert_eq!(
-            CppName::in_namespace("ns", "::A").cpp(Legacy::Bare),
-            "ns::::A"
+            CppName::from_text("::ns::A", ScopeKind::Namespace).written(),
+            "ns::A"
         );
         assert_eq!(
-            CppName::in_namespace("ns", "unsigned long").cpp(Legacy::Bare),
-            "ns::unsigned long"
+            CppName::in_namespace("ns", "unsigned long").cpp(),
+            "::ns::unsigned long"
         );
-        assert_eq!(CppName::std("move").cpp(Legacy::Qualified), "::std::move");
-        assert_eq!(CppName::rust("Str").cpp(Legacy::Bare), "rust::Str");
+        assert_eq!(CppName::std("move").cpp(), "::std::move");
+        assert_eq!(CppName::rust("Str").cpp(), "::rust::Str");
+        assert_eq!(CppName::rust("Str").written(), "rust::Str");
     }
 
     #[test]
     fn fundamental_types_are_never_qualified() {
-        for text in ["int", "unsigned long long", "void", "char16_t"] {
+        for text in [
+            "int",
+            "unsigned long long",
+            "void",
+            "char16_t",
+            "__int128",
+            "unsigned __int128",
+        ] {
             let name = CppName::from_text(text, ScopeKind::Namespace);
-            assert_eq!(name.cpp(Legacy::Qualified), text);
+            assert_eq!(name.cpp(), text);
         }
         assert_eq!(
-            CppName::from_text("uint32_t", ScopeKind::Namespace).cpp(Legacy::Qualified),
+            CppName::from_text("uint32_t", ScopeKind::Namespace).cpp(),
             "::uint32_t"
         );
     }
@@ -336,9 +346,6 @@ mod tests {
             name.member("x").written(),
             "std::pair<a::B, c::D>::first::x"
         );
-        assert_eq!(
-            name.cpp(Legacy::Qualified),
-            "::std::pair<a::B, c::D>::first"
-        );
+        assert_eq!(name.cpp(), "::std::pair<a::B, c::D>::first");
     }
 }
