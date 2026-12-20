@@ -604,10 +604,69 @@ pub struct CallOperator {
     pub(crate) generated: bool,
 }
 
+/// A name and the module it is filed in: the nearest module enclosing the
+/// item which is not an anonymous namespace, where C++ finds the name.
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 struct NameAndParent {
     parent: DiscoveredItemId,
     name: String,
+}
+
+/// Where an item is filed: [`NameAndParent::parent`], and the anonymous
+/// namespaces between that module and the item, outermost first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Placement {
+    parent: DiscoveredItemId,
+    through: Vec<DiscoveredItemId>,
+}
+
+/// What is filed under one [`NameAndParent`], each entry with the anonymous
+/// namespaces it was declared through. One name in one scope has several
+/// entries where anonymous namespaces and the scope itself declare it.
+#[derive(Debug, Clone)]
+struct Filed<T>(Vec<(Vec<DiscoveredItemId>, T)>);
+
+impl<T> Default for Filed<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T> Filed<T> {
+    fn push(&mut self, through: Vec<DiscoveredItemId>, value: T) {
+        self.0.push((through, value));
+    }
+
+    /// The entry declared through exactly `through`, the last filed where
+    /// there are several. A name spelled with no anonymous namespace also
+    /// finds the only entry there is; where there are several, none of which
+    /// the scope declares itself, C++ finds none of them.
+    fn find(&self, through: &[DiscoveredItemId]) -> Option<&T> {
+        let only = match self.0.as_slice() {
+            [(_, only)] if through.is_empty() => Some(only),
+            _ => None,
+        };
+        self.exactly(through).pop().or(only)
+    }
+
+    /// The entries declared through exactly `through`, in the order filed.
+    fn exactly(&self, through: &[DiscoveredItemId]) -> Vec<&T> {
+        self.0
+            .iter()
+            .filter(|(filed, _)| filed == through)
+            .map(|(_, value)| value)
+            .collect()
+    }
+}
+
+/// File `value` under `key`, declared through `through`.
+fn file<T>(
+    map: &mut HashMap<NameAndParent, Filed<T>>,
+    key: NameAndParent,
+    through: Vec<DiscoveredItemId>,
+    value: T,
+) {
+    map.entry(key).or_default().push(through, value);
 }
 
 /// What C++ says of a variable at namespace scope.
@@ -644,6 +703,12 @@ struct ReportedName {
 struct IndexKey {
     kind: NameKind,
     name: NameAndParent,
+}
+
+/// The name of one item, filed as [`NameAndParent`] files it, and where.
+struct Filing {
+    key: NameAndParent,
+    through: Vec<DiscoveredItemId>,
 }
 
 /// The base classes bindgen reported for one type.
@@ -981,38 +1046,34 @@ impl UnindexedParseCallbackResults {
                 });
         let exception_specifications_are_part_of_the_type =
             parse_standard_puts_specifications_in_the_type && !specification_was_dropped;
-        let index = self
-            .mods_for_items
-            .iter()
-            .filter_map(|(id, parent)| {
-                let ReportedName { kind, name } = self.names.get(id)?;
-                Some((
-                    IndexKey {
-                        kind: *kind,
-                        name: NameAndParent {
-                            parent: *parent,
-                            name: name.clone(),
-                        },
+        let mut index: HashMap<IndexKey, Filed<DiscoveredItemId>> = HashMap::new();
+        for id in self.mods_for_items.keys() {
+            let (Some(ReportedName { kind, name }), Some(Placement { parent, through })) =
+                (self.names.get(id), self.placement(*id))
+            else {
+                continue;
+            };
+            index
+                .entry(IndexKey {
+                    kind: *kind,
+                    name: NameAndParent {
+                        parent,
+                        name: name.clone(),
                     },
-                    *id,
-                ))
-            })
-            .collect();
+                })
+                .or_default()
+                .push(through, *id);
+        }
         // A linkage (68-variable-linkage.patch) is indexed only under the name
         // 71-variable-cpp-name.patch reports for the same variable.
-        let variable_linkages = self
-            .linkages
-            .iter()
-            .filter_map(|(id, facts)| {
-                Some((
-                    NameAndParent {
-                        parent: *self.mods_for_items.get(id)?,
-                        name: self.variable_names.get(id)?.clone(),
-                    },
-                    *facts,
-                ))
-            })
-            .collect();
+        let mut variable_linkages = HashMap::new();
+        for (id, facts) in &self.linkages {
+            if let Some(Filing { key, through }) =
+                self.filing(*id, *id, |id| self.variable_names.get(&id))
+            {
+                file(&mut variable_linkages, key, through, *facts);
+            }
+        }
         // A member is filed under the name bindgen generated it as, in the
         // module enclosing its class, which is where that name is declared.
         let template_static_data_members = self
@@ -1032,111 +1093,92 @@ impl UnindexedParseCallbackResults {
                 Some((self.qualified_name(*class)?, members))
             })
             .collect();
-        let static_data_members = self
-            .static_data_members
-            .iter()
-            .filter_map(|(id, member)| {
-                Some((
-                    NameAndParent {
-                        parent: *self.mods_for_items.get(&member.class)?,
-                        name: member.final_name.clone(),
-                    },
-                    StaticDataMember {
-                        class: self.qualified_name(member.class)?,
-                        cpp_name: member.cpp_name.clone(),
-                        is_public: member.is_public,
-                        is_const: member.is_const,
-                        is_thread_local: self.is_thread_local(*id),
-                    },
-                ))
-            })
-            .collect();
-        let variables = |ids: &HashSet<DiscoveredItemId>| {
-            ids.iter()
-                .filter_map(|id| {
-                    Some(NameAndParent {
-                        parent: *self.mods_for_items.get(id)?,
-                        name: self.variable_names.get(id)?.clone(),
-                    })
-                })
-                .collect()
+        let mut static_data_members = HashMap::new();
+        for (id, member) in &self.static_data_members {
+            let (Some(Filing { key, through }), Some(class)) = (
+                self.filing(member.class, *id, |_| Some(&member.final_name)),
+                self.qualified_name(member.class),
+            ) else {
+                continue;
+            };
+            file(
+                &mut static_data_members,
+                key,
+                through,
+                StaticDataMember {
+                    class,
+                    cpp_name: member.cpp_name.clone(),
+                    is_public: member.is_public,
+                    is_const: member.is_const,
+                    is_thread_local: self.is_thread_local(*id),
+                },
+            );
+        }
+        let variables = |ids: &mut dyn Iterator<Item = DiscoveredItemId>| {
+            let mut filed = HashMap::new();
+            for id in ids {
+                if let Some(Filing { key, through }) =
+                    self.filing(id, id, |id| self.variable_names.get(&id))
+                {
+                    file(&mut filed, key, through, ());
+                }
+            }
+            filed
         };
         let thread_local_variables = variables(
-            &self
+            &mut self
                 .linkages
                 .iter()
                 .filter(|(_, facts)| facts.is_thread_local)
-                .map(|(id, _)| *id)
-                .collect(),
+                .map(|(id, _)| *id),
         );
-        let variable_attributes = self
-            .attribute_facts
-            .iter()
-            .filter_map(|(id, facts)| {
-                let name = self
-                    .variable_names
-                    .get(id)
-                    .or_else(|| self.constant_names.get(id))?;
-                Some((
-                    NameAndParent {
-                        parent: *self.mods_for_items.get(id)?,
-                        name: name.clone(),
-                    },
-                    facts.clone(),
-                ))
-            })
-            .collect();
+        let mut variable_attributes = HashMap::new();
+        for (id, facts) in &self.attribute_facts {
+            if let Some(Filing { key, through }) = self.filing(*id, *id, |id| {
+                self.variable_names
+                    .get(&id)
+                    .or_else(|| self.constant_names.get(&id))
+            }) {
+                file(&mut variable_attributes, key, through, facts.clone());
+            }
+        }
         // By the C++ name, which tells a keyword's escape from the variable
         // or constant C++ spells that way, as the Rust name does not.
-        let namespace_value_attributes = self
-            .attribute_facts
-            .iter()
-            .filter(|(id, _)| {
-                !self.static_data_members.contains_key(*id)
-                    && (self.variable_names.contains_key(*id)
-                        || self.constant_names.contains_key(*id))
-            })
-            .filter_map(|(id, facts)| {
-                Some((
-                    NameAndParent {
-                        parent: *self.mods_for_items.get(id)?,
-                        name: self.original_names.get(id)?.0.clone(),
-                    },
-                    facts.clone(),
-                ))
-            })
-            .collect();
-        let initialized_variables = variables(&self.initialized_variables);
+        let mut namespace_value_attributes = HashMap::new();
+        for (id, facts) in self.attribute_facts.iter().filter(|(id, _)| {
+            !self.static_data_members.contains_key(*id)
+                && (self.variable_names.contains_key(*id) || self.constant_names.contains_key(*id))
+        }) {
+            if let Some(Filing { key, through }) = self.filing(*id, *id, |id| {
+                self.original_names.get(&id).map(|cpp| &cpp.0)
+            }) {
+                file(&mut namespace_value_attributes, key, through, facts.clone());
+            }
+        }
+        let initialized_variables = variables(&mut self.initialized_variables.iter().copied());
         // Each variable at namespace scope by the name C++ gives it, which a
         // keyword's escape shares with no other: bindgen generates `type` and
         // a variable C++ spells `type_` under one name.
         // The C++ names of the constants emitted under each name, in the
         // order bindgen emitted them (110-constant-cpp-name.patch reports an
         // emitted constant's C++ name after emitting it).
-        let mut constant_cpp_names: HashMap<NameAndParent, Vec<String>> = HashMap::new();
+        let mut constant_cpp_names = HashMap::new();
         for (id, cpp_name) in &self.original_names {
-            let (Some(final_name), Some(parent)) =
-                (self.constant_names.get(id), self.mods_for_items.get(id))
-            else {
-                continue;
-            };
-            constant_cpp_names
-                .entry(NameAndParent {
-                    parent: *parent,
-                    name: final_name.clone(),
-                })
-                .or_default()
-                .push(cpp_name.0.clone());
+            if let Some(Filing { key, through }) =
+                self.filing(*id, *id, |id| self.constant_names.get(&id))
+            {
+                file(&mut constant_cpp_names, key, through, cpp_name.0.clone());
+            }
         }
-        let namespace_variables: HashMap<NameAndParent, VariableFacts> = self
+        let mut namespace_variables = HashMap::new();
+        for id in self
             .variable_names
             .keys()
             .filter(|id| !self.static_data_members.contains_key(*id))
-            .filter_map(|id| {
-                let key = NameAndParent {
-                    parent: *self.mods_for_items.get(id)?,
-                    name: self.original_names.get(id)?.0.clone(),
-                };
+        {
+            if let Some(Filing { key, through }) = self.filing(*id, *id, |id| {
+                self.original_names.get(&id).map(|cpp| &cpp.0)
+            }) {
                 let facts = VariableFacts {
                     is_thread_local: self.is_thread_local(*id),
                     is_initialized: self.initialized_variables.contains(id),
@@ -1146,9 +1188,9 @@ impl UnindexedParseCallbackResults {
                         .get(id)
                         .is_some_and(|facts| facts.hidden_elsewhere),
                 };
-                Some((key, facts))
-            })
-            .collect();
+                file(&mut namespace_variables, key, through, facts);
+            }
+        }
 
         let bases = self
             .bases
@@ -1285,6 +1327,37 @@ impl UnindexedParseCallbackResults {
         }
     }
 
+    /// Where `id` is filed: see [`Placement`]. `None` for an item never
+    /// placed in a module.
+    fn placement(&self, id: DiscoveredItemId) -> Option<Placement> {
+        let mut parent = *self.mods_for_items.get(&id)?;
+        let mut through = Vec::new();
+        while self.anonymous_mods.contains(&parent) {
+            through.push(parent);
+            parent = *self.mods_for_items.get(&parent)?;
+        }
+        through.reverse();
+        Some(Placement { parent, through })
+    }
+
+    /// Where the name `name_of` gives `named` is filed: beside `placed`,
+    /// which is `named` itself or the class of a static data member.
+    fn filing<'a>(
+        &'a self,
+        placed: DiscoveredItemId,
+        named: DiscoveredItemId,
+        name_of: impl FnOnce(DiscoveredItemId) -> Option<&'a String>,
+    ) -> Option<Filing> {
+        let Placement { parent, through } = self.placement(placed)?;
+        Some(Filing {
+            key: NameAndParent {
+                parent,
+                name: name_of(named)?.clone(),
+            },
+            through,
+        })
+    }
+
     /// The name autocxx knows an item by, from the name and the namespace
     /// bindgen reported for it - the inverse of
     /// [`ParseCallbackResults::id_by_name`], for the facts bindgen reports by
@@ -1347,26 +1420,26 @@ pub struct ParseCallbackResults {
     /// exception specification part of its type, which is what decides whether
     /// [`Self::get_exception_specification`] can resolve a `noexcept(expr)`.
     exception_specifications_are_part_of_the_type: bool,
-    index: HashMap<IndexKey, DiscoveredItemId>,
-    variable_linkages: HashMap<NameAndParent, LinkageFacts>,
-    static_data_members: HashMap<NameAndParent, StaticDataMember>,
+    index: HashMap<IndexKey, Filed<DiscoveredItemId>>,
+    variable_linkages: HashMap<NameAndParent, Filed<LinkageFacts>>,
+    static_data_members: HashMap<NameAndParent, Filed<StaticDataMember>>,
     template_static_data_members: HashMap<QualifiedName, Vec<TemplateStaticDataMember>>,
     /// The `thread_local` variables at namespace scope.
-    thread_local_variables: HashSet<NameAndParent>,
+    thread_local_variables: HashMap<NameAndParent, Filed<()>>,
     /// What C++ wrote on each variable or constant which has anything written
     /// on it, by the name bindgen generated it under.
-    variable_attributes: HashMap<NameAndParent, AttributeFacts>,
+    variable_attributes: HashMap<NameAndParent, Filed<AttributeFacts>>,
     /// The same, for each at namespace scope, by its C++ name.
-    namespace_value_attributes: HashMap<NameAndParent, AttributeFacts>,
+    namespace_value_attributes: HashMap<NameAndParent, Filed<AttributeFacts>>,
     /// The variables generated as statics whose initializers clang evaluated.
-    initialized_variables: HashSet<NameAndParent>,
+    initialized_variables: HashMap<NameAndParent, Filed<()>>,
     misaligned_members: HashSet<QualifiedName>,
     anonymous_namespaces: AnonymousNamespaces,
     /// What C++ says of each variable at namespace scope, by its C++ name.
-    namespace_variables: HashMap<NameAndParent, VariableFacts>,
+    namespace_variables: HashMap<NameAndParent, Filed<VariableFacts>>,
     /// The C++ names of the constants bindgen emitted under each name, in the
-    /// order it emitted them.
-    constant_cpp_names: HashMap<NameAndParent, Vec<String>>,
+    /// order it emitted them, each its own entry.
+    constant_cpp_names: HashMap<NameAndParent, Filed<String>>,
     bases: HashMap<QualifiedName, BaseClasses>,
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -1385,15 +1458,34 @@ impl ParseCallbackResults {
     fn get_item_by_parentage(
         &self,
         kind: NameKind,
-        parent: DiscoveredItemId,
+        scope: &Placement,
         name: String,
     ) -> Option<DiscoveredItemId> {
         self.index
             .get(&IndexKey {
                 kind,
-                name: NameAndParent { parent, name },
-            })
+                name: NameAndParent {
+                    parent: scope.parent,
+                    name,
+                },
+            })?
+            .find(&scope.through)
             .copied()
+    }
+
+    /// What is filed in `map` under `name` in the scope `ns` names.
+    fn find_filed<'a, T>(
+        &self,
+        map: &'a HashMap<NameAndParent, Filed<T>>,
+        ns: &Namespace,
+        name: &str,
+    ) -> Option<&'a T> {
+        let Placement { parent, through } = self.mod_id_by_namespace(ns)?;
+        map.get(&NameAndParent {
+            parent,
+            name: name.to_string(),
+        })?
+        .find(&through)
     }
 
     /// The C++ name of the function bindgen generated as `name`, without the
@@ -1460,8 +1552,8 @@ impl ParseCallbackResults {
     }
 
     fn id_by_name(&self, kind: NameKind, name: &QualifiedName) -> Option<DiscoveredItemId> {
-        let parent = self.mod_id_by_namespace(name.get_namespace())?;
-        self.get_item_by_parentage(kind, parent, name.get_final_item().to_string())
+        let scope = self.mod_id_by_namespace(name.get_namespace())?;
+        self.get_item_by_parentage(kind, &scope, name.get_final_item().to_string())
     }
 
     /// The struct, union, enum or alias bindgen generated as `name`.
@@ -1523,21 +1615,26 @@ impl ParseCallbackResults {
         spellings
     }
 
-    fn mod_id_by_namespace(&self, namespace: &Namespace) -> Option<DiscoveredItemId> {
-        self.mod_id_by_inner_namespace(self.get_root_mod()?, namespace.iter())
-    }
-
-    fn mod_id_by_inner_namespace<'a>(
-        &self,
-        parent: DiscoveredItemId,
-        mut ns_iter: impl Iterator<Item = &'a str>,
-    ) -> Option<DiscoveredItemId> {
-        match ns_iter.next() {
-            Some(child_mod_name) => self
-                .get_item_by_parentage(NameKind::Namespace, parent, child_mod_name.to_string())
-                .and_then(|child_mod_id| self.mod_id_by_inner_namespace(child_mod_id, ns_iter)),
-            None => Some(parent),
+    /// The scope `namespace` names: the module its names are filed in, and
+    /// the anonymous namespaces it spells inside that.
+    fn mod_id_by_namespace(&self, namespace: &Namespace) -> Option<Placement> {
+        let mut scope = Placement {
+            parent: self.get_root_mod()?,
+            through: Vec::new(),
+        };
+        for segment in namespace.iter() {
+            let id =
+                self.get_item_by_parentage(NameKind::Namespace, &scope, segment.to_string())?;
+            if self.results.anonymous_mods.contains(&id) {
+                scope.through.push(id);
+            } else {
+                scope = Placement {
+                    parent: id,
+                    through: Vec::new(),
+                };
+            }
         }
+        Some(scope)
     }
 
     /// Whether bindgen generated `name` for a typedef or alias.
@@ -1572,9 +1669,9 @@ impl ParseCallbackResults {
         ns: &Namespace,
         ident: &str,
     ) -> Option<AssignmentOperatorFacts> {
-        let parent = self.mod_id_by_namespace(ns)?;
+        let scope = self.mod_id_by_namespace(ns)?;
         let id =
-            self.get_item_by_parentage(NameKind::Function, parent, assignment_operator_key(ident))?;
+            self.get_item_by_parentage(NameKind::Function, &scope, assignment_operator_key(ident))?;
         matches!(
             self.results.special_member_kinds.get(&id),
             Some(SpecialMemberKind::AssignmentOperator)
@@ -1749,20 +1846,20 @@ impl ParseCallbackResults {
     }
 
     fn variable_linkage(&self, name: &QualifiedName) -> Option<&LinkageFacts> {
-        let parent = self.mod_id_by_namespace(name.get_namespace())?;
-        self.variable_linkages.get(&NameAndParent {
-            parent,
-            name: name.get_final_item().to_string(),
-        })
+        self.find_filed(
+            &self.variable_linkages,
+            name.get_namespace(),
+            name.get_final_item(),
+        )
     }
 
     /// The static data member bindgen generated as `name`, if it is one.
     pub(crate) fn static_data_member(&self, name: &QualifiedName) -> Option<&StaticDataMember> {
-        let parent = self.mod_id_by_namespace(name.get_namespace())?;
-        self.static_data_members.get(&NameAndParent {
-            parent,
-            name: name.get_final_item().to_string(),
-        })
+        self.find_filed(
+            &self.static_data_members,
+            name.get_namespace(),
+            name.get_final_item(),
+        )
     }
 
     /// The static data members bindgen reported for a class template, of every
@@ -1786,19 +1883,19 @@ impl ParseCallbackResults {
     ) -> bool {
         self.static_data_members
             .values()
+            .flat_map(|filed| filed.0.iter().map(|(_, member)| member))
             .any(|member| member.is_public && member.class == *class && member.cpp_name == cpp_name)
     }
 
     /// Whether the variable at namespace scope bindgen generated as `name` is
     /// a static whose initializer clang evaluated, which may be `inline`.
     pub(crate) fn is_initialized_variable(&self, name: &QualifiedName) -> bool {
-        self.mod_id_by_namespace(name.get_namespace())
-            .is_some_and(|parent| {
-                self.initialized_variables.contains(&NameAndParent {
-                    parent,
-                    name: name.get_final_item().to_string(),
-                })
-            })
+        self.find_filed(
+            &self.initialized_variables,
+            name.get_namespace(),
+            name.get_final_item(),
+        )
+        .is_some()
     }
 
     /// What C++ says of the variable it calls `cpp_name` in `ns`, where it is
@@ -1808,26 +1905,28 @@ impl ParseCallbackResults {
         ns: &Namespace,
         cpp_name: &str,
     ) -> Option<VariableFacts> {
-        let parent = self.mod_id_by_namespace(ns)?;
-        self.namespace_variables
-            .get(&NameAndParent {
-                parent,
-                name: cpp_name.to_string(),
-            })
+        self.find_filed(&self.namespace_variables, ns, cpp_name)
             .copied()
     }
 
     /// The C++ names of the constants bindgen emitted in `ns` as
     /// `final_name`, in the order it emitted them.
-    pub(crate) fn constant_cpp_names(&self, ns: &Namespace, final_name: &str) -> &[String] {
-        self.mod_id_by_namespace(ns)
-            .and_then(|parent| {
-                self.constant_cpp_names.get(&NameAndParent {
-                    parent,
-                    name: final_name.to_string(),
-                })
+    pub(crate) fn constant_cpp_names(&self, ns: &Namespace, final_name: &str) -> Vec<&str> {
+        let Some(Placement { parent, through }) = self.mod_id_by_namespace(ns) else {
+            return Vec::new();
+        };
+        self.constant_cpp_names
+            .get(&NameAndParent {
+                parent,
+                name: final_name.to_string(),
             })
-            .map(Vec::as_slice)
+            .map(|filed| {
+                filed
+                    .exactly(&through)
+                    .into_iter()
+                    .map(String::as_str)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -1835,13 +1934,12 @@ impl ParseCallbackResults {
     pub(crate) fn is_thread_local_variable(&self, name: &QualifiedName) -> bool {
         self.static_data_member(name).map_or_else(
             || {
-                self.mod_id_by_namespace(name.get_namespace())
-                    .is_some_and(|parent| {
-                        self.thread_local_variables.contains(&NameAndParent {
-                            parent,
-                            name: name.get_final_item().to_string(),
-                        })
-                    })
+                self.find_filed(
+                    &self.thread_local_variables,
+                    name.get_namespace(),
+                    name.get_final_item(),
+                )
+                .is_some()
             },
             |member| member.is_thread_local,
         )
@@ -1889,13 +1987,7 @@ impl ParseCallbackResults {
                 cpp_name.unwrap_or_else(|| generated.get_final_item()),
             )
         };
-        self.mod_id_by_namespace(generated.get_namespace())
-            .and_then(|parent| {
-                map.get(&NameAndParent {
-                    parent,
-                    name: name.to_string(),
-                })
-            })
+        self.find_filed(map, generated.get_namespace(), name)
             .cloned()
             .unwrap_or_default()
     }
@@ -3201,6 +3293,140 @@ mod tests {
             "ns::_bindgen_mod_id_5::A"
         )));
         assert!(!anonymous.declare(&QualifiedName::new_from_cpp_name("_bindgen_mod_id_7::A")));
+    }
+
+    /// Reports a module, a struct of a class key and a constant into
+    /// `results`, as bindgen would.
+    struct Reporter(AutocxxParseCallbacks);
+
+    impl Reporter {
+        fn module(
+            &self,
+            id: usize,
+            name: &str,
+            parent: usize,
+            anonymous: bool,
+        ) -> DiscoveredItemId {
+            let id = DiscoveredItemId::new(id);
+            let parent = DiscoveredItemId::new(parent);
+            self.0.new_item_found(
+                id,
+                DiscoveredItem::Mod {
+                    final_name: name.to_string(),
+                    parent_id: Some(parent),
+                },
+                None,
+            );
+            self.0
+                .denote_cpp_name(id, (!anonymous).then_some(name), Some(parent));
+            if anonymous {
+                self.0.denote_anonymous_namespace(id);
+            }
+            id
+        }
+
+        fn class(&self, id: usize, name: &str, parent: DiscoveredItemId, class_key: ClassKey) {
+            let id = DiscoveredItemId::new(id);
+            self.0.new_item_found(
+                id,
+                DiscoveredItem::Struct {
+                    original_name: Some(name.to_string()),
+                    final_name: name.to_string(),
+                },
+                None,
+            );
+            self.0.denote_cpp_name(id, Some(name), Some(parent));
+            self.0.denote_class_key(id, class_key);
+        }
+
+        fn constant(&self, id: usize, rust_name: &str, cpp_name: &str, parent: DiscoveredItemId) {
+            let id = DiscoveredItemId::new(id);
+            self.0.new_item_found(
+                id,
+                DiscoveredItem::Constant {
+                    final_name: rust_name.to_string(),
+                },
+                None,
+            );
+            self.0.denote_cpp_name(id, Some(cpp_name), Some(parent));
+        }
+    }
+
+    /// Everything an anonymous namespace declares is filed in the scope
+    /// enclosing it, and found by the name C++ gives it there as well as by
+    /// bindgen's path through the module. Where the scope or another
+    /// anonymous namespace there declares the same name, the name finds the
+    /// scope's own declaration, or none, and bindgen's path still finds each.
+    #[test]
+    fn anonymous_namespace_items_are_filed_in_the_enclosing_scope() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let reporter = Reporter(AutocxxParseCallbacks::new(None, results.clone()));
+        let root = DiscoveredItemId::new(0);
+        reporter.0.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        let anonymous = reporter.module(10, "_bindgen_mod_id_10", 0, true);
+        let other = reporter.module(11, "_bindgen_mod_id_11", 0, true);
+        let inner = reporter.module(12, "inner", 10, false);
+        let nested = reporter.module(13, "_bindgen_mod_id_13", 10, true);
+        reporter.class(1, "A", root, ClassKey::Struct);
+        reporter.class(2, "A", anonymous, ClassKey::Class);
+        reporter.class(3, "B", anonymous, ClassKey::Union);
+        reporter.class(4, "C", anonymous, ClassKey::Struct);
+        reporter.class(5, "C", other, ClassKey::Class);
+        reporter.class(6, "D", inner, ClassKey::Union);
+        reporter.class(7, "E", nested, ClassKey::Class);
+        reporter.constant(20, "type_", "type_", root);
+        reporter.constant(21, "type_", "type", anonymous);
+        reporter.constant(22, "LIMIT", "LIMIT", other);
+        reporter.constant(23, "LIMIT", "LIMIT", root);
+        drop(reporter);
+        let results = Rc::try_unwrap(results)
+            .expect("the callbacks are dropped")
+            .into_inner()
+            .index(true);
+        let class_key = |name: &str| results.get_class_key(&QualifiedName::new_from_cpp_name(name));
+        for (name, expected) in [
+            ("A", Some(ClassKey::Struct)),
+            ("_bindgen_mod_id_10::A", Some(ClassKey::Class)),
+            ("B", Some(ClassKey::Union)),
+            ("_bindgen_mod_id_10::B", Some(ClassKey::Union)),
+            ("_bindgen_mod_id_11::B", None),
+            ("C", None),
+            ("_bindgen_mod_id_10::C", Some(ClassKey::Struct)),
+            ("_bindgen_mod_id_11::C", Some(ClassKey::Class)),
+            ("inner::D", Some(ClassKey::Union)),
+            ("_bindgen_mod_id_10::inner::D", Some(ClassKey::Union)),
+            ("E", Some(ClassKey::Class)),
+            (
+                "_bindgen_mod_id_10::_bindgen_mod_id_13::E",
+                Some(ClassKey::Class),
+            ),
+            ("_bindgen_mod_id_13::E", None),
+        ] {
+            assert_eq!(class_key(name), expected, "{name}");
+        }
+        let constants = |ns: &str, name: &str| {
+            let ns = if ns.is_empty() {
+                Namespace::new()
+            } else {
+                Namespace::from_user_input(ns)
+            };
+            results
+                .constant_cpp_names(&ns, name)
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(constants("", "type_"), ["type_"]);
+        assert_eq!(constants("_bindgen_mod_id_10", "type_"), ["type"]);
+        assert_eq!(constants("", "LIMIT"), ["LIMIT"]);
+        assert_eq!(constants("_bindgen_mod_id_11", "LIMIT"), ["LIMIT"]);
     }
 
     /// Only an operator whose two parameters are both the enum replaces its

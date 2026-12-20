@@ -68,7 +68,7 @@ fn name_in_mod(
         })
         .map(|ident| {
             let nth = emitted.entry(ident.clone()).or_default();
-            let cpp_name = results.constant_cpp_names(ns, &ident).get(*nth);
+            let cpp_name = results.constant_cpp_names(ns, &ident).get(*nth).copied();
             *nth += 1;
             unescaped_keyword(&ident).filter(|keyword| cpp_name == Some(keyword))
         })
