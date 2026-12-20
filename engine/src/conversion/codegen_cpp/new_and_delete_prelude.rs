@@ -8,6 +8,38 @@
 
 use indoc::indoc;
 
+/// Those of [`GLOBALS`] which name function templates.
+pub(super) const OVERLOADABLE_GLOBALS: &[&str] = &["new_appropriately", "delete_appropriately"];
+
+/// The names the prelude defines in the global namespace, which no C++
+/// item there may have.
+pub(super) const GLOBALS: &[&str] = &[
+    "new_appropriately",
+    "delete_appropriately",
+    "autocxx_over_aligned",
+    "autocxx_void",
+    "autocxx_has_plain_new",
+    "autocxx_has_plain_delete",
+    "autocxx_has_sized_delete",
+    "autocxx_has_aligned_new",
+    "autocxx_has_aligned_delete",
+    "autocxx_has_sized_aligned_delete",
+    "autocxx_deletes_alignment_aware",
+    "autocxx_deletes_via_class_aligned",
+    "autocxx_deletes_via_class_sized_aligned",
+    "autocxx_deletes_via_class_plain",
+    "autocxx_deletes_via_class_sized",
+    "autocxx_deletes_globally",
+    "autocxx_news_via_class_aligned",
+    "autocxx_news_via_class_plain",
+    "autocxx_news_globally",
+    "autocxx_uses_aligned_global",
+    "autocxx_delete_globally",
+    "autocxx_new_globally",
+    "autocxx_delete_imp",
+    "autocxx_new_imp",
+];
+
 /// Allocation and deallocation for storage which holds no object: the block
 /// `moveit` hands to a constructor, and the block it gives back when a
 /// constructor fails or when the caller moves out of a `UniquePtr`.

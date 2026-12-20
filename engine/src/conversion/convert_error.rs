@@ -359,6 +359,8 @@ pub enum ConvertErrorFromCpp {
         subclass: String,
         superclass: QualifiedName,
     },
+    #[error("C++ declares an item named '{0}' in the global namespace, where the C++ autocxx generates defines a helper of that name. Rename the C++ item, or move it into a namespace.")]
+    NameReservedForPrelude(String),
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. autocxx names its {role} {name}, which C++ gives an item of its own. Name the subclass otherwise.")]
     SubclassNameTaken {
         subclass: String,

@@ -44,6 +44,7 @@ use autocxx_parser::{
     name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, MOVABLE,
     RETURNS_BORROW_FROM,
 };
+pub(crate) use codegen_cpp::prelude_globals;
 pub(crate) use codegen_cpp::type_to_cpp::{unshadowing_alias_names, UNSHADOWING_ALIAS_PATTERN};
 pub use codegen_cpp::CppCodeGenerator;
 pub(crate) use codegen_cpp::{define_generated_source, silence_availability};
@@ -346,6 +347,7 @@ impl<'a> BridgeConverter<'a> {
                 let names_duplicated_by_bindgen = find_names_duplicated_by_bindgen(&apis);
                 let parsed_cpp_names = parsed_cpp_names(&apis, parse_callback_results);
                 let shadowed_types = unshadowing_alias_names(&apis, shadowed_types);
+                let global_cpp_names = prelude_globals_declared(&apis);
                 let shadowed_classes = shadowed_types
                     .keys()
                     .filter(|name| {
@@ -360,6 +362,7 @@ impl<'a> BridgeConverter<'a> {
                     namespace_spellings: parse_callback_results.namespace_spellings(),
                     newtype_enums,
                     parsed_cpp_names,
+                    global_cpp_names,
                 };
                 let apis = refuse_items_in_ambiguous_namespaces(
                     apis,
@@ -691,6 +694,7 @@ impl<'a> BridgeConverter<'a> {
                         iterables: &iterables,
                         namespace_spellings: &parse_observations.namespace_spellings,
                         parsed_cpp_names: &parse_observations.parsed_cpp_names,
+                        global_cpp_names: &parse_observations.global_cpp_names,
                         initialized_variables: &initialized_variables,
                         layout_assertions: &layout_assertions,
                     },
@@ -756,6 +760,9 @@ pub struct ParseObservations {
     /// `Outer::Inner` for bindgen's `Outer_Inner`. A template argument still
     /// names a member type the analysis discarded.
     pub(crate) parsed_cpp_names: HashMap<QualifiedName, CppOriginalName>,
+    /// The C++ name of every item parsed in the global namespace which a
+    /// prelude may define there, per [`codegen_cpp::prelude_globals`].
+    pub(crate) global_cpp_names: HashSet<String>,
 }
 
 /// What the C++ code generator needs to know beyond the `Api`s themselves.
@@ -778,6 +785,8 @@ pub struct CppCodegenInputs<'a> {
     pub(crate) namespace_spellings: &'a NamespaceSpellings,
     /// See [`ParseObservations::parsed_cpp_names`].
     pub(crate) parsed_cpp_names: &'a HashMap<QualifiedName, CppOriginalName>,
+    /// See [`ParseObservations::global_cpp_names`].
+    pub(crate) global_cpp_names: &'a HashSet<String>,
     /// The variables re-exported to Rust whose initializers clang evaluated:
     /// C++ defines one which is `inline` only where something uses it.
     pub(crate) initialized_variables: &'a HashSet<QualifiedName>,
@@ -932,6 +941,39 @@ fn parsed_cpp_names(
                 .any(|scope| class_templates.contains(&scope))
         })
         .map(|(name, cpp_name)| (name.clone(), cpp_name.clone()))
+        .collect()
+}
+
+/// Which of the names a prelude may define in the global namespace C++ gives
+/// an item there: a namespace, or an item other than a method. A function or
+/// a class may share its name with a prelude's function template, which only
+/// a variable or a typedef clashes with.
+fn prelude_globals_declared(apis: &ApiVec<NullPhase>) -> HashSet<String> {
+    let reserved: HashSet<&str> = codegen_cpp::prelude_globals().collect();
+    let overloadable: HashSet<&str> = codegen_cpp::overloadable_prelude_globals().collect();
+    let items = apis.iter().filter_map(|api| {
+        let clashes_with_a_function_template = match api {
+            Api::Function { fun, .. } if fun.facts.method_kind.is_some() => return None,
+            Api::Static { .. } | Api::Const { .. } | Api::Typedef { .. } => true,
+            _ => false,
+        };
+        let name = api.name();
+        if !name.get_namespace().is_empty() {
+            return None;
+        }
+        let cpp_name = api
+            .name_info()
+            .cpp_name_if_present()
+            .map_or_else(|| name.get_final_item(), |cpp| cpp.for_validation());
+        (clashes_with_a_function_template || !overloadable.contains(cpp_name)).then_some(cpp_name)
+    });
+    let namespaces = apis
+        .iter()
+        .filter_map(|api| api.name().get_namespace().iter().next());
+    items
+        .chain(namespaces)
+        .filter(|name| reserved.contains(name))
+        .map(ToString::to_string)
         .collect()
 }
 

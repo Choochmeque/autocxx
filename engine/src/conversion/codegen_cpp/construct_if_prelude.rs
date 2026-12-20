@@ -10,6 +10,9 @@ use indoc::indoc;
 
 use super::silence_availability;
 
+/// The names the prelude defines in the global namespace.
+pub(super) const GLOBALS: &[&str] = &["autocxx_construct_if"];
+
 /// Builds a `T` in place from the arguments only where the condition holds.
 /// Deprecation is silenced as for the wrapper the constructor is called from.
 ///
