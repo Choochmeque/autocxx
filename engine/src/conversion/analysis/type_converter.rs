@@ -63,6 +63,7 @@ use syn::{
     GenericArgument, PathArguments, PathSegment, Type, TypePath, TypePtr,
 };
 
+use super::cv_policy::{self, CvPosition, CvRefusal, CvShape, Decision, Object};
 use super::cv_type::{CvType, Level};
 use super::tdef::TypedefAnalysis;
 
@@ -2573,7 +2574,17 @@ impl<'a> TypeConverter<'a> {
         mutable: bool,
         ctx: &TypeConversionContext,
     ) -> Result<(), ConvertErrorFromCpp> {
-        if mutable && !ctx.pointee_is_only_data() {
+        let position = if ctx.pointee_is_only_data() {
+            CvPosition::DataBuriedPointee
+        } else {
+            CvPosition::BuriedPointee {
+                mutable_above: mutable,
+            }
+        };
+        if matches!(
+            cv_policy::decide(position, CvShape::volatile(Object::Any)),
+            Decision::Refuse(CvRefusal::BuriedVolatile)
+        ) {
             return Err(ConvertErrorFromCpp::BuriedVolatile);
         }
         Ok(())
