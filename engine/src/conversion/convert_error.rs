@@ -745,6 +745,16 @@ pub enum ConvertErrorFromCpp {
         /// The base's C++ spelling.
         base: String,
     },
+    #[error("This class's using-declaration makes a data member of {base} public here which is not public there, and autocxx writes no accessor for it: it is a bitfield, a member of an anonymous union or struct, or a member of a class whose layout bindgen did not generate. Bind a C++ function of your own which takes this class and reads or writes the member.")]
+    UsingDeclaredMemberWithoutField {
+        /// The C++ name of the class declaring the member.
+        base: String,
+    },
+    #[error("This class's using-declaration makes a data member of {base} public here which is not public there, and autocxx writes no accessor for it: this class holds more than one {base} base subobject, which makes reading the member on it ambiguous in C++, or has a base bindgen does not name, such as a template instantiation, so that autocxx cannot count them. Bind a C++ function of your own which takes this class and reads or writes the member in the subobject you mean.")]
+    UsingDeclaredMemberOfRepeatedBase {
+        /// The C++ name of the class declaring the member.
+        base: String,
+    },
     #[error("This class's using-declaration names a member type of {base} which is protected or private there, or declared in a class which is. autocxx gives no Rust name to a type C++ keeps to a class, so it does not re-export this one on this class either. Use the type it stands for instead.")]
     UsingDeclaredNonPublicType {
         /// The base's C++ spelling.

@@ -48,7 +48,7 @@ use syn::{
 
 use super::opaque_constants::OpaqueTypedConstants;
 use super::parse_foreign_mod::ParseForeignMod;
-use super::static_members::static_member_api;
+use super::static_members::static_member_apis;
 
 /// Parses a bindgen mod in order to understand the APIs within it.
 pub struct ParseBindgen<'a> {
@@ -819,11 +819,11 @@ impl<'a> ParseBindgen<'a> {
                     ));
                 }
                 let opaque = self.opaque_constants.contains(&name.name);
-                if let Some(member) = static_member_api(
+                for member in static_member_apis(
                     &name.name,
                     &const_item.ty,
                     Some(const_item),
-                    opaque.then_some(ConvertErrorFromCpp::ConstantOfOpaqueType),
+                    opaque.then_some(&ConvertErrorFromCpp::ConstantOfOpaqueType),
                     self.parse_callback_results,
                     |candidate| impls.declared.contains(candidate),
                 ) {

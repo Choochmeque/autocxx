@@ -46,7 +46,7 @@ use syn::{
     MetaNameValue, PathArguments, Stmt, Type, TypePath,
 };
 
-use super::static_members::static_member_api;
+use super::static_members::static_member_apis;
 
 /// Parses a given bindgen-generated 'mod' into suitable
 /// [Api]s. In bindgen output, a given mod concerns
@@ -191,7 +191,7 @@ impl<'a> ParseForeignMod<'a> {
                     |facts| facts.linkage,
                 );
                 let declared = &self.declared;
-                if let Some(member) = static_member_api(
+                for member in static_member_apis(
                     &generated,
                     &item.ty,
                     None,

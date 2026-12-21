@@ -27,6 +27,7 @@ use crate::{
     },
     parse_callbacks::TemplateStaticDataMember,
     types::{make_ident, validate_str_ok_for_rust, QualifiedName},
+    vendored_bindgen::callbacks::Visibility,
     ParseCallbackResults,
 };
 
@@ -39,82 +40,150 @@ use crate::conversion::analysis::field_accessors::{
 };
 
 /// What the API presenting a static data member as part of its class is named
-/// after: `<generated>_autocxx_static`.
+/// after: `<stem>_autocxx_static`.
 const STATIC_MEMBER_ROLE: &str = "static";
 
-/// The API which presents the static data member bindgen generated as
-/// `generated` as part of its class, or `None` where `generated` is no static
-/// data member, or one C++ code outside its class may not name.
+/// What a member a using-declaration brings into a class is named after:
+/// `<class>_autocxx_using_<member>`.
+const USING_ROLE: &str = "using";
+
+/// The APIs which present the static data member bindgen generated as
+/// `generated` as part of its class and of each class a public
+/// using-declaration brings it into. Empty where `generated` is no static data
+/// member.
 ///
 /// bindgen generates a member beside its class under a name joining the two,
 /// and the API made for that name stays as it is, answering a directive which
-/// names it. This one answers to the class instead: an associated constant
-/// where C++ fixed the value and `constant` carries it, accessors on the class
+/// names it. These answer to the classes instead: an associated constant where
+/// C++ fixed the value and `constant` carries it, accessors on the class
 /// otherwise - see `analysis::statics` - or the refusal saying why there are
 /// none, documented on the class. `refusal` is a reason found already.
+///
+/// The class's own API is made only for a public member, as C++ code outside
+/// the class may name no other. A using-declaration gives the member the access
+/// of the section it is written in, whatever the member's access where it is
+/// declared, and the importer's accessors name it through the importer.
 /// `declared` says which keys other items of the namespace hold: see
 /// [`member_key`].
-pub fn static_member_api(
+pub fn static_member_apis(
     generated: &QualifiedName,
     ty: &Type,
     constant: Option<&ItemConst>,
-    refusal: Option<ConvertErrorFromCpp>,
+    refusal: Option<&ConvertErrorFromCpp>,
     results: &ParseCallbackResults,
     declared: impl Fn(&str) -> bool,
-) -> Option<UnanalyzedApi> {
-    let facts = results.static_data_member(generated)?;
-    // As a data member which is not public gets no accessor.
-    if !facts.is_public {
-        pass_over_non_public_data_member(&facts.class, &facts.cpp_name);
-        return None;
-    }
-    let name = ApiName::new_from_qualified_name(QualifiedName::new(
-        generated.get_namespace(),
-        make_ident(member_key(generated.get_final_item(), declared)),
-    ));
-    let display = format!("{}::{}", facts.class.to_cpp_name(), facts.cpp_name);
-    // As a data member's: a member function of the setter's name keeps it.
-    let withheld_setter = setter_name_clash(
-        &facts.class,
-        &generated_names::field_setter(&facts.cpp_name),
-        results,
-    )
-    .map(|clash| withheld_setter_text(&facts.class, &clash));
-    let member = Box::new(StaticMember {
-        class: facts.class.clone(),
-        cpp_name: facts.cpp_name.clone(),
-        generated: generated.clone(),
-        ty: Box::new(ty.clone().into()),
-        mutable: variable_is_mutable(facts.is_const),
-        withheld_setter,
-        rust_name: member_rust_name(&facts.class, &facts.cpp_name, results),
-        specializable: false,
-    });
-    let refuse = |err| UnanalyzedApi::IgnoredItem {
-        name: name.clone(),
-        err,
-        note: Note::Stub(ErrorContext::new_for_method(
-            member.class.get_final_ident(),
-            make_ident(&member.cpp_name),
-        )),
+) -> Vec<UnanalyzedApi> {
+    let Some(facts) = results.static_data_member(generated) else {
+        return Vec::new();
     };
-    if let Some(err) = refusal {
-        return Some(refuse(err));
+    let member_facts = StaticMemberFacts {
+        generated,
+        ty,
+        constant,
+        refusal,
+        is_const: facts.is_const,
+        is_thread_local: facts.is_thread_local,
+    };
+    let mut apis = Vec::new();
+    if facts.is_public {
+        apis.push(member_facts.api_on(
+            &facts.class,
+            generated,
+            &facts.cpp_name,
+            results,
+            &declared,
+        ));
+    } else {
+        // As a data member which is not public gets no accessor.
+        pass_over_non_public_data_member(&facts.class, &facts.cpp_name);
     }
-    // bindgen writes a constant only for a `const` member.
-    if let Some(constant) = constant {
-        return Some(UnanalyzedApi::Const {
-            name,
-            const_item: constant.clone().into(),
-            written: false,
-            member: Some(member),
+    for (importer, import) in results
+        .usings()
+        .data_member_importers(&facts.class, &facts.cpp_name)
+    {
+        if !matches!(import.visibility, Visibility::Public) {
+            pass_over_non_public_data_member(importer, &facts.cpp_name);
+            continue;
+        }
+        // Not joined as bindgen joins a class's own: `D_x` importing `m` and
+        // `D` importing `x_m` would share a name.
+        let stem = QualifiedName::new(
+            importer.get_namespace(),
+            make_ident(generated_names::companion(
+                importer.get_final_item(),
+                &format!("{USING_ROLE}_{}", facts.cpp_name),
+            )),
+        );
+        apis.push(member_facts.api_on(importer, &stem, &facts.cpp_name, results, &declared));
+    }
+    apis
+}
+
+/// What bindgen and C++ say of one static data member, whichever class it is
+/// presented on.
+struct StaticMemberFacts<'a> {
+    generated: &'a QualifiedName,
+    ty: &'a Type,
+    constant: Option<&'a ItemConst>,
+    refusal: Option<&'a ConvertErrorFromCpp>,
+    is_const: bool,
+    is_thread_local: bool,
+}
+
+impl StaticMemberFacts<'_> {
+    /// The API presenting the member `cpp_name` on `class`, filed under the
+    /// [`member_key`] of `stem`.
+    fn api_on(
+        &self,
+        class: &QualifiedName,
+        stem: &QualifiedName,
+        cpp_name: &str,
+        results: &ParseCallbackResults,
+        declared: &impl Fn(&str) -> bool,
+    ) -> UnanalyzedApi {
+        let name = ApiName::new_from_qualified_name(QualifiedName::new(
+            stem.get_namespace(),
+            make_ident(member_key(stem.get_final_item(), declared)),
+        ));
+        let display = format!("{}::{cpp_name}", class.to_cpp_name());
+        // As a data member's: a member function of the setter's name keeps it.
+        let withheld_setter =
+            setter_name_clash(class, &generated_names::field_setter(cpp_name), results)
+                .map(|clash| withheld_setter_text(class, &clash));
+        let member = Box::new(StaticMember {
+            class: class.clone(),
+            cpp_name: cpp_name.to_string(),
+            generated: self.generated.clone(),
+            ty: Box::new(self.ty.clone().into()),
+            mutable: variable_is_mutable(self.is_const),
+            withheld_setter,
+            rust_name: member_rust_name(class, cpp_name, results),
+            specializable: false,
         });
-    }
-    Some(
+        let refuse = |err| UnanalyzedApi::IgnoredItem {
+            name: name.clone(),
+            err,
+            note: Note::Stub(ErrorContext::new_for_method(
+                member.class.get_final_ident(),
+                make_ident(&member.cpp_name),
+            )),
+        };
+        if let Some(err) = self.refusal {
+            return refuse(err.clone());
+        }
+        // bindgen writes a constant only for a `const` member.
+        if let Some(constant) = self.constant {
+            return UnanalyzedApi::Const {
+                name,
+                const_item: constant.clone().into(),
+                written: false,
+                member: Some(member),
+            };
+        }
         match member_type(
-            ty,
-            facts.is_thread_local,
-            variable_is_mutable(facts.is_const),
+            self.ty,
+            self.is_thread_local,
+            variable_is_mutable(self.is_const),
             &display,
         ) {
             Ok((cpp_ty, reach)) => UnanalyzedApi::Static {
@@ -125,8 +194,8 @@ pub fn static_member_api(
                 reach,
             },
             Err(err) => refuse(err),
-        },
-    )
+        }
+    }
 }
 
 /// The key of the API presenting the static data member bindgen generated as

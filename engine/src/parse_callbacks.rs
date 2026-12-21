@@ -11,7 +11,8 @@ use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 use crate::attributes::{AttributeFacts, MacroReplacements};
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::using_index::{
-    ClassMembers, FoundThroughUsing, NamespaceScopeUsing, UsingDeclaration, UsingIndex,
+    ClassMembers, DeclaredDataMember, FoundThroughUsing, NamespaceScopeUsing, UsingDeclaration,
+    UsingIndex,
 };
 use crate::conversion::{
     ApiName, ConversionTarget, CppRefQualifier, FunctionFacts, ObjectParameter, SpecialName,
@@ -1226,7 +1227,7 @@ impl UnindexedParseCallbackResults {
             self.namespace_scope_usings.clone(),
             self.found_through_usings.clone(),
         )
-        .with_member_types(&class_members);
+        .with_class_members(&class_members);
 
         let template_member_functions = self
             .template_member_functions
@@ -1478,7 +1479,39 @@ impl UnindexedParseCallbackResults {
                 ))
             })
             .collect();
-        ClassMembers { classes, types }
+        let mut data = HashMap::new();
+        for (class, members) in &self.data_members {
+            let Some(class) = self.qualified_name(*class) else {
+                continue;
+            };
+            for member in members {
+                if let Some(cpp_name) = &member.cpp_name {
+                    data.insert(
+                        (class.clone(), cpp_name.clone()),
+                        DeclaredDataMember {
+                            is_static: false,
+                            is_public: member.is_public,
+                        },
+                    );
+                }
+            }
+        }
+        for member in self.static_data_members.values() {
+            if let Some(class) = self.qualified_name(member.class) {
+                data.insert(
+                    (class, member.cpp_name.clone()),
+                    DeclaredDataMember {
+                        is_static: true,
+                        is_public: member.is_public,
+                    },
+                );
+            }
+        }
+        ClassMembers {
+            classes,
+            types,
+            data,
+        }
     }
 
     /// The name autocxx knows an item by, from the name and the namespace

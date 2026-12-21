@@ -119,8 +119,29 @@ pub struct MemberTypeImport {
     pub target_is_public: bool,
 }
 
-/// What lookup of a class's member types knows of the classes bindgen
-/// generated.
+/// A data member a `using Base::m;` written in a class brings into it.
+#[derive(Debug, Clone)]
+pub struct DataMemberImport {
+    /// The name the declaration introduces, the member's own.
+    pub name: String,
+    /// The class declaring the member, found through the using-declarations
+    /// of that name the bases write in turn.
+    pub declared_in: QualifiedName,
+    /// What that class declares.
+    pub member: DeclaredDataMember,
+    /// The access the declaration gives the name in the class.
+    pub visibility: Visibility,
+}
+
+/// What a class declares a data member as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeclaredDataMember {
+    pub is_static: bool,
+    /// Whether it is public in the class declaring it.
+    pub is_public: bool,
+}
+
+/// What lookup of a class's members knows of the classes bindgen generated.
 #[derive(Debug, Default)]
 pub struct ClassMembers {
     /// Each class by the C++ names it answers to, as C++ spells them and as
@@ -130,6 +151,8 @@ pub struct ClassMembers {
     /// outside the class may name it: it and every class enclosing it are
     /// public.
     pub types: HashMap<(QualifiedName, String), (QualifiedName, bool)>,
+    /// Each data member, static or not, by its class and its C++ name.
+    pub data: HashMap<(QualifiedName, String), DeclaredDataMember>,
 }
 
 impl ClassMembers {
@@ -155,6 +178,8 @@ pub struct UsingIndex {
     found: HashMap<String, FoundThroughUsing>,
     /// By the class which writes the using-declarations.
     member_types: HashMap<QualifiedName, Vec<MemberTypeImport>>,
+    /// By the class which writes the using-declarations.
+    data_members: HashMap<QualifiedName, Vec<DataMemberImport>>,
 }
 
 impl UsingIndex {
@@ -171,24 +196,31 @@ impl UsingIndex {
             in_namespaces,
             found,
             member_types: HashMap::new(),
+            data_members: HashMap::new(),
         }
     }
 
-    /// Resolve which class-scope using-declarations name a member type.
+    /// Resolve which class-scope using-declarations name a member type or a
+    /// data member.
     #[must_use]
-    pub fn with_member_types(mut self, classes: &ClassMembers) -> Self {
+    pub fn with_class_members(mut self, classes: &ClassMembers) -> Self {
         let mut member_types: HashMap<QualifiedName, Vec<MemberTypeImport>> = HashMap::new();
+        let mut data_members: HashMap<QualifiedName, Vec<DataMemberImport>> = HashMap::new();
         for (class, usings) in &self.in_classes {
             for using in usings {
                 if self.introduces(class, using) == Introduces::Constructors {
                     continue;
                 }
-                let found = using
+                let Some(base) = using
                     .source_scope
                     .as_ref()
                     .and_then(|scope| classes.class(&scope.to_cpp_name()))
-                    .and_then(|base| self.member_type(classes, base, &using.name));
-                if let Some((target, target_is_public)) = found {
+                else {
+                    continue;
+                };
+                if let Some((_, (target, target_is_public))) =
+                    self.declared_member(classes, base, &using.name, &classes.types)
+                {
                     member_types
                         .entry(class.clone())
                         .or_default()
@@ -199,26 +231,42 @@ impl UsingIndex {
                             target_is_public,
                         });
                 }
+                if let Some((declared_in, member)) =
+                    self.declared_member(classes, base, &using.name, &classes.data)
+                {
+                    data_members
+                        .entry(class.clone())
+                        .or_default()
+                        .push(DataMemberImport {
+                            name: using.name.clone(),
+                            declared_in,
+                            member,
+                            visibility: using.visibility,
+                        });
+                }
             }
         }
         self.member_types = member_types;
+        self.data_members = data_members;
         self
     }
 
-    /// The member type `name` of `class`: declared there, or taken by the
-    /// class's one using-declaration of the name, followed on. `None` where
-    /// it is neither: a member type the class only inherits is left to C++,
-    /// whose lookup through bases autocxx does not repeat.
-    fn member_type(
+    /// The member `name` of `class` which `declared` holds, with the class
+    /// declaring it: `class` itself, or the class the class's one
+    /// using-declaration of the name leads to, followed on. `None` where it is
+    /// neither: a member the class only inherits is left to C++, whose lookup
+    /// through bases autocxx does not repeat.
+    fn declared_member<T: Clone>(
         &self,
         classes: &ClassMembers,
         class: &QualifiedName,
         name: &str,
-    ) -> Option<(QualifiedName, bool)> {
+        declared: &HashMap<(QualifiedName, String), T>,
+    ) -> Option<(QualifiedName, T)> {
         let mut here = class;
         for _ in 0..=self.in_classes.len() {
-            if let Some(member) = classes.types.get(&(here.clone(), name.to_string())) {
-                return Some(member.clone());
+            if let Some(member) = declared.get(&(here.clone(), name.to_string())) {
+                return Some((here.clone(), member.clone()));
             }
             let written: Vec<&UsingDeclaration> = self
                 .in_class(here)
@@ -243,6 +291,32 @@ impl UsingIndex {
             .get(class)
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    /// The data members the using-declarations written in `class` bring in.
+    #[must_use]
+    pub fn data_members_of(&self, class: &QualifiedName) -> &[DataMemberImport] {
+        self.data_members
+            .get(class)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Each class a using-declaration brings `class`'s data member `name` into,
+    /// with the import.
+    pub fn data_member_importers<'a>(
+        &'a self,
+        class: &'a QualifiedName,
+        name: &'a str,
+    ) -> impl Iterator<Item = (&'a QualifiedName, &'a DataMemberImport)> + 'a {
+        self.data_members
+            .iter()
+            .flat_map(move |(importer, imports)| {
+                imports
+                    .iter()
+                    .filter(move |import| import.declared_in == *class && import.name == name)
+                    .map(move |import| (importer, import))
+            })
     }
 
     /// The types to generate because a public using-declaration in a class
@@ -457,8 +531,8 @@ mod tests {
     use indexmap::map::IndexMap as HashMap;
 
     use super::{
-        ClassMembers, FoundThroughUsing, Introduces, NamespaceScopeUsing, UsingBehindName,
-        UsingDeclaration, UsingIndex,
+        ClassMembers, DeclaredDataMember, FoundThroughUsing, Introduces, NamespaceScopeUsing,
+        UsingBehindName, UsingDeclaration, UsingIndex,
     };
     use crate::types::QualifiedName;
     use crate::vendored_bindgen::callbacks::{NamespaceScopeUsingKind, Visibility};
@@ -603,8 +677,9 @@ mod tests {
                 )
             })
             .collect(),
+            data: HashMap::new(),
         };
-        let usings = usings.with_member_types(&members);
+        let usings = usings.with_class_members(&members);
         let imports: Vec<(&str, &QualifiedName, bool)> = usings
             .member_types_of(&class("C"))
             .iter()
@@ -627,6 +702,52 @@ mod tests {
         assert!(usings
             .member_types_reached(|importer| *importer == class("D"))
             .is_empty());
+    }
+
+    #[test]
+    fn test_data_members_follow_chains_to_the_declaring_class() {
+        let usings = index(&[
+            ("C", vec![using("s", "B"), using("m", "B"), using("t", "B")]),
+            ("B", vec![using("s", "A"), using("m", "A")]),
+        ]);
+        let declared = |is_static, is_public| DeclaredDataMember {
+            is_static,
+            is_public,
+        };
+        let members = ClassMembers {
+            classes: ["A", "B"]
+                .iter()
+                .map(|name| ((*name).to_string(), class(name)))
+                .collect(),
+            types: HashMap::new(),
+            data: [
+                (("A", "s"), declared(true, false)),
+                (("A", "m"), declared(false, false)),
+                (("A", "t"), declared(false, true)),
+            ]
+            .iter()
+            .map(|((owner, member), facts)| ((class(owner), (*member).to_string()), *facts))
+            .collect(),
+        };
+        let usings = usings.with_class_members(&members);
+        let imports: Vec<(&str, &QualifiedName, DeclaredDataMember)> = usings
+            .data_members_of(&class("C"))
+            .iter()
+            .map(|import| (import.name.as_str(), &import.declared_in, import.member))
+            .collect();
+        assert_eq!(
+            imports,
+            vec![
+                ("s", &class("A"), declared(true, false)),
+                ("m", &class("A"), declared(false, false)),
+            ]
+        );
+        let declaring = class("A");
+        let into: Vec<&QualifiedName> = usings
+            .data_member_importers(&declaring, "s")
+            .map(|(importer, _)| importer)
+            .collect();
+        assert_eq!(into, vec![&class("C"), &class("B")]);
     }
 
     #[test]

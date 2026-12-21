@@ -1407,9 +1407,21 @@ in another. The member type is generated wherever the class is, whether or not
 `Base` is. One C++ keeps protected or private is not re-exported. Neither is
 one `Base` only inherits. A note says so for each.
 
+A public using-declaration of a public or protected data member makes it a
+public member of the class. A static one gets the associated constant
+or the accessors it gets on its own class, as members of the class:
+`Derived::count()` and `Derived::set_count()` read and write `Derived::count`.
+One which is not static and not public in `Base` gets the accessors a public
+member of a non-POD class gets, which read and write it on the class, on a POD
+class too. (A public one is reached through the accessors of `Base`.) This works through a chain of
+using-declarations and over a private base. A using-declaration in a protected
+or private section binds nothing, as the class's own members there get no
+accessors either.
+
 A public using-declaration which binds nothing on the class leaves a note in its
-place, a method named after what it names: one naming a static member, a data
-member or a member function template.
+place, a method named after what it names: one naming a static member function,
+a member function template, a bitfield or a member of a class template's
+instantiation.
 
 `using Base::Base;` gives the class the constructors it inherits, as C++ does:
 each public constructor of `Base` taking arguments other than its copy and move

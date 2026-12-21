@@ -30,18 +30,23 @@ use crate::{
             is_pointer_like, nullptr_target, strip_const_markers, strip_layout_markers,
             strip_qualifier_markers,
         },
+        using_index::DataMemberImport,
         ConvertErrorFromCpp, CppOriginalName,
     },
     known_types::known_types,
     minisyn::{Attribute, FnArg, ReturnType},
     parse_callbacks::DataMember,
     types::{make_ident, QualifiedName},
+    vendored_bindgen::callbacks::Visibility,
     ParseCallbackResults,
 };
 
 use super::{
     cv_policy::{self, CvPosition, CvRefusal, CvShape, Decision, Object, RustForm},
-    fun::function_wrapper::{CppFunctionBody, CppFunctionKind},
+    fun::{
+        function_wrapper::{CppFunctionBody, CppFunctionKind},
+        Subobjects,
+    },
     pod::{pod_safe_types, FieldInfo, PodAnalysis, PodPhase},
     type_converter::{self, TypeConverter},
 };
@@ -74,7 +79,10 @@ const SETTER_ROLE: &str = "field_setter";
 /// this synthesizes, one per member, through the same wrapper machinery any
 /// other method goes through. See google/autocxx#53.
 ///
-/// POD types get nothing here: their fields are already Rust fields.
+/// POD types get nothing here for their own members: their fields are already
+/// Rust fields. A class, POD or not, also gets accessors for each member of a
+/// base which a public using-declaration makes public in it and which is not
+/// public in the base; see [`imported_accessor_for`].
 ///
 /// Two kinds of member are passed over rather than refused, because there is
 /// nothing to hang a refusal on:
@@ -133,17 +141,32 @@ pub fn add_field_accessors(
     };
     names.forget_items();
     names.note_items(apis.iter(), Phase::Accessors);
+    let subobjects = Subobjects::of(&apis);
+    let structs: HashMap<&QualifiedName, (&StructDetails, &PodAnalysis)> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Struct {
+                name,
+                details,
+                analysis,
+            } => Some((&name.name, (details.as_ref(), analysis))),
+            _ => None,
+        })
+        .collect();
     let mut accessors = ApiVec::new();
+    let mut push = |(getter, setter): (Api<PodPhase>, Option<Api<PodPhase>>)| {
+        accessors.push(getter);
+        if let Some(setter) = setter {
+            accessors.push(setter);
+        }
+    };
     for api in apis.iter() {
         let Api::Struct {
             name,
             details,
-            analysis:
-                analysis @ PodAnalysis {
-                    kind: TypeKind::NonPod,
-                    num_generics: 0,
-                    ..
-                },
+            analysis: analysis @ PodAnalysis {
+                num_generics: 0, ..
+            },
         } = api
         else {
             continue;
@@ -154,17 +177,36 @@ pub fn add_field_accessors(
         if !nested_cpp_names.is_on_allowlist(&name.name) {
             continue;
         }
+        // The members a using-declaration makes public here are fields of a
+        // base, which Rust may not name where they are not public there.
+        for import in parse_callback_results.usings().data_members_of(&name.name) {
+            if let Some(accessors) =
+                imported_accessor_for(&name.name, import, &structs, &subobjects, &facts, names)
+            {
+                push(accessors);
+            }
+        }
+        if !matches!(analysis.kind, TypeKind::NonPod) {
+            continue;
+        }
+        let own = MemberSite {
+            class: &name.name,
+            details,
+            analysis,
+        };
         for member in parse_callback_results
             .data_members(&name.name)
             .unwrap_or_default()
         {
-            if let Some((getter, setter)) =
-                accessor_for(&name.name, details, analysis, member, &facts, names)
-            {
-                accessors.push(getter);
-                if let Some(setter) = setter {
-                    accessors.push(setter);
-                }
+            let Some(cpp_name) = &member.cpp_name else {
+                continue;
+            };
+            if !member.is_public {
+                pass_over_non_public_data_member(&name.name, cpp_name);
+                continue;
+            }
+            if let Some(accessors) = accessor_for(&name.name, &own, member, &facts, names) {
+                push(accessors);
             }
         }
     }
@@ -177,23 +219,105 @@ pub fn add_field_accessors(
     results
 }
 
-/// The API carrying the getter for one data member - the getter itself, or the
-/// documented refusal where the member is of a kind we write no getter for -
-/// with the setter where the member has one, and `None` where the member is
-/// one of the two we pass over entirely.
+/// A class and what bindgen and the POD analysis made of it, where a data
+/// member is declared.
+struct MemberSite<'a> {
+    class: &'a QualifiedName,
+    details: &'a StructDetails,
+    analysis: &'a PodAnalysis,
+}
+
+/// The accessors of a data member a public using-declaration written in
+/// `self_ty` brings in, which is not public where it is declared, or the
+/// documented refusal where it gets none. `None` for any other import.
+///
+/// A public member is reached through its own class's accessors: see
+/// `add_using_declaration_imports`. A static one is presented with the static
+/// members: see `static_member_apis`. This one is public on `self_ty` alone,
+/// so its accessors are `self_ty`'s, and they read and write it on a receiver
+/// of that type.
+fn imported_accessor_for(
+    self_ty: &QualifiedName,
+    import: &DataMemberImport,
+    structs: &HashMap<&QualifiedName, (&StructDetails, &PodAnalysis)>,
+    subobjects: &Subobjects,
+    facts: &AccessorFacts,
+    names: &mut NameIndex,
+) -> Option<(Api<PodPhase>, Option<Api<PodPhase>>)> {
+    if import.member.is_static
+        || import.member.is_public
+        || !matches!(import.visibility, Visibility::Public)
+    {
+        return None;
+    }
+    let base = import.declared_in.to_cpp_name();
+    // C++ reads the member in the one subobject of its class, which the class
+    // has to be on the importer.
+    if !subobjects.exactly_one(self_ty, &import.declared_in) {
+        let api_name = allocate_accessor_item(self_ty, &import.name, ACCESSOR_ROLE, names);
+        return Some((
+            refusal(
+                self_ty,
+                api_name,
+                &import.name,
+                ConvertErrorFromCpp::UsingDeclaredMemberOfRepeatedBase { base },
+            ),
+            None,
+        ));
+    }
+    let declared = structs
+        .get(&import.declared_in)
+        .and_then(|(details, analysis)| {
+            let member = facts
+                .parse_callback_results
+                .data_members(&import.declared_in)
+                .unwrap_or_default()
+                .iter()
+                .find(|member| member.cpp_name.as_deref() == Some(import.name.as_str()))?;
+            Some((
+                MemberSite {
+                    class: &import.declared_in,
+                    details,
+                    analysis,
+                },
+                member,
+            ))
+        });
+    Some(
+        declared
+            .and_then(|(site, member)| accessor_for(self_ty, &site, member, facts, names))
+            .unwrap_or_else(|| {
+                let api_name = allocate_accessor_item(self_ty, &import.name, ACCESSOR_ROLE, names);
+                (
+                    refusal(
+                        self_ty,
+                        api_name,
+                        &import.name,
+                        ConvertErrorFromCpp::UsingDeclaredMemberWithoutField { base },
+                    ),
+                    None,
+                )
+            }),
+    )
+}
+
+/// The API carrying the getter of `member`, declared at `site`, on `self_ty` -
+/// the getter itself, or the documented refusal where the member is of a kind
+/// we write no getter for - with the setter where the member has one, and
+/// `None` where the member is one of the two we pass over entirely.
 fn accessor_for(
     self_ty: &QualifiedName,
-    details: &StructDetails,
-    analysis: &PodAnalysis,
+    site: &MemberSite,
     member: &DataMember,
     facts: &AccessorFacts,
     names: &mut NameIndex,
 ) -> Option<(Api<PodPhase>, Option<Api<PodPhase>>)> {
     let (name, cpp_name) = member.name.as_ref().zip(member.cpp_name.as_ref())?;
-    if !member.is_public {
-        pass_over_non_public_data_member(self_ty, cpp_name);
-        return None;
-    }
+    let MemberSite {
+        class: declared_in,
+        details,
+        analysis,
+    } = site;
     if member.is_bitfield {
         return None;
     }
@@ -216,8 +340,8 @@ fn accessor_for(
         .find(|info| info.name.as_deref() == Some(name.as_str()))?;
     let api_name = allocate_accessor_item(self_ty, name, ACCESSOR_ROLE, names);
     if facts.function_signatures.is_data_member_pointer_field(
-        self_ty.get_namespace(),
-        self_ty.get_final_item(),
+        declared_in.get_namespace(),
+        declared_in.get_final_item(),
         name,
     ) {
         return Some((
@@ -255,8 +379,8 @@ fn accessor_for(
                         // A function pointer member is returned as a function
                         // pointer return is.
                         function_type_return: facts.function_signatures.at_field(
-                            self_ty.get_namespace(),
-                            self_ty.get_final_item(),
+                            declared_in.get_namespace(),
+                            declared_in.get_final_item(),
                             name,
                         ),
                         doc_attrs,
