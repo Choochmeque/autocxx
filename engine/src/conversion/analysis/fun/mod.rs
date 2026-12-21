@@ -140,6 +140,7 @@ use self::{
 
 use super::{
     abstract_types::AbstractThroughInstantiation,
+    cv_policy::{self, CvPosition, CvRefusal, CvShape, Decision, Object, RustForm},
     depth_first::HasFieldsAndBases,
     doc_label::make_doc_attrs,
     pod::{pod_safe_types, PodAnalysis, PodPhase},
@@ -380,6 +381,9 @@ pub struct ReturnTypeAnalysis {
     /// is spent once the value has been copied out of C++, so the wrapper
     /// returns the unqualified type and calls through.
     was_volatile: bool,
+    /// Whether either qualifier has the function called through a wrapper
+    /// returning the unqualified type.
+    returned_by_wrapper: bool,
     /// Whether a value returned is a scalar - arithmetic, an enumeration or a
     /// pointer - which C++ copies out of a qualified result by reading it.
     is_scalar_value: bool,
@@ -405,6 +409,7 @@ impl Default for ReturnTypeAnalysis {
             was_rvalue_reference: false,
             was_const: false,
             was_volatile: false,
+            returned_by_wrapper: false,
             is_scalar_value: false,
             deps: HashSet::default(),
             placement_param_needed: None,
@@ -6351,7 +6356,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut ret_type = return_analysis.rt;
         let ret_type_conversion = return_analysis.conversion;
         let ret_type_was_const = return_analysis.was_const;
-        let ret_type_was_volatile = return_analysis.was_volatile;
+        let ret_type_returned_by_wrapper = return_analysis.returned_by_wrapper;
         let returns_const_value =
             ret_type_was_const && !returns_reference && !return_analysis.was_rvalue_reference;
 
@@ -6600,14 +6605,11 @@ impl<'a> FnAnalyzer<'a> {
             // type, so `int (*f$)() = ::f;` does not compile for a `const int
             // f()`. Our own wrapper returns the unqualified type - which the
             // caller is copying out of C++ anyway - and calls through.
-            // google/autocxx#1191.
-            _ if ret_type_was_const => true,
-            // `volatile` on a return type is part of the function's type in
-            // exactly the same way, and cxx rejects `int (*f$)() = ::f;` for a
-            // `volatile int f()` for exactly the same reason. The value has
-            // been copied out of C++ by the time the wrapper returns it, so
-            // there is nothing left for the qualifier to govern.
-            _ if ret_type_was_volatile => true,
+            // google/autocxx#1191. `volatile` on a return type is part of the
+            // function's type in exactly the same way, and the value has been
+            // copied out of C++ by the time the wrapper returns it, so there is
+            // nothing left for the qualifier to govern.
+            _ if ret_type_returned_by_wrapper => true,
             // A `volatile` *pointee* is part of the function's type too, and
             // the bridge cannot spell it, so `void (*f$)(T*) = ::f;` is
             // rejected for a `void f(volatile T*)`. Unlike the cases above the
@@ -8680,13 +8682,27 @@ impl<'a> FnAnalyzer<'a> {
     /// calls a constructor, and an implicitly declared copy constructor takes
     /// `const T&` or `T&`, neither of which a `volatile T` lvalue binds to.
     fn copyable_out_of_volatile(&self, ty: &Type) -> bool {
+        matches!(
+            self.volatile_object(ty),
+            Object::Scalar | Object::Enum | Object::Pointer
+        )
+    }
+
+    /// What `ty` is to the qualifier policy.
+    fn volatile_object(&self, ty: &Type) -> Object {
         match ty {
-            Type::Ptr(_) => true,
+            Type::Ptr(_) => Object::Pointer,
             Type::Path(p) => {
                 let tn = QualifiedName::from_type_path(p);
-                known_types().copyable_from_volatile(&tn) || self.enums.contains(&tn)
+                if known_types().copyable_from_volatile(&tn) {
+                    Object::Scalar
+                } else if self.enums.contains(&tn) {
+                    Object::Enum
+                } else {
+                    Object::Class
+                }
             }
-            _ => false,
+            _ => Object::Class,
         }
     }
 
@@ -9310,11 +9326,16 @@ impl<'a> FnAnalyzer<'a> {
                 // directly and would accept it; the floor is what is built
                 // against, so the class case is turned down rather than made
                 // to depend on the standard in use.
-                if was_volatile && !self.copyable_out_of_volatile(ty) {
+                let value_cell = cv_policy::decide(
+                    CvPosition::ReturnValue,
+                    CvShape::new(was_const, was_volatile, self.volatile_object(ty)),
+                );
+                if value_cell == Decision::Refuse(CvRefusal::VolatileReturn) {
                     return Err(ConvertErrorFromCpp::VolatileReturn(
                         diagnostic_name.to_cpp_name(),
                     ));
                 }
+                let returned_by_wrapper = value_cell == Decision::Bind(RustForm::ReturnedByWrapper);
                 // As for a parameter.
                 self.check_signature_array(ty)?;
                 // No return position works: Rust has no type which is a view,
@@ -9363,6 +9384,7 @@ impl<'a> FnAnalyzer<'a> {
                         was_rvalue_reference: false,
                         was_const,
                         was_volatile,
+                        returned_by_wrapper,
                         is_scalar_value: false,
                         deps: annotated_type.types_encountered,
                         placement_param_needed: None,
@@ -9410,6 +9432,7 @@ impl<'a> FnAnalyzer<'a> {
                                 )),
                                 was_const,
                                 was_volatile,
+                                returned_by_wrapper,
                                 deps: annotated_type.types_encountered,
                                 placement_param_needed: Some((fnarg, analysis)),
                                 declared,
@@ -9431,6 +9454,7 @@ impl<'a> FnAnalyzer<'a> {
                                 conversion,
                                 was_const,
                                 was_volatile,
+                                returned_by_wrapper,
                                 deps: annotated_type.types_encountered,
                                 declared,
                                 returned_instantiation,
@@ -9480,6 +9504,7 @@ impl<'a> FnAnalyzer<'a> {
                             was_rvalue_reference,
                             was_const,
                             was_volatile,
+                            returned_by_wrapper,
                             is_scalar_value,
                             deps: annotated_type.types_encountered,
                             placement_param_needed: None,
