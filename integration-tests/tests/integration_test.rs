@@ -79349,12 +79349,10 @@ fn test_using_declaration_from_a_base_at_a_nonzero_offset() {
     run_test("", hdr, rs, &["fx_Derived"], &[]);
 }
 
-/// A name the base overloads is not imported. Which member `d.foo(args)`
-/// selects is C++'s overload resolution to decide, and neither the parameter
-/// types nor their number settle it: a longer overload may have default
-/// arguments which make it callable with fewer, as here, and two of the same
-/// length may differ only in ways which make the call ambiguous. bindgen
-/// reports neither the default arguments nor enough of the types to tell.
+/// A name a private base overloads is called by name, so only a member no
+/// other declaration of the name could take the call from is imported: a
+/// longer overload may have default arguments which make it callable with
+/// fewer, as here, so the shorter one is left out.
 #[test]
 fn test_using_declaration_declines_a_name_the_base_overloads() {
     let hdr = indoc! {"
@@ -79373,14 +79371,14 @@ fn test_using_declaration_declines_a_name_the_base_overloads() {
         "",
         hdr,
         quote! {
-            let _d = ffi::fx_D::new().within_unique_ptr();
+            let d = ffi::fx_D::new().within_unique_ptr();
+            assert_eq!(d.foo(7, 0), 2);
         },
         directives_from_lists(&["fx_D"], &[], None),
         None,
-        Some(Box::new(NoMethodNamed {
-            ty: "fx_D",
-            method: "foo",
-        })),
+        Some(make_string_finder(vec![
+            "`foo(uint32_t) const`: fx_B is no public base reached once".to_string(),
+        ])),
         None,
     );
 }

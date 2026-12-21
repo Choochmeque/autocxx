@@ -37,5 +37,6 @@ mod template_positions_test;
 mod thread_local_test;
 mod using_chains_test;
 mod using_forms_test;
+mod using_overload_sets_test;
 mod vector_element_test;
 mod virtual_test;
