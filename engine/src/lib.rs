@@ -821,7 +821,11 @@ impl IncludeCppEngine {
             // A function whose calling convention Rust lacks is called from
             // the C++ wrapper autocxx generates, by name, and the compiler
             // applies the convention.
-            .emit_functions_with_unsupported_abi(true);
+            .emit_functions_with_unsupported_abi(true)
+            // A member type its own class keeps from outside code, made public
+            // by a using-declaration, is spelled through the class which
+            // exposes it, the only name generated C++ may use.
+            .expose_member_types_through_using(true);
 
         // 3. Passes allowlist and other options to the bindgen::Builder equivalent
         //    to --output-style=cxx --allowlist=<as passed in>

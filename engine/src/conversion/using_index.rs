@@ -117,6 +117,10 @@ pub struct MemberTypeImport {
     pub visibility: Visibility,
     /// Whether the member type is public where it is declared.
     pub target_is_public: bool,
+    /// Whether the member type is generated as the class's own, which bindgen
+    /// does where the declaration makes one its own class keeps from outside
+    /// code public.
+    pub own: bool,
 }
 
 /// A data member a `using Base::m;` written in a class brings into it.
@@ -221,6 +225,10 @@ impl UsingIndex {
                 if let Some((_, (target, target_is_public))) =
                     self.declared_member(classes, base, &using.name, &classes.types)
                 {
+                    let own = classes
+                        .types
+                        .get(&(class.clone(), using.name.clone()))
+                        .is_some_and(|(declared, _)| *declared == target);
                     member_types
                         .entry(class.clone())
                         .or_default()
@@ -229,6 +237,7 @@ impl UsingIndex {
                             target,
                             visibility: using.visibility,
                             target_is_public,
+                            own,
                         });
                 }
                 if let Some((declared_in, member)) =
@@ -702,6 +711,35 @@ mod tests {
         assert!(usings
             .member_types_reached(|importer| *importer == class("D"))
             .is_empty());
+    }
+
+    #[test]
+    fn test_member_types_moved_into_the_importer_are_its_own() {
+        let usings = index(&[("D", vec![using("T", "B")]), ("E", vec![using("T", "B")])]);
+        // bindgen generated `B::T` as `D::T`, `D_T`, which `B` still declares.
+        let members = ClassMembers {
+            classes: ["B", "D", "E"]
+                .iter()
+                .map(|name| ((*name).to_string(), class(name)))
+                .collect(),
+            types: [(("B", "T"), "D_T"), (("D", "T"), "D_T")]
+                .iter()
+                .map(|((owner, member), target)| {
+                    ((class(owner), (*member).to_string()), (class(target), true))
+                })
+                .collect(),
+            data: HashMap::new(),
+        };
+        let usings = usings.with_class_members(&members);
+        let imports = |importer: &str| -> Vec<(QualifiedName, bool)> {
+            usings
+                .member_types_of(&class(importer))
+                .iter()
+                .map(|import| (import.target.clone(), import.own))
+                .collect()
+        };
+        assert_eq!(imports("D"), vec![(class("D_T"), true)]);
+        assert_eq!(imports("E"), vec![(class("D_T"), false)]);
     }
 
     #[test]

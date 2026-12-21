@@ -145,7 +145,8 @@ fn member_type_reexports(
         );
         let namespace = name.name.get_namespace();
         for import in usings.member_types_of(&name.name) {
-            if !import.target_is_public
+            if import.own
+                || !import.target_is_public
                 || !matches!(import.visibility, Visibility::Public)
                 || !types.contains(&import.target)
             {
