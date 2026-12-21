@@ -422,6 +422,7 @@ fn never_copied_or_moved_items_found(name: &ApiName) -> ItemsFound {
         non_const_copy_constructor: SpecialMemberFound::NotPresent,
         move_constructor: SpecialMemberFound::NotPresent,
         const_move_constructor: None,
+        const_rvalue_construction: ConstRvalueConstruction::PicksUncallable,
         move_constructible: false,
         moves_or_destroys_deprecated: false,
         destructor_is_trivial: false,
@@ -455,6 +456,10 @@ pub(super) struct ItemsFound {
     /// `None` where the class declared none, which is also what the stand-ins
     /// say: C++ declares no `T(const T&&)` of its own accord.
     pub(super) const_move_constructor: Option<SpecialMemberFound>,
+
+    /// What C++ makes of constructing one from a `const` rvalue of its type,
+    /// as the wrapper of a function returning it `const` by value does.
+    pub(super) const_rvalue_construction: ConstRvalueConstruction,
 
     /// Whether anyone may certainly construct one from an rvalue of its own
     /// type, as `std::is_move_constructible` asks. See
@@ -598,6 +603,88 @@ const fn found_if_user_defined(explicit: Option<&ExplicitFound>) -> SpecialMembe
     }
 }
 
+/// What C++ makes of `T(t)` outside the class, where `t` is a `const` rvalue
+/// of `T`, at C++14: a function returning `const T` hands its wrapper one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConstRvalueConstruction {
+    /// Some constructor may take it, or too little is known to say.
+    MayCompile,
+    /// Overload resolution picks a declared `T(const T&&)` or `T(const T&)`,
+    /// deleted or not public, which no other non-template constructor
+    /// outranks.
+    PicksUncallable,
+    /// No copy or move constructor takes it and the class has no base and no
+    /// other constructor taking arguments. No conversion function helps: C++
+    /// never uses one to convert an object to its own type.
+    FindsNone,
+}
+
+/// What [`const_rvalue_construction`] decides from.
+struct ConstRvalueFacts {
+    declared: ConstRvalueConstructors,
+    /// Whether the class declares `T(T&)`, `T(volatile T&)` or `T(const
+    /// volatile T&)`, any of which keeps C++ from declaring `T(const T&)`.
+    declares_another_copy: bool,
+    /// Whether it declares a move constructor or move assignment operator,
+    /// either of which makes an implicit copy constructor deleted.
+    declares_a_move: bool,
+    /// Whether it has no base and declares no constructor taking arguments
+    /// beyond its copy and move constructors.
+    takes_nothing_else: bool,
+    /// The implicit rules' `T(const T&)`, or `None` where they could not be
+    /// run.
+    implicit_copy: Option<SpecialMemberFound>,
+}
+
+fn const_rvalue_construction(facts: &ConstRvalueFacts) -> ConstRvalueConstruction {
+    use ConstRvalueConstruction::{FindsNone, MayCompile, PicksUncallable};
+    const fn uncallable(found: ExplicitFound) -> bool {
+        matches!(
+            found,
+            ExplicitFound::Deleted
+                | ExplicitFound::UserDefined(CppVisibility::Private | CppVisibility::Protected)
+                | ExplicitFound::Defaulted(CppVisibility::Private | CppVisibility::Protected)
+        )
+    }
+    let picks = |found: ExplicitFound| {
+        if uncallable(found) {
+            PicksUncallable
+        } else {
+            MayCompile
+        }
+    };
+    let otherwise = if facts.takes_nothing_else {
+        FindsNone
+    } else {
+        MayCompile
+    };
+    // An rvalue reference outranks an lvalue reference, so a declared
+    // `T(const T&&)` is chosen before `T(const T&)`.
+    if let Some(moves) = facts.declared.moves {
+        return picks(moves);
+    }
+    match (facts.declared.copy, facts.implicit_copy) {
+        (Some(ExplicitFound::Multiple), _) => MayCompile,
+        // A public `= default` is deleted or not as the implicit one would be.
+        (Some(ExplicitFound::Defaulted(CppVisibility::Public)), Some(copy)) => {
+            if copy.callable_any() {
+                MayCompile
+            } else {
+                PicksUncallable
+            }
+        }
+        (Some(ExplicitFound::Defaulted(CppVisibility::Public)), None) => MayCompile,
+        (Some(copy), _) => picks(copy),
+        (None, _) if facts.declares_another_copy => otherwise,
+        // The implicit copy constructor is deleted or absent. Deleted, it may
+        // still be `T(T&)` as its subobjects decide, which binds no `const`
+        // object and leaves other constructors to C++.
+        (None, _) if facts.declares_a_move => otherwise,
+        (None, Some(copy)) if !copy.callable_any() => otherwise,
+        (None, _) => MayCompile,
+    }
+}
+
 /// Whether `T(std::move(t))` certainly compiles outside the class.
 ///
 /// By a move constructor anyone may call. Otherwise a `T(const T&)` binds the
@@ -638,6 +725,8 @@ pub(super) fn find_constructors_present(
         explicits,
         const_move_constructors,
         const_volatile_copy_constructors,
+        const_rvalue_constructors,
+        defaults_taking_arguments,
         deprecated,
     } = find_explicit_items(apis);
     let enums: HashSet<QualifiedName> = apis
@@ -666,6 +755,7 @@ pub(super) fn find_constructors_present(
         non_const_copy_constructor: SpecialMemberFound::NotPresent,
         move_constructor: SpecialMemberFound::NotPresent,
         const_move_constructor: None,
+        const_rvalue_construction: ConstRvalueConstruction::MayCompile,
         move_constructible: false,
         moves_or_destroys_deprecated: false,
         // Nothing is known of the members, so nothing says destroying one
@@ -725,6 +815,26 @@ pub(super) fn find_constructors_present(
                     kind,
                 })
             };
+            // `implicit_copy` is the implicit rules' answer for `T(const T&)`,
+            // or `None` where they could not be run.
+            let const_rvalue_construction_here = |implicit_copy: Option<SpecialMemberFound>| {
+                const_rvalue_construction(&ConstRvalueFacts {
+                    declared: const_rvalue_constructors
+                        .get(&name.name)
+                        .copied()
+                        .unwrap_or_default(),
+                    declares_another_copy: find_explicit(ExplicitKind::NonConstCopyConstructor)
+                        .is_some()
+                        || const_volatile_copy_constructors.contains(&name.name),
+                    declares_a_move: find_explicit(ExplicitKind::MoveConstructor).is_some()
+                        || find_explicit(ExplicitKind::MoveAssignmentOperator).is_some(),
+                    takes_nothing_else: bases.is_empty()
+                        && !*has_unnamed_base
+                        && find_explicit(ExplicitKind::OtherConstructor).is_none()
+                        && !defaults_taking_arguments.contains(&name.name),
+                    implicit_copy,
+                })
+            };
             // Whether the class's `T(const T&)` is certain to exist and be
             // callable: written out, public and taking `const T&`; or implicit
             // and not deleted, which the rules below decide. A `= default`ed
@@ -761,6 +871,7 @@ pub(super) fn find_constructors_present(
                         non_const_copy_constructor: SpecialMemberFound::NotPresent,
                         move_constructor: SpecialMemberFound::Implicit,
                         const_move_constructor: None,
+                        const_rvalue_construction: ConstRvalueConstruction::MayCompile,
                         move_constructible: true,
                         moves_or_destroys_deprecated: false,
                         // An enum is an integer with a name on it.
@@ -926,6 +1037,7 @@ pub(super) fn find_constructors_present(
                             non_const_copy_constructor: SpecialMemberFound::NotPresent,
                             move_constructor: SpecialMemberFound::Implicit,
                             const_move_constructor: None,
+                            const_rvalue_construction: ConstRvalueConstruction::MayCompile,
                             move_constructible: true,
                             moves_or_destroys_deprecated: false,
                             // Destroying a pointer does not destroy the
@@ -945,6 +1057,7 @@ pub(super) fn find_constructors_present(
                             non_const_copy_constructor: SpecialMemberFound::NotPresent,
                             move_constructor: SpecialMemberFound::Implicit,
                             const_move_constructor: None,
+                            const_rvalue_construction: ConstRvalueConstruction::MayCompile,
                             move_constructible: true,
                             moves_or_destroys_deprecated: false,
                             // As for a pointer: a reference member binds to
@@ -1233,6 +1346,7 @@ pub(super) fn find_constructors_present(
                     const_move_constructor: const_move_constructors
                         .contains(&name.name)
                         .then(|| is_explicit(ExplicitKind::MoveConstructor)),
+                    const_rvalue_construction: const_rvalue_construction_here(None),
                     move_constructible: is_move_constructible(
                         is_explicit(ExplicitKind::MoveConstructor),
                         find_explicit(ExplicitKind::MoveConstructor).is_some(),
@@ -1658,6 +1772,9 @@ pub(super) fn find_constructors_present(
                     const_move_constructor: const_move_constructors
                         .contains(&name.name)
                         .then_some(move_constructor),
+                    const_rvalue_construction: const_rvalue_construction_here(Some(
+                        const_copy_constructor,
+                    )),
                     move_constructible: is_move_constructible(
                         move_constructor,
                         find_explicit(ExplicitKind::MoveConstructor).is_some(),
@@ -1723,6 +1840,60 @@ pub(super) fn find_constructors_present(
     }
 
     all_items_found
+}
+
+/// Refuses each function returning a class by value as `const` where C++
+/// certainly cannot construct the class from that `const` object: see
+/// [`ConvertErrorFromCpp::ConstReturnOfUncopyableClass`]. Anything less
+/// certain is left to C++: a class nothing is known of, such as an
+/// instantiation, and one in `constructor_templates`, whose templates may
+/// take the object.
+pub(super) fn refuse_uncopyable_const_returns(
+    apis: ApiVec<FnPrePhase1>,
+    all_items_found: &HashMap<QualifiedName, ItemsFound>,
+    constructor_templates: &HashSet<QualifiedName>,
+) -> ApiVec<FnPrePhase1> {
+    let typedef_targets = typedef_targets(&apis);
+    apis.into_iter()
+        .map(|mut api| {
+            if let Api::Function { analysis, .. } = &mut api {
+                let class =
+                    analysis.ret_conversion.as_ref().and_then(|conversion| {
+                        match conversion.cxxbridge_type() {
+                            Type::Path(p) => Some(resolve_typedefs(
+                                &typedef_targets,
+                                &QualifiedName::from_type_path(&p),
+                            )),
+                            _ => None,
+                        }
+                    });
+                if let (true, true, Some(class)) = (
+                    analysis.returns_const_value,
+                    analysis.ignore_reason.is_ok(),
+                    class,
+                ) {
+                    let uncopyable = !constructor_templates.contains(&class)
+                        && all_items_found.get(&class).is_some_and(|found| {
+                            found.const_rvalue_construction != ConstRvalueConstruction::MayCompile
+                        });
+                    if uncopyable {
+                        let ctx = match &analysis.kind {
+                            FnKind::Method { impl_for, .. } => ErrorContext::new_for_method(
+                                impl_for.get_final_ident(),
+                                make_ident(&analysis.rust_name),
+                            ),
+                            _ => ErrorContext::new_for_item(make_ident(&analysis.rust_name)),
+                        };
+                        analysis.ignore_reason = Err(ConvertErrorWithContext(
+                            ConvertErrorFromCpp::ConstReturnOfUncopyableClass(class.to_cpp_name()),
+                            Some(ctx),
+                        ));
+                    }
+                }
+            }
+            api
+        })
+        .collect()
 }
 
 /// Withdraws the special member functions which C++ declares because someone
@@ -1847,14 +2018,53 @@ struct ExplicitItems {
     /// volatile type binding to no rvalue - so it is what a class holding one
     /// has to ask about; see where `fields_items_found` acts on `is_volatile`.
     const_volatile_copy_constructors: HashSet<QualifiedName>,
+    /// Each class's declared constructors which take a `const` rvalue of it.
+    const_rvalue_constructors: HashMap<QualifiedName, ConstRvalueConstructors>,
+    /// The classes whose default constructor has parameters, all of them
+    /// with default arguments, so that one argument may be passed to it.
+    defaults_taking_arguments: HashSet<QualifiedName>,
     /// The members declared `[[deprecated]]`.
     deprecated: HashSet<ExplicitType>,
+}
+
+/// A class's declared constructors which take a `const` rvalue of it, kept
+/// apart from the slots above: a slot holding two spellings, or two
+/// declarations, says only [`ExplicitFound::Multiple`].
+#[derive(Debug, Default, Clone, Copy)]
+struct ConstRvalueConstructors {
+    /// `T(const T&)`. `T(const volatile T&)` binds to no rvalue.
+    copy: Option<ExplicitFound>,
+    /// `T(const T&&)` or `T(const volatile T&&)`.
+    moves: Option<ExplicitFound>,
+}
+
+/// Records one more declaration in a slot of [`ConstRvalueConstructors`].
+const fn note_declared(slot: &mut Option<ExplicitFound>, found: ExplicitFound) {
+    *slot = Some(if slot.is_some() {
+        ExplicitFound::Multiple
+    } else {
+        found
+    });
+}
+
+const fn explicit_found(
+    explicitness: Option<Explicitness>,
+    cpp_vis: CppVisibility,
+) -> ExplicitFound {
+    match explicitness {
+        Some(Explicitness::Deleted) => ExplicitFound::Deleted,
+        Some(Explicitness::Defaulted) => ExplicitFound::Defaulted(cpp_vis),
+        None => ExplicitFound::UserDefined(cpp_vis),
+    }
 }
 
 fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
     let mut result = HashMap::new();
     let mut const_move_constructors = HashSet::new();
     let mut const_volatile_copy_constructors = HashSet::new();
+    let mut const_rvalue_constructors: HashMap<QualifiedName, ConstRvalueConstructors> =
+        HashMap::new();
+    let mut defaults_taking_arguments = HashSet::new();
     let mut deprecated = HashSet::new();
     let mut merge = |ty: QualifiedName,
                      kind: ExplicitKind,
@@ -1869,11 +2079,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
         }
         match result.entry(ExplicitType { ty, kind }) {
             Entry::Vacant(entry) => {
-                entry.insert(match explicitness {
-                    Some(Explicitness::Deleted) => ExplicitFound::Deleted,
-                    Some(Explicitness::Defaulted) => ExplicitFound::Defaulted(cpp_vis),
-                    None => ExplicitFound::UserDefined(cpp_vis),
-                });
+                entry.insert(explicit_found(explicitness, cpp_vis));
             }
             Entry::Occupied(mut entry) => {
                 entry.insert(ExplicitFound::Multiple);
@@ -1917,6 +2123,10 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 ..
             } => match method_kind {
                 MethodKind::Constructor { is_default: true } => {
+                    // The receiver comes first.
+                    if fun.inputs.len() > 1 {
+                        defaults_taking_arguments.insert(impl_for.clone());
+                    }
                     Some(ExplicitKind::DefaultConstructor)
                 }
                 MethodKind::Constructor { is_default: false } => {
@@ -1982,6 +2192,14 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                     // spelling it was.
                     if source_is_const_volatile_reference(&fun.inputs) {
                         const_volatile_copy_constructors.insert(impl_for.clone());
+                    } else {
+                        note_declared(
+                            &mut const_rvalue_constructors
+                                .entry(impl_for.clone())
+                                .or_default()
+                                .copy,
+                            explicit_found(fun.facts.is_deleted, fun.facts.cpp_vis),
+                        );
                     }
                     Some(ExplicitKind::ConstCopyConstructor)
                 }
@@ -1994,6 +2212,13 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                     // this type has to offer, so record that separately.
                     if source_is_const_rvalue_reference(&fun.inputs) {
                         const_move_constructors.insert(impl_for.clone());
+                        note_declared(
+                            &mut const_rvalue_constructors
+                                .entry(impl_for.clone())
+                                .or_default()
+                                .moves,
+                            explicit_found(fun.facts.is_deleted, fun.facts.cpp_vis),
+                        );
                     }
                     Some(ExplicitKind::MoveConstructor)
                 }
@@ -2015,6 +2240,8 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
         explicits: result,
         const_move_constructors,
         const_volatile_copy_constructors,
+        const_rvalue_constructors,
+        defaults_taking_arguments,
         deprecated,
     }
 }
@@ -2135,6 +2362,11 @@ fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> 
         non_const_copy_constructor: SpecialMemberFound::NotPresent,
         move_constructor,
         const_move_constructor: None,
+        const_rvalue_construction: if constructor_details.has_const_copy_constructor {
+            ConstRvalueConstruction::MayCompile
+        } else {
+            ConstRvalueConstruction::PicksUncallable
+        },
         move_constructible: is_move_constructible(
             move_constructor,
             false,
@@ -2149,7 +2381,11 @@ fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{assignment_operator_kind, ExplicitKind};
+    use super::{
+        assignment_operator_kind, const_rvalue_construction, ConstRvalueConstruction,
+        ConstRvalueConstructors, ConstRvalueFacts, CppVisibility, ExplicitFound, ExplicitKind,
+        SpecialMemberFound,
+    };
     use crate::types::QualifiedName;
     use syn::parse_quote;
 
@@ -2251,5 +2487,128 @@ mod tests {
             None
         );
         assert_eq!(kind_in_thing(&inputs!(*const root::Thing)), None);
+    }
+
+    const PUBLIC: ExplicitFound = ExplicitFound::UserDefined(CppVisibility::Public);
+    const DEFAULTED: ExplicitFound = ExplicitFound::Defaulted(CppVisibility::Public);
+    const CALLABLE: SpecialMemberFound = SpecialMemberFound::Implicit;
+    const ABSENT: SpecialMemberFound = SpecialMemberFound::NotPresent;
+
+    fn facts(copy: Option<ExplicitFound>, moves: Option<ExplicitFound>) -> ConstRvalueFacts {
+        ConstRvalueFacts {
+            declared: ConstRvalueConstructors { copy, moves },
+            declares_another_copy: false,
+            declares_a_move: false,
+            takes_nothing_else: true,
+            implicit_copy: None,
+        }
+    }
+
+    #[test]
+    fn test_const_rvalue_construction() {
+        use ConstRvalueConstruction::{FindsNone, MayCompile, PicksUncallable};
+        let cases = [
+            // `T(const T&&)` is chosen over `T(const T&)`.
+            (
+                facts(Some(PUBLIC), Some(ExplicitFound::Deleted)),
+                PicksUncallable,
+            ),
+            (
+                facts(Some(ExplicitFound::Deleted), Some(PUBLIC)),
+                MayCompile,
+            ),
+            (
+                facts(
+                    None,
+                    Some(ExplicitFound::UserDefined(CppVisibility::Private)),
+                ),
+                PicksUncallable,
+            ),
+            (facts(Some(ExplicitFound::Deleted), None), PicksUncallable),
+            (
+                facts(
+                    Some(ExplicitFound::Defaulted(CppVisibility::Protected)),
+                    None,
+                ),
+                PicksUncallable,
+            ),
+            (facts(Some(ExplicitFound::Multiple), None), MayCompile),
+            // A public `= default` is what the implicit rules say, if they ran.
+            (facts(Some(DEFAULTED), None), MayCompile),
+            (
+                ConstRvalueFacts {
+                    implicit_copy: Some(ABSENT),
+                    ..facts(Some(DEFAULTED), None)
+                },
+                PicksUncallable,
+            ),
+            (
+                ConstRvalueFacts {
+                    implicit_copy: Some(CALLABLE),
+                    ..facts(Some(DEFAULTED), None)
+                },
+                MayCompile,
+            ),
+            // `T(T&)` or `T(const volatile T&)` leaves no `T(const T&)`.
+            (
+                ConstRvalueFacts {
+                    declares_another_copy: true,
+                    declares_a_move: true,
+                    ..facts(None, None)
+                },
+                FindsNone,
+            ),
+            (
+                ConstRvalueFacts {
+                    declares_another_copy: true,
+                    takes_nothing_else: false,
+                    ..facts(None, None)
+                },
+                MayCompile,
+            ),
+            // A deleted implicit copy constructor may be `T(T&)`, so other
+            // constructors decide.
+            (
+                ConstRvalueFacts {
+                    declares_a_move: true,
+                    ..facts(None, None)
+                },
+                FindsNone,
+            ),
+            (
+                ConstRvalueFacts {
+                    declares_a_move: true,
+                    takes_nothing_else: false,
+                    ..facts(None, None)
+                },
+                MayCompile,
+            ),
+            (
+                ConstRvalueFacts {
+                    implicit_copy: Some(ABSENT),
+                    ..facts(None, None)
+                },
+                FindsNone,
+            ),
+            (
+                ConstRvalueFacts {
+                    implicit_copy: Some(ABSENT),
+                    takes_nothing_else: false,
+                    ..facts(None, None)
+                },
+                MayCompile,
+            ),
+            (
+                ConstRvalueFacts {
+                    implicit_copy: Some(CALLABLE),
+                    ..facts(None, None)
+                },
+                MayCompile,
+            ),
+            (facts(None, None), MayCompile),
+        ];
+        for (index, (case, expected)) in cases.iter().enumerate() {
+            assert_eq!(const_rvalue_construction(case), *expected, "case {index}");
+        }
     }
 }
