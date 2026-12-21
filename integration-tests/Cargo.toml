@@ -52,7 +52,7 @@ sha2 = { version = "0.11", default-features = false }
 
 [dependencies.syn]
 workspace = true
-features = ["full"]
+features = ["full", "visit"]
 #features = [ "full", "extra-traits" ]
 
 [[test]]

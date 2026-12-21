@@ -11,7 +11,9 @@
 //! Every test here is named `test_sync_subclass_*`, which is how the
 //! ThreadSanitizer job picks them out.
 
-use crate::code_checkers::{make_checks, make_string_finder, CppMatcher};
+use crate::code_checkers::{
+    make_checks, make_no_shared_to_unique_cast_checker, make_string_finder, CppMatcher,
+};
 use autocxx_integration_tests::{
     do_run_test, do_run_test_manual, run_test_ex, run_test_expect_fail_with_errors_ex, CodeChecker,
 };
@@ -997,6 +999,129 @@ fn expect_refusal(extra_rust: TokenStream, directive: TokenStream, expected: &[&
         Some(extra_rust),
         expected,
     );
+}
+
+/// A non-`const` virtual method on each kind of Rust type a superclass gets:
+/// cxx's zero-sized opaque type for an abstract class and autocxx's wrapper
+/// for a concrete one.
+const RECEIVER_KINDS: &str = indoc! {"
+    #include <cstdint>
+    class fx_Abstract {
+    public:
+        fx_Abstract() {}
+        virtual ~fx_Abstract() {}
+        virtual uint32_t poke(uint32_t v) = 0;
+        virtual uint32_t nudge(uint32_t v) { total += v; return total; }
+    private:
+        uint32_t total = 0u;
+    };
+    class fx_Concrete {
+    public:
+        fx_Concrete() {}
+        virtual ~fx_Concrete() {}
+        virtual uint32_t nudge(uint32_t v) { total += v * 2u; return total; }
+    private:
+        uint32_t total = 0u;
+    };
+"};
+
+/// Calls each superclass's non-`const` methods, which write to the object,
+/// through its own `sync` traits, whose `&self` the impl turns into a mutable
+/// receiver.
+fn receiver_kinds_main() -> TokenStream {
+    quote! {
+        let abs = SyncAbstract::new_rust_owned(SyncAbstract { cpp_peer: Default::default() });
+        let sup: &ffi::fx_Abstract = (*abs).as_ref();
+        assert_eq!(fx_Abstract_sync_methods::poke(sup, 1), 10);
+        assert_eq!(fx_Abstract_sync_methods::nudge(sup, 1), 1);
+        assert_eq!(fx_Abstract_sync_methods::nudge(sup, 4), 5);
+        let conc = SyncConcrete::new_rust_owned(SyncConcrete { cpp_peer: Default::default() });
+        let sup: &ffi::fx_Concrete = (*conc).as_ref();
+        assert_eq!(fx_Concrete_sync_methods::nudge(sup, 1), 2);
+        assert_eq!(fx_Concrete_sync_methods::nudge(sup, 4), 10);
+    }
+}
+
+fn receiver_kinds_directives() -> TokenStream {
+    quote! {
+        subclass!("fx_Abstract", SyncAbstract, sync)
+        subclass!("fx_Concrete", SyncConcrete, sync)
+    }
+}
+
+fn receiver_kinds_rust() -> TokenStream {
+    quote! {
+        use autocxx::subclass::prelude::*;
+        use ffi::{fx_Abstract_sync_methods, fx_Concrete_sync_methods};
+
+        #[autocxx::subclass::subclass(sync)]
+        pub struct SyncAbstract {}
+
+        impl fx_Abstract_sync_methods for SyncAbstract {
+            fn poke(&self, v: u32) -> u32 {
+                v * 10
+            }
+        }
+
+        #[autocxx::subclass::subclass(sync)]
+        pub struct SyncConcrete {}
+
+        impl fx_Concrete_sync_methods for SyncConcrete {}
+    }
+}
+
+/// The checks for `test_sync_subclass_mutable_receivers_*`: no `&mut` spelled
+/// as a cast of a shared reference, and both ways of reaching a writable
+/// pointer present.
+fn receiver_kinds_checks() -> CodeChecker {
+    make_checks(vec![
+        make_no_shared_to_unique_cast_checker(),
+        make_string_finder(vec![
+            "self . _hidden_contents . get () . cast :: < Self > ()".to_string(),
+            ":: core :: ptr :: NonNull :: from (self) . as_ptr ()".to_string(),
+        ]),
+    ])
+}
+
+/// A superclass's own `sync` traits reach a non-`const` method from `&self`
+/// through a pointer which may be written through, for each kind of
+/// superclass type.
+#[test]
+fn test_sync_subclass_mutable_receivers_for_each_superclass_kind() {
+    run_test_ex(
+        "",
+        RECEIVER_KINDS,
+        receiver_kinds_main(),
+        receiver_kinds_directives(),
+        None,
+        Some(receiver_kinds_checks()),
+        Some(receiver_kinds_rust()),
+    );
+}
+
+/// The same under the policy which wraps references, where the receiver is a
+/// `CppMutRef`.
+#[test]
+fn test_sync_subclass_mutable_receivers_for_each_superclass_kind_references_wrapped() {
+    if !rustversion::cfg!(nightly) {
+        // "unsafe_references_wrapped" requires arbitrary_self_types, which
+        // requires nightly.
+        return;
+    }
+    do_run_test(
+        "",
+        RECEIVER_KINDS,
+        receiver_kinds_main(),
+        receiver_kinds_directives(),
+        None,
+        Some(receiver_kinds_checks()),
+        Some(receiver_kinds_rust()),
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .expect("the test failed");
 }
 
 /// A field which is not `Send` is refused where the subclass is declared,
