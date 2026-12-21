@@ -721,6 +721,13 @@ pub enum ConvertErrorFromCpp {
         /// The base's C++ spelling.
         base: String,
     },
+    #[error("This class's using-declaration brings in a static member function {base} declares of this name, which autocxx does not bind on this class: {why}. Call it through {base} where it is public there, or bind a C++ function of your own which calls it.")]
+    UsingDeclaredStaticLeftOut {
+        /// The base's C++ spelling.
+        base: String,
+        /// Why it is left out.
+        why: String,
+    },
     #[error("{base}'s member of this name is not bound on this class: this class's using-declaration brings it in beside a member function of its own of the name. Beside an own member autocxx calls the base's member on the receiver cast to {base}, so that the class's own members cannot change which one is called. Code outside the class cannot write that cast here: {base} is not a public base reached exactly once, or its member is not public. Bind a C++ function of your own which takes this class and calls the member there.")]
     UsingDeclaredMemberUnreachable {
         /// The base's C++ spelling.
@@ -740,7 +747,7 @@ pub enum ConvertErrorFromCpp {
         /// Each member left out, with why, joined.
         left_out: String,
     },
-    #[error("This class's using-declaration names a member of {base} which is no member function autocxx binds on this class: a data member, a static member, a member type, an enumerator or a member function template, or a member of a base autocxx did not generate. Use it through {base} instead.")]
+    #[error("This class's using-declaration names a member of {base} which is no member function autocxx binds on this class: a data member, a member type, an enumerator or a member function template, or a member of a base autocxx did not generate. Use it through {base} instead.")]
     UsingDeclaredNonFunction {
         /// The base's C++ spelling.
         base: String,
@@ -760,7 +767,7 @@ pub enum ConvertErrorFromCpp {
         /// The base's C++ spelling.
         base: String,
     },
-    #[error("This class's using-declaration names a member of {base} which autocxx does not bind on this class. That is so for a static member, for a member of a base reached more than once and for a name more than one using-declaration brings in, here or in {base}. Use it through {base} instead, or bind a C++ function of your own which takes this class and uses it.")]
+    #[error("This class's using-declaration names a member of {base} which autocxx does not bind on this class. That is so for a member of a base reached more than once and for a name more than one using-declaration brings in, here or in {base}. Use it through {base} instead, or bind a C++ function of your own which takes this class and uses it.")]
     UsingDeclarationNotFollowed {
         /// The base's C++ spelling.
         base: String,
