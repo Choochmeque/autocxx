@@ -291,7 +291,7 @@ impl FnAnalyzer<'_> {
             || fun.facts.special_member.is_some()
             || fun.variadic
             || fun.facts.object.explicit_object
-            || fun.facts.object.is_volatile
+            || super::receiver_is_refused(fun.facts.object.is_volatile)
             || matches!(fun.facts.is_deleted, Some(Explicitness::Deleted))
             || !matches!(fun.facts.cpp_vis, CppVisibility::Public)
         {

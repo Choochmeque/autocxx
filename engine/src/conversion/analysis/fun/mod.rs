@@ -158,7 +158,7 @@ pub(super) const fn receiver_cell(is_const: bool, is_volatile: bool) -> Decision
 }
 
 /// Whether a member function is refused for the object it is called on.
-const fn receiver_is_refused(is_volatile: bool) -> bool {
+pub(super) const fn receiver_is_refused(is_volatile: bool) -> bool {
     matches!(
         receiver_cell(false, is_volatile),
         Decision::Refuse(CvRefusal::VolatileMemberFunction)
@@ -6941,7 +6941,8 @@ impl<'a> FnAnalyzer<'a> {
             {
                 match &member_pointer_signature {
                     // Refused already, with a reason of their own.
-                    _ if fun.facts.object.explicit_object || fun.facts.object.is_volatile => {}
+                    _ if fun.facts.object.explicit_object
+                        || receiver_is_refused(fun.facts.object.is_volatile) => {}
                     Ok(exact) => *signature = Some(Box::new(exact.clone())),
                     Err(inexact) => set_ignore_reason(ConvertErrorFromCpp::AssignmentInexact(
                         inexact.to_string(),
@@ -9374,10 +9375,16 @@ impl<'a> FnAnalyzer<'a> {
                 })
                 .flatten();
                 let map_by_value = self.type_converter.specialization_by_value(&annotated_type);
-                if let Some(refusal) = map_by_value
-                    .as_ref()
-                    .and_then(|template| template.by_value_return_refusal(was_const))
-                {
+                let specialization_cell = cv_policy::decide(
+                    CvPosition::ReturnedSpecialization,
+                    CvShape::new(was_const, false, Object::Any),
+                );
+                if let Some(refusal) = map_by_value.as_ref().and_then(|template| {
+                    template.by_value_return_refusal(
+                        specialization_cell
+                            == Decision::Refuse(CvRefusal::SpecializationByConstValue),
+                    )
+                }) {
                     return Err(refusal);
                 }
                 // An imported instantiation is made straight into its

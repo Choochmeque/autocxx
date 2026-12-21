@@ -1132,7 +1132,7 @@ fn omittable<'a>(
         && fun.facts.conversion_target().is_none()
         && !fun.variadic
         && !fun.facts.object.explicit_object
-        && !fun.facts.object.is_volatile
+        && !super::receiver_is_refused(fun.facts.object.is_volatile)
         && fun.facts.is_deleted.is_none()
         && matches!(
             fun.facts.special_member,

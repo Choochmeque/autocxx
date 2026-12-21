@@ -13,6 +13,10 @@
 //! meets a qualifier asks it; what the site then generates, and the text of
 //! a refusal, stay with the site.
 //!
+//! Two kinds of read are not bindings and stay out: how C++ itself declares
+//! a class's special members, which `implicit_constructors.rs` follows, and
+//! how a declaration is spelled or told from its overloads.
+//!
 //! A parameter taken by value has no row. C++ leaves a qualifier on the
 //! parameter itself out of the function's type, and the callee's copy is its
 //! own, so the binding is the one the unqualified parameter gets.
@@ -24,6 +28,9 @@ use super::cv_type::Cv;
 pub enum CvPosition {
     /// A value returned.
     ReturnValue,
+    /// A container specialization returned by value, which Rust receives in
+    /// a `UniquePtr` moved out of the result.
+    ReturnedSpecialization,
     /// What a parameter points or refers to, through a pointer or an lvalue
     /// reference.
     ParamPointee,
@@ -150,7 +157,7 @@ pub enum RustForm {
     SharedReceiver,
     /// Read, never written: a getter with no setter, or an immutable static.
     ReadOnly,
-    /// Read and written by accessors whose accesses happen in C++.
+    /// Accessed in C++ by its accessors; `const` withholds the setter.
     AccessedInCpp,
     /// The opaque holder autocxx makes for the instantiation.
     Holder,
@@ -175,6 +182,7 @@ pub enum CvRefusal {
     VolatileVariable,
     VolatileTemplateArgument,
     ConstCxxContainerPayload,
+    SpecializationByConstValue,
     QualifiedMappedType,
     VolatileInClosure,
     IterableElementVolatile,
@@ -199,7 +207,9 @@ const fn refused_if(refused: bool, refusal: CvRefusal, form: RustForm) -> Decisi
 /// The binding `shape` gets at `position`.
 ///
 /// `volatile` decides wherever it is written, being the qualifier Rust has no
-/// type for; `const` answers only where there is no `volatile`.
+/// type for; `const` answers only where there is no `volatile`, but for an
+/// array, which is as `const` as its element whatever else it is, and a
+/// returned specialization, which cannot be moved out of a `const` one.
 #[must_use]
 pub const fn decide(position: CvPosition, shape: CvShape) -> Decision {
     use CvRefusal as R;
@@ -223,6 +233,13 @@ pub const fn decide(position: CvPosition, shape: CvShape) -> Decision {
             R::VolatileReturn,
             F::ReturnedByWrapper,
         ),
+        CvPosition::ReturnedSpecialization => {
+            if is_const {
+                Refuse(R::SpecializationByConstValue)
+            } else {
+                decide(CvPosition::ReturnValue, shape)
+            }
+        }
         CvPosition::ParamPointee => match (is_volatile, scalar) {
             (false, _) => Bind(F::Native),
             (true, true) => Bind(F::VolatileHandle),
@@ -298,7 +315,13 @@ mod tests {
     use Decision::{Bind, Refuse};
     use RustForm as F;
 
-    const OBJECTS: [Object; 4] = [Object::Scalar, Object::Enum, Object::Pointer, Object::Class];
+    const OBJECTS: [Object; 5] = [
+        Object::Scalar,
+        Object::Enum,
+        Object::Pointer,
+        Object::Class,
+        Object::Any,
+    ];
 
     /// Every cell of `position`, in the order `plain`, `const`, then
     /// `volatile` and `const volatile` for each of [`OBJECTS`], is the one
@@ -307,10 +330,10 @@ mod tests {
         position: CvPosition,
         plain: Decision,
         constant: Decision,
-        volatile: [Decision; 4],
-        const_volatile: [Decision; 4],
+        volatile: [Decision; 5],
+        const_volatile: [Decision; 5],
     ) {
-        for object in OBJECTS.into_iter().chain([Object::Any]) {
+        for object in OBJECTS {
             assert_eq!(
                 decide(position, CvShape::new(false, false, object)),
                 plain,
@@ -345,23 +368,37 @@ mod tests {
             position,
             Bind(F::Plain),
             constant,
-            [volatile; 4],
-            [volatile; 4],
+            [volatile; 5],
+            [volatile; 5],
         );
-        assert_eq!(decide(position, CvShape::volatile(Object::Any)), volatile);
     }
 
     #[test]
     fn a_returned_value_is_unqualified_by_a_wrapper_unless_it_is_a_volatile_class() {
         let w = Bind(F::ReturnedByWrapper);
-        let row = [w, w, w, Refuse(R::VolatileReturn)];
+        let r = Refuse(R::VolatileReturn);
+        let row = [w, w, w, r, r];
         assert_row(CvPosition::ReturnValue, Bind(F::Plain), w, row, row);
+    }
+
+    #[test]
+    fn a_const_returned_specialization_is_refused() {
+        let w = Bind(F::ReturnedByWrapper);
+        let c = Refuse(R::SpecializationByConstValue);
+        let r = Refuse(R::VolatileReturn);
+        assert_row(
+            CvPosition::ReturnedSpecialization,
+            Bind(F::Plain),
+            c,
+            [w, w, w, r, r],
+            [c; 5],
+        );
     }
 
     #[test]
     fn a_parameter_pointee_is_a_handle_for_a_scalar_and_cast_back_on_otherwise() {
         let c = Bind(F::QualifierCastOn);
-        let row = [Bind(F::VolatileHandle), c, c, c];
+        let row = [Bind(F::VolatileHandle), c, c, c, c];
         assert_row(
             CvPosition::ParamPointee,
             Bind(F::Plain),
@@ -383,7 +420,7 @@ mod tests {
     #[test]
     fn a_volatile_move_source_is_forwarded_unless_it_is_a_scalar() {
         let f = Bind(F::Forwarded);
-        let row = [Refuse(R::VolatileRValueReference), f, f, f];
+        let row = [Refuse(R::VolatileRValueReference), f, f, f, f];
         assert_row(
             CvPosition::MoveSource,
             Bind(F::Plain),
@@ -396,7 +433,7 @@ mod tests {
     #[test]
     fn a_returned_pointee_is_a_handle_for_a_scalar_and_refused_otherwise() {
         let r = Refuse(R::VolatileIndirectReturn);
-        let row = [Bind(F::VolatileHandle), r, r, r];
+        let row = [Bind(F::VolatileHandle), r, r, r, r];
         assert_row(
             CvPosition::ReturnPointee,
             Bind(F::Plain),
@@ -409,7 +446,7 @@ mod tests {
     #[test]
     fn a_volatile_returned_rvalue_referent_is_refused() {
         let r = Refuse(R::VolatileIndirectReturn);
-        let row = [Refuse(R::VolatileRValueReference), r, r, r];
+        let row = [Refuse(R::VolatileRValueReference), r, r, r, r];
         assert_row(
             CvPosition::ReturnRvalueReferent,
             Bind(F::Plain),
@@ -459,7 +496,8 @@ mod tests {
     #[test]
     fn a_volatile_data_member_is_accessed_in_cpp_unless_it_is_a_class() {
         let a = Bind(F::AccessedInCpp);
-        let row = [a, a, a, Refuse(R::VolatileMember)];
+        let m = Refuse(R::VolatileMember);
+        let row = [a, a, a, m, m];
         assert_row(
             CvPosition::DataMember,
             Bind(F::Plain),
@@ -511,7 +549,7 @@ mod tests {
     fn an_array_is_as_const_as_its_element() {
         let n = Bind(F::Native);
         let q = Bind(F::QualifiesArray);
-        assert_row(CvPosition::ArrayElement, Bind(F::Plain), q, [n; 4], [q; 4]);
+        assert_row(CvPosition::ArrayElement, Bind(F::Plain), q, [n; 5], [q; 5]);
     }
 
     #[test]
@@ -527,7 +565,7 @@ mod tests {
             n,
             r,
         );
-        let row = [r, n, r, n];
+        let row = [r, n, r, n, r];
         assert_row(
             CvPosition::ClosurePointee {
                 function_pointer: true,
