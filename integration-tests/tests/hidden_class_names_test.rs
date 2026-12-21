@@ -200,13 +200,14 @@ fn run_hidden_classes(
 
 /// Where C++ takes a type, the class-key: a parameter and receiver, a return
 /// constructed in place, template arguments. Where it takes a class name,
-/// the typedef: the subclass's base-specifier and mem-initializer.
+/// the typedef: the subclass's base-specifier and mem-initializer, and
+/// `offsetof`.
 const GLOBAL: &[&str] = &[
     "const class ::hc_Base& autocxx_gen_this",
     "::new (static_cast<void*>(arg1)) class ::hc_Base(::hc_make(arg0))",
     "::std::unique_ptr<class ::hc_Base>",
     "::autocxx_new_appropriately<struct ::hc_Pod>()",
-    "offsetof(struct ::hc_Pod, x)",
+    "offsetof(::hc_Pod_autocxx_unshadowed, x)",
     "class MySubCpp : public ::hc_Base_autocxx_unshadowed",
     ": ::hc_Base_autocxx_unshadowed(arg1), obs(",
 ];
@@ -219,7 +220,7 @@ const NAMESPACED: &[&str] = &[
     "::new (static_cast<void*>(arg1)) class ::hc_ns::hc_Base(::hc_ns::hc_make(arg0))",
     "::std::unique_ptr<class ::hc_ns::hc_Base>",
     "::autocxx_new_appropriately<struct ::hc_ns::hc_Pod>()",
-    "offsetof(struct ::hc_ns::hc_Pod, x)",
+    "offsetof(::hc_ns::hc_Pod_autocxx_unshadowed, x)",
     "class MySubCpp : public ::hc_ns::hc_Base_autocxx_unshadowed",
     ": ::hc_ns::hc_Base_autocxx_unshadowed(arg1), obs(",
 ];

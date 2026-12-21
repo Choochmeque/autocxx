@@ -1967,7 +1967,8 @@ impl<'a> CppCodeGenerator<'a> {
     /// clang with the compiler which builds the C++, which reads the header
     /// under its own options and ABI. A private member cannot be named here.
     fn field_offset_assertions(name: &CppName, assertion: &LayoutAssertion) -> String {
-        let cpp_name = name.cpp();
+        // MSVC resolves `offsetof(struct ::A, m)` to whatever hides `A`.
+        let cpp_name = name.render(Render::Cpp(NamePosition::ClassName));
         let written = name.written();
         let mut code = String::new();
         for field in assertion.fields.iter().filter(|field| field.is_public) {

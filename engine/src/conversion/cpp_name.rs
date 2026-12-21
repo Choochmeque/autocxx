@@ -36,7 +36,8 @@ pub enum NamePosition {
     /// Where C++ takes a class name and no class-key: a functional cast
     /// `A(x)`, a new-expression with a braced initializer (GCC rejects the
     /// class-key there), a base-specifier, a mem-initializer, and before
-    /// `::`. A hidden class is named by its typedef here.
+    /// `::`, and `offsetof`, where MSVC takes the class-key form for the
+    /// hiding declaration. A hidden class is named by its typedef here.
     ClassName,
 }
 
