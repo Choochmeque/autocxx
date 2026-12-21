@@ -34,12 +34,13 @@ use crate::{
         std_kinds::StdKind,
         type_helpers::{
             extract_pinned_mutable_reference_type, find_in_paths, is_pointer,
-            is_volatile_qualified, mentions_cpp_array, mentions_float128, mentions_long_double,
-            mentions_nullptr, mentions_volatile, mentions_written_arguments_differ, nullptr_target,
-            ptr_is_mut, strip_qualifier_markers, type_is_reference, unqualified_array_element_type,
-            unwrap_bitfield, unwrap_const, unwrap_data_member_pointer, unwrap_float128,
-            unwrap_function_pointer, unwrap_has_opaque, unwrap_long_double, unwrap_nullptr,
-            unwrap_reference, unwrap_std_array, unwrap_volatile, unwrap_written_arguments_differ,
+            is_volatile_qualified, is_volatile_through_aliases, mentions_cpp_array,
+            mentions_float128, mentions_long_double, mentions_nullptr, mentions_volatile,
+            mentions_written_arguments_differ, nullptr_target, ptr_is_mut, strip_qualifier_markers,
+            type_is_reference, unqualified_array_element_type, unwrap_bitfield, unwrap_const,
+            unwrap_data_member_pointer, unwrap_float128, unwrap_function_pointer,
+            unwrap_has_opaque, unwrap_long_double, unwrap_nullptr, unwrap_reference,
+            unwrap_std_array, unwrap_volatile, unwrap_written_arguments_differ,
         },
         ConvertErrorFromCpp,
     },
@@ -889,6 +890,21 @@ impl<'a> TypeConverter<'a> {
         self.alias_targets
             .get(&qn)
             .and_then(|target| self.destruction_blocked_by(target, found, seen, outermost))
+    }
+
+    /// Whether `ty`, as bindgen wrote it, is `volatile` in its own right or
+    /// names an alias whose target is.
+    pub(crate) fn is_volatile_through_aliases(&self, ty: &Type) -> bool {
+        is_volatile_through_aliases(ty, |tn| self.alias_targets.get(tn))
+    }
+
+    /// Whether a template argument of `typ`, as bindgen wrote it, is
+    /// `volatile`: written in it anywhere, or as an alias's target.
+    fn mentions_volatile_argument(&self, typ: &TypePath) -> bool {
+        mentions_volatile(&Type::Path(typ.clone()))
+            || direct_generic_args(typ)
+                .iter()
+                .any(|arg| self.is_volatile_through_aliases(arg))
     }
 
     /// Why `qn` may not be destroyed here, if it may not be: it holds by value
@@ -1931,7 +1947,7 @@ impl<'a> TypeConverter<'a> {
         // no volatile type to hand it as. Asked here, before the branches
         // below convert the arguments and peel the marker off.
         let generic_behavior = known_types().cxx_generic_behavior(&tn);
-        if generic_behavior != CxxGenericType::Not && mentions_volatile(&Type::Path(typ.clone())) {
+        if generic_behavior != CxxGenericType::Not && self.mentions_volatile_argument(&typ) {
             return Err(ConvertErrorFromCpp::VolatileTemplateArgument);
         }
         // A container's whole purpose is to give Rust something to reach the

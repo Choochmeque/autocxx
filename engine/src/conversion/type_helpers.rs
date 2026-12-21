@@ -230,6 +230,32 @@ pub fn nullptr_target<'a>(
     }
 }
 
+/// Whether C++ qualified `ty` itself `volatile`, written out or on the
+/// target of an alias naming it: `typedef volatile int vi;` puts the
+/// qualifier on what `vi` names, and only `alias_target` can say so.
+pub fn is_volatile_through_aliases<'a>(
+    mut ty: &'a Type,
+    alias_target: impl Fn(&QualifiedName) -> Option<&'a Type>,
+) -> bool {
+    let mut seen = HashSet::new();
+    loop {
+        if is_volatile_qualified(ty) {
+            return true;
+        }
+        let Type::Path(typ) = strip_const_markers(ty) else {
+            return false;
+        };
+        let tn = QualifiedName::from_type_path(typ);
+        let Some(target) = alias_target(&tn) else {
+            return false;
+        };
+        if !seen.insert(tn) {
+            return false;
+        }
+        ty = target;
+    }
+}
+
 /// If `ty` is an instantiation bindgen marked as written with arguments which
 /// are not its specialization's, return what it wraps. See
 /// [`crate::conversion::ConvertErrorFromCpp::WrittenArgumentsDiffer`].
@@ -604,5 +630,43 @@ pub fn is_pointer_like(ty: &Type) -> bool {
         Type::Ptr(_) => true,
         Type::Path(typ) => unwrap_function_pointer(typ).is_some(),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_volatile_through_aliases;
+    use crate::types::QualifiedName;
+    use indexmap::map::IndexMap as HashMap;
+    use syn::{parse_quote, Type};
+
+    #[test]
+    fn test_is_volatile_through_aliases() {
+        let name = |ty: &Type| match ty {
+            Type::Path(typ) => QualifiedName::from_type_path(typ),
+            _ => panic!("not a path"),
+        };
+        let aliases: HashMap<QualifiedName, Type> = [
+            (
+                parse_quote! { root::Vi },
+                parse_quote! { __bindgen_marker_Volatile<i32> },
+            ),
+            (parse_quote! { root::ViAgain }, parse_quote! { root::Vi }),
+            (parse_quote! { root::Plain }, parse_quote! { i32 }),
+            (parse_quote! { root::Loop }, parse_quote! { root::Loop }),
+        ]
+        .into_iter()
+        .map(|(alias, target): (Type, Type)| (name(&alias), target))
+        .collect();
+        let asked = |ty: Type| is_volatile_through_aliases(&ty, |tn| aliases.get(tn));
+        assert!(asked(parse_quote! { __bindgen_marker_Volatile<i32> }));
+        assert!(asked(parse_quote! { root::Vi }));
+        assert!(asked(parse_quote! { root::ViAgain }));
+        assert!(asked(
+            parse_quote! { __bindgen_marker_Const<root::ViAgain> }
+        ));
+        assert!(!asked(parse_quote! { root::Plain }));
+        assert!(!asked(parse_quote! { root::Loop }));
+        assert!(!asked(parse_quote! { *mut root::Vi }));
     }
 }
