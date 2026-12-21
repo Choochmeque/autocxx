@@ -189,11 +189,11 @@ fn test_using_declared_member_types_in_keyword_namespaces_and_reached_importers(
     );
 }
 
-/// A public using-declaration of a member type the base keeps protected is
-/// noted, as is one declared in a protected class. One the named base only
-/// inherits is noted too: autocxx does not repeat C++'s lookup through bases.
-/// One written in a protected section re-exports nothing, as the class's own
-/// protected member types are not generated.
+/// A public using-declaration of a member type the base keeps protected, or
+/// one declared in a protected class, makes it the importer's own. One the
+/// named base only inherits is noted: autocxx does not repeat C++'s lookup
+/// through bases. One written in a protected section re-exports nothing, as
+/// the class's own protected member types are not generated.
 #[test]
 fn test_using_declared_member_types_left_out_say_why() {
     let hdr = indoc! {"
@@ -230,27 +230,426 @@ fn test_using_declared_member_types_left_out_say_why() {
         hdr,
         quote! {
             assert_eq!(ffi::mt_P::new().within_unique_ptr().one(), 1);
+            let hidden: ffi::mt_P_hidden_type = 2u32;
+            let inner: ffi::mt_Host_Out_inner_type = hidden;
+            assert_eq!(inner, 2);
         },
         directives_from_lists(&["mt_P", "mt_Host::Out", "mt_I"], &[], None),
         None,
         Some(make_checks(vec![
             make_string_finder(vec![
-                "fn hidden_type (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-                "names a member type of mt_PBase which is protected or private there".to_string(),
-                "fn inner_type (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-                "names a member type of mt_Host::Inner which is protected or private there"
-                    .to_string(),
                 "fn value_type (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
                 "names a member of mt_IMid which is no member function autocxx binds".to_string(),
             ]),
             make_string_absence_finder(vec![
-                "mt_P_hidden_type".to_string(),
+                "fn hidden_type (_uhoh".to_string(),
+                "fn inner_type (_uhoh".to_string(),
+                "mt_PBase_hidden_type".to_string(),
+                "mt_Host_Inner_inner_type".to_string(),
                 "mt_P_open_type".to_string(),
-                "mt_Host_Out_inner_type".to_string(),
                 "mt_I_value_type".to_string(),
                 "fn open_type (_uhoh".to_string(),
             ]),
         ])),
+        None,
+    );
+}
+
+/// A public using-declaration makes a member type the base keeps protected
+/// public in the importer, which C++ code names `np_D::Nested`. Each kind of
+/// member type is generated as the importer's own, with what is declared in
+/// it, and the importer's methods take and return it. A protected class an
+/// exposed alias names beside it is generated under the alias's name.
+#[test]
+fn test_using_declared_non_public_member_types_bind_on_the_importer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class np_Base {
+        protected:
+            typedef uint32_t value_type;
+            using alias_type = int32_t;
+            struct Nested {
+                uint32_t n;
+                uint32_t get() const { return n + 10; }
+                struct Deep { uint32_t d; };
+            };
+            enum Plain { P1, P2 };
+            enum class Scoped : uint32_t { S1, S2 };
+            struct Impl {
+                uint32_t get() const { return 7; }
+            };
+            using Handle = Impl;
+        };
+        class np_D : public np_Base {
+        public:
+            using np_Base::Handle;
+            using np_Base::value_type;
+            using np_Base::alias_type;
+            using np_Base::Nested;
+            using np_Base::Plain;
+            using np_Base::Scoped;
+            value_type twice(value_type v) const { return v * 2; }
+            alias_type negate(alias_type v) const { return -v; }
+            Nested make(uint32_t n) const {
+                Nested made;
+                made.n = n;
+                return made;
+            }
+            uint32_t read(const Nested& nested) const { return nested.get(); }
+            Nested::Deep deep() const {
+                Nested::Deep made;
+                made.d = 7;
+                return made;
+            }
+            uint32_t read_deep(const Nested::Deep& deep) const { return deep.d; }
+            Plain plain() const { return P2; }
+            Scoped scoped() const { return Scoped::S2; }
+            bool is_s2(Scoped s) const { return s == Scoped::S2; }
+            Handle handle() const { return Handle(); }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::np_D::new().within_unique_ptr();
+            let v: ffi::np_D_value_type = 21u32;
+            assert_eq!(d.twice(autocxx::c_uint(v)), autocxx::c_uint(42));
+            let a: ffi::np_D_alias_type = 5i32;
+            assert_eq!(d.negate(autocxx::c_int(a)), autocxx::c_int(-5));
+            let n = d.make(4).within_unique_ptr();
+            assert_eq!(n.get(), 14);
+            assert_eq!(d.read(&n), 14);
+            let deep: cxx::UniquePtr<ffi::np_D_Nested_Deep> = d.deep().within_unique_ptr();
+            assert_eq!(d.read_deep(&deep), 7);
+            assert!(d.plain() == ffi::np_D_Plain::P2);
+            assert!(d.scoped() == ffi::np_D_Scoped::S2);
+            assert!(d.is_s2(ffi::np_D_Scoped::S2));
+            let handle: cxx::UniquePtr<ffi::np_D_Handle> = d.handle().within_unique_ptr();
+            assert_eq!(handle.get(), 7);
+        },
+        directives_from_lists(&["np_D"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "np_Base_".to_string(),
+            "Re-exports".to_string(),
+            "BindingGenerationFailure".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// The importer may be in another namespace than the base, one named after a
+/// Rust keyword included, nested in a class or derived privately. A chain
+/// reaches the type through a protected using-declaration and a public one.
+/// A second class exposing a type the first took re-exports the first's.
+#[test]
+fn test_using_declared_non_public_member_types_in_namespaces_chains_and_nested_importers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace np_a {
+            class Base {
+            protected:
+                struct Inner {
+                    uint32_t v;
+                    uint32_t get() const { return v + 1; }
+                };
+                typedef uint32_t count_type;
+                enum class Mode : uint8_t { Off, On };
+            };
+        }
+        namespace np_b {
+            class D : private np_a::Base {
+            public:
+                D() {}
+                using np_a::Base::Inner;
+                Inner make() const {
+                    Inner made;
+                    made.v = 5;
+                    return made;
+                }
+            };
+            struct Outer {
+                class In : public np_a::Base {
+                public:
+                    using np_a::Base::Mode;
+                    Mode on() const { return Mode::On; }
+                };
+            };
+            class Mid : public np_a::Base {
+            protected:
+                using np_a::Base::count_type;
+            };
+            class Last : public Mid {
+            public:
+                using Mid::count_type;
+                uint32_t twice(uint32_t v) const { return v * 2; }
+            };
+            class Second : public np_a::Base {
+            public:
+                using np_a::Base::Inner;
+                uint32_t read(const Inner& inner) const { return inner.get(); }
+            };
+        }
+        namespace type {
+            class KBase {
+            protected:
+                struct Pair { int32_t a; int32_t b; };
+            };
+            class K : public KBase {
+            public:
+                using KBase::Pair;
+                int32_t sum(const Pair& p) const { return p.a + p.b; }
+                Pair make() const {
+                    Pair made;
+                    made.a = 2;
+                    made.b = 3;
+                    return made;
+                }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::np_b::D::new().within_unique_ptr();
+            let inner: cxx::UniquePtr<ffi::np_b::D_Inner> = d.make().within_unique_ptr();
+            assert_eq!(inner.get(), 6);
+            let second = ffi::np_b::Second::new().within_unique_ptr();
+            let same: &ffi::np_b::Second_Inner = &inner;
+            assert_eq!(second.read(same), 6);
+            let i = ffi::np_b::Outer_In::new().within_unique_ptr();
+            assert!(i.on() == ffi::np_b::Outer_In_Mode::On);
+            let last = ffi::np_b::Last::new().within_unique_ptr();
+            let c: ffi::np_b::Last_count_type = 4u32;
+            assert_eq!(last.twice(c), 8);
+            let k = ffi::type_::K::new().within_unique_ptr();
+            let pair: cxx::UniquePtr<ffi::type_::K_Pair> = k.make().within_unique_ptr();
+            assert_eq!(k.sum(&pair), 5);
+        },
+        directives_from_lists(
+            &[
+                "np_b::D",
+                "np_b::Outer::In",
+                "np_b::Last",
+                "np_b::Second",
+                "type_::K",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "Base_".to_string(),
+            "Mid_count_type".to_string(),
+            "BindingGenerationFailure".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A type the first class exposing it owns is generated for a second one
+/// requested alone. A class inside a moved type keeps finding what its own
+/// using-declarations name, which clang spells through the base.
+#[test]
+fn test_using_declared_non_public_member_types_reach_unrequested_owners_and_inner_usings() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class np_OBase {
+        protected:
+            struct T {
+                uint32_t x;
+                uint32_t get() const { return x + 2; }
+            };
+            struct Inner {
+                struct A { typedef uint32_t value_type; };
+                struct D : A {
+                    using A::value_type;
+                    uint32_t nine() const { return 9; }
+                };
+            };
+        };
+        class np_First : public np_OBase {
+        public:
+            using np_OBase::T;
+        };
+        class np_Second : public np_OBase {
+        public:
+            using np_OBase::T;
+            T make() const {
+                T made;
+                made.x = 1;
+                return made;
+            }
+        };
+        class np_Derived : public np_OBase {
+        public:
+            using np_OBase::Inner;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let second = ffi::np_Second::new().within_unique_ptr();
+            let t: cxx::UniquePtr<ffi::np_Second_T> = second.make().within_unique_ptr();
+            assert_eq!(t.get(), 3);
+            let d = ffi::np_Derived_Inner_D::new().within_unique_ptr();
+            let v: ffi::np_Derived_Inner_D_value_type = d.nine();
+            assert_eq!(v, 9);
+        },
+        directives_from_lists(&["np_Second", "np_Derived::Inner::D"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "np_OBase_".to_string(),
+            "BindingGenerationFailure".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A class re-exports a type another class it does not request owns, though
+/// none of its methods names the type.
+#[test]
+fn test_using_declared_non_public_member_type_reached_through_a_class_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class np_RBase {
+        protected:
+            struct T { uint32_t x; };
+        };
+        class np_ROwner : public np_RBase {
+        public:
+            using np_RBase::T;
+        };
+        class np_RAlone : public np_RBase {
+        public:
+            using np_RBase::T;
+            uint32_t one() const { return 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let t = ffi::np_RAlone_T::new().within_unique_ptr();
+            let owned: Option<&ffi::np_ROwner_T> = t.as_ref();
+            assert!(owned.is_some());
+            assert_eq!(ffi::np_RAlone::new().within_unique_ptr().one(), 1);
+        },
+        directives_from_lists(&["np_RAlone"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "np_RBase_".to_string(),
+            "BindingGenerationFailure".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A member type written with a protected class code outside cannot name
+/// through it, as a `const` alias of one or an alias of a class nested in a
+/// protected one, is left out with a note.
+#[test]
+fn test_using_declared_non_public_member_types_left_out_where_no_outside_name_reaches_them() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class nq_Base {
+        protected:
+            struct Impl {
+                uint32_t value = 0;
+                void bump() { ++value; }
+            };
+            using Handle = const Impl;
+            using Volatile = volatile Impl;
+            struct In { struct X { uint32_t x; }; };
+            using Pick = In::X;
+            using Pointer = Impl*;
+        };
+        class nq_D : public nq_Base {
+        public:
+            using nq_Base::Handle;
+            using nq_Base::Volatile;
+            using nq_Base::Pick;
+            using nq_Base::Pointer;
+            uint32_t one() const { return 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::nq_D::new().within_unique_ptr().one(), 1);
+        },
+        directives_from_lists(&["nq_D"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "fn Handle (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "fn Volatile (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "fn Pick (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "fn Pointer (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "names a member type of nq_Base which is protected or private there".to_string(),
+            ]),
+            make_string_absence_finder(vec![
+                "nq_D_Handle".to_string(),
+                "nq_D_Volatile".to_string(),
+                "nq_D_Pick".to_string(),
+                "nq_D_Pointer".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// A using-declaration inside a type moved out of an anonymous namespace
+/// still finds the type it names. A class in a header deriving from a class
+/// in an anonymous namespace is what GCC's `-Wsubobject-linkage` is about, so
+/// it is off for that class.
+#[test]
+fn test_using_declared_non_public_member_types_moved_out_of_an_anonymous_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace nq_n {
+        namespace {
+        class Base {
+        protected:
+            struct Inner {
+                struct A { typedef uint32_t value_type; };
+                struct D : A {
+                    using A::value_type;
+                    uint32_t nine() const { return 9; }
+                };
+            };
+        };
+        }
+        }
+        #if defined(__GNUC__) && !defined(__clang__)
+        #pragma GCC diagnostic push
+        #pragma GCC diagnostic ignored \"-Wsubobject-linkage\"
+        #endif
+        class nq_Exposed : public nq_n::Base {
+        public:
+            using Base::Inner;
+        };
+        #if defined(__GNUC__) && !defined(__clang__)
+        #pragma GCC diagnostic pop
+        #endif
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::nq_Exposed_Inner_D::new().within_unique_ptr();
+            let v: ffi::nq_Exposed_Inner_D_value_type = d.nine();
+            assert_eq!(v, 9);
+        },
+        directives_from_lists(&["nq_Exposed::Inner::D"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "BindingGenerationFailure".to_string(),
+        ])])),
         None,
     );
 }
