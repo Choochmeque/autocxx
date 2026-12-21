@@ -509,6 +509,9 @@ impl<'a> BridgeConverter<'a> {
                 // too.
                 let analyzed_apis = filter_apis_by_ignored_dependents(analyzed_apis);
                 Self::dump_apis("removing ignored dependents", &analyzed_apis);
+                // After dependents go, which leaves a note on a protected
+                // method refused for its signature already.
+                let analyzed_apis = access::note_protected_methods(analyzed_apis);
                 // After dependents go: what looks through such an alias to its
                 // target stays bound.
                 let analyzed_apis = access::refuse_unreachable_aliases(

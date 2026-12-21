@@ -398,12 +398,14 @@ pub struct StaticDataMember {
     pub(crate) is_thread_local: bool,
 }
 
-/// A public static data member of a class template, which bindgen generates
-/// nothing for.
+/// A static data member of a class template, which bindgen generates nothing
+/// for.
 #[derive(Debug, Clone)]
 pub struct TemplateStaticDataMember {
     /// The member's name as C++ spells it, without its class.
     pub(crate) cpp_name: String,
+    /// Whether C++ declared the member `public`.
+    pub(crate) is_public: bool,
     /// Whether C++ declared the member's own type `const`.
     pub(crate) is_const: bool,
     /// Whether C++ declared the member `thread_local`.
@@ -418,6 +420,7 @@ pub struct TemplateStaticDataMember {
 struct ReportedTemplateStaticDataMember {
     id: DiscoveredItemId,
     cpp_name: String,
+    is_public: bool,
     is_const: bool,
     ty: Option<syn::Type>,
 }
@@ -1002,6 +1005,7 @@ impl UnindexedParseCallbackResults {
                     .iter()
                     .map(|member| TemplateStaticDataMember {
                         cpp_name: member.cpp_name.clone(),
+                        is_public: member.is_public,
                         is_const: member.is_const,
                         is_thread_local: self.is_thread_local(member.id),
                         ty: member.ty.clone(),
@@ -1670,8 +1674,8 @@ impl ParseCallbackResults {
         })
     }
 
-    /// The public static data members bindgen reported for a class template.
-    /// Empty for anything which is not one.
+    /// The static data members bindgen reported for a class template, of every
+    /// access. Empty for anything which is not one.
     pub(crate) fn template_static_data_members(
         &self,
         template: &QualifiedName,
@@ -2469,10 +2473,6 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         class: DiscoveredItemId,
         member: TemplateStaticDataMemberInfo<'_>,
     ) {
-        // As a data member which is not public gets no accessor.
-        if !member.is_public {
-            return;
-        }
         self.results
             .borrow_mut()
             .template_static_data_members
@@ -2481,6 +2481,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .push(ReportedTemplateStaticDataMember {
                 id: member.id,
                 cpp_name: member.cpp_name.to_string(),
+                is_public: member.is_public,
                 is_const: member.is_const,
                 // bindgen's own rendering of a type; one which does not parse
                 // is one autocxx cannot write out, as one which differs

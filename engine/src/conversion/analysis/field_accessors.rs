@@ -15,6 +15,7 @@ use syn::{parse_quote, Field, Type};
 
 use crate::{
     conversion::{
+        access::pass_over_non_public_data_member,
         api::{
             Api, ApiName, FuncToConvert, FunctionFacts, NestedCppNames, Provenance, StructDetails,
             TypeKind,
@@ -185,10 +186,14 @@ fn accessor_for(
     facts: &AccessorFacts,
     names: &mut NameIndex,
 ) -> Option<(Api<PodPhase>, Option<Api<PodPhase>>)> {
-    if !member.is_public || member.is_bitfield {
+    let (name, cpp_name) = member.name.as_ref().zip(member.cpp_name.as_ref())?;
+    if !member.is_public {
+        pass_over_non_public_data_member(self_ty, cpp_name);
         return None;
     }
-    let (name, cpp_name) = member.name.as_ref().zip(member.cpp_name.as_ref())?;
+    if member.is_bitfield {
+        return None;
+    }
     // bindgen reports every member C++ laid out, including ones it generates
     // no field for - an opaque type keeps its members' facts and shows a blob.
     // No field means no type to write, so there is no accessor to be had.
@@ -423,7 +428,7 @@ pub fn has_member(
             || parse_callback_results
                 .template_static_data_members(&current)
                 .iter()
-                .any(|member| member.cpp_name == name)
+                .any(|member| member.is_public && member.cpp_name == name)
         {
             return true;
         }
