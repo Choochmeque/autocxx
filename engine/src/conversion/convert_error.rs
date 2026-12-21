@@ -259,10 +259,12 @@ pub enum ConvertErrorFromCpp {
     DidNotGenerateAnythingUnderKeywordName(String, String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated: a using-declaration brings that name into its namespace from {1}, and nothing was generated for that.")]
     DidNotGenerateUsingDeclared(String, String),
-    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated: '{0}' is an enumerator a using-enum-declaration brings into its namespace from '{1}', which declares nothing autocxx generates. Generate '{1}' instead and use the enumerator through it.")]
+    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated: '{0}' is an enumerator a using-enum-declaration brings into its namespace from '{1}', and nothing was generated for that.")]
     DidNotGenerateUsingEnumerator(String, String),
-    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. Nothing of that name is declared in its namespace itself, which has a using-directive: that makes another namespace's names visible there and declares nothing autocxx generates. If the name is declared in the nominated namespace, name it there instead: {1}.")]
+    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated: lookup of that name in its namespace, which has a using-directive, finds nothing autocxx generated. Where the name is declared in a nominated namespace, that is {1}.")]
     DidNotGenerateThroughUsingDirective(String, String),
+    #[error("The 'generate' or 'generate_pod' directive for '{0}' finds {1} through the using-directives in its namespace, which C++ does not let that name be used for. Name the one meant where it is declared instead.")]
+    AmbiguousThroughUsing(String, String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any usable code being generated, because autocxx couldn't generate bindings for it: {1}")]
     DidNotGenerateAnythingUsable(String, Box<Self>),
     #[error("exception!(\"{0}\") names nothing autocxx found. Name the class or enum as C++ spells it, with its namespaces and any enclosing classes, as in exception!(\"ns::Outer::Error\").")]

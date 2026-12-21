@@ -319,7 +319,7 @@ impl ByValueChecker {
                     .or_else(|| {
                         parse_callback_results
                             .usings()
-                            .declared_targets(ty)?
+                            .generated_through_using(ty)?
                             .iter()
                             .find_map(|target| names_by_spelling.get(target))
                     })

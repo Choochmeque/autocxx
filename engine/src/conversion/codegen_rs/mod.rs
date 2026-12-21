@@ -4859,21 +4859,39 @@ impl<'a> RsCodeGenerator<'a> {
             .iter()
             .filter(|reexport| {
                 reexported.contains(&reexport.target)
-                    && (reexport.kind != NameKind::Type || emitted.contains(&reexport.target))
+                    && ((reexport.kind != NameKind::Type && reexport.enumerator.is_none())
+                        || emitted.contains(&reexport.target))
             })
             .map(|reexport| {
-                let segs = find_output_mod_root(&reexport.namespace)
-                    .chain(reexport.target.segment_iter().map(make_ident));
+                let segs: Vec<_> = find_output_mod_root(&reexport.namespace)
+                    .chain(reexport.target.segment_iter().map(make_ident))
+                    .collect();
                 let name = make_ident(&reexport.name);
-                let doc = format!(
-                    "Re-exports `{}`, which a using-declaration in `{}` makes visible.",
-                    reexport.target,
-                    reexport.namespace.to_cpp_path()
-                );
-                let item = Item::Use(parse_quote! {
-                    #[doc = #doc]
-                    pub use #(#segs)::* as #name;
-                });
+                let namespace = reexport.namespace.to_cpp_path();
+                let item = match &reexport.enumerator {
+                    Some(enumerator) => {
+                        let doc = format!(
+                            "The enumerator `{enumerator}` of `{}`, which a `using` in `{namespace}` \
+                             makes visible.",
+                            reexport.target
+                        );
+                        let enumerator = make_ident(enumerator);
+                        Item::Const(parse_quote! {
+                            #[doc = #doc]
+                            pub const #name: #(#segs)::* = #(#segs)::*::#enumerator;
+                        })
+                    }
+                    None => {
+                        let doc = format!(
+                            "Re-exports `{}`, which a `using` in `{namespace}` makes visible.",
+                            reexport.target
+                        );
+                        Item::Use(parse_quote! {
+                            #[doc = #doc]
+                            pub use #(#segs)::* as #name;
+                        })
+                    }
+                };
                 (
                     QualifiedName::new(&reexport.namespace, name),
                     RsCodegenResult {

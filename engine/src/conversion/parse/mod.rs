@@ -27,7 +27,7 @@ pub use function_signatures::{
 };
 pub use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
 pub use opaque_constants::OpaqueTypedConstants;
-pub(crate) use parse_bindgen::{bindgen_spelling, flattened_name_note};
+pub(crate) use parse_bindgen::{bindgen_spelling, flattened_name_note, unescaped_keyword};
 pub use parse_bindgen::{escaped_variable_spelling, ParseBindgen, ParsedItems};
 pub use ref_qualifier::CppRefQualifier;
 pub use shadowed_types::find_shadowed_types;
