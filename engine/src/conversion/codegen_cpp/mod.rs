@@ -655,7 +655,7 @@ fn size_helpers(namespace: &str) -> String {
         format!("namespace {namespace} {{"),
         "template <typename S> ::std::size_t clamp(S size, ::std::true_type) noexcept { return static_cast<::std::size_t>(size); }".to_string(),
         "template <typename S> ::std::size_t clamp(S size, ::std::false_type) noexcept { return size > static_cast<S>((::std::numeric_limits<::std::size_t>::max)()) ? (::std::numeric_limits<::std::size_t>::max)() : static_cast<::std::size_t>(size); }".to_string(),
-        format!("template <typename S> ::std::size_t to_size_t(S size) noexcept {{ return {namespace}::clamp(size, ::std::integral_constant<bool, sizeof(S) <= sizeof(::std::size_t)>()); }}"),
+        format!("template <typename S> ::std::size_t to_size_t(S size) noexcept {{ return ::{namespace}::clamp(size, ::std::integral_constant<bool, sizeof(S) <= sizeof(::std::size_t)>()); }}"),
         "}".to_string(),
     ]
     .join("\n")
@@ -1257,13 +1257,13 @@ impl<'a> CppCodeGenerator<'a> {
                         "::std::size_t",
                         Some(&looked),
                         format!("return {helpers}::to_size_t(container.erase(key));"),
-                        format!("return {name}(container, {});", from_bytes("key_type")),
+                        format!("return ::{name}(container, {});", from_bytes("key_type")),
                     ),
                     Mutator::Erase => (
                         "bool",
                         Some(&looked),
                         "return container.erase(key) != 0;".to_string(),
-                        format!("return {name}(container, {});", from_bytes("key_type")),
+                        format!("return ::{name}(container, {});", from_bytes("key_type")),
                     ),
                     Mutator::Clear => ("void", None, "container.clear();".to_string(), String::new()),
                     Mutator::PushBack | Mutator::PushFront => {
