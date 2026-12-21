@@ -58510,6 +58510,41 @@ fn test_vectors_of_global_types_named_like_cxx_vector_elements() {
     );
 }
 
+/// The stand-ins of the prelude and the inner types they declare are autocxx's
+/// own, so `generate_all!` binds none of them and notes none of them.
+#[test]
+fn test_generate_all_binds_nothing_of_the_prelude() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline uint32_t pl_take(uint32_t a) { return a; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::pl_take(3), 3);
+    };
+    let stand_ins = ["string", "string_view"];
+    let inner_types = ["value_type", "size_type", "difference_type"];
+    let leaked = stand_ins
+        .iter()
+        .flat_map(|stand_in| {
+            inner_types.iter().flat_map(move |inner| {
+                [
+                    format!("pub struct {stand_in}_{inner} ;"),
+                    format!("pub use bindgen :: root :: {stand_in}_{inner} ;"),
+                ]
+            })
+        })
+        .collect();
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! { generate_all!() },
+        None,
+        Some(make_checks(vec![make_string_absence_finder(leaked)])),
+        None,
+    );
+}
+
 /// The other side of that rule: a global type whose name matches an entry in
 /// autocxx's type database which bindgen substitutes nothing for is the user's
 /// own type and binds like any other.
