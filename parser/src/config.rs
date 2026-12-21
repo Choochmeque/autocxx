@@ -1488,12 +1488,6 @@ impl IncludeCppConfig {
             .collect()
     }
 
-    /// Forget which requests matched.
-    ///
-    /// Called as a conversion begins, because `IncludeCppEngine::generate` may
-    /// be called again after one has failed part way through: what an
-    /// abandoned attempt matched is not evidence about this one, whose headers
-    /// or clang arguments may differ.
     /// Put on the allowlist the declarations, by C++ name, which `generate!`
     /// directives reach through namespace-scope using-declarations, replacing
     /// those of an earlier conversion. Each is generated without being
@@ -1502,6 +1496,12 @@ impl IncludeCppConfig {
         self.reached_through_using.0 = cpp_names;
     }
 
+    /// Forget which requests matched.
+    ///
+    /// Called as a conversion begins, because `IncludeCppEngine::generate` may
+    /// be called again after one has failed part way through: what an
+    /// abandoned attempt matched is not evidence about this one, whose headers
+    /// or clang arguments may differ.
     pub fn clear_directive_matches(&self) {
         for (_, list) in self.name_matching_directives() {
             list.clear_matches();
