@@ -1,0 +1,872 @@
+Subject: Allowlist what qualified lookup finds through any namespace-scope using
+
+`--allowlist-through-namespace-scope-using NAME` allowlisted what the
+using-declarations which make `NAME` visible name. A using-directive and a
+using-enum-declaration make names visible too: given
+`namespace d { using namespace a; }`, C++ code names `a::T` as `d::T`, and
+given `namespace e { using enum a::E; }`, it names the enumerator `a::E::One`
+as `e::One`.
+
+The option now allowlists what qualified lookup of `NAME` finds through any
+`using` written at namespace scope. Lookup of `n::x` finds what `n` and its
+inline namespaces declare as `x`, a using-declaration or a
+using-enum-declaration there counting as declaring it, and so does an
+unscoped enumeration's enumerator. Only where that is nothing does it go on
+into each namespace a using-directive there nominates, an unnamed namespace
+included through its implicit one, and on from there the same way, a
+namespace reached twice being looked in once. A namespace declared as `x`
+stops lookup and is nothing to allowlist. Namespaces are told apart by USR,
+so an inline namespace nominated by name is the one lookup searches. A
+declaration whose own name is `NAME` is found by that name already and is
+left out. An enumerator is allowlisted through its enumeration. In one
+namespace a function, a variable or an enumerator hides a class, an
+enumeration or a typedef of its name, as C++ has it; what several namespaces
+contribute is kept apart. A namespace written with its inline namespaces
+names the same namespace as one without them.
+
+A using-enum-declaration's enumeration is now looked up through other
+`using`s as well: a name a using-declaration declares stands for what it
+names, and a name in a namespace with a using-directive is looked for in the
+namespace it nominates too. A using-enum-declaration is no longer taken for
+an enumeration of the name it writes, which made `using enum E;` written
+unqualified find itself.
+
+What lookup finds is reported through the new
+`ParseCallbacks::denote_found_through_namespace_scope_using`, once for each
+name it finds anything for: the fully qualified C++ name of each declaration
+found, with an enumerator of a named enumeration given apart as its
+enumeration and its own name, and whether those are more than one entity not
+all of them functions, which C++ does not let `NAME` be used for; a
+namespace counts among those. Two declarations of one entity count once, a
+type and a typedef of it among them, but a typedef of the type with a
+qualifier is another type. A
+consumer which asked for `NAME` learns which declarations stand behind it. The walk that
+reports every namespace-scope `using` is split out of
+`report_namespace_scope_using`, keeping each `using`'s cursor, so that both
+read the same list; the walk patch 144 added is replaced by this lookup.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1022,6 +1022,18 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// reported.
+     fn denote_namespace_scope_using(&self, _using: NamespaceScopeUsingInfo<'_>) {}
+ 
++    /// Report what qualified lookup of a name
++    /// [`crate::Builder::allowlist_through_namespace_scope_using`] gives
++    /// finds through a `using` written at namespace scope, which is what that
++    /// allowlists.
++    ///
++    /// Called once for each such name it finds anything for.
++    fn denote_found_through_namespace_scope_using(
++        &self,
++        _found: FoundThroughNamespaceScopeUsingInfo<'_>,
++    ) {
++    }
++
+     /// Report one explicit or partial specialization of `std::hash`,
+     /// `std::less` or `std::equal_to`.
+     ///
+@@ -2353,6 +2365,27 @@ pub enum OverloadSetMemberKind {
+     UsingDeclaration,
+ }
+ 
++/// What [`ParseCallbacks::denote_found_through_namespace_scope_using`]
++/// reports about one name.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct FoundThroughNamespaceScopeUsingInfo<'a> {
++    /// The name looked up, fully qualified, as it was given.
++    pub name: &'a str,
++
++    /// The fully qualified C++ name of each declaration found other than an
++    /// enumerator of a named enumeration, without a leading `::`.
++    pub declarations: &'a [String],
++
++    /// Each enumerator of a named enumeration found: the fully qualified C++
++    /// name of its enumeration, without a leading `::`, and its own name.
++    pub enumerators: &'a [(String, String)],
++
++    /// Whether what is found is more than one entity, not all of them
++    /// functions: C++ does not let the name be used then.
++    pub ambiguous: bool,
++}
++
+ /// What [`ParseCallbacks::denote_namespace_scope_using`] reports about one
+ /// `using` written at namespace scope.
+ #[derive(Debug, Clone, Copy)]
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -9087,9 +9087,35 @@ pub(crate) mod utils {
+     /// enters namespaces and linkage specifications only, as
+     /// `report_namespace_scope_overload_set_members` does.
+     pub(super) fn report_namespace_scope_using(ctx: &BindgenContext) {
+-        use crate::callbacks::{
+-            NamespaceScopeUsingInfo, NamespaceScopeUsingKind,
+-        };
++        use crate::callbacks::NamespaceScopeUsingInfo;
++
++        for (namespaces, kind, names, targets, _) in &namespace_scope_usings(ctx) {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_namespace_scope_using(NamespaceScopeUsingInfo {
++                    namespaces,
++                    kind: *kind,
++                    names,
++                    targets,
++                });
++            });
++        }
++    }
++
++    /// One `using` written at namespace scope, as
++    /// [`report_namespace_scope_using`] reports it: the namespaces it is
++    /// written in, its kind, the names it makes visible and the qualified
++    /// names of what it names, and the `using` itself.
++    type NamespaceScopeUsing = (
++        Vec<EnclosingNamespace>,
++        crate::callbacks::NamespaceScopeUsingKind,
++        Vec<String>,
++        Vec<String>,
++        Cursor,
++    );
++
++    /// Every `using` written at namespace scope, in the order written.
++    fn namespace_scope_usings(ctx: &BindgenContext) -> Vec<NamespaceScopeUsing> {
++        use crate::callbacks::NamespaceScopeUsingKind;
+         use clang_sys::*;
+ 
+         let tu = ctx.translation_unit().cursor();
+@@ -9139,7 +9165,7 @@ pub(crate) mod utils {
+                 .fallible_semantic_parent()
+                 .and_then(|parent| enclosing_namespaces(parent, tu))
+             {
+-                reports.push((namespaces, kind, names, targets));
++                reports.push((namespaces, kind, names, targets, cursor));
+             }
+             CXChildVisit_Continue
+         });
+@@ -9153,7 +9179,67 @@ pub(crate) mod utils {
+             .any(|report| report.1 == NamespaceScopeUsingKind::Enum)
+         {
+             let enumerations = enumerations(tu);
+-            for (namespaces, kind, names, targets) in &mut reports {
++            let named_path = |namespaces: &[EnclosingNamespace]| {
++                namespaces
++                    .iter()
++                    .filter_map(|namespace| namespace.name.as_deref())
++                    .collect::<Vec<_>>()
++                    .join("::")
++            };
++            let qualify = |scope: &str, name: &str| {
++                if scope.is_empty() {
++                    name.to_owned()
++                } else {
++                    [scope, name].join("::")
++                }
++            };
++            // What other `using`s make visible, which the name written may
++            // be: a using-declaration by the name it declares, and the
++            // namespaces using-directives nominate by the namespace they
++            // are written in.
++            let mut declared: crate::HashMap<String, Vec<String>> =
++                Default::default();
++            let mut nominated: crate::HashMap<String, Vec<String>> =
++                Default::default();
++            for (namespaces, kind, names, targets, _) in &reports {
++                let scope = named_path(namespaces);
++                match kind {
++                    NamespaceScopeUsingKind::Declaration => {
++                        for name in names {
++                            declared
++                                .entry(qualify(&scope, name))
++                                .or_default()
++                                .extend(targets.iter().cloned());
++                        }
++                    }
++                    NamespaceScopeUsingKind::Directive => {
++                        nominated.entry(scope).or_default().extend(targets.iter().cloned());
++                    }
++                    NamespaceScopeUsingKind::Enum => {}
++                }
++            }
++            let resolve = |candidate: String| {
++                let mut pending = vec![candidate];
++                let mut seen = HashSet::default();
++                while let Some(name) = pending.pop() {
++                    if !seen.insert(name.clone()) {
++                        continue;
++                    }
++                    if let Some(found) = enumerations.get(&name) {
++                        return Some(found);
++                    }
++                    if let Some(targets) = declared.get(&name) {
++                        pending.extend(targets.iter().cloned());
++                        continue;
++                    }
++                    let (scope, last) = name.rsplit_once("::").unwrap_or(("", &name));
++                    for namespace in nominated.get(scope).into_iter().flatten() {
++                        pending.push(qualify(namespace, last));
++                    }
++                }
++                None
++            };
++            for (namespaces, kind, names, targets, _) in &mut reports {
+                 if *kind != NamespaceScopeUsingKind::Enum {
+                     continue;
+                 }
+@@ -9180,7 +9266,7 @@ pub(crate) mod utils {
+                         .chain(std::iter::once(looked_up))
+                         .collect::<Vec<_>>()
+                         .join("::");
+-                    enumerations.get(&candidate)
++                    resolve(candidate)
+                 });
+                 match found {
+                     Some(Some((enumeration, enumerators))) => {
+@@ -9191,83 +9277,481 @@ pub(crate) mod utils {
+                 }
+             }
+         }
+-        for (namespaces, kind, names, targets) in &reports {
+-            ctx.options().for_each_callback(|cb| {
+-                cb.denote_namespace_scope_using(NamespaceScopeUsingInfo {
+-                    namespaces,
+-                    kind: *kind,
+-                    names,
+-                    targets,
+-                });
+-            });
++        reports
++    }
++
++    /// What qualified lookup of one name finds through a `using` written at
++    /// namespace scope.
++    #[derive(Debug, Default)]
++    pub(crate) struct ThroughUsing {
++        /// The name looked up, fully qualified.
++        pub(crate) name: String,
++        /// The fully qualified C++ name of each declaration found other than
++        /// an enumerator of a named enumeration.
++        pub(crate) found: Vec<String>,
++        /// Each enumerator of a named enumeration found: the enumeration's
++        /// fully qualified C++ name and the enumerator's own name.
++        pub(crate) enumerators: Vec<(String, String)>,
++        /// Whether what is found is more than one entity, not all of them
++        /// functions, which C++ does not let the name be used for.
++        pub(crate) ambiguous: bool,
++        /// The paths for allowlisting of what is found, an enumerator's
++        /// being its enumeration's.
++        pub(crate) paths: Vec<String>,
++        /// The mangled names of the functions found.
++        pub(crate) manglings: Vec<String>,
++    }
++
++    /// One declaration lookup finds.
++    struct Found {
++        /// Its fully qualified C++ name.
++        name: String,
++        /// The fully qualified C++ name of its enumeration, for an enumerator
++        /// of a named one.
++        enumeration: Option<String>,
++        /// Its path for allowlisting, an enumerator's being its
++        /// enumeration's.
++        path: String,
++        mangling: Option<String>,
++        kind: FoundKind,
++        /// The same for each declaration of one entity: a type's, a
++        /// typedef's included, is the type with its qualifiers.
++        entity: String,
++    }
++
++    /// What lookup tells declarations of one name in one scope apart by.
++    #[derive(Clone, Copy, PartialEq, Eq)]
++    enum FoundKind {
++        Function,
++        /// A class, an enumeration or a typedef, which a function, a variable
++        /// or an enumerator of the name in the same scope hides.
++        Type,
++        /// Found, as C++ finds it, and nothing to generate.
++        Namespace,
++        Other,
++    }
++
++    /// What lookup in one namespace sees, the namespace keyed by its USR and
++    /// the global namespace by an empty one.
++    #[derive(Default)]
++    struct LookupScope {
++        /// What it declares itself, by name, with what bindgen can generate
++        /// of each: a namespace stops lookup and is nothing.
++        declared: crate::HashMap<String, Vec<Found>>,
++        /// Its inline namespaces, whose members lookup in it finds as its own.
++        inline: Vec<String>,
++        /// The namespaces its using-directives nominate, and its unnamed
++        /// namespaces, which have an implicit one.
++        nominated: Vec<String>,
++    }
++
++    /// The key of the namespace `cursor` is declared in, the empty one for
++    /// the global namespace; `None` where it is not declared in a namespace.
++    fn lookup_scope_key(cursor: &Cursor, tu: Cursor) -> Option<String> {
++        use clang_sys::*;
++
++        let mut scope = cursor.fallible_semantic_parent()?;
++        loop {
++            if scope == tu {
++                return Some(String::new());
++            }
++            match scope.kind() {
++                CXCursor_LinkageSpec | CXCursor_UnexposedDecl => {}
++                CXCursor_Namespace => return scope.usr(),
++                _ => return None,
++            }
++            scope = scope.fallible_semantic_parent()?;
+         }
+     }
+ 
+-    /// Each using-declaration written at namespace scope: the qualified name
+-    /// it makes visible, which leaves out unnamed and inline namespaces as
+-    /// the qualified name of a declaration does, the paths for allowlisting
+-    /// of the declarations it names and the mangled names of the functions
+-    /// among them, which is what a function item answers to once a callback
+-    /// has renamed it. A declaration in an unnamed namespace has no such path
+-    /// and is reached as a function only.
+-    pub(crate) fn namespace_scope_using_targets(
++    /// What qualified lookup of each of `wanted` finds through a `using`
++    /// written at namespace scope, for each it finds anything for.
++    ///
++    /// Lookup of `n::x` finds what `n` and its inline namespaces declare as
++    /// `x`, a using-declaration or a using-enum-declaration there counting as
++    /// declaring it. Only where that is nothing does it go on into each
++    /// namespace a using-directive there nominates, an unnamed namespace
++    /// included, and on from there in the same way. A declaration with the
++    /// name looked up as its own is found by that name already and left out.
++    pub(crate) fn lookup_through_namespace_scope_using(
+         ctx: &BindgenContext,
+-    ) -> Vec<(String, Vec<String>, Vec<String>)> {
++        wanted: &[String],
++    ) -> Vec<ThroughUsing> {
++        use crate::callbacks::NamespaceScopeUsingKind;
+         use clang_sys::*;
+ 
+         let tu = ctx.translation_unit().cursor();
+-        let mut usings = Vec::new();
++        let unqualified: HashSet<&str> = wanted
++            .iter()
++            .filter_map(|name| name.rsplit("::").next())
++            .collect();
++        // Spelled as an item's path for allowlisting spells it: each name
++        // mangled the way bindgen makes it a Rust identifier.
++        let path = |qualified: &str| {
++            qualified
++                .split("::")
++                .map(|segment| ctx.rust_mangle(segment))
++                .collect::<Vec<_>>()
++                .join("::")
++        };
++        let found_of = |declaration: &Cursor| -> Option<Found> {
++            let entity = declaration.canonical().usr()?;
++            if declaration.kind() == CXCursor_EnumConstantDecl {
++                let enumeration = declaration.fallible_semantic_parent()?;
++                return Some(match enumeration_name(&enumeration, tu) {
++                    // Named as a using-enum-declaration's are below.
++                    Some(enumeration) => {
++                        let name = [enumeration.as_str(), &declaration.spelling()]
++                            .join("::");
++                        Found {
++                            path: path(&enumeration),
++                            enumeration: Some(enumeration),
++                            mangling: None,
++                            kind: FoundKind::Other,
++                            entity: name.clone(),
++                            name,
++                        }
++                    }
++                    // An unnamed enumeration's are named in its scope.
++                    None => {
++                        let name = enumeration
++                            .fallible_semantic_parent()
++                            .filter(|scope| *scope != tu)
++                            .and_then(|scope| qualified_name(&scope, tu))
++                            .into_iter()
++                            .chain(std::iter::once(declaration.spelling()))
++                            .collect::<Vec<_>>()
++                            .join("::");
++                        Found {
++                            path: path(&name),
++                            name,
++                            enumeration: None,
++                            mangling: None,
++                            kind: FoundKind::Other,
++                            entity,
++                        }
++                    }
++                });
++            }
++            let name = qualified_name(declaration, tu)?;
++            let kind = match declaration.kind() {
++                CXCursor_FunctionDecl | CXCursor_FunctionTemplate => {
++                    FoundKind::Function
++                }
++                CXCursor_StructDecl |
++                CXCursor_ClassDecl |
++                CXCursor_UnionDecl |
++                CXCursor_EnumDecl |
++                CXCursor_TypedefDecl |
++                CXCursor_TypeAliasDecl => FoundKind::Type,
++                CXCursor_Namespace | CXCursor_NamespaceAlias => {
++                    FoundKind::Namespace
++                }
++                _ => FoundKind::Other,
++            };
++            // A type is told apart by the type it is or denotes, with its
++            // qualifiers: a typedef of a class and the class are one.
++            let denoted = match declaration.kind() {
++                CXCursor_TypedefDecl | CXCursor_TypeAliasDecl => {
++                    declaration.typedef_type()
++                }
++                _ if kind == FoundKind::Type => Some(declaration.cur_type()),
++                _ => None,
++            };
++            let entity = denoted
++                .map(|ty| {
++                    let canonical = ty.canonical_type();
++                    let declared = canonical.declaration();
++                    format!(
++                        "type:{}:{}:{}",
++                        declared.usr().unwrap_or_else(|| canonical.spelling()),
++                        canonical.is_const(),
++                        canonical.is_volatile()
++                    )
++                })
++                .unwrap_or(entity);
++            let mangling = (declaration.kind() == CXCursor_FunctionDecl)
++                .then(|| {
++                    crate::ir::function::cursor_mangling(
++                        ctx,
++                        declaration,
++                    )
++                })
++                .flatten();
++            Some(Found {
++                // A function is allowlisted by its mangled name, as a
++                // callback may have renamed it.
++                path: if mangling.is_some() || kind == FoundKind::Namespace {
++                    String::new()
++                } else {
++                    path(&name)
++                },
++                name,
++                enumeration: None,
++                mangling,
++                kind,
++                entity,
++            })
++        };
++        let mut scopes: crate::HashMap<String, LookupScope> =
++            Default::default();
++        // Each named namespace's key, by its qualified name.
++        let mut keys: crate::HashMap<String, Vec<String>> =
++            Default::default();
++        keys.insert(String::new(), vec![String::new()]);
+         tu.visit(|cursor| {
++            let Some(scope_key) = lookup_scope_key(&cursor, tu) else {
++                return CXChildVisit_Continue;
++            };
++            let scope = scopes.entry(scope_key).or_default();
++            let spelling = cursor.spelling();
++            let declare = |scope: &mut LookupScope, found: Option<Found>| {
++                if unqualified.contains(spelling.as_str()) {
++                    let declared = scope.declared.entry(spelling.clone()).or_default();
++                    declared.extend(found);
++                }
++            };
+             match cursor.kind() {
+-                // libclang older than 18 reports `extern "C"` as an
+-                // unexposed declaration.
+-                CXCursor_Namespace |
+-                CXCursor_LinkageSpec |
+-                CXCursor_UnexposedDecl => return CXChildVisit_Recurse,
+-                CXCursor_UsingDeclaration => {}
+-                _ => return CXChildVisit_Continue,
++                CXCursor_Namespace => {
++                    let Some(key) = cursor.usr() else {
++                        return CXChildVisit_Continue;
++                    };
++                    if cursor.is_anonymous() {
++                        push_new(&mut scope.nominated, key);
++                    } else {
++                        declare(scope, found_of(&cursor));
++                        if cursor.is_inline_namespace() {
++                            push_new(&mut scope.inline, key.clone());
++                        }
++                        // Named as lookup finds it, and with its inline
++                        // namespaces too.
++                        for name in qualified_name(&cursor, tu)
++                            .into_iter()
++                            .chain(written_namespace_name(&cursor, tu))
++                        {
++                            push_new(keys.entry(name).or_default(), key.clone());
++                        }
++                    }
++                    CXChildVisit_Recurse
++                }
++                CXCursor_LinkageSpec => CXChildVisit_Recurse,
++                // The nominated namespace is the last a reference names:
++                // `using namespace x::y;` refers to `x` and then to `y`.
++                CXCursor_UsingDirective => {
++                    if let Some(key) = cursor
++                        .collect_children()
++                        .iter()
++                        .rev()
++                        .find(|child| child.kind() == CXCursor_NamespaceRef)
++                        .and_then(Cursor::referenced)
++                        .and_then(|namespace| namespace.usr())
++                    {
++                        push_new(&mut scope.nominated, key);
++                    }
++                    CXChildVisit_Continue
++                }
++                CXCursor_UsingDeclaration => {
++                    if unqualified.contains(spelling.as_str()) {
++                        let declared =
++                            scope.declared.entry(spelling.clone()).or_default();
++                        for child in cursor.collect_children() {
++                            if child.kind() == CXCursor_OverloadedDeclRef {
++                                declared.extend(
++                                    child.overloaded_decls().iter().filter_map(found_of),
++                                );
++                            }
++                        }
++                    }
++                    CXChildVisit_Continue
++                }
++                // A using-enum-declaration is read below, and libclang older
++                // than 18 reports `extern "C"` as an unexposed declaration.
++                CXCursor_EnumDecl | CXCursor_UnexposedDecl
++                    if using_enum_written(&cursor).is_some() =>
++                {
++                    CXChildVisit_Continue
++                }
++                CXCursor_UnexposedDecl => CXChildVisit_Recurse,
++                CXCursor_EnumDecl => {
++                    if !spelling.is_empty() {
++                        declare(scope, found_of(&cursor));
++                    }
++                    // An unscoped enumeration's enumerators are declared in
++                    // its scope.
++                    if !cursor.is_scoped_enum() {
++                        for enumerator in cursor.collect_children() {
++                            let name = enumerator.spelling();
++                            if enumerator.kind() == CXCursor_EnumConstantDecl &&
++                                unqualified.contains(name.as_str())
++                            {
++                                scope
++                                    .declared
++                                    .entry(name)
++                                    .or_default()
++                                    .extend(found_of(&enumerator));
++                            }
++                        }
++                    }
++                    CXChildVisit_Continue
++                }
++                _ => {
++                    if cursor.is_declaration() && !spelling.is_empty() {
++                        declare(scope, found_of(&cursor));
++                    }
++                    CXChildVisit_Continue
++                }
+             }
+-            if let Some(namespaces) = cursor
+-                .fallible_semantic_parent()
+-                .and_then(|parent| enclosing_namespaces(parent, tu))
+-            {
+-                let visible = namespaces
+-                    .iter()
+-                    .filter(|namespace| !namespace.is_inline)
+-                    .filter_map(|namespace| namespace.name.clone())
+-                    .chain(std::iter::once(cursor.spelling()))
+-                    .collect::<Vec<_>>()
+-                    .join("::");
+-                let manglings = cursor
+-                    .collect_children()
+-                    .iter()
+-                    .filter(|child| child.kind() == CXCursor_OverloadedDeclRef)
+-                    .flat_map(Cursor::overloaded_decls)
+-                    .filter(|declaration| declaration.kind() == CXCursor_FunctionDecl)
+-                    .filter_map(|declaration| {
+-                        crate::ir::function::cursor_mangling(
+-                            ctx,
+-                            &declaration,
+-                        )
+-                    })
+-                    .collect();
+-                // Spelled as an item's path for allowlisting spells it: each
+-                // name mangled the way bindgen makes it a Rust identifier.
+-                let targets = using_declaration_targets(&cursor, tu)
++        });
++        for (_, kind, names, targets, cursor) in namespace_scope_usings(ctx) {
++            let (NamespaceScopeUsingKind::Enum, Some(enumeration)) =
++                (kind, targets.first())
++            else {
++                continue;
++            };
++            let Some(scope_key) = lookup_scope_key(&cursor, tu) else {
++                continue;
++            };
++            let scope = scopes.entry(scope_key).or_default();
++            for name in names {
++                if unqualified.contains(name.as_str()) {
++                    let qualified = [enumeration.as_str(), &name].join("::");
++                    scope.declared.entry(name).or_default().push(Found {
++                        path: path(enumeration),
++                        enumeration: Some(enumeration.clone()),
++                        mangling: None,
++                        kind: FoundKind::Other,
++                        entity: qualified.clone(),
++                        name: qualified,
++                    });
++                }
++            }
++        }
++
++        let mut results = Vec::new();
++        for wanted_name in wanted {
++            let (start, unqualified) = wanted_name
++                .rsplit_once("::")
++                .unwrap_or(("", wanted_name.as_str()));
++            let mut found: Vec<&Found> = Vec::new();
++            let mut pending: std::collections::VecDeque<&String> =
++                keys.get(start).into_iter().flatten().collect();
++            let mut visited = HashSet::default();
++            while let Some(key) = pending.pop_front() {
++                if visited.contains(key) {
++                    continue;
++                }
++                // The namespace with its inline namespaces, which lookup in
++                // it treats as one.
++                let mut set = vec![key];
++                let mut index = 0;
++                while let Some(&member) = set.get(index) {
++                    index += 1;
++                    if !visited.insert(member) {
++                        continue;
++                    }
++                    for inline in
++                        scopes.get(member).into_iter().flat_map(|scope| &scope.inline)
++                    {
++                        set.push(inline);
++                    }
++                }
++                let declared: Vec<&Found> = set
+                     .iter()
+-                    .map(|target| {
+-                        target
+-                            .split("::")
+-                            .map(|segment| ctx.rust_mangle(segment))
+-                            .collect::<Vec<_>>()
+-                            .join("::")
+-                    })
++                    .filter_map(|member| scopes.get(*member))
++                    .filter_map(|scope| scope.declared.get(unqualified))
++                    .flatten()
+                     .collect();
+-                usings.push((visible, targets, manglings));
++                let declares = set.iter().any(|member| {
++                    scopes
++                        .get(*member)
++                        .is_some_and(|scope| scope.declared.contains_key(unqualified))
++                });
++                if declares {
++                    // A function, a variable or an enumerator hides a type
++                    // of its name in its scope.
++                    let hides = declared.iter().any(|declaration| {
++                        matches!(declaration.kind, FoundKind::Function | FoundKind::Other)
++                    });
++                    found.extend(declared.into_iter().filter(|declaration| {
++                        !hides || declaration.kind != FoundKind::Type
++                    }));
++                } else {
++                    pending.extend(
++                        set.iter()
++                            .filter_map(|member| scopes.get(*member))
++                            .flat_map(|scope| &scope.nominated),
++                    );
++                }
+             }
+-            CXChildVisit_Continue
+-        });
+-        usings
++            let mut entities = HashSet::default();
++            found.retain(|declaration| {
++                declaration.name != *wanted_name &&
++                    entities.insert(declaration.entity.as_str())
++            });
++            let mut through = ThroughUsing {
++                name: wanted_name.clone(),
++                ambiguous: found.len() > 1 &&
++                    !found
++                        .iter()
++                        .all(|declaration| declaration.kind == FoundKind::Function),
++                ..Default::default()
++            };
++            for declaration in found {
++                match &declaration.enumeration {
++                    Some(enumeration) => {
++                        let enumerator = (
++                            enumeration.clone(),
++                            unqualified.to_owned(),
++                        );
++                        if !through.enumerators.contains(&enumerator) {
++                            through.enumerators.push(enumerator);
++                        }
++                    }
++                    None => push_new(&mut through.found, declaration.name.clone()),
++                }
++                if !declaration.path.is_empty() {
++                    push_new(&mut through.paths, declaration.path.clone());
++                }
++                if let Some(mangling) = &declaration.mangling {
++                    push_new(&mut through.manglings, mangling.clone());
++                }
++            }
++            if !through.found.is_empty() ||
++                !through.enumerators.is_empty() ||
++                through.ambiguous
++            {
++                results.push(through);
++            }
++        }
++        results
++    }
++
++    /// The qualified name of `namespace` with its inline namespaces, as a
++    /// name written in full spells it, where that differs from its qualified
++    /// name: `None` inside an unnamed namespace.
++    fn written_namespace_name(namespace: &Cursor, tu: Cursor) -> Option<String> {
++        let mut segments = Vec::new();
++        let mut scope = *namespace;
++        let mut through_inline = false;
++        while scope != tu {
++            if scope.kind() == clang_sys::CXCursor_Namespace {
++                if scope.is_anonymous() {
++                    return None;
++                }
++                through_inline |= scope.is_inline_namespace();
++                segments.push(scope.spelling());
++            }
++            scope = scope.fallible_semantic_parent()?;
++        }
++        segments.reverse();
++        through_inline.then(|| segments.join("::"))
++    }
++
++    /// Appends `item` to `list` unless it is there already.
++    fn push_new(list: &mut Vec<String>, item: String) {
++        if !list.contains(&item) {
++            list.push(item);
++        }
+     }
+ 
+     /// The fully qualified names of the declarations the using-declaration
+@@ -9327,6 +9811,10 @@ pub(crate) mod utils {
+             CXCursor_ClassDecl |
+             CXCursor_StructDecl |
+             CXCursor_UnionDecl => CXChildVisit_Recurse,
++            // A using-enum-declaration declares no enumeration.
++            CXCursor_EnumDecl if using_enum_written(&cursor).is_some() => {
++                CXChildVisit_Continue
++            }
+             CXCursor_EnumDecl => {
+                 if let Some(name) = enumeration_name(&cursor, tu) {
+                     enumerations
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -31,7 +31,7 @@ use crate::callbacks::{
+     AttributeFacts, AttributeTarget, ComparisonFunction, ComparisonOperator,
+     CppAttribute,
+     ComparisonOperatorInfo, DeclaredName, DeclaredNameKind, DiscoveredItemId,
+-    OverloadedOperator,
++    FoundThroughNamespaceScopeUsingInfo, OverloadedOperator,
+     OverloadedOperatorFunction,
+ };
+ use crate::clang::{self, ABIKind, Cursor};
+@@ -3513,10 +3513,11 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         }
+     }
+ 
+-    /// The qualified names of the declarations named by the using-declarations
+-    /// at namespace scope which make visible a name
+-    /// `--allowlist-through-namespace-scope-using` gives.
+-    /// A function is named by its mangled name instead.
++    /// The paths for allowlisting of what qualified lookup of each name
++    /// `--allowlist-through-namespace-scope-using` gives finds through a
++    /// `using` written at namespace scope, and the mangled names of the
++    /// functions among it, each reported through
++    /// [`crate::callbacks::ParseCallbacks::denote_found_through_namespace_scope_using`].
+     fn allowlisted_through_namespace_scope_using(
+         &self,
+     ) -> (HashSet<String>, HashSet<String>) {
+@@ -3526,13 +3527,21 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         if wanted.is_empty() {
+             return (names, manglings);
+         }
+-        for (visible, targets, functions) in
+-            crate::codegen::utils::namespace_scope_using_targets(self)
++        for through in
++            crate::codegen::utils::lookup_through_namespace_scope_using(self, wanted)
+         {
+-            if wanted.contains(&visible) {
+-                names.extend(targets);
+-                manglings.extend(functions);
+-            }
++            self.options().for_each_callback(|cb| {
++                cb.denote_found_through_namespace_scope_using(
++                    FoundThroughNamespaceScopeUsingInfo {
++                        name: &through.name,
++                        declarations: &through.found,
++                        enumerators: &through.enumerators,
++                        ambiguous: through.ambiguous,
++                    },
++                );
++            });
++            names.extend(through.paths);
++            manglings.extend(through.manglings);
+         }
+         (names, manglings)
+     }
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -516,8 +516,8 @@ struct BindgenCommand {
+     /// `ParseCallbacks`.
+     #[arg(long)]
+     report_namespace_scope_using: bool,
+-    /// Allowlist what each namespace-scope using-declaration which makes NAME
+-    /// visible names.
++    /// Allowlist what qualified lookup of NAME finds through a namespace-scope
++    /// `using`.
+     #[arg(long, value_name = "NAME")]
+     allowlist_through_namespace_scope_using: Vec<String>,
+     /// Declare functions whose calling convention the configured Rust target
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -537,13 +537,15 @@ options! {
+         as_args: "--report-namespace-scope-using",
+     },
+ 
+-    /// Names which allowlist what the using-declarations written at namespace
+-    /// scope that make them visible name: given `b::T` and
+-    /// `namespace b { using a::T; }`, `a::T` is allowlisted.
++    /// Names which allowlist what qualified lookup of them finds through a
++    /// `using` written at namespace scope: given `b::T` and
++    /// `namespace b { using a::T; }`, or `namespace b { using namespace a; }`,
++    /// `a::T` is allowlisted.
+     allowlisted_through_namespace_scope_using: Vec<String> {
+         methods: {
+-            /// Allowlist what each using-declaration written at namespace
+-            /// scope which makes `name`, fully qualified, visible names.
++            /// Allowlist what qualified lookup of `name`, fully qualified,
++            /// finds through a using-declaration, a using-directive or a
++            /// using-enum-declaration written at namespace scope.
+             pub fn allowlist_through_namespace_scope_using<T: Into<String>>(
+                 mut self,
+                 name: T,
