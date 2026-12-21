@@ -452,6 +452,11 @@ read with ordinary loads and a member function called through either names the
 object without the qualifier, which C++ makes undefined. Bind a C++ function
 which performs the access itself.
 
+A public data member of such a pointer type follows the same two rules, its
+getter being a return and its setter a parameter. `volatile uint32_t* reg;`
+gets a getter returning `autocxx::VolatilePtr<u32>` and a setter taking one;
+`volatile Regs* regs;` gets the setter only.
+
 Inside the signature of a `std::function` or of a function pointer, a pointee
 or referent qualified `volatile` is refused, because a closure has no place for
 the handle: it would be handed the plain pointer. The one exception is a
