@@ -8966,34 +8966,50 @@ impl<'a> FnAnalyzer<'a> {
         // The type converter recorded this, since it is the last place the
         // marker exists.
         if annotated_type.has_volatile_pointee() {
-            if let Some(policy) = Self::volatile_pointee_policy(ty, false) {
-                // An rvalue reference is turned down rather than handled.
-                // Conversion has already made it the same pointer a `T&`
-                // becomes, so the handle could not say which it was, and what
-                // distinguishes one - that it may be moved out of - is not
-                // something `volatile` storage offers.
-                if is_rvalue_ref {
-                    return Err(ConvertErrorFromCpp::VolatileRValueReference);
-                }
-                return Ok(policy);
-            }
+            // The handle is made for exactly the pointees Rust reads.
+            let handle = Self::volatile_pointee_policy(ty, false);
             // A copy constructor's source is forced to the identity, and
             // takes the cast as well: without it a constructor template
             // taking `const U&` is the better match for the source.
             let bare_reference =
                 matches!(force_rust_conversion, Some(ForcedRustConversion::Identity));
-            if (bare_reference || !rust_conversion_forced) && !is_move_constructor {
-                // Only a move constructor's source is cast to an rvalue
-                // reference. Elsewhere an overload taking `T&&` would be
-                // called in its place.
-                if is_rvalue_ref && self.refuses_volatile_object_rvalue {
+            let casts = (bare_reference || !rust_conversion_forced) && !is_move_constructor;
+            // An rvalue reference to a scalar is turned down rather than
+            // handled. Conversion has already made it the same pointer a `T&`
+            // becomes, so the handle could not say which it was, and what
+            // distinguishes one - that it may be moved out of - is not
+            // something `volatile` storage offers. Only a move constructor's
+            // source is cast to an rvalue reference: elsewhere an overload
+            // taking `T&&` would be called in its place.
+            let position = if !is_rvalue_ref {
+                CvPosition::ParamPointee
+            } else if casts && self.refuses_volatile_object_rvalue {
+                CvPosition::ParamRvalueReferent
+            } else {
+                CvPosition::MoveSource
+            };
+            let object = if handle.is_some() {
+                Object::Scalar
+            } else {
+                Object::Class
+            };
+            match cv_policy::decide(position, CvShape::volatile(object)) {
+                Decision::Refuse(CvRefusal::VolatileRValueReference) => {
                     return Err(ConvertErrorFromCpp::VolatileRValueReference);
                 }
-                if let Some(policy) =
-                    self.volatile_object_parameter_policy(annotated_type, bare_reference)
-                {
-                    return Ok(policy);
+                Decision::Bind(RustForm::VolatileHandle) => {
+                    if let Some(policy) = handle {
+                        return Ok(policy);
+                    }
                 }
+                Decision::Bind(RustForm::QualifierCastOn) if casts => {
+                    if let Some(policy) =
+                        self.volatile_object_parameter_policy(annotated_type, bare_reference)
+                    {
+                        return Ok(policy);
+                    }
+                }
+                _ => {}
             }
         }
         Ok(match ty {
@@ -9081,7 +9097,15 @@ impl<'a> FnAnalyzer<'a> {
                 if is_move_constructor {
                     TypeConversionPolicy::pointer(
                         pointer,
-                        if annotated_type.has_volatile_pointee() {
+                        if cv_policy::decide(
+                            CvPosition::MoveSource,
+                            CvShape::new(
+                                false,
+                                annotated_type.has_volatile_pointee(),
+                                self.volatile_object(&tp.elem),
+                            ),
+                        ) == Decision::Bind(RustForm::Forwarded)
+                        {
                             PointerCppConversion::FromPtrToVolatileMove
                         } else {
                             PointerCppConversion::FromPtrToMove
