@@ -48,9 +48,9 @@ use crate::{
             },
         },
         api::{
-            ApiName, CanonicalTemplate, CastMutability, ConversionTarget, FuncToConvert,
+            is_this, ApiName, CanonicalTemplate, CastMutability, ConversionTarget, FuncToConvert,
             FunctionFacts, ImportedDefinition, NestedCppNames, NullPhase, ObjectParameter,
-            Provenance, SpecialName, SubclassName, TraitImplSignature, TraitSynthesis,
+            Provenance, SpecialName, SubclassName, TraitImplSignature, TraitSynthesis, TypedefKind,
             UnsafetyNeeded,
         },
         apivec::ApiVec,
@@ -66,7 +66,7 @@ use crate::{
             cpp_array_element, denotes_cpp_array_behind_pointer, ptr_is_mut, type_is_reference,
             unwrap_const, unwrap_has_opaque,
         },
-        using_index::{Introduces, MemberImport, UsingIndex},
+        using_index::{Introduces, MemberImport, UsingDeclaration, UsingIndex},
         CppEffectiveName, CppOriginalName,
     },
     known_types::{known_types, CxxGenericType},
@@ -79,6 +79,7 @@ use crate::{
 };
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
+use std::ops::RangeInclusive;
 
 use crate::cpp_operators::{
     is_postfix, overloaded_operator_cpp_name, overloaded_operator_rust_name,
@@ -9664,6 +9665,7 @@ impl<'a> FnAnalyzer<'a> {
                 );
             }
         }
+        self.add_inherited_constructors(&mut apis, &all_items_found);
 
         // Also, annotate each type with the constructors we found.
         let mut results = ApiVec::new();
@@ -9702,6 +9704,361 @@ impl<'a> FnAnalyzer<'a> {
             Api::subclass_unchanged,
         );
         results
+    }
+
+    /// Give each class the constructors a `using Base::Base;` in it inherits,
+    /// as C++ does: each public constructor of the base taking arguments
+    /// other than its copy and move constructors. autocxx calls one by
+    /// constructing the class with the base constructor's arguments, so it
+    /// binds only one C++ would pick for them: none taking as many arguments
+    /// as a constructor the class declares, or as a candidate another
+    /// using-declaration of the class inherits, whatever its access, and none
+    /// copying the class or one of its bases. Those exist only where the base
+    /// is reached once and the rest of the class can be initialized as its
+    /// defaulted default constructor would, see
+    /// [`ItemsFound::constructors_inheritable_from`]. Bases come first, so a
+    /// class inherits what its base inherited. A public using-declaration
+    /// which brings in none leaves a note saying why.
+    fn add_inherited_constructors(
+        &mut self,
+        apis: &mut ApiVec<FnPrePhase1>,
+        all_items_found: &HashMap<QualifiedName, ItemsFound>,
+    ) {
+        if self.config.exclude_impls {
+            return;
+        }
+        let mut facts = ConstructorFacts {
+            constructors: reported_constructors(apis),
+            spellings: cpp_spellings_of_classes(apis),
+            templated: HashSet::new(),
+            typedefs: typedef_targets(apis),
+        };
+        let mut inherited = Vec::new();
+        let mut notes = Vec::new();
+        for class in self.bases_first(all_items_found.keys()) {
+            if self
+                .config
+                .is_on_constructor_blocklist(&class.to_cpp_name())
+            {
+                continue;
+            }
+            let Some(items_found) = all_items_found.get(class) else {
+                continue;
+            };
+            let funs = self.constructors_inherited_by(class, items_found, &facts, &mut notes);
+            // What the class inherits is a candidate when a class deriving
+            // from it inherits in turn, bound or not.
+            let bases: Vec<&QualifiedName> = self
+                .constructor_usings(class)
+                .into_iter()
+                .filter_map(|using| using.source_scope.as_ref())
+                .filter(|base| {
+                    self.ancestry
+                        .get(class)
+                        .is_some_and(|ancestry| ancestry.bases.contains(*base))
+                })
+                .collect();
+            if bases
+                .iter()
+                .any(|base| facts.has_constructor_template(self, base))
+            {
+                facts.templated.insert(class.clone());
+            }
+            let candidates: Vec<ReportedConstructor> = bases
+                .iter()
+                .filter_map(|base| facts.constructors.get(*base))
+                .flatten()
+                .filter(|constructor| is_candidate(constructor.fun))
+                .map(|constructor| ReportedConstructor {
+                    fun: constructor.fun,
+                    inheritable: funs.iter().any(|fun| std::ptr::eq(*fun, constructor.fun)),
+                })
+                .collect();
+            facts
+                .constructors
+                .entry(class.clone())
+                .or_default()
+                .extend(candidates);
+            inherited.extend(funs.into_iter().map(|fun| (class.clone(), fun.clone())));
+        }
+        let mut ordinals: HashMap<QualifiedName, usize> = HashMap::new();
+        for (class, fun) in inherited {
+            let ordinal = ordinals.entry(class.clone()).or_default();
+            *ordinal += 1;
+            self.inherit_constructor(apis, &class, *ordinal, fun);
+        }
+        self.add_declined_notes(apis, notes);
+    }
+
+    /// `classes`, each after the bases of it among them.
+    fn bases_first<'c>(
+        &self,
+        classes: impl Iterator<Item = &'c QualifiedName>,
+    ) -> Vec<&'c QualifiedName> {
+        let classes: Vec<&QualifiedName> = classes.collect();
+        let mut ordered = Vec::new();
+        let mut seen = HashSet::new();
+        // Each entry is a class and whether its bases are already placed.
+        let mut pending: Vec<(&QualifiedName, bool)> =
+            classes.iter().rev().map(|class| (*class, false)).collect();
+        while let Some((class, placed)) = pending.pop() {
+            if placed {
+                ordered.push(class);
+            } else if seen.insert(class) {
+                pending.push((class, true));
+                for base in self.ancestry.get(class).into_iter().flat_map(|a| &a.bases) {
+                    if let Some(base) = classes.iter().find(|class| **class == base) {
+                        pending.push((*base, false));
+                    }
+                }
+            }
+        }
+        ordered
+    }
+
+    /// The constructors the using-declarations `class` writes give it. Adds
+    /// to `notes` why a public one gives none.
+    fn constructors_inherited_by<'f>(
+        &self,
+        class: &QualifiedName,
+        items_found: &ItemsFound,
+        facts: &ConstructorFacts<'f>,
+        notes: &mut Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
+    ) -> Vec<&'f FuncToConvert> {
+        // Each base's inheritable constructors, once for a base named twice.
+        let mut bases: Vec<(&UsingDeclaration, InheritableFrom<'_, 'f>)> = Vec::new();
+        for using in self.constructor_usings(class) {
+            if !bases
+                .iter()
+                .any(|(seen, _)| seen.source_scope == using.source_scope)
+            {
+                let found = self.inheritable_from(class, items_found, using, facts);
+                bases.push((using, found));
+            }
+        }
+        // What else a construction from given arguments may pick: the
+        // class's own constructors and each base's candidates, the
+        // inaccessible and deleted among them too.
+        let own = facts.candidate_arguments(self, class);
+        let from_bases: Vec<(&QualifiedName, Vec<RangeInclusive<usize>>)> = bases
+            .iter()
+            .filter_map(|(using, _)| using.source_scope.as_ref())
+            .map(|base| (base, facts.candidate_arguments(self, base)))
+            .collect();
+        let related = facts.related_names(self.class_and_ancestor_names(class));
+        let mut funs = Vec::new();
+        for (using, found) in bases {
+            let why = match found {
+                Err(why) => Some(why),
+                Ok(eligible) => {
+                    let before = funs.len();
+                    funs.extend(
+                        eligible
+                            .into_iter()
+                            .filter(|constructor| {
+                                let n = constructor.fun.declared_parameters();
+                                !own.iter().any(|range| range.contains(&n))
+                                    && !from_bases.iter().any(|(base, ranges)| {
+                                        using.source_scope.as_ref() != Some(*base)
+                                            && ranges.iter().any(|range| range.contains(&n))
+                                    })
+                                    && !(n == 1 && mentions_any(constructor.fun, &related))
+                            })
+                            .map(|constructor| constructor.fun),
+                    );
+                    (funs.len() == before).then(|| {
+                        "each constructor it would inherit takes as many arguments as a \
+                         constructor this class declares or another using-declaration in it \
+                         inherits, or copies this class or one of its bases, so constructing \
+                         this class with its arguments may call something else"
+                            .to_string()
+                    })
+                }
+            };
+            if let (Some(why), CppVisibility::Public) = (why, using.visibility) {
+                notes.push(inheriting_constructors_note(
+                    class,
+                    using,
+                    &facts.spellings,
+                    why,
+                ));
+            }
+        }
+        funs
+    }
+
+    /// The using-declarations `class` writes which inherit constructors.
+    fn constructor_usings(&self, class: &QualifiedName) -> Vec<&UsingDeclaration> {
+        let index = self.parse_callback_results.usings();
+        index
+            .in_class(class)
+            .iter()
+            .filter(|using| index.introduces(class, using) == Introduces::Constructors)
+            .collect()
+    }
+
+    /// The Rust names of `class` and of every class it derives from.
+    fn class_and_ancestor_names(&self, class: &QualifiedName) -> HashSet<String> {
+        let mut names = HashSet::new();
+        let mut pending = vec![class];
+        let mut seen = HashSet::new();
+        while let Some(next) = pending.pop() {
+            if seen.insert(next) {
+                names.insert(next.get_final_item().to_string());
+                pending.extend(self.ancestry.get(next).into_iter().flat_map(|a| &a.bases));
+            }
+        }
+        names
+    }
+
+    /// The constructors of the base `using` names which `class` inherits, or
+    /// why it inherits none.
+    fn inheritable_from<'r, 'f>(
+        &self,
+        class: &QualifiedName,
+        items_found: &ItemsFound,
+        using: &UsingDeclaration,
+        facts: &'r ConstructorFacts<'f>,
+    ) -> InheritableFrom<'r, 'f> {
+        let constructors = &facts.constructors;
+        let spelling = |base: &QualifiedName| {
+            facts
+                .spellings
+                .get(base)
+                .cloned()
+                .unwrap_or_else(|| base.to_cpp_name())
+        };
+        let Some(base) = &using.source_scope else {
+            return Err("autocxx could not tell which base it names".to_string());
+        };
+        // A class template instantiation is not among them.
+        if !self
+            .ancestry
+            .get(class)
+            .is_some_and(|ancestry| ancestry.bases.contains(base))
+        {
+            return Err(format!(
+                "autocxx knows no constructors of {}: it binds none of a class template \
+                 instantiation's",
+                spelling(base)
+            ));
+        }
+        if !reached_exactly_once(&self.ancestry, class, base, Inheritance::Any) {
+            return Err(format!(
+                "this class has {} as a base more than once, which C++ makes ambiguous",
+                spelling(base)
+            ));
+        }
+        // The most derived class initializes each virtual base itself, and
+        // what that takes is not followed here.
+        if !items_found.constructors_inheritable_from.contains(base) || self.has_virtual_base(class)
+        {
+            return Err(
+                "C++ initializes the rest of the class as its defaulted default \
+                 constructor would, and autocxx could not establish that it can"
+                    .to_string(),
+            );
+        }
+        let eligible: Vec<_> = constructors
+            .get(base)
+            .into_iter()
+            .flatten()
+            .filter(|constructor| constructor.inheritable)
+            .collect();
+        if !eligible.is_empty() {
+            Ok(eligible)
+        } else if constructors
+            .get(base)
+            .into_iter()
+            .flatten()
+            .any(|constructor| {
+                inheritable_kind(constructor.fun)
+                    && matches!(constructor.fun.facts.cpp_vis, CppVisibility::Public)
+            })
+        {
+            Err(format!(
+                "autocxx binds none of the public constructors of {} it would inherit",
+                spelling(base)
+            ))
+        } else {
+            Err(format!(
+                "{} has no public constructor taking arguments other than a copy or move \
+                 constructor, and autocxx inherits no other",
+                spelling(base)
+            ))
+        }
+    }
+
+    /// Whether `class` or any class it derives from has a virtual base.
+    fn has_virtual_base(&self, class: &QualifiedName) -> bool {
+        let mut pending = vec![class];
+        let mut seen = HashSet::new();
+        while let Some(next) = pending.pop() {
+            if seen.insert(next) {
+                let Some(ancestry) = self.ancestry.get(next) else {
+                    continue;
+                };
+                if !ancestry.virtual_bases.is_empty() {
+                    return true;
+                }
+                pending.extend(&ancestry.bases);
+            }
+        }
+        false
+    }
+
+    /// Add to `apis` the constructor of `class` which inherits the base's
+    /// constructor `fun`: called on the class, with the base's parameters.
+    fn inherit_constructor(
+        &mut self,
+        apis: &mut ApiVec<FnPrePhase1>,
+        class: &QualifiedName,
+        ordinal: usize,
+        mut fun: FuncToConvert,
+    ) {
+        let Some(receiver) = fun.inputs.first_mut() else {
+            return;
+        };
+        let syn::FnArg::Typed(syn::PatType { ty, .. }) = &mut receiver.0 else {
+            return;
+        };
+        let Type::Ptr(TypePtr { elem, .. }) = &mut **ty else {
+            return;
+        };
+        **elem = Type::Path(class.to_type_path());
+        let ident = make_ident(generated_names::synthetic_special_member(
+            self.config,
+            class.get_final_item(),
+            &format!("inherited_ctor{ordinal}"),
+        ));
+        // Named after the class, as `analyze_foreign_fn` tells a constructor.
+        let cpp_name = self
+            .nested_type_name_map
+            .get(class)
+            .cloned()
+            .unwrap_or_else(|| class.get_final_item().to_string());
+        let name = ApiName::new_with_cpp_name(
+            class.get_namespace(),
+            ident.clone(),
+            Some(CppOriginalName::from_type_name_for_constructor(cpp_name)),
+        );
+        fun.ident = ident;
+        fun.self_ty = Some(class.clone());
+        fun.synthesized_this_type = Some(class.clone());
+        fun.original_name = None;
+        fun.provenance = Provenance::SynthesizedOther;
+        fun.omitted_argument_form_of = None;
+        fun.facts.defaulted_parameters = 0;
+        let ns = class.get_namespace().clone();
+        let mut any_errors = ApiVec::new();
+        apis.extend(
+            report_any_error(&ns, &mut any_errors, || {
+                Ok(self.analyze_foreign_fn_and_subclasses(&name, Box::new(fun)))
+            })
+            .into_iter()
+            .flatten(),
+        );
+        apis.append(&mut any_errors);
     }
 
     #[allow(clippy::too_many_arguments)] // it's true, but sticking with it for now
@@ -10719,19 +11076,9 @@ fn unanswered_using_notes(
                 .source_scope
                 .as_ref()
                 .map_or_else(|| "its base".to_string(), spelling);
-            // Named after the base, as C++ names what it inherits: the
-            // constructors are synthesized later and take `new` before this.
-            if using.introduces(class) == Introduces::Constructors {
-                let inherited = using
-                    .source_scope
-                    .as_ref()
-                    .map_or(using.name.as_str(), QualifiedName::get_final_item);
-                notes.push((
-                    class.clone(),
-                    inherited.to_string(),
-                    CppOriginalName::from_data_member_name(inherited),
-                    ConvertErrorFromCpp::InheritingConstructors { base },
-                ));
+            // Inherited constructors are given, or noted, with the
+            // constructors: see `add_inherited_constructors`.
+            if usings.introduces(class, using) == Introduces::Constructors {
                 continue;
             }
             let mut members = 0usize;
@@ -11180,6 +11527,219 @@ fn using_declaration_reaches(declared: &str, name: &ApiName, fun: &FuncToConvert
     accessed_member(fun).map_or_else(
         || using_declaration_names(declared, name, fun),
         |member| member == declared,
+    )
+}
+
+/// A constructor bindgen reported, or one a class inherited, with whether a
+/// class deriving from its class may inherit it.
+struct ReportedConstructor<'a> {
+    fun: &'a FuncToConvert,
+    inheritable: bool,
+}
+
+/// What deciding which constructors a class inherits draws on.
+struct ConstructorFacts<'f> {
+    /// By class: its own constructors and those it inherits, as candidates
+    /// for overload resolution, whether bound or not.
+    constructors: HashMap<QualifiedName, Vec<ReportedConstructor<'f>>>,
+    spellings: HashMap<&'f QualifiedName, String>,
+    /// The classes which inherit a constructor template.
+    templated: HashSet<QualifiedName>,
+    /// Each typedef's Rust name and what it names.
+    typedefs: Vec<(String, proc_macro2::TokenStream)>,
+}
+
+impl ConstructorFacts<'_> {
+    /// Whether `class` declares or inherits a constructor template.
+    fn has_constructor_template(&self, analyzer: &FnAnalyzer, class: &QualifiedName) -> bool {
+        self.templated.contains(class)
+            || analyzer
+                .parse_callback_results
+                .member_function_templates(class)
+                .iter()
+                .any(|template| template.kind == CppMethodKind::Constructor)
+    }
+
+    /// How many arguments each constructor of `class` but its copy and move
+    /// constructors accepts, whatever its access: every count, where one is
+    /// a template.
+    fn candidate_arguments(
+        &self,
+        analyzer: &FnAnalyzer,
+        class: &QualifiedName,
+    ) -> Vec<RangeInclusive<usize>> {
+        if self.has_constructor_template(analyzer, class) {
+            let every_count = 0..=usize::MAX;
+            return vec![every_count];
+        }
+        self.constructors
+            .get(class)
+            .into_iter()
+            .flatten()
+            .filter(|constructor| is_candidate(constructor.fun))
+            .map(|constructor| arguments_accepted(constructor.fun))
+            .collect()
+    }
+
+    /// `names` with the typedefs naming any of them, through other typedefs
+    /// too.
+    fn related_names(&self, mut names: HashSet<String>) -> HashSet<String> {
+        loop {
+            let found: Vec<String> = self
+                .typedefs
+                .iter()
+                .filter(|(name, target)| {
+                    !names.contains(name) && tokens_mention(target.clone(), &names)
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            if found.is_empty() {
+                return names;
+            }
+            names.extend(found);
+        }
+    }
+}
+
+/// Each typedef in `apis`, by Rust name, with what it names.
+fn typedef_targets(apis: &ApiVec<FnPrePhase1>) -> Vec<(String, proc_macro2::TokenStream)> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Typedef { name, analysis, .. } => Some((
+                name.name.get_final_item().to_string(),
+                match &analysis.kind {
+                    TypedefKind::Type(item) => item.ty.to_token_stream(),
+                    TypedefKind::Use(ty) => ty.to_token_stream(),
+                },
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether C++ may pick `fun` to construct a class inheriting it: not a copy
+/// or move constructor, which the class's own hide.
+const fn is_candidate(fun: &FuncToConvert) -> bool {
+    !matches!(
+        fun.facts.special_member,
+        Some(SpecialMemberKind::CopyConstructor | SpecialMemberKind::MoveConstructor)
+    )
+}
+
+/// Whether `fun` is a constructor a class may inherit and autocxx binds:
+/// one taking arguments, which a default constructor may if each has a
+/// default, other than a copy or move constructor.
+fn inheritable_kind(fun: &FuncToConvert) -> bool {
+    matches!(
+        fun.facts.special_member,
+        None | Some(SpecialMemberKind::DefaultConstructor)
+    ) && fun.declared_parameters() > 0
+}
+
+/// The constructors a class inherits from one base, or why it inherits none.
+type InheritableFrom<'r, 'a> = Result<Vec<&'r ReportedConstructor<'a>>, String>;
+
+/// How many arguments `fun` accepts.
+fn arguments_accepted(fun: &FuncToConvert) -> RangeInclusive<usize> {
+    let declared = fun.declared_parameters();
+    let least = declared.saturating_sub(fun.facts.defaulted_parameters);
+    if fun.variadic {
+        least..=usize::MAX
+    } else {
+        least..=declared
+    }
+}
+
+/// Whether a parameter type of `fun` names any of `names`.
+fn mentions_any(fun: &FuncToConvert, names: &HashSet<String>) -> bool {
+    fun.inputs.iter().any(|arg| match &arg.0 {
+        syn::FnArg::Typed(typed) if !is_this(&arg.0) => {
+            tokens_mention(typed.ty.to_token_stream(), names)
+        }
+        _ => false,
+    })
+}
+
+/// Whether `tokens` hold an identifier among `names`.
+fn tokens_mention(tokens: proc_macro2::TokenStream, names: &HashSet<String>) -> bool {
+    tokens.into_iter().any(|token| match token {
+        proc_macro2::TokenTree::Ident(ident) => names.contains(&ident.to_string()),
+        proc_macro2::TokenTree::Group(group) => tokens_mention(group.stream(), names),
+        _ => false,
+    })
+}
+
+/// Every constructor in `apis`, by the class it constructs.
+fn reported_constructors(
+    apis: &ApiVec<FnPrePhase1>,
+) -> HashMap<QualifiedName, Vec<ReportedConstructor<'_>>> {
+    let mut constructors: HashMap<QualifiedName, Vec<ReportedConstructor<'_>>> = HashMap::new();
+    for api in apis.iter() {
+        if let Api::Function {
+            fun,
+            analysis:
+                FnAnalysis {
+                    kind:
+                        FnKind::Method {
+                            impl_for,
+                            method_kind: MethodKind::Constructor { .. },
+                        },
+                    ignore_reason,
+                    ..
+                },
+            ..
+        } = api
+        {
+            constructors
+                .entry(impl_for.clone())
+                .or_default()
+                .push(ReportedConstructor {
+                    fun,
+                    // A base off the allowlist has its constructors
+                    // refused for that alone; the inherited ones are
+                    // analyzed again on the class.
+                    inheritable: matches!(
+                        ignore_reason,
+                        Ok(())
+                            | Err(ConvertErrorWithContext(
+                                ConvertErrorFromCpp::MethodOfNonAllowlistedType,
+                                _
+                            ))
+                    ) && matches!(fun.facts.cpp_vis, CppVisibility::Public)
+                        && inheritable_kind(fun),
+                });
+        }
+    }
+    constructors
+}
+
+/// The note a public `using Base::Base;` leaves when it brings in nothing,
+/// named after the base as C++ names what it inherits.
+fn inheriting_constructors_note(
+    class: &QualifiedName,
+    using: &UsingDeclaration,
+    spellings: &HashMap<&QualifiedName, String>,
+    why: String,
+) -> (QualifiedName, String, CppOriginalName, ConvertErrorFromCpp) {
+    let base = using
+        .source_scope
+        .as_ref()
+        .map_or(using.name.as_str(), QualifiedName::get_final_item);
+    // A class template instantiation's constructors are named after the
+    // template.
+    let named = base.split_once('<').map_or(base, |(template, _)| template);
+    (
+        class.clone(),
+        named.to_string(),
+        CppOriginalName::from_data_member_name(named),
+        ConvertErrorFromCpp::InheritingConstructors {
+            base: using
+                .source_scope
+                .as_ref()
+                .and_then(|base| spellings.get(base).cloned())
+                .unwrap_or_else(|| base.to_string()),
+            why,
+        },
     )
 }
 

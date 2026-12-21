@@ -726,10 +726,12 @@ pub enum ConvertErrorFromCpp {
         /// The base's C++ spelling.
         base: String,
     },
-    #[error("This class inherits {base}'s constructors through a using-declaration, and autocxx binds no constructor that way: only the class's own constructors are bound, the ones it declares and the ones C++ gives it implicitly. Declare the constructors you need in this class, or bind a C++ function of your own which constructs it.")]
+    #[error("This class inherits {base}'s constructors through a using-declaration, and autocxx binds none of them: {why}. Declare the constructors you need in this class, or bind a C++ function of your own which constructs it.")]
     InheritingConstructors {
         /// The base's C++ spelling.
         base: String,
+        /// Why none is bound.
+        why: String,
     },
     #[error("This class's using-declaration brings in {base}'s member functions of this name, and {base} declares more than one. Which of them a call selects is C++'s overload resolution to decide, so autocxx binds none of them on this class. Call them on a reference to {base} instead, or bind a C++ function of your own which takes this class and calls the one you want.")]
     UsingDeclaredOverloadSet {

@@ -1215,6 +1215,13 @@ impl UnindexedParseCallbackResults {
                     Some((self.qualified_name(*id)?, declarations.clone()))
                 })
                 .collect(),
+            self.using_declarations
+                .keys()
+                .filter_map(|id| {
+                    let cpp_name = self.original_names.get(id)?.0.rsplit("::").next()?;
+                    Some((self.qualified_name(*id)?, cpp_name.to_string()))
+                })
+                .collect(),
             self.namespace_scope_usings.clone(),
             self.found_through_usings.clone(),
         );

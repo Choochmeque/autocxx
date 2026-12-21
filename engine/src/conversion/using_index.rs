@@ -49,18 +49,6 @@ pub enum Introduces<'a> {
     Members(&'a str),
 }
 
-impl UsingDeclaration {
-    /// What this declaration, written in `class`, brings into it.
-    #[must_use]
-    pub fn introduces(&self, class: &QualifiedName) -> Introduces<'_> {
-        if self.name == class.get_final_item() {
-            Introduces::Constructors
-        } else {
-            Introduces::Members(&self.name)
-        }
-    }
-}
-
 /// A `using` written at namespace scope, which brings names of another scope
 /// into a namespace without declaring anything bindgen generates.
 #[derive(Debug, Clone)]
@@ -122,6 +110,9 @@ pub struct MemberImport {
 pub struct UsingIndex {
     /// By the class which wrote them, each in declaration order.
     in_classes: HashMap<QualifiedName, Vec<UsingDeclaration>>,
+    /// The unqualified C++ name of each class which writes one, where it is
+    /// not the Rust one, as for a nested class.
+    class_names: HashMap<QualifiedName, String>,
     in_namespaces: Vec<NamespaceScopeUsing>,
     /// By the fully qualified name looked up.
     found: HashMap<String, FoundThroughUsing>,
@@ -131,11 +122,13 @@ impl UsingIndex {
     #[must_use]
     pub const fn new(
         in_classes: HashMap<QualifiedName, Vec<UsingDeclaration>>,
+        class_names: HashMap<QualifiedName, String>,
         in_namespaces: Vec<NamespaceScopeUsing>,
         found: HashMap<String, FoundThroughUsing>,
     ) -> Self {
         Self {
             in_classes,
+            class_names,
             in_namespaces,
             found,
         }
@@ -149,6 +142,24 @@ impl UsingIndex {
             .get(class)
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    /// What `using`, written in `class`, brings into it.
+    #[must_use]
+    pub fn introduces<'u>(
+        &self,
+        class: &QualifiedName,
+        using: &'u UsingDeclaration,
+    ) -> Introduces<'u> {
+        let class_name = self
+            .class_names
+            .get(class)
+            .map_or_else(|| class.get_final_item(), String::as_str);
+        if using.name == class_name {
+            Introduces::Constructors
+        } else {
+            Introduces::Members(&using.name)
+        }
     }
 
     /// Whether `class` writes a using-declaration of `name`.
@@ -264,7 +275,7 @@ impl UsingIndex {
             HashMap::new();
         for class in classes {
             for using in self.in_class(class) {
-                if let Introduces::Members(name) = using.introduces(class) {
+                if let Introduces::Members(name) = self.introduces(class, using) {
                     declarations.entry((class, name)).or_default().push(using);
                 }
             }
@@ -344,6 +355,7 @@ mod tests {
                 .iter()
                 .map(|(name, usings)| (class(name), usings.clone()))
                 .collect(),
+            HashMap::new(),
             Vec::new(),
             HashMap::new(),
         )
@@ -352,13 +364,32 @@ mod tests {
     #[test]
     fn test_a_using_declaration_named_after_its_class_introduces_constructors() {
         let derived = class("ns::Derived");
+        let nested = class("ns::Outer_In");
+        let usings = UsingIndex::new(
+            HashMap::new(),
+            [(nested.clone(), "In".to_string())].into_iter().collect(),
+            Vec::new(),
+            HashMap::new(),
+        );
+        let constructors = using("Derived", "ns::Base");
+        let get = using("get", "ns::Base");
+        let nested_constructors = using("In", "ns::Base");
+        let rust_named = using("Outer_In", "ns::Base");
         assert_eq!(
-            using("Derived", "ns::Base").introduces(&derived),
+            usings.introduces(&derived, &constructors),
             Introduces::Constructors
         );
         assert_eq!(
-            using("get", "ns::Base").introduces(&derived),
+            usings.introduces(&derived, &get),
             Introduces::Members("get")
+        );
+        assert_eq!(
+            usings.introduces(&nested, &nested_constructors),
+            Introduces::Constructors
+        );
+        assert_eq!(
+            usings.introduces(&nested, &rust_named),
+            Introduces::Members("Outer_In")
         );
     }
 
@@ -415,6 +446,7 @@ mod tests {
     fn test_behind_name_prefers_a_declaration_to_a_directive() {
         let usings = UsingIndex::new(
             HashMap::new(),
+            HashMap::new(),
             vec![
                 NamespaceScopeUsing {
                     namespace: vec!["b".to_string()],
@@ -450,6 +482,7 @@ mod tests {
             ambiguous: false,
         };
         let usings = UsingIndex::new(
+            HashMap::new(),
             HashMap::new(),
             Vec::new(),
             [("d::T".to_string(), found)].into_iter().collect(),

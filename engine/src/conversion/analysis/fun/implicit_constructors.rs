@@ -418,6 +418,7 @@ fn is_never_copied_or_moved(template: &str) -> bool {
 /// destructor is not claimed trivial, which only costs a destructor call.
 fn never_copied_or_moved_items_found(name: &ApiName) -> ItemsFound {
     ItemsFound {
+        constructors_inheritable_from: Vec::new(),
         default_constructor: SpecialMemberFound::Implicit,
         destructor: SpecialMemberFound::Implicit,
         const_copy_constructor: SpecialMemberFound::NotPresent,
@@ -497,6 +498,13 @@ pub(super) struct ItemsFound {
     /// where we can usefully say. Used only to document the absence to whoever
     /// reads the generated bindings.
     pub(super) why_no_constructors: WhyNoConstructors,
+
+    /// The bases whose constructors `using Base::Base;` may make this class's
+    /// own. C++ initializes the rest of the class as its defaulted default
+    /// constructor would, so that has to be possible with the base left out,
+    /// and the base has to be destructible. Empty where the class's bases and
+    /// fields are not all understood.
+    pub(super) constructors_inheritable_from: Vec<QualifiedName>,
 }
 
 impl ItemsFound {
@@ -751,6 +759,7 @@ pub(super) fn find_constructors_present(
     // These analyses include all bases and members of each class.
     let mut all_items_found: HashMap<QualifiedName, ItemsFound> = HashMap::new();
     let claimed_for_instantiable = |name: &ApiName| ItemsFound {
+        constructors_inheritable_from: Vec::new(),
         default_constructor: SpecialMemberFound::Implicit,
         destructor: SpecialMemberFound::Implicit,
         const_copy_constructor: SpecialMemberFound::NotPresent,
@@ -866,6 +875,7 @@ pub(super) fn find_constructors_present(
             let get_items_found = |qn: &QualifiedName| -> Option<ItemsFound> {
                 if enums.contains(qn) {
                     Some(ItemsFound {
+                        constructors_inheritable_from: Vec::new(),
                         default_constructor: SpecialMemberFound::NotPresent,
                         destructor: SpecialMemberFound::Implicit,
                         const_copy_constructor: SpecialMemberFound::Implicit,
@@ -1032,6 +1042,7 @@ pub(super) fn find_constructors_present(
                         // for any struct with a pointer member.
                         // See https://github.com/google/autocxx/issues/1366.
                         TypeKind::Pointer => Some(ItemsFound {
+                            constructors_inheritable_from: Vec::new(),
                             default_constructor: SpecialMemberFound::Implicit,
                             destructor: SpecialMemberFound::Implicit,
                             const_copy_constructor: SpecialMemberFound::Implicit,
@@ -1052,6 +1063,7 @@ pub(super) fn find_constructors_present(
                         TypeKind::Reference
                         | TypeKind::MutableReference
                         | TypeKind::RValueReference => Some(ItemsFound {
+                            constructors_inheritable_from: Vec::new(),
                             default_constructor: SpecialMemberFound::NotPresent,
                             destructor: SpecialMemberFound::Implicit,
                             const_copy_constructor: SpecialMemberFound::Implicit,
@@ -1300,6 +1312,7 @@ pub(super) fn find_constructors_present(
                     }
                 };
                 let items_found = ItemsFound {
+                    constructors_inheritable_from: Vec::new(),
                     default_constructor: is_explicit(ExplicitKind::DefaultConstructor),
                     // The destructor is the one member we're optimistic about
                     // for a class like this. Assuming unknown types have one is
@@ -1764,6 +1777,41 @@ pub(super) fn find_constructors_present(
                         .chain(fields_items_found.iter())
                         .all(|(_, items_found)| items_found.destructor_is_trivial);
 
+                let constructors_inheritable_from = if has_rvalue_reference_fields
+                    || reference_field.is_some()
+                    || const_field.is_some()
+                    || first_dependency_lacking(&fields_items_found, |items_found| {
+                        [
+                            (
+                                SpecialMemberKind::Destructor,
+                                items_found.destructor.callable_any(),
+                            ),
+                            (
+                                SpecialMemberKind::DefaultConstructor,
+                                items_found.default_constructor.callable_any(),
+                            ),
+                        ]
+                    })
+                    .is_some()
+                {
+                    Vec::new()
+                } else {
+                    bases
+                        .iter()
+                        .enumerate()
+                        .filter(|(inherited, _)| {
+                            bases_items_found
+                                .iter()
+                                .enumerate()
+                                .all(|(base, (_, items_found))| {
+                                    items_found.destructor.callable_subclass()
+                                        && (base == *inherited
+                                            || items_found.default_constructor.callable_subclass())
+                                })
+                        })
+                        .map(|(_, base)| base.clone())
+                        .collect()
+                };
                 let items_found = ItemsFound {
                     default_constructor,
                     destructor,
@@ -1789,6 +1837,7 @@ pub(super) fn find_constructors_present(
                         copy_constructor: unclaimed(why_no_copy_constructor),
                         move_constructor: unclaimed(why_no_move_constructor),
                     },
+                    constructors_inheritable_from,
                 };
                 log::info!("Special member items found for {name:?}: {items_found:?}");
                 items_found
@@ -2575,6 +2624,7 @@ fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> 
     let const_copy_constructor = exists_public_if(constructor_details.has_const_copy_constructor);
     let move_constructor = exists_public_if(constructor_details.has_move_constructor);
     ItemsFound {
+        constructors_inheritable_from: Vec::new(),
         default_constructor: exists_public,
         destructor: exists_public,
         const_copy_constructor,
