@@ -179,6 +179,26 @@ pub enum ConvertErrorFromCpp {
     VolatileReturn(String),
     #[error("This function returns `const {0}` by value, which the wrapper autocxx calls it through has to construct a `{0}` from. At C++14, the standard autocxx builds its generated code at, that takes a constructor accepting a `const` object of the class: a `T(const T&)` copy constructor, or a declared `T(const T&&)`, which C++ prefers where there is one. {0} has neither for anyone to call, and its `T(T&&)` move constructor binds to no `const` object. (C++17 initializes the result directly and would accept it; autocxx does not rely on that.) Return the class without `const`, or by reference.")]
     ConstReturnOfUncopyableClass(String),
+    #[error("Rust gives a class one `{method}`, which calls `{chosen}`: of the class's {kind} constructors Rust can call, that one's source binds {handed} better than this one's, as C++ overload resolution ranks them. This one is not bound.")]
+    OutrankedSpecialMember {
+        method: &'static str,
+        kind: &'static str,
+        chosen: String,
+        handed: &'static str,
+    },
+    #[error("Rust gives a class one `{method}`. Of the class's {kind} constructors Rust can call, {declared}, none has a source which binds {handed} better than all the others', as C++ overload resolution ranks them, so none of them is bound.")]
+    AmbiguousSpecialMember {
+        method: &'static str,
+        kind: &'static str,
+        declared: String,
+        handed: &'static str,
+    },
+    #[error("Rust gives a class one `{method}`. autocxx cannot rank the sources of the class's {kind} constructors Rust can call as C++ overload resolution would for {handed}: at least one is a `volatile` type named through an alias. None of them is bound. Spell the qualifiers out in the constructor's parameter to have the best one bound.")]
+    UnrankedSpecialMember {
+        method: &'static str,
+        kind: &'static str,
+        handed: &'static str,
+    },
     #[error("The function {0} returns a pointer or reference to a `volatile` object of class type, or of enum or pointer type. A function's parameter of such a type binds, because Rust lends C++ an object of its own; a returned one is C++'s `volatile` storage, and nothing Rust can hold keeps the qualifier: a Rust reference would promise the object does not change while it lives, a plain pointer would be read with ordinary loads, and calling a member function through either names the object without `volatile`, which C++ makes undefined. `autocxx::VolatilePtr` is for built-in scalars only. Add a C++ function which performs the access itself, and bind that.")]
     VolatileIndirectReturn(String),
     #[error("A template argument here is `volatile`-qualified, and Rust has nowhere to put the qualifier. autocxx names a concrete instantiation in the generated C++ by writing its arguments out again, so the argument would be written without the `volatile` - naming a different specialization from the one C++ declared, which would compile and be the wrong type. Declare the instantiation in C++ with a non-`volatile` argument, or add an accessor which performs the volatile access itself.")]
