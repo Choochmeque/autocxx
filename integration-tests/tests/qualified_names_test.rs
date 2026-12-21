@@ -37,6 +37,34 @@ fn test_global_class_beside_one_a_using_directive_brings_in() {
     run_test("", hdr, rs, &["qn_make_gadget", "qn_gadget_value"], &[]);
 }
 
+/// A `std::function` autocxx makes for a closure, written after a
+/// `using namespace` brings in a second class of its parameter's name: the
+/// parameter stays the global one.
+#[test]
+fn test_closure_type_beside_a_class_a_using_directive_brings_in() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        struct qn_Gizmo {
+            qn_Gizmo() : v(11) {}
+            uint32_t v;
+        };
+        inline uint32_t qn_gizmo_value(const qn_Gizmo& g) { return g.v; }
+        inline uint32_t qn_visit(std::function<uint32_t(const qn_Gizmo&)> f) {
+            qn_Gizmo g;
+            return f(g) + 1;
+        }
+        namespace qn_cb {
+            struct qn_Gizmo { uint32_t w; };
+        }
+        using namespace qn_cb;
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::qn_visit(|g| ffi::qn_gizmo_value(g)), 12);
+    };
+    run_test("", hdr, rs, &["qn_visit", "qn_gizmo_value"], &[]);
+}
+
 /// A user namespace holding a namespace named `std`: the standard library is
 /// still the one the generated C++ means.
 #[test]
