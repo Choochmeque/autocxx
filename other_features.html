@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f2b16c2d.js";
+            window.path_to_searchindex_js = "searchindex-4e4f8278.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -286,6 +286,14 @@ fn main() {
 </code></pre>
 <p>A <code>static</code> of this kind links against the variable’s symbol, which is why
 the header above says <code>extern</code> and the definition lives in a <code>.cc</code> file.</p>
+<p>The C++ file <code>autocxx</code> generates includes the header, so a variable the header
+itself defines with external linkage - <code>extern const int kMax = compute_max();</code> - is defined in that file too. That is the one definition
+while no other file includes the header. One more file including it defines
+the variable a second time, which C++ forbids and which a linker may report as
+a duplicate symbol. A header only <code>include_cpp!</code> includes may define a variable
+this way; a header other files include too should declare the variable
+<code>extern</code> there and define it in a <code>.cc</code> file. The same holds for a function
+the header defines without <code>inline</code>.</p>
 <p>A namespace-scope variable which is <code>static</code>, or which is <code>const</code> without
 <code>extern</code>, has internal linkage instead: every file including the header has
 an object of its own, and none has a symbol other files can link against. A
