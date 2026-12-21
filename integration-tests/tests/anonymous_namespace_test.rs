@@ -1032,6 +1032,132 @@ fn test_member_classes_hidden_by_members_bind() {
     );
 }
 
+/// An instantiation of a class template whose member class a data member, a
+/// member function or an enumerator of the template hides binds, whether a
+/// signature or an alias names it.
+#[test]
+fn test_instantiations_with_member_classes_hidden_by_members_bind() {
+    let hdr = indoc! {"
+        template <typename T> struct ByField { struct Node { T f; }; struct Node first; T Node; };
+        template <typename T> struct ByMethod { struct Node { T m; }; struct Node first; T Node() const { return first.m; } };
+        template <typename T> struct ByEnum { enum { Node }; struct Node { T e; }; struct Node first; };
+        typedef ByEnum<int> EnumInt;
+        inline ByField<int> make_field(int v) { ByField<int> b; b.first.f = v; b.Node = v + 1; return b; }
+        inline int read_field(const ByField<int>& b) { return b.first.f * 10 + b.Node; }
+        inline ByMethod<int> make_method(int v) { ByMethod<int> b; b.first.m = v; return b; }
+        inline int read_method(const ByMethod<int>& b) { return b.Node(); }
+        inline EnumInt make_enum(int v) { EnumInt b; b.first.e = v; return b; }
+        inline int read_enum(const EnumInt& b) { return b.first.e + b.Node; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let field = ffi::make_field(c_int(1));
+            assert_eq!(ffi::read_field(&field), c_int(12));
+            let method = ffi::make_method(c_int(2));
+            assert_eq!(ffi::read_method(&method), c_int(2));
+            let by_enum = ffi::make_enum(c_int(3));
+            assert_eq!(ffi::read_enum(&by_enum), c_int(3));
+        },
+        &[
+            "make_field",
+            "read_field",
+            "make_method",
+            "read_method",
+            "make_enum",
+            "read_enum",
+            "EnumInt",
+        ],
+        &[],
+    );
+}
+
+/// The same member classes named in a signature are refused as any member
+/// class of an instantiation is. Each has its own name: bindgen names a
+/// member class of an instantiation by its member name alone.
+#[test]
+fn test_member_classes_of_instantiations_hidden_by_members_are_refused() {
+    let hdr = indoc! {"
+        template <typename T> struct ByField { struct FieldNode { T f; }; T FieldNode; };
+        template <typename T> struct ByMethod { struct MethodNode { T m; }; T MethodNode() const { return T(); } };
+        template <typename T> struct ByEnum { enum { EnumNode }; struct EnumNode { T e; }; };
+        inline int read_field(const struct ByField<int>::FieldNode& n) { return n.f; }
+        inline int read_method(const struct ByMethod<int>::MethodNode& n) { return n.m; }
+        inline int read_enum(const struct ByEnum<int>::EnumNode& n) { return n.e; }
+        inline int other() { return 7; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::other(), c_int(7));
+        },
+        quote! {
+            generate_all!()
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(
+                ["FieldNode", "MethodNode", "EnumNode"]
+                    .iter()
+                    .map(|node| {
+                        format!(
+                            "{node} could not be generated because: This class is declared in a class template instantiation"
+                        )
+                    })
+                    .collect(),
+            ),
+            make_error_finder("read_field"),
+            make_error_finder("read_method"),
+            make_error_finder("read_enum"),
+        ])),
+        None,
+    );
+}
+
+/// Named through an alias, each is an opaque type which C++ functions pass
+/// by reference.
+#[test]
+fn test_member_classes_of_instantiations_hidden_by_members_bind_through_aliases() {
+    let hdr = indoc! {"
+        template <typename T> struct ByField { struct FieldNode { T f; }; T FieldNode; };
+        template <typename T> struct ByMethod { struct MethodNode { T m; }; T MethodNode() const { return T(); } };
+        template <typename T> struct ByEnum { enum { EnumNode }; struct EnumNode { T e; }; };
+        typedef struct ByField<int>::FieldNode FieldNodeInt;
+        typedef struct ByMethod<int>::MethodNode MethodNodeInt;
+        typedef struct ByEnum<int>::EnumNode EnumNodeInt;
+        inline const FieldNodeInt& field_node() { static FieldNodeInt n{1}; return n; }
+        inline const MethodNodeInt& method_node() { static MethodNodeInt n{2}; return n; }
+        inline const EnumNodeInt& enum_node() { static EnumNodeInt n{3}; return n; }
+        inline int read_field(const FieldNodeInt& n) { return n.f; }
+        inline int read_method(const MethodNodeInt& n) { return n.m; }
+        inline int read_enum(const EnumNodeInt& n) { return n.e; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            fn opaque<T: autocxx::cxx::ExternType<Kind = autocxx::cxx::kind::Opaque>>() {}
+            opaque::<ffi::FieldNodeInt>();
+            opaque::<ffi::MethodNodeInt>();
+            opaque::<ffi::EnumNodeInt>();
+            assert_eq!(ffi::read_field(unsafe { ffi::field_node() }), c_int(1));
+            assert_eq!(ffi::read_method(unsafe { ffi::method_node() }), c_int(2));
+            assert_eq!(ffi::read_enum(unsafe { ffi::enum_node() }), c_int(3));
+        },
+        &[
+            "field_node",
+            "method_node",
+            "enum_node",
+            "read_field",
+            "read_method",
+            "read_enum",
+        ],
+        &[],
+    );
+}
+
 /// An alias an anonymous namespace declares for the scope's own type of the
 /// same name names that type: the type binds.
 #[test]
