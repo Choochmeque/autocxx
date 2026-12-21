@@ -89,8 +89,8 @@ impl ParamPassing {
         let spell = |ty: &Type| format!("{marker}{}", ty.to_token_stream());
         // A qualifier the Rust type cannot spell: never the same C++ type as
         // anything spelled alike.
-        if annotated.has_volatile_pointee
-            || annotated.unwritten_volatile != UnwrittenVolatile::Nowhere
+        if annotated.has_volatile_pointee()
+            || annotated.unwritten_volatile() != UnwrittenVolatile::Nowhere
         {
             return Self::Other(format!("volatile {}", spell(ty)));
         }

@@ -525,6 +525,7 @@ fn get_struct_field_types(
         let annotated = type_converter.convert_type(f.ty.clone(), ns, &type_conversion_context);
         match annotated {
             Ok(mut r) => {
+                let is_const = r.is_const();
                 extra_apis.append(&mut r.extra_apis);
                 // Skip base classes represented as fields. Anything which wants to include bases can chain
                 // those to the list we're building.
@@ -547,13 +548,12 @@ fn get_struct_field_types(
                     }
                     facts.info.push(FieldInfo {
                         name: f.ident.as_ref().map(std::string::ToString::to_string),
+                        is_const,
                         ty: r.ty,
                         type_kind: r.kind,
-                        is_const: r.is_const,
                         // Read off the type bindgen wrote rather than the
-                        // converted one: the converter peels the `volatile`
-                        // marker without recording it, there being no Rust
-                        // spelling for the qualifier to survive into.
+                        // converted one, which has no Rust spelling for the
+                        // qualifier to survive into.
                         is_volatile: is_volatile_qualified(&f.ty),
                         // Two channels for the same fact, as for `is_const`,
                         // and each sees what the other cannot. The type
