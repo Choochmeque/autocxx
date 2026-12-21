@@ -4314,8 +4314,154 @@ fn is_pair(definition: &Type) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::enclosing_scopes;
+    use super::{enclosing_scopes, Annotated, TypeConversionContext, TypeConverter};
+    use crate::conversion::analysis::cv_type::{CvType, Level};
+    use crate::conversion::analysis::type_converter::UnwrittenVolatile;
+    use crate::conversion::api::NullPhase;
+    use crate::conversion::apivec::ApiVec;
+    use crate::conversion::concrete_probe::ConcreteNames;
+    use crate::conversion::name_index::NameIndex;
+    use crate::conversion::ConvertErrorFromCpp;
+    use crate::parse_callbacks::UnindexedParseCallbackResults;
     use crate::types::{Namespace, QualifiedName};
+    use autocxx_parser::IncludeCppConfig;
+    use syn::{parse_quote, Type};
+
+    /// `ty`, as bindgen writes it, converted where a parameter's type is.
+    fn try_converted(ty: Type) -> Result<Annotated<Type>, ConvertErrorFromCpp> {
+        let config = IncludeCppConfig::default();
+        let apis: ApiVec<NullPhase> = ApiVec::new();
+        let results = UnindexedParseCallbackResults::default().index(true);
+        let concrete_names = ConcreteNames::default();
+        let names = NameIndex::default();
+        let mut converter = TypeConverter::new(&config, &apis, &results, &concrete_names, &names);
+        converter.convert_type(ty, &Namespace::new(), &TypeConversionContext::OuterType)
+    }
+
+    fn converted(ty: Type) -> Annotated<Type> {
+        try_converted(ty).expect("the type converts")
+    }
+
+    /// The tree for a pointer or reference to `inner`.
+    fn indirect(level: Level, inner: CvType, pointee_is_volatile: bool) -> CvType {
+        CvType::indirection(level, inner, pointee_is_volatile)
+    }
+
+    #[test]
+    fn a_qualified_value_is_its_own_level() {
+        let ty: Type = parse_quote! { __bindgen_marker_Const<__bindgen_marker_Volatile<u32>> };
+        let annotated = converted(ty);
+        assert_eq!(
+            annotated.cv,
+            CvType::value().marked_volatile().marked_const()
+        );
+        assert!(annotated.is_const());
+        assert!(!annotated.has_volatile_pointee());
+        assert_eq!(annotated.unwritten_volatile(), UnwrittenVolatile::Nowhere);
+    }
+
+    #[test]
+    fn a_pointer_carries_its_pointee_level() {
+        let ty: Type =
+            parse_quote! { *const __bindgen_marker_Const<__bindgen_marker_Volatile<u32>> };
+        let annotated = converted(ty);
+        let pointee = CvType::value().marked_volatile().marked_const();
+        assert_eq!(annotated.cv, indirect(Level::Pointer, pointee, true));
+        assert!(!annotated.is_const());
+        assert!(annotated.has_volatile_pointee());
+        assert_eq!(annotated.unwritten_volatile(), UnwrittenVolatile::Nowhere);
+    }
+
+    #[test]
+    fn a_const_pointer_is_const_at_its_own_level() {
+        let ty: Type = parse_quote! { __bindgen_marker_Const<*mut u32> };
+        let annotated = converted(ty);
+        assert_eq!(
+            annotated.cv,
+            indirect(Level::Pointer, CvType::value(), false).marked_const()
+        );
+        assert!(annotated.is_const());
+        assert!(!annotated.has_volatile_pointee());
+    }
+
+    #[test]
+    fn a_volatile_beneath_a_const_pointer_is_buried() {
+        let ty: Type = parse_quote! {
+            *const __bindgen_marker_Const<*mut __bindgen_marker_Volatile<u32>>
+        };
+        let annotated = converted(ty);
+        let inner =
+            indirect(Level::Pointer, CvType::value().marked_volatile(), true).marked_const();
+        assert_eq!(annotated.cv, indirect(Level::Pointer, inner, false));
+        assert!(!annotated.has_volatile_pointee());
+        assert_eq!(annotated.unwritten_volatile(), UnwrittenVolatile::Deeper);
+    }
+
+    #[test]
+    fn a_volatile_beneath_a_mutable_pointer_is_refused() {
+        let ty: Type = parse_quote! { *mut *mut __bindgen_marker_Volatile<u32> };
+        assert!(matches!(
+            try_converted(ty),
+            Err(ConvertErrorFromCpp::BuriedVolatile)
+        ));
+    }
+
+    #[test]
+    fn an_lvalue_reference_is_const_where_its_referent_is() {
+        let ty: Type = parse_quote! {
+            __bindgen_marker_Reference<*const __bindgen_marker_Const<__bindgen_marker_Volatile<u32>>>
+        };
+        let annotated = converted(ty);
+        let referent = CvType::value().marked_volatile().marked_const();
+        assert_eq!(
+            annotated.cv,
+            indirect(Level::LvalueReference, referent, true)
+        );
+        assert!(annotated.is_const());
+        assert!(annotated.has_volatile_pointee());
+    }
+
+    #[test]
+    fn an_rvalue_reference_is_not_const_where_its_referent_is() {
+        let ty: Type = parse_quote! {
+            __bindgen_marker_RValueReference<*const __bindgen_marker_Const<u32>>
+        };
+        let annotated = converted(ty);
+        let referent = CvType::value().marked_const();
+        assert_eq!(
+            annotated.cv,
+            indirect(Level::RvalueReference, referent, false)
+        );
+        assert!(!annotated.is_const());
+        assert!(!annotated.has_volatile_pointee());
+    }
+
+    #[test]
+    fn an_array_is_const_where_its_element_is() {
+        let ty: Type = parse_quote! { [__bindgen_marker_Volatile<__bindgen_marker_Const<u32>>; 2] };
+        let annotated = converted(ty);
+        let element = CvType::value().marked_const().marked_volatile();
+        assert_eq!(annotated.cv, CvType::array(element));
+        assert!(annotated.is_const());
+        assert!(!annotated.has_volatile_pointee());
+        assert_eq!(annotated.unwritten_volatile(), UnwrittenVolatile::Nowhere);
+    }
+
+    #[test]
+    fn a_volatile_an_alias_hid_is_added_back() {
+        let pointer = indirect(Level::Pointer, CvType::value(), false);
+        let pointee = pointer
+            .clone()
+            .with_volatile_lost_to_an_alias(UnwrittenVolatile::Pointee);
+        assert!(pointee.has_volatile_pointee());
+        assert_eq!(
+            pointee.volatile_lost_to_an_alias(),
+            UnwrittenVolatile::Pointee
+        );
+        let deeper = pointer.with_volatile_lost_to_an_alias(UnwrittenVolatile::Deeper);
+        assert!(!deeper.has_volatile_pointee());
+        assert_eq!(deeper.unwritten_volatile(), UnwrittenVolatile::Deeper);
+    }
 
     fn scopes(ns: &str, cpp_name: &str) -> Vec<String> {
         let ns = if ns.is_empty() {
