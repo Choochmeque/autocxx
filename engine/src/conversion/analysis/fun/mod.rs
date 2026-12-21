@@ -7888,8 +7888,19 @@ impl<'a> FnAnalyzer<'a> {
                     self.type_converter.is_canonical_specialization(name)
                 });
                 let exposes_raw_pointer = annotated_type.exposes_raw_pointer_to_cpp();
-                let has_buried_volatile = annotated_type.unwritten_volatile()
-                    == type_converter::UnwrittenVolatile::Deeper;
+                // Conversion refused one beneath a mutable level, so what is
+                // left is beneath `const` ones, for the wrapper's call to add.
+                let has_buried_volatile = cv_policy::decide(
+                    CvPosition::BuriedPointee {
+                        mutable_above: false,
+                    },
+                    CvShape::new(
+                        false,
+                        annotated_type.unwritten_volatile()
+                            == type_converter::UnwrittenVolatile::Deeper,
+                        Object::Any,
+                    ),
+                ) == Decision::Bind(RustForm::QualifiedByCpp);
                 // A subclass's reference to a smart pointer the method takes by
                 // rvalue reference is not the pointer the type converter made
                 // of the `&&`.
