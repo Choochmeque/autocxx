@@ -148,6 +148,23 @@ use super::{
     type_converter::Annotated,
 };
 
+/// What the table makes of the object a member function is called on: its
+/// `const` is the `this` pointer's, and its `volatile` the function's own.
+pub(super) const fn receiver_cell(is_const: bool, is_volatile: bool) -> Decision {
+    cv_policy::decide(
+        CvPosition::Receiver,
+        CvShape::new(is_const, is_volatile, Object::Any),
+    )
+}
+
+/// Whether a member function is refused for the object it is called on.
+const fn receiver_is_refused(is_volatile: bool) -> bool {
+    matches!(
+        receiver_cell(false, is_volatile),
+        Decision::Refuse(CvRefusal::VolatileMemberFunction)
+    )
+}
+
 /// A returned Rust reference with no input to borrow from, so with a
 /// lifetime the caller chooses: what the caller has to promise depends on
 /// whether it can mutate.
@@ -2287,9 +2304,7 @@ impl<'a> FnAnalyzer<'a> {
         reference_refusal
             .or_else(|| passes_specialization.map(CanonicalTemplate::by_value_refusal))
             .or_else(|| {
-                fun.facts
-                    .object
-                    .is_volatile
+                receiver_is_refused(fun.facts.object.is_volatile)
                     .then_some(ConvertErrorFromCpp::VolatileMemberFunction)
             })
             .or_else(|| operator_override_refusal(fun))
@@ -5940,7 +5955,7 @@ impl<'a> FnAnalyzer<'a> {
                     if fun.facts.object.explicit_object {
                         set_ignore_reason(ConvertErrorFromCpp::ExplicitObjectMemberFunction);
                     }
-                    if fun.facts.object.is_volatile {
+                    if receiver_is_refused(fun.facts.object.is_volatile) {
                         set_ignore_reason(ConvertErrorFromCpp::VolatileMemberFunction);
                     }
                     if let Some(target) = fun.facts.conversion_target() {
@@ -6708,7 +6723,8 @@ impl<'a> FnAnalyzer<'a> {
         let instantiation_member_signature = match &fun.synthetic_cpp {
             // Refused already, with a reason of their own.
             Some((CppFunctionBody::InstantiationMemberCall { .. }, _))
-                if fun.facts.object.explicit_object || fun.facts.object.is_volatile =>
+                if fun.facts.object.explicit_object
+                    || receiver_is_refused(fun.facts.object.is_volatile) =>
             {
                 None
             }
@@ -7797,11 +7813,14 @@ impl<'a> FnAnalyzer<'a> {
                                             blob.to_token_stream().to_string(),
                                         ))
                                     } else {
-                                        let receiver_mutability = if ptr_is_mut(mutability) {
-                                            ReceiverMutability::Mutable
-                                        } else {
-                                            ReceiverMutability::Const
-                                        };
+                                        let receiver_mutability =
+                                            if receiver_cell(!ptr_is_mut(mutability), false)
+                                                == Decision::Bind(RustForm::SharedReceiver)
+                                            {
+                                                ReceiverMutability::Const
+                                            } else {
+                                                ReceiverMutability::Mutable
+                                            };
 
                                         let this_type = if let Some(virtual_this) = virtual_this {
                                             let this_type_path = virtual_this.to_type_path();
