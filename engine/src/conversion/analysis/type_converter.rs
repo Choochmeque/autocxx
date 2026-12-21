@@ -1901,7 +1901,7 @@ impl<'a> TypeConverter<'a> {
         let target = self
             .resolve_typedef(&original_tn)?
             .map(|target| TargetFacts {
-                is_const: target.is_const,
+                is_const: self.typedef_chain_is_const(&original_tn),
                 is_std_array: target.is_std_array,
             })
             .unwrap_or_default();
@@ -2338,13 +2338,9 @@ impl<'a> TypeConverter<'a> {
     /// Follow a chain of typedefs to what it eventually points at, along with
     /// what the analysis of the last typedef in the chain made of that target.
     ///
-    /// The last is enough for the constness it also reports, even though C++
-    /// applies `const` where it is written and no later typedef takes it off
-    /// again. bindgen erases the qualifier from an alias whose target is
-    /// itself an alias - `typedef int I; typedef const I CI;` comes out as
-    /// `pub type CI = root::I;` with no marker on it - so the only alias which
-    /// can arrive `const` is one naming a builtin, and that is where a chain
-    /// ends. See `test_const_field_through_typedef_chain_deletes_default_constructor`.
+    /// Its constness is the last typedef's alone. `const` may sit on any alias
+    /// in the chain - `typedef int I; typedef const I CI;` - so
+    /// [`Self::typedef_chain_is_const`] is what reads it.
     fn resolve_typedef<'b>(
         &'b self,
         tn: &QualifiedName,
@@ -2620,17 +2616,36 @@ impl<'a> TypeConverter<'a> {
     /// resolved by the same walk which reads the constness of an alias used
     /// anywhere else.
     ///
-    /// A `const` alias whose target is a *record* or an enum is still
-    /// invisible, and that gap is bindgen's: it erases the qualifier when it
-    /// resolves the alias, which is the remaining gap recorded in
-    /// `11-const-newtype-marker.patch`.
+    /// Through a chain of aliases the qualifier may sit on any of them:
+    /// `using CA = const A;` with `using A = T;` is `const` too.
     fn arg_is_const_qualified(&self, arg: &TypePath) -> Result<bool, ConvertErrorFromCpp> {
         if unwrap_const(arg).is_some() {
             return Ok(true);
         }
-        Ok(self
-            .resolve_typedef(&QualifiedName::from_type_path(arg))?
-            .is_some_and(|target| target.is_const))
+        let tn = QualifiedName::from_type_path(arg);
+        self.resolve_typedef(&tn)?;
+        Ok(self.typedef_chain_is_const(&tn))
+    }
+
+    /// Whether any alias on the way from `tn` to what it resolves to makes its
+    /// target `const`: `using CA = const A;` does, where `A` is a plain alias.
+    fn typedef_chain_is_const(&self, tn: &QualifiedName) -> bool {
+        let mut seen = HashSet::new();
+        let mut tn = tn.clone();
+        while let Some(target) = self.typedefs.get(&tn) {
+            if target.is_const {
+                return true;
+            }
+            let Type::Path(typ) = &target.ty else {
+                return false;
+            };
+            let next = QualifiedName::from_type_path(typ);
+            if !seen.insert(next.clone()) {
+                return false;
+            }
+            tn = next;
+        }
+        false
     }
 
     /// The `T` of a `std::shared_ptr<const T>`, converted as the `cxx::bridge`
