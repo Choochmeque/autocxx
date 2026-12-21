@@ -257,6 +257,11 @@ static SOLE_CALLEE: &str = "autocxx_sole_callee";
 /// `name::return_is<T>(p)` say whether parameter `N`, or the return type, of
 /// the function `p` points to is `T`.
 ///
+/// `decltype(name::single(p))` is `void` where `p` names one function and is
+/// a substitution failure where it names an overload set: deduction fails
+/// for an overload set on every compiler, while MSVC accepts `void(p)` and
+/// then rejects the `decltype` of the address.
+///
 /// The function's type reaches them by deduction from a null pointer of that
 /// type, never as a template argument: GCC attaches attributes such as
 /// `warn_unused_result` or `nonnull` to a function's type and warns, under
@@ -304,6 +309,7 @@ fn signature_traits_definition(name: &str) -> String {
             template <std::size_t N, class P0, class... P> struct nth<N, P0, P...> : nth<N - 1, P...> {{}};
             template <std::size_t N, class T, class F> static constexpr bool param_is(F) {{ return true; }}
             template <class T, class F> static constexpr bool return_is(F) {{ return true; }}
+            template <class F> static void single(F);
             template <std::size_t N, class T, class R, class... A> static constexpr bool param_is(R (*)(A...)) {{ return std::is_same<typename nth<N, A...>::type, T>::value; }}
             template <class T, class R, class... A> static constexpr bool return_is(R (*)(A...)) {{ return std::is_same<R, T>::value; }}
             {members}
@@ -1875,8 +1881,8 @@ impl<'a> CppCodeGenerator<'a> {
     /// The C++ asserting one position of `check`.
     ///
     /// For a member function the assertion is the value of a class template
-    /// whose partial specialization applies only where `&Class::name` is
-    /// valid. A member bindgen did not parse can still make the name an
+    /// whose partial specialization applies only where `&Class::name` names
+    /// one function. A member bindgen did not parse can still make the name an
     /// overload set, and taking the address of one outside a template is an
     /// error rather than something to assert about.
     fn signature_check(
@@ -1927,7 +1933,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let integral_constant = CppName::std("integral_constant").cpp(Legacy::Bare);
                 format!(
                     "template <class C, class = void> struct {name} : {true_type} {{}};\n\
-                     template <class C> struct {name}<C, decltype(void({address}))> \
+                     template <class C> struct {name}<C, decltype({traits}::single({address}))> \
                      : {integral_constant}<bool, {traits}::{query}(static_cast<decltype({address})>(nullptr))> {{}};\n\
                      static_assert({name}<{class}>::value, \"{message}\");"
                 )
