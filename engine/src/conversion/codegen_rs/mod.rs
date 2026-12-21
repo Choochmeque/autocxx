@@ -136,6 +136,20 @@ fn super_fn_names(methods: &[SuperclassMethod]) -> Vec<Ident> {
         .collect()
 }
 
+/// How the Rust type of a superclass holds the C++ object, which decides how
+/// its `sync` trait impl turns `&self` into the mutable receiver a non-`const`
+/// method's binding takes.
+#[derive(Clone, Copy)]
+enum SuperclassStorage {
+    /// autocxx's wrapper from `non_pod_struct::generate_opaque_type`:
+    /// `repr(transparent)` over `_hidden_contents`, an `UnsafeCell` spanning
+    /// every byte of the object. A POD type lands here too, but it has no
+    /// virtual methods, so there is no receiver to make for it.
+    InUnsafeCell,
+    /// cxx's opaque `type T;`, zero-sized in Rust.
+    ZeroSized,
+}
+
 /// What one C++ superclass contributes to the `_methods` and `_supers` traits
 /// named after it.
 #[derive(Default)]
@@ -4280,11 +4294,19 @@ impl<'a> RsCodeGenerator<'a> {
         F: FnOnce() -> Option<Item>,
     {
         let mut output_mod_items = Vec::new();
+        // As the match on `type_kind` below decides.
+        let storage = match type_kind {
+            TypeKind::Abstract if !self.is_nested_in_class(name) => SuperclassStorage::ZeroSized,
+            TypeKind::Pod | TypeKind::NonPod | TypeKind::Opaque | TypeKind::Abstract => {
+                SuperclassStorage::InUnsafeCell
+            }
+        };
         Self::add_superclass_stuff_to_type(
             name,
             &mut output_mod_items,
             associated_methods.get(name),
             self.unsafe_policy,
+            storage,
         );
         // On the definition the output mod's name resolves to, where that is
         // one of ours rather than bindgen's.
@@ -4399,6 +4421,7 @@ impl<'a> RsCodeGenerator<'a> {
         output_mod_items: &mut Vec<Item>,
         contents: Option<&SuperclassTraitContents>,
         unsafe_policy: &UnsafePolicy,
+        storage: SuperclassStorage,
     ) {
         if let Some(contents) = contents {
             let has_supers_trait =
@@ -4410,7 +4433,7 @@ impl<'a> RsCodeGenerator<'a> {
                     &contents.methods,
                     has_supers_trait,
                     unsafe_policy,
-                    false,
+                    None,
                 );
             }
             // A separate pair, because every item takes `&self`: a `sync` and
@@ -4425,7 +4448,7 @@ impl<'a> RsCodeGenerator<'a> {
                         &contents.methods,
                         has_supers_trait,
                         unsafe_policy,
-                        true,
+                        Some(storage),
                     );
                 }
             }
@@ -4642,16 +4665,17 @@ impl<'a> RsCodeGenerator<'a> {
     /// Each method simply calls the superclass's own binding for it, so only
     /// call this once every one of them is known to have such a binding -
     /// `SuperclassTraitContents::superclass_implements_traits` is that
-    /// question.
+    /// question. `storage` is `Some` for the `sync` traits.
     fn implement_superclass_traits_for_superclass(
         name: &QualifiedName,
         output_mod_items: &mut Vec<Item>,
         methods: &[SuperclassMethod],
         has_supers_trait: bool,
         unsafe_policy: &UnsafePolicy,
-        sync: bool,
+        storage: Option<SuperclassStorage>,
     ) {
         let ty = name.get_final_ident();
+        let sync = storage.is_some();
         let (supers, mains): (Vec<_>, Vec<_>) = methods
             .iter()
             .zip(super_fn_names(methods))
@@ -4660,64 +4684,8 @@ impl<'a> RsCodeGenerator<'a> {
                 let (params, param_names, ret_type) =
                     Self::superclass_trait_method_signature(method, sync);
                 let unsafe_token = method.requires_unsafe.wrapper_token();
-                let wraps_references = matches!(
-                    unsafe_policy,
-                    UnsafePolicy::ReferencesWrappedAllFunctionsSafe
-                );
-                let receiver: Expr = match method.receiver_mutability {
-                    // Under the policy which wraps references, the superclass's
-                    // own binding takes its receiver as a `CppRef` like any
-                    // other C++ reference, so the trait's `&self` has to become
-                    // one. `from_ptr` is safe: a `CppRef` is never dereferenced
-                    // in Rust.
-                    ReceiverMutability::Const if wraps_references => {
-                        parse_quote!(autocxx::CppRef::from_ptr(self))
-                    }
-                    ReceiverMutability::Mutable if wraps_references && sync => {
-                        parse_quote!(autocxx::CppMutRef::from_ptr(
-                            ::core::ptr::from_ref(self).cast_mut()
-                        ))
-                    }
-                    ReceiverMutability::Mutable if wraps_references => {
-                        parse_quote!(autocxx::CppMutRef::from_ptr(self))
-                    }
-                    ReceiverMutability::Const => parse_quote!(self),
-                    // The `sync` trait's mutable methods take `&self`.
-                    //
-                    // SAFETY: the pinned reference lasts for the call alone
-                    // and is only turned back into the pointer C++ gets. Other
-                    // references to the object may exist meanwhile, on other
-                    // threads or re-entrantly on this one. The C++ type is
-                    // zero-sized, or keeps its bytes in an `UnsafeCell` which
-                    // Rust neither reads nor writes, and it is `!Unpin`, so
-                    // rustc gives the reference no `noalias` and Miri's
-                    // borrow models no uniqueness: it is a pointer the cxx
-                    // shim hands on. What the method does to the object
-                    // concurrently is the thread safety declaring a subclass
-                    // `sync` asserts.
-                    ReceiverMutability::Mutable if sync => parse_quote!(unsafe {
-                        ::core::pin::Pin::new_unchecked(
-                            &mut *::core::ptr::from_ref(self).cast_mut(),
-                        )
-                    }),
-                    // The trait's mutable methods take `&mut self` - that's
-                    // what a Rust subclass wants - whereas the superclass's own
-                    // binding takes the `Pin<&mut Self>` every C++ object is
-                    // held behind.
-                    //
-                    // SAFETY: the emitted `Pin::new_unchecked` asserts that
-                    // this object will not be moved. It won't: the C++ type is
-                    // `!Unpin` and has private fields, safe Rust can neither
-                    // construct one nor obtain a `&mut` to one (autocxx hands
-                    // out only `Pin<&mut T>`, and `Pin::get_mut` wants
-                    // `Unpin`), so the `&mut self` we were passed can only have
-                    // come from unsafe code which already took on exactly this
-                    // obligation - `Pin::into_inner_unchecked` and
-                    // `Pin::get_unchecked_mut` both demand it of their callers.
-                    ReceiverMutability::Mutable => {
-                        parse_quote!(unsafe { ::core::pin::Pin::new_unchecked(self) })
-                    }
-                };
+                let receiver =
+                    Self::superclass_receiver(unsafe_policy, method.receiver_mutability, storage);
                 let call: Expr = parse_quote!( #ty::#id(#receiver, #param_names) );
                 // A method returning a non-POD value by value hands the
                 // superclass's caller an `impl New`, whereas the trait
@@ -4770,6 +4738,88 @@ impl<'a> RsCodeGenerator<'a> {
                 #(#mains)*
             }
         });
+    }
+
+    /// The receiver with which an impl from
+    /// `implement_superclass_traits_for_superclass` calls the superclass's own
+    /// binding for a method. `storage` is `Some` for the `sync` traits.
+    fn superclass_receiver(
+        unsafe_policy: &UnsafePolicy,
+        receiver_mutability: ReceiverMutability,
+        storage: Option<SuperclassStorage>,
+    ) -> Expr {
+        let wraps_references = matches!(
+            unsafe_policy,
+            UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+        );
+        match (receiver_mutability, storage) {
+            // Under the policy which wraps references, the superclass's own
+            // binding takes its receiver as a `CppRef` like any other C++
+            // reference, so the trait's `&self` has to become one. `from_ptr`
+            // is safe: a `CppRef` is never dereferenced in Rust.
+            (ReceiverMutability::Const, _) if wraps_references => {
+                parse_quote!(autocxx::CppRef::from_ptr(self))
+            }
+            (ReceiverMutability::Mutable, Some(storage)) if wraps_references => {
+                let ptr = Self::sync_superclass_mut_ptr(storage);
+                parse_quote!(autocxx::CppMutRef::from_ptr(#ptr))
+            }
+            (ReceiverMutability::Mutable, None) if wraps_references => {
+                parse_quote!(autocxx::CppMutRef::from_ptr(self))
+            }
+            (ReceiverMutability::Const, _) => parse_quote!(self),
+            // The `sync` trait's mutable methods take `&self`.
+            //
+            // SAFETY: the pinned reference lasts for the call alone and is
+            // only turned back into the pointer C++ gets. Other references to
+            // the object may exist meanwhile, on other threads or re-entrantly
+            // on this one. The pointer may be written through while they do:
+            // see `sync_superclass_mut_ptr`. The type is `!Unpin`, so rustc
+            // gives the reference no `noalias`, and Stacked and Tree Borrows
+            // do not retag it as unique. What the method does to the object
+            // concurrently is the thread safety declaring a subclass `sync`
+            // asserts.
+            (ReceiverMutability::Mutable, Some(storage)) => {
+                let ptr = Self::sync_superclass_mut_ptr(storage);
+                parse_quote!(unsafe { ::core::pin::Pin::new_unchecked(&mut *#ptr) })
+            }
+            // The trait's mutable methods take `&mut self` - that's what a
+            // Rust subclass wants - whereas the superclass's own binding takes
+            // the `Pin<&mut Self>` every C++ object is held behind.
+            //
+            // SAFETY: the emitted `Pin::new_unchecked` asserts that this
+            // object will not be moved. It won't: the C++ type is `!Unpin` and
+            // has private fields, safe Rust can neither construct one nor
+            // obtain a `&mut` to one (autocxx hands out only `Pin<&mut T>`,
+            // and `Pin::get_mut` wants `Unpin`), so the `&mut self` we were
+            // passed can only have come from unsafe code which already took on
+            // exactly this obligation - `Pin::into_inner_unchecked` and
+            // `Pin::get_unchecked_mut` both demand it of their callers.
+            (ReceiverMutability::Mutable, None) => {
+                parse_quote!(unsafe { ::core::pin::Pin::new_unchecked(self) })
+            }
+        }
+    }
+
+    /// A `*mut Self` to the superclass object behind a `sync` trait method's
+    /// `&self`, which may be written through while other references to the
+    /// object exist. Where the object has bytes, never a cast of the shared
+    /// reference itself: that gives no right to write them.
+    fn sync_superclass_mut_ptr(storage: SuperclassStorage) -> Expr {
+        match storage {
+            // `UnsafeCell::get` is what grants writes through a shared
+            // reference, and the cell spans the whole object.
+            SuperclassStorage::InUnsafeCell => {
+                parse_quote!(self._hidden_contents.get().cast::<Self>())
+            }
+            // A reference to a zero-sized type covers no bytes, so it neither
+            // needs nor withholds a right to write; the assertion keeps that
+            // premise checked.
+            SuperclassStorage::ZeroSized => parse_quote!({
+                const { assert!(::core::mem::size_of::<Self>() == 0) };
+                ::core::ptr::NonNull::from(self).as_ptr()
+            }),
+        }
     }
 
     /// `stored_in_rust` for an instantiation `extern_cpp_type!` takes, which
