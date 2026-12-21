@@ -852,6 +852,18 @@ pub struct IncludeCppConfig {
     /// The inherited virtual methods an `override_inherited!` directive lets
     /// Rust subclasses of a class override.
     pub(crate) override_inherited: OverrideInheritedList,
+    /// See [`Self::set_reached_through_using`].
+    pub(crate) reached_through_using: ReachedThroughUsing,
+}
+
+/// The declarations `generate!` directives reach through namespace-scope
+/// using-declarations. Learned from the header for one conversion, like what
+/// a directive matched, so it is not hashed.
+#[derive(Debug, Default)]
+pub struct ReachedThroughUsing(Vec<String>);
+
+impl Hash for ReachedThroughUsing {
+    fn hash<H: Hasher>(&self, _state: &mut H) {}
 }
 
 impl Parse for IncludeCppConfig {
@@ -1017,6 +1029,11 @@ impl IncludeCppConfig {
     #[must_use]
     pub fn is_on_allowlist(&self, cpp_name: &str) -> bool {
         self.active_utilities().iter().any(|item| *item == cpp_name)
+            || self
+                .reached_through_using
+                .0
+                .iter()
+                .any(|item| item == cpp_name)
             || self.is_subclass_or_superclass(cpp_name)
             || self.is_subclass_holder(cpp_name)
             || self.is_subclass_cpp(cpp_name)
@@ -1437,6 +1454,9 @@ impl IncludeCppConfig {
             prettify: _,
             exclude_utilities: _,
             mod_name: _,
+
+            // Learned from the header, not written by the user.
+            reached_through_using: _,
         } = self;
         [
             ("throws", throws_list),
@@ -1474,6 +1494,14 @@ impl IncludeCppConfig {
     /// be called again after one has failed part way through: what an
     /// abandoned attempt matched is not evidence about this one, whose headers
     /// or clang arguments may differ.
+    /// Put on the allowlist the declarations, by C++ name, which `generate!`
+    /// directives reach through namespace-scope using-declarations, replacing
+    /// those of an earlier conversion. Each is generated without being
+    /// required to be: the directive naming it is.
+    pub fn set_reached_through_using(&mut self, cpp_names: Vec<String>) {
+        self.reached_through_using.0 = cpp_names;
+    }
+
     pub fn clear_directive_matches(&self) {
         for (_, list) in self.name_matching_directives() {
             list.clear_matches();

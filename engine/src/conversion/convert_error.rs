@@ -257,7 +257,7 @@ pub enum ConvertErrorFromCpp {
     DidNotGenerateAnything(String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. bindgen appends an underscore to the name of a namespace named after a Rust keyword. A directive has to use the name bindgen gave it: if '{0}' is spelled correctly, write '{1}' instead.")]
     DidNotGenerateAnythingUnderKeywordName(String, String),
-    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated: a using-declaration brings that name into its namespace, and declares nothing autocxx generates. Name what it refers to instead: {1}.")]
+    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated: a using-declaration brings that name into its namespace from {1}, and nothing was generated for that.")]
     DidNotGenerateUsingDeclared(String, String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated: '{0}' is an enumerator a using-enum-declaration brings into its namespace from '{1}', which declares nothing autocxx generates. Generate '{1}' instead and use the enumerator through it.")]
     DidNotGenerateUsingEnumerator(String, String),

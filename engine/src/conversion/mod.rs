@@ -62,6 +62,7 @@ use name_index::NameIndex;
 pub use parse::escaped_variable_spelling;
 pub use parse::CppRefQualifier;
 use syn::{Item, ItemMod};
+use using_index::UsingIndex;
 
 use crate::layout_rules::LayoutRules;
 use crate::{
@@ -572,6 +573,13 @@ impl<'a> BridgeConverter<'a> {
                 // settle on the name each type goes by within the bridge mod.
                 let (analyzed_apis, bridge_type_names) =
                     check_names(analyzed_apis, &mut names, !self.config.exclude_utilities());
+                let using_reexports = analysis::using_reexports::using_reexports(
+                    self.config,
+                    parse_callback_results.usings(),
+                    &parse_observations.namespace_spellings,
+                    &analyzed_apis,
+                    &mut names,
+                );
                 Self::dump_names("checking names", &names);
                 // Nothing reads the index after this.
                 drop(names);
@@ -651,8 +659,12 @@ impl<'a> BridgeConverter<'a> {
                 // stub). Check again now that all analysis is complete, so that an
                 // explicit `generate!` which produced nothing usable is a hard
                 // error instead of a silent failure. See google/autocxx#1269.
-                confirm_all_generate_directives_still_obeyed(self.config, &analyzed_apis)
-                    .map_err(ConvertError::Cpp)?;
+                confirm_all_generate_directives_still_obeyed(
+                    self.config,
+                    &analyzed_apis,
+                    parse_callback_results.usings(),
+                )
+                .map_err(ConvertError::Cpp)?;
                 // `subclass!` likewise: the pure virtual method which rules a
                 // subclass out is found during function analysis, and this is
                 // the first place a directive can be refused over it.
@@ -776,6 +788,7 @@ impl<'a> BridgeConverter<'a> {
                         iterables: &iterables,
                         memberless_instantiations: &memberless_instantiations,
                         layout_assertions: &layout_assertions,
+                        using_reexports: &using_reexports,
                     },
                 );
                 Ok(CodegenResults {
@@ -879,6 +892,8 @@ pub struct RsCodegenInputs<'a> {
     pub(crate) memberless_instantiations: &'a HashMap<QualifiedName, QualifiedName>,
     /// See [`layout_assertions::layout_assertions`].
     pub(crate) layout_assertions: &'a HashMap<QualifiedName, layout_assertions::LayoutAssertion>,
+    /// See [`analysis::using_reexports::using_reexports`].
+    pub(crate) using_reexports: &'a [analysis::using_reexports::UsingReExport],
 }
 
 /// What each declaration bound in `apis` other than a function, which
@@ -1205,6 +1220,7 @@ impl CppEffectiveName {
 fn confirm_all_generate_directives_still_obeyed(
     config: &IncludeCppConfig,
     apis: &ApiVec<FnPhase>,
+    usings: &UsingIndex,
 ) -> Result<(), ConvertErrorFromCpp> {
     let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let mut generated: HashSet<String> = HashSet::new();
@@ -1220,8 +1236,17 @@ fn confirm_all_generate_directives_still_obeyed(
         }
     }
     for generate_directive in config.must_generate_list() {
-        if !generated.contains(&generate_directive) {
-            return Err(match discarded.get(&generate_directive) {
+        // A name a using-declaration makes visible stands for what it names.
+        let targets = usings
+            .declared_targets(&generate_directive)
+            .unwrap_or_default();
+        if !generated.contains(&generate_directive)
+            && !targets.iter().any(|target| generated.contains(target))
+        {
+            let discarded_as = discarded
+                .get(&generate_directive)
+                .or_else(|| targets.iter().find_map(|target| discarded.get(target)));
+            return Err(match discarded_as {
                 Some(err) => ConvertErrorFromCpp::DidNotGenerateAnythingUsable(
                     generate_directive,
                     Box::new((*err).clone()),

@@ -309,11 +309,20 @@ impl ByValueChecker {
                     .map(move |spelling| (spelling, name.clone()))
             })
             .collect();
+        // A name a namespace-scope using-declaration makes visible asks for
+        // the type it names.
         let pod_requests = config
             .get_pod_requests()
             .map(|ty| {
                 names_by_spelling
                     .get(ty)
+                    .or_else(|| {
+                        parse_callback_results
+                            .usings()
+                            .declared_targets(ty)?
+                            .iter()
+                            .find_map(|target| names_by_spelling.get(target))
+                    })
                     .cloned()
                     .unwrap_or_else(|| QualifiedName::new_from_cpp_name(ty))
             })

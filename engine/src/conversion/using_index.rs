@@ -139,12 +139,15 @@ impl UsingIndex {
     }
 
     /// The `using` at namespace scope which brings `cpp_name` into its
-    /// namespace, where one does: a using-declaration or using-enum-declaration
+    /// namespace, where one does: the using-declarations naming it, which
+    /// together name every target any of them does, a using-enum-declaration
     /// naming it, and otherwise the using-directives written in the namespace.
     #[must_use]
     pub fn behind_name(&self, cpp_name: &str) -> Option<UsingBehindName> {
         let mut segments: Vec<String> = cpp_name.split("::").map(str::to_string).collect();
         let name = segments.pop()?;
+        let mut declared: Option<Vec<String>> = None;
+        let mut enumeration = None;
         let mut directives = Vec::new();
         for using in self
             .in_namespaces
@@ -153,10 +156,19 @@ impl UsingIndex {
         {
             match using.kind {
                 NamespaceScopeUsingKind::Declaration if using.names.contains(&name) => {
-                    return Some(UsingBehindName::Declaration(using.targets.clone()));
+                    let targets = declared.get_or_insert_with(Vec::new);
+                    for target in &using.targets {
+                        if !targets.contains(target) {
+                            targets.push(target.clone());
+                        }
+                    }
                 }
-                NamespaceScopeUsingKind::Enum if using.names.contains(&name) => {
-                    return using.targets.first().cloned().map(UsingBehindName::Enum);
+                // The first of a using-enum-declaration and a using-declaration
+                // of the name says why it is not generated.
+                NamespaceScopeUsingKind::Enum
+                    if using.names.contains(&name) && declared.is_none() =>
+                {
+                    enumeration = enumeration.or_else(|| using.targets.first().cloned());
                 }
                 NamespaceScopeUsingKind::Directive => {
                     directives.extend(using.targets.iter().cloned());
@@ -164,7 +176,29 @@ impl UsingIndex {
                 _ => {}
             }
         }
-        (!directives.is_empty()).then_some(UsingBehindName::Directive(directives))
+        enumeration
+            .map(UsingBehindName::Enum)
+            .or_else(|| declared.map(UsingBehindName::Declaration))
+            .or_else(|| (!directives.is_empty()).then_some(UsingBehindName::Directive(directives)))
+    }
+
+    /// What the using-declarations at namespace scope making `cpp_name`
+    /// visible name, where one does: each as C++ spells it and, where a
+    /// namespace in it is a Rust keyword, as bindgen does.
+    #[must_use]
+    pub fn declared_targets(&self, cpp_name: &str) -> Option<Vec<String>> {
+        match self.behind_name(cpp_name) {
+            Some(UsingBehindName::Declaration(targets)) => Some(
+                targets
+                    .iter()
+                    .flat_map(|target| {
+                        std::iter::once(target.clone())
+                            .chain(super::parse::bindgen_spelling(target))
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
     }
 
     /// Every member import written in `classes` whose effect is certain, by
@@ -374,5 +408,10 @@ mod tests {
             Some(UsingBehindName::Directive(targets)) if targets == ["c"]
         ));
         assert!(usings.behind_name("a::T").is_none());
+        assert_eq!(
+            usings.declared_targets("b::T"),
+            Some(vec!["a::T".to_string()])
+        );
+        assert_eq!(usings.declared_targets("b::U"), None);
     }
 }

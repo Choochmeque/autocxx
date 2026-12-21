@@ -871,6 +871,12 @@ impl IncludeCppEngine {
                     .allowlist_function(&within)
                     .allowlist_var(&within);
             }
+            // What a namespace-scope using-declaration names, for a
+            // `generate!` of the name it makes visible: that name is
+            // re-exported from it.
+            for name in self.config.must_generate_list() {
+                builder = builder.allowlist_through_namespace_scope_using(name);
+            }
             builder = builder
                 .allowlist_var(cpp_standard::PARSE_STANDARD_PROBE)
                 .allowlist_var(layout_rules::ProbeNames::new(&self.config).constant());
@@ -1114,6 +1120,16 @@ impl IncludeCppEngine {
         let layout_rules = layout_rules::ProbeNames::new(&self.config).take(&mut bindings);
         let parse_callback_results = parse_callback_results.take();
         log::info!("Parse callback results: {parse_callback_results:?}");
+        let parse_callback_results = parse_callback_results.index(
+            cpp_standard::exception_specifications_are_part_of_the_type(parse_cplusplus),
+        );
+        let reached_through_using = self
+            .config
+            .must_generate_list()
+            .filter_map(|directive| parse_callback_results.usings().declared_targets(&directive))
+            .flatten()
+            .collect();
+        self.config.set_reached_through_using(reached_through_using);
 
         // Source code contents just used for diagnostics - if we don't have it,
         // use a blank string and miette will not attempt to annotate it nicely.
@@ -1134,9 +1150,7 @@ impl IncludeCppEngine {
         let conversion = converter
             .convert(
                 bindings,
-                &parse_callback_results.index(
-                    cpp_standard::exception_specifications_are_part_of_the_type(parse_cplusplus),
-                ),
+                &parse_callback_results,
                 &self.config.unsafe_policy,
                 header_contents,
                 codegen_options,
