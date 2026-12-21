@@ -129,8 +129,9 @@ const CLASS_USING_HDR: &str = indoc! {"
 
 /// A using-declaration which gives a member function less access than the
 /// base does leaves the note for that access in place of the member; one of a
-/// member function template, an enumerator or a data member of a base which
-/// is not generated leaves the note for a member which is no member function.
+/// member function template or a data member of a base which is not generated
+/// leaves the note for a member which is no member function. One of an
+/// enumerator binds it as an associated constant of the class.
 #[test]
 fn test_class_scope_using_declarations_of_other_members() {
     run_test_ex(
@@ -140,6 +141,7 @@ fn test_class_scope_using_declarations_of_other_members() {
             assert_eq!(ffi::uf_Prot::new().within_unique_ptr().get2(), 2);
             assert_eq!(ffi::uf_Priv::new().within_unique_ptr().get(), 1);
             assert_eq!(ffi::uf_Members::new().within_unique_ptr().get(), 1);
+            assert!(ffi::uf_Members::P1 == ffi::uf_Base_Plain::P1);
         },
         directives_from_lists(&["uf_Prot", "uf_Priv", "uf_Members"], &[], None),
         None,
@@ -151,7 +153,6 @@ fn test_class_scope_using_declarations_of_other_members() {
             "fn get2 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "This method is private".to_string(),
             "fn tf (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "fn P1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "fn data (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "This class's using-declaration names a member of uf_Base which is no member \
              function autocxx binds on this class"
@@ -161,10 +162,10 @@ fn test_class_scope_using_declarations_of_other_members() {
     );
 }
 
-/// A using-enum-declaration in a class leaves the class bound and generates
-/// nothing for the enumerators it brings in.
+/// A using-enum-declaration in a class leaves the class bound and binds the
+/// enumerators it brings in as associated constants of the class.
 #[test]
-fn test_class_scope_using_enum_generates_nothing_for_its_enumerators() {
+fn test_class_scope_using_enum_binds_its_enumerators_on_the_class() {
     let hdr = indoc! {"
         #include <cstdint>
         struct uf_Holder {
@@ -180,11 +181,12 @@ fn test_class_scope_using_enum_generates_nothing_for_its_enumerators() {
         hdr,
         quote! {
             assert_eq!(ffi::uf_UsesEnum::new().within_unique_ptr().k(), 3);
+            assert_eq!(ffi::uf_UsesEnum::Red.0, 3);
         },
         directives_from_lists(&["uf_UsesEnum"], &[], None),
         make_cpp20_adder(),
         Some(make_checks(vec![make_string_absence_finder(vec![
-            "Red".to_string()
+            "BindingGenerationFailure".to_string(),
         ])])),
         None,
     );
