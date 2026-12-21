@@ -8,7 +8,9 @@
 
 use super::scope_prelude::SCOPE;
 use crate::conversion::analysis::fun::function_wrapper::DeclaredCppType;
-use crate::conversion::cpp_name::{split_scopes, ClangSpelling, CppName, Render, ScopeKind};
+use crate::conversion::cpp_name::{
+    split_scopes, ClangSpelling, CppName, NamePosition, Render, ScopeKind,
+};
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
@@ -91,33 +93,33 @@ fn namespaces_as_items(ns: &Namespace) -> impl Iterator<Item = QualifiedName> + 
 pub const UNSHADOWING_ALIAS_PATTERN: &str = ".*autocxx_(underscored_)?(unshadowed|exposed)[0-9]*";
 
 /// A typedef we generate so that a type whose name is hidden by a same-named
-/// variable or function can still be named.
+/// variable, function or enumerator can still be named where C++ takes a
+/// class name and no class-key.
 ///
 /// C++ lets a variable hide a type of the same name in the same scope, which
 /// POSIX does all over the place (`struct stat` and `extern struct stat stat`,
-/// `struct timeval`, `struct timezone`...), and a function hides a type in
-/// exactly the same way (`struct foo {...}; void foo();`). Once hidden, the
-/// type can only be
-/// named with an elaborated type specifier - `struct stat` rather than `stat` -
-/// and that spelling isn't available to us everywhere we need it: `cxx`
-/// generates its own C++ referring to `::stat`, and elaborated specifiers can't
-/// appear in the `#[cxx_name]` attribute through which we'd have to ask for
-/// something else, because `cxx` requires that to be a single identifier.
+/// `struct timeval`, `struct timezone`...), and a function or an enumerator
+/// hides a type in exactly the same way (`struct foo {...}; void foo();`).
+/// Once hidden, the type can only be named with an elaborated type specifier -
+/// `struct stat` rather than `stat` - and that is how the C++ we generate
+/// names it wherever C++ takes a type: see [`CppName::render`].
 ///
-/// So instead we emit, once, a typedef which uses the elaborated specifier:
+/// It is not allowed everywhere. `cxx` generates its own C++ referring to
+/// `::stat`, and an elaborated specifier can't appear in the `#[cxx_name]`
+/// attribute through which we'd have to ask for something else, because
+/// `cxx` requires that to be a single identifier. Nor can one be a functional
+/// cast, a base-specifier, a mem-initializer, the type of a new-expression
+/// with a braced initializer (GCC rejects it) or a scope before `::`. So we
+/// emit, once, a typedef which uses the elaborated specifier:
 ///
 /// ```cpp
 /// typedef struct stat stat_autocxx_unshadowed;
 /// ```
 ///
-/// and then use `stat_autocxx_unshadowed` as the type's C++ name throughout -
-/// in the C++ we generate ourselves, and in the `#[cxx_name]`/`#[namespace]`
-/// pair and `type_id!` string which decide what `cxx` generates. A typedef name
-/// is not hidden by the declaration which hid the type, and is valid in every
-/// context where we spell a type, including as a template argument
-/// (`autocxx_new_appropriately<T>`), in a
-/// placement new, and in a pseudo-destructor call (`p->T::~T()`) - none of
-/// which accept an elaborated specifier directly.
+/// and use `stat_autocxx_unshadowed` in those places: in the
+/// `#[cxx_name]`/`#[namespace]` pair and `type_id!` string which decide what
+/// `cxx` generates, and in [`NamePosition::ClassName`] in our own C++. A
+/// typedef name is not hidden by the declaration which hid the type.
 ///
 /// The typedef is emitted in the type's own namespace so that only the final
 /// segment of the name changes; everything else about how `cxx` and the rest of
@@ -155,7 +157,8 @@ pub struct UnshadowingAlias {
     pub(crate) alias: String,
     /// The anonymous namespaces enclosing the type, per
     /// [`crate::parse_callbacks::ParseCallbackResults::anonymous_namespaces_enclosing`].
-    /// The typedef goes inside them and names the type unqualified: MSVC
+    /// The typedef goes inside them and names the type unqualified, and
+    /// generated C++ names the type by the alias in every position: MSVC
     /// finds no class by a qualified elaborated name through a
     /// using-directive where a value of the named scope hides it.
     pub(crate) anonymous_namespaces: Vec<usize>,
@@ -168,8 +171,8 @@ pub struct UnshadowingAlias {
 /// where the typename might be `A::B` within a namespace `C::D`.
 pub struct CppNameMap {
     original_names: HashMap<QualifiedName, CppOriginalName>,
-    /// Types whose plain C++ name is hidden by a variable or function, and the
-    /// typedef we generate to get at them anyway.
+    /// Types whose plain C++ name is hidden by a variable, function or
+    /// enumerator, and the typedef we generate to get at them anyway.
     unshadowing_aliases: HashMap<QualifiedName, UnshadowingAlias>,
     /// The types C++ names through a using-declaration which exposes them or
     /// a type enclosing them, spelled through the nearest alias enclosing
@@ -417,21 +420,28 @@ impl CppNameMap {
 
     /// Imagine a nested struct in `namespace::outer::inner`
     /// This function converts from the bindgen name, `namespace::outer_inner`,
-    /// to `namespace::outer::inner`.
+    /// to `namespace::outer::inner`. A type with an alias carries it; see
+    /// [`CppName::render`]. A type inside an anonymous namespace is named by
+    /// its alias in every position: MSVC finds no class by a qualified
+    /// elaborated name through a using-directive where a value of the named
+    /// scope hides it.
     pub(crate) fn cpp_name(&self, qual_name: &QualifiedName) -> CppName {
-        if let Some(alias) = self.unshadowing_aliases.get(qual_name) {
-            return self
-                .namespace_spellings
-                .cpp_name_with_final_item(qual_name, &alias.alias);
-        }
-        self.exposed_spelling(qual_name).unwrap_or_else(|| {
-            unaliased_cpp_name(&self.original_names, &self.namespace_spellings, qual_name)
-        })
+        let Some(alias) = self.unshadowing_aliases.get(qual_name) else {
+            return self.exposed_spelling(qual_name).unwrap_or_else(|| {
+                unaliased_cpp_name(&self.original_names, &self.namespace_spellings, qual_name)
+            });
+        };
+        unaliased_cpp_name(&self.original_names, &self.namespace_spellings, qual_name).hidden(
+            alias.tag.filter(|_| alias.anonymous_namespaces.is_empty()),
+            self.namespace_spellings
+                .cpp_name_with_final_item(qual_name, &alias.alias)
+                .written(),
+        )
     }
 
-    /// [`Self::cpp_name`] rendered for generated C++.
-    pub(crate) fn spell(&self, qual_name: &QualifiedName) -> String {
-        self.cpp_name(qual_name).cpp()
+    /// [`Self::cpp_name`] rendered for generated C++ at `position`.
+    pub(crate) fn spell(&self, qual_name: &QualifiedName, position: NamePosition) -> String {
+        self.cpp_name(qual_name).render(Render::Cpp(position))
     }
 
     /// Convert a type to its C++ spelling.
@@ -755,7 +765,7 @@ fn cpp_name_of(typ: &syn::TypePath) -> Option<ClangSpelling> {
 #[cfg(test)]
 mod tests {
     use super::{CppNameMap, UnshadowingAlias};
-    use crate::conversion::cpp_name::{CppName, Render};
+    use crate::conversion::cpp_name::{CppName, NamePosition, Render};
     use crate::parse_callbacks::CppOriginalName;
     use crate::types::{make_ident, Namespace, NamespaceSpellings, QualifiedName};
     use indexmap::map::IndexMap as HashMap;
@@ -768,7 +778,7 @@ mod tests {
             exposed: indexmap::IndexSet::new(),
             namespace_spellings: NamespaceSpellings::default(),
         };
-        map.spell_type(ty, Render::Cpp)
+        map.spell_type(ty, Render::Cpp(NamePosition::Type))
             .expect("a type C++ can spell")
     }
 
