@@ -39,6 +39,7 @@ use crate::{
 };
 
 use super::{
+    cv_policy::{self, CvPosition, CvRefusal, CvShape, Decision, Object, RustForm},
     fun::function_wrapper::{CppFunctionBody, CppFunctionKind},
     pod::{pod_safe_types, FieldInfo, PodAnalysis, PodPhase},
     type_converter::{self, TypeConverter},
@@ -336,8 +337,10 @@ fn setter_type(
     types: &TypeFacts,
 ) -> Option<Type> {
     if !matches!(shape, Shape::ByValue)
-        || member.is_const
-        || field_info.is_const
+        || cv_policy::decide(
+            CvPosition::DataMember,
+            CvShape::new(member.is_const || field_info.is_const, false, Object::Any),
+        ) == Decision::Bind(RustForm::ReadOnly)
         || nullptr_target(&field.ty, |tn| types.alias_targets.get(tn)).is_some()
     {
         return None;
@@ -752,12 +755,21 @@ fn member_shape(
         // however copyable it otherwise is. The borrowed shape does not work
         // either: it would leave Rust to do the reading, as an ordinary load,
         // and its `const T&` return will not bind to a `const volatile T`.
-        return if by_value
-            && (known_types().copyable_from_volatile(&tn) || types.enums.contains(&tn))
-        {
-            Ok(Shape::ByValue)
+        // One Rust holds by reference is a class to the policy.
+        let object = if !by_value {
+            Object::Class
+        } else if known_types().copyable_from_volatile(&tn) {
+            Object::Scalar
+        } else if types.enums.contains(&tn) {
+            Object::Enum
         } else {
-            Err(Refusal::Kind(UnrepresentableMember::Volatile))
+            Object::Class
+        };
+        return match cv_policy::decide(CvPosition::DataMember, CvShape::volatile(object)) {
+            Decision::Refuse(CvRefusal::VolatileMember) => {
+                Err(Refusal::Kind(UnrepresentableMember::Volatile))
+            }
+            _ => Ok(Shape::ByValue),
         };
     }
     if by_value {
