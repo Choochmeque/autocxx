@@ -187,6 +187,15 @@ pub enum Decision {
     Refuse(CvRefusal),
 }
 
+/// `refusal` where `refused`, else `form`.
+const fn refused_if(refused: bool, refusal: CvRefusal, form: RustForm) -> Decision {
+    if refused {
+        Decision::Refuse(refusal)
+    } else {
+        Decision::Bind(form)
+    }
+}
+
 /// The binding `shape` gets at `position`.
 ///
 /// `volatile` decides wherever it is written, being the qualifier Rust has no
@@ -209,24 +218,18 @@ pub const fn decide(position: CvPosition, shape: CvShape) -> Decision {
         Object::Scalar | Object::Enum | Object::Pointer
     );
     match position {
-        CvPosition::ReturnValue => {
-            if is_volatile && !copied_by_cpp {
-                Refuse(R::VolatileReturn)
-            } else {
-                Bind(F::ReturnedByWrapper)
-            }
-        }
+        CvPosition::ReturnValue => refused_if(
+            is_volatile && !copied_by_cpp,
+            R::VolatileReturn,
+            F::ReturnedByWrapper,
+        ),
         CvPosition::ParamPointee => match (is_volatile, scalar) {
             (false, _) => Bind(F::Native),
             (true, true) => Bind(F::VolatileHandle),
             (true, false) => Bind(F::QualifierCastOn),
         },
         CvPosition::ParamRvalueReferent => {
-            if is_volatile {
-                Refuse(R::VolatileRValueReference)
-            } else {
-                Bind(F::Native)
-            }
+            refused_if(is_volatile, R::VolatileRValueReference, F::Native)
         }
         CvPosition::MoveSource => match (is_volatile, scalar) {
             (false, _) => Bind(F::Native),
@@ -248,47 +251,19 @@ pub const fn decide(position: CvPosition, shape: CvShape) -> Decision {
             (true, true) => Refuse(R::BuriedVolatile),
             (true, false) => Bind(F::QualifiedByCpp),
         },
-        CvPosition::ReturnBuriedPointee => {
-            if is_volatile {
-                Refuse(R::BuriedVolatile)
-            } else {
-                Bind(F::Native)
-            }
-        }
+        CvPosition::ReturnBuriedPointee => refused_if(is_volatile, R::BuriedVolatile, F::Native),
         CvPosition::DataBuriedPointee => Bind(F::Native),
         CvPosition::Receiver => {
-            if is_volatile {
-                Refuse(R::VolatileMemberFunction)
-            } else {
-                Bind(F::SharedReceiver)
-            }
+            refused_if(is_volatile, R::VolatileMemberFunction, F::SharedReceiver)
         }
         CvPosition::DataMember => match (is_volatile, copied_by_cpp) {
             (false, _) => Bind(F::ReadOnly),
             (true, true) => Bind(F::AccessedInCpp),
             (true, false) => Refuse(R::VolatileMember),
         },
-        CvPosition::PodMember => {
-            if is_volatile {
-                Refuse(R::PodVolatileMember)
-            } else {
-                Bind(F::Native)
-            }
-        }
-        CvPosition::PodBitfield => {
-            if is_volatile {
-                Refuse(R::PodVolatileBitfield)
-            } else {
-                Bind(F::Native)
-            }
-        }
-        CvPosition::Variable => {
-            if is_volatile {
-                Refuse(R::VolatileVariable)
-            } else {
-                Bind(F::ReadOnly)
-            }
-        }
+        CvPosition::PodMember => refused_if(is_volatile, R::PodVolatileMember, F::Native),
+        CvPosition::PodBitfield => refused_if(is_volatile, R::PodVolatileBitfield, F::Native),
+        CvPosition::Variable => refused_if(is_volatile, R::VolatileVariable, F::ReadOnly),
         CvPosition::TemplateArgument(template) => match (is_volatile, template) {
             (true, Template::SmartPointer | Template::CxxContainer | Template::User) => {
                 Refuse(R::VolatileTemplateArgument)
@@ -298,34 +273,20 @@ pub const fn decide(position: CvPosition, shape: CvShape) -> Decision {
             (false, Template::CxxContainer) => Refuse(R::ConstCxxContainerPayload),
             (false, Template::User) => Bind(F::Spelled),
         },
-        CvPosition::ArrayElement => {
-            if is_const {
-                Bind(F::QualifiesArray)
-            } else {
-                Bind(F::Native)
-            }
-        }
+        CvPosition::ArrayElement => Bind(if is_const {
+            F::QualifiesArray
+        } else {
+            F::Native
+        }),
         CvPosition::ClosureValue | CvPosition::ClosureBuriedPointee => {
-            if is_volatile {
-                Refuse(R::VolatileInClosure)
-            } else {
-                Bind(F::Native)
-            }
+            refused_if(is_volatile, R::VolatileInClosure, F::Native)
         }
         CvPosition::ClosurePointee { function_pointer } => {
             let carried = function_pointer && matches!(shape.object, Object::Enum | Object::Class);
-            if is_volatile && !carried {
-                Refuse(R::VolatileInClosure)
-            } else {
-                Bind(F::Native)
-            }
+            refused_if(is_volatile && !carried, R::VolatileInClosure, F::Native)
         }
         CvPosition::IterableElement => {
-            if is_volatile {
-                Refuse(R::IterableElementVolatile)
-            } else {
-                Bind(F::Native)
-            }
+            refused_if(is_volatile, R::IterableElementVolatile, F::Native)
         }
     }
 }
