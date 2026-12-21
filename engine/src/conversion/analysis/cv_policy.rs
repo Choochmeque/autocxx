@@ -12,14 +12,16 @@
 //! the form the binding takes or the reason it is refused. Each site which
 //! meets a qualifier asks it; what the site then generates, and the text of
 //! a refusal, stay with the site.
+//!
+//! A parameter taken by value has no row. C++ leaves a qualifier on the
+//! parameter itself out of the function's type, and the callee's copy is its
+//! own, so the binding is the one the unqualified parameter gets.
 
 use super::cv_type::Cv;
 
 /// Where in a declaration a qualified type is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CvPosition {
-    /// A parameter taken by value.
-    ParamValue,
     /// A value returned.
     ReturnValue,
     /// What a parameter points or refers to, through a pointer or an lvalue
@@ -117,11 +119,6 @@ impl CvShape {
         }
     }
 
-    /// A `const`, and no `volatile`.
-    pub const fn constant(object: Object) -> Self {
-        Self::new(true, false, object)
-    }
-
     /// A `volatile`, and no `const`.
     pub const fn volatile(object: Object) -> Self {
         Self::new(false, true, object)
@@ -133,8 +130,6 @@ impl CvShape {
 pub enum RustForm {
     /// No qualifier to answer for.
     Plain,
-    /// The qualifier is the callee's: C++ copied the value before it applies.
-    Spent,
     /// Called through a wrapper returning the unqualified type, which a
     /// `volatile` value is read into.
     ReturnedByWrapper,
@@ -214,7 +209,6 @@ pub const fn decide(position: CvPosition, shape: CvShape) -> Decision {
         Object::Scalar | Object::Enum | Object::Pointer
     );
     match position {
-        CvPosition::ParamValue => Bind(F::Spent),
         CvPosition::ReturnValue => {
             if is_volatile && !copied_by_cpp {
                 Refuse(R::VolatileReturn)
@@ -362,7 +356,7 @@ mod tests {
                 "{position:?} unqualified {object:?}"
             );
             assert_eq!(
-                decide(position, CvShape::constant(object)),
+                decide(position, CvShape::new(true, false, object)),
                 constant,
                 "{position:?} const {object:?}"
             );
@@ -394,11 +388,6 @@ mod tests {
             [volatile; 4],
         );
         assert_eq!(decide(position, CvShape::volatile(Object::Any)), volatile);
-    }
-
-    #[test]
-    fn a_parameter_value_spends_either_qualifier() {
-        assert_flat_row(CvPosition::ParamValue, Bind(F::Spent), Bind(F::Spent));
     }
 
     #[test]
