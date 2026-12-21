@@ -62,8 +62,8 @@ use crate::{
         },
         type_helpers::extract_pinned_mutable_reference_type,
         type_helpers::{
-            cpp_array_element, denotes_cpp_array_behind_pointer, is_volatile_qualified, ptr_is_mut,
-            type_is_reference, unwrap_const, unwrap_has_opaque,
+            cpp_array_element, denotes_cpp_array_behind_pointer, ptr_is_mut, type_is_reference,
+            unwrap_const, unwrap_has_opaque,
         },
         CppEffectiveName, CppOriginalName,
     },
@@ -9093,7 +9093,7 @@ impl<'a> FnAnalyzer<'a> {
                 // level: a qualifier deeper in - on a pointee - is a position
                 // autocxx does not handle at all, and a wrapper would not
                 // rescue it, since the pointer type itself would still differ.
-                let was_volatile = is_volatile_qualified(boxed_type);
+                let was_volatile = self.type_converter.is_volatile_through_aliases(boxed_type);
                 let annotated_type = self.convert_boxed_type(boxed_type.clone(), ns)?;
                 // Asked of the kind the type converter reports, because
                 // conversion makes an rvalue reference the same pointer a

@@ -34,12 +34,13 @@ use crate::{
         std_kinds::StdKind,
         type_helpers::{
             extract_pinned_mutable_reference_type, find_in_paths, is_pointer,
-            is_volatile_qualified, mentions_cpp_array, mentions_float128, mentions_long_double,
-            mentions_nullptr, mentions_volatile, mentions_written_arguments_differ, nullptr_target,
-            ptr_is_mut, strip_qualifier_markers, type_is_reference, unqualified_array_element_type,
-            unwrap_bitfield, unwrap_const, unwrap_data_member_pointer, unwrap_float128,
-            unwrap_function_pointer, unwrap_has_opaque, unwrap_long_double, unwrap_nullptr,
-            unwrap_reference, unwrap_std_array, unwrap_volatile, unwrap_written_arguments_differ,
+            is_volatile_qualified, is_volatile_through_aliases, mentions_cpp_array,
+            mentions_float128, mentions_long_double, mentions_nullptr, mentions_volatile,
+            mentions_written_arguments_differ, nullptr_target, ptr_is_mut, strip_qualifier_markers,
+            type_is_reference, unqualified_array_element_type, unwrap_bitfield, unwrap_const,
+            unwrap_data_member_pointer, unwrap_float128, unwrap_function_pointer,
+            unwrap_has_opaque, unwrap_long_double, unwrap_nullptr, unwrap_reference,
+            unwrap_std_array, unwrap_volatile, unwrap_written_arguments_differ,
         },
         ConvertErrorFromCpp,
     },
@@ -889,6 +890,21 @@ impl<'a> TypeConverter<'a> {
         self.alias_targets
             .get(&qn)
             .and_then(|target| self.destruction_blocked_by(target, found, seen, outermost))
+    }
+
+    /// Whether `ty`, as bindgen wrote it, is `volatile` in its own right or
+    /// names an alias whose target is.
+    pub(crate) fn is_volatile_through_aliases(&self, ty: &Type) -> bool {
+        is_volatile_through_aliases(ty, |tn| self.alias_targets.get(tn))
+    }
+
+    /// Whether a template argument of `typ`, as bindgen wrote it, is
+    /// `volatile`: written in it anywhere, or as an alias's target.
+    fn mentions_volatile_argument(&self, typ: &TypePath) -> bool {
+        mentions_volatile(&Type::Path(typ.clone()))
+            || direct_generic_args(typ)
+                .iter()
+                .any(|arg| self.is_volatile_through_aliases(arg))
     }
 
     /// Why `qn` may not be destroyed here, if it may not be: it holds by value
@@ -1885,7 +1901,7 @@ impl<'a> TypeConverter<'a> {
         let target = self
             .resolve_typedef(&original_tn)?
             .map(|target| TargetFacts {
-                is_const: target.is_const,
+                is_const: self.typedef_chain_is_const(&original_tn),
                 is_std_array: target.is_std_array,
             })
             .unwrap_or_default();
@@ -1931,7 +1947,7 @@ impl<'a> TypeConverter<'a> {
         // no volatile type to hand it as. Asked here, before the branches
         // below convert the arguments and peel the marker off.
         let generic_behavior = known_types().cxx_generic_behavior(&tn);
-        if generic_behavior != CxxGenericType::Not && mentions_volatile(&Type::Path(typ.clone())) {
+        if generic_behavior != CxxGenericType::Not && self.mentions_volatile_argument(&typ) {
             return Err(ConvertErrorFromCpp::VolatileTemplateArgument);
         }
         // A container's whole purpose is to give Rust something to reach the
@@ -2322,13 +2338,9 @@ impl<'a> TypeConverter<'a> {
     /// Follow a chain of typedefs to what it eventually points at, along with
     /// what the analysis of the last typedef in the chain made of that target.
     ///
-    /// The last is enough for the constness it also reports, even though C++
-    /// applies `const` where it is written and no later typedef takes it off
-    /// again. bindgen erases the qualifier from an alias whose target is
-    /// itself an alias - `typedef int I; typedef const I CI;` comes out as
-    /// `pub type CI = root::I;` with no marker on it - so the only alias which
-    /// can arrive `const` is one naming a builtin, and that is where a chain
-    /// ends. See `test_const_field_through_typedef_chain_deletes_default_constructor`.
+    /// Its constness is the last typedef's alone. `const` may sit on any alias
+    /// in the chain - `typedef int I; typedef const I CI;` - so
+    /// [`Self::typedef_chain_is_const`] is what reads it.
     fn resolve_typedef<'b>(
         &'b self,
         tn: &QualifiedName,
@@ -2604,17 +2616,36 @@ impl<'a> TypeConverter<'a> {
     /// resolved by the same walk which reads the constness of an alias used
     /// anywhere else.
     ///
-    /// A `const` alias whose target is a *record* or an enum is still
-    /// invisible, and that gap is bindgen's: it erases the qualifier when it
-    /// resolves the alias, which is the remaining gap recorded in
-    /// `11-const-newtype-marker.patch`.
+    /// Through a chain of aliases the qualifier may sit on any of them:
+    /// `using CA = const A;` with `using A = T;` is `const` too.
     fn arg_is_const_qualified(&self, arg: &TypePath) -> Result<bool, ConvertErrorFromCpp> {
         if unwrap_const(arg).is_some() {
             return Ok(true);
         }
-        Ok(self
-            .resolve_typedef(&QualifiedName::from_type_path(arg))?
-            .is_some_and(|target| target.is_const))
+        let tn = QualifiedName::from_type_path(arg);
+        self.resolve_typedef(&tn)?;
+        Ok(self.typedef_chain_is_const(&tn))
+    }
+
+    /// Whether any alias on the way from `tn` to what it resolves to makes its
+    /// target `const`: `using CA = const A;` does, where `A` is a plain alias.
+    fn typedef_chain_is_const(&self, tn: &QualifiedName) -> bool {
+        let mut seen = HashSet::new();
+        let mut tn = tn.clone();
+        while let Some(target) = self.typedefs.get(&tn) {
+            if target.is_const {
+                return true;
+            }
+            let Type::Path(typ) = &target.ty else {
+                return false;
+            };
+            let next = QualifiedName::from_type_path(typ);
+            if !seen.insert(next.clone()) {
+                return false;
+            }
+            tn = next;
+        }
+        false
     }
 
     /// The `T` of a `std::shared_ptr<const T>`, converted as the `cxx::bridge`

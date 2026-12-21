@@ -921,3 +921,249 @@ fn test_several_assignment_operators_are_each_bound() {
         None,
     );
 }
+
+/// Some scalar returns are qualified through an alias, which is what they
+/// test and what GCC's `-Wignored-qualifiers` reports.
+const CONST_ALIAS_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <memory>
+    #include <string>
+    struct ca_Pod {
+        int32_t v;
+    };
+    struct ca_Class {
+        std::string s;
+        int32_t v;
+        int32_t get() const { return v; }
+    };
+    struct ca_MoveOnly {
+        explicit ca_MoveOnly(int32_t value) : v(new int32_t(value)) {}
+        ca_MoveOnly(ca_MoveOnly&&) = default;
+        ca_MoveOnly(const ca_MoveOnly&) = delete;
+        std::unique_ptr<int32_t> v;
+    };
+    using ca_ConstInt = const int32_t;
+    using ca_ConstPod = const ca_Pod;
+    using ca_ConstClass = const ca_Class;
+    typedef const ca_Class ca_ConstClassTypedef;
+    using ca_ConstMoveOnly = const ca_MoveOnly;
+    using ca_ConstPodAgain = ca_ConstPod;
+    namespace ca_ns {
+    using ConstPod = const ca_Pod;
+    }
+    using ca_Plain = ca_Pod;
+    using ca_ConstPlain = const ca_Plain;
+    using ca_PlainClass = ca_Class;
+    using ca_ConstPlainClass = const ca_PlainClass;
+    enum class ca_Shade { Light, Dark };
+    using ca_ConstShade = const ca_Shade;
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored \"-Wignored-qualifiers\"
+    #endif
+    inline ca_ConstInt ca_int() { return 3; }
+    inline ca_ConstPod ca_pod() { return ca_Pod{4}; }
+    inline ca_ConstPodAgain ca_pod_again() { return ca_Pod{5}; }
+    inline ca_ns::ConstPod ca_pod_in_namespace() { return ca_Pod{6}; }
+    inline const ca_Plain ca_pod_through_plain_alias() { return ca_Pod{7}; }
+    inline ca_ConstPlain ca_pod_through_const_plain_alias() { return ca_Pod{22}; }
+    inline ca_ConstShade ca_shade() { return ca_Shade::Dark; }
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic pop
+    #endif
+    inline ca_ConstClass ca_class(int32_t v) { return ca_Class{\"c\", v}; }
+    inline ca_ConstClassTypedef ca_class_typedef(int32_t v) { return ca_Class{\"t\", v}; }
+    inline ca_ConstClass& ca_ref() {
+        static ca_Class c{\"r\", 8};
+        return c;
+    }
+    inline ca_ConstClass* ca_ptr() { return &ca_ref(); }
+    inline int32_t ca_take_ref(ca_ConstClass& c) { return c.v; }
+    inline int32_t ca_take_ptr(ca_ConstClass* c) { return c->v; }
+    inline int32_t ca_take_value(ca_ConstPod p) { return p.v; }
+    inline std::unique_ptr<ca_ConstClass> ca_unique(int32_t v) {
+        return std::unique_ptr<ca_ConstClass>(new ca_Class{\"u\", v});
+    }
+    inline std::shared_ptr<ca_ConstClass> ca_shared(int32_t v) {
+        return std::make_shared<ca_Class>(ca_Class{\"s\", v});
+    }
+    inline std::shared_ptr<ca_ConstPlainClass> ca_shared_plain(int32_t v) {
+        return std::make_shared<ca_Class>(ca_Class{\"p\", v});
+    }
+    inline std::unique_ptr<ca_ConstPlainClass> ca_unique_plain(int32_t v) {
+        return std::unique_ptr<ca_ConstPlainClass>(new ca_Class{\"q\", v});
+    }
+    inline ca_ConstMoveOnly ca_move_only(int32_t v) { return ca_MoveOnly(v); }
+    struct ca_Holder {
+        ca_Holder() : c{\"h\", 9} {}
+        ca_ConstPod pod() const { return ca_Pod{10}; }
+        ca_ConstClass& ref() const { return c; }
+        int32_t take(ca_ConstClass& other) const { return other.v + c.v; }
+        ca_ConstMoveOnly move_only() const { return ca_MoveOnly(11); }
+        ca_Class c;
+    };
+    extern ca_ConstPod ca_global;
+    using ca_VolatileInt = volatile int32_t;
+    using ca_VolatilePod = volatile ca_Pod;
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored \"-Wignored-qualifiers\"
+    #endif
+    inline ca_VolatileInt ca_volatile_int() { return 17; }
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic pop
+    #endif
+    inline ca_VolatilePod ca_volatile_pod() { return ca_Pod{18}; }
+    inline std::unique_ptr<ca_VolatileInt> ca_volatile_unique() {
+        return std::unique_ptr<ca_VolatileInt>(new int32_t(19));
+    }
+    template <typename T>
+    struct ca_Box {
+        T t;
+    };
+    inline int32_t ca_unbox(const ca_Box<ca_VolatileInt>& b) { return b.t; }
+    inline ca_Box<ca_VolatileInt>& ca_box() {
+        static ca_Box<ca_VolatileInt> b{20};
+        return b;
+    }
+    extern ca_VolatileInt ca_volatile_global;
+"};
+
+/// `const` an alias puts on the class it names belongs to every use of the
+/// alias: a value returned through one is `const`, as is what a reference or
+/// pointer through one refers to.
+#[test]
+fn test_const_written_on_an_alias() {
+    let cxx = "ca_ConstPod ca_global{12};";
+    let rs = quote! {
+        assert_eq!(ffi::ca_int(), 3);
+        assert_eq!(ffi::ca_pod().v, 4);
+        assert_eq!(ffi::ca_pod_again().v, 5);
+        assert_eq!(ffi::ca_pod_in_namespace().v, 6);
+        assert_eq!(ffi::ca_pod_through_plain_alias().v, 7);
+        assert_eq!(ffi::ca_pod_through_const_plain_alias().v, 22);
+        assert!(ffi::ca_shade() == ffi::ca_Shade::Dark);
+        assert_eq!(ffi::ca_class(13).within_unique_ptr().get(), 13);
+        assert_eq!(ffi::ca_class_typedef(14).within_unique_ptr().get(), 14);
+        let r: &ffi::ca_Class = unsafe { ffi::ca_ref() };
+        assert_eq!(r.get(), 8);
+        let p: *const ffi::ca_Class = ffi::ca_ptr();
+        assert_eq!(ffi::ca_take_ref(r), 8);
+        assert_eq!(unsafe { ffi::ca_take_ptr(p) }, 8);
+        assert_eq!(ffi::ca_take_value(ffi::ca_Pod { v: 15 }), 15);
+        assert_eq!(unsafe { &*ffi::ca_unique(16).get() }.get(), 16);
+        let shared = ffi::ca_shared(17);
+        assert_eq!(unsafe { &*shared.get() }.get(), 17);
+        let shared = ffi::ca_shared_plain(23);
+        assert_eq!(unsafe { &*shared.get() }.get(), 23);
+        assert_eq!(unsafe { &*ffi::ca_unique_plain(24).get() }.get(), 24);
+        let holder = ffi::ca_Holder::new().within_unique_ptr();
+        assert_eq!(holder.pod().v, 10);
+        let held: &ffi::ca_Class = holder.ref_();
+        assert_eq!(holder.take(held), 18);
+        assert_eq!(unsafe { ffi::ca_global.v }, 12);
+    };
+    run_test_ex(
+        cxx,
+        CONST_ALIAS_HDR,
+        rs,
+        directives_from_lists(
+            &[
+                "ca_int",
+                "ca_pod",
+                "ca_pod_again",
+                "ca_pod_in_namespace",
+                "ca_pod_through_plain_alias",
+                "ca_pod_through_const_plain_alias",
+                "ca_shade",
+                "ca_class",
+                "ca_class_typedef",
+                "ca_ref",
+                "ca_ptr",
+                "ca_take_ref",
+                "ca_take_ptr",
+                "ca_take_value",
+                "ca_unique",
+                "ca_shared",
+                "ca_shared_plain",
+                "ca_unique_plain",
+                "ca_Holder",
+                "ca_Class",
+                "ca_Shade",
+                "ca_global",
+            ],
+            &["ca_Pod"],
+            None,
+        ),
+        None,
+        Some(make_string_absence_finder(vec![
+            "static mut ca_global".to_string()
+        ])),
+        None,
+    );
+}
+
+/// A move-only class returned through an alias which makes it `const` cannot
+/// be constructed from the result, as when the `const` is written out.
+#[test]
+fn test_const_move_only_return_through_an_alias_is_refused() {
+    run_test_ex(
+        "",
+        CONST_ALIAS_HDR,
+        quote! {},
+        directives_from_lists(&["ca_Holder", "ca_MoveOnly"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "returns `const ca_MoveOnly` by value".to_string(),
+        ])),
+        None,
+    );
+    run_test_expect_fail_with_error(
+        "",
+        CONST_ALIAS_HDR,
+        quote! {},
+        &["ca_move_only", "ca_MoveOnly"],
+        &[],
+        "returns `const ca_MoveOnly` by value",
+    );
+}
+
+/// `volatile` an alias puts on what it names belongs to every use of it too:
+/// a scalar returned through one is read out of it, and the positions which
+/// refuse a written-out `volatile` refuse it.
+#[test]
+fn test_volatile_written_on_an_alias() {
+    let cxx = "ca_VolatileInt ca_volatile_global = 21;";
+    let rs = quote! {
+        assert_eq!(ffi::ca_volatile_int(), 17);
+        let boxed = unsafe { ffi::ca_box() };
+        assert_eq!(ffi::ca_unbox(&boxed), 20);
+    };
+    run_test(
+        cxx,
+        CONST_ALIAS_HDR,
+        rs,
+        &["ca_volatile_int", "ca_unbox", "ca_box"],
+        &[],
+    );
+    for (function, error) in [
+        ("ca_volatile_pod", "returns a `volatile`-qualified value"),
+        (
+            "ca_volatile_unique",
+            "A template argument here is `volatile`-qualified",
+        ),
+        (
+            "ca_volatile_global",
+            "The C++ variable ca_volatile_global is `volatile`",
+        ),
+    ] {
+        run_test_expect_fail_with_error(
+            cxx,
+            CONST_ALIAS_HDR,
+            quote! {},
+            &[function],
+            &["ca_Pod"],
+            error,
+        );
+    }
+}
