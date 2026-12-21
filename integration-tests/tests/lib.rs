@@ -38,6 +38,7 @@ mod thread_local_test;
 mod using_chains_test;
 mod using_declared_data_members_test;
 mod using_declared_members_test;
+mod using_declared_static_functions_test;
 mod using_forms_test;
 mod using_overload_sets_test;
 mod vector_element_test;
