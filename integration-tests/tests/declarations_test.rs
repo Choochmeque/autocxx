@@ -12,7 +12,8 @@
 
 use crate::code_checkers::{make_string_absence_finder, make_string_finder};
 use autocxx_integration_tests::{
-    directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error,
+    directives_from_lists, make_msvc_warning_scope, run_test, run_test_ex,
+    run_test_expect_fail_with_error,
 };
 use indoc::indoc;
 use quote::quote;
@@ -778,6 +779,144 @@ fn test_move_constructor_with_a_volatile_alias_source_is_refused() {
         Some(make_string_finder(vec![
             "autocxx cannot rank the sources of the class's move constructors Rust can call"
                 .to_string(),
+        ])),
+        None,
+    );
+}
+
+/// MSVC's C4521 and C4522, several copy constructors and several assignment
+/// operators, which is what [`TWO_COPIES_HDR`] declares.
+const TWO_COPIES_MSVC_WARNINGS: &[u32] = &[4521, 4522];
+
+const TWO_COPIES_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct tc_Both {
+        tc_Both() : which(0) {}
+        tc_Both(const tc_Both&) : which(1) {}
+        tc_Both(const volatile tc_Both&) : which(2) {}
+        uint32_t which;
+    };
+    struct tc_All {
+        tc_All() : which(0) {}
+        tc_All(tc_All&) : which(3) {}
+        tc_All(volatile tc_All&) : which(4) {}
+        tc_All(const tc_All&) : which(1) {}
+        tc_All(const volatile tc_All&) : which(2) {}
+        uint32_t which;
+    };
+    struct tc_MutableBeside {
+        tc_MutableBeside() : which(0) {}
+        tc_MutableBeside(tc_MutableBeside&) : which(3) {}
+        tc_MutableBeside(const volatile tc_MutableBeside&) : which(2) {}
+        uint32_t which;
+    };
+    struct tc_DeletedConst {
+        tc_DeletedConst() : which(0) {}
+        tc_DeletedConst(const tc_DeletedConst&) = delete;
+        tc_DeletedConst(const volatile tc_DeletedConst&) : which(2) {}
+        uint32_t which;
+    };
+    class tc_ProtectedConst {
+    public:
+        tc_ProtectedConst() : which(0) {}
+        tc_ProtectedConst(const volatile tc_ProtectedConst&) : which(2) {}
+        uint32_t which;
+    protected:
+        tc_ProtectedConst(const tc_ProtectedConst&) : which(1) {}
+    };
+    struct tc_Assigned {
+        tc_Assigned() : which(0) {}
+        tc_Assigned(const tc_Assigned&) : which(1) {}
+        tc_Assigned& operator=(const tc_Assigned&) { which = 11; return *this; }
+        tc_Assigned& operator=(const volatile tc_Assigned&) { which = 12; return *this; }
+        tc_Assigned& operator=(tc_Assigned&&) { which = 13; return *this; }
+        tc_Assigned& operator=(const tc_Assigned&&) { which = 14; return *this; }
+        uint32_t which;
+    };
+"};
+
+/// Of two or more copy constructors, `copy_new` calls the one whose source
+/// binds a `const` lvalue best: `T(const T&)` before `T(const volatile T&)`. `T(T&)` and
+/// `T(volatile T&)` bind no `const` source and are ordinary constructors.
+#[test]
+fn test_copy_new_calls_the_least_qualified_copy_constructor() {
+    let rs = quote! {
+        let source = ffi::tc_Both::new().within_box();
+        moveit! { let copied = autocxx::moveit::new::copy(&*source); }
+        assert_eq!(copied.which(), 1);
+        let source = ffi::tc_All::new().within_box();
+        moveit! { let copied = autocxx::moveit::new::copy(&*source); }
+        assert_eq!(copied.which(), 1);
+        let mut source = ffi::tc_All::new().within_unique_ptr();
+        assert_eq!(ffi::tc_All::new1(source.pin_mut()).within_unique_ptr().which(), 3);
+        let source = ffi::tc_MutableBeside::new().within_box();
+        moveit! { let copied = autocxx::moveit::new::copy(&*source); }
+        assert_eq!(copied.which(), 2);
+    };
+    run_test_ex(
+        "",
+        TWO_COPIES_HDR,
+        rs,
+        directives_from_lists(&["tc_Both", "tc_All", "tc_MutableBeside"], &[], None),
+        make_msvc_warning_scope(TWO_COPIES_MSVC_WARNINGS),
+        Some(make_string_finder(vec![
+            "which calls `T(const T&)`: of the class's copy constructors Rust can call, that one's source binds a `const` lvalue of the class better than this one's"
+                .to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A deleted or protected copy constructor takes no part: `copy_new` calls
+/// the other.
+#[test]
+fn test_copy_new_beside_a_deleted_copy_constructor() {
+    let rs = quote! {
+        let source = ffi::tc_DeletedConst::new().within_box();
+        moveit! { let copied = autocxx::moveit::new::copy(&*source); }
+        assert_eq!(copied.which(), 2);
+        let source = ffi::tc_ProtectedConst::new().within_box();
+        moveit! { let copied = autocxx::moveit::new::copy(&*source); }
+        assert_eq!(copied.which(), 2);
+    };
+    run_test_ex(
+        "",
+        TWO_COPIES_HDR,
+        rs,
+        directives_from_lists(&["tc_DeletedConst", "tc_ProtectedConst"], &[], None),
+        make_msvc_warning_scope(TWO_COPIES_MSVC_WARNINGS),
+        None,
+        None,
+    );
+}
+
+/// Each `operator=` is a method of its own, so several of them are bound side
+/// by side. The one taking `const volatile T&` carries a note: the pointer to
+/// member it is called through cannot spell its parameter.
+#[test]
+fn test_several_assignment_operators_are_each_bound() {
+    let rs = quote! {
+        let source = ffi::tc_Assigned::new().within_unique_ptr();
+        let mut target = ffi::tc_Assigned::new().within_unique_ptr();
+        target.pin_mut().operator_assign(&source);
+        assert_eq!(target.which(), 11);
+        target
+            .pin_mut()
+            .operator_assign2(ffi::tc_Assigned::new().within_unique_ptr());
+        assert_eq!(target.which(), 13);
+        target
+            .pin_mut()
+            .operator_assign3(ffi::tc_Assigned::new().within_unique_ptr());
+        assert_eq!(target.which(), 14);
+    };
+    run_test_ex(
+        "",
+        TWO_COPIES_HDR,
+        rs,
+        directives_from_lists(&["tc_Assigned"], &[], None),
+        make_msvc_warning_scope(TWO_COPIES_MSVC_WARNINGS),
+        Some(make_string_finder(vec![
+            "autocxx cannot write the C++ type of its parameter 1 exactly".to_string(),
         ])),
         None,
     );

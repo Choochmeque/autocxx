@@ -1974,6 +1974,12 @@ struct SpecialMemberSlot {
 
 const fn special_member_slot(kind: &TraitMethodKind) -> Option<SpecialMemberSlot> {
     match kind {
+        TraitMethodKind::CopyConstructor => Some(SpecialMemberSlot {
+            method: "copy_new",
+            kind: "copy",
+            handed: "a `const` lvalue of the class",
+            rvalue: false,
+        }),
         TraitMethodKind::MoveConstructor => Some(SpecialMemberSlot {
             method: "move_new",
             kind: "move",
