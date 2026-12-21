@@ -9278,12 +9278,17 @@ impl<'a> FnAnalyzer<'a> {
                 let pointee_was_volatile = annotated_type.has_volatile_pointee();
                 // One deeper than that has no wrapper to cast it away, and
                 // C++ will not drop the qualifier by itself.
-                if annotated_type.unwritten_volatile() == type_converter::UnwrittenVolatile::Deeper
+                let buried = CvShape::new(
+                    false,
+                    annotated_type.unwritten_volatile()
+                        == type_converter::UnwrittenVolatile::Deeper,
+                    Object::Any,
+                );
+                if cv_policy::decide(CvPosition::ReturnBuriedPointee, buried)
+                    == Decision::Refuse(CvRefusal::BuriedVolatile)
                 {
                     return Err(ConvertErrorFromCpp::BuriedVolatile);
                 }
-                let pointee_was_volatile_rvalue_reference =
-                    pointee_was_volatile && returns_rvalue_reference;
                 let was_const = annotated_type.is_const();
                 let declared_cpp = TypeConverter::declared_cpp_type(&annotated_type);
                 let declared = signature_check::declared_type(&annotated_type, |name| {
@@ -9367,13 +9372,30 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     None
                 };
-                if volatile_pointee_conversion.is_some() && pointee_was_volatile_rvalue_reference {
-                    return Err(ConvertErrorFromCpp::VolatileRValueReference);
-                }
-                if pointee_was_volatile && volatile_pointee_conversion.is_none() {
-                    return Err(ConvertErrorFromCpp::VolatileIndirectReturn(
-                        diagnostic_name.to_cpp_name(),
-                    ));
+                let pointee_position = if returns_rvalue_reference {
+                    CvPosition::ReturnRvalueReferent
+                } else {
+                    CvPosition::ReturnPointee
+                };
+                // The handle is made for exactly the pointees Rust reads.
+                let pointee_object = if volatile_pointee_conversion.is_some() {
+                    Object::Scalar
+                } else {
+                    Object::Class
+                };
+                match cv_policy::decide(
+                    pointee_position,
+                    CvShape::new(false, pointee_was_volatile, pointee_object),
+                ) {
+                    Decision::Refuse(CvRefusal::VolatileRValueReference) => {
+                        return Err(ConvertErrorFromCpp::VolatileRValueReference);
+                    }
+                    Decision::Refuse(_) => {
+                        return Err(ConvertErrorFromCpp::VolatileIndirectReturn(
+                            diagnostic_name.to_cpp_name(),
+                        ));
+                    }
+                    Decision::Bind(_) => {}
                 }
                 if let Some(conversion) = volatile_pointee_conversion {
                     return Ok(ReturnTypeAnalysis {
