@@ -186,15 +186,31 @@ impl<'a> ParseBindgen<'a> {
             .map_err(ConvertError::Cpp)?;
         self.replace_extern_cpp_types(concrete_names)
             .map_err(ConvertError::Cpp)?;
+        // A `subclass!` directive may spell a nested superclass as C++ does,
+        // `Outer::Inner`, which is not the name bindgen gave it.
+        let superclasses_by_spelling: HashMap<String, QualifiedName> =
+            Self::apis_by_spelling(&self.apis)
+                .into_iter()
+                .map(|(spelling, name)| (spelling, name.name))
+                .collect();
         let mut assignment_operators = self.assignment_operators;
         let apis = self
             .apis
             .into_iter()
             .map(|mut api| {
-                if let Api::Struct { name, details, .. } = &mut api {
-                    if let Some(operators) = assignment_operators.swap_remove(&name.name) {
-                        details.assignment_operators = operators;
+                match &mut api {
+                    Api::Struct { name, details, .. } => {
+                        if let Some(operators) = assignment_operators.swap_remove(&name.name) {
+                            details.assignment_operators = operators;
+                        }
                     }
+                    Api::Subclass { superclass, .. } => {
+                        if let Some(name) = superclasses_by_spelling.get(&superclass.to_cpp_name())
+                        {
+                            superclass.clone_from(name);
+                        }
+                    }
+                    _ => {}
                 }
                 api
             })
@@ -276,19 +292,7 @@ impl<'a> ParseBindgen<'a> {
         concrete_names: &ConcreteNames,
     ) -> Result<(), ConvertErrorFromCpp> {
         let pod_requests: HashSet<_> = self.config.get_pod_requests().collect();
-        // Which API each spelling a user might have written names. A nested
-        // type has two - see [`cpp_spellings`] - and the one C++ itself uses
-        // is the one a person is most likely to write, so it has to work.
-        let apis_by_spelling: HashMap<String, ApiName> = self
-            .apis
-            .iter()
-            .flat_map(|api| {
-                let api_name = api.name_info();
-                api_name
-                    .cpp_spellings()
-                    .map(move |spelling| (spelling, api_name.clone()))
-            })
-            .collect();
+        let apis_by_spelling = Self::apis_by_spelling(&self.apis);
         // A type with internal linkage is another type in each C++ file, so
         // the one another bridge binds is not this one, nor is a
         // specialization of such a template or with such an argument.
@@ -385,6 +389,20 @@ impl<'a> ParseBindgen<'a> {
         });
         self.apis.extend(replacements.into_iter().map(|(_, v)| v));
         Ok(())
+    }
+
+    /// Which API each spelling a user might have written names. A nested
+    /// type has two - see [`ApiName::cpp_spellings`] - and the one C++ itself
+    /// uses is the one a person is most likely to write, so it has to work.
+    fn apis_by_spelling(apis: &ApiVec<NullPhase>) -> HashMap<String, ApiName> {
+        apis.iter()
+            .flat_map(|api| {
+                let api_name = api.name_info();
+                api_name
+                    .cpp_spellings()
+                    .map(move |spelling| (spelling, api_name.clone()))
+            })
+            .collect()
     }
 
     fn find_items_in_root(items: &[Item]) -> Option<&Vec<Item>> {

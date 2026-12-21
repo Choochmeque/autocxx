@@ -80,8 +80,8 @@ use super::{
         map_iterator_name, named_per_bridge, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
         CopiedEnum, CustomPtrShim, EnumConstruction, EnumUnderlying, HolderSurface,
         ImportedDefinition, InsertedValue, MapConstruction, MapContainer, MapLookup, MapShim,
-        MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
-        WeakPtrShim,
+        MutableValue, NestedCppNames, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
+        VectorShim, WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -1593,10 +1593,11 @@ impl<'a> RsCodeGenerator<'a> {
         &self,
         apis: &ApiVec<FnPhase>,
     ) -> HashMap<QualifiedName, SuperclassTraitContents> {
+        let nested_cpp_names = NestedCppNames::new(self.config, apis.iter().map(Api::name_info));
         let mut results: HashMap<QualifiedName, SuperclassTraitContents> = HashMap::new();
         results.extend(self.config.superclasses().map(|sc| {
             (
-                QualifiedName::new_from_cpp_name(sc),
+                nested_cpp_names.name_for_spelling(sc),
                 SuperclassTraitContents::default(),
             )
         }));

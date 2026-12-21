@@ -14,7 +14,7 @@ use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
 use super::{look_up_member, Ancestry, FnPrePhase1, MemberLookup};
-use crate::conversion::api::Api;
+use crate::conversion::api::{Api, NestedCppNames};
 use crate::conversion::apivec::ApiVec;
 use crate::conversion::convert_error::ConvertErrorFromCpp;
 use crate::conversion::using_index::{MemberImport, UsingIndex};
@@ -226,10 +226,14 @@ impl Requests {
     /// is refused where no subclass of it is found, see
     /// [`crate::conversion`].
     #[must_use]
-    pub fn new(config: &IncludeCppConfig, superclasses: &[QualifiedName]) -> Self {
+    pub fn new(
+        config: &IncludeCppConfig,
+        nested_cpp_names: &NestedCppNames,
+        superclasses: &[QualifiedName],
+    ) -> Self {
         let mut by_superclass: HashMap<QualifiedName, Vec<Request>> = HashMap::new();
         for (written, method) in config.override_inherited_requests() {
-            let superclass = QualifiedName::new_from_cpp_name(written);
+            let superclass = nested_cpp_names.name_for_spelling(written);
             if superclasses.contains(&superclass) {
                 by_superclass.entry(superclass).or_default().push(Request {
                     written: written.to_string(),

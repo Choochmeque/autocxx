@@ -1596,8 +1596,9 @@ fn confirm_subclass_directives_obeyed(
             _ => None,
         })
         .collect();
+    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     for (superclass, method) in config.override_inherited_requests() {
-        if !superclasses.contains(&QualifiedName::new_from_cpp_name(superclass)) {
+        if !superclasses.contains(&nested_cpp_names.name_for_spelling(superclass)) {
             return Err(ConvertErrorFromCpp::OverrideInheritedNoSubclass {
                 superclass: superclass.to_string(),
                 method: method.to_string(),
