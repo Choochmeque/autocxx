@@ -122,7 +122,7 @@ use crate::{
 
 use self::{
     bridge_name_tracker::BridgeNameTracker,
-    default_arguments::{GeneratedTypes, ParamIdentity},
+    default_arguments::{count_of_arguments, GeneratedTypes, ParamIdentity},
     function_wrapper::{
         ForcedRustConversion, PointerCppConversion, PointerRustConversion, WholeCppConversion,
         WholeRustConversion,
@@ -865,6 +865,10 @@ pub struct FnAnalyzer<'a> {
     /// through that base came from, by the import's name. A `throws!` naming
     /// the member on the base designates the import too.
     using_declared_bases: HashMap<QualifiedName, QualifiedName>,
+    /// The C++ spelling of the base each member of an overload set imported
+    /// by a `using Base::foo;` and called by name came from, by the import's
+    /// name, which its doc comment names.
+    using_declared_overloads: HashMap<QualifiedName, ClangSpelling>,
     /// Every class's base classes, for the two passes which have to answer
     /// what a name means when it is looked up in a derived class.
     ancestry: HashMap<QualifiedName, Ancestry>,
@@ -1112,6 +1116,7 @@ impl<'a> FnAnalyzer<'a> {
                 |derived, base| reached_exactly_once(&ancestry, derived, base, Inheritance::Any),
             ),
             using_declared_bases: HashMap::new(),
+            using_declared_overloads: HashMap::new(),
             ancestry,
             scoped_enums,
             closure_referent_classes: apis
@@ -3222,15 +3227,15 @@ impl<'a> FnAnalyzer<'a> {
     /// the importer declares for itself decides the answer, and a class whose
     /// own methods are still being analyzed cannot be asked.
     ///
-    /// A name the base overloads is not imported either. Which member
+    /// A name the base overloads is not called by name here. Which member
     /// `d.foo(args)` selects is C++'s overload resolution to decide, and
     /// neither the parameter types nor their number settle it: a longer
     /// overload may have default arguments which make it callable with fewer,
     /// and two of the same length may differ only in ways which make the call
     /// ambiguous, such as `foo(int)` beside `foo(const int&)`. bindgen reports
     /// how many trailing parameters have defaults but not enough of the types
-    /// to tell, so the one shim which can be relied on is the one whose name
-    /// resolves to a single member.
+    /// to tell. Such a set is imported member by member instead, see
+    /// [`Self::add_using_declared_families`].
     ///
     /// Beside a member function of the same name in the importer, `d.foo(args)`
     /// would be overload resolution among the importer's members, so the
@@ -3294,13 +3299,7 @@ impl<'a> FnAnalyzer<'a> {
         let cpp_spellings = cpp_spellings_of_classes(&apis);
 
         // How many members of each name a class declares. A name it overloads
-        // is a name the shim cannot call: which member `d.foo(args)` selects
-        // is C++'s overload resolution to decide, and neither the parameter
-        // types nor their number settle it - a longer overload may have
-        // default arguments which make it callable with fewer, and two of the
-        // same length may differ only in ways which make the call ambiguous,
-        // such as `foo(int)` beside `foo(const int&)`. bindgen reports how many
-        // trailing parameters have defaults, not enough of the types to tell.
+        // is a name the shim cannot call by name, see above.
         let mut members_named: HashMap<(QualifiedName, String), usize> = HashMap::new();
         for api in apis.iter() {
             if let Api::Function {
@@ -3319,7 +3318,14 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
-        let mut imports = Vec::new();
+        let mut imports = self.add_using_declared_families(
+            &apis,
+            &members_named,
+            &declared,
+            &types,
+            &mut answered,
+            &mut beside_own_members,
+        );
         for api in apis.iter() {
             let Api::Function {
                 name,
@@ -3360,6 +3366,7 @@ impl<'a> FnAnalyzer<'a> {
             // An accessor stands for a data member, which no member function
             // shares a name with: no overload set and no hiding by name apply.
             let accessor = accessed_member(fun).is_some();
+            // An overload set was imported above.
             if !accessor && members_named.get(&(base.clone(), cpp_name.clone())) != Some(&1) {
                 continue;
             }
@@ -3459,6 +3466,262 @@ impl<'a> FnAnalyzer<'a> {
             );
         }
         (results, beside_own_members)
+    }
+
+    /// The members of each overload set a `using Base::foo;` brings in, as
+    /// [`Self::add_using_declaration_imports`] imports them: those for a class
+    /// declaring none of the name are returned, those beside an own member and
+    /// the notes go to `beside_own_members`. Each (importer, name) given
+    /// either is added to `answered`.
+    ///
+    /// A call by name would leave the choice among the set to C++'s overload
+    /// resolution, so each member is called through a pointer to member typed
+    /// with its exact signature where the importer reaches the base once and
+    /// publicly, see [`CppFunctionBody::InheritedOverloadCall`]. Without an own
+    /// member of the name the address is taken on the importer, which may name
+    /// a `protected` member its declaration makes public; beside one it is
+    /// taken on the base, which reaches only a public member, and a member an
+    /// own one may hide is left out. A private or protected base cannot take
+    /// such a call, so there the member is called by name where no other
+    /// declaration of the name in the base accepts its number of arguments
+    /// and no member function template shares the name. One note on the
+    /// importer lists what is left out of each set, and why.
+    fn add_using_declared_families(
+        &mut self,
+        apis: &ApiVec<FnPrePhase1>,
+        members_named: &HashMap<(QualifiedName, String), usize>,
+        declared: &HashMap<(QualifiedName, String), Vec<HidingKey>>,
+        types: &GeneratedTypes,
+        answered: &mut HashSet<(QualifiedName, String)>,
+        beside_own_members: &mut BesideOwnMembers,
+    ) -> Vec<(ApiName, Box<FuncToConvert>)> {
+        let cpp_spellings = cpp_spellings_of_classes(apis);
+        let families = self.overload_families(apis, members_named, &cpp_spellings, true);
+        let mut arities = family_arities(apis, members_named);
+        for (class, members) in &self.member_function_templates {
+            for member in members {
+                if let Some(arity) = arities.get_mut(&(class.clone(), member.name.clone())) {
+                    arity.template = true;
+                }
+            }
+        }
+        let mut imports = Vec::new();
+        // Per importer and name: the note's names, the base and what is left
+        // out, in declaration order.
+        let mut pending: HashMap<(QualifiedName, String), PendingFamilyNote> = HashMap::new();
+        for api in apis.iter() {
+            let Api::Function {
+                name,
+                fun,
+                analysis:
+                    analysis @ FnAnalysis {
+                        kind:
+                            FnKind::Method {
+                                impl_for: base,
+                                method_kind,
+                            },
+                        ..
+                    },
+            } = api
+            else {
+                continue;
+            };
+            let cpp_name = signature_check::member_key(name, fun);
+            let key = (base.clone(), cpp_name.clone());
+            // A single member function beside a template is called by name,
+            // see `add_using_declaration_imports`.
+            if members_named.get(&key).is_none_or(|count| *count < 2) {
+                continue;
+            }
+            let (Some(family), Some(base_spelling)) = (families.get(&key), cpp_spellings.get(base))
+            else {
+                continue;
+            };
+            for imported in self
+                .using_declarations_by_base
+                .get(base)
+                .into_iter()
+                .flatten()
+                .filter(|imported| using_declaration_reaches(&imported.name, name, fun))
+            {
+                let importer = &imported.importer;
+                // A class between which declares a member of the name merges
+                // it into what it passes on: see `unanswered_using_notes`.
+                if imported
+                    .through
+                    .iter()
+                    .any(|class| declared.contains_key(&(class.clone(), cpp_name.clone())))
+                {
+                    continue;
+                }
+                answered.insert((importer.clone(), imported.name.clone()));
+                let note = pending
+                    .entry((importer.clone(), imported.name.clone()))
+                    .or_insert_with(|| PendingFamilyNote {
+                        names: name.cpp_name_if_present().map(|original| {
+                            (name.name.get_final_item().to_string(), original.clone())
+                        }),
+                        base: base_spelling.clone(),
+                        left_out: family.left_out.clone(),
+                    });
+                // Static members and the rest the family leaves out are
+                // listed already.
+                if !matches!(
+                    method_kind,
+                    MethodKind::Normal | MethodKind::Virtual(_) | MethodKind::PureVirtual(_)
+                ) || !matches!(fun.provenance, Provenance::Bindgen)
+                    || matches!(fun.facts.is_deleted, Some(Explicitness::Deleted))
+                    || matches!(fun.facts.cpp_vis, CppVisibility::Private)
+                {
+                    continue;
+                }
+                let member = FamilyMember {
+                    name,
+                    fun,
+                    analysis,
+                    base,
+                    base_spelling,
+                    family,
+                    arity: arities.get(&key),
+                };
+                let own = declared.get(&(importer.clone(), cpp_name.clone()));
+                match self.route_family_member(&member, importer, own, &cpp_spellings, types) {
+                    FamilyRoute::Imported(call) => {
+                        let import = import_member_into(
+                            importer,
+                            imported.visibility,
+                            name,
+                            fun,
+                            call.as_ref().map(|(receiver_mutability, call)| {
+                                (base, base_spelling.as_str(), receiver_mutability, *call)
+                            }),
+                        );
+                        if call.is_none() {
+                            self.using_declared_bases
+                                .insert(import.0.name.clone(), base.clone());
+                            self.using_declared_overloads.insert(
+                                import.0.name.clone(),
+                                ClangSpelling::new(base_spelling.clone()),
+                            );
+                        }
+                        if own.is_some() {
+                            beside_own_members.imports.push(import);
+                        } else {
+                            imports.push(import);
+                        }
+                    }
+                    FamilyRoute::LeftOut(why) => note.left_out.push(format!(
+                        "`{}`: {why}",
+                        described_member(&cpp_name, fun, analysis)
+                    )),
+                    FamilyRoute::Listed => {}
+                }
+            }
+        }
+        for ((importer, _), note) in pending {
+            let (Some((ident, original)), false) = (note.names, note.left_out.is_empty()) else {
+                continue;
+            };
+            beside_own_members.notes.push((
+                importer,
+                ident,
+                original,
+                ConvertErrorFromCpp::UsingDeclaredOverloadsLeftOut {
+                    base: note.base,
+                    left_out: note.left_out.join("; "),
+                },
+            ));
+        }
+        imports
+    }
+
+    /// How [`Self::add_using_declared_families`] imports one member of a set
+    /// into `importer`, which declares the members `own` of the name.
+    fn route_family_member<'s>(
+        &self,
+        member: &FamilyMember,
+        importer: &QualifiedName,
+        own: Option<&Vec<HidingKey>>,
+        cpp_spellings: &'s HashMap<&QualifiedName, String>,
+        types: &GeneratedTypes,
+    ) -> FamilyRoute<'s> {
+        let FamilyMember {
+            name,
+            fun,
+            analysis,
+            base,
+            base_spelling,
+            family,
+            arity,
+            ..
+        } = member;
+        let public_once = reached_exactly_once(&self.ancestry, importer, base, Inheritance::Public);
+        let imported_key = HidingKey::of(fun, analysis, types);
+        let public = matches!(fun.facts.cpp_vis, CppVisibility::Public);
+        match (own, public_once, imported_key.receiver_mutability()) {
+            (_, true, Some(_)) if !family.imported.contains(&name.name) => FamilyRoute::Listed,
+            // An importer bindgen named nothing for in C++ cannot be named, so
+            // the address is taken on the base.
+            (None, true, Some(receiver_mutability)) => match cpp_spellings.get(importer) {
+                Some(importer_spelling) => FamilyRoute::Imported(Some((
+                    receiver_mutability,
+                    BaseCall::NamedOnImporter(importer_spelling),
+                ))),
+                None if public => FamilyRoute::Imported(Some((
+                    receiver_mutability,
+                    BaseCall::ThroughTypedPointer,
+                ))),
+                None => FamilyRoute::LeftOut(format!(
+                    "autocxx would take its address on {base_spelling}, where code outside may not name a protected member"
+                )),
+            },
+            (Some(_), true, Some(_)) if !public => FamilyRoute::LeftOut(format!(
+                "beside this class's own members of the name autocxx takes its address on {base_spelling}, where code outside may not name a protected member"
+            )),
+            (Some(own), true, Some(receiver_mutability)) => {
+                if own.iter().all(|own| own.cannot_hide(&imported_key)) {
+                    FamilyRoute::Imported(Some((
+                        receiver_mutability,
+                        BaseCall::ThroughTypedPointer,
+                    )))
+                } else {
+                    FamilyRoute::LeftOut(
+                        "this class declares a member of the name which may hide it".to_string(),
+                    )
+                }
+            }
+            // A refused member, a blocked one above all, is listed by the
+            // family already.
+            (None, false, _)
+                if !matches!(
+                    analysis.ignore_reason,
+                    Ok(())
+                        | Err(ConvertErrorWithContext(
+                            ConvertErrorFromCpp::MethodOfNonAllowlistedType,
+                            _
+                        ))
+                ) =>
+            {
+                FamilyRoute::Listed
+            }
+            (None, false, _) => {
+                let accepts = fun.declared_parameters();
+                match arity.map(|arity| arity.taking(accepts)) {
+                    Some(FamilyCallByName::Unique) => FamilyRoute::Imported(None),
+                    Some(FamilyCallByName::Template) => FamilyRoute::LeftOut(format!(
+                        "{base_spelling} is no public base reached once, so autocxx would call it by name; a member function template of the name may take that call"
+                    )),
+                    Some(FamilyCallByName::Shared) | None => FamilyRoute::LeftOut(format!(
+                        "{base_spelling} is no public base reached once, so autocxx would call it by name, which another member of the name accepting {} may take",
+                        count_of_arguments(accepts)
+                    )),
+                }
+            }
+            (Some(_), false, _) => FamilyRoute::LeftOut(format!(
+                "beside this class's own members of the name autocxx calls it on the receiver cast to {base_spelling}, which is no public base reached once"
+            )),
+            (_, true, None) => FamilyRoute::Listed,
+        }
     }
 
     /// The imports and notes [`Self::add_using_declaration_imports`] left for
@@ -3666,7 +3929,7 @@ impl<'a> FnAnalyzer<'a> {
         let (declared_names, flat_scope) = self.declared_member_names(&apis);
 
         let nameable_classes = cpp_spellings_of_classes(&apis);
-        let families = self.overload_families(&apis, &member_functions, &nameable_classes);
+        let families = self.overload_families(&apis, &member_functions, &nameable_classes, false);
         let mut imports = Vec::new();
         let mut numbered_last = Vec::new();
         // The deriving class, the base member's bindgen identifier, its C++
@@ -4081,13 +4344,21 @@ impl<'a> FnAnalyzer<'a> {
 
     /// What [`Self::add_inherited_member_imports`] does with each name a base
     /// declares several member functions of: which of them it imports and
-    /// what of the name it leaves out. See there for the rules.
+    /// what of the name it leaves out. See there for the rules. With
+    /// `protected_too`, as for a using-declaration which makes the name
+    /// public, a `protected` member counts as a public one.
     fn overload_families(
         &self,
         apis: &ApiVec<FnPrePhase1>,
         member_functions: &HashMap<(QualifiedName, String), usize>,
         nameable_classes: &HashMap<&QualifiedName, String>,
+        protected_too: bool,
     ) -> HashMap<(QualifiedName, String), OverloadFamily> {
+        let reachable = |visibility: CppVisibility| match visibility {
+            CppVisibility::Public => true,
+            CppVisibility::Protected => protected_too,
+            CppVisibility::Private => false,
+        };
         let mut families: HashMap<(QualifiedName, String), OverloadFamily> = HashMap::new();
         // Member function templates of each name, which arrive apart from the
         // functions and make a family with one of them.
@@ -4138,35 +4409,27 @@ impl<'a> FnAnalyzer<'a> {
             // Nothing outside the class may call a member which is not
             // public, nor anything a deleted one, and a method autocxx
             // synthesized is no member at all.
-            if !matches!(fun.facts.cpp_vis, CppVisibility::Public)
-                || matches!(fun.facts.is_deleted, Some(Explicitness::Deleted))
-                || !matches!(fun.provenance, Provenance::Bindgen)
-                || fun.facts.conversion_target().is_some()
-            {
+            if !reachable(fun.facts.cpp_vis) || !matches!(fun.provenance, Provenance::Bindgen) {
                 continue;
             }
-            let receiver = analysis
-                .param_details
-                .iter()
-                .find_map(|param| param.self_type.as_ref().map(|(_, mutability)| *mutability));
-            let converted = analysis
-                .param_details
-                .iter()
-                .filter(|param| param.is_declared())
-                .count()
-                + usize::from(receiver.is_some())
-                == fun.inputs.len();
-            let described = converted
-                .then(|| {
-                    cpp_signature(
-                        &cpp_name,
-                        &analysis.param_details,
-                        receiver,
-                        fun.facts.object.ref_qualifier,
-                    )
-                })
-                .flatten()
-                .unwrap_or_else(|| format!("{cpp_name}(...)"));
+            let described = described_member(&cpp_name, fun, analysis);
+            // A using-declaration names these for the reader, so its note
+            // says what became of them; an inherited set's need not.
+            let unbound = if matches!(fun.facts.is_deleted, Some(Explicitness::Deleted)) {
+                Some("it is deleted")
+            } else if fun.facts.conversion_target().is_some() {
+                Some(
+                    "it is a conversion function, which autocxx imports through a using-declaration only as the one member of its name",
+                )
+            } else {
+                None
+            };
+            if let Some(why) = unbound {
+                if protected_too {
+                    family.left_out.push(format!("`{described}`: {why}"));
+                }
+                continue;
+            }
             let refusal = match &analysis.ignore_reason {
                 Ok(())
                 | Err(ConvertErrorWithContext(
@@ -4233,7 +4496,7 @@ impl<'a> FnAnalyzer<'a> {
                 .flatten()
                 .filter(|member| {
                     member.name == *cpp_name
-                        && matches!(member.visibility, CppVisibility::Public)
+                        && reachable(member.visibility)
                         && !matches!(member.kind, CppMethodKind::Constructor)
                 })
             {
@@ -5394,8 +5657,14 @@ impl<'a> FnAnalyzer<'a> {
                     fun.facts.object.ref_qualifier,
                 )
             });
-        let rename_doc = match (fun.facts.conversion_target(), &fun.synthetic_cpp) {
-            (Some(target), _) => conversion_doc(&target.written, receiver_mutability, fun),
+        // A member of a set a using-declaration brings in, called by name.
+        let by_name_overload_of = self.using_declared_overloads.get(&name.name);
+        let rename_doc = match (
+            fun.facts.conversion_target(),
+            &fun.synthetic_cpp,
+            by_name_overload_of,
+        ) {
+            (Some(target), _, _) => conversion_doc(&target.written, receiver_mutability, fun),
             (
                 None,
                 Some((
@@ -5404,14 +5673,16 @@ impl<'a> FnAnalyzer<'a> {
                     },
                     _,
                 )),
-            ) => inherited_overload_doc(
+                _,
+            )
+            | (None, _, Some(base_cpp_spelling)) => inherited_overload_doc(
                 documented_name,
                 &param_details,
                 receiver_mutability,
                 fun.facts.object.ref_qualifier,
                 base_cpp_spelling.as_str(),
             ),
-            (None, _) => {
+            (None, _, None) => {
                 let scope = match &kind {
                     FnKind::Method { impl_for, .. } => Some(Scope::Members(
                         ns.clone(),
@@ -11126,8 +11397,7 @@ fn unanswered_using_notes(
                 _ if blocked => continue,
                 _ if chained => ConvertErrorFromCpp::UsingDeclarationNotFollowed { base },
                 0 => ConvertErrorFromCpp::UsingDeclaredNonFunction { base },
-                1 => ConvertErrorFromCpp::UsingDeclarationNotFollowed { base },
-                _ => ConvertErrorFromCpp::UsingDeclaredOverloadSet { base },
+                _ => ConvertErrorFromCpp::UsingDeclarationNotFollowed { base },
             };
             let (ident, cpp_name) = first.unwrap_or_else(|| {
                 (
@@ -11251,12 +11521,122 @@ impl HidingKey {
     }
 }
 
+/// One member of a set a using-declaration brings in, with what
+/// [`FnAnalyzer::route_family_member`] asks of its family.
+struct FamilyMember<'a> {
+    name: &'a ApiName,
+    fun: &'a FuncToConvert,
+    analysis: &'a FnAnalysis,
+    base: &'a QualifiedName,
+    base_spelling: &'a String,
+    family: &'a OverloadFamily,
+    arity: Option<&'a FamilyArities>,
+}
+
+/// What becomes of one member of a set a using-declaration brings in.
+enum FamilyRoute<'s> {
+    /// Imported: through the base with this receiver and call, or by name.
+    Imported(Option<(ReceiverMutability, BaseCall<'s>)>),
+    /// Left out, for this reason.
+    LeftOut(String),
+    /// Listed among what the family leaves out already.
+    Listed,
+}
+
+/// What one importer's note says of an overload set its using-declaration
+/// brings in: see [`FnAnalyzer::add_using_declared_families`].
+struct PendingFamilyNote {
+    /// The bindgen identifier and C++ name of a member of the set.
+    names: Option<(String, CppOriginalName)>,
+    /// The base's C++ spelling.
+    base: String,
+    /// Each member left out, with why.
+    left_out: Vec<String>,
+}
+
+/// Whether a call by name passing a member's number of arguments reaches it
+/// among the declarations of its name in its class.
+enum FamilyCallByName {
+    /// No other declaration accepts that many.
+    Unique,
+    /// Another one does.
+    Shared,
+    /// A member function template of the name could take any call.
+    Template,
+}
+
+/// How many arguments each declaration of one name in one class accepts, and
+/// whether a member function template shares the name.
+#[derive(Default)]
+struct FamilyArities {
+    accepted: Vec<RangeInclusive<usize>>,
+    template: bool,
+}
+
+impl FamilyArities {
+    fn taking(&self, count: usize) -> FamilyCallByName {
+        if self.template {
+            FamilyCallByName::Template
+        } else if self
+            .accepted
+            .iter()
+            .filter(|range| range.contains(&count))
+            .count()
+            == 1
+        {
+            FamilyCallByName::Unique
+        } else {
+            FamilyCallByName::Shared
+        }
+    }
+}
+
+/// [`FamilyArities`] of each name a class declares several member functions
+/// of: every declaration counted, whatever its access, deleted and static
+/// ones too, since C++ resolves the call before it asks about either.
+fn family_arities(
+    apis: &ApiVec<FnPrePhase1>,
+    members_named: &HashMap<(QualifiedName, String), usize>,
+) -> HashMap<(QualifiedName, String), FamilyArities> {
+    let mut arities: HashMap<(QualifiedName, String), FamilyArities> = HashMap::new();
+    for api in apis.iter() {
+        let Api::Function {
+            name,
+            fun,
+            analysis:
+                FnAnalysis {
+                    kind: FnKind::Method { impl_for, .. },
+                    ..
+                },
+        } = api
+        else {
+            continue;
+        };
+        let key = (impl_for.clone(), signature_check::member_key(name, fun));
+        if !matches!(fun.provenance, Provenance::Bindgen)
+            || members_named.get(&key).is_none_or(|count| *count < 2)
+        {
+            continue;
+        }
+        arities
+            .entry(key)
+            .or_default()
+            .accepted
+            .push(arguments_accepted(fun));
+    }
+    arities
+}
+
 /// How an import's shim calls the base member: by name, or through a pointer
-/// to member of the member's own type, which an overload set needs.
+/// to member of the member's own type, which an overload set needs. The
+/// pointer's address is taken on the base, or with `NamedOnImporter` on the
+/// importer, whose C++ spelling it carries and whose using-declaration may
+/// make a `protected` member public.
 #[derive(Clone, Copy)]
-enum BaseCall {
+enum BaseCall<'s> {
     ByName,
     ThroughTypedPointer,
+    NamedOnImporter(&'s str),
 }
 
 /// The base class member `fun`, as a function reached through a derived class
@@ -11282,7 +11662,7 @@ fn import_member_into(
     visibility: CppVisibility,
     base_method: &ApiName,
     fun: &FuncToConvert,
-    through_base: Option<(&QualifiedName, &str, &ReceiverMutability, BaseCall)>,
+    through_base: Option<(&QualifiedName, &str, &ReceiverMutability, BaseCall<'_>)>,
 ) -> (ApiName, Box<FuncToConvert>) {
     // The importer's name in front of the base method's whole bindgen name,
     // which already names the base: this only has to be unique and to be an
@@ -11328,11 +11708,13 @@ fn import_member_into(
     // list, and one withheld stays withheld.
     if let Some((CppFunctionBody::OperatorCall { call, .. }, _)) = &mut fun.synthetic_cpp {
         if let OperatorCall::Member { base } = call {
-            *base = through_base.map(|(_, base_cpp_spelling, receiver_mutability, _)| {
-                (
-                    ClangSpelling::new(base_cpp_spelling.to_string()),
-                    *receiver_mutability,
-                )
+            // Named on the importer where it may be protected on the base.
+            *base = through_base.map(|(_, base_cpp_spelling, receiver_mutability, call)| {
+                let class = match call {
+                    BaseCall::NamedOnImporter(importer_spelling) => importer_spelling,
+                    BaseCall::ByName | BaseCall::ThroughTypedPointer => base_cpp_spelling,
+                };
+                (ClangSpelling::new(class.to_string()), *receiver_mutability)
             });
         }
         return (name, Box::new(fun));
@@ -11345,18 +11727,28 @@ fn import_member_into(
                     base_cpp_spelling: ClangSpelling::new(base_cpp_spelling.to_string()),
                     method,
                     receiver_mutability: *receiver_mutability,
+                    named_through: None,
                 }
             }
-            Some((base, base_cpp_spelling, receiver_mutability, BaseCall::ThroughTypedPointer)) => {
-                CppFunctionBody::InheritedOverloadCall {
-                    base: base.clone(),
-                    base_cpp_spelling: ClangSpelling::new(base_cpp_spelling.to_string()),
-                    method,
-                    receiver_mutability: *receiver_mutability,
-                    signature: None,
-                    postfix: false,
-                }
-            }
+            Some((
+                base,
+                base_cpp_spelling,
+                receiver_mutability,
+                call @ (BaseCall::ThroughTypedPointer | BaseCall::NamedOnImporter(_)),
+            )) => CppFunctionBody::InheritedOverloadCall {
+                base: base.clone(),
+                base_cpp_spelling: ClangSpelling::new(base_cpp_spelling.to_string()),
+                method,
+                receiver_mutability: *receiver_mutability,
+                signature: None,
+                postfix: false,
+                named_through: match call {
+                    BaseCall::NamedOnImporter(spelling) => {
+                        Some((importer.clone(), ClangSpelling::new(spelling.to_string())))
+                    }
+                    BaseCall::ByName | BaseCall::ThroughTypedPointer => None,
+                },
+            },
             None => CppFunctionBody::FunctionCall(Namespace::new(), method),
         },
         CppFunctionKind::Method,
@@ -11997,6 +12389,33 @@ fn rename_doc(
 /// declared it through; that is the signature the bridge holds the function
 /// to. A qualifier C++ puts on a parameter itself is not part of the
 /// function's type and is not written.
+/// `fun`'s C++ signature as a note lists it, or its name with `(...)` where
+/// a parameter did not convert.
+fn described_member(cpp_name: &str, fun: &FuncToConvert, analysis: &FnAnalysis) -> String {
+    let receiver = analysis
+        .param_details
+        .iter()
+        .find_map(|param| param.self_type.as_ref().map(|(_, mutability)| *mutability));
+    let converted = analysis
+        .param_details
+        .iter()
+        .filter(|param| param.is_declared())
+        .count()
+        + usize::from(receiver.is_some())
+        == fun.inputs.len();
+    converted
+        .then(|| {
+            cpp_signature(
+                cpp_name,
+                &analysis.param_details,
+                receiver,
+                fun.facts.object.ref_qualifier,
+            )
+        })
+        .flatten()
+        .unwrap_or_else(|| format!("{cpp_name}(...)"))
+}
+
 fn cpp_signature(
     cpp_name: &str,
     params: &[ArgumentAnalysis],

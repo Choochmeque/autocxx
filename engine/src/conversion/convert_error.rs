@@ -733,10 +733,12 @@ pub enum ConvertErrorFromCpp {
         /// Why none is bound.
         why: String,
     },
-    #[error("This class's using-declaration brings in {base}'s member functions of this name, and {base} declares more than one. Which of them a call selects is C++'s overload resolution to decide, so autocxx binds none of them on this class. Call them on a reference to {base} instead, or bind a C++ function of your own which takes this class and calls the one you want.")]
-    UsingDeclaredOverloadSet {
+    #[error("This class's using-declaration brings in the several member functions {base} declares of this name. autocxx binds each one it can call on this class without leaving the choice to overload resolution, and each binding's doc comment gives the signature it binds. These are not bound here: {left_out}. Bind a C++ function of your own which takes this class and calls the member you want.")]
+    UsingDeclaredOverloadsLeftOut {
         /// The base's C++ spelling.
         base: String,
+        /// Each member left out, with why, joined.
+        left_out: String,
     },
     #[error("This class's using-declaration names a member of {base} which is no member function autocxx binds on this class: a data member, a static member, a member type, an enumerator or a member function template, or a member of a base autocxx did not generate. Use it through {base} instead.")]
     UsingDeclaredNonFunction {

@@ -1379,10 +1379,23 @@ being no cast to a private base to make. A chain of them, `using Mid::foo;`
 naming a class which took `foo` by `using Base::foo;` itself, is followed to
 `Base`, unless a class on the way declares a `foo` of its own beside it.
 
+Where `Base` declares several members named `foo`, each is bound on the class
+in its own right, numbered like the class's own overloads, so no call is left
+to overload resolution; a form leaving out defaulted arguments calls by name
+only where no other member could take that call. Over a public base reached
+once, each is called through
+a pointer to member typed with its exact signature and taken on the class
+itself, which reaches the protected members the declaration makes public. Over
+a private or protected base the member is called by name, so it is bound only
+where no other declaration of `foo` in `Base` accepts its number of arguments
+and no member function template of that name exists. Beside a `foo` the class
+declares itself, a member of `Base` is bound only where it is public and no
+own `foo` may hide it. What is left out is listed, with why, in one note on the
+class.
+
 A public using-declaration which binds nothing on the class leaves a note in its
-place, a method named after what it names: one naming a member function the
-base overloads or a static member, a data member, a member type or a member
-function template.
+place, a method named after what it names: one naming a static member, a data
+member, a member type or a member function template.
 
 `using Base::Base;` gives the class the constructors it inherits, as C++ does:
 each public constructor of `Base` taking arguments other than its copy and move

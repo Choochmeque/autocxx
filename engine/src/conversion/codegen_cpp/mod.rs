@@ -2571,8 +2571,12 @@ impl<'a> CppCodeGenerator<'a> {
                 base_cpp_spelling,
                 method: id,
                 receiver_mutability,
+                named_through,
             } => {
-                let base = self.base_class(base_name, base_cpp_spelling);
+                let base = named_through.as_ref().map_or_else(
+                    || self.base_class(base_name, base_cpp_spelling),
+                    |(class, spelling)| self.base_class(class, spelling),
+                );
                 // On the receiver cast to the base, rather than on the
                 // receiver itself. `self.foo(args)` would let anything the
                 // receiver's own class declares under that name decide what is
@@ -2610,6 +2614,7 @@ impl<'a> CppCodeGenerator<'a> {
                 receiver_mutability,
                 signature,
                 postfix,
+                named_through,
             } => {
                 let signature =
                     signature
@@ -2620,9 +2625,14 @@ impl<'a> CppCodeGenerator<'a> {
                 let (signature, arg_list) = with_postfix_int(signature, arg_list, *postfix);
                 let signature = &signature;
                 let base = self.base_class(base_name, base_cpp_spelling);
-                typed_callee = Some(self.typed_member_pointer(
+                let named_on = named_through.as_ref().map_or_else(
+                    || base.clone(),
+                    |(class, spelling)| self.base_class(class, spelling),
+                );
+                typed_callee = Some(self.typed_member_pointer_named_on(
                     cc,
                     &base,
+                    &named_on,
                     method,
                     signature,
                     ConvertErrorFromCpp::InheritedOverloadInexact,
@@ -3287,6 +3297,22 @@ impl<'a> CppCodeGenerator<'a> {
         signature: &MemberSignature,
         inexact: fn(String) -> ConvertErrorFromCpp,
     ) -> Result<TypedCallee, ConvertErrorFromCpp> {
+        self.typed_member_pointer_named_on(cc, class, class, method, signature, inexact)
+    }
+
+    /// As [`Self::typed_member_pointer`], with the address taken by naming the
+    /// member on `named_on`, a class whose using-declaration brings it in: a
+    /// `protected` member it makes public may be named there and not on
+    /// `class`.
+    fn typed_member_pointer_named_on(
+        &self,
+        cc: &str,
+        class: &CppName,
+        named_on: &CppName,
+        method: &CppEffectiveName,
+        signature: &MemberSignature,
+        inexact: fn(String) -> ConvertErrorFromCpp,
+    ) -> Result<TypedCallee, ConvertErrorFromCpp> {
         let (ret, params) = self.exact_signature_types(signature, inexact)?;
         let constness = if signature.is_const { " const" } else { "" };
         let ref_qualifier = if signature.lvalue_ref_qualified {
@@ -3302,7 +3328,7 @@ impl<'a> CppCodeGenerator<'a> {
             trailing_return: returns_function_pointer(signature),
             params: &params,
             qualifiers: &format!("{constness}{ref_qualifier}"),
-            initializer: &format!("&{}", class.member(method).cpp(Legacy::Qualified)),
+            initializer: &format!("&{}", named_on.member(method).cpp(Legacy::Qualified)),
         }))
     }
 

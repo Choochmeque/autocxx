@@ -1415,12 +1415,17 @@ pub enum CppFunctionBody {
     /// rather than over the one spelling the cast writes.
     ///
     /// The [`ReceiverMutability`] is the cast's, the receiver being a
-    /// reference to `const` for a `const` member.
+    /// reference to `const` for a `const` member. `named_through`, as for
+    /// [`Self::InheritedOverloadCall`], casts to the receiver's class instead,
+    /// whose using-declaration brings in the base's members of the name and
+    /// nothing else: lookup there finds the same set, `protected` members the
+    /// declaration makes public included.
     BaseClassMethodCall {
         base: QualifiedName,
         base_cpp_spelling: ClangSpelling,
         method: CppEffectiveName,
         receiver_mutability: ReceiverMutability,
+        named_through: Option<(QualifiedName, ClangSpelling)>,
     },
     /// A call of the receiver's conversion function to `target`, written
     /// `receiver.operator target()`. The conversion-function-id names the
@@ -1468,7 +1473,10 @@ pub enum CppFunctionBody {
     /// The base is carried as for [`Self::BaseClassMethodCall`]. `signature`
     /// is filled in by the analysis of this function, from the types it
     /// converted; codegen refuses a body without one. `postfix` is as for
-    /// [`Self::InstantiationMemberCall`].
+    /// [`Self::InstantiationMemberCall`]. `named_through` is the receiver's
+    /// class and its C++ spelling where its using-declaration brings the
+    /// member in: the address is then taken by naming the member there, where
+    /// a `protected` member the declaration makes public may be named.
     InheritedOverloadCall {
         base: QualifiedName,
         base_cpp_spelling: ClangSpelling,
@@ -1476,6 +1484,7 @@ pub enum CppFunctionBody {
         receiver_mutability: ReceiverMutability,
         signature: Option<Box<MemberSignature>>,
         postfix: bool,
+        named_through: Option<(QualifiedName, ClangSpelling)>,
     },
     /// A call to a member function of a class template instantiation through
     /// a pointer to member, or to function for a static one, typed with the
