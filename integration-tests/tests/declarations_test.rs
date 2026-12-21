@@ -574,3 +574,211 @@ fn test_const_return_made_through_a_conversion_function() {
         &[],
     );
 }
+
+const TWO_MOVES_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct tm_Plain {
+        tm_Plain() : which(0) {}
+        tm_Plain(tm_Plain&&) : which(1) {}
+        tm_Plain(const tm_Plain&&) : which(2) {}
+        tm_Plain(volatile tm_Plain&&) : which(3) {}
+        tm_Plain(const volatile tm_Plain&&) : which(4) {}
+        uint32_t which;
+    };
+    struct tm_PlainConst {
+        tm_PlainConst() : which(0) {}
+        tm_PlainConst(tm_PlainConst&&) : which(1) {}
+        tm_PlainConst(const tm_PlainConst&&) : which(2) {}
+        uint32_t which;
+    };
+    struct tm_PlainVolatile {
+        tm_PlainVolatile() : which(0) {}
+        tm_PlainVolatile(tm_PlainVolatile&&) : which(1) {}
+        tm_PlainVolatile(volatile tm_PlainVolatile&&) : which(3) {}
+        uint32_t which;
+    };
+    struct tm_ConstBoth {
+        tm_ConstBoth() : which(0) {}
+        tm_ConstBoth(const tm_ConstBoth&&) : which(2) {}
+        tm_ConstBoth(const volatile tm_ConstBoth&&) : which(4) {}
+        uint32_t which;
+    };
+    struct tm_VolatileBoth {
+        tm_VolatileBoth() : which(0) {}
+        tm_VolatileBoth(volatile tm_VolatileBoth&&) : which(3) {}
+        tm_VolatileBoth(const volatile tm_VolatileBoth&&) : which(4) {}
+        uint32_t which;
+    };
+    struct tm_Ambiguous {
+        tm_Ambiguous() : which(0) {}
+        tm_Ambiguous(const tm_Ambiguous&&) : which(2) {}
+        tm_Ambiguous(volatile tm_Ambiguous&&) : which(3) {}
+        uint32_t which;
+    };
+    struct tm_DeletedPlain {
+        tm_DeletedPlain() : which(0) {}
+        tm_DeletedPlain(tm_DeletedPlain&&) = delete;
+        tm_DeletedPlain(const tm_DeletedPlain&&) : which(2) {}
+        tm_DeletedPlain(const volatile tm_DeletedPlain&&) : which(4) {}
+        uint32_t which;
+    };
+    class tm_PrivatePlain {
+    public:
+        tm_PrivatePlain() : which(0) {}
+        tm_PrivatePlain(const tm_PrivatePlain&&) : which(2) {}
+        uint32_t which;
+    private:
+        tm_PrivatePlain(tm_PrivatePlain&&) : which(1) {}
+    };
+    class tm_ProtectedPlain {
+    public:
+        tm_ProtectedPlain() : which(0) {}
+        tm_ProtectedPlain(const tm_ProtectedPlain&&) : which(2) {}
+        uint32_t which;
+    protected:
+        tm_ProtectedPlain(tm_ProtectedPlain&&) : which(1) {}
+    };
+    struct tm_Aliased;
+    using tm_Moved = tm_Aliased&&;
+    using tm_ConstMoved = const tm_Aliased&&;
+    struct tm_Aliased {
+        tm_Aliased() : which(0) {}
+        tm_Aliased(tm_Moved) : which(1) {}
+        tm_Aliased(tm_ConstMoved) : which(2) {}
+        uint32_t which;
+    };
+    struct tm_VolatileAliased;
+    using tm_VolatileMoved = volatile tm_VolatileAliased&&;
+    struct tm_VolatileAliased {
+        tm_VolatileAliased() : which(0) {}
+        tm_VolatileAliased(tm_VolatileAliased&&) : which(1) {}
+        tm_VolatileAliased(tm_VolatileMoved) : which(3) {}
+        uint32_t which;
+    };
+"};
+
+/// Of two or more move constructors, `move_new` calls the one whose source
+/// binds a non-`const` rvalue best: the least qualified one.
+#[test]
+fn test_move_new_calls_the_least_qualified_move_constructor() {
+    let rs = quote! {
+        let source = ffi::tm_Plain::new().within_box();
+        moveit! { let moved = autocxx::moveit::new::mov(source); }
+        assert_eq!(moved.which(), 1);
+        let source = ffi::tm_PlainConst::new().within_box();
+        moveit! { let moved = autocxx::moveit::new::mov(source); }
+        assert_eq!(moved.which(), 1);
+        let source = ffi::tm_PlainVolatile::new().within_box();
+        moveit! { let moved = autocxx::moveit::new::mov(source); }
+        assert_eq!(moved.which(), 1);
+        let source = ffi::tm_ConstBoth::new().within_box();
+        moveit! { let moved = autocxx::moveit::new::mov(source); }
+        assert_eq!(moved.which(), 2);
+        let source = ffi::tm_VolatileBoth::new().within_box();
+        moveit! { let moved = autocxx::moveit::new::mov(source); }
+        assert_eq!(moved.which(), 3);
+    };
+    run_test_ex(
+        "",
+        TWO_MOVES_HDR,
+        rs,
+        directives_from_lists(
+            &[
+                "tm_Plain",
+                "tm_PlainConst",
+                "tm_PlainVolatile",
+                "tm_ConstBoth",
+                "tm_VolatileBoth",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_string_finder(vec![
+            "which calls `T(T&&)`: of the class's move constructors Rust can call, that one's source binds a non-`const` rvalue of the class better than this one's"
+                .to_string(),
+            "which calls `T(const T&&)`".to_string(),
+            "which calls `T(volatile T&&)`".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// `T(const T&&)` and `T(volatile T&&)` bind a non-`const` rvalue equally
+/// well, so C++ cannot move one and neither is bound as `move_new`.
+#[test]
+fn test_ambiguous_move_constructors_are_refused() {
+    let rs = quote! {
+        static_assertions::assert_not_impl_any!(ffi::tm_Ambiguous: autocxx::moveit::MoveNew);
+        assert_eq!(ffi::tm_Ambiguous::new().within_unique_ptr().which(), 0);
+    };
+    run_test_ex(
+        "",
+        TWO_MOVES_HDR,
+        rs,
+        directives_from_lists(&["tm_Ambiguous"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "Of the class's move constructors Rust can call, `T(const T&&)`, `T(volatile T&&)`, none has a source which binds a non-`const` rvalue of the class better than all the others'"
+                .to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A deleted, private or protected move constructor takes no part: of the
+/// others, `move_new` calls the least qualified.
+#[test]
+fn test_move_new_beside_a_deleted_or_private_move_constructor() {
+    let rs = quote! {
+        let source = ffi::tm_DeletedPlain::new().within_box();
+        moveit! { let moved = autocxx::moveit::new::mov(source); }
+        assert_eq!(moved.which(), 2);
+        let source = ffi::tm_PrivatePlain::new().within_box();
+        moveit! { let moved = autocxx::moveit::new::mov(source); }
+        assert_eq!(moved.which(), 2);
+        let source = ffi::tm_ProtectedPlain::new().within_box();
+        moveit! { let moved = autocxx::moveit::new::mov(source); }
+        assert_eq!(moved.which(), 2);
+    };
+    run_test(
+        "",
+        TWO_MOVES_HDR,
+        rs,
+        &["tm_DeletedPlain", "tm_PrivatePlain", "tm_ProtectedPlain"],
+        &[],
+    );
+}
+
+/// A source named through an alias is ranked as the alias resolves.
+#[test]
+fn test_move_new_beside_move_constructors_named_through_aliases() {
+    let rs = quote! {
+        let source = ffi::tm_Aliased::new().within_box();
+        moveit! { let moved = autocxx::moveit::new::mov(source); }
+        assert_eq!(moved.which(), 1);
+    };
+    run_test("", TWO_MOVES_HDR, rs, &["tm_Aliased"], &[]);
+}
+
+/// A `volatile` source named through an alias cannot be ranked, so neither
+/// move constructor is bound as `move_new`.
+#[test]
+fn test_move_constructor_with_a_volatile_alias_source_is_refused() {
+    let rs = quote! {
+        static_assertions::assert_not_impl_any!(ffi::tm_VolatileAliased: autocxx::moveit::MoveNew);
+        assert_eq!(ffi::tm_VolatileAliased::new().within_unique_ptr().which(), 0);
+    };
+    run_test_ex(
+        "",
+        TWO_MOVES_HDR,
+        rs,
+        directives_from_lists(&["tm_VolatileAliased"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "autocxx cannot rank the sources of the class's move constructors Rust can call"
+                .to_string(),
+        ])),
+        None,
+    );
+}

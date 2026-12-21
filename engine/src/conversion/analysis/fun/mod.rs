@@ -127,7 +127,8 @@ use self::{
     },
     implicit_constructors::{
         discard_deleted_defaulted_members, find_constructors_present,
-        refuse_uncopyable_const_returns, ItemsFound, WhyNoConstructors,
+        refuse_outranked_special_members, refuse_uncopyable_const_returns, ItemsFound,
+        WhyNoConstructors,
     },
     overload_ambiguity::{refuse_ambiguous_overloads, ParamPassing},
     overload_tracker::{NotedMember, OverloadTracker},
@@ -9404,6 +9405,7 @@ impl<'a> FnAnalyzer<'a> {
             .map(|(class, _)| class.clone())
             .collect();
         let apis = refuse_uncopyable_const_returns(apis, &all_items_found, &constructor_templates);
+        let apis = refuse_outranked_special_members(apis);
         // Bindgen reports no special members of any of them.
         let concrete_types: HashSet<QualifiedName> = apis
             .iter()

@@ -38,7 +38,9 @@ use crate::{
 };
 
 use super::{
-    special_member_to_string, FnAnalysis, FnKind, FnPrePhase1, MethodKind, TraitMethodKind,
+    overload_ambiguity::{ParamPassing, ReferenceKind},
+    special_member_to_string, ArgumentAnalysis, FnAnalysis, FnKind, FnPrePhase1, MethodKind,
+    TraitMethodKind,
 };
 
 /// Indicates what we found out about a category of special member function.
@@ -1896,6 +1898,218 @@ pub(super) fn refuse_uncopyable_const_returns(
         .collect()
 }
 
+/// The `const` and `volatile` on the object a copy or move constructor takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SourceQualifiers {
+    is_const: bool,
+    is_volatile: bool,
+}
+
+impl SourceQualifiers {
+    /// Whether a reference to this binds a source at least as well as one to
+    /// `other` does: C++ ranks the reference whose referent is less qualified
+    /// the better ([over.ics.rank]/3.2.6), and ranks two the same where
+    /// neither is less qualified.
+    const fn binds_at_least_as_well_as(self, other: Self) -> bool {
+        (!self.is_const || other.is_const) && (!self.is_volatile || other.is_volatile)
+    }
+
+    /// The constructor taking this, spelled for a class `T`.
+    fn spelling(self, rvalue: bool) -> String {
+        let qualifiers = match (self.is_const, self.is_volatile) {
+            (false, false) => "",
+            (true, false) => "const ",
+            (false, true) => "volatile ",
+            (true, true) => "const volatile ",
+        };
+        let reference = if rvalue { "&&" } else { "&" };
+        format!("T({qualifiers}T{reference})")
+    }
+}
+
+/// The qualifiers on the source of a copy or move constructor, where bindgen
+/// wrote it as a reference: `None` for one named through an alias.
+fn source_qualifiers(
+    inputs: &syn::punctuated::Punctuated<crate::minisyn::FnArg, syn::token::Comma>,
+    rvalue: bool,
+) -> Option<SourceQualifiers> {
+    // bindgen puts the receiver first and the source immediately after it.
+    match inputs.iter().nth(1).map(|input| &input.0) {
+        Some(syn::FnArg::Typed(PatType { ty, .. }, ..)) => match ty.as_ref() {
+            Type::Path(typ) => unwrap_reference(typ, rvalue).map(|ptr| SourceQualifiers {
+                is_const: !ptr_is_mut(&ptr.mutability),
+                is_volatile: is_volatile_qualified(&ptr.elem),
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// [`source_qualifiers`] for a source named through an alias, from what
+/// converting the parameter made of it: `None` where that is `volatile`,
+/// which the conversion keeps apart from no other type.
+fn converted_source_qualifiers(param_details: &[ArgumentAnalysis]) -> Option<SourceQualifiers> {
+    let is_const = match &param_details.get(1)?.passing {
+        ParamPassing::Reference(_, ReferenceKind::Const | ReferenceKind::ConstRValue) => true,
+        ParamPassing::Reference(_, ReferenceKind::Mutable | ReferenceKind::RValue) => false,
+        ParamPassing::Value(_) | ParamPassing::Other(_) => return None,
+    };
+    Some(SourceQualifiers {
+        is_const,
+        is_volatile: false,
+    })
+}
+
+/// What a class's one trait method for a kind of constructor is and what it
+/// is handed: see [`refuse_outranked_special_members`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SpecialMemberSlot {
+    method: &'static str,
+    kind: &'static str,
+    /// What the Rust method hands C++ to construct from.
+    handed: &'static str,
+    rvalue: bool,
+}
+
+const fn special_member_slot(kind: &TraitMethodKind) -> Option<SpecialMemberSlot> {
+    match kind {
+        TraitMethodKind::MoveConstructor => Some(SpecialMemberSlot {
+            method: "move_new",
+            kind: "move",
+            handed: "a non-`const` rvalue of the class",
+            rvalue: true,
+        }),
+        _ => None,
+    }
+}
+
+/// A special member's index among the APIs, with the qualifiers of its
+/// source where they are known.
+type Candidate = (usize, Option<SourceQualifiers>);
+
+/// The candidate whose source binds better than every other's, as C++
+/// overload resolution needs of the one it picks; `None` where there is no
+/// such one, or a source is not known.
+fn best_source(candidates: &[Candidate]) -> Option<(usize, SourceQualifiers)> {
+    candidates.iter().find_map(|(index, qualifiers)| {
+        let qualifiers = (*qualifiers)?;
+        candidates
+            .iter()
+            .filter(|(other, _)| other != index)
+            .all(|(_, other)| {
+                other.is_some_and(|other| {
+                    other != qualifiers && qualifiers.binds_at_least_as_well_as(other)
+                })
+            })
+            .then_some((*index, qualifiers))
+    })
+}
+
+/// Refuses each bound copy or move constructor of a class which C++ would
+/// not pick beside another one of the same kind.
+///
+/// A class gets one `MoveNew` and one `CopyNew`, so where it declares, say,
+/// both `T(T&&)` and `T(const T&&)`, both would implement `move_new`. Of the
+/// ones Rust can call, the one bound is the one whose source binds what the
+/// Rust method hands it best, as C++ overload resolution ranks them; its
+/// wrapper names its own source type, so a deleted, private or protected
+/// one does not get in the way. Where no single one is better than all the
+/// others, as with `T(const T&&)` beside `T(volatile T&&)`, none is bound.
+/// Nor is any where autocxx cannot tell their sources apart.
+pub(super) fn refuse_outranked_special_members(apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase1> {
+    let mut groups: HashMap<(QualifiedName, SpecialMemberSlot), Vec<Candidate>> = HashMap::new();
+    for (index, api) in apis.iter().enumerate() {
+        if let Api::Function {
+            analysis:
+                FnAnalysis {
+                    kind: FnKind::TraitMethod { impl_for, kind, .. },
+                    ignore_reason: Ok(()),
+                    externally_callable: true,
+                    param_details,
+                    ..
+                },
+            fun,
+            ..
+        } = api
+        {
+            if let Some(slot) = special_member_slot(kind) {
+                let qualifiers = source_qualifiers(&fun.inputs, slot.rvalue)
+                    .or_else(|| converted_source_qualifiers(param_details));
+                groups
+                    .entry((impl_for.clone(), slot))
+                    .or_default()
+                    .push((index, qualifiers));
+            }
+        }
+    }
+    let mut refusals: HashMap<usize, ConvertErrorFromCpp> = HashMap::new();
+    for ((_, slot), candidates) in groups {
+        if candidates.len() < 2 {
+            continue;
+        }
+        let chosen = best_source(&candidates);
+        let known: Option<Vec<SourceQualifiers>> = candidates
+            .iter()
+            .map(|(_, qualifiers)| *qualifiers)
+            .collect();
+        for (index, _) in &candidates {
+            let refusal = match (chosen, &known) {
+                (Some((chosen, _)), _) if chosen == *index => continue,
+                (Some((_, qualifiers)), _) => ConvertErrorFromCpp::OutrankedSpecialMember {
+                    method: slot.method,
+                    kind: slot.kind,
+                    chosen: qualifiers.spelling(slot.rvalue),
+                    handed: slot.handed,
+                },
+                (None, Some(known)) => ConvertErrorFromCpp::AmbiguousSpecialMember {
+                    method: slot.method,
+                    kind: slot.kind,
+                    declared: known
+                        .iter()
+                        .map(|qualifiers| format!("`{}`", qualifiers.spelling(slot.rvalue)))
+                        .join(", "),
+                    handed: slot.handed,
+                },
+                (None, None) => ConvertErrorFromCpp::UnrankedSpecialMember {
+                    method: slot.method,
+                    kind: slot.kind,
+                    handed: slot.handed,
+                },
+            };
+            refusals.insert(*index, refusal);
+        }
+    }
+    apis.into_iter()
+        .enumerate()
+        .map(|(index, mut api)| {
+            if let (
+                Some(refusal),
+                Api::Function {
+                    analysis:
+                        FnAnalysis {
+                            kind: FnKind::TraitMethod { impl_for, .. },
+                            ignore_reason,
+                            rust_name,
+                            ..
+                        },
+                    ..
+                },
+            ) = (refusals.swap_remove(&index), &mut api)
+            {
+                *ignore_reason = Err(ConvertErrorWithContext(
+                    refusal,
+                    Some(ErrorContext::new_for_method(
+                        impl_for.get_final_ident(),
+                        make_ident(rust_name.as_str()),
+                    )),
+                ));
+            }
+            api
+        })
+        .collect()
+}
+
 /// Withdraws the special member functions which C++ declares because someone
 /// wrote `= default`, but then defines as deleted - a copy constructor on a
 /// class with a non-copyable member, say, or a default constructor on one with
@@ -2382,9 +2596,9 @@ fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        assignment_operator_kind, const_rvalue_construction, ConstRvalueConstruction,
+        assignment_operator_kind, best_source, const_rvalue_construction, ConstRvalueConstruction,
         ConstRvalueConstructors, ConstRvalueFacts, CppVisibility, ExplicitFound, ExplicitKind,
-        SpecialMemberFound,
+        SourceQualifiers, SpecialMemberFound,
     };
     use crate::types::QualifiedName;
     use syn::parse_quote;
@@ -2502,6 +2716,46 @@ mod tests {
             takes_nothing_else: true,
             implicit_copy: None,
         }
+    }
+
+    #[test]
+    fn test_best_source() {
+        const fn q(is_const: bool, is_volatile: bool) -> SourceQualifiers {
+            SourceQualifiers {
+                is_const,
+                is_volatile,
+            }
+        }
+        let picked = |candidates: &[Option<SourceQualifiers>]| {
+            let indexed: Vec<_> = candidates.iter().copied().enumerate().collect();
+            best_source(&indexed).map(|(index, _)| index)
+        };
+        let all = [
+            Some(q(true, true)),
+            Some(q(false, true)),
+            Some(q(true, false)),
+            Some(q(false, false)),
+        ];
+        assert_eq!(picked(&all), Some(3));
+        assert_eq!(
+            picked(&[Some(q(true, true)), Some(q(true, false))]),
+            Some(1)
+        );
+        assert_eq!(
+            picked(&[Some(q(false, true)), Some(q(true, true))]),
+            Some(0)
+        );
+        assert_eq!(picked(&[Some(q(true, false)), Some(q(false, true))]), None);
+        assert_eq!(
+            picked(&[
+                Some(q(true, false)),
+                Some(q(false, true)),
+                Some(q(true, true))
+            ]),
+            None
+        );
+        assert_eq!(picked(&[Some(q(false, false)), None]), None);
+        assert_eq!(picked(&[Some(q(true, false))]), Some(0));
     }
 
     #[test]
