@@ -123,6 +123,16 @@ fn main() {
 A `static` of this kind links against the variable's symbol, which is why
 the header above says `extern` and the definition lives in a `.cc` file.
 
+The C++ file `autocxx` generates includes the header, so a variable the header
+itself defines with external linkage - `extern const int kMax =
+compute_max();` - is defined in that file too. That is the one definition
+while no other file includes the header. One more file including it defines
+the variable a second time, which C++ forbids and which a linker may report as
+a duplicate symbol. A header only `include_cpp!` includes may define a variable
+this way; a header other files include too should declare the variable
+`extern` there and define it in a `.cc` file. The same holds for a function
+the header defines without `inline`.
+
 A namespace-scope variable which is `static`, or which is `const` without
 `extern`, has internal linkage instead: every file including the header has
 an object of its own, and none has a symbol other files can link against. A
