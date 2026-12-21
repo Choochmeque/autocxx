@@ -19,7 +19,7 @@ use super::{
     destructibility::function_error_context,
     fun::{
         copied_comparison_operands, FnAnalysis, FnKind, FnPhase, FnPrePhase3, MethodKind,
-        PodAndConstructorAnalysis, TraitMethodKind,
+        PodAndConstructorAnalysis, PodAndDepAnalysis, TraitMethodKind,
     },
     pod::PodAnalysis,
 };
@@ -32,7 +32,7 @@ use crate::{
         },
         api::{ApiName, FuncToConvert, TypeKind},
         convert_error::{ConvertErrorWithContext, ErrorContextType},
-        error_reporter::{convert_apis, convert_item_apis},
+        error_reporter::convert_apis,
         type_helpers::find_in_paths,
         ConvertErrorFromCpp, CppEffectiveName,
     },
@@ -972,35 +972,7 @@ pub fn mark_types_abstract(
         .then_some(Quiet::AbstractConstructor)
     });
 
-    // Finally, if there are any types which are nested inside other types,
-    // they can't be abstract. This is due to two small limitations in cxx.
-    // Imagine we have class Foo { class Bar }
-    // 1) using "type Foo = super::bindgen::root::Foo_Bar" results
-    //    in the creation of std::unique_ptr code which isn't acceptable
-    //    for an abtract class
-    // 2) using "type Foo;" isn't possible unless Foo is a top-level item
-    //    within its namespace. Any outer names will be interpreted as namespace
-    //    names and result in cxx generating "namespace Foo { class Bar }"".
-    let mut results = ApiVec::new();
-    convert_item_apis(apis, &mut results, |api| match api {
-        Api::Struct {
-            analysis:
-                PodAndConstructorAnalysis {
-                    pod:
-                        PodAnalysis {
-                            kind: TypeKind::Abstract,
-                            ..
-                        },
-                    ..
-                },
-            ..
-        } if api.cpp_name().is_some_and(CppOriginalName::is_nested) => {
-            Err(ConvertErrorFromCpp::AbstractNestedType)
-        }
-        _ => Ok(Box::new(std::iter::once(api))),
-    });
-
-    results
+    apis
 }
 
 /// Make the note on an operator say which one it is: bindgen names every
@@ -1071,4 +1043,35 @@ pub fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
         Api::subclass_unchanged,
     );
     apis_new
+}
+
+/// The abstract classes nested in other classes, which C++ and cxx name by an
+/// alias at namespace scope: see
+/// [`crate::conversion::codegen_cpp::type_to_cpp::CppNameMap::with_nested_abstract_aliases`].
+#[must_use]
+pub fn nested_abstract_classes(apis: &ApiVec<FnPhase>) -> HashSet<QualifiedName> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Struct {
+                name,
+                analysis:
+                    PodAndDepAnalysis {
+                        pod:
+                            PodAnalysis {
+                                kind: TypeKind::Abstract,
+                                ..
+                            },
+                        ..
+                    },
+                details,
+                ..
+            } if api.cpp_name().is_some_and(CppOriginalName::is_nested)
+                // A template names no type until it is given arguments.
+                && details.item.generics.params.is_empty() =>
+            {
+                Some(name.name.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }

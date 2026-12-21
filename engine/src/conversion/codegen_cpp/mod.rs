@@ -54,6 +54,7 @@ use crate::minisyn::Ident;
 
 use super::{
     analysis::{
+        abstract_types::nested_abstract_classes,
         fun::{
             function_wrapper::{
                 CppExceptionSpecification, CppFunction, CppFunctionBody, PassObsField,
@@ -681,6 +682,7 @@ impl<'a> CppCodeGenerator<'a> {
             )
             .with_namespace_spellings(inputs.namespace_spellings.clone())
             .with_anonymous_namespaces(inputs.shadowed_in_anonymous_namespaces)
+            .with_nested_abstract_aliases(&nested_abstract_classes(apis))
             .with_discarded_names(inputs.parsed_cpp_names),
             config,
             cpp_codegen_options,

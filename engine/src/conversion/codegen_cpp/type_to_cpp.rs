@@ -92,9 +92,14 @@ fn namespaces_as_items(ns: &Namespace) -> impl Iterator<Item = QualifiedName> + 
 /// bindgen's allowlist.
 pub const UNSHADOWING_ALIAS_PATTERN: &str = ".*autocxx_(underscored_)?(unshadowed|exposed)[0-9]*";
 
+/// The role of the alias which names an abstract class nested in another
+/// class at namespace scope. See [`CppNameMap::with_nested_abstract_aliases`].
+const NESTED_ABSTRACT_ROLE: &str = "nested";
+
 /// A typedef we generate so that a type whose name is hidden by a same-named
 /// variable, function or enumerator can still be named where C++ takes a
-/// class name and no class-key.
+/// class name and no class-key. An abstract class nested in a class gets one
+/// too, see [`CppNameMap::with_nested_abstract_aliases`].
 ///
 /// C++ lets a variable hide a type of the same name in the same scope, which
 /// POSIX does all over the place (`struct stat` and `extern struct stat stat`,
@@ -147,8 +152,9 @@ pub struct UnshadowingAlias {
     /// with. `struct` and `class` are interchangeable here, but the other one
     /// draws `-Wmismatched-tags` from clang and C4099 from MSVC, which the
     /// typedef's pragmas silence only for a header that mixes the two itself.
-    /// `None` for a type exposed through a using-declaration, whose name is
-    /// not hidden.
+    /// `None` where the type's own name is not hidden, and so needs no tag:
+    /// a type exposed through a using-declaration, or an abstract class
+    /// nested in a class.
     pub(crate) tag: Option<&'static str>,
     /// The type as it would be named without the alias, e.g. `ns::bar` or
     /// `ns::Outer::Inner`.
@@ -299,6 +305,29 @@ impl CppNameMap {
             if let Some(anonymous) = enclosing.get(name) {
                 alias.anonymous_namespaces.clone_from(anonymous);
             }
+        }
+        self
+    }
+
+    /// Name each of `classes`, abstract classes nested in other classes, by a
+    /// typedef at namespace scope as well, the way [`UnshadowingAlias`] names
+    /// a hidden type. cxx names a type through `#[namespace]` and
+    /// `#[cxx_name]`, which cannot say that a scope is a class. The other way
+    /// to declare a type to cxx, an alias of the bindgen type, lets cxx
+    /// construct the type in its `UniquePtr` support, which C++ refuses for
+    /// an abstract class.
+    pub(crate) fn with_nested_abstract_aliases(mut self, classes: &HashSet<QualifiedName>) -> Self {
+        for name in classes {
+            if self.unshadowing_aliases.contains_key(name) {
+                continue;
+            }
+            let alias = UnshadowingAlias {
+                tag: None,
+                original: unaliased_cpp_name(&self.original_names, &self.namespace_spellings, name),
+                alias: generated_names::companion(name.get_final_item(), NESTED_ABSTRACT_ROLE),
+                anonymous_namespaces: Vec::new(),
+            };
+            self.unshadowing_aliases.insert(name.clone(), alias);
         }
         self
     }

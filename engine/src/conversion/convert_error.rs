@@ -593,8 +593,6 @@ pub enum ConvertErrorFromCpp {
     BoxContainingNonRustType(QualifiedName),
     #[error("A qualified Rust type was found (i.e. one containing ::): {}. Rust types must always be a simple identifier.", .0.to_cpp_name())]
     RustTypeWithAPath(QualifiedName),
-    #[error("This type is nested within another struct/class, yet is abstract (or is not on the allowlist so we can't be sure). This is not yet supported by autocxx. If you don't believe this type is abstract, add it to the allowlist.")]
-    AbstractNestedType,
     #[error("This typedef was nested within another struct/class. autocxx is unable to represent inner types if they might be abstract. Unfortunately, autocxx couldn't prove that this type isn't abstract, so it can't represent it.")]
     NestedOpaqueTypedef,
     #[error("This type is declared protected or private in a class, is nested in a class which is, or names such a type. Code autocxx generates is outside every class, so C++ does not let it name the type.")]
