@@ -509,6 +509,12 @@ impl<'a> BridgeConverter<'a> {
                 // too.
                 let analyzed_apis = filter_apis_by_ignored_dependents(analyzed_apis);
                 Self::dump_apis("removing ignored dependents", &analyzed_apis);
+                // After dependents go: what looks through such an alias to its
+                // target stays bound.
+                let analyzed_apis = access::refuse_unreachable_aliases(
+                    analyzed_apis,
+                    AccessGate::new(parse_callback_results),
+                );
                 let analyzed_apis = note_discarded_pure_virtual_overrides(analyzed_apis);
                 // Before garbage collection, which keeps an element only an
                 // iteration which is generated names.
@@ -1709,7 +1715,10 @@ pub fn fatal_attr_besides_a_dropped_parameter(
         // an opaque blob and `InvalidIdentError::BindgenOpaqueType` speaks
         // for it instead.)
         Some(ConvertErrorFromCpp::UnsupportedStdFunction)
-    } else if !AccessGate::new(callback_results).type_reach(name).anyone() {
+    } else if !AccessGate::new(callback_results)
+        .target_reach(name)
+        .anyone()
+    {
         Some(ConvertErrorFromCpp::NonPublicNestedType)
     } else if callback_results.is_class_in_specialization(name) {
         Some(ConvertErrorFromCpp::ClassInInstantiation)

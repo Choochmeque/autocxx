@@ -121,14 +121,20 @@ pub fn replace_hopeless_typedef_targets(
 /// target, so an alias for it standing in as opaque would hand back the very
 /// thing the refusal withheld, under the alias's name.
 ///
-/// Only that one. The other deliberate refusals are refusals of a *value*
+/// Nor for a type out of reach of generated code, which would bind under the
+/// alias what C++ keeps to its class.
+///
+/// Only those. The other deliberate refusals are refusals of a *value*
 /// crossing - `long double` and `__float128` say in as many words that a field
 /// of that type is fine, being bytes Rust never reads - and an opaque type
 /// behind a pointer reads nothing either. Whether those should reach a
 /// signature under an alias when they cannot under their own name is a
 /// separate question from this one.
 const fn opaque_stands_in_for(reason: &ConvertErrorFromCpp) -> bool {
-    !matches!(reason, ConvertErrorFromCpp::UnsupportedVaList)
+    !matches!(
+        reason,
+        ConvertErrorFromCpp::UnsupportedVaList | ConvertErrorFromCpp::NonPublicNestedType
+    )
 }
 
 /// The first of `deps` which `failures` says could not be generated, together

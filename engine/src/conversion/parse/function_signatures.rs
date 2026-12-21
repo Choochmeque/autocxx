@@ -570,10 +570,8 @@ impl FunctionSignatures {
             self.at_typedef(name.get_namespace(), name.get_final_item())
                 .is_some_and(FunctionSignature::is_closure_target)
         };
-        let out_of_reach = |name: &QualifiedName| {
-            callback_results.is_non_public_alias(name)
-                || !AccessGate::new(callback_results).type_reach(name).anyone()
-        };
+        let out_of_reach =
+            |name: &QualifiedName| !AccessGate::new(callback_results).type_reach(name).anyone();
         let (name, err, ctx) = match api {
             Api::OpaqueTypedef {
                 name,

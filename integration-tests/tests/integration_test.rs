@@ -66022,14 +66022,14 @@ fn test_closure_through_class_scope_alias_out_of_reach() {
         directives_from_lists(&["Hidden", "Guard"], &[], None),
         None,
         Some(make_string_finder(vec![
-            "Hidden_Cb could not be generated because: This type is nested within another \
-             struct/class with protected or private visibility"
+            "Hidden_Cb could not be generated because: This type is declared protected or \
+             private in a class"
                 .to_string(),
-            "Guard_Secret_Cb could not be generated because: This type is nested within \
-             another struct/class with protected or private visibility"
+            "Guard_Secret_Cb could not be generated because: This type is declared protected or \
+             private in a class"
                 .to_string(),
-            "Guard_Shielded could not be generated because: This type is nested within \
-             another struct/class with protected or private visibility"
+            "Guard_Shielded could not be generated because: This type is declared protected or \
+             private in a class"
                 .to_string(),
             "fn on (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "fn on_secret (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
@@ -66079,11 +66079,11 @@ fn test_closure_through_class_scope_alias_out_of_reach_msvc_shape() {
         directives_from_lists(&["Hidden", "Guard"], &[], None),
         None,
         Some(make_string_finder(vec![
-            "Hidden_Cb could not be generated because: This type is nested within another \
-             struct/class with protected or private visibility"
+            "Hidden_Cb could not be generated because: This type is declared protected or \
+             private in a class"
                 .to_string(),
-            "Guard_Shielded could not be generated because: This type is nested within \
-             another struct/class with protected or private visibility"
+            "Guard_Shielded could not be generated because: This type is declared protected or \
+             private in a class"
                 .to_string(),
             "fn on (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "fn on_shielded (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
@@ -67411,8 +67411,7 @@ fn test_class_scoped_alias_reports_the_targets_own_problem() {
         directives_from_lists(&["Requester"], &[], None),
         None,
         Some(make_string_finder(vec![
-            "This type is nested within another struct/class with protected or private visibility"
-                .to_string(),
+            "This type is declared protected or private in a class".to_string(),
         ])),
         None,
     );
@@ -90217,10 +90216,7 @@ fn test_iterable_private_range_refused() {
         quote! {},
         quote! { iterable!("Holder::Visible") },
         None,
-        &[
-            "iterable!(\"Holder::Visible\") names a type autocxx could not generate bindings for",
-            "nested within another struct/class",
-        ],
+        &["iterable!(\"Holder::Visible\") names a range whose range type is a protected or private member of a class"],
     );
     run_test_expect_fail_with_errors_ex(
         "",

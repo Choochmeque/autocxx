@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+mod access_gate_test;
 mod builder_modifiers;
 mod calling_convention_test;
 mod code_checkers;

@@ -1693,8 +1693,6 @@ impl<'a> TypeConverter<'a> {
             if !self.access.type_reach(&qn).anyone() {
                 return refused(&ConvertErrorFromCpp::NonPublicNestedType);
             }
-            // A private or protected typedef is not refused here: bindgen
-            // reports no typedef's access.
             match self.ignored_types.get(&qn) {
                 Some(ConvertErrorFromCpp::UnusedTemplateParam) if completed => {}
                 Some(reason)
