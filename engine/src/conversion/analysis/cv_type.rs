@@ -13,6 +13,10 @@
 //! by the type converter in the same walk which peels bindgen's markers off
 //! a type, one node for each level it converts, and travels beside the
 //! converted type on its `Annotated`.
+//!
+//! A type rebuilt from one converted before, such as an alias's target or a
+//! reference made to an already converted referent, has only the levels and
+//! qualifiers that conversion recorded: the rest of its markers are gone.
 
 use super::type_converter::UnwrittenVolatile;
 
@@ -59,6 +63,12 @@ pub struct CvType {
 }
 
 impl CvType {
+    /// Makes this node another kind of indirection, keeping its qualifiers and
+    /// what is beneath it.
+    pub const fn set_level(&mut self, level: Level) {
+        self.level = level;
+    }
+
     /// A level with nothing beneath it, as yet unqualified.
     pub const fn value() -> Self {
         Self {
@@ -161,7 +171,8 @@ impl CvType {
         self.level.is_indirection() && self.inner().is_some_and(|inner| inner.cv.is_volatile)
     }
 
-    /// Any `volatile` further in than [`Self::has_volatile_pointee`] reports.
+    /// Any `volatile` further in than [`Self::has_volatile_pointee`] reports,
+    /// along pointers and references: an array or a named type ends the walk.
     #[must_use]
     pub fn unwritten_volatile(&self) -> UnwrittenVolatile {
         if self.has_buried_volatile() {
@@ -171,8 +182,9 @@ impl CvType {
         }
     }
 
-    /// Every `volatile` beneath this level which the converted type does not
-    /// show, for a typedef to remember on behalf of its uses.
+    /// Every `volatile` beneath this level, along pointers and references,
+    /// which the converted type does not show, for a typedef to remember on
+    /// behalf of its uses.
     #[must_use]
     pub fn volatile_lost_to_an_alias(&self) -> UnwrittenVolatile {
         if self.has_volatile_pointee() {

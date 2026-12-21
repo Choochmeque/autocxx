@@ -1214,6 +1214,7 @@ impl<'a> TypeConverter<'a> {
                 // accepts. See google/autocxx#1363.
                 if is_rvalue_reference {
                     annotated.kind = TypeKind::RValueReference;
+                    annotated.cv.set_level(Level::RvalueReference);
                 }
                 return Ok(ResolvedTypedef::Converted(Box::new(
                     annotated.marked_const_if(target.is_const),
