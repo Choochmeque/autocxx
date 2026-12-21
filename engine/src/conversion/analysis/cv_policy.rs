@@ -92,9 +92,10 @@ pub enum Object {
     Enum,
     /// A pointer.
     Pointer,
-    /// A class, or anything else.
+    /// A class.
     Class,
-    /// Not asked: the position answers alike for every kind.
+    /// Anything else, or a level whose position answers alike for every
+    /// kind.
     Any,
 }
 

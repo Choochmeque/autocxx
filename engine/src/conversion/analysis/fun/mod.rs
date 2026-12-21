@@ -8483,7 +8483,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 let annotated =
                     self.convert_boxed_type(Box::new(parse_quote! { *mut #referent }), ns)?;
-                if Self::closure_loses_volatile(&annotated, signature.is_function_pointer()) {
+                if self.closure_loses_volatile(&annotated, signature.is_function_pointer()) {
                     return Err(refuse(
                         UnsupportedSignature::VolatileParameter(index).to_string(),
                     ));
@@ -8501,7 +8501,7 @@ impl<'a> FnAnalyzer<'a> {
                 ));
             }
             let annotated = self.convert_boxed_type(Box::new(param.ty.clone()), ns)?;
-            if Self::closure_loses_volatile(&annotated, signature.is_function_pointer()) {
+            if self.closure_loses_volatile(&annotated, signature.is_function_pointer()) {
                 return Err(refuse(
                     UnsupportedSignature::VolatileParameter(index).to_string(),
                 ));
@@ -8531,7 +8531,7 @@ impl<'a> FnAnalyzer<'a> {
                     return Err(refuse(UnsupportedSignature::ClassByValueReturn.to_string()));
                 }
                 let annotated = self.convert_boxed_type(Box::new(ret.ty.clone()), ns)?;
-                if Self::closure_loses_volatile(&annotated, signature.is_function_pointer()) {
+                if self.closure_loses_volatile(&annotated, signature.is_function_pointer()) {
                     return Err(refuse(UnsupportedSignature::VolatileReturn.to_string()));
                 }
                 if !matches!(
@@ -8579,18 +8579,30 @@ impl<'a> FnAnalyzer<'a> {
     /// had a `volatile` which an alias hid from `function_signatures`: by its
     /// rule, any but a function pointer's pointer to a `volatile` class or
     /// enum.
-    fn closure_loses_volatile(annotated: &Annotated<Box<Type>>, function_pointer: bool) -> bool {
-        if annotated.unwritten_volatile() != type_converter::UnwrittenVolatile::Nowhere {
-            return true;
-        }
-        if !annotated.has_volatile_pointee() {
-            return false;
-        }
-        let carried = function_pointer
-            && matches!(annotated.ty.as_ref(), Type::Ptr(ptr)
-                if matches!(ptr.elem.as_ref(), Type::Path(_))
-                    && !Self::readable_by_rust_out_of_volatile(&ptr.elem));
-        !carried
+    fn closure_loses_volatile(
+        &self,
+        annotated: &Annotated<Box<Type>>,
+        function_pointer: bool,
+    ) -> bool {
+        let pointee_is_volatile = annotated.has_volatile_pointee();
+        let decision =
+            if annotated.unwritten_volatile() != type_converter::UnwrittenVolatile::Nowhere {
+                cv_policy::decide(
+                    CvPosition::ClosureBuriedPointee,
+                    CvShape::volatile(Object::Any),
+                )
+            } else if let Type::Ptr(ptr) = annotated.ty.as_ref() {
+                cv_policy::decide(
+                    CvPosition::ClosurePointee { function_pointer },
+                    CvShape::new(false, pointee_is_volatile, self.volatile_object(&ptr.elem)),
+                )
+            } else {
+                cv_policy::decide(
+                    CvPosition::ClosureValue,
+                    CvShape::new(false, pointee_is_volatile, Object::Any),
+                )
+            };
+        decision == Decision::Refuse(CvRefusal::VolatileInClosure)
     }
 
     /// The opaque type a `std::function` of this signature is in Rust,
@@ -8702,7 +8714,7 @@ impl<'a> FnAnalyzer<'a> {
                     Object::Class
                 }
             }
-            _ => Object::Class,
+            _ => Object::Any,
         }
     }
 
