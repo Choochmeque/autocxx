@@ -20,11 +20,13 @@ use crate::{
         api::{Api, EnumDefinition, NestedCppNames},
         apivec::ApiVec,
         convert_error::ConvertErrorFromCpp,
+        generated_names,
         name_index::{Entry, Kind, NameIndex, Phase, Scope},
         parse::{bindgen_spelling, unescaped_keyword},
         using_index::{FoundThroughUsing, UsingIndex},
     },
     types::{make_ident, validate_str_ok_for_rust, Namespace, NamespaceSpellings, QualifiedName},
+    vendored_bindgen::callbacks::Visibility,
 };
 
 use super::fun::{FnAnalysis, FnKind, FnPhase};
@@ -32,8 +34,12 @@ use super::fun::{FnAnalysis, FnKind, FnPhase};
 /// One `pub use` in the output module of a namespace.
 #[derive(Debug, PartialEq, Eq)]
 pub struct UsingReExport {
-    /// The namespace the using-declaration is written in.
+    /// The namespace the using-declaration is written in, or that of the
+    /// class it is written in.
     pub namespace: Namespace,
+    /// For a using-declaration written in a class, the member it declares
+    /// there, as C++ spells it.
+    pub member: Option<String>,
     /// The item re-exported, by its Rust path in the output: for an
     /// enumerator, its enumeration.
     pub target: QualifiedName,
@@ -100,6 +106,7 @@ pub fn using_reexports(
             );
             reexports.push(UsingReExport {
                 namespace: namespace.clone(),
+                member: None,
                 target,
                 enumerator,
                 kind,
@@ -107,7 +114,73 @@ pub fn using_reexports(
             });
         }
     }
+    reexports.extend(member_type_reexports(usings, apis, names));
     Ok(reexports)
+}
+
+/// A re-export on each class of each member type a public `using Base::T;`
+/// written in it brings in, where the member type is public in `Base` and
+/// generated. Named as bindgen names a member type the class declares
+/// itself, by the index.
+fn member_type_reexports(
+    usings: &UsingIndex,
+    apis: &ApiVec<FnPhase>,
+    names: &mut NameIndex,
+) -> Vec<UsingReExport> {
+    let types: HashSet<QualifiedName> = apis
+        .iter()
+        .filter_map(reexported_item)
+        .filter(|(_, kind)| *kind == Kind::Type)
+        .map(|(target, _)| target)
+        .collect();
+    let mut reexports = Vec::new();
+    for api in apis.iter() {
+        let Api::Struct { name, .. } = api else {
+            continue;
+        };
+        let class = QualifiedName::new_from_cpp_name(
+            &name
+                .nested_cpp_spelling()
+                .unwrap_or_else(|| name.name.to_cpp_name()),
+        );
+        let namespace = name.name.get_namespace();
+        for import in usings.member_types_of(&name.name) {
+            if !import.target_is_public
+                || !matches!(import.visibility, Visibility::Public)
+                || !types.contains(&import.target)
+            {
+                continue;
+            }
+            // A member type's name is an identifier.
+            let member = QualifiedName::new(
+                &class
+                    .get_namespace()
+                    .push(class.get_final_item().to_string()),
+                make_ident(&import.name),
+            )
+            .to_cpp_name();
+            let stem = generated_names::member_item(name.name.get_final_item(), &import.name);
+            let entry = Entry::from_cpp(Kind::Type, Phase::ReExports, &stem, Some(&member));
+            let allocated = names.allocate_avoiding(
+                &Scope::Items(namespace.clone()),
+                &[
+                    Scope::Types(namespace.clone()),
+                    Scope::Values(namespace.clone()),
+                ],
+                &stem,
+                entry,
+            );
+            reexports.push(UsingReExport {
+                namespace: namespace.clone(),
+                member: Some(member),
+                target: import.target.clone(),
+                enumerator: None,
+                kind: Kind::Type,
+                name: allocated,
+            });
+        }
+    }
+    reexports
 }
 
 /// One item lookup through a `using` reached.

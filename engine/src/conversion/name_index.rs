@@ -172,7 +172,8 @@ pub enum Phase {
     Allocators,
     Functions,
     Bridge,
-    /// Re-exports of what a namespace-scope using-declaration names.
+    /// Re-exports of what a `using` makes visible in a namespace and of the
+    /// member types one brings into a class.
     ReExports,
 }
 

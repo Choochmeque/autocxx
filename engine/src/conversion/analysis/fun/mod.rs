@@ -11332,6 +11332,21 @@ fn unanswered_using_notes(
             _ => None,
         })
         .collect();
+    let types: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter(|api| {
+            matches!(
+                api,
+                Api::Struct { .. }
+                    | Api::Enum { .. }
+                    | Api::Typedef { .. }
+                    | Api::OpaqueTypedef { .. }
+                    | Api::ForwardDeclaration { .. }
+                    | Api::ConcreteType { .. }
+            )
+        })
+        .map(Api::name)
+        .collect();
     let mut notes = Vec::new();
     for &class in &classes {
         // Two using-declarations of one name in a class get one note.
@@ -11351,6 +11366,25 @@ fn unanswered_using_notes(
             // constructors: see `add_inherited_constructors`.
             if usings.introduces(class, using) == Introduces::Constructors {
                 continue;
+            }
+            // A member type is re-exported: see `using_reexports`.
+            if let Some(import) = usings
+                .member_types_of(class)
+                .iter()
+                .find(|import| import.name == using.name)
+            {
+                if !import.target_is_public {
+                    notes.push((
+                        class.clone(),
+                        using.name.clone(),
+                        CppOriginalName::from_data_member_name(&using.name),
+                        ConvertErrorFromCpp::UsingDeclaredNonPublicType { base },
+                    ));
+                    continue;
+                }
+                if types.contains(&import.target) {
+                    continue;
+                }
             }
             let mut members = 0usize;
             let mut blocked = false;

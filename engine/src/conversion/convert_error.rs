@@ -745,6 +745,11 @@ pub enum ConvertErrorFromCpp {
         /// The base's C++ spelling.
         base: String,
     },
+    #[error("This class's using-declaration names a member type of {base} which is protected or private there, or declared in a class which is. autocxx gives no Rust name to a type C++ keeps to a class, so it does not re-export this one on this class either. Use the type it stands for instead.")]
+    UsingDeclaredNonPublicType {
+        /// The base's C++ spelling.
+        base: String,
+    },
     #[error("This class's using-declaration names a member of {base} which autocxx does not bind on this class. That is so for a static member, for a member of a base reached more than once and for a name more than one using-declaration brings in, here or in {base}. Use it through {base} instead, or bind a C++ function of your own which takes this class and uses it.")]
     UsingDeclarationNotFollowed {
         /// The base's C++ spelling.
