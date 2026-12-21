@@ -315,6 +315,7 @@ jobs:
         with: { shared-key: libclang-matrix }
       - name: Install LLVM ${{matrix.libclang}}
         run: |
+          bash .github/ci/apt-ubuntu-sources-only.sh
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
           sudo ./llvm.sh ${{matrix.libclang}}
@@ -442,6 +443,7 @@ jobs:
       - name: Install LLVM development headers
         if: matrix.os == ''
         run: |
+          bash .github/ci/apt-ubuntu-sources-only.sh
           sudo apt-get update
           sudo apt-get install llvm-dev
       - name: Build llvm example
