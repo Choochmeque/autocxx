@@ -414,9 +414,8 @@ pub fn has_member(
                 .iter()
                 .any(|template| template.name == name)
             || parse_callback_results
-                .using_declarations(&current)
-                .iter()
-                .any(|using| using.name == name)
+                .usings()
+                .class_declares(&current, name)
             || parse_callback_results
                 .template_member_functions(&current)
                 .iter()

@@ -66,14 +66,14 @@ use crate::{
             cpp_array_element, denotes_cpp_array_behind_pointer, ptr_is_mut, type_is_reference,
             unwrap_const, unwrap_has_opaque,
         },
+        using_index::{Introduces, MemberImport, UsingIndex},
         CppEffectiveName, CppOriginalName,
     },
     known_types::{known_types, CxxGenericType},
     minisyn::{minisynize_punctuated, FnArg},
     parse_callbacks::{
         comparison_operator_cpp_name, CallOperator, ConversionFunction, MemberFunctionTemplate,
-        TemplateMemberFunction, TemplateMemberOperator, UsingDeclaration, ASSIGNMENT_OPERATOR,
-        CALL_OPERATOR,
+        TemplateMemberFunction, TemplateMemberOperator, ASSIGNMENT_OPERATOR, CALL_OPERATOR,
     },
     types::validate_ident_ok_for_rust,
 };
@@ -859,7 +859,7 @@ pub struct FnAnalyzer<'a> {
     /// which wrote one and the name each imported. Keyed on the base because
     /// that is where the member's signature is, and a member is only visible
     /// here when it is analyzed.
-    using_declarations_by_base: HashMap<QualifiedName, Vec<ImportedMember>>,
+    using_declarations_by_base: HashMap<QualifiedName, Vec<MemberImport>>,
     /// The base each member imported by a `using Base::foo;` without a call
     /// through that base came from, by the import's name. A `throws!` naming
     /// the member on the base designates the import too.
@@ -1009,21 +1009,6 @@ struct OverloadFamily {
     note_name: Option<(String, CppOriginalName)>,
 }
 
-/// One `using Base::foo;`: the class which wrote it and the name it imported.
-struct ImportedMember {
-    importer: QualifiedName,
-    name: String,
-    /// The access the using-declaration gives the name, which is the access
-    /// the imported member has on the importer and need not be the access it
-    /// has on the base: widening a `protected` member is one of the things a
-    /// using-declaration is for.
-    visibility: CppVisibility,
-    /// The classes between, each taking the name by a using-declaration of
-    /// its own, where the declaration names one of them rather than the base
-    /// declaring the members.
-    through: Vec<QualifiedName>,
-}
-
 impl<'a> FnAnalyzer<'a> {
     pub(crate) fn analyze_functions(
         apis: ApiVec<PodPhase>,
@@ -1118,7 +1103,13 @@ impl<'a> FnAnalyzer<'a> {
             function_types_by_identity: HashMap::new(),
             function_type_directives: HashMap::new(),
             pure_virtual_overrides: HashMap::new(),
-            using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
+            using_declarations_by_base: parse_callback_results.usings().member_imports(
+                apis.iter().filter_map(|api| match api {
+                    Api::Struct { name, .. } => Some(&name.name),
+                    _ => None,
+                }),
+                |derived, base| reached_exactly_once(&ancestry, derived, base, Inheritance::Any),
+            ),
             using_declared_bases: HashMap::new(),
             ancestry,
             scoped_enums,
@@ -1833,113 +1824,6 @@ impl<'a> FnAnalyzer<'a> {
             .collect()
     }
 
-    /// Index every `using Base::foo;` by the base class it names, for the
-    /// declarations whose effect autocxx can be sure of.
-    ///
-    /// Being sure of it means knowing which member `d.foo(args)` would call in
-    /// the C++ shim, and that is only knowable when nothing else contributes a
-    /// `foo` to the derived class's lookup. Every declaration which leaves
-    /// that open is dropped and goes on doing what it did before this map
-    /// existed, which is nothing:
-    ///
-    /// - A name the class writes more than one using-declaration for, which is
-    ///   the C++ idiom for merging two bases' overloads into one set.
-    /// - A name whose declaration names a base autocxx cannot identify:
-    ///   bindgen spells the base as C++ writes it and autocxx flattens a
-    ///   nested class's name, so the two need not agree.
-    /// - A name whose base is not reached exactly once. C++ lets a
-    ///   using-declaration name any base, direct or not, so the whole ancestry
-    ///   is searched, but a class reached twice is two base subobjects and C++
-    ///   rejects the conversion to it at the call rather than at the
-    ///   declaration. Two paths meeting at a *virtual* base share one
-    ///   subobject, which counts once.
-    /// - A name the base itself writes a using-declaration for is followed on
-    ///   to the class that one names, on the same terms, and so on: `C`
-    ///   writing `using B::foo;` over `B` writing `using A::foo;` imports
-    ///   `A::foo` into `C`. Whether `B` merges a `foo` of its own into the set
-    ///   is decided with the importer's own, see `ImportedMember::through`.
-    ///
-    /// Whether the *importer* declares a `foo` of its own is not decided here:
-    /// that needs the analysis which [`Self::add_using_declaration_imports`]
-    /// waits for.
-    fn build_using_declarations_by_base(
-        apis: &ApiVec<PodPhase>,
-        ancestry: &HashMap<QualifiedName, Ancestry>,
-    ) -> HashMap<QualifiedName, Vec<ImportedMember>> {
-        // Grouped by the name each introduces, and by the class which wrote
-        // it, before any is judged: a declaration this cannot use still puts
-        // its base's members in the derived class's lookup, so it has to be
-        // able to veto the others.
-        let mut declarations: HashMap<(&QualifiedName, &str), Vec<&UsingDeclaration>> =
-            HashMap::new();
-        for api in apis.iter() {
-            let Api::Struct {
-                name,
-                analysis: PodAnalysis {
-                    using_declarations, ..
-                },
-                ..
-            } = api
-            else {
-                continue;
-            };
-            for using in using_declarations {
-                // An inherited constructor - `using Base::Base;` - which clang
-                // names after the derived class. Constructing a derived class
-                // through one is a feature of its own, not a member import.
-                if using.name == name.name.get_final_item() {
-                    continue;
-                }
-                declarations
-                    .entry((&name.name, using.name.as_str()))
-                    .or_default()
-                    .push(using);
-            }
-        }
-        // The class a using-declaration of `name` written in `importer` leads
-        // to, following those the classes it names write in turn, and the
-        // classes passed through.
-        let source =
-            |importer: &QualifiedName, name: &str| -> Option<(QualifiedName, Vec<QualifiedName>)> {
-                let mut class = importer;
-                let mut through = Vec::new();
-                while let Some(written) = declarations.get(&(class, name)) {
-                    let [using] = written.as_slice() else {
-                        return None;
-                    };
-                    let next = using.source_scope.as_ref().filter(|base| {
-                        reached_exactly_once(ancestry, class, base, Inheritance::Any)
-                    })?;
-                    if next == importer || through.contains(next) {
-                        return None;
-                    }
-                    if class != importer {
-                        through.push(class.clone());
-                    }
-                    class = next;
-                }
-                Some((class.clone(), through))
-            };
-        let mut by_base: HashMap<QualifiedName, Vec<ImportedMember>> = HashMap::new();
-        for ((importer, name), written) in &declarations {
-            let [using] = written.as_slice() else {
-                continue;
-            };
-            let Some((base, through)) = source(importer, name).filter(|(base, _)| {
-                reached_exactly_once(ancestry, importer, base, Inheritance::Any)
-            }) else {
-                continue;
-            };
-            by_base.entry(base).or_default().push(ImportedMember {
-                importer: (*importer).clone(),
-                name: (*name).to_string(),
-                visibility: using.visibility,
-                through,
-            });
-        }
-        by_base
-    }
-
     /// Builds a mapping from a qualified type name to the last 'nest'
     /// of its name, if it has multiple elements.
     fn build_nested_type_map(apis: &ApiVec<PodPhase>) -> HashMap<QualifiedName, String> {
@@ -2484,7 +2368,8 @@ impl<'a> FnAnalyzer<'a> {
                             })
                         && !self
                             .parse_callback_results
-                            .using_declarations(&name.name)
+                            .usings()
+                            .in_class(&name.name)
                             .iter()
                             .any(|u| {
                                 u.name == "operator="
@@ -2991,6 +2876,7 @@ impl<'a> FnAnalyzer<'a> {
             self.ancestry.clone(),
             self.declared_member_names(&apis),
             &apis,
+            self.parse_callback_results.usings(),
             &self.using_declarations_by_base,
         );
         let mut results = ApiVec::new();
@@ -3366,14 +3252,18 @@ impl<'a> FnAnalyzer<'a> {
     /// neither is bound, exactly as before. A chain - `C` writing
     /// `using B::foo;` where `B` writes `using A::foo;` - imports `A`'s member
     /// into `C` directly, as bindgen reports no member of `B` for it; see
-    /// [`Self::build_using_declarations_by_base`].
+    /// [`UsingIndex::member_imports`].
     fn add_using_declaration_imports(
         &mut self,
         apis: ApiVec<FnPrePhase1>,
     ) -> (ApiVec<FnPrePhase1>, BesideOwnMembers) {
         let mut beside_own_members = BesideOwnMembers::default();
         if self.using_declarations_by_base.is_empty() {
-            beside_own_members.notes = unanswered_using_notes(&apis, &HashSet::new());
+            beside_own_members.notes = unanswered_using_notes(
+                &apis,
+                self.parse_callback_results.usings(),
+                &HashSet::new(),
+            );
             return (apis, beside_own_members);
         }
         // Each (importer, name) given an import or a note here, so that every
@@ -3535,9 +3425,11 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
-        beside_own_members
-            .notes
-            .extend(unanswered_using_notes(&apis, &answered));
+        beside_own_members.notes.extend(unanswered_using_notes(
+            &apis,
+            self.parse_callback_results.usings(),
+            &answered,
+        ));
         let mut results = apis;
         for (name, fun) in imports {
             self.analyze_and_add(
@@ -3745,15 +3637,8 @@ impl<'a> FnAnalyzer<'a> {
                 // class's own, so the class is one no member of that name may
                 // be imported from: which of a merged set a call selects is no
                 // more answerable than which of an overload set.
-                Api::Struct {
-                    name,
-                    analysis:
-                        PodAnalysis {
-                            using_declarations, ..
-                        },
-                    ..
-                } => {
-                    for using in using_declarations {
+                Api::Struct { name, .. } => {
+                    for using in self.parse_callback_results.usings().in_class(&name.name) {
                         merged_names.insert((name.name.clone(), using.name.clone()));
                     }
                 }
@@ -4102,7 +3987,6 @@ impl<'a> FnAnalyzer<'a> {
                         PodAnalysis {
                             field_info,
                             bitfields,
-                            using_declarations,
                             ..
                         },
                     ..
@@ -4125,7 +4009,7 @@ impl<'a> FnAnalyzer<'a> {
                     // A using-declaration declares the name in the class which
                     // wrote it, whatever the preceding pass was able to make of
                     // it.
-                    for using in using_declarations {
+                    for using in self.parse_callback_results.usings().in_class(&name.name) {
                         names.insert(using.name.clone());
                     }
                 }
@@ -10786,6 +10670,7 @@ fn template_member_rust_names(
 /// directive withheld on the base gets none.
 fn unanswered_using_notes(
     apis: &ApiVec<FnPrePhase1>,
+    usings: &UsingIndex,
     answered: &HashSet<(QualifiedName, String)>,
 ) -> Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> {
     let spellings = cpp_spellings_of_classes(apis);
@@ -10795,22 +10680,18 @@ fn unanswered_using_notes(
             .cloned()
             .unwrap_or_else(|| class.to_cpp_name())
     };
+    let classes: Vec<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Struct { name, .. } => Some(&name.name),
+            _ => None,
+        })
+        .collect();
     let mut notes = Vec::new();
-    for api in apis.iter() {
-        let Api::Struct {
-            name: class,
-            analysis: PodAnalysis {
-                using_declarations, ..
-            },
-            ..
-        } = api
-        else {
-            continue;
-        };
-        let class = &class.name;
+    for &class in &classes {
         // Two using-declarations of one name in a class get one note.
         let mut noted = HashSet::new();
-        for using in using_declarations {
+        for using in usings.in_class(class) {
             if !matches!(using.visibility, CppVisibility::Public)
                 || answered.contains(&(class.clone(), using.name.clone()))
                 || !noted.insert(using.name.as_str())
@@ -10823,7 +10704,7 @@ fn unanswered_using_notes(
                 .map_or_else(|| "its base".to_string(), spelling);
             // Named after the base, as C++ names what it inherits: the
             // constructors are synthesized later and take `new` before this.
-            if using.name == class.get_final_item() {
+            if using.introduces(class) == Introduces::Constructors {
                 let inherited = using
                     .source_scope
                     .as_ref()
@@ -10874,16 +10755,8 @@ fn unanswered_using_notes(
             }
             // The base takes the name by a using-declaration of its own, which
             // the chain could not be followed through.
-            let chained = apis.iter().any(|api| {
-                matches!(
-                    api,
-                    Api::Struct {
-                        name,
-                        analysis: PodAnalysis { using_declarations, .. },
-                        ..
-                    } if Some(&name.name) == using.source_scope.as_ref()
-                        && using_declarations.iter().any(|own| own.name == using.name)
-                )
+            let chained = using.source_scope.as_ref().is_some_and(|base| {
+                classes.contains(&base) && usings.class_declares(base, &using.name)
             });
             let err = match members {
                 _ if blocked => continue,

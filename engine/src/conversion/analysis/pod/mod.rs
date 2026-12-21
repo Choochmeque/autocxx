@@ -32,7 +32,7 @@ use crate::{
         ConvertErrorFromCpp,
     },
     known_types::known_types,
-    parse_callbacks::{BaseClass, DataMember, UsingDeclaration},
+    parse_callbacks::{BaseClass, DataMember},
     types::{InvalidIdentError, Namespace, QualifiedName},
     ParseCallbackResults,
 };
@@ -113,11 +113,6 @@ pub struct PodAnalysis {
     /// it sits at no fixed offset here, and a function overriding one of its
     /// pure virtuals overrides it for every class sharing it.
     pub(crate) virtual_bases: HashSet<QualifiedName>,
-    /// The `using Base::foo;` declarations C++ wrote in this class, which
-    /// make base class members nameable through it. bindgen generates nothing
-    /// for one, so the member is reachable in C++ and not in the generated
-    /// Rust unless something puts it back.
-    pub(crate) using_declarations: Vec<UsingDeclaration>,
     /// Base classes for which we should create casts.
     /// That's just those which are on the allowlist,
     /// because otherwise we don't know whether they're
@@ -391,9 +386,6 @@ fn analyze_struct(
         data_members,
         parse_callback_results,
     );
-    let using_declarations = parse_callback_results
-        .using_declarations(&name.name)
-        .to_vec();
     let FieldFacts {
         deps: field_deps,
         definition_deps: field_definition_deps,
@@ -458,7 +450,6 @@ fn analyze_struct(
             kind: type_kind,
             bases: bases.into_keys().collect(),
             public_bases,
-            using_declarations,
             has_unnamed_base,
             instantiation_bases,
             instantiation_base_uses: InstantiationBaseUses::default(),

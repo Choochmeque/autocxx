@@ -10,6 +10,7 @@ use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 
 use crate::attributes::{AttributeFacts, MacroReplacements};
 use crate::conversion::calling_convention::CallingConvention;
+use crate::conversion::using_index::{NamespaceScopeUsing, UsingDeclaration, UsingIndex};
 use crate::conversion::{
     ConversionTarget, CppRefQualifier, FunctionFacts, ObjectParameter, SpecialName,
 };
@@ -26,7 +27,7 @@ use crate::vendored_bindgen::callbacks::{
     EnumVariantValue, ExceptionSpecification, ExceptionSpecifications, Explicitness,
     InstantiationKind, MemberFunctionTemplateInfo, MemberOperator, MemberOverloadSetMemberInfo,
     MethodKind, NamespaceScopeOverloadSetMemberInfo, NamespaceScopeUsingInfo,
-    NamespaceScopeUsingKind, OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction,
+    OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction,
     OverriddenTemplateMember, RefQualifier, SpecialMemberKind, SpecializedArgument,
     StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
     TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
@@ -761,26 +762,6 @@ pub struct BaseClass {
     pub(crate) is_public: bool,
 }
 
-/// A `using Base::foo;` written in a class, as bindgen reported it.
-///
-/// C++ requires the name to be a member of a base class, so the base is the
-/// place to look the signature up - which is what has to happen, because
-/// libclang reports a proper subset of the declarations such a using-
-/// declaration introduces and bindgen therefore reports none of them.
-#[derive(Debug, Clone)]
-pub struct UsingDeclaration {
-    /// The name the declaration introduces into the class. For an inherited
-    /// constructor - `using Base::Base;` - clang names the declaration after
-    /// the derived class, so this is the derived class's own name.
-    pub(crate) name: String,
-    /// The base class the name is taken from, where bindgen could say.
-    pub(crate) source_scope: Option<QualifiedName>,
-    /// The access the declaration gives the name in the class which wrote it.
-    /// It is the declaration's own, not the member's: `using Base::foo;` in a
-    /// `public:` section is how C++ widens a `protected` member.
-    pub(crate) visibility: Visibility,
-}
-
 /// What qualified lookup finds under one name in one namespace, as bindgen
 /// reported it: every function, function template and using-declaration
 /// declared there or in a namespace inline in it.
@@ -992,32 +973,6 @@ pub struct UnindexedParseCallbackResults {
     /// outermost first, and the name.
     namespace_scope_names: HashMap<(Vec<String>, String), NamespaceScopeName>,
     namespace_scope_usings: Vec<NamespaceScopeUsing>,
-}
-
-/// A `using` written at namespace scope, which brings names of another scope
-/// into a namespace without declaring anything bindgen generates.
-#[derive(Debug, Clone)]
-pub(crate) struct NamespaceScopeUsing {
-    /// The named namespaces it is written in, outermost first, inline ones
-    /// left out as [`ParseCallbackResults::namespace_scope_name`] leaves them.
-    namespace: Vec<String>,
-    kind: NamespaceScopeUsingKind,
-    /// The names it brings in: its own for a using-declaration, and the
-    /// enumerators for a using-enum-declaration.
-    names: Vec<String>,
-    /// The qualified C++ names of what it names.
-    targets: Vec<String>,
-}
-
-/// Why nothing was generated under a name a `generate!` directive gave: a
-/// `using` brings the name into its namespace from elsewhere.
-pub(crate) enum UsingBehindName {
-    /// `using a::T;` brought in the name; the targets are what it names.
-    Declaration(Vec<String>),
-    /// `using enum a::E;` brought in the enumerator; the target is `a::E`.
-    Enum(String),
-    /// `using namespace a;` may have; each target is a nominated namespace.
-    Directive(Vec<String>),
 }
 
 impl UnindexedParseCallbackResults {
@@ -1250,13 +1205,15 @@ impl UnindexedParseCallbackResults {
             })
             .collect();
 
-        let using_declarations = self
-            .using_declarations
-            .iter()
-            .filter_map(|(id, declarations)| {
-                Some((self.qualified_name(*id)?, declarations.clone()))
-            })
-            .collect();
+        let usings = UsingIndex::new(
+            self.using_declarations
+                .iter()
+                .filter_map(|(id, declarations)| {
+                    Some((self.qualified_name(*id)?, declarations.clone()))
+                })
+                .collect(),
+            self.namespace_scope_usings.clone(),
+        );
 
         let template_member_functions = self
             .template_member_functions
@@ -1395,7 +1352,7 @@ impl UnindexedParseCallbackResults {
             namespace_variables,
             constant_cpp_names,
             bases,
-            using_declarations,
+            usings,
             template_member_functions,
             template_friend_operators,
             member_function_templates,
@@ -1625,7 +1582,8 @@ pub struct ParseCallbackResults {
     /// order it emitted them, each its own entry.
     constant_cpp_names: HashMap<NameAndParent, Filed<String>>,
     bases: HashMap<QualifiedName, BaseClasses>,
-    using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
+    /// Every `using` bindgen reported.
+    usings: UsingIndex,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
     /// The overloaded operators each class template declares friends, which
     /// are no members and so are kept apart from them.
@@ -2450,14 +2408,9 @@ impl ParseCallbackResults {
             .map(|(name, _)| name)
     }
 
-    /// The `using Base::foo;` declarations written in a class, in declaration
-    /// order. Empty for a class with none, and for one bindgen wrote no
-    /// members of.
-    pub(crate) fn using_declarations(&self, name: &QualifiedName) -> &[UsingDeclaration] {
-        self.using_declarations
-            .get(name)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+    /// Every `using` bindgen reported.
+    pub(crate) const fn usings(&self) -> &UsingIndex {
+        &self.usings
     }
 
     /// The member functions bindgen reported for a class template: the ordinary
@@ -2571,40 +2524,10 @@ impl ParseCallbackResults {
             .unwrap_or_default()
     }
 
-    /// The `using` at namespace scope which brings `cpp_name` into its
-    /// namespace, where one does: a using-declaration or using-enum-declaration
-    /// naming it, and otherwise the using-directives written in the namespace.
-    pub(crate) fn using_behind_name(&self, cpp_name: &str) -> Option<UsingBehindName> {
-        let mut segments: Vec<String> = cpp_name.split("::").map(str::to_string).collect();
-        let name = segments.pop()?;
-        let usings = self
-            .results
-            .namespace_scope_usings
-            .iter()
-            .filter(|using| using.namespace == segments);
-        let mut directives = Vec::new();
-        for using in usings {
-            match using.kind {
-                NamespaceScopeUsingKind::Declaration if using.names.contains(&name) => {
-                    return Some(UsingBehindName::Declaration(using.targets.clone()));
-                }
-                NamespaceScopeUsingKind::Enum if using.names.contains(&name) => {
-                    return using.targets.first().cloned().map(UsingBehindName::Enum);
-                }
-                NamespaceScopeUsingKind::Directive => {
-                    directives.extend(using.targets.iter().cloned())
-                }
-                _ => {}
-            }
-        }
-        (!directives.is_empty()).then_some(UsingBehindName::Directive(directives))
-    }
-
     /// The macros the translation unit defines.
     pub(crate) const fn macros(&self) -> &MacroReplacements {
         &self.results.macros
     }
-
     /// The types bindgen reported any base class for at all.
     pub(crate) fn types_with_bases(&self) -> impl Iterator<Item = &QualifiedName> {
         self.bases
