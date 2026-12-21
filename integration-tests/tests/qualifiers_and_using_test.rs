@@ -650,6 +650,7 @@ fn test_pointer_to_volatile_class_member_has_a_setter_and_no_getter() {
         struct Outer {
             Outer() : p(nullptr), plain(2) {}
             bool unset() const { return p == nullptr; }
+            bool points_to(const Inner* expected) const { return p == expected; }
             volatile Inner* p;
             uint32_t plain;
         };
@@ -659,7 +660,7 @@ fn test_pointer_to_volatile_class_member_has_a_setter_and_no_getter() {
         let mut inner = ffi::Inner::new().within_unique_ptr();
         let inner_ptr: *mut ffi::Inner = unsafe { inner.pin_mut().get_unchecked_mut() };
         unsafe { outer.pin_mut().set_p(inner_ptr) };
-        assert!(!outer.unset());
+        assert!(unsafe { outer.points_to(inner_ptr) });
         unsafe { outer.pin_mut().set_p(std::ptr::null_mut()) };
         assert!(outer.unset());
     };
