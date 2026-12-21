@@ -1,0 +1,754 @@
+Subject: Generate a member type a public using-declaration exposes as that class's member
+
+A member type which is protected or private in its class, or declared in a
+class which is, cannot be named by code outside the class. A derived class
+may make it public again:
+
+    class B { protected: struct T { int x; }; };
+    class D : public B { public: using B::T; };
+
+`D::T` is then a name any code may use, while `B::T` still is not. bindgen
+generates the type as `B_T`, which a consumer emitting C++ against the
+bindings cannot spell.
+
+`--expose-member-types-through-using` generates such a type as a member of
+the class whose public using-declaration exposes it: `D_T`, in `D`'s module,
+with public access, and everything declared inside it moves with it, its
+methods and nested types included. A type is exposed only where the class
+writing the declaration is itself nameable from outside, and neither it nor
+the type is in a class template or one of its specializations. The type is
+found from the declarations the using-declaration's
+`CXCursor_OverloadedDeclRef` child reports, by USR. Where several classes
+expose one type, the first one parsed takes it, and each of them reaches it
+as it does an inner type of its own, so allowlisting any of them generates
+it.
+
+An alias exposed so which names a protected or private record its class
+declares beside it is that record's only name outside code may use: the
+record takes the alias's name and moves in its place, and the alias resolves
+to it.
+
+Each type moved is reported through
+`ParseCallbacks::denote_member_type_exposed_through_using` with the class
+which declares it. The qualified C++ name each type moved, or declared
+inside one, had where it is declared is reported through
+`ParseCallbacks::denote_former_spelling`, as clang still spells it so in a
+using-declaration's nested-name-specifier.
+
+With the option off nothing changes.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 60ce471..5fb144a 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -974,6 +974,27 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// reported.
+     fn denote_namespace_scope_using(&self, _using: NamespaceScopeUsingInfo<'_>) {}
+ 
++    /// Report a member type generated as a member of the class whose public
++    /// using-declaration makes it nameable, by
++    /// [`crate::Builder::expose_member_types_through_using`], with the class
++    /// which declares it.
++    ///
++    /// Called once for each such type that is generated.
++    fn denote_member_type_exposed_through_using(
++        &self,
++        _id: DiscoveredItemId,
++        _declaring_class: DiscoveredItemId,
++    ) {
++    }
++
++    /// Report the qualified C++ name a type had where it is declared, where
++    /// [`crate::Builder::expose_member_types_through_using`] moved it or a
++    /// type enclosing it: clang still spells it so, in a using-declaration's
++    /// nested-name-specifier for one.
++    ///
++    /// Called once for each such type that is generated.
++    fn denote_former_spelling(&self, _id: DiscoveredItemId, _spelling: &str) {}
++
+     /// Report what qualified lookup of a name
+     /// [`crate::Builder::allowlist_through_namespace_scope_using`] gives
+     /// finds through a `using` written at namespace scope, which is what that
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index ff4db45..cbbebdf 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -8111,6 +8111,26 @@ pub(crate) fn codegen(
+             utils::report_namespace_scope_using(context);
+         }
+ 
++        for (moved, declaring) in context.exposed_through_using() {
++            if !context.codegen_items().contains(&moved) {
++                continue;
++            }
++            let moved = DiscoveredItemId::new(moved.as_usize());
++            let declaring = DiscoveredItemId::new(declaring.as_usize());
++            context.options().for_each_callback(|cb| {
++                cb.denote_member_type_exposed_through_using(moved, declaring);
++            });
++        }
++        for (id, spelling) in context.former_spellings() {
++            if !context.codegen_items().contains(&id) {
++                continue;
++            }
++            let id = DiscoveredItemId::new(id.as_usize());
++            context.options().for_each_callback(|cb| {
++                cb.denote_former_spelling(id, spelling);
++            });
++        }
++
+         context.resolve_item(context.root_module()).codegen(
+             context,
+             &mut result,
+diff --git a/ir/comp.rs b/ir/comp.rs
+index a8d29fa..8222aeb 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -122,6 +122,49 @@ pub(crate) struct UsingDeclaration {
+     name: String,
+     source_scope: Option<String>,
+     visibility: Visibility,
++    /// The USRs of the member types the declaration makes nameable through
++    /// the class where code outside their own class could not name them.
++    exposed_types: Vec<String>,
++}
++
++/// Whether code outside every class may name `cursor`: neither it nor a
++/// class enclosing it is protected or private. `None` for a declaration in a
++/// class template or one of its specializations, or in a function.
++fn nameable_from_outside(cursor: &clang::Cursor) -> Option<bool> {
++    use clang_sys::{
++        CXCursor_ClassDecl, CXCursor_EnumDecl, CXCursor_LinkageSpec,
++        CXCursor_Namespace, CXCursor_StructDecl, CXCursor_TypeAliasDecl,
++        CXCursor_TypedefDecl, CXCursor_UnionDecl, CX_CXXPrivate,
++        CX_CXXProtected,
++    };
++    let mut nameable = true;
++    let mut here = *cursor;
++    loop {
++        // Only the translation unit has no semantic parent; its cursor kind's
++        // value depends on the libclang version.
++        let Some(parent) = here.fallible_semantic_parent() else {
++            return Some(nameable);
++        };
++        match here.kind() {
++            CXCursor_Namespace | CXCursor_LinkageSpec => return Some(nameable),
++            CXCursor_StructDecl | CXCursor_ClassDecl | CXCursor_UnionDecl
++                if here.is_template_specialization() =>
++            {
++                return None
++            }
++            CXCursor_StructDecl |
++            CXCursor_ClassDecl |
++            CXCursor_UnionDecl |
++            CXCursor_EnumDecl |
++            CXCursor_TypedefDecl |
++            CXCursor_TypeAliasDecl => {}
++            _ => return None,
++        }
++        if matches!(here.access_specifier(), CX_CXXProtected | CX_CXXPrivate) {
++            nameable = false;
++        }
++        here = parent;
++    }
+ }
+ 
+ impl UsingDeclaration {
+@@ -147,13 +190,57 @@ impl UsingDeclaration {
+             }
+             clang_sys::CXChildVisit_Continue
+         });
++        let visibility = Visibility::from(cursor.access_specifier());
++        let exposed_types = if matches!(visibility, Visibility::Public) &&
++            nameable_from_outside(&cursor.semantic_parent()) == Some(true)
++        {
++            Self::types_out_of_reach(cursor)
++        } else {
++            vec![]
++        };
+         Self {
+             name: cursor.spelling(),
+             source_scope,
+-            visibility: Visibility::from(cursor.access_specifier()),
++            visibility,
++            exposed_types,
+         }
+     }
+ 
++    /// The USRs of the type declarations `cursor` introduces which code
++    /// outside their own class cannot name.
++    fn types_out_of_reach(cursor: &clang::Cursor) -> Vec<String> {
++        use clang_sys::{
++            CXCursor_ClassDecl, CXCursor_EnumDecl, CXCursor_OverloadedDeclRef,
++            CXCursor_StructDecl, CXCursor_TypeAliasDecl, CXCursor_TypedefDecl,
++            CXCursor_UnionDecl,
++        };
++        cursor
++            .collect_children()
++            .iter()
++            .filter(|child| child.kind() == CXCursor_OverloadedDeclRef)
++            .flat_map(clang::Cursor::overloaded_decls)
++            .filter(|declaration| {
++                matches!(
++                    declaration.kind(),
++                    CXCursor_TypedefDecl |
++                        CXCursor_TypeAliasDecl |
++                        CXCursor_StructDecl |
++                        CXCursor_UnionDecl |
++                        CXCursor_ClassDecl |
++                        CXCursor_EnumDecl
++                ) && nameable_from_outside(declaration) == Some(false)
++            })
++            .filter_map(|declaration| declaration.canonical().usr())
++            .collect()
++    }
++
++    /// The USRs of the member types this declaration, being public in a
++    /// class code outside may name, makes nameable through that class where
++    /// they were not nameable through their own.
++    pub(crate) fn exposed_types(&self) -> &[String] {
++        &self.exposed_types
++    }
++
+     /// The name the declaration introduces into the class.
+     pub(crate) fn name(&self) -> &str {
+         &self.name
+@@ -2035,6 +2122,11 @@ impl CompInfo {
+         self.visibility
+     }
+ 
++    /// Give the type public access in its class.
++    pub(crate) fn make_public(&mut self) {
++        self.visibility = Visibility::Public;
++    }
++
+     /// Returns whether we have a too large bitfield unit, in which case we may
+     /// not be able to derive some of the things we should be able to normally
+     /// derive.
+@@ -3104,6 +3196,14 @@ impl CompInfo {
+         &self.inner_types
+     }
+ 
++    /// Hold `id` among the inner types, or stop holding it.
++    pub(crate) fn set_inner_type(&mut self, id: TypeId, held: bool) {
++        self.inner_types.retain(|inner| *inner != id);
++        if held {
++            self.inner_types.push(id);
++        }
++    }
++
+     /// Get the set of static variables declared within this compound type.
+     pub(crate) fn inner_vars(&self) -> &[VarId] {
+         &self.inner_vars
+@@ -3409,6 +3509,10 @@ impl Trace for CompInfo {
+             tracer.visit_kind(ty.into(), EdgeKind::InnerType);
+         }
+ 
++        for ty in context.types_exposed_by(item.id()) {
++            tracer.visit_kind(ty, EdgeKind::InnerType);
++        }
++
+         for &var in self.inner_vars() {
+             tracer.visit_kind(var.into(), EdgeKind::InnerVar);
+         }
+diff --git a/ir/context.rs b/ir/context.rs
+index 6f3ecea..e3ff488 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -15,7 +15,7 @@ use super::function::{
+     comparison_operator_of, first_parameter_is_class,
+     operator_takes_class_or_enum, overloaded_operator_of, ComparisonDeclaration,
+     ComparisonOperatorDeclaration, Function, FunctionKind,
+-    OverloadedOperatorDeclaration,
++    OverloadedOperatorDeclaration, Visibility,
+ };
+ use super::int::IntKind;
+ use super::item::{
+@@ -519,6 +519,20 @@ pub(crate) struct BindgenContext {
+     /// type's, worked out once the code to generate is known.
+     flattened_type_renames: HashMap<ItemId, String>,
+ 
++    /// Each member type moved into the class a public using-declaration makes
++    /// it nameable through, with the class which declares it.
++    exposed_through_using: HashMap<ItemId, ItemId>,
++
++    /// The member types moved by `expose_member_types_through_using` which
++    /// each class's public using-declarations expose, whichever class took
++    /// them.
++    exposed_by_class: HashMap<ItemId, Vec<ItemId>>,
++
++    /// The qualified C++ name each type moved by
++    /// `expose_member_types_through_using`, or declared inside one, had where
++    /// it is declared.
++    former_spellings: HashMap<ItemId, String>,
++
+     /// Map from an item's ID to the set of template parameter items that it
+     /// uses. See `ir::named` for more details. Always `Some` during the codegen
+     /// phase.
+@@ -738,6 +752,9 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             blocklisted_types_implement_traits: Default::default(),
+             codegen_items: None,
+             flattened_type_renames: Default::default(),
++            exposed_through_using: Default::default(),
++            exposed_by_class: Default::default(),
++            former_spellings: Default::default(),
+             used_template_parameters: None,
+             need_bitfield_allocation: Default::default(),
+             enum_typedef_combos: None,
+@@ -1354,6 +1371,314 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         }
+     }
+ 
++    /// Move each member type which code outside its class cannot name, and
++    /// which a public using-declaration in a class code outside can name
++    /// makes nameable through that class, into that class: it is generated
++    /// as the class's member, `D_T` for `D::T`, with public access, and with
++    /// it whatever is declared inside it. Where several classes do so, the
++    /// first one parsed takes it.
++    fn expose_member_types_through_using(&mut self) {
++        if !self.options.expose_member_types_through_using {
++            return;
++        }
++        let _t = self.timer("expose_member_types_through_using");
++        let mut moves: Vec<(ItemId, ItemId)> = vec![];
++        let mut exposed_by_class: HashMap<ItemId, Vec<ItemId>> =
++            HashMap::default();
++        for (class, item) in self.items() {
++            let Some(TypeKind::Comp(comp)) =
++                item.kind().as_type().map(Type::kind)
++            else {
++                continue;
++            };
++            for using in comp.using_declarations() {
++                for usr in using.exposed_types() {
++                    let Some(moved) =
++                        self.types.get(&TypeKey::Usr(usr.clone()))
++                    else {
++                        continue;
++                    };
++                    let moved: ItemId = (*moved).into();
++                    if class.ancestors(self).any(|outer| outer == moved) {
++                        continue;
++                    }
++                    exposed_by_class.entry(class).or_default().push(moved);
++                    if moves.iter().any(|(taken, _)| *taken == moved) {
++                        continue;
++                    }
++                    moves.push((moved, class));
++                }
++            }
++        }
++        if moves.is_empty() {
++            return;
++        }
++        self.exposed_by_class = exposed_by_class;
++        // Spelled before a record takes an alias's name, for the record too.
++        let moved_types: HashSet<ItemId> = moves
++            .iter()
++            .flat_map(|(moved, _)| {
++                [
++                    *moved,
++                    moved
++                        .into_resolver()
++                        .through_type_refs()
++                        .through_type_aliases()
++                        .resolve(self)
++                        .id(),
++                ]
++            })
++            .collect();
++        self.former_spellings = self
++            .items()
++            .filter(|(id, item)| {
++                item.kind().is_type() &&
++                    id.ancestors(self)
++                        .any(|outer| moved_types.contains(&outer))
++            })
++            .filter_map(|(id, item)| Some((id, self.cpp_spelling(item)?)))
++            .collect();
++        self.give_records_their_exposed_aliases(&mut moves);
++        let mut moved: HashSet<ItemId> =
++            moves.iter().map(|(moved, _)| *moved).collect();
++        let stranded: Vec<ItemId> = moves
++            .iter()
++            .map(|(item, _)| *item)
++            .filter(|item| !self.reachable_after_moves(*item, &moved))
++            .collect();
++        moves.retain(|(item, _)| !stranded.contains(item));
++        moved.retain(|item| !stranded.contains(item));
++        for exposed in self.exposed_by_class.values_mut() {
++            exposed.retain(|item| moved.contains(item));
++        }
++        for &(moved, class) in &moves {
++            let declaring = self.resolve_item(moved).parent_id();
++            let moved_type = moved.as_type_id_unchecked();
++            for (holder, held) in [(declaring, false), (class, true)] {
++                if let Some(comp) = self.items[holder.0]
++                    .as_mut()
++                    .and_then(|item| item.kind_mut().as_type_mut())
++                    .and_then(Type::as_comp_mut)
++                {
++                    comp.set_inner_type(moved_type, held);
++                }
++            }
++            let Some(item) = self.items[moved.0].as_mut() else {
++                continue;
++            };
++            item.set_parent_for_replacement(class);
++            if let Some(ty) = item.kind_mut().as_type_mut() {
++                ty.make_public();
++            }
++            self.exposed_through_using.insert(moved, declaring);
++        }
++        self.rehome_exposed_member_types();
++    }
++
++    /// Where a moved alias names a protected or private record its class
++    /// declares beside it, the alias is the record's only name outside code
++    /// may use: the record takes the alias's name and moves in its place, and
++    /// the alias resolves to it.
++    fn give_records_their_exposed_aliases(
++        &mut self,
++        moves: &mut [(ItemId, ItemId)],
++    ) {
++        for index in 0..moves.len() {
++            let alias = moves[index].0;
++            let alias_item = self.resolve_item(alias);
++            let (Some(TypeKind::Alias(target)), Some(name)) = (
++                alias_item.kind().as_type().map(Type::kind),
++                alias_item.kind().as_type().and_then(Type::name),
++            ) else {
++                continue;
++            };
++            let Some(record) = self.unqualified_type_behind(*target) else {
++                continue;
++            };
++            let own_public = match record.kind().as_type().map(Type::kind) {
++                Some(TypeKind::Comp(comp)) => {
++                    matches!(comp.visibility(), Visibility::Public)
++                }
++                Some(TypeKind::Enum(enumeration)) => {
++                    matches!(enumeration.visibility, Visibility::Public)
++                }
++                _ => true,
++            };
++            let record_id = record.id();
++            if own_public ||
++                record.parent_id() != alias_item.parent_id() ||
++                moves.iter().any(|(moved, _)| *moved == record_id)
++            {
++                continue;
++            }
++            let name = name.to_owned();
++            if let Some(ty) = self.items[record_id.0]
++                .as_mut()
++                .and_then(|item| item.kind_mut().as_type_mut())
++            {
++                ty.rename(name);
++            }
++            if let Some(ty) = self.items[alias.0]
++                .as_mut()
++                .and_then(|item| item.kind_mut().as_type_mut())
++            {
++                *ty.kind_mut() =
++                    TypeKind::ResolvedTypeRef(record_id.as_type_id_unchecked());
++            }
++            moves[index].0 = record_id;
++        }
++    }
++
++    /// Whether code outside every class can name the type `id`, and each
++    /// type it is written with, once the `moved` types are public members
++    /// of the classes exposing them.
++    fn reachable_after_moves(
++        &self,
++        id: ItemId,
++        moved: &HashSet<ItemId>,
++    ) -> bool {
++        let mut next = Some(id);
++        let mut seen = HashSet::default();
++        while let Some(here) = next.filter(|here| seen.insert(*here)) {
++            let Some(item) = self.resolve_item_fallible(here) else {
++                return false;
++            };
++            if !moved.contains(&here) &&
++                !self.nameable_where_declared(item, moved)
++            {
++                return false;
++            }
++            next = item.kind().as_type().and_then(|ty| match *ty.kind() {
++                TypeKind::Alias(inner) |
++                TypeKind::ResolvedTypeRef(inner) |
++                TypeKind::Pointer(inner) |
++                TypeKind::Reference(inner, _) |
++                TypeKind::Array(inner, _) => Some(inner.into()),
++                _ => None,
++            });
++        }
++        true
++    }
++
++    /// Whether `item` and each class enclosing it is public, but where one
++    /// of them is among the `moved` types.
++    fn nameable_where_declared(
++        &self,
++        item: &Item,
++        moved: &HashSet<ItemId>,
++    ) -> bool {
++        let mut here = item;
++        loop {
++            let Some(ty) = here.kind().as_type() else {
++                return true;
++            };
++            let public = matches!(ty.alias_visibility(), Visibility::Public) &&
++                match ty.kind() {
++                    TypeKind::Comp(comp) => {
++                        matches!(comp.visibility(), Visibility::Public)
++                    }
++                    TypeKind::Enum(enumeration) => {
++                        matches!(enumeration.visibility, Visibility::Public)
++                    }
++                    _ => true,
++                };
++            if !public {
++                return false;
++            }
++            let parent = here.parent_id();
++            if moved.contains(&parent) {
++                return true;
++            }
++            match self.resolve_item_fallible(parent) {
++                Some(outer) if outer.id() != here.id() => here = outer,
++                _ => return true,
++            }
++        }
++    }
++
++    /// The type `id` refers to, unless a `const` or `volatile` qualifies it
++    /// on the way.
++    fn unqualified_type_behind(&self, id: TypeId) -> Option<&Item> {
++        let mut here = self.resolve_item_fallible(id)?;
++        let mut seen = HashSet::default();
++        while seen.insert(here.id()) {
++            let ty = here.kind().as_type()?;
++            if ty.is_const() || ty.is_volatile() {
++                return None;
++            }
++            match ty.kind() {
++                TypeKind::ResolvedTypeRef(next) => {
++                    here = self.resolve_item_fallible(*next)?;
++                }
++                _ => return Some(here),
++            }
++        }
++        None
++    }
++
++    /// `item`'s qualified C++ name as clang spells it, with its classes and
++    /// its namespaces but the inline ones.
++    fn cpp_spelling(&self, item: &Item) -> Option<String> {
++        let root: ItemId = self.root_module.into();
++        let mut names: Vec<&str> = item
++            .ancestors(self)
++            .filter(|outer| *outer != root)
++            .filter_map(|outer| {
++                let module = self.resolve_item(outer).as_module()?;
++                if module.is_inline() {
++                    return None;
++                }
++                Some(module.name().unwrap_or("(anonymous namespace)"))
++            })
++            .collect();
++        names.reverse();
++        let own = item.original_name(self)?;
++        names.push(&own);
++        Some(names.join("::"))
++    }
++
++    /// Put each moved member type, and whatever is declared inside it, among
++    /// the children of the module of the class it moved into.
++    fn rehome_exposed_member_types(&mut self) {
++        let mut rehomed = vec![];
++        for (module, item) in self.items() {
++            let Some(children) = item.as_module().map(Module::children) else {
++                continue;
++            };
++            for &child in children {
++                if !child.ancestors(self).any(|outer| {
++                    self.exposed_through_using.contains_key(&outer)
++                }) {
++                    continue;
++                }
++                let home = child
++                    .ancestors(self)
++                    .skip(1)
++                    .find(|outer| self.resolve_item(*outer).is_module())
++                    .unwrap_or_else(|| self.root_module.into());
++                if home != module {
++                    rehomed.push((child, module, home));
++                }
++            }
++        }
++        for (child, from, to) in rehomed {
++            for (module, held) in [(from, false), (to, true)] {
++                let Some(children) = self.items[module.0]
++                    .as_mut()
++                    .and_then(Item::as_module_mut)
++                    .map(Module::children_mut)
++                else {
++                    continue;
++                };
++                if held {
++                    children.insert(child);
++                } else {
++                    children.remove(&child);
++                }
++            }
++        }
++    }
++
+     /// Enter the code generation phase, invoke the given callback `cb`, and
+     /// leave the code generation phase.
+     pub(crate) fn gen<F, Out>(
+@@ -1368,6 +1693,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         self.resolve_typerefs();
+         self.compute_bitfield_units();
+         self.process_replacements();
++        self.expose_member_types_through_using();
+ 
+         self.assign_field_names();
+ 
+@@ -3139,6 +3465,39 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         }
+     }
+ 
++    /// Each type moved by `expose_member_types_through_using`, or declared
++    /// inside one, with the qualified C++ name it had where it is declared.
++    pub(crate) fn former_spellings(
++        &self,
++    ) -> impl Iterator<Item = (ItemId, &str)> + '_ {
++        self.former_spellings
++            .iter()
++            .map(|(id, spelling)| (*id, spelling.as_str()))
++    }
++
++    /// The member types a public using-declaration in `class` exposes, which
++    /// the class reaches as it does its own inner types.
++    pub(crate) fn types_exposed_by(
++        &self,
++        class: ItemId,
++    ) -> impl Iterator<Item = ItemId> + '_ {
++        self.exposed_by_class
++            .get(&class)
++            .into_iter()
++            .flatten()
++            .copied()
++    }
++
++    /// Each member type moved into the class a public using-declaration makes
++    /// it nameable through, with the class which declares it.
++    pub(crate) fn exposed_through_using(
++        &self,
++    ) -> impl Iterator<Item = (ItemId, ItemId)> + '_ {
++        self.exposed_through_using
++            .iter()
++            .map(|(moved, declaring)| (*moved, *declaring))
++    }
++
+     /// The name `id` goes by in place of its flattened one, where that is
+     /// another type's.
+     pub(crate) fn flattened_type_rename(&self, id: ItemId) -> Option<&str> {
+diff --git a/ir/ty.rs b/ir/ty.rs
+index 623b8b1..a607dd2 100644
+--- a/ir/ty.rs
++++ b/ir/ty.rs
+@@ -186,6 +186,23 @@ impl Type {
+         self.alias_visibility
+     }
+ 
++    /// Give this type the name `name`.
++    pub(crate) fn rename(&mut self, name: String) {
++        self.name = Some(name);
++    }
++
++    /// Give this type, declared in a class, public access there.
++    pub(crate) fn make_public(&mut self) {
++        self.alias_visibility = Visibility::Public;
++        match self.kind {
++            TypeKind::Comp(ref mut comp) => comp.make_public(),
++            TypeKind::Enum(ref mut enumeration) => {
++                enumeration.visibility = Visibility::Public;
++            }
++            _ => {}
++        }
++    }
++
+     /// Record that C++ qualified this type `volatile`.
+     ///
+     /// Separate from `new` because only the sites which build a `Type` out of
+diff --git a/options/cli.rs b/options/cli.rs
+index 785ef6b..dd52772 100644
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -516,6 +516,11 @@ struct BindgenCommand {
+     /// `ParseCallbacks`.
+     #[arg(long)]
+     report_namespace_scope_using: bool,
++    /// Generate a member type a public using-declaration makes nameable
++    /// through a class as that class's member, where its own class keeps it
++    /// from outside code.
++    #[arg(long)]
++    expose_member_types_through_using: bool,
+     /// Allowlist what qualified lookup of NAME finds through a namespace-scope
+     /// `using`.
+     #[arg(long, value_name = "NAME")]
+@@ -793,6 +798,7 @@ where
+         report_namespace_scope_overload_set_members,
+         report_standard_functor_specializations,
+         report_namespace_scope_using,
++        expose_member_types_through_using,
+         allowlist_through_namespace_scope_using,
+         emit_functions_with_unsupported_abi,
+         use_specific_virtual_function_receiver,
+@@ -1128,6 +1134,7 @@ where
+             report_namespace_scope_overload_set_members,
+             report_standard_functor_specializations,
+         report_namespace_scope_using,
++            expose_member_types_through_using,
+             allowlist_through_namespace_scope_using,
+             emit_functions_with_unsupported_abi,
+             use_specific_virtual_function_receiver,
+diff --git a/options/mod.rs b/options/mod.rs
+index 5a0d793..31ff1d5 100644
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -537,6 +537,29 @@ options! {
+         as_args: "--report-namespace-scope-using",
+     },
+ 
++    /// Generate a member type which code outside its class cannot name, being
++    /// protected or private there or declared in a class which is, as a
++    /// member of the class whose public using-declaration makes it nameable,
++    /// `D_T` for `using B::T;` in `D`, with public access. What is declared
++    /// inside it goes with it. Where several classes do so, the first one
++    /// parsed takes it. Each such type is reported through
++    /// [`ParseCallbacks::denote_member_type_exposed_through_using`].
++    ///
++    /// [`ParseCallbacks::denote_member_type_exposed_through_using`]:
++    ///     callbacks::ParseCallbacks::denote_member_type_exposed_through_using
++    expose_member_types_through_using: bool {
++        methods: {
++            /// If this is true, generate a member type a public
++            /// using-declaration makes nameable through a class as a member
++            /// of that class where its own class keeps it from outside code.
++            pub fn expose_member_types_through_using(mut self, doit: bool) -> Builder {
++                self.options.expose_member_types_through_using = doit;
++                self
++            }
++        },
++        as_args: "--expose-member-types-through-using",
++    },
++
+     /// Names which allowlist what qualified lookup of them finds through a
+     /// `using` written at namespace scope: given `b::T` and
+     /// `namespace b { using a::T; }`, or `namespace b { using namespace a; }`,
