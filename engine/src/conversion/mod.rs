@@ -312,12 +312,12 @@ impl<'a> BridgeConverter<'a> {
                 // evidence about this one.
                 self.config.clear_directive_matches();
                 // Note which type names C++ won't look up unqualified because a
-                // variable or function of the same name hides them. This has to
+                // variable, function or enumerator of the same name hides them. This has to
                 // happen before parsing, which discards the hiding declaration.
                 // A global type named like one of cxx's own vector elements
                 // is spelled through its alias too, so that its vector's
                 // symbols are not cxx's.
-                let mut shadowed_types = find_shadowed_types(items);
+                let mut shadowed_types = find_shadowed_types(items, parse_callback_results);
                 shadowed_types.extend(
                     CXX_OWN_VECTOR_ELEMENTS
                         .iter()
@@ -835,10 +835,11 @@ impl<'a> BridgeConverter<'a> {
 /// and the garbage collector discard the items these are derived from, so they
 /// have to be gathered up front and carried along.
 pub struct ParseObservations {
-    /// The type names C++ won't look up unqualified because a variable or
-    /// function of the same name hides them, per [`find_shadowed_types`], and
-    /// the global names of [`CXX_OWN_VECTOR_ELEMENTS`], each with the alias
-    /// the generated code names it by instead.
+    /// The type names C++ won't look up unqualified because a variable,
+    /// function or enumerator of the same name hides them, per
+    /// [`find_shadowed_types`], and the global names of
+    /// [`CXX_OWN_VECTOR_ELEMENTS`], each with the alias the generated code
+    /// names it by instead.
     pub(crate) shadowed_types: HashMap<QualifiedName, String>,
     /// Those of [`Self::shadowed_types`] which C++ defined with the class-key
     /// `class`, which the elaborated type specifier naming one has to repeat.

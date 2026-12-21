@@ -219,6 +219,11 @@ impl CppNameMap {
                     {
                         None
                     }
+                    // A class declared in a class template is a template too,
+                    // which no typedef can name without its arguments.
+                    Api::Struct { details, .. } if !details.item.generics.params.is_empty() => {
+                        return None
+                    }
                     Api::Struct { details, .. } if is_union(&details.item) => Some("union"),
                     Api::Struct { .. } | Api::ForwardDeclaration { .. }
                         if shadowed_classes.contains(api.name()) =>

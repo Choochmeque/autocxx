@@ -7,9 +7,12 @@
 // except according to those terms.
 
 use indexmap::set::IndexSet as HashSet;
-use syn::{ForeignItem, Item};
+use syn::{ForeignItem, ImplItem, Item, Type};
 
-use crate::types::{strip_bindgen_original_suffix_from_ident, Namespace, QualifiedName};
+use crate::parse_callbacks::ParseCallbackResults;
+use crate::types::{
+    make_ident, strip_bindgen_original_suffix_from_ident, Namespace, QualifiedName,
+};
 
 /// Find the names of types which C++ will refuse to look up by their plain
 /// name, because something else of the same name is declared in the same scope.
@@ -37,11 +40,19 @@ use crate::types::{strip_bindgen_original_suffix_from_ident, Namespace, Qualifie
 /// void foo();
 /// ```
 ///
-/// needs the same treatment.
+/// needs the same treatment. So does an enumerator of an unscoped enum,
+/// which is a member of the enclosing scope:
+///
+/// ```cpp
+/// struct bar { ... };
+/// enum { bar };
+/// ```
 ///
 /// We spot the hiding declaration in `bindgen`'s output, where it appears
 /// alongside the `struct` of the same name: a variable as a `static` in an
-/// `extern "C"` block, a function as a `fn` in one. The rest of the engine
+/// `extern "C"` block, a function as a `fn` in one, a constant or an
+/// anonymous enum's enumerator as a `const`, a named enum's enumerator as an
+/// associated `const` of the enum or a variant of it. The rest of the engine
 /// never sees either of them, because [`crate::conversion::apivec::ApiVec`]
 /// requires each API to have a unique name and resolves the clash in favour of
 /// the type. That's why this scan runs over the raw `bindgen` output rather
@@ -50,23 +61,69 @@ use crate::types::{strip_bindgen_original_suffix_from_ident, Namespace, Qualifie
 /// A name recorded here which turns out not to belong to a type is simply
 /// never looked up: the alias map is built by intersecting this set with the
 /// types we actually found.
-pub fn find_shadowed_types(items: &[Item]) -> HashSet<QualifiedName> {
+pub fn find_shadowed_types(
+    items: &[Item],
+    parse_callback_results: &ParseCallbackResults,
+) -> HashSet<QualifiedName> {
     let mut shadowed = HashSet::new();
     // With namespaces enabled, bindgen puts everything inside a mod called
     // 'root', which corresponds to the global namespace.
     for item in items {
         if let Item::Mod(root_mod) = item {
             if let Some((_, items)) = &root_mod.content {
-                scan_mod(items, &Namespace::new(), &mut shadowed);
+                scan_mod(
+                    items,
+                    &Namespace::new(),
+                    parse_callback_results,
+                    &mut shadowed,
+                );
             }
         }
     }
     shadowed
 }
 
-fn scan_mod(items: &[Item], ns: &Namespace, shadowed: &mut HashSet<QualifiedName>) {
+fn scan_mod(
+    items: &[Item],
+    ns: &Namespace,
+    parse_callback_results: &ParseCallbackResults,
+    shadowed: &mut HashSet<QualifiedName>,
+) {
+    // A scoped enum's enumerators are its own members; bindgen writes both
+    // kinds alike, so the callbacks tell them apart.
+    let unscoped_enum = |ident: &syn::Ident| {
+        let name = QualifiedName::new(ns, ident.clone().into());
+        parse_callback_results.enum_representation(&name).is_some()
+            && !parse_callback_results.is_scoped_enum(&name)
+    };
     for item in items {
         match item {
+            Item::Const(c) => {
+                let name = anonymous_enumerator_in_namespace(c, ns, parse_callback_results)
+                    .map_or_else(|| c.ident.clone().into(), make_ident);
+                shadowed.insert(QualifiedName::new(ns, name));
+            }
+            Item::Impl(imp) => {
+                let Type::Path(self_ty) = &*imp.self_ty else {
+                    continue;
+                };
+                let Some(enum_name) = self_ty.path.segments.last() else {
+                    continue;
+                };
+                if !unscoped_enum(&enum_name.ident) {
+                    continue;
+                }
+                for impl_item in &imp.items {
+                    if let ImplItem::Const(c) = impl_item {
+                        shadowed.insert(QualifiedName::new(ns, c.ident.clone().into()));
+                    }
+                }
+            }
+            Item::Enum(e) if unscoped_enum(&e.ident) => {
+                for variant in &e.variants {
+                    shadowed.insert(QualifiedName::new(ns, variant.ident.clone().into()));
+                }
+            }
             Item::ForeignMod(fm) => {
                 for foreign_item in &fm.items {
                     match foreign_item {
@@ -91,10 +148,36 @@ fn scan_mod(items: &[Item], ns: &Namespace, shadowed: &mut HashSet<QualifiedName
             }
             Item::Mod(itm) => {
                 if let Some((_, items)) = &itm.content {
-                    scan_mod(items, &ns.push(itm.ident.to_string()), shadowed);
+                    scan_mod(
+                        items,
+                        &ns.push(itm.ident.to_string()),
+                        parse_callback_results,
+                        shadowed,
+                    );
                 }
             }
             _ => {}
         }
     }
+}
+
+/// The C++ name of `c`, if it is an enumerator of an anonymous enum declared
+/// in a namespace: bindgen names that `{namespace}_{enumerator}`.
+fn anonymous_enumerator_in_namespace(
+    c: &syn::ItemConst,
+    ns: &Namespace,
+    parse_callback_results: &ParseCallbackResults,
+) -> Option<String> {
+    let Type::Path(ty) = &*c.ty else {
+        return None;
+    };
+    let anonymous = ty
+        .path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident.to_string().starts_with("_bindgen_ty_"));
+    let innermost = ns.iter().last()?;
+    let ident = c.ident.to_string();
+    let enumerator = ident.strip_prefix(innermost)?.strip_prefix('_')?;
+    (anonymous && parse_callback_results.declares_enum(enumerator)).then(|| enumerator.to_string())
 }
