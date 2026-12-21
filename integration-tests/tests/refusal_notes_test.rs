@@ -267,9 +267,9 @@ fn test_nested_type_note_names_the_cpp_type() {
     let hdr = indoc! {"
         #include <cstdint>
         struct rn_Outer {
-            struct Abstract {
-                virtual ~Abstract() {}
-                virtual uint32_t get() const = 0;
+            union Bits {
+                uint32_t low : 3;
+                uint32_t high : 5;
             };
         };
     "};
@@ -280,7 +280,7 @@ fn test_nested_type_note_names_the_cpp_type() {
         quote! { generate_all!() },
         None,
         Some(make_checks(vec![make_string_finder(vec![
-            " C++: `rn_Outer::Abstract`, noted as `rn_Outer_Abstract`.".to_string(),
+            " C++: `rn_Outer::Bits`, noted as `rn_Outer_Bits`.".to_string(),
         ])])),
         None,
     );

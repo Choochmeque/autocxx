@@ -33249,21 +33249,32 @@ fn test_abstract_nested_type() {
         void take_A_B(const N::A::B&);
     "};
     let rs = quote! {};
-    // N::A_B is an abstract nested type which we can't represent, so the
-    // explicitly requested take_A_B can't be generated either - and saying so
-    // beats silently generating nothing (google/autocxx#1269).
-    run_test_expect_fail_with_errors(
-        "",
-        hdr,
-        rs,
-        &["take_A_B", "N::A_B"],
-        &[],
-        &[
-            "take_A_B",
-            "did not result in any usable code being generated",
-            "AbstractNestedType",
-        ],
-    );
+    // N::A_B is an abstract nested type, which cxx names by an alias at
+    // namespace scope, so take_A_B binds.
+    run_test("", hdr, rs, &["take_A_B", "N::A_B"], &[]);
+}
+
+/// A class template nested in a class, abstract through its base, gets no
+/// alias at namespace scope: it names no type until it is given arguments.
+#[test]
+fn test_abstract_nested_class_template() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct AntBase {
+            virtual ~AntBase() {}
+            virtual void f() = 0;
+        };
+        struct AntOuter {
+            template <class T> struct Inner : AntBase {
+                T value;
+            };
+        };
+        inline uint32_t ant_count() { return 3u; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::ant_count(), 3);
+    };
+    run_test_ex("", hdr, rs, quote! { generate_all!() }, None, None, None);
 }
 
 /// `generate_ns!` makes no instantiation over a class's protected or private
