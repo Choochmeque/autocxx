@@ -17,6 +17,7 @@ mod declarations_test;
 mod default_arguments_test;
 mod implicit_move_test;
 mod inherited_members_test;
+mod inheriting_constructors_test;
 mod instantiation_members_test;
 mod integration_test;
 mod internal_constants_test;
