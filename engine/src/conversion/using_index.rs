@@ -16,6 +16,7 @@
 //! each name a `generate!` directive gives finds through those.
 
 use indexmap::map::IndexMap as HashMap;
+use indexmap::set::IndexSet as HashSet;
 
 use crate::types::QualifiedName;
 use crate::vendored_bindgen::callbacks::{NamespaceScopeUsingKind, Visibility};
@@ -169,6 +170,26 @@ impl ClassMembers {
     }
 }
 
+/// A using-declaration of an enumerator, `using B::E1;`, or a
+/// using-enum-declaration, `using enum E;`, written in a class.
+#[derive(Clone, Debug)]
+pub struct EnumeratorImport {
+    /// The enumeration, where bindgen generated it and, for a
+    /// using-enum-declaration, lookup of the name written found it.
+    pub enumeration: Option<QualifiedName>,
+    /// The enumerator a using-declaration names. `None` for a
+    /// using-enum-declaration, which brings in every enumerator.
+    pub enumerator: Option<String>,
+    /// Each enumerator the declaration brings in, as C++ names it.
+    pub enumerators: Vec<String>,
+    /// What a using-enum-declaration writes after `using enum`.
+    pub written: Option<String>,
+    /// The access the declaration gives the enumerators in the class.
+    pub visibility: Visibility,
+    /// Whether code outside every class may name the enumeration.
+    pub enumeration_is_public: bool,
+}
+
 /// The `using` declarations and directives of one translation unit.
 #[derive(Debug, Default)]
 pub struct UsingIndex {
@@ -184,6 +205,8 @@ pub struct UsingIndex {
     member_types: HashMap<QualifiedName, Vec<MemberTypeImport>>,
     /// By the class which writes the using-declarations.
     data_members: HashMap<QualifiedName, Vec<DataMemberImport>>,
+    /// By the class which writes the declarations.
+    enumerators: HashMap<QualifiedName, Vec<EnumeratorImport>>,
 }
 
 impl UsingIndex {
@@ -201,7 +224,39 @@ impl UsingIndex {
             found,
             member_types: HashMap::new(),
             data_members: HashMap::new(),
+            enumerators: HashMap::new(),
         }
+    }
+
+    /// Add the enumerators the declarations written in each class bring in,
+    /// telling which enumerations code outside every class may name.
+    #[must_use]
+    pub fn with_enumerators(
+        mut self,
+        mut enumerators: HashMap<QualifiedName, Vec<EnumeratorImport>>,
+        classes: &ClassMembers,
+    ) -> Self {
+        let out_of_reach: HashSet<&QualifiedName> = classes
+            .types
+            .values()
+            .filter(|(_, reachable)| !reachable)
+            .map(|(name, _)| name)
+            .collect();
+        for import in enumerators.values_mut().flatten() {
+            import.enumeration_is_public = import
+                .enumeration
+                .as_ref()
+                .is_some_and(|enumeration| !out_of_reach.contains(enumeration));
+        }
+        self.enumerators = enumerators;
+        self
+    }
+
+    /// The using-declarations of enumerators and the using-enum-declarations
+    /// written in `class`, in declaration order.
+    #[must_use]
+    pub fn enumerators_of(&self, class: &QualifiedName) -> &[EnumeratorImport] {
+        self.enumerators.get(class).map_or(&[], Vec::as_slice)
     }
 
     /// Resolve which class-scope using-declarations name a member type or a
@@ -328,18 +383,31 @@ impl UsingIndex {
             })
     }
 
-    /// The types to generate because a public using-declaration in a class
-    /// `wanted` accepts brings them in as public member types, by the name
-    /// bindgen generated each under.
+    /// The types to generate because a public declaration in a class
+    /// `wanted` accepts brings them in as public member types, or brings in
+    /// enumerators of them, by the name bindgen generated each under.
     pub fn member_types_reached(&self, wanted: impl Fn(&QualifiedName) -> bool) -> Vec<String> {
-        self.member_types
+        let member_types = self
+            .member_types
             .iter()
             .filter(|(class, _)| wanted(class))
             .flat_map(|(_, imports)| imports)
             .filter(|import| {
                 import.target_is_public && matches!(import.visibility, Visibility::Public)
             })
-            .map(|import| import.target.to_cpp_name())
+            .map(|import| &import.target);
+        let enumerations = self
+            .enumerators
+            .iter()
+            .filter(|(class, _)| wanted(class))
+            .flat_map(|(_, imports)| imports)
+            .filter(|import| {
+                import.enumeration_is_public && matches!(import.visibility, Visibility::Public)
+            })
+            .filter_map(|import| import.enumeration.as_ref());
+        member_types
+            .chain(enumerations)
+            .map(QualifiedName::to_cpp_name)
             .collect()
     }
 

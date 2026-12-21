@@ -747,7 +747,12 @@ pub enum ConvertErrorFromCpp {
         /// Each member left out, with why, joined.
         left_out: String,
     },
-    #[error("This class's using-declaration names a member of {base} which is no member function autocxx binds on this class: a data member, a member type, an enumerator or a member function template, or a member of a base autocxx did not generate. Use it through {base} instead.")]
+    #[error("This class's using-declaration or using-enum-declaration brings in enumerators autocxx does not bind on this class as associated constants: {why}. Use them through their enumeration instead.")]
+    UsingDeclaredEnumeratorsLeftOut {
+        /// Why they are not bound.
+        why: String,
+    },
+    #[error("This class's using-declaration names a member of {base} which is no member function autocxx binds on this class: a data member, a member type or a member function template, or a member of a base autocxx did not generate. Use it through {base} instead.")]
     UsingDeclaredNonFunction {
         /// The base's C++ spelling.
         base: String,

@@ -145,6 +145,7 @@ use super::{
     cv_policy::{self, CvPosition, CvRefusal, CvShape, Decision, Object, RustForm},
     depth_first::HasFieldsAndBases,
     doc_label::make_doc_attrs,
+    name_check::check_type_name,
     pod::{pod_safe_types, PodAnalysis, PodPhase},
     tdef::{concrete_type_aliases, instantiable_concrete_types, TypedefAnalysis},
     type_converter::Annotated,
@@ -11612,8 +11613,29 @@ fn unanswered_using_notes(
         })
         .map(Api::name)
         .collect();
+    let templates: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Struct { name, analysis, .. } if analysis.num_generics > 0 => Some(&name.name),
+            _ => None,
+        })
+        .collect();
+    // The enumerations generated, their names being ones cxx takes.
+    let enumerations: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Enum { name, .. } if check_type_name(name).is_ok() => Some(&name.name),
+            _ => None,
+        })
+        .collect();
     let mut notes = Vec::new();
     for &class in &classes {
+        notes.extend(enumerator_notes(
+            class,
+            usings,
+            &enumerations,
+            templates.contains(class),
+        ));
         // Two using-declarations of one name in a class get one note.
         let mut noted = HashSet::new();
         for using in usings.in_class(class) {
@@ -11650,6 +11672,15 @@ fn unanswered_using_notes(
                 if types.contains(&import.target) {
                     continue;
                 }
+            }
+            // An enumerator is an associated constant, or noted: see
+            // `enumerator_notes`.
+            if usings
+                .enumerators_of(class)
+                .iter()
+                .any(|import| import.enumerator.as_deref() == Some(using.name.as_str()))
+            {
+                continue;
             }
             // A static data member gets accessors or a refusal on the class:
             // see `static_member_apis`. So does one which is not public where
@@ -11716,6 +11747,83 @@ fn unanswered_using_notes(
                 )
             });
             notes.push((class.clone(), ident, cpp_name, err));
+        }
+    }
+    notes
+}
+
+/// The note for each public declaration written in `class` whose enumerators
+/// get no associated constant of it: see `using_reexports`.
+fn enumerator_notes(
+    class: &QualifiedName,
+    usings: &UsingIndex,
+    enumerations: &HashSet<&QualifiedName>,
+    template: bool,
+) -> Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> {
+    let mut notes = Vec::new();
+    let mut noted = HashSet::new();
+    for import in usings.enumerators_of(class) {
+        if !matches!(import.visibility, CppVisibility::Public) {
+            continue;
+        }
+        // One code outside cannot name is bound through bindgen's type.
+        let generated = import.enumeration.as_ref().filter(|enumeration| {
+            enumerations.contains(enumeration)
+                || (!import.enumeration_is_public && !import.enumerators.is_empty())
+        });
+        // bindgen names an unnamed enumeration after its scope, and its
+        // enumerators' constants after the scope too.
+        let unnamed_constant = import
+            .enumeration
+            .as_ref()
+            .and_then(|enumeration| {
+                enumeration
+                    .get_final_item()
+                    .split_once("__bindgen_ty_")
+                    .map(|(scope, _)| scope.to_string())
+            })
+            .zip(import.enumerator.as_ref())
+            .map(|(scope, enumerator)| format!("{scope}_{enumerator}"));
+        let why = match (generated, &import.written) {
+            (Some(_), _) if template => "this class is a class template, which gets no \
+                associated constants"
+                .to_string(),
+            (Some(_), _) => continue,
+            (None, Some(written)) if import.enumeration.is_none() => format!(
+                "lookup of `{written}` found no enumeration autocxx follows: the name is \
+                 qualified by a template specialization, or declared only by a base which \
+                 depends on a template parameter"
+            ),
+            (None, _) => unnamed_constant.map_or_else(
+                || "autocxx did not generate their enumeration".to_string(),
+                |constant| {
+                    format!(
+                        "their enumeration has no name, and autocxx binds an unnamed \
+                         enumeration's enumerators only as the constants a `generate!` \
+                         directive names, here `{constant}`"
+                    )
+                },
+            ),
+        };
+        // The enumerator a using-declaration names, or the enumeration a
+        // using-enum-declaration names, as written.
+        let Some(ident) = import.enumerator.clone().or_else(|| {
+            import
+                .written
+                .as_ref()
+                .and_then(|written| written.rsplit("::").next())
+                .map(ToString::to_string)
+        }) else {
+            continue;
+        };
+        if noted.insert(ident.clone()) {
+            let cpp_name = CppOriginalName::from_data_member_name(&ident);
+            notes.push((
+                class.clone(),
+                ident,
+                cpp_name,
+                ConvertErrorFromCpp::UsingDeclaredEnumeratorsLeftOut { why },
+            ));
         }
     }
     notes
