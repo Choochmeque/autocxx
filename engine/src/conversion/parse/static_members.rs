@@ -63,7 +63,7 @@ const USING_ROLE: &str = "using";
 /// the class may name no other. A using-declaration gives the member the access
 /// of the section it is written in, whatever the member's access where it is
 /// declared, and the importer's accessors name it through the importer.
-/// `declared` says which keys other items of the namespace hold: see
+/// `declared` says which keys other items hold, in any namespace: see
 /// [`member_key`].
 pub fn static_member_apis(
     generated: &QualifiedName,
@@ -71,7 +71,7 @@ pub fn static_member_apis(
     constant: Option<&ItemConst>,
     refusal: Option<&ConvertErrorFromCpp>,
     results: &ParseCallbackResults,
-    declared: impl Fn(&str) -> bool,
+    declared: impl Fn(&QualifiedName) -> bool,
 ) -> Vec<UnanalyzedApi> {
     let Some(facts) = results.static_data_member(generated) else {
         return Vec::new();
@@ -139,11 +139,14 @@ impl StaticMemberFacts<'_> {
         stem: &QualifiedName,
         cpp_name: &str,
         results: &ParseCallbackResults,
-        declared: &impl Fn(&str) -> bool,
+        declared: &impl Fn(&QualifiedName) -> bool,
     ) -> UnanalyzedApi {
+        let ns = stem.get_namespace();
         let name = ApiName::new_from_qualified_name(QualifiedName::new(
-            stem.get_namespace(),
-            make_ident(member_key(stem.get_final_item(), declared)),
+            ns,
+            make_ident(member_key(stem.get_final_item(), |candidate| {
+                declared(&QualifiedName::new(ns, make_ident(candidate)))
+            })),
         ));
         let display = format!("{}::{cpp_name}", class.to_cpp_name());
         // As a data member's: a member function of the setter's name keeps it.

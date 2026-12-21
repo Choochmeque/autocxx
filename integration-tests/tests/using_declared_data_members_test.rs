@@ -237,3 +237,56 @@ fn test_using_declared_non_public_data_members_bind_accessors_on_the_importer() 
         None,
     );
 }
+
+/// A static data member a class of another namespace brings in is filed under
+/// a key no item of the importer's namespace holds, and one the declaring
+/// namespace holds does not matter there.
+#[test]
+fn test_using_declared_static_data_member_beside_items_of_its_key() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct sk_Base {
+            static uint32_t s;
+            static uint32_t t;
+        };
+        inline uint32_t sk_E_autocxx_using_t_autocxx_static() { return 8; }
+        namespace sk_ns {
+        struct sk_D : public sk_Base {
+            using sk_Base::s;
+        };
+        struct sk_E : public sk_Base {
+            using sk_Base::t;
+        };
+        inline uint32_t sk_D_autocxx_using_s_autocxx_static() { return 7; }
+        }
+    "};
+    let cxx = indoc! {"
+        uint32_t sk_Base::s = 3;
+        uint32_t sk_Base::t = 4;
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            assert_eq!(unsafe { ffi::sk_ns::sk_D::s() }, 3);
+            unsafe { ffi::sk_ns::sk_D::set_s(5) };
+            assert_eq!(unsafe { ffi::sk_ns::sk_D::s() }, 5);
+            assert_eq!(ffi::sk_ns::sk_D_autocxx_using_s_autocxx_static(), 7);
+            assert_eq!(unsafe { ffi::sk_ns::sk_E::t() }, 4);
+            assert_eq!(ffi::sk_E_autocxx_using_t_autocxx_static(), 8);
+        },
+        directives_from_lists(
+            &[
+                "sk_ns::sk_D",
+                "sk_ns::sk_E",
+                "sk_ns::sk_D_autocxx_using_s_autocxx_static",
+                "sk_E_autocxx_using_t_autocxx_static",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        None,
+        None,
+    );
+}

@@ -38,7 +38,6 @@ use crate::{
     conversion::ConvertErrorFromCpp,
     types::{Namespace, QualifiedName},
 };
-use indexmap::set::IndexSet as HashSet;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use syn::{
@@ -46,7 +45,9 @@ use syn::{
     MetaNameValue, PathArguments, Stmt, Type, TypePath,
 };
 
+use super::parse_bindgen::DeclaredNames;
 use super::static_members::static_member_apis;
+use std::rc::Rc;
 
 /// Parses a given bindgen-generated 'mod' into suitable
 /// [Api]s. In bindgen output, a given mod concerns
@@ -70,8 +71,8 @@ pub struct ParseForeignMod<'a> {
     method_receivers: HashMap<Ident, QualifiedName>,
     // Variables with static storage duration which we'll re-export.
     statics: ApiVec<NullPhase>,
-    /// The identifier of every item bindgen declares in the mod.
-    declared: HashSet<String>,
+    /// What bindgen declares in each namespace.
+    declared: Rc<DeclaredNames>,
     ignored_apis: ApiVec<NullPhase>,
     parse_callback_results: &'a ParseCallbackResults,
     /// The calling convention of the functions of the block being read.
@@ -85,7 +86,7 @@ impl<'a> ParseForeignMod<'a> {
         ns: Namespace,
         parse_callback_results: &'a ParseCallbackResults,
         variable_cpp_names: HashMap<String, String>,
-        declared: HashSet<String>,
+        declared: Rc<DeclaredNames>,
     ) -> Self {
         Self {
             variable_cpp_names,
@@ -197,7 +198,7 @@ impl<'a> ParseForeignMod<'a> {
                     None,
                     None,
                     self.parse_callback_results,
-                    |candidate| declared.contains(candidate),
+                    |key| declared.holds(key),
                 ) {
                     self.statics.push(member);
                 }
@@ -922,7 +923,7 @@ mod test {
             Namespace::new(),
             &results,
             std::collections::HashMap::new(),
-            indexmap::IndexSet::new(),
+            std::rc::Rc::default(),
         );
         converter.convert_impl_items(parse_quote! {
             impl<Storage> __BindgenBitfieldUnit<Storage> {
