@@ -30,6 +30,7 @@ pub use signature_check::{
 use crate::conversion::access::{AccessGate, Reach};
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::concrete_probe::ConcreteNames;
+use crate::conversion::cpp_name::{ClangSpelling, CppName, Legacy};
 use crate::conversion::generated_names;
 use crate::conversion::std_kinds::StdKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
@@ -5419,7 +5420,7 @@ impl<'a> FnAnalyzer<'a> {
                 &param_details,
                 receiver_mutability,
                 fun.facts.object.ref_qualifier,
-                base_cpp_spelling,
+                base_cpp_spelling.as_str(),
             ),
             (None, _) => {
                 let scope = match &kind {
@@ -6651,7 +6652,9 @@ impl<'a> FnAnalyzer<'a> {
             let conversion_call = fun.facts.conversion_target().and_then(|target| {
                 Some((
                     CppFunctionBody::ConversionFunctionCall {
-                        target: conversion_names::globally_qualified(&target.canonical)?,
+                        target: ClangSpelling::new(conversion_names::globally_qualified(
+                            &target.canonical,
+                        )?),
                     },
                     CppFunctionKind::Method,
                 ))
@@ -7999,9 +8002,17 @@ impl<'a> FnAnalyzer<'a> {
             let (raw, function) = self.raw_function_pointer_type(signature, ns)?;
             (
                 if function_type.non_null {
-                    TypeConversionPolicy::non_null_function_pointer(carrier, function, cpp.clone())
+                    TypeConversionPolicy::non_null_function_pointer(
+                        carrier,
+                        function,
+                        ClangSpelling::new(cpp.clone()),
+                    )
                 } else {
-                    TypeConversionPolicy::raw_function_pointer(carrier, raw, cpp.clone())
+                    TypeConversionPolicy::raw_function_pointer(
+                        carrier,
+                        raw,
+                        ClangSpelling::new(cpp.clone()),
+                    )
                 },
                 UnsafetyNeeded::Always,
             )
@@ -8018,7 +8029,11 @@ impl<'a> FnAnalyzer<'a> {
                 other => other,
             };
             (
-                TypeConversionPolicy::stateless_closure(carrier, glue, cpp.clone()),
+                TypeConversionPolicy::stateless_closure(
+                    carrier,
+                    glue,
+                    ClangSpelling::new(cpp.clone()),
+                ),
                 requires_unsafe,
             )
         };
@@ -8040,7 +8055,7 @@ impl<'a> FnAnalyzer<'a> {
                 passing: ParamPassing::Other(format!("function pointer {cpp}")),
                 cpp_spelling: Some(pointer.written.clone()),
                 declared: None,
-                declared_cpp: Some(DeclaredCppType::Spelled(cpp)),
+                declared_cpp: Some(DeclaredCppType::Spelled(ClangSpelling::new(cpp))),
                 copied_class: None,
             },
         ))
@@ -8152,10 +8167,10 @@ impl<'a> FnAnalyzer<'a> {
                 carrier,
                 raw,
                 function,
-                cpp.clone(),
+                ClangSpelling::new(cpp.clone()),
             )),
             deps,
-            declared_cpp: Some(DeclaredCppType::Spelled(cpp)),
+            declared_cpp: Some(DeclaredCppType::Spelled(ClangSpelling::new(cpp))),
             ..Default::default()
         })
     }
@@ -8383,7 +8398,11 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     "void".to_string()
                 };
-                format!("std::function<{ret_spelling}({})>", spellings.join(", "))
+                format!(
+                    "{}<{ret_spelling}({})>",
+                    CppName::std("function").cpp(Legacy::Bare),
+                    spellings.join(", ")
+                )
             });
         Ok(ConvertedSignature {
             params: converted_params,
@@ -10774,7 +10793,10 @@ fn import_member_into(
     if let Some((CppFunctionBody::OperatorCall { call, .. }, _)) = &mut fun.synthetic_cpp {
         if let OperatorCall::Member { base } = call {
             *base = through_base.map(|(_, base_cpp_spelling, receiver_mutability, _)| {
-                (base_cpp_spelling.to_string(), *receiver_mutability)
+                (
+                    ClangSpelling::new(base_cpp_spelling.to_string()),
+                    *receiver_mutability,
+                )
             });
         }
         return (name, Box::new(fun));
@@ -10784,7 +10806,7 @@ fn import_member_into(
             Some((base, base_cpp_spelling, receiver_mutability, BaseCall::ByName)) => {
                 CppFunctionBody::BaseClassMethodCall {
                     base: base.clone(),
-                    base_cpp_spelling: base_cpp_spelling.to_string(),
+                    base_cpp_spelling: ClangSpelling::new(base_cpp_spelling.to_string()),
                     method,
                     receiver_mutability: *receiver_mutability,
                 }
@@ -10792,7 +10814,7 @@ fn import_member_into(
             Some((base, base_cpp_spelling, receiver_mutability, BaseCall::ThroughTypedPointer)) => {
                 CppFunctionBody::InheritedOverloadCall {
                     base: base.clone(),
-                    base_cpp_spelling: base_cpp_spelling.to_string(),
+                    base_cpp_spelling: ClangSpelling::new(base_cpp_spelling.to_string()),
                     method,
                     receiver_mutability: *receiver_mutability,
                     signature: None,
@@ -11318,7 +11340,7 @@ fn exact_signature(
     let exact = |ty: Option<&DeclaredCppType>, what: String| {
         ty.and_then(|ty| {
             let spelled = match ty {
-                DeclaredCppType::Spelled(spelled) => spelled.clone(),
+                DeclaredCppType::Spelled(spelled) => spelled.as_str().to_string(),
                 _ => conversion_names::globally_qualified(&spell(ty)?)?,
             };
             Some((ty.clone(), spelled))

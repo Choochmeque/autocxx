@@ -17,6 +17,7 @@ use syn::{parse_quote, PathSegment, TypePath};
 use thiserror::Error;
 
 use crate::conversion::std_kinds::StdKind;
+use crate::conversion::CppName;
 use crate::known_types::known_types;
 
 pub fn make_ident<S: AsRef<str>>(id: S) -> Ident {
@@ -132,17 +133,13 @@ impl NamespaceSpellings {
         }
     }
 
-    /// `name` as C++ writes it, given the C++ spelling of its final segment.
+    /// `name` as C++ names it, given the C++ spelling of its final segment.
     pub(crate) fn cpp_name_with_final_item(
         &self,
         name: &QualifiedName,
         final_item: &str,
-    ) -> String {
-        if name.get_namespace().is_empty() {
-            final_item.to_string()
-        } else {
-            format!("{}::{final_item}", self.cpp_path(name.get_namespace()))
-        }
+    ) -> CppName {
+        CppName::in_namespace(&self.cpp_path(name.get_namespace()), final_item)
     }
 }
 
@@ -723,14 +720,18 @@ mod tests {
         assert_eq!(spellings.cpp_path(&ns("loop_")), "loop_");
         assert_eq!(spellings.ambiguous(&ns("a::type_")), None);
         assert_eq!(
-            spellings.cpp_name_with_final_item(
-                &QualifiedName::new_from_cpp_name("a::type_::Plain"),
-                "Plain"
-            ),
+            spellings
+                .cpp_name_with_final_item(
+                    &QualifiedName::new_from_cpp_name("a::type_::Plain"),
+                    "Plain"
+                )
+                .written(),
             "a::type::Plain"
         );
         assert_eq!(
-            spellings.cpp_name_with_final_item(&QualifiedName::new_from_cpp_name("Plain"), "Plain"),
+            spellings
+                .cpp_name_with_final_item(&QualifiedName::new_from_cpp_name("Plain"), "Plain")
+                .written(),
             "Plain"
         );
     }

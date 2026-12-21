@@ -7,6 +7,7 @@
 // except according to those terms.
 
 use crate::conversion::analysis::fun::function_wrapper::DeclaredCppType;
+use crate::conversion::cpp_name::{ClangSpelling, CppName, Legacy, Render, ScopeKind};
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
@@ -77,9 +78,9 @@ pub struct UnshadowingAlias {
     /// draws `-Wmismatched-tags` from clang and C4099 from MSVC, which the
     /// typedef's pragmas silence only for a header that mixes the two itself.
     pub(crate) tag: &'static str,
-    /// The C++ name of the type as it would be spelled without the alias, e.g.
-    /// `ns::bar` or `ns::Outer::Inner`.
-    pub(crate) original_cpp_name: String,
+    /// The type as it would be named without the alias, e.g. `ns::bar` or
+    /// `ns::Outer::Inner`.
+    pub(crate) original: CppName,
     /// The final segment of the alias, e.g. `bar_autocxx_unshadowed`.
     pub(crate) alias: String,
 }
@@ -138,7 +139,7 @@ impl CppNameMap {
                     name.clone(),
                     UnshadowingAlias {
                         tag,
-                        original_cpp_name: unaliased_cpp_name(
+                        original: unaliased_cpp_name(
                             &original_names,
                             &NamespaceSpellings::default(),
                             name,
@@ -158,7 +159,7 @@ impl CppNameMap {
     /// Spell namespaces bindgen renamed as C++ does.
     pub(crate) fn with_namespace_spellings(mut self, spellings: NamespaceSpellings) -> Self {
         for (name, alias) in &mut self.unshadowing_aliases {
-            alias.original_cpp_name = unaliased_cpp_name(&self.original_names, &spellings, name);
+            alias.original = unaliased_cpp_name(&self.original_names, &spellings, name);
         }
         self.namespace_spellings = spellings;
         self
@@ -184,16 +185,13 @@ impl CppNameMap {
     }
 
     /// `rest`, already spelled as C++ does, inside `ns`.
-    pub(crate) fn in_namespace(&self, ns: &Namespace, rest: &str) -> String {
-        if ns.is_empty() {
-            rest.to_string()
-        } else {
-            format!("{}::{rest}", self.namespace(ns))
-        }
+    pub(crate) fn name_in(&self, ns: &Namespace, rest: &str) -> CppName {
+        CppName::in_namespace(&self.namespace(ns), rest)
     }
 
-    /// [`QualifiedName::to_cpp_name`] with the namespace spelled as C++ does.
-    pub(crate) fn respell_namespace(&self, name: &QualifiedName) -> String {
+    /// The name bindgen gave the item, with its namespace spelled as C++
+    /// does: nested classes stay flattened.
+    pub(crate) fn respelled(&self, name: &QualifiedName) -> CppName {
         respell_namespace(&self.namespace_spellings, name)
     }
 
@@ -224,23 +222,26 @@ impl CppNameMap {
     /// Imagine a nested struct in `namespace::outer::inner`
     /// This function converts from the bindgen name, `namespace::outer_inner`,
     /// to `namespace::outer::inner`.
-    pub(crate) fn map(&self, qual_name: &QualifiedName) -> String {
+    pub(crate) fn cpp_name(&self, qual_name: &QualifiedName) -> CppName {
         if let Some(alias) = self.unshadowing_aliases.get(qual_name) {
             return self
                 .namespace_spellings
                 .cpp_name_with_final_item(qual_name, &alias.alias);
         }
-        self.unaliased_cpp_name(qual_name)
-    }
-
-    /// The C++ name this type would have if we weren't renaming it to dodge a
-    /// variable of the same name.
-    fn unaliased_cpp_name(&self, qual_name: &QualifiedName) -> String {
         unaliased_cpp_name(&self.original_names, &self.namespace_spellings, qual_name)
     }
 
+    /// [`Self::cpp_name`] rendered for generated C++.
+    pub(crate) fn spell(&self, qual_name: &QualifiedName, legacy: Legacy) -> String {
+        self.cpp_name(qual_name).cpp(legacy)
+    }
+
     /// Convert a type to its C++ spelling.
-    pub(crate) fn type_to_cpp(&self, ty: &Type) -> Result<String, ConvertErrorFromCpp> {
+    pub(crate) fn spell_type(
+        &self,
+        ty: &Type,
+        render: Render,
+    ) -> Result<String, ConvertErrorFromCpp> {
         match ty {
             Type::Path(typ) => {
                 // bindgen's `const` marker is an alias, not a C++ name: it
@@ -254,14 +255,14 @@ impl CppNameMap {
                 //
                 // A marker *inside* a pointer - a C++ `int* const*` - arrives
                 // as a `*const` whose pointee carries the marker, which is one
-                // fact written twice: `pointee_to_cpp` drops the pointer's own
+                // fact written twice: `spell_pointee` drops the pointer's own
                 // `const` when the pointee has already said it. A plain
                 // template class reaches that shape, which is why it is
                 // handled rather than described -
                 // `test_template_class_with_const_pointer_argument`.
                 // See google/autocxx#799.
                 if let Some(inner) = unwrap_const(typ) {
-                    return self.qualified("const", inner);
+                    return self.qualified("const", inner, render);
                 }
                 // The volatile marker is written back the same way and placed by
                 // the same rule. No path reaches this today: the one place a
@@ -271,14 +272,14 @@ impl CppNameMap {
                 // alternative, should a path ever reach it, is emitting
                 // `__bindgen_marker_Volatile` as if it were a C++ type name.
                 if let Some(inner) = unwrap_volatile(typ) {
-                    return self.qualified("volatile", inner);
+                    return self.qualified("volatile", inner, render);
                 }
                 // A reference bindgen marked, as a template argument is
                 // written: `std::pair<A&, B&>`.
                 for (rvalue, suffix) in [(false, "&"), (true, "&&")] {
                     if let Some(ptr) = unwrap_reference(typ, rvalue) {
                         let pointee =
-                            self.pointee_to_cpp(&ptr.elem, ptr_is_mut(&ptr.mutability))?;
+                            self.spell_pointee(&ptr.elem, ptr_is_mut(&ptr.mutability), render)?;
                         return Ok(format!("{pointee}{suffix}"));
                     }
                 }
@@ -287,19 +288,19 @@ impl CppNameMap {
                 // spelling is the argument, and the Rust path beside it -
                 // bindgen's flattened name - is not consulted.
                 if let Some(spelling) = cpp_name_of(typ) {
-                    return Ok(spelling);
+                    return Ok(spelling.as_str().to_string());
                 }
                 // If this is a std::unique_ptr we do need to pass
                 // its argument through.
                 let qual_name = QualifiedName::from_type_path(typ);
-                let root = self.map(&qual_name);
-                if root == "Pin" {
+                let root = self.cpp_name(&qual_name);
+                if root.written() == "Pin" {
                     // Strip all Pins from type names when describing them in C++.
                     let inner_type = &typ.path.segments.last().unwrap().arguments;
                     if let syn::PathArguments::AngleBracketed(ab) = inner_type {
                         let inner_type = ab.args.iter().next().unwrap();
                         if let syn::GenericArgument::Type(gat) = inner_type {
-                            return self.type_to_cpp(gat);
+                            return self.spell_type(gat, render);
                         }
                     }
                     panic!("Pin<...> didn't contain the inner types we expected");
@@ -310,7 +311,7 @@ impl CppNameMap {
                             .args
                             .iter()
                             .map(|x| match x {
-                                syn::GenericArgument::Type(gat) => self.type_to_cpp(gat),
+                                syn::GenericArgument::Type(gat) => self.spell_type(gat, render),
                                 _ => Ok(String::new()),
                             })
                             .collect();
@@ -318,21 +319,24 @@ impl CppNameMap {
                     }
                     syn::PathArguments::None | syn::PathArguments::Parenthesized(_) => None,
                 };
+                let root = root.render(render);
                 match suffix {
                     None => Ok(root),
                     Some(suffix) => Ok(format!("{root}<{suffix}>")),
                 }
             }
             Type::Reference(typr) => match &*typr.elem {
-                Type::Path(typ) if typ.path.is_ident("str") => Ok("rust::Str".into()),
+                Type::Path(typ) if typ.path.is_ident("str") => {
+                    Ok(CppName::rust("Str").render(render))
+                }
                 _ => Ok(format!(
                     "{}&",
-                    self.pointee_to_cpp(&typr.elem, typr.mutability.is_some())?
+                    self.spell_pointee(&typr.elem, typr.mutability.is_some(), render)?
                 )),
             },
             Type::Ptr(typp) => Ok(format!(
                 "{}*",
-                self.pointee_to_cpp(&typp.elem, ptr_is_mut(&typp.mutability))?
+                self.spell_pointee(&typp.elem, ptr_is_mut(&typp.mutability), render)?
             )),
             // A `std::array<T, N>`, which is the only array that reaches
             // here: `check_signature_array` turns down every other one, a C++
@@ -351,8 +355,9 @@ impl CppNameMap {
                     ));
                 };
                 Ok(format!(
-                    "std::array<{}, {}>",
-                    self.type_to_cpp(&arr.elem)?,
+                    "{}<{}, {}>",
+                    CppName::std("array").render(render),
+                    self.spell_type(&arr.elem, render)?,
                     len.base10_digits()
                 ))
             }
@@ -380,29 +385,31 @@ impl CppNameMap {
     /// A `const` pointee reaches us twice when bindgen marked it: as `*const`,
     /// and as the marker on the pointee itself. They are one fact, so it is
     /// said once.
-    pub(crate) fn pointee_to_cpp(
+    pub(crate) fn spell_pointee(
         &self,
         pointee: &Type,
         is_mut: bool,
+        render: Render,
     ) -> Result<String, ConvertErrorFromCpp> {
         let says_const = matches!(pointee, Type::Path(typ) if unwrap_const(typ).is_some());
         if is_mut || says_const {
-            self.type_to_cpp(pointee)
+            self.spell_type(pointee, render)
         } else {
-            self.qualified("const", pointee)
+            self.qualified("const", pointee, render)
         }
     }
 
     /// A type in a function's signature, as C++ declared it.
-    pub(crate) fn declared_type_to_cpp(
+    pub(crate) fn spell_declared(
         &self,
         ty: &DeclaredCppType,
+        render: Render,
     ) -> Result<String, ConvertErrorFromCpp> {
         match ty {
-            DeclaredCppType::Plain(ty) => self.type_to_cpp(ty),
-            DeclaredCppType::Spelled(spelled) => Ok(spelled.clone()),
+            DeclaredCppType::Plain(ty) => self.spell_type(ty, render),
+            DeclaredCppType::Spelled(spelled) => Ok(spelled.as_str().to_string()),
             DeclaredCppType::RValueReference { pointee, mutable } => self
-                .pointee_to_cpp(pointee, *mutable)
+                .spell_pointee(pointee, *mutable, render)
                 .map(|pointee| format!("{pointee}&&")),
         }
     }
@@ -411,8 +418,13 @@ impl CppNameMap {
     /// because written before one it binds to what the pointer points at:
     /// `Foo* const` is a constant pointer and `const Foo*` is a pointer to a
     /// constant. Everything else takes the prefix.
-    fn qualified(&self, qualifier: &str, ty: &Type) -> Result<String, ConvertErrorFromCpp> {
-        let cpp = self.type_to_cpp(ty)?;
+    fn qualified(
+        &self,
+        qualifier: &str,
+        ty: &Type,
+        render: Render,
+    ) -> Result<String, ConvertErrorFromCpp> {
+        let cpp = self.spell_type(ty, render)?;
         // A completed argument is placed by its type, not its spelling.
         let placed = match ty {
             Type::Path(typ) => cpp_name_type(typ).unwrap_or(ty),
@@ -460,7 +472,7 @@ fn unaliased_cpp_name(
     original_names: &HashMap<QualifiedName, CppOriginalName>,
     namespace_spellings: &NamespaceSpellings,
     qual_name: &QualifiedName,
-) -> String {
+) -> CppName {
     original_names.get(qual_name).map_or_else(
         || respell_namespace(namespace_spellings, qual_name),
         |cpp_name| {
@@ -473,12 +485,12 @@ fn unaliased_cpp_name(
 fn respell_namespace(
     namespace_spellings: &NamespaceSpellings,
     qual_name: &QualifiedName,
-) -> String {
-    let cpp_name = qual_name.to_cpp_name();
+) -> CppName {
+    let key = qual_name.to_cpp_name();
     // A known type's own spelling, such as `std::string`, is no namespace
     // bindgen renamed.
-    if qual_name.get_namespace().is_empty() || cpp_name != qual_name.segment_iter().join("::") {
-        cpp_name
+    if qual_name.get_namespace().is_empty() || key != qual_name.segment_iter().join("::") {
+        CppName::from_text(&key, ScopeKind::Namespace)
     } else {
         namespace_spellings.cpp_name_with_final_item(qual_name, qual_name.get_final_item())
     }
@@ -502,7 +514,7 @@ fn cpp_name_type(typ: &syn::TypePath) -> Option<&Type> {
 
 /// The C++ spelling bindgen gave a specialization's argument, if `typ` is
 /// its `__bindgen_marker_CppName<T, "spelling">`.
-fn cpp_name_of(typ: &syn::TypePath) -> Option<String> {
+fn cpp_name_of(typ: &syn::TypePath) -> Option<ClangSpelling> {
     let last = typ.path.segments.last()?;
     if last.ident != "__bindgen_marker_CppName" {
         return None;
@@ -514,7 +526,7 @@ fn cpp_name_of(typ: &syn::TypePath) -> Option<String> {
         syn::GenericArgument::Const(syn::Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Str(spelling),
             ..
-        })) => Some(spelling.value()),
+        })) => Some(ClangSpelling::new(spelling.value())),
         _ => None,
     })
 }
@@ -522,6 +534,7 @@ fn cpp_name_of(typ: &syn::TypePath) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::CppNameMap;
+    use crate::conversion::cpp_name::{Legacy, Render};
     use crate::types::NamespaceSpellings;
     use indexmap::map::IndexMap as HashMap;
     use syn::{parse_quote, Type};
@@ -532,7 +545,8 @@ mod tests {
             unshadowing_aliases: HashMap::new(),
             namespace_spellings: NamespaceSpellings::default(),
         };
-        map.type_to_cpp(ty).unwrap()
+        map.spell_type(ty, Render::Cpp(Legacy::Bare))
+            .expect("a type C++ can spell")
     }
 
     #[test]

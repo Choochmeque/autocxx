@@ -12,6 +12,7 @@ use crate::conversion::{
     analysis::fun::function_wrapper::{
         BridgePointer, ClosureGlue, PointerCppConversion, TypeConversionPolicy, WholeCppConversion,
     },
+    cpp_name::{CppName, Legacy, Render},
     ConvertErrorFromCpp,
 };
 
@@ -30,7 +31,11 @@ pub(super) fn std_function_type(
     cpp_name_map: &CppNameMap,
 ) -> Result<String, ConvertErrorFromCpp> {
     let (ret, params) = closure_signature(glue, cpp_name_map)?;
-    Ok(format!("::std::function<{ret}({})>", params.join(", ")))
+    Ok(format!(
+        "{}<{ret}({})>",
+        CppName::std("function").cpp(Legacy::Qualified),
+        params.join(", ")
+    ))
 }
 
 /// The C++ spelling of what the closure of `glue` returns, and of each of
@@ -40,13 +45,13 @@ pub(super) fn closure_signature(
     cpp_name_map: &CppNameMap,
 ) -> Result<(String, Vec<String>), ConvertErrorFromCpp> {
     let ret = match &glue.ret {
-        Some(ty) => cpp_name_map.type_to_cpp(ty)?,
+        Some(ty) => cpp_name_map.spell_type(ty, Render::Cpp(Legacy::Bare))?,
         None => "void".to_string(),
     };
     let params = glue
         .params
         .iter()
-        .map(|ty| cpp_name_map.type_to_cpp(ty))
+        .map(|ty| cpp_name_map.spell_type(ty, Render::Cpp(Legacy::Bare)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((ret, params))
 }
@@ -78,7 +83,11 @@ impl TypeConversionPolicy {
             Self::Whole {
                 cpp: WholeCppConversion::FromBoxToCallable(glue),
                 ..
-            } => Ok(format!("::rust::Box<::{}>", glue.holder)),
+            } => Ok(format!(
+                "{}<{}>",
+                CppName::rust("Box").cpp(Legacy::Qualified),
+                CppName::global(&glue.holder).cpp(Legacy::Qualified)
+            )),
             // `&var`. What this conversion is handed is the C++ reference;
             // the pointer in `cxxbridge_type` is what it produces.
             Self::Pointer {
@@ -100,7 +109,7 @@ impl TypeConversionPolicy {
             Self::Whole {
                 cpp: WholeCppConversion::FromFunctionPointerToVoidPtr(cpp),
                 ..
-            } => Ok(cpp.clone()),
+            } => Ok(cpp.as_str().to_string()),
             // The rvalue reference the overridden method declares; the
             // reference to the same pointer is what the bridge carries.
             Self::Whole {
@@ -113,7 +122,11 @@ impl TypeConversionPolicy {
                 };
                 Ok(format!(
                     "{}&&",
-                    cpp_name_map.pointee_to_cpp(&reference.elem, !is_const)?
+                    cpp_name_map.spell_pointee(
+                        &reference.elem,
+                        !is_const,
+                        Render::Cpp(Legacy::Bare)
+                    )?
                 ))
             }
             _ => self.unwrapped_type_as_string(cpp_name_map),
@@ -132,7 +145,7 @@ impl TypeConversionPolicy {
             Self::Whole {
                 cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
                 ..
-            } => Ok(cpp.clone()),
+            } => Ok(cpp.as_str().to_string()),
             Self::Pointer {
                 pointer,
                 cpp:
@@ -173,7 +186,7 @@ impl TypeConversionPolicy {
         &self,
         cpp_name_map: &CppNameMap,
     ) -> Result<String, ConvertErrorFromCpp> {
-        cpp_name_map.type_to_cpp(&self.cxxbridge_type())
+        cpp_name_map.spell_type(&self.cxxbridge_type(), Render::Cpp(Legacy::Bare))
     }
 
     fn unique_ptr_wrapped_type(
@@ -181,7 +194,8 @@ impl TypeConversionPolicy {
         original_name_map: &CppNameMap,
     ) -> Result<String, ConvertErrorFromCpp> {
         Ok(format!(
-            "std::unique_ptr<{}>",
+            "{}<{}>",
+            CppName::std("unique_ptr").cpp(Legacy::Bare),
             self.unwrapped_type_as_string(original_name_map)?
         ))
     }
@@ -216,13 +230,19 @@ impl TypeConversionPolicy {
             Self::Whole {
                 cpp: WholeCppConversion::Move,
                 ..
-            } => Some(format!("std::move({var_name})")),
+            } => Some(format!(
+                "{}({var_name})",
+                CppName::std("move").cpp(Legacy::Bare)
+            )),
             // A move constructor has to have a move constructor to call, so
             // `std::move` says exactly what is meant here.
             Self::Pointer {
                 cpp: PointerCppConversion::FromPtrToMove,
                 ..
-            } => Some(format!("std::move(*{var_name})")),
+            } => Some(format!(
+                "{}(*{var_name})",
+                CppName::std("move").cpp(Legacy::Bare)
+            )),
             Self::Pointer {
                 pointer,
                 cpp: PointerCppConversion::FromPtrToVolatileMove,
@@ -254,7 +274,8 @@ impl TypeConversionPolicy {
                 cpp: WholeCppConversion::FromValueToUniquePtr { direct_new: false },
                 ..
             } => Some(format!(
-                "std::make_unique<{}>({})",
+                "{}<{}>({})",
+                CppName::std("make_unique").cpp(Legacy::Bare),
                 self.unconverted_type(cpp_name_map)?,
                 var_name
             )),
@@ -263,7 +284,8 @@ impl TypeConversionPolicy {
                 ..
             } => {
                 let ty = self.unconverted_type(cpp_name_map)?;
-                Some(format!("std::unique_ptr<{ty}>(new {ty}({var_name}))"))
+                let unique_ptr = CppName::std("unique_ptr").cpp(Legacy::Bare);
+                Some(format!("{unique_ptr}<{ty}>(new {ty}({var_name}))"))
             }
             Self::Whole {
                 ty,
@@ -271,7 +293,7 @@ impl TypeConversionPolicy {
                 ..
             } => Some(format!(
                 "static_cast<{}&&>(*{var_name})",
-                cpp_name_map.pointee_to_cpp(ty, !is_const)?
+                cpp_name_map.spell_pointee(ty, !is_const, Render::Cpp(Legacy::Bare))?
             )),
             Self::Whole {
                 cpp: WholeCppConversion::FromPtrToValue,
@@ -324,9 +346,12 @@ impl TypeConversionPolicy {
                 cpp: WholeCppConversion::FromBoxToCallable(glue),
                 ..
             } => Some(format!(
-                "{}(::{}::from(std::move({var_name})))",
+                "{}({}({}({var_name})))",
                 std_function_type(glue, cpp_name_map)?,
-                glue.callable()
+                CppName::global(&glue.callable())
+                    .member("from")
+                    .cpp(Legacy::Qualified),
+                CppName::std("move").cpp(Legacy::Bare)
             )),
             // To the exact type the parameter declares, so that the call
             // selects that declaration among overloads. A function pointer
@@ -335,7 +360,7 @@ impl TypeConversionPolicy {
             Self::Whole {
                 cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
                 ..
-            } => Some(format!("reinterpret_cast<{cpp}>({var_name})")),
+            } => Some(format!("reinterpret_cast<{}>({var_name})", cpp.as_str())),
             Self::Whole {
                 cpp: WholeCppConversion::FromFunctionPointerToVoidPtr(_),
                 ..
@@ -500,7 +525,7 @@ fn reference_type(
         mutability: pointer.is_mut().then(Default::default),
         elem: Box::new(pointer.pointee().clone()),
     });
-    cpp_name_map.type_to_cpp(&ty)
+    cpp_name_map.spell_type(&ty, Render::Cpp(Legacy::Bare))
 }
 
 /// The C++ rvalue reference which `pointer` stands for, for the two conversions
@@ -536,7 +561,7 @@ fn volatile_pointee_type(
     let const_string = if pointer.is_mut() { "" } else { " const" };
     Ok(format!(
         "{}{const_string} volatile{suffix}",
-        cpp_name_map.type_to_cpp(pointer.pointee())?,
+        cpp_name_map.spell_type(pointer.pointee(), Render::Cpp(Legacy::Bare))?,
     ))
 }
 
@@ -549,7 +574,11 @@ fn pointee_type(
 ) -> Result<String, ConvertErrorFromCpp> {
     Ok(format!(
         "{}{}",
-        cpp_name_map.pointee_to_cpp(pointer.pointee(), pointer.is_mut())?,
+        cpp_name_map.spell_pointee(
+            pointer.pointee(),
+            pointer.is_mut(),
+            Render::Cpp(Legacy::Bare)
+        )?,
         suffix
     ))
 }

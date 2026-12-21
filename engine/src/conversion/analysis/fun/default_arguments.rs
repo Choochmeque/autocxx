@@ -48,6 +48,7 @@
 //! Names are allocated after every real one and outside the overload
 //! numbering, so no other binding's name changes.
 
+use crate::conversion::cpp_name::ClangSpelling;
 use autocxx_parser::BorrowSource;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -978,7 +979,7 @@ enum Call {
     /// declaring it, so that C++ looks the name up there.
     Base {
         base: QualifiedName,
-        base_cpp_spelling: String,
+        base_cpp_spelling: ClangSpelling,
         receiver_mutability: ReceiverMutability,
     },
 }

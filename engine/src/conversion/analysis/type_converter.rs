@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::cpp_name::Render;
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
@@ -1755,7 +1756,9 @@ impl<'a> TypeConverter<'a> {
     /// How C++ spells `ty`, by the names analysis knows types by. Codegen
     /// spells it again with the names it emits.
     pub(crate) fn declared_type_spelling(&self, ty: &DeclaredCppType) -> Option<String> {
-        self.original_name_map.declared_type_to_cpp(ty).ok()
+        self.original_name_map
+            .spell_declared(ty, Render::Written)
+            .ok()
     }
 
     /// The type C++ declared, as the type converted to `annotated` and what
@@ -3167,7 +3170,9 @@ impl<'a> TypeConverter<'a> {
             .filter(|name| !self.canonical_specializations.contains_key(*name))
             .count();
         // We just use this as a hash key, essentially.
-        let cpp_definition = self.original_name_map.type_to_cpp(rs_definition)?;
+        let cpp_definition = self
+            .original_name_map
+            .spell_type(rs_definition, Render::Written)?;
         let e = self.concrete_templates.get(&cpp_definition);
         if let Some(tn) = e {
             if let Some(found @ None) = self.found_definitions.get_mut(tn) {
@@ -3277,7 +3282,7 @@ impl<'a> TypeConverter<'a> {
         if !TypeDatabase::is_identity_template(&QualifiedName::from_type_path(inner_path)) {
             return Ok(None);
         }
-        let own = self.original_name_map.type_to_cpp(&inner)?;
+        let own = self.original_name_map.spell_type(&inner, Render::Written)?;
         if own != marker {
             return Err(ConvertErrorFromCpp::NestedSpecializationSpelling { marker, own });
         }

@@ -18,6 +18,7 @@ pub mod concrete_probe;
 #[cfg(test)]
 mod conversion_tests;
 mod convert_error;
+mod cpp_name;
 mod derives;
 mod doc_attr;
 mod error_reporter;
@@ -47,6 +48,7 @@ pub use codegen_cpp::CppCodeGenerator;
 pub(crate) use codegen_cpp::{define_generated_source, silence_deprecation};
 pub use convert_error::ConvertError;
 use convert_error::{ConvertErrorFromCpp, ConvertErrorWithContext, ErrorContext};
+pub(crate) use cpp_name::CppName;
 use exception_classes::ExceptionClasses;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
