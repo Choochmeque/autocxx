@@ -292,3 +292,45 @@ fn test_subclass_of_nested_class() {
         }),
     );
 }
+
+/// A superclass declaring a nested class named like the holder autocxx
+/// generates for its subclass: inside the subclass the holder is still the
+/// generated one.
+#[test]
+fn test_subclass_of_a_class_naming_a_member_like_its_holder() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class qn_HBase {
+        public:
+            struct HSubHolder { int unused; };
+            qn_HBase() {}
+            virtual ~qn_HBase() {}
+            virtual uint32_t value() const { return 1; }
+        };
+        inline uint32_t qn_call_value(const qn_HBase& b) { return b.value(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = HSub::new_rust_owned(HSub { cpp_peer: Default::default() });
+            assert_eq!(ffi::qn_call_value(o.borrow().as_ref()), 43);
+        },
+        quote! {
+            generate!("qn_call_value")
+            subclass!("qn_HBase", HSub)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            #[autocxx::subclass::subclass]
+            pub struct HSub {}
+            impl ffi::qn_HBase_methods for HSub {
+                fn value(&self) -> u32 {
+                    43
+                }
+            }
+        }),
+    );
+}

@@ -39,8 +39,8 @@ pub(super) static MOVE_OR_COPY_PRELUDE: &str = indoc! {"
         ::std::is_constructible<T, T&&>::value, T&&,
         typename ::std::conditional<::std::is_constructible<T, const T&>::value,
                                   const T&, T&>::type>::type;
-    template <typename T> autocxx_move_or_copy_t<T> autocxx_move_or_copy(T& t) {
-      return static_cast<autocxx_move_or_copy_t<T>>(t);
+    template <typename T> ::autocxx_move_or_copy_t<T> autocxx_move_or_copy(T& t) {
+      return static_cast<::autocxx_move_or_copy_t<T>>(t);
     }
     #endif // AUTOCXX_MOVE_OR_COPY_PRELUDE
 "};

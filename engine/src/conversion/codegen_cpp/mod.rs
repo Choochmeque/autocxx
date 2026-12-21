@@ -883,9 +883,10 @@ impl<'a> CppCodeGenerator<'a> {
                     let spelling = self.original_name_map.cpp_name(name).written();
                     let ty = global(name);
                     let repr = copied.repr.cpp_name();
+                    let repr_written = repr.trim_start_matches("::");
                     add_header(&mut headers, Header::System("cstdint"));
                     assertions.push(format!(
-                        "static_assert(sizeof({ty}) == sizeof({repr}), \"exception!(\\\"{spelling}\\\") registers {spelling}, which Rust reads as a {repr}.\");"
+                        "static_assert(sizeof({ty}) == sizeof({repr}), \"exception!(\\\"{spelling}\\\") registers {spelling}, which Rust reads as a {repr_written}.\");"
                     ));
                     let _ = write!(members, " {ty} value{index};");
                     captures.push(Self::exception_value_capture(&ty, index, &copies));
@@ -1020,7 +1021,11 @@ impl<'a> CppCodeGenerator<'a> {
                     (directive, Some(resolved))
                 }
                 IterableOrigin::Automatic(container) => (
-                    format!("autocxx: iterating the {} {range}", container.cpp_name()),
+                    format!(
+                        "autocxx: iterating the {} {}",
+                        container.cpp_name(),
+                        self.original_name_map.cpp_name(&entry.range).written()
+                    ),
                     None,
                 ),
             };
@@ -1159,7 +1164,7 @@ impl<'a> CppCodeGenerator<'a> {
                 ));
             }
             if let Some(get_all) = &lookup.get_all {
-                let cursor = &get_all.cursor;
+                let cursor = CppName::global(&get_all.cursor.to_string()).cpp();
                 shims.push((
                     &get_all.shim,
                     format!("::std::unique_ptr<{cursor}>"),
@@ -1176,7 +1181,7 @@ impl<'a> CppCodeGenerator<'a> {
                 if let Some(str_shim) = &shim.str_shim {
                     string_keys = true;
                     lines.push(format!(
-                        "inline {returns} {str_shim}(const {range}& container, ::rust::Str key) noexcept {{ return {name}(container, {range}::key_type(key.data(), key.size())); }}"
+                        "inline {returns} {str_shim}(const {range}& container, ::rust::Str key) noexcept {{ return ::{name}(container, {range}::key_type(key.data(), key.size())); }}"
                     ));
                 }
             }
@@ -3138,11 +3143,11 @@ impl<'a> CppCodeGenerator<'a> {
                              : {true_type} {{}}; "
                         );
                         format!(
-                            "static_assert({trait_name}<{pointer_type}>::value, \
+                            "static_assert(::{trait_name}<{pointer_type}>::value, \
                              \"autocxx bound the return of {function} as {written}, which is what clang \
                              said it was when it read this header, and calls {function} through a pointer \
-                             of the type clang read: {pointer_type}. This compiler declares no {function} \
-                             of that type.\"); {destructible}"
+                             of the type clang read, the one this assertion names. This compiler declares \
+                             no {function} of that type.\"); {destructible}"
                         )
                     }
                     None => format!(
@@ -4015,13 +4020,13 @@ impl<'a> CppCodeGenerator<'a> {
                         let integer = which.get_copied.map_or("", EnumRepr::cpp_name);
                         let base = base_name(MapShim::GetCopied);
                         format!(
-                            "inline bool {name}(const {holder}& self, ::rust::Str key, {integer}& value) {{ return {base}(self, {holder}::key_type(key.data(), key.size()), value); }}"
+                            "inline bool {name}(const {holder}& self, ::rust::Str key, {integer}& value) {{ return ::{base}(self, {holder}::key_type(key.data(), key.size()), value); }}"
                         )
                     }
                     MapShim::IndexMutStr => {
                         let base = base_name(MapShim::IndexMut);
                         format!(
-                            "inline {holder}::mapped_type* {name}({holder}& self, ::rust::Str key) {{ return {base}(self, {holder}::key_type(key.data(), key.size())); }}"
+                            "inline {holder}::mapped_type* {name}({holder}& self, ::rust::Str key) {{ return ::{base}(self, {holder}::key_type(key.data(), key.size())); }}"
                         )
                     }
                     MapShim::TryInsertStr => format!(
@@ -4045,7 +4050,7 @@ impl<'a> CppCodeGenerator<'a> {
                     MapShim::EraseStr => {
                         let base = base_name(MapShim::Erase);
                         format!(
-                            "inline bool {name}({holder}& self, ::rust::Str key) {{ return {base}(self, {holder}::key_type(key.data(), key.size())); }}"
+                            "inline bool {name}({holder}& self, ::rust::Str key) {{ return ::{base}(self, {holder}::key_type(key.data(), key.size())); }}"
                         )
                     }
                     MapShim::GetStr => format!(
@@ -4370,7 +4375,7 @@ impl<'a> CppCodeGenerator<'a> {
                 method_decls.join("\n"),
                 subclass.cpp_remove_ownership(),
                 CppName::rust("Box").cpp(),
-                holder
+                CppName::global(&holder.to_string()).cpp()
             )),
             // An exchange, not an assignment: `obs` is what every virtual
             // method above dereferences, and releasing the holder it replaces
