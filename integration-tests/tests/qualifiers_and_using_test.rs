@@ -737,31 +737,41 @@ fn test_generate_of_a_using_declared_name_reexports_its_target() {
     );
 }
 
-/// A name a using-directive makes visible is named in the namespace the
-/// directive nominates.
+/// A name a using-directive makes visible is re-exported from what lookup
+/// finds in the namespace the directive nominates.
 #[test]
-fn test_generate_through_a_using_directive_names_the_nominated_namespace() {
-    run_test_expect_fail_with_error(
+fn test_generate_through_a_using_directive_reexports_what_lookup_finds() {
+    run_test_ex(
         "",
         NAMESPACE_USING_HDR,
-        quote! {},
-        &["d::T"],
-        &[],
-        "If the name is declared in the nominated namespace, name it there instead: 'a::T'.",
+        quote! {
+            assert_eq!(ffi::d::f(), 1);
+            fn same(t: &ffi::a::T) -> &ffi::d::T {
+                t
+            }
+            let _ = same;
+        },
+        directives_from_lists(&["d::T", "d::f"], &[], None),
+        make_cpp20_adder(),
+        None,
+        None,
     );
 }
 
-/// An enumerator a using-enum-declaration brings in is reached through its
-/// enumeration.
+/// An enumerator a using-enum-declaration brings in is a constant of its
+/// enumeration's type.
 #[test]
-fn test_generate_of_an_enumerator_brought_in_by_using_enum_names_the_enumeration() {
-    run_test_expect_fail_with_error(
+fn test_generate_of_an_enumerator_brought_in_by_using_enum_is_a_constant() {
+    run_test_ex(
         "",
         NAMESPACE_USING_HDR,
-        quote! {},
-        &["e::One"],
-        &[],
-        "'e::One' is an enumerator a using-enum-declaration brings into its namespace from 'a::EC'",
+        quote! {
+            assert!(ffi::e::One == ffi::a::EC::One);
+        },
+        directives_from_lists(&["e::One"], &[], None),
+        make_cpp20_adder(),
+        None,
+        None,
     );
 }
 
@@ -769,13 +779,16 @@ fn test_generate_of_an_enumerator_brought_in_by_using_enum_names_the_enumeration
 /// in the enclosing namespace.
 #[test]
 fn test_using_enum_of_a_globally_qualified_name_names_the_global_enumeration() {
-    run_test_expect_fail_with_error(
+    run_test_ex(
         "",
         NAMESPACE_USING_HDR,
-        quote! {},
-        &["n::First"],
-        &[],
-        "'n::First' is an enumerator a using-enum-declaration brings into its namespace from 'GE'",
+        quote! {
+            assert!(ffi::n::First == ffi::GE::First);
+        },
+        directives_from_lists(&["n::First"], &[], None),
+        make_cpp20_adder(),
+        None,
+        None,
     );
 }
 
@@ -803,25 +816,27 @@ fn test_using_enum_of_an_alias_names_the_aliased_enumeration() {
             using enum other::Shade;
         }
     "};
-    for enumerator in ["m1::Red", "m2::Green", "m3::Red"] {
-        run_test_expect_fail_with_error(
-            "",
-            hdr,
-            quote! {},
-            &[enumerator],
-            &[],
-            &format!(
-                "'{enumerator}' is an enumerator a using-enum-declaration brings into its namespace from 'al::Colour'"
-            ),
-        );
-    }
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert!(ffi::m1::Red == ffi::al::Colour::Red);
+            assert!(ffi::m2::Green == ffi::al::Colour::Green);
+            assert!(ffi::m3::Red == ffi::al::Colour::Red);
+        },
+        directives_from_lists(&["m1::Red", "m2::Green", "m3::Red"], &[], None),
+        make_cpp20_adder(),
+        None,
+        None,
+    );
 }
 
 /// `using enum` finds an empty enumeration through an alias, rather than an
 /// enumeration of the same name further out, and stops at an alias template
 /// whose pattern depends on its parameters in the same way; a specialization
 /// of any other alias template names the enumeration the template denotes;
-/// an alias of an unnamed enumeration names the alias written.
+/// an alias of an unnamed enumeration names the alias written, which autocxx
+/// cannot bind.
 #[test]
 fn test_using_enum_of_an_empty_unnamed_or_alias_template_enumeration() {
     let hdr = indoc! {"
@@ -871,22 +886,28 @@ fn test_using_enum_of_an_empty_unnamed_or_alias_template_enumeration() {
             &format!("DidNotGenerateAnything(\"{unknown}\")"),
         );
     }
-    for (enumerator, enumeration) in [
-        ("n3::value", "n2::A2"),
-        ("m4::Value", "at::E"),
-        ("m5::Value", "at::E"),
-    ] {
-        run_test_expect_fail_with_error(
-            "",
-            hdr,
-            quote! {},
-            &[enumerator],
-            &[],
-            &format!(
-                "'{enumerator}' is an enumerator a using-enum-declaration brings into its namespace from '{enumeration}'"
-            ),
-        );
-    }
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["n3::value"],
+        &[],
+        "The 'generate' or 'generate_pod' directive for 'n3::value' did not result in any usable \
+         code being generated, because autocxx couldn't generate bindings for it: This item relies \
+         on a type not known to autocxx (super::root::n2::A)",
+    );
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert!(ffi::m4::Value == ffi::at::E::Value);
+            assert!(ffi::m5::Value == ffi::at::E::Value);
+        },
+        directives_from_lists(&["m4::Value", "m5::Value"], &[], None),
+        make_cpp20_adder(),
+        None,
+        None,
+    );
 }
 
 /// Each public using-declaration in a class which brings nothing into it
