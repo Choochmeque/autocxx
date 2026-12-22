@@ -60,6 +60,7 @@ use syn::{Item, ItemMod};
 
 use crate::layout_rules::LayoutRules;
 use crate::{
+    attributes::Deprecations,
     types::{is_std_function, is_va_list, NamespaceSpellings, QualifiedName},
     CodegenOptions, CppFilePair, ParseCallbackResults, UnsafePolicy,
 };
@@ -314,7 +315,8 @@ impl<'a> BridgeConverter<'a> {
                 )
                 .map_err(ConvertError::Cpp)?;
                 let apis = function_signatures.annotate(apis);
-                let apis = function_pointer_variables(apis, &function_signatures);
+                let apis =
+                    function_pointer_variables(apis, &function_signatures, parse_callback_results);
                 let apis = function_signatures.refuse_data_member_pointer_typedefs(apis);
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the
@@ -385,6 +387,7 @@ impl<'a> BridgeConverter<'a> {
                     analyzed_apis,
                     &parse_observations.namespace_spellings,
                     &mut names,
+                    parse_callback_results,
                 );
                 Self::dump_apis("static data", &analyzed_apis);
                 let analyzed_apis = replace_hopeless_typedef_targets(self.config, analyzed_apis);
@@ -664,6 +667,7 @@ impl<'a> BridgeConverter<'a> {
                     },
                 )
                 .map_err(ConvertError::Cpp)?;
+                let deprecations = find_deprecations(&analyzed_apis, parse_callback_results);
                 let rs = RsCodeGenerator::generate_rs_code(
                     analyzed_apis,
                     unsafe_policy,
@@ -672,6 +676,7 @@ impl<'a> BridgeConverter<'a> {
                     self.config,
                     cpp.as_ref().map(|file_pair| file_pair.header_name.clone()),
                     &RsCodegenInputs {
+                        deprecations: &deprecations,
                         parse_observations: &parse_observations,
                         bridge_type_names: &bridge_type_names,
                         derive_requests: &derive_requests,
@@ -750,6 +755,8 @@ pub struct CppCodegenInputs<'a> {
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.
 pub struct RsCodegenInputs<'a> {
+    /// See [`find_deprecations`].
+    pub(crate) deprecations: &'a Deprecations,
     /// See [`ParseObservations`].
     pub(crate) parse_observations: &'a ParseObservations,
     /// See [`BridgeTypeNames`].
@@ -765,6 +772,64 @@ pub struct RsCodegenInputs<'a> {
     pub(crate) memberless_instantiations: &'a HashMap<QualifiedName, QualifiedName>,
     /// See [`layout_assertions::layout_assertions`].
     pub(crate) layout_assertions: &'a HashMap<QualifiedName, layout_assertions::LayoutAssertion>,
+}
+
+/// The `#[deprecated]` of each declaration bound in `apis` other than a
+/// function, which carries its own, and of each member and enumerator it
+/// declares.
+fn find_deprecations(
+    apis: &ApiVec<FnPhase>,
+    parse_callback_results: &ParseCallbackResults,
+) -> Deprecations {
+    let mut deprecations = Deprecations::default();
+    for api in apis.iter() {
+        let name = api.name();
+        match api {
+            Api::Struct { .. } => {
+                deprecations.add_item(name, &parse_callback_results.type_attributes(name));
+                for (member, facts) in parse_callback_results.data_member_attributes(name) {
+                    deprecations.add_member(name, member, facts);
+                    for bitfield in parse_callback_results
+                        .bitfield_accessors(name)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|bitfield| bitfield.cpp_name == member)
+                    {
+                        deprecations.add_bitfield(
+                            name,
+                            &bitfield.unit_field,
+                            bitfield.offset_into_unit,
+                            bitfield.width,
+                            facts,
+                        );
+                    }
+                }
+            }
+            Api::Enum { .. } => {
+                deprecations.add_item(name, &parse_callback_results.type_attributes(name));
+                for (enumerator, facts) in parse_callback_results.enumerator_attributes(name) {
+                    deprecations.add_member(name, enumerator, facts);
+                }
+            }
+            Api::Typedef { .. } | Api::OpaqueTypedef { .. } | Api::ForwardDeclaration { .. } => {
+                deprecations.add_item(name, &parse_callback_results.type_attributes(name));
+            }
+            Api::Const { member, .. } | Api::Static { member, .. } => {
+                // A static data member's facts are under the name bindgen
+                // generated it as.
+                let generated = member.as_ref().map_or(name, |member| &member.generated);
+                let attributes = parse_callback_results.value_attributes(
+                    generated,
+                    api.name_info()
+                        .cpp_name_if_present()
+                        .map(|cpp_name| cpp_name.for_validation()),
+                );
+                deprecations.add_item(name, &attributes);
+            }
+            _ => {}
+        }
+    }
+    deprecations
 }
 
 /// The C++ name of each item in `apis` which C++ resolves from the global

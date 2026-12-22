@@ -1133,6 +1133,10 @@ impl IncludeCppEngine {
             // called `JSON`.
             #[allow(clippy::should_implement_trait)]
             #[allow(clippy::upper_case_acronyms)]
+            // What the bindings name, deprecated declarations among them, they
+            // name to bind them. Code outside names them through the
+            // definitions, which carry C++'s `#[deprecated]`.
+            #[allow(deprecated)]
             #[doc = "Generated using autocxx - do not edit directly"]
             #[doc = "@generated"]
             mod #mod_name {

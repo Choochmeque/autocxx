@@ -16,7 +16,7 @@
 use crate::builder_modifiers::make_cpp17_adder;
 use crate::code_checkers::make_string_finder;
 use autocxx_integration_tests::{
-    directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error_ex,
+    directives_from_lists, do_run_test, run_test, run_test_ex, run_test_expect_fail_with_error_ex,
 };
 use indoc::indoc;
 use quote::quote;
@@ -597,6 +597,50 @@ fn test_unavailable_declarations_under_generate_all() {
     );
 }
 
+/// Variables reached through accessors rather than a symbol, each marked
+/// `unavailable`: a `thread_local` one, a `thread_local` static member and a
+/// constant with internal linkage computed at run time. Each is left out with
+/// a note, and a constant beside them binds. Only clang knows the attribute
+/// everywhere, so the others build the plain declarations.
+#[test]
+fn test_unavailable_variables_reached_through_accessors_are_left_out() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t uv_compute() { return 7; }
+        #if defined(__clang__)
+        extern thread_local int32_t uv_tl __attribute__((unavailable(\"old per-thread\")));
+        struct uv_S {
+            static thread_local int32_t m __attribute__((unavailable(\"old member per-thread\")));
+        };
+        static const int32_t uv_COMPUTED __attribute__((unavailable(\"old file copy\"))) = uv_compute();
+        #else
+        extern thread_local int32_t uv_tl;
+        struct uv_S {
+            static thread_local int32_t m;
+        };
+        static const int32_t uv_COMPUTED = uv_compute();
+        #endif
+        static const int32_t uv_KEPT = uv_compute() + 1;
+    "};
+    let cxx = indoc! {"
+        thread_local int32_t uv_tl = 1;
+        thread_local int32_t uv_S::m = 2;
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! { assert_eq!(ffi::uv_KEPT(), 8); },
+        quote! { generate_all!() },
+        None,
+        Some(make_string_finder(vec![
+            "marks it `unavailable` (\\\"old per-thread\\\")".to_string(),
+            "marks it `unavailable` (\\\"old member per-thread\\\")".to_string(),
+            "marks it `unavailable` (\\\"old file copy\\\")".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// A class marked `unavailable` named by a directive is refused. C++ lets
 /// nothing but another unavailable declaration name it, so nothing else can
 /// depend on it.
@@ -647,4 +691,586 @@ fn test_unavailable_for_the_target_platform() {
         )
     };
     run_test_ex("", hdr, rs, quote! { generate_all!() }, None, checker, None);
+}
+
+/// One declaration of every kind autocxx binds, each `[[deprecated]]` with a
+/// message of its own: a by-value class with a deprecated member, a class
+/// held by pointer with one, an enum, an enumerator, a constant, an alias, a
+/// variable, a class deprecated on a redeclaration only, and a namespace,
+/// which deprecates what it declares in each of its openings. C++17, for the
+/// attributes on an enumerator and on a namespace. The header names none of
+/// them, as naming one is a warning in C++ too.
+const DEPRECATED_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct [[deprecated(\"old pod\")]] dp_Pod { uint32_t v; };
+    class [[deprecated(\"old class\")]] dp_Cls {
+    public:
+        uint32_t get() const { return 3; }
+    };
+    struct dp_Mem { uint32_t a; [[deprecated(\"old member\")]] uint32_t b; };
+    class dp_MemN {
+    public:
+        uint32_t a = 1;
+        [[deprecated(\"old member of a class\")]] uint32_t b = 2;
+        uint32_t sum() const { return a + 1; }
+        ~dp_MemN() {}
+    };
+    enum class [[deprecated(\"old enum\")]] dp_E { one, two };
+    enum dp_F { dp_ok, dp_old [[deprecated(\"old enumerator\")]] };
+    [[deprecated(\"old constant\")]] constexpr uint32_t dp_K = 5;
+    using dp_Al [[deprecated(\"old alias\")]] = uint32_t;
+    [[deprecated(\"old variable\")]] extern uint32_t dp_var;
+    struct dp_Re;
+    struct [[deprecated(\"old redeclaration\")]] dp_Re;
+    struct dp_Re { uint32_t v; };
+    namespace [[deprecated(\"old namespace\")]] dp_ns {
+        inline uint32_t dp_f() { return 4; }
+    }
+    namespace dp_ns {
+        struct dp_S { uint32_t v; };
+        class dp_NsCls {
+        public:
+            uint32_t m() const { return 5; }
+        };
+    }
+    enum dp_Kw { dp_kw_ok, type [[deprecated(\"old keyword\")]] };
+    enum class dp_G { a, b };
+    using dp_OldE [[deprecated(\"old enum alias\")]] = dp_G;
+    [[deprecated]] uint32_t dp_twice();
+    [[deprecated(\"second says why\")]] inline uint32_t dp_twice() { return 1; }
+"};
+
+const DEPRECATED_CXX: &str = "uint32_t dp_var = 7;\n";
+
+/// What every test of [`DEPRECATED_HDR`] binds, by value where C++ allows.
+fn deprecated_directives() -> proc_macro2::TokenStream {
+    directives_from_lists(
+        &[
+            "dp_Cls",
+            "dp_MemN",
+            "dp_E",
+            "dp_F",
+            "dp_K",
+            "dp_Al",
+            "dp_var",
+            "dp_ns::dp_f",
+            "dp_ns::dp_NsCls",
+            "dp_Kw",
+            "dp_G",
+            "dp_OldE",
+            "dp_twice",
+        ],
+        &["dp_Pod", "dp_Mem", "dp_Re", "dp_ns::dp_S"],
+        None,
+    )
+}
+
+/// Each deprecated declaration warns the Rust which names it, with C++'s
+/// message.
+#[test]
+fn test_deprecated_declarations_warn_their_rust_users() {
+    let rs = quote! {
+        #[deny(deprecated)]
+        fn names_them() {
+            let _ = ffi::dp_Pod { v: 1 };
+            let _ = ffi::dp_Cls::new().within_unique_ptr();
+            let m = ffi::dp_Mem { a: 1, b: 2 };
+            let _ = m.b;
+            let n = ffi::dp_MemN::new().within_unique_ptr();
+            let _ = n.b();
+            let _ = ffi::dp_E::one;
+            let _ = ffi::dp_F::dp_old;
+            let _ = ffi::dp_K;
+            let _: ffi::dp_Al = 1;
+            let _ = unsafe { ffi::dp_var };
+            let _ = ffi::dp_Re { v: 1 };
+            let _ = ffi::dp_ns::dp_f();
+            let _ = ffi::dp_ns::dp_S { v: 1 };
+            let c = ffi::dp_ns::dp_NsCls::new().within_unique_ptr();
+            let _ = c.m();
+            let _ = ffi::dp_Kw::type_;
+            let _: ffi::dp_OldE = ffi::dp_G::a;
+            let _ = ffi::dp_twice();
+        }
+        names_them();
+    };
+    let err = do_run_test(
+        DEPRECATED_CXX,
+        DEPRECATED_HDR,
+        rs,
+        deprecated_directives(),
+        make_cpp17_adder(),
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("naming a deprecated declaration should be an error under deny(deprecated)");
+    let reported = format!("{err:?}");
+    // Nothing but the lint fails the build.
+    assert!(!reported.contains("error[E"), "{reported}");
+    for expected in [
+        "dp_Pod`: old pod",
+        "dp_Cls`: old class",
+        "dp_Mem::b`: old member",
+        "`: old member of a class",
+        "dp_E`: old enum",
+        "dp_old`: old enumerator",
+        "dp_K`: old constant",
+        "dp_Al`: old alias",
+        "dp_var`: old variable",
+        "dp_Re`: old redeclaration",
+        "dp_f`: old namespace",
+        "dp_S`: old namespace",
+        "m`: old namespace",
+        "type_`: old keyword",
+        "dp_OldE`: old enum alias",
+        "dp_twice`: second says why",
+    ] {
+        assert!(reported.contains(expected), "no `{expected}` in {reported}");
+    }
+}
+
+/// The same declarations bound and used where the Rust allows it: the
+/// generated code itself names each of them without tripping
+/// `#![deny(deprecated)]`, and each works.
+#[test]
+fn test_deprecated_declarations_bind_and_work() {
+    let rs = quote! {
+        #[allow(deprecated)]
+        fn uses_them() {
+            assert_eq!(ffi::dp_Pod { v: 1 }.v, 1);
+            assert_eq!(ffi::dp_Cls::new().within_unique_ptr().get(), 3);
+            assert_eq!(ffi::dp_Mem { a: 1, b: 2 }.b, 2);
+            let n = ffi::dp_MemN::new().within_unique_ptr();
+            assert_eq!(n.b(), 2);
+            assert_eq!(n.sum(), 2);
+            assert!(ffi::dp_E::one != ffi::dp_E::two);
+            assert!(ffi::dp_F::dp_ok != ffi::dp_F::dp_old);
+            assert_eq!(ffi::dp_K, 5);
+            let al: ffi::dp_Al = 6;
+            assert_eq!(al, 6);
+            assert_eq!(unsafe { ffi::dp_var }, 7);
+            assert_eq!(ffi::dp_Re { v: 8 }.v, 8);
+            assert_eq!(ffi::dp_ns::dp_f(), 4);
+            assert_eq!(ffi::dp_ns::dp_S { v: 9 }.v, 9);
+            assert_eq!(ffi::dp_ns::dp_NsCls::new().within_unique_ptr().m(), 5);
+            assert!(ffi::dp_Kw::type_ != ffi::dp_Kw::dp_kw_ok);
+            let e: ffi::dp_OldE = ffi::dp_G::b;
+            assert!(e == ffi::dp_G::b);
+            assert_eq!(ffi::dp_twice(), 1);
+        }
+        uses_them();
+    };
+    do_run_test(
+        DEPRECATED_CXX,
+        DEPRECATED_HDR,
+        rs,
+        deprecated_directives(),
+        make_cpp17_adder(),
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(deprecated)]
+        }),
+    )
+    .expect("the bindings should build without tripping their own deprecation");
+}
+
+/// The same under `generate_all!`, which binds every declaration the header
+/// makes, each deprecated one included.
+#[test]
+fn test_deprecated_declarations_under_generate_all() {
+    let rs = quote! {
+        #[allow(deprecated)]
+        fn uses_them() {
+            assert_eq!(ffi::dp_ns::dp_f(), 4);
+            assert_eq!(ffi::dp_K, 5);
+        }
+        uses_them();
+    };
+    do_run_test(
+        DEPRECATED_CXX,
+        DEPRECATED_HDR,
+        rs,
+        quote! { generate_all!() },
+        make_cpp17_adder(),
+        Some(make_string_finder(
+            ["old pod", "old class", "old enum", "old namespace"]
+                .map(str::to_string)
+                .to_vec(),
+        )),
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(deprecated)]
+        }),
+    )
+    .expect("the bindings should build without tripping their own deprecation");
+}
+
+/// The declarations autocxx reaches Rust through a binding of its own making
+/// rather than bindgen's, each `[[deprecated]]`: a constant and a variable
+/// which are static members, a variable of a class type, a bitfield, a class
+/// held only by pointer for being abstract, and an alias of a template
+/// instantiation, and the second of two one-bit bitfields. Beside them,
+/// neither deprecated, the first of those bits, a bitfield whose setter is
+/// named like a deprecated field and an enumerator named like a deprecated one
+/// with `_` appended.
+const DEPRECATED_SHAPES_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct dp_Statics {
+        [[deprecated(\"old member constant\")]] static constexpr uint32_t k = 6;
+        [[deprecated(\"old member variable\")]] static uint32_t v;
+    };
+    class dp_Big {
+    public:
+        uint32_t get() const { return 8; }
+        ~dp_Big() {}
+    };
+    [[deprecated(\"old class variable\")]] extern dp_Big dp_big;
+    struct dp_Bits { uint32_t a : 3; [[deprecated(\"old bitfield\")]] uint32_t b : 5; };
+    struct dp_Pair { uint32_t a : 1; [[deprecated(\"old second bit\")]] uint32_t b : 1; };
+    class [[deprecated(\"old abstract\")]] dp_Abs {
+    public:
+        virtual uint32_t f() const = 0;
+        virtual ~dp_Abs() {}
+    };
+    template <typename T> struct dp_Box { T v; };
+    using dp_BoxU [[deprecated(\"old instantiation\")]] = dp_Box<uint32_t>;
+    struct dp_Flags { uint32_t flag : 1; [[deprecated(\"old field\")]] uint32_t set_flag; };
+    enum dp_Tr { dp_tr [[deprecated(\"old trailing\")]], dp_tr_ };
+"};
+
+/// GCC warns where a deprecated variable of class type is defined, and MSVC
+/// may wherever one is.
+const DEPRECATED_SHAPES_CXX: &str = indoc! {"
+    uint32_t dp_Statics::v = 7;
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored \"-Wdeprecated-declarations\"
+    #elif defined(_MSC_VER)
+    #pragma warning(push)
+    #pragma warning(disable : 4996)
+    #endif
+    dp_Big dp_big;
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic pop
+    #elif defined(_MSC_VER)
+    #pragma warning(pop)
+    #endif
+"};
+
+fn deprecated_shapes_directives() -> proc_macro2::TokenStream {
+    directives_from_lists(
+        &[
+            "dp_Statics",
+            "dp_Big",
+            "dp_big",
+            "dp_Abs",
+            "dp_BoxU",
+            "dp_Tr",
+        ],
+        &["dp_Bits", "dp_Pair", "dp_Flags"],
+        None,
+    )
+}
+
+/// Each binds and works where the Rust allows it, and the generated code
+/// names each without tripping `#![deny(deprecated)]`.
+#[test]
+fn test_deprecated_declarations_bound_through_autocxx_work() {
+    let rs = quote! {
+        #[allow(deprecated)]
+        fn uses_them() {
+            assert_eq!(ffi::dp_Statics::k, 6);
+            assert_eq!(unsafe { ffi::dp_Statics::v() }, 7);
+            assert_eq!(unsafe { (*ffi::dp_big().get()).get() }, 8);
+            let mut bits = ffi::dp_Bits::default();
+            bits.set_b(4);
+            assert_eq!(bits.b(), 4);
+            let _: Option<&ffi::dp_Abs> = None;
+            let _: Option<&ffi::dp_BoxU> = None;
+        }
+        uses_them();
+        // Named like deprecated members, and not deprecated themselves.
+        let mut flags = ffi::dp_Flags::default();
+        flags.set_flag(1);
+        assert_eq!(flags.flag(), 1);
+        let _ = ffi::dp_Tr::dp_tr_;
+        // Beside a deprecated bitfield of the same width and unit.
+        let mut pair = ffi::dp_Pair::default();
+        pair.set_a(1);
+        assert_eq!(pair.a(), 1);
+        unsafe { ffi::dp_Pair::set_a_raw(&mut pair, 0) };
+        assert_eq!(unsafe { ffi::dp_Pair::a_raw(&pair) }, 0);
+    };
+    do_run_test(
+        DEPRECATED_SHAPES_CXX,
+        DEPRECATED_SHAPES_HDR,
+        rs,
+        deprecated_shapes_directives(),
+        make_cpp17_adder(),
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(deprecated)]
+        }),
+    )
+    .expect("the bindings should build without tripping their own deprecation");
+}
+
+/// Each warns the Rust which names it.
+#[test]
+fn test_deprecated_declarations_bound_through_autocxx_warn() {
+    let cxx = DEPRECATED_SHAPES_CXX;
+    let rs = quote! {
+        #[deny(deprecated)]
+        fn names_them() {
+            let _ = ffi::dp_Statics::k;
+            let _ = unsafe { ffi::dp_Statics::v() };
+            let _ = ffi::dp_big();
+            let mut bits = ffi::dp_Bits::default();
+            let _ = bits.b();
+            let _ = unsafe { ffi::dp_Bits::b_raw(&bits) };
+            unsafe { ffi::dp_Bits::set_b_raw(&mut bits, 1) };
+            let mut pair = ffi::dp_Pair::default();
+            pair.set_b(1);
+            let _: Option<&ffi::dp_Abs> = None;
+            let _: Option<&ffi::dp_BoxU> = None;
+        }
+        names_them();
+    };
+    let err = do_run_test(
+        cxx,
+        DEPRECATED_SHAPES_HDR,
+        rs,
+        deprecated_shapes_directives(),
+        make_cpp17_adder(),
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("naming a deprecated declaration should be an error under deny(deprecated)");
+    let reported = format!("{err:?}");
+    // Nothing but the lint fails the build.
+    assert!(!reported.contains("error[E"), "{reported}");
+    for expected in [
+        "k`: old member constant",
+        "`: old member variable",
+        "dp_big`: old class variable",
+        "b`: old bitfield",
+        "b_raw`: old bitfield",
+        "set_b_raw`: old bitfield",
+        "set_b`: old second bit",
+        "dp_Abs`: old abstract",
+        "dp_BoxU`: old instantiation",
+    ] {
+        assert!(reported.contains(expected), "no `{expected}` in {reported}");
+    }
+}
+
+/// Variables reached through accessors rather than a symbol, each
+/// `[[deprecated]]`: a `thread_local` one, a `thread_local` static member and
+/// a constant with internal linkage computed at run time.
+const DEPRECATED_REACHED_HDR: &str = indoc! {"
+    #include <cstdint>
+    inline int32_t dv_compute() { return 7; }
+    [[deprecated(\"old per-thread\")]] extern thread_local int32_t dv_tl;
+    struct dv_S {
+        [[deprecated(\"old member per-thread\")]] static thread_local int32_t m;
+    };
+    [[deprecated(\"old file copy\")]] static const int32_t dv_COMPUTED = dv_compute();
+"};
+
+const DEPRECATED_REACHED_CXX: &str = indoc! {"
+    thread_local int32_t dv_tl = 1;
+    thread_local int32_t dv_S::m = 2;
+"};
+
+/// Each accessor works, and the generated code names each without tripping
+/// `#![deny(deprecated)]`.
+#[test]
+fn test_deprecated_variables_reached_through_accessors_work() {
+    let rs = quote! {
+        #[allow(deprecated)]
+        fn uses_them() {
+            assert_eq!(unsafe { *ffi::dv_tl() }, 1);
+            assert_eq!(unsafe { *ffi::dv_S::m() }, 2);
+            assert_eq!(ffi::dv_COMPUTED(), 7);
+        }
+        uses_them();
+    };
+    do_run_test(
+        DEPRECATED_REACHED_CXX,
+        DEPRECATED_REACHED_HDR,
+        rs,
+        quote! {
+            generate!("dv_tl")
+            generate!("dv_S")
+            generate!("dv_COMPUTED")
+        },
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(deprecated)]
+        }),
+    )
+    .expect("the bindings should build without tripping their own deprecation");
+}
+
+/// Each accessor warns the Rust which calls it.
+#[test]
+fn test_deprecated_variables_reached_through_accessors_warn() {
+    let rs = quote! {
+        #[deny(deprecated)]
+        fn names_them() {
+            let _ = ffi::dv_tl();
+            let _ = ffi::dv_S::m();
+            let _ = ffi::dv_COMPUTED();
+        }
+        names_them();
+    };
+    let err = do_run_test(
+        DEPRECATED_REACHED_CXX,
+        DEPRECATED_REACHED_HDR,
+        rs,
+        quote! {
+            generate!("dv_tl")
+            generate!("dv_S")
+            generate!("dv_COMPUTED")
+        },
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("calling a deprecated accessor should be an error under deny(deprecated)");
+    let reported = format!("{err:?}");
+    assert!(!reported.contains("error[E"), "{reported}");
+    for expected in [
+        "dv_tl`: old per-thread",
+        "m`: old member per-thread",
+        "dv_COMPUTED`: old file copy",
+    ] {
+        assert!(reported.contains(expected), "no `{expected}` in {reported}");
+    }
+}
+
+/// A constant `type` C++ marks unavailable beside one it spells `type_`, both
+/// of which bindgen generates as `type_`: the one spelled `type_` binds and
+/// `type` is left out with a note, as their C++ names tell them apart.
+#[test]
+fn test_unavailable_keyword_constant_beside_its_escape() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #if defined(__clang__)
+        constexpr int32_t type __attribute__((unavailable(\"old keyword\"))) = 1;
+        #else
+        constexpr int32_t type = 1;
+        #endif
+        constexpr int32_t type_ = 2;
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! { assert_eq!(ffi::type_, 2); },
+        quote! { generate_all!() },
+        None,
+        Some(make_string_finder(vec![
+            "marks it `unavailable` (\\\"old keyword\\\")".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// Variables `type` and `type_`, only `type` deprecated, both of which bindgen
+/// generates as `type_`: the deprecation goes with `type`, numbered `type_1`,
+/// and not with `type_`, as their C++ names tell them apart.
+#[test]
+fn test_deprecated_keyword_variable_beside_its_escape() {
+    let cxx = indoc! {"
+        #include <cstdint>
+        int32_t type = 1;
+        int32_t type_ = 2;
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        [[deprecated(\"old keyword variable\")]] extern int32_t type;
+        extern int32_t type_;
+    "};
+    let err = do_run_test(
+        cxx,
+        hdr,
+        quote! {
+            #[deny(deprecated)]
+            fn names_them() {
+                let _ = unsafe { ffi::type_ };
+                let _ = unsafe { ffi::type_1 };
+            }
+            names_them();
+        },
+        quote! {
+            generate!("type")
+            generate!("type_")
+        },
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("naming the deprecated variable should be an error under deny(deprecated)");
+    let reported = format!("{err:?}");
+    assert!(!reported.contains("error[E"), "{reported}");
+    assert!(
+        reported.contains("type_1`: old keyword variable"),
+        "{reported}"
+    );
+    assert!(
+        !reported.contains("type_`: old keyword variable"),
+        "{reported}"
+    );
+}
+
+/// A constant marked `unavailable` is left out with a note, as a variable is:
+/// its value is Rust's own once bound, so nothing else would stop Rust using
+/// what C++ forbids naming.
+#[test]
+fn test_unavailable_constant_is_left_out() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #if defined(__clang__)
+        constexpr uint32_t ua_K __attribute__((unavailable(\"old constant\"))) = 5;
+        struct ua_S {
+            static constexpr uint32_t k __attribute__((unavailable(\"old member constant\"))) = 6;
+        };
+        #else
+        constexpr uint32_t ua_K = 5;
+        struct ua_S {
+            static constexpr uint32_t k = 6;
+        };
+        #endif
+        constexpr uint32_t ua_kept = 7;
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::ua_kept, 7);
+        },
+        quote! { generate_all!() },
+        None,
+        Some(make_string_finder(vec![
+            "marks it `unavailable` (\\\"old constant\\\")".to_string(),
+            "marks it `unavailable` (\\\"old member constant\\\")".to_string(),
+        ])),
+        None,
+    );
 }

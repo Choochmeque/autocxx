@@ -1,0 +1,50 @@
+Subject: Give a declaration the availability of the namespaces enclosing it
+
+`namespace [[deprecated("...")]] ns` deprecates every name declared in
+`ns`, in any of its openings, yet clang reports the availability on the
+namespace alone: a function or class declared there reads as available.
+`ParseCallbacks::denote_attributes` now reports the strongest availability
+among the declaration's own and that of each namespace enclosing it, with
+that namespace's message where it is the stronger.
+
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -2609,8 +2609,9 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+ 
+     /// What C++ wrote on the entity `cursor` declares, over every
+     /// declaration of it in the translation unit and, for a member of a
+-    /// template specialization, over the template's member too. `None` where
+-    /// nothing was written.
++    /// template specialization, over the template's member too, with the
++    /// availability of each namespace enclosing it. `None` where nothing was
++    /// written.
+     pub(crate) fn attribute_facts(
+         &self,
+         cursor: &Cursor,
+@@ -2626,6 +2627,26 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+                 facts.merge(found);
+             }
+         }
++        // A namespace's availability is that of every name declared in it,
++        // in any of its openings, members of classes and enums declared there
++        // too.
++        let mut scope = cursor.fallible_semantic_parent();
++        while let Some(parent) =
++            scope.filter(|parent| parent.kind() != clang_sys::CXCursor_TranslationUnit)
++        {
++            if let Some(found) = (parent.kind() ==
++                clang_sys::CXCursor_Namespace)
++                .then(|| parent.usr())
++                .flatten()
++                .and_then(|usr| index.get(&usr))
++            {
++                facts.merge(&AttributeFacts {
++                    availability: found.availability.clone(),
++                    attributes: Vec::new(),
++                });
++            }
++            scope = parent.fallible_semantic_parent();
++        }
+         (!facts.is_empty()).then_some(facts)
+     }
+ 

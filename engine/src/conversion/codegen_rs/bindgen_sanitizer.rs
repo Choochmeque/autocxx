@@ -232,11 +232,12 @@ use indexmap::set::IndexSet as HashSet;
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::{
-    parse_quote, Attribute, BinOp, Block, Expr, FnArg, GenericArgument, GenericParam, Ident,
-    ImplItem, ImplItemFn, Item, ItemMod, Local, Pat, Path, PathArguments, ReturnType, Signature,
-    Stmt, Type, TypeParamBound, UseTree,
+    parse_quote, Attribute, BinOp, Block, Expr, FnArg, ForeignItem, GenericArgument, GenericParam,
+    Ident, ImplItem, ImplItemFn, Item, ItemMod, Local, Pat, Path, PathArguments, ReturnType,
+    Signature, Stmt, Type, TypeParamBound, UseTree,
 };
 
+use crate::attributes::{DeprecatedBitfield, Deprecations};
 use crate::conversion::derives::DeriveRequests;
 use crate::types::{make_ident, Namespace, QualifiedName};
 
@@ -428,6 +429,27 @@ fn alias_of(item_use: &syn::ItemUse) -> Option<&Ident> {
         return None;
     };
     Some(&rename.rename)
+}
+
+/// `pub use a::b as C;` as `pub type C = a::b;`, carrying `attribute`.
+fn use_as_type_alias(item_use: &syn::ItemUse, attribute: &Attribute) -> Option<syn::ItemType> {
+    let mut segments: Vec<&Ident> = Vec::new();
+    let mut tree = &item_use.tree;
+    while let UseTree::Path(path) = tree {
+        segments.push(&path.ident);
+        tree = &path.tree;
+    }
+    let UseTree::Rename(rename) = tree else {
+        return None;
+    };
+    let target = &rename.ident;
+    let alias = &rename.rename;
+    let attrs = &item_use.attrs;
+    Some(parse_quote! {
+        #(#attrs)*
+        #attribute
+        pub type #alias = #(#segments::)* #target;
+    })
 }
 
 /// Notes what the items of extern blocks name: a kept static's type may name
@@ -1918,6 +1940,272 @@ fn add_derives_to_attrs(attrs: &mut Vec<Attribute>, wanted: &[Path]) {
         return;
     }
     attrs.push(parse_quote! { #[derive(#(#to_add),*)] });
+}
+
+/// Put the `#[deprecated]` of each deprecated declaration onto bindgen's
+/// definition of it: a POD struct, an enum, an alias, a constant or a variable
+/// is what `ffi::Thing` resolves to through autocxx's `use` of it, and a
+/// field, an enumerator or a bitfield's accessors are named through it.
+pub(super) fn add_deprecations(bindgen_mod: &mut ItemMod, deprecations: &Deprecations) {
+    if deprecations.is_empty() {
+        return;
+    }
+    let Some((_, items)) = &mut bindgen_mod.content else {
+        return;
+    };
+    for item in items {
+        // With namespaces enabled bindgen puts everything in a mod called
+        // `root`, which is the C++ global namespace.
+        if let Item::Mod(root_mod) = item {
+            if root_mod.ident == "root" {
+                deprecate_in_mod(root_mod, &Namespace::new(), deprecations);
+            }
+        }
+    }
+}
+
+fn deprecate_in_mod(item_mod: &mut ItemMod, ns: &Namespace, deprecations: &Deprecations) {
+    let Some((_, items)) = &mut item_mod.content else {
+        return;
+    };
+    let name = |ident: &Ident| QualifiedName::new(ns, make_ident(ident.to_string()));
+    for item in items {
+        match item {
+            Item::Mod(m) => {
+                let child_ns = ns.push(m.ident.to_string());
+                deprecate_in_mod(m, &child_ns, deprecations);
+            }
+            Item::Struct(s) => {
+                let owner = name(&s.ident);
+                deprecate(&mut s.attrs, deprecations.item(&owner));
+                for field in &mut s.fields {
+                    if let Some(ident) = &field.ident {
+                        let member = member_deprecation(deprecations, &owner, &ident.to_string());
+                        deprecate(&mut field.attrs, member);
+                    }
+                }
+            }
+            Item::Union(u) => {
+                let owner = name(&u.ident);
+                deprecate(&mut u.attrs, deprecations.item(&owner));
+                for field in &mut u.fields.named {
+                    if let Some(ident) = &field.ident {
+                        let member = member_deprecation(deprecations, &owner, &ident.to_string());
+                        deprecate(&mut field.attrs, member);
+                    }
+                }
+            }
+            Item::Enum(e) => {
+                let owner = name(&e.ident);
+                deprecate(&mut e.attrs, deprecations.item(&owner));
+                for variant in &mut e.variants {
+                    let member =
+                        member_deprecation(deprecations, &owner, &variant.ident.to_string());
+                    deprecate(&mut variant.attrs, member);
+                }
+            }
+            Item::Type(t) => deprecate(&mut t.attrs, deprecations.item(&name(&t.ident))),
+            // An alias of an enum, which bindgen writes as a `use`, where
+            // `#[deprecated]` has no effect: an alias of the same type does.
+            Item::Use(u) => {
+                let Some(deprecation) =
+                    alias_of(u).and_then(|alias| deprecations.item(&name(alias)))
+                else {
+                    continue;
+                };
+                if let Some(alias) = use_as_type_alias(u, deprecation) {
+                    *item = Item::Type(alias);
+                }
+            }
+            Item::Const(c) => deprecate(&mut c.attrs, deprecations.item(&name(&c.ident))),
+            Item::ForeignMod(foreign) => {
+                for foreign_item in &mut foreign.items {
+                    if let ForeignItem::Static(s) = foreign_item {
+                        deprecate(&mut s.attrs, deprecations.item(&name(&s.ident)));
+                    }
+                }
+            }
+            Item::Impl(_) => {
+                let Some(owner) = impl_self_type_name(item) else {
+                    continue;
+                };
+                let owner = QualifiedName::new(ns, make_ident(owner));
+                let Item::Impl(block) = item else {
+                    continue;
+                };
+                for impl_item in &mut block.items {
+                    match impl_item {
+                        // An enumerator of a newtype enum.
+                        ImplItem::Const(c) => {
+                            let member =
+                                member_deprecation(deprecations, &owner, &c.ident.to_string());
+                            deprecate(&mut c.attrs, member);
+                        }
+                        ImplItem::Fn(f) => {
+                            let bitfield = bitfield_accessed(f, deprecations.bitfields(&owner));
+                            deprecate(&mut f.attrs, bitfield.map(|bitfield| &bitfield.attribute));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The one of `bitfields` which `f` is an accessor of, as bindgen writes
+/// them: a method, or a `_raw` function taking a pointer to the object,
+/// whose body passes the bitfield's offset and width to its allocation
+/// unit's accessor, `self._bitfield_1.get_const::<0usize, 3u8>()` and the
+/// like. A constructor of the units takes no object, and sets every bitfield.
+fn bitfield_accessed<'a>(
+    f: &ImplItemFn,
+    bitfields: &'a [DeprecatedBitfield],
+) -> Option<&'a DeprecatedBitfield> {
+    if bitfields.is_empty() {
+        return None;
+    }
+    let takes_object = f.sig.receiver().is_some()
+        || f.sig.inputs.first().is_some_and(|input| {
+            matches!(input, FnArg::Typed(typed) if matches!(&*typed.ty, Type::Ptr(ptr)
+                if matches!(&*ptr.elem, Type::Path(path) if path.path.is_ident("Self"))))
+        });
+    if !takes_object {
+        return None;
+    }
+    let mut accesses = UnitAccesses::default();
+    syn::visit_mut::VisitMut::visit_block_mut(&mut accesses, &mut f.block.clone());
+    let mut matching = bitfields.iter().filter(|bitfield| {
+        let offset = format!("{}usize", bitfield.offset_into_unit);
+        let width = format!("{}u8", bitfield.width);
+        accesses.0.iter().any(|access| {
+            access.unit.contains(&bitfield.unit_field)
+                && access.offset == offset
+                && access.width == width
+        })
+    });
+    match (matching.next(), matching.next()) {
+        (Some(bitfield), None) => Some(bitfield),
+        _ => None,
+    }
+}
+
+/// The calls of a bitfield allocation unit's `get`, `set`, `raw_get` and
+/// `raw_set`, or their `_const` forms, in a body.
+#[derive(Default)]
+struct UnitAccesses(Vec<UnitAccess>);
+
+struct UnitAccess {
+    /// The identifiers of the expression naming the unit.
+    unit: HashSet<String>,
+    offset: String,
+    width: String,
+}
+
+impl UnitAccesses {
+    /// Record an access whose offset and width are the const arguments of
+    /// `turbofish`, or else the first two of `args`.
+    fn note<'a>(
+        &mut self,
+        unit: &Expr,
+        turbofish: Option<&syn::AngleBracketedGenericArguments>,
+        mut args: impl Iterator<Item = &'a Expr>,
+    ) {
+        fn spelled(arg: &impl ToTokens) -> String {
+            arg.to_token_stream().to_string()
+        }
+        let (offset, width) = turbofish.map_or_else(
+            || (args.next().map(spelled), args.next().map(spelled)),
+            |turbofish| {
+                let mut generics = turbofish.args.iter();
+                (generics.next().map(spelled), generics.next().map(spelled))
+            },
+        );
+        if let (Some(offset), Some(width)) = (offset, width) {
+            let mut leaves = HashSet::new();
+            token_leaves(unit.to_token_stream(), &mut leaves);
+            self.0.push(UnitAccess {
+                unit: leaves,
+                offset,
+                width,
+            });
+        }
+    }
+}
+
+impl syn::visit_mut::VisitMut for UnitAccesses {
+    fn visit_expr_method_call_mut(&mut self, call: &mut syn::ExprMethodCall) {
+        if matches!(
+            call.method.to_string().as_str(),
+            "get" | "set" | "get_const" | "set_const"
+        ) {
+            self.note(&call.receiver, call.turbofish.as_ref(), call.args.iter());
+        }
+        syn::visit_mut::visit_expr_method_call_mut(self, call);
+    }
+
+    fn visit_expr_call_mut(&mut self, call: &mut syn::ExprCall) {
+        if let Expr::Path(path) = &*call.func {
+            if let Some(segment) = path.path.segments.last().filter(|segment| {
+                matches!(
+                    segment.ident.to_string().as_str(),
+                    "raw_get" | "raw_set" | "raw_get_const" | "raw_set_const"
+                )
+            }) {
+                let turbofish = match &segment.arguments {
+                    PathArguments::AngleBracketed(turbofish) => Some(turbofish),
+                    _ => None,
+                };
+                let mut args = call.args.iter();
+                if let Some(unit) = args.next() {
+                    self.note(unit, turbofish, args);
+                }
+            }
+        }
+        syn::visit_mut::visit_expr_call_mut(self, call);
+    }
+}
+
+/// Every identifier and literal in `tokens`, at any depth.
+fn token_leaves(tokens: TokenStream, leaves: &mut HashSet<String>) {
+    for token in tokens {
+        match token {
+            TokenTree::Group(group) => token_leaves(group.stream(), leaves),
+            TokenTree::Ident(ident) => {
+                leaves.insert(ident.to_string());
+            }
+            TokenTree::Literal(literal) => {
+                leaves.insert(literal.to_string());
+            }
+            TokenTree::Punct(_) => {}
+        }
+    }
+}
+
+/// The `#[deprecated]` of the member of `owner` bindgen named `rust_name`:
+/// one named for a Rust keyword has `_` appended.
+fn member_deprecation<'a>(
+    deprecations: &'a Deprecations,
+    owner: &QualifiedName,
+    rust_name: &str,
+) -> Option<&'a Attribute> {
+    deprecations.member(owner, rust_name).or_else(|| {
+        rust_name
+            .strip_suffix('_')
+            .filter(|name| syn::parse_str::<Ident>(name).is_err())
+            .and_then(|name| deprecations.member(owner, name))
+    })
+}
+
+/// Add `deprecation` to `attrs`, unless they already say so: a second
+/// `#[deprecated]` is an error.
+fn deprecate(attrs: &mut Vec<Attribute>, deprecation: Option<&Attribute>) {
+    if let Some(deprecation) = deprecation {
+        if !attrs.iter().any(|attr| attr.path().is_ident("deprecated")) {
+            attrs.push(deprecation.clone());
+        }
+    }
 }
 
 fn final_segment(path: &Path) -> Option<String> {
