@@ -1439,6 +1439,23 @@ using-declarations and over a private base. A using-declaration in a protected
 or private section binds nothing, as the class's own members there get no
 accessors either.
 
+An enumerator a public using-declaration names, `using Base::Red;`, is an
+associated constant of the class, typed by its enumeration, and so is each
+enumerator of the enumeration a public C++20 `using enum Colour;` names:
+
+```rust,ignore
+let c: ffi::Base_Colour = ffi::Derived::Red;
+```
+
+The enumeration is generated with the class. `using enum` finds it as C++ does,
+in the class and its bases and then in the enclosing namespaces, through their
+inline and unnamed namespaces, using-declarations and using-directives. One `Base` keeps
+protected binds too: Rust code uses the constant without naming its type, as
+C++ code outside the class does. An enumerator of an unnamed enumeration is
+bound only as the constant `generate!("Base_Red")` asks for, and a `using enum`
+naming its enumeration through a template specialization binds nothing; each
+leaves a note.
+
 A public using-declaration which binds nothing on the class leaves a note in its
 place, a method named after what it names: one naming a member function
 template, a bitfield or a member of a class template's instantiation.

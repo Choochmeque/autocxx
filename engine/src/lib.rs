@@ -825,7 +825,11 @@ impl IncludeCppEngine {
             // A member type its own class keeps from outside code, made public
             // by a using-declaration, is spelled through the class which
             // exposes it, the only name generated C++ may use.
-            .expose_member_types_through_using(true);
+            .expose_member_types_through_using(true)
+            // The enumerators a class's using-declaration or
+            // using-enum-declaration makes its members, as associated
+            // constants of the class.
+            .report_enumerators_through_using(true);
 
         // 3. Passes allowlist and other options to the bindgen::Builder equivalent
         //    to --output-style=cxx --allowlist=<as passed in>

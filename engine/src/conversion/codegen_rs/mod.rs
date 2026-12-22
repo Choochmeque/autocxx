@@ -86,6 +86,7 @@ use super::{
     convert_error::ErrorContextType,
     derives::DeriveRequests,
     doc_attr::get_doc_attrs,
+    parse::unescaped_keyword,
 };
 use super::{
     api::{ApiName, Provenance, RustSubclassFnDetails, SuperclassMethod, TraitImplSignature},
@@ -4859,8 +4860,19 @@ impl<'a> RsCodeGenerator<'a> {
             .filter(|(_, result)| !result.output_mod_items.is_empty())
             .map(|(name, _)| name)
             .collect();
-        self.using_reexports
+        let (constants, reexports): (Vec<&UsingReExport>, Vec<&UsingReExport>) = self
+            .using_reexports
             .iter()
+            .partition(|reexport| reexport.class.is_some());
+        let constants = constants.into_iter().filter_map(|constant| {
+            let class = constant.class.as_ref()?;
+            let enumerator = constant.enumerator.as_ref()?;
+            emitted
+                .contains(class)
+                .then(|| self.generate_class_enumerator(class, constant, enumerator))
+        });
+        reexports
+            .into_iter()
             .filter(|reexport| {
                 reexported.contains(&reexport.target)
                     && ((reexport.kind != NameKind::Type && reexport.enumerator.is_none())
@@ -4915,7 +4927,46 @@ impl<'a> RsCodeGenerator<'a> {
                     },
                 )
             })
+            .chain(constants)
             .collect()
+    }
+
+    /// The associated constant of `class` for the enumerator a declaration
+    /// written in it brings in, typed by its enumeration as bindgen generated
+    /// it, which code outside the class may be unable to name, as in C++.
+    fn generate_class_enumerator(
+        &self,
+        class: &QualifiedName,
+        constant: &UsingReExport,
+        enumerator: &str,
+    ) -> (QualifiedName, RsCodegenResult) {
+        let ty: Vec<_> = find_output_mod_root(&constant.namespace)
+            .chain(constant.target.get_bindgen_path_idents())
+            .collect();
+        let name = make_ident(&constant.name);
+        let cpp_enumerator =
+            unescaped_keyword(enumerator).unwrap_or_else(|| enumerator.to_string());
+        let doc = format!(
+            "The enumerator `{}::{cpp_enumerator}`, of `{}`, which a `using` written in the class \
+             makes its member.",
+            self.original_name_map.cpp_name(class).written(),
+            self.original_name_map.cpp_name(&constant.target).written(),
+        );
+        let enumerator = make_ident(enumerator);
+        let class_ident = class.get_final_ident();
+        (
+            QualifiedName::new(&constant.namespace, name.clone()),
+            RsCodegenResult {
+                impl_entry: Some(Box::new(ImplBlockDetails {
+                    item: parse_quote! {
+                        #[doc = #doc]
+                        pub const #name: #(#ty)::* = #(#ty)::*::#enumerator;
+                    },
+                    ty: parse_quote! { #class_ident },
+                })),
+                ..Default::default()
+            },
+        )
     }
 
     fn generate_bindgen_use_stmt(name: &QualifiedName) -> Item {

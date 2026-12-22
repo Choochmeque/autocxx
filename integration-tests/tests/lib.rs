@@ -37,6 +37,7 @@ mod template_positions_test;
 mod thread_local_test;
 mod using_chains_test;
 mod using_declared_data_members_test;
+mod using_declared_enumerators_test;
 mod using_declared_members_test;
 mod using_declared_static_functions_test;
 mod using_forms_test;

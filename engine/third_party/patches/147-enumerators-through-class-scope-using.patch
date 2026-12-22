@@ -1,0 +1,851 @@
+Subject: Report the enumerators class-scope usings bring in
+
+A using-declaration written in a class may name an enumerator, and C++20's
+using-enum-declaration brings every enumerator of an enumeration in:
+
+    struct B { enum Kind { KA, KB }; };
+    enum class Top { T1, T2 };
+    struct D : B { using B::KA; using enum Top; };
+
+`D::KA`, `D::T1` and `D::T2` are then names any code may use. bindgen
+generates nothing for either declaration, and a using-enum-declaration
+written in a class reaches the parse of the class's members as an
+enumeration declaration of the name it writes or as an unexposed one.
+
+`--report-enumerators-through-using` reports each such declaration through
+`ParseCallbacks::denote_enumerators_through_using`, with the enumeration, the
+enumerator a using-declaration names, what a using-enum-declaration writes
+and the access the declaration was written with. A using-declaration's
+enumerator is the declaration its `CXCursor_OverloadedDeclRef` child
+reports. libclang gives a using-enum-declaration no reference to its
+enumeration, so the name written is looked up as C++ looks up a type name in
+the class: in the class and its bases, where a member a class derived from
+another base's declaring class declares hides that base's, then in each
+enclosing scope outwards. A namespace is searched through each of its
+declarations written before the using-enum-declaration, its inline and
+unnamed namespaces and the declarations its using-declarations name, and
+what a using-directive nominates is searched in the nearest namespace
+enclosing both, or after the namespace's own members in qualified lookup. A
+typedef or an alias stands for the type it denotes. A qualifier naming a
+template specialization is not followed, and a declaration whose name
+lookup finds no enumeration is reported without one.
+
+The enumeration of a declaration written in a public section is traced from
+the class as an inner type is, so that allowlisting the class generates it.
+
+With the option off nothing changes.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 60ce471..611c8bf 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -462,6 +462,21 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report the enumerators a using-declaration or a using-enum-declaration
++    /// written in a class brings into it, with
++    /// [`crate::Builder::report_enumerators_through_using`]: `using B::E1;`
++    /// makes the enumerator `D::E1`, and `using enum E;` makes each
++    /// enumerator of `E` one of `D`'s.
++    ///
++    /// Called once for each such declaration of a class codegen writes out,
++    /// in declaration order.
++    fn denote_enumerators_through_using(
++        &self,
++        _class: DiscoveredItemId,
++        _using: EnumeratorsThroughUsingInfo<'_>,
++    ) {
++    }
++
+     /// Report what C++ wrote on a declaration: whether it is deprecated or
+     /// unavailable, and the attributes on it and on its parameters.
+     ///
+@@ -1715,6 +1730,33 @@ pub struct UsingDeclarationInfo<'a> {
+     pub visibility: Visibility,
+ }
+ 
++/// What [`ParseCallbacks::denote_enumerators_through_using`] reports about
++/// one using-declaration or using-enum-declaration written in a class.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct EnumeratorsThroughUsingInfo<'a> {
++    /// The enumeration whose enumerators the declaration brings in. `None`
++    /// where it was not generated, or where lookup of the name a
++    /// using-enum-declaration writes found no enumeration.
++    pub enumeration: Option<DiscoveredItemId>,
++
++    /// The enumerator a using-declaration names. `None` for a
++    /// using-enum-declaration, which brings in every enumerator.
++    pub enumerator: Option<&'a str>,
++
++    /// Each enumerator the declaration brings in, as C++ names it: empty
++    /// where lookup found no enumeration.
++    pub enumerators: &'a [String],
++
++    /// The enumeration a using-enum-declaration names, as written. `None`
++    /// for a using-declaration.
++    pub written: Option<&'a str>,
++
++    /// The access the declaration was written with, which is the access the
++    /// enumerators have in the class.
++    pub visibility: Visibility,
++}
++
+ /// What [`ParseCallbacks::denote_template_member_function`] reports about one
+ /// member function of a class template.
+ #[derive(Debug, Clone, Copy)]
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3795,6 +3795,9 @@ impl CodeGenerator for CompInfo {
+         }
+         utils::report_data_members(ctx, id, self);
+         utils::report_using_declarations(ctx, id, self);
++        if ctx.options().report_enumerators_through_using {
++            utils::report_enumerators_through_using(ctx, id, self);
++        }
+         utils::report_member_function_templates(ctx, id, self);
+         utils::report_conversion_functions(ctx, id, self);
+         utils::report_call_operators(ctx, id, self);
+@@ -8203,7 +8206,8 @@ pub(crate) mod utils {
+         DiscoveredItemId, EnclosingNamespace, Explicitness,
+         MemberFunctionTemplateInfo, NamespaceScopeOverloadSetMemberInfo,
+         OverloadSetMemberKind, SpecializedArgument, StandardFunctor,
+-        StandardFunctorSpecializationInfo, UsingDeclarationInfo, Visibility,
++        EnumeratorsThroughUsingInfo, StandardFunctorSpecializationInfo,
++        UsingDeclarationInfo, Visibility,
+     };
+     use crate::clang::{Cursor, TemplateArgument};
+     use crate::ir::comp::{CompInfo, Field, FieldMethods, Method, MethodKind};
+@@ -9022,6 +9026,41 @@ pub(crate) mod utils {
+         }
+     }
+ 
++    /// Report the enumerators the class-scope using-declarations and
++    /// using-enum-declarations of a struct or class bring in through
++    /// [`crate::callbacks::ParseCallbacks::denote_enumerators_through_using`].
++    pub(super) fn report_enumerators_through_using(
++        ctx: &BindgenContext,
++        class: DiscoveredItemId,
++        comp: &CompInfo,
++    ) {
++        for using in comp.enumerators_through_using() {
++            let enumeration = using
++                .enumeration()
++                .map(|enumeration| {
++                    enumeration
++                        .into_resolver()
++                        .through_type_refs()
++                        .resolve(ctx)
++                        .id()
++                })
++                .filter(|enumeration| ctx.codegen_items().contains(enumeration))
++                .map(|enumeration| DiscoveredItemId::new(enumeration.as_usize()));
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_enumerators_through_using(
++                    class,
++                    EnumeratorsThroughUsingInfo {
++                        enumeration,
++                        enumerator: using.enumerator(),
++                        enumerators: using.enumerators(),
++                        written: using.written(),
++                        visibility: using.visibility(),
++                    },
++                );
++            });
++        }
++    }
++
+     /// Report the member function templates of a struct or class through
+     /// [`crate::callbacks::ParseCallbacks::denote_member_function_template`].
+     ///
+@@ -9777,7 +9816,7 @@ pub(crate) mod utils {
+     /// The enumeration `declaration` names as written, where it is a
+     /// using-enum-declaration. libclang has no cursor kind
+     /// for one, so the tokens before its name are read.
+-    fn using_enum_written(declaration: &Cursor) -> Option<String> {
++    pub(crate) fn using_enum_written(declaration: &Cursor) -> Option<String> {
+         const MAX_DECLARATION_BYTES: std::os::raw::c_uint = 1024;
+         let leading = declaration
+             .spellings_before_location(MAX_DECLARATION_BYTES)?;
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -172,6 +172,530 @@ impl UsingDeclaration {
+     }
+ }
+ 
++/// A using-declaration of an enumerator, `using B::E1;`, or a
++/// using-enum-declaration, `using enum E;`, written in a class.
++#[derive(Debug, Clone)]
++pub(crate) struct EnumeratorsThroughUsing {
++    /// The enumeration, `None` where lookup found none.
++    enumeration: Option<TypeId>,
++    /// The enumerator a using-declaration names.
++    enumerator: Option<String>,
++    /// Each enumerator the declaration brings in.
++    enumerators: Vec<String>,
++    /// What a using-enum-declaration writes after `using enum`.
++    written: Option<String>,
++    visibility: Visibility,
++}
++
++impl EnumeratorsThroughUsing {
++    /// The enumerators each enumeration-typed declaration the
++    /// using-declaration `cursor` introduces brings in.
++    fn from_using_declaration(
++        cursor: &clang::Cursor,
++        ctx: &mut BindgenContext,
++    ) -> Vec<Self> {
++        let visibility = Visibility::from(cursor.access_specifier());
++        cursor
++            .collect_children()
++            .iter()
++            .filter(|child| {
++                child.kind() == clang_sys::CXCursor_OverloadedDeclRef
++            })
++            .flat_map(clang::Cursor::overloaded_decls)
++            .filter(|declaration| {
++                declaration.kind() == clang_sys::CXCursor_EnumConstantDecl
++            })
++            .map(|enumerator| Self {
++                enumeration: Some(enumeration_type(
++                    &enumerator.semantic_parent(),
++                    ctx,
++                )),
++                enumerator: Some(enumerator.spelling()),
++                enumerators: vec![enumerator.spelling()],
++                written: None,
++                visibility,
++            })
++            .collect()
++    }
++
++    /// The enumerators the using-enum-declaration `cursor`, written in
++    /// `class` and naming `written`, brings in.
++    fn from_using_enum_declaration(
++        cursor: &clang::Cursor,
++        class: &clang::Cursor,
++        written: String,
++        ctx: &mut BindgenContext,
++    ) -> Self {
++        let target = using_enum_target(class, cursor, &written);
++        let enumerators = target
++            .iter()
++            .flat_map(clang::Cursor::collect_children)
++            .filter(|child| child.kind() == clang_sys::CXCursor_EnumConstantDecl)
++            .map(|enumerator| enumerator.spelling())
++            .collect();
++        Self {
++            enumeration: target
++                .map(|enumeration| enumeration_type(&enumeration, ctx)),
++            enumerator: None,
++            enumerators,
++            written: Some(written),
++            visibility: Visibility::from(cursor.access_specifier()),
++        }
++    }
++
++    /// The enumeration, `None` where lookup found none.
++    pub(crate) fn enumeration(&self) -> Option<TypeId> {
++        self.enumeration
++    }
++
++    /// The enumerator a using-declaration names, `None` for a
++    /// using-enum-declaration.
++    pub(crate) fn enumerator(&self) -> Option<&str> {
++        self.enumerator.as_deref()
++    }
++
++    /// Each enumerator the declaration brings in, as C++ names it.
++    pub(crate) fn enumerators(&self) -> &[String] {
++        &self.enumerators
++    }
++
++    /// What a using-enum-declaration writes after `using enum`, `None` for a
++    /// using-declaration.
++    pub(crate) fn written(&self) -> Option<&str> {
++        self.written.as_deref()
++    }
++
++    /// The access the enumerators have in the class.
++    pub(crate) fn visibility(&self) -> Visibility {
++        self.visibility
++    }
++}
++
++/// The type of the enumeration `declaration`.
++fn enumeration_type(
++    declaration: &clang::Cursor,
++    ctx: &mut BindgenContext,
++) -> TypeId {
++    let definition = declaration.definition().unwrap_or(*declaration);
++    Item::from_ty_or_ref(definition.cur_type(), definition, None, ctx)
++}
++
++/// The enumeration the using-enum-declaration `using`, writing `written` in
++/// `class`, names. libclang gives the declaration no reference to it, so the
++/// name is looked up as C++ looks up a type name there: in the class and its
++/// bases, a base's member hidden by one of a class derived from it, then in
++/// each enclosing scope outwards. A namespace is searched through each of its
++/// declarations written before `using`, its inline and unnamed namespaces and
++/// the declarations its using-declarations name, and what a using-directive
++/// nominates is searched in the nearest namespace enclosing both. A qualified
++/// name's later parts are looked up in what the parts before them found. A
++/// typedef or an alias stands for the type it denotes.
++fn using_enum_target(
++    class: &clang::Cursor,
++    using: &clang::Cursor,
++    written: &str,
++) -> Option<clang::Cursor> {
++    let (global, path) = match written.strip_prefix("::") {
++        Some(path) => (true, path),
++        None => (false, written),
++    };
++    // A qualifier naming a template specialization is not followed.
++    if path.contains('<') {
++        return None;
++    }
++    let mut parts = path.split("::");
++    let first = parts.next()?;
++    let order = DeclarationOrder::new(using);
++    let mut found = if global {
++        qualified_member(&class.translation_unit(), first, &order)
++    } else {
++        unqualified_member(class, first, &order)
++    }?;
++    for part in parts {
++        found = qualified_member(&found, part, &order)?;
++    }
++    let enumeration = denoted_declaration(found);
++    (enumeration.kind() == clang_sys::CXCursor_EnumDecl)
++        .then(|| enumeration.definition().unwrap_or(enumeration))
++}
++
++/// The declaration of the type `declaration` denotes, where it is a typedef
++/// or an alias, and `declaration` otherwise.
++fn denoted_declaration(declaration: clang::Cursor) -> clang::Cursor {
++    match declaration.kind() {
++        clang_sys::CXCursor_TypedefDecl | clang_sys::CXCursor_TypeAliasDecl => {
++            declaration
++                .typedef_type()
++                .map_or(declaration, |ty| ty.canonical_type().declaration())
++        }
++        _ => declaration,
++    }
++}
++
++/// Whether `scope` is the translation unit, the only cursor with no semantic
++/// parent; its cursor kind's value depends on the libclang version.
++fn is_translation_unit(scope: &clang::Cursor) -> bool {
++    scope.fallible_semantic_parent().is_none()
++}
++
++/// Whether `scope` is a namespace or the translation unit.
++fn is_namespace(scope: &clang::Cursor) -> bool {
++    is_translation_unit(scope) ||
++        scope.kind() == clang_sys::CXCursor_Namespace
++}
++
++/// Whether `scope` is a class.
++fn is_class(scope: &clang::Cursor) -> bool {
++    matches!(
++        scope.kind(),
++        clang_sys::CXCursor_StructDecl |
++            clang_sys::CXCursor_ClassDecl |
++            clang_sys::CXCursor_UnionDecl
++    )
++}
++
++/// What unqualified lookup of `name` from inside `class` finds, for the
++/// using-enum-declaration `at` orders declarations by.
++fn unqualified_member(
++    class: &clang::Cursor,
++    name: &str,
++    at: &DeclarationOrder,
++) -> Option<clang::Cursor> {
++    // What each using-directive met so far nominates, with the namespace
++    // the directive is written in.
++    let mut nominated: Vec<(clang::Cursor, clang::Cursor)> = vec![];
++    for scope in
++        std::iter::successors(Some(*class), clang::Cursor::fallible_semantic_parent)
++    {
++        // A class enclosing the declaration is incomplete there.
++        if is_class(&scope) {
++            if let Some((found, _)) = class_member_with_owner(&scope, name, Some(at)) {
++                return Some(found);
++            }
++            continue;
++        }
++        if !is_namespace(&scope) {
++            continue;
++        }
++        let declarations = namespace_declarations(&scope);
++        for declaration in &declarations {
++            for target in nominated_by(declaration, at) {
++                for reached in transitively_nominated(&target, at) {
++                    nominated.push((scope, reached));
++                }
++            }
++        }
++        if let Some(found) = declarations
++            .iter()
++            .find_map(|declaration| declared_in(declaration, name, Some(at)))
++        {
++            return Some(found);
++        }
++        // A nominated namespace's members count as declared in the nearest
++        // namespace enclosing both it and the directive.
++        let here = scope.canonical();
++        if let Some(found) = nominated
++            .iter()
++            .filter(|(written_in, target)| {
++                nearest_common_namespace(written_in, target) == Some(here)
++            })
++            .find_map(|(_, target)| {
++                namespace_declarations(target)
++                    .iter()
++                    .find_map(|declaration| declared_in(declaration, name, Some(at)))
++            })
++        {
++            return Some(found);
++        }
++    }
++    None
++}
++
++/// The namespaces the using-directives written in `declaration` before `at`
++/// nominate.
++fn nominated_by(
++    declaration: &clang::Cursor,
++    at: &DeclarationOrder,
++) -> Vec<clang::Cursor> {
++    declaration
++        .collect_children()
++        .iter()
++        .filter(|child| {
++            child.kind() == clang_sys::CXCursor_UsingDirective &&
++                precedes(child, at)
++        })
++        .filter_map(|directive| {
++            directive
++                .collect_children()
++                .iter()
++                .rev()
++                .find(|child| child.kind() == clang_sys::CXCursor_NamespaceRef)
++                .and_then(clang::Cursor::referenced)
++        })
++        .collect()
++}
++
++/// `namespace` and each namespace a using-directive in it nominates, on
++/// through theirs.
++fn transitively_nominated(
++    namespace: &clang::Cursor,
++    at: &DeclarationOrder,
++) -> Vec<clang::Cursor> {
++    let mut reached: Vec<clang::Cursor> = vec![];
++    let mut pending = vec![*namespace];
++    while let Some(next) = pending.pop() {
++        let next = next.canonical();
++        if reached.contains(&next) {
++            continue;
++        }
++        reached.push(next);
++        for declaration in namespace_declarations(&next) {
++            pending.extend(nominated_by(&declaration, at));
++        }
++    }
++    reached
++}
++
++/// The innermost namespace enclosing both `a` and `b`, each counting as
++/// enclosing itself.
++fn nearest_common_namespace(
++    a: &clang::Cursor,
++    b: &clang::Cursor,
++) -> Option<clang::Cursor> {
++    let enclosing = |cursor: &clang::Cursor| -> Vec<clang::Cursor> {
++        std::iter::successors(Some(*cursor), clang::Cursor::fallible_semantic_parent)
++            .filter(is_namespace)
++            .map(|scope| scope.canonical())
++            .collect()
++    };
++    let of_b = enclosing(b);
++    enclosing(a).into_iter().find(|scope| of_b.contains(scope))
++}
++
++/// What qualified lookup of `name` in `scope`, a class, a namespace or the
++/// translation unit, finds, for the using-enum-declaration `at` orders
++/// declarations by.
++fn qualified_member(
++    scope: &clang::Cursor,
++    name: &str,
++    at: &DeclarationOrder,
++) -> Option<clang::Cursor> {
++    let scope = denoted_declaration(*scope);
++    if is_namespace(&scope) {
++        namespace_member(&scope, name, at)
++    } else if is_class(&scope) {
++        class_member(&scope, name)
++    } else {
++        None
++    }
++}
++
++/// The member `name` of `class`, declared in it or found in its bases.
++fn class_member(class: &clang::Cursor, name: &str) -> Option<clang::Cursor> {
++    class_member_with_owner(class, name, None).map(|(found, _)| found)
++}
++
++/// The member `name` of `class` with the class declaring it, of those
++/// `class` declares only one before `at` where given. Of the members several
++/// bases find, one a class derived from another's declaring class declares
++/// hides the other; where more than one entity is left the name is ambiguous
++/// and nothing is found.
++fn class_member_with_owner(
++    class: &clang::Cursor,
++    name: &str,
++    at: Option<&DeclarationOrder>,
++) -> Option<(clang::Cursor, clang::Cursor)> {
++    let class = class.definition()?;
++    if let Some(found) = declared_in(&class, name, at) {
++        return Some((found, class));
++    }
++    let mut found: Vec<(clang::Cursor, clang::Cursor)> = vec![];
++    for (member, owner) in bases_of(&class)
++        .iter()
++        .filter_map(|base| class_member_with_owner(base, name, None))
++    {
++        if !found.iter().any(|(seen, _)| seen.canonical() == member.canonical())
++        {
++            found.push((member, owner));
++        }
++    }
++    let visible: Vec<&(clang::Cursor, clang::Cursor)> = found
++        .iter()
++        .filter(|(_, owner)| {
++            !found
++                .iter()
++                .any(|(_, other)| other != owner && derives_from(other, owner))
++        })
++        .collect();
++    match visible[..] {
++        [&only] => Some(only),
++        _ => None,
++    }
++}
++
++/// The class each base specifier of `class` names.
++fn bases_of(class: &clang::Cursor) -> Vec<clang::Cursor> {
++    class
++        .collect_children()
++        .iter()
++        .filter(|child| child.kind() == clang_sys::CXCursor_CXXBaseSpecifier)
++        .map(|base| base.cur_type().canonical_type().declaration())
++        .collect()
++}
++
++/// Whether `class` derives from `base`, directly or not.
++fn derives_from(class: &clang::Cursor, base: &clang::Cursor) -> bool {
++    let base = base.canonical();
++    class.definition().is_some_and(|class| {
++        bases_of(&class).iter().any(|direct| {
++            direct.canonical() == base || derives_from(direct, &base)
++        })
++    })
++}
++
++/// The declaration of `name` in the namespace `namespace`, in any declaration
++/// of it written before `at`, or in a namespace one of its using-directives
++/// nominates where it declares none.
++fn namespace_member(
++    namespace: &clang::Cursor,
++    name: &str,
++    at: &DeclarationOrder,
++) -> Option<clang::Cursor> {
++    let own = namespace_declarations(namespace)
++        .iter()
++        .find_map(|declaration| declared_in(declaration, name, Some(at)));
++    if own.is_some() {
++        return own;
++    }
++    transitively_nominated(namespace, at)
++        .iter()
++        .skip(1)
++        .find_map(|nominated| {
++            namespace_declarations(nominated)
++                .iter()
++                .find_map(|declaration| declared_in(declaration, name, Some(at)))
++        })
++}
++
++/// Each declaration of the namespace `namespace`, or the translation unit
++/// alone.
++fn namespace_declarations(namespace: &clang::Cursor) -> Vec<clang::Cursor> {
++    use clang_sys::*;
++    if is_translation_unit(namespace) {
++        return vec![*namespace];
++    }
++    let canonical = namespace.canonical();
++    let mut declarations = vec![];
++    namespace.translation_unit().visit(|cursor| match cursor.kind() {
++        CXCursor_Namespace => {
++            if cursor.canonical() == canonical {
++                declarations.push(cursor);
++            }
++            CXChildVisit_Recurse
++        }
++        CXCursor_LinkageSpec | CXCursor_UnexposedDecl => CXChildVisit_Recurse,
++        _ => CXChildVisit_Continue,
++    });
++    declarations
++}
++
++/// Where each declaration in a namespace or a class comes in the
++/// translation unit, headers included where they are, and where the
++/// using-enum-declaration looked up for does.
++struct DeclarationOrder {
++    positions: HashMap<clang::Cursor, usize>,
++    at: usize,
++}
++
++impl DeclarationOrder {
++    fn new(at: &clang::Cursor) -> Self {
++        use clang_sys::*;
++        let mut positions = HashMap::default();
++        at.translation_unit().visit(|cursor| {
++            let next = positions.len();
++            positions.insert(cursor, next);
++            match cursor.kind() {
++                CXCursor_Namespace |
++                CXCursor_LinkageSpec |
++                CXCursor_UnexposedDecl |
++                CXCursor_StructDecl |
++                CXCursor_ClassDecl |
++                CXCursor_UnionDecl |
++                CXCursor_ClassTemplate => CXChildVisit_Recurse,
++                _ => CXChildVisit_Continue,
++            }
++        });
++        let at = positions.get(at).copied().unwrap_or(usize::MAX);
++        Self { positions, at }
++    }
++}
++
++/// Whether `declaration` comes before the using-enum-declaration.
++fn precedes(declaration: &clang::Cursor, at: &DeclarationOrder) -> bool {
++    at.positions
++        .get(declaration)
++        .is_some_and(|&position| position < at.at)
++}
++
++/// The declaration of `name` `scope` itself holds, including through an
++/// inline or unnamed namespace, a linkage specification or a
++/// using-declaration, and not a using-enum-declaration. Where `at` is given,
++/// only one written before it.
++fn declared_in(
++    scope: &clang::Cursor,
++    name: &str,
++    at: Option<&DeclarationOrder>,
++) -> Option<clang::Cursor> {
++    use clang_sys::*;
++    scope.collect_children().into_iter().find_map(|child| {
++        if at.is_some_and(|at| !precedes(&child, at)) {
++            return None;
++        }
++        match child.kind() {
++            CXCursor_LinkageSpec | CXCursor_UnexposedDecl
++                if crate::codegen::utils::using_enum_written(&child)
++                    .is_none() =>
++            {
++                declared_in(&child, name, at)
++            }
++            CXCursor_Namespace
++                if child.is_inline_namespace() || child.spelling().is_empty() =>
++            {
++                (child.spelling() == name)
++                    .then_some(child)
++                    .or_else(|| declared_in(&child, name, at))
++            }
++            _ if child.spelling() != name => None,
++            CXCursor_EnumDecl
++                if crate::codegen::utils::using_enum_written(&child)
++                    .is_some() =>
++            {
++                None
++            }
++            CXCursor_EnumDecl |
++            CXCursor_StructDecl |
++            CXCursor_ClassDecl |
++            CXCursor_UnionDecl |
++            CXCursor_TypedefDecl |
++            CXCursor_TypeAliasDecl |
++            CXCursor_Namespace => Some(child),
++            CXCursor_NamespaceAlias => child
++                .collect_children()
++                .iter()
++                .rev()
++                .find(|child| child.kind() == CXCursor_NamespaceRef)
++                .and_then(clang::Cursor::referenced),
++            CXCursor_UsingDeclaration => child
++                .collect_children()
++                .iter()
++                .filter(|child| child.kind() == CXCursor_OverloadedDeclRef)
++                .flat_map(clang::Cursor::overloaded_decls)
++                .next(),
++            _ => None,
++        }
++    })
++}
++
+ /// One member function template of a class.
+ ///
+ /// bindgen generates nothing for one - a template has no monomorphization to
+@@ -1640,6 +2164,11 @@ pub(crate) struct CompInfo {
+     /// The `using Base::foo;` declarations written in this class.
+     using_declarations: Vec<UsingDeclaration>,
+ 
++    /// The using-declarations of enumerators and the using-enum-declarations
++    /// written in this class, with
++    /// `--report-enumerators-through-using`.
++    enumerators_through_using: Vec<EnumeratorsThroughUsing>,
++
+     /// The member function templates this class declares, which are members of
+     /// it in C++ and are in no other field here: nothing else in this type is
+     /// parsed from a `CXCursor_FunctionTemplate`.
+@@ -1904,6 +2433,7 @@ impl CompInfo {
+             inner_types: vec![],
+             inner_vars: vec![],
+             using_declarations: vec![],
++            enumerators_through_using: vec![],
+             member_function_templates: vec![],
+             member_overload_set_members: vec![],
+             member_attributes: vec![],
+@@ -2154,6 +2684,12 @@ impl CompInfo {
+         &self.using_declarations
+     }
+ 
++    /// The using-declarations of enumerators and the using-enum-declarations
++    /// written in this class.
++    pub(crate) fn enumerators_through_using(&self) -> &[EnumeratorsThroughUsing] {
++        &self.enumerators_through_using
++    }
++
+     /// The member function templates this class declares, in declaration order.
+     pub(crate) fn member_function_templates(
+         &self,
+@@ -2574,6 +3110,24 @@ impl CompInfo {
+                 CXCursor_UnexposedAttr => {
+                     ci.found_unknown_attr = true;
+                 }
++                // libclang has no kind for a using-enum-declaration and
++                // reports one as an enumeration declaration or as an
++                // unexposed one.
++                CXCursor_EnumDecl | CXCursor_UnexposedDecl
++                    if ctx.options().report_enumerators_through_using &&
++                        crate::codegen::utils::using_enum_written(&cur)
++                            .is_some() =>
++                {
++                    if let Some(written) =
++                        crate::codegen::utils::using_enum_written(&cur)
++                    {
++                        ci.enumerators_through_using.push(
++                            EnumeratorsThroughUsing::from_using_enum_declaration(
++                                &cur, &cursor, written, ctx,
++                            ),
++                        );
++                    }
++                }
+                 CXCursor_EnumDecl |
+                 CXCursor_TypeAliasDecl |
+                 CXCursor_TypeAliasTemplateDecl |
+@@ -2909,6 +3463,13 @@ impl CompInfo {
+                 CXCursor_UsingDeclaration => {
+                     ci.using_declarations
+                         .push(UsingDeclaration::from_cursor(&cur));
++                    if ctx.options().report_enumerators_through_using {
++                        ci.enumerators_through_using.extend(
++                            EnumeratorsThroughUsing::from_using_declaration(
++                                &cur, ctx,
++                            ),
++                        );
++                    }
+                 }
+                 CXCursor_FunctionTemplate => {
+                     // A member function template, which has no
+@@ -3425,6 +3986,16 @@ impl Trace for CompInfo {
+             tracer.visit_kind(var.into(), EdgeKind::InnerVar);
+         }
+ 
++        // The enumerations whose enumerators a public using-declaration or
++        // using-enum-declaration makes the class's.
++        for using in &self.enumerators_through_using {
++            if let (Some(enumeration), Visibility::Public) =
++                (using.enumeration, using.visibility)
++            {
++                tracer.visit_kind(enumeration.into(), EdgeKind::InnerType);
++            }
++        }
++
+         // Each dependent qualified name this class reaches, so that the
+         // parameter it qualifies counts as used and the class is rendered with
+         // it. An inner type which names one has no field to be traced from, and
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -527,6 +527,11 @@ struct BindgenCommand {
+     /// Always be specific about the 'receiver' of a virtual function.
+     #[arg(long)]
+     use_specific_virtual_function_receiver: bool,
++    /// Report the enumerators class-scope using-declarations and
++    /// using-enum-declarations bring in, and generate their enumerations with
++    /// the class.
++    #[arg(long)]
++    report_enumerators_through_using: bool,
+     /// Use distinct char16_t
+     #[arg(long)]
+     use_distinct_char16_t: bool,
+@@ -796,6 +801,7 @@ where
+         allowlist_through_namespace_scope_using,
+         emit_functions_with_unsupported_abi,
+         use_specific_virtual_function_receiver,
++        report_enumerators_through_using,
+         use_distinct_char16_t,
+         use_distinct_wchar_t,
+         use_distinct_char32_t,
+@@ -1131,6 +1137,7 @@ where
+             allowlist_through_namespace_scope_using,
+             emit_functions_with_unsupported_abi,
+             use_specific_virtual_function_receiver,
++            report_enumerators_through_using,
+             use_distinct_char16_t,
+             use_distinct_wchar_t,
+             use_distinct_char32_t,
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -168,6 +168,26 @@ options! {
+         as_args: "--use-specific-virtual-function-receiver",
+     },
+ 
++    /// Report the enumerators a using-declaration or a
++    /// using-enum-declaration written in a class brings into it, through
++    /// [`ParseCallbacks::denote_enumerators_through_using`], and generate the
++    /// enumeration of each with the class.
++    ///
++    /// [`ParseCallbacks::denote_enumerators_through_using`]:
++    ///     callbacks::ParseCallbacks::denote_enumerators_through_using
++    report_enumerators_through_using: bool {
++        methods: {
++            /// If this is true, report the enumerators class-scope
++            /// using-declarations and using-enum-declarations bring in, and
++            /// generate their enumerations with the class.
++            pub fn report_enumerators_through_using(mut self, doit: bool) -> Builder {
++                self.options.report_enumerators_through_using = doit;
++                self
++            }
++        },
++        as_args: "--report-enumerators-through-using",
++    },
++
+     /// Use a newtype wrapper to denote "opaque" types: types where bindgen
+     /// generated something matching the size and alignment of the C++ type
+     /// without knowing what is inside it. The wrapper is a fake type called

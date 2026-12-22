@@ -11,8 +11,8 @@ use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 use crate::attributes::{AttributeFacts, MacroReplacements};
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::using_index::{
-    ClassMembers, DeclaredDataMember, FoundThroughUsing, NamespaceScopeUsing, UsingDeclaration,
-    UsingIndex,
+    ClassMembers, DeclaredDataMember, EnumeratorImport, FoundThroughUsing, NamespaceScopeUsing,
+    UsingDeclaration, UsingIndex,
 };
 use crate::conversion::{
     ApiName, ConversionTarget, CppRefQualifier, FunctionFacts, ObjectParameter, SpecialName,
@@ -27,13 +27,13 @@ use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, BitfieldAccessorInfo, CallOperatorInfo, ClassKey, ComparisonFunction,
     ComparisonOperator, ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo,
     DeclaredName, DeclaredNameKind, DiscoveredItem, DiscoveredItemId, EnumRepresentation,
-    EnumVariantValue, ExceptionSpecification, ExceptionSpecifications, Explicitness,
-    FoundThroughNamespaceScopeUsingInfo, InstantiationKind, MemberFunctionTemplateInfo,
-    MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
-    NamespaceScopeUsingInfo, OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction,
-    OverriddenTemplateMember, RefQualifier, SpecialMemberKind, SpecializedArgument,
-    StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
-    TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
+    EnumVariantValue, EnumeratorsThroughUsingInfo, ExceptionSpecification, ExceptionSpecifications,
+    Explicitness, FoundThroughNamespaceScopeUsingInfo, InstantiationKind,
+    MemberFunctionTemplateInfo, MemberOperator, MemberOverloadSetMemberInfo, MethodKind,
+    NamespaceScopeOverloadSetMemberInfo, NamespaceScopeUsingInfo, OverloadSetMemberKind,
+    OverloadedOperator, OverloadedOperatorFunction, OverriddenTemplateMember, RefQualifier,
+    SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
+    StaticDataMemberInfo, TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
     UngeneratedOverloadedOperator, UsingDeclarationInfo, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{CppLinkage, LinkageFacts};
@@ -437,6 +437,17 @@ struct ReportedTemplateStaticDataMember {
     is_public: bool,
     is_const: bool,
     ty: Option<syn::Type>,
+}
+
+/// What bindgen reported about a using-declaration of an enumerator or a
+/// using-enum-declaration written in a class.
+#[derive(Debug, Clone)]
+struct ReportedEnumerators {
+    enumeration: Option<DiscoveredItemId>,
+    enumerator: Option<String>,
+    enumerators: Vec<String>,
+    written: Option<String>,
+    visibility: Visibility,
 }
 
 /// What bindgen reported about a static data member, by the class's id.
@@ -962,6 +973,8 @@ pub struct UnindexedParseCallbackResults {
     initialized_variables: HashSet<DiscoveredItemId>,
     class_keys: HashMap<DiscoveredItemId, ClassKey>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
+    /// By the class which writes the declarations.
+    enumerators_through_using: HashMap<DiscoveredItemId, Vec<ReportedEnumerators>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
     template_friend_operators: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
     member_function_templates: HashMap<DiscoveredItemId, Vec<MemberFunctionTemplate>>,
@@ -1239,7 +1252,29 @@ impl UnindexedParseCallbackResults {
             self.namespace_scope_usings.clone(),
             self.found_through_usings.clone(),
         )
-        .with_class_members(&class_members);
+        .with_class_members(&class_members)
+        .with_enumerators(
+            self.enumerators_through_using
+                .iter()
+                .filter_map(|(id, reported)| {
+                    let imports = reported
+                        .iter()
+                        .map(|reported| EnumeratorImport {
+                            enumeration: reported
+                                .enumeration
+                                .and_then(|enumeration| self.qualified_name(enumeration)),
+                            enumerator: reported.enumerator.clone(),
+                            enumerators: reported.enumerators.clone(),
+                            written: reported.written.clone(),
+                            visibility: reported.visibility,
+                            enumeration_is_public: false,
+                        })
+                        .collect();
+                    Some((self.qualified_name(*id)?, imports))
+                })
+                .collect(),
+            &class_members,
+        );
 
         let template_member_functions = self
             .template_member_functions
@@ -3236,6 +3271,25 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .push(UsingDeclaration {
                 name: using.name.to_string(),
                 source_scope: using.source_scope.map(QualifiedName::new_from_cpp_name),
+                visibility: using.visibility,
+            });
+    }
+
+    fn denote_enumerators_through_using(
+        &self,
+        class: DiscoveredItemId,
+        using: EnumeratorsThroughUsingInfo<'_>,
+    ) {
+        self.results
+            .borrow_mut()
+            .enumerators_through_using
+            .entry(class)
+            .or_default()
+            .push(ReportedEnumerators {
+                enumeration: using.enumeration,
+                enumerator: using.enumerator.map(ToString::to_string),
+                enumerators: using.enumerators.to_vec(),
+                written: using.written.map(ToString::to_string),
                 visibility: using.visibility,
             });
     }
