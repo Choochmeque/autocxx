@@ -1,9 +1,10 @@
 # Checks the workspace builds with every direct dependency at the lowest
 # version its manifest allows. Those floors are written by hand and nothing
 # else exercises them: Cargo.lock and every other job use the newest versions.
-# Indirect dependencies resolve as usual, so a floor is tested against what the
-# rest of the graph requires of it. The detached crates (examples/*,
-# parser/fuzz, tools/stress-test) are not covered.
+# Indirect dependencies resolve to their newest versions and a direct floor is
+# not raised to meet what they ask of it: a floor below that fails the resolve,
+# so each one is also at least what the rest of the graph requires. The
+# detached crates (examples/*, parser/fuzz, tools/stress-test) are not covered.
 name: Minimal versions
 
 on:
