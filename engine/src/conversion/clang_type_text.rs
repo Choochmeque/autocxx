@@ -1164,6 +1164,14 @@ fn literal_operand(tokens: &[Token], open: usize) -> Option<ExceptionSpec> {
     is_punct(tokens.get(open + 2), ")").then_some(spec)
 }
 
+/// The `noexcept(true)` or `noexcept(false)` the outermost function of
+/// `text`, a function pointer, reference or member pointer type, is written
+/// with, however much else of `text` can be read; `None` for any other.
+pub fn written_noexcept_literal(text: &str) -> Option<ExceptionSpec> {
+    let tokens = tokenize(text).ok()?;
+    literal_operand(&tokens, outermost_noexcept_operand(&tokens)?)
+}
+
 /// The type a name of `segments` names: each segment with arguments is a
 /// specialization, and what follows one is its member. `None` for no
 /// segments.
@@ -1405,8 +1413,8 @@ fn write_line(path: &Path, site: &str, verdict: &str, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        append, verdict, verdict_as_written, AsWritten, CppType, GeneratedStyle, Printer, Style,
-        MAX_DEPTH, STYLES, TOO_DEEP, VECTOR,
+        append, verdict, verdict_as_written, written_noexcept_literal, AsWritten, CppType,
+        GeneratedStyle, Printer, Style, MAX_DEPTH, STYLES, TOO_DEEP, VECTOR,
     };
     use crate::conversion::analysis::cv_type::Cv;
     use crate::conversion::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
@@ -2160,6 +2168,53 @@ mod tests {
         assert_eq!(
             read("void (*)() noexcept(true && sizeof(int) > 0)", None),
             Err("a computed noexcept")
+        );
+    }
+
+    #[test]
+    fn literal_noexcept_of_the_outermost_function() {
+        use ExceptionSpec::{NoexceptFalse, NoexceptTrue};
+        for (text, literal) in [
+            ("void (*)() noexcept(false)", Some(NoexceptFalse)),
+            ("void (&)(int) noexcept( true )", Some(NoexceptTrue)),
+            (
+                "void (*const _Nonnull)() noexcept(false)",
+                Some(NoexceptFalse),
+            ),
+            (
+                "void (C::*)(int) const & noexcept(false)",
+                Some(NoexceptFalse),
+            ),
+            ("void (ns::T<int>::*)() noexcept(true)", Some(NoexceptTrue)),
+            (
+                "void (*)(int *__restrict) noexcept(false)",
+                Some(NoexceptFalse),
+            ),
+            (
+                "void (*)(void (*)() throw(int)) noexcept(true)",
+                Some(NoexceptTrue),
+            ),
+            ("void (*(*)(int) noexcept(false))()", Some(NoexceptFalse)),
+            ("void (*(*)(int))() noexcept(false)", None),
+            ("void (*)(void (*)() noexcept(false))", None),
+            ("void (*)(std::function<void (*)() noexcept(true)>)", None),
+            ("ns::T<void (*)() noexcept(true)> (*)()", None),
+            ("void (*)() noexcept", None),
+            ("void (*)() noexcept(true && sizeof(int) > 0)", None),
+            ("void (*)() noexcept(sizeof(int) > 0)", None),
+            ("void (*)()", None),
+        ] {
+            assert_eq!(written_noexcept_literal(text), literal, "{text}");
+        }
+        assert!(
+            CppType::parse_as_written(
+                "void (*)(void (*)() throw(int)) noexcept(true)",
+                AsWritten {
+                    computed_noexcept: None
+                }
+            )
+            .is_err(),
+            "the rest of the type need not be read"
         );
     }
 }
