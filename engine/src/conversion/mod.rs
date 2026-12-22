@@ -61,7 +61,9 @@ use syn::{Item, ItemMod};
 use crate::layout_rules::LayoutRules;
 use crate::{
     attributes::CarriedAttributes,
-    types::{is_std_function, is_va_list, NamespaceSpellings, QualifiedName},
+    types::{
+        is_std_function, is_va_list, make_ident, Namespace, NamespaceSpellings, QualifiedName,
+    },
     CodegenOptions, CppFilePair, ParseCallbackResults, UnsafePolicy,
 };
 
@@ -95,7 +97,7 @@ use self::{
         SubclassName,
     },
     apivec::ApiVec,
-    codegen_rs::RsCodeGenerator,
+    codegen_rs::{RsCodeGenerator, CXX_OWN_VECTOR_ELEMENTS},
     concrete_probe::{ConcreteNames, ConcreteProbes},
     parse::{
         add_instantiation_static_members, find_shadowed_types, items_for_analysis,
@@ -291,7 +293,15 @@ impl<'a> BridgeConverter<'a> {
                 // Note which type names C++ won't look up unqualified because a
                 // variable or function of the same name hides them. This has to
                 // happen before parsing, which discards the hiding declaration.
-                let shadowed_types = find_shadowed_types(items);
+                // A global type named like one of cxx's own vector elements
+                // is spelled through its alias too, so that its vector's
+                // symbols are not cxx's.
+                let mut shadowed_types = find_shadowed_types(items);
+                shadowed_types.extend(
+                    CXX_OWN_VECTOR_ELEMENTS
+                        .iter()
+                        .map(|name| QualifiedName::new(&Namespace::new(), make_ident(name))),
+                );
                 // Parse the bindgen mod.
                 let parser =
                     ParseBindgen::new(self.config, parse_callback_results, &opaque_constants);
@@ -711,7 +721,9 @@ impl<'a> BridgeConverter<'a> {
 /// have to be gathered up front and carried along.
 pub struct ParseObservations {
     /// The type names C++ won't look up unqualified because a variable or
-    /// function of the same name hides them, per [`find_shadowed_types`].
+    /// function of the same name hides them, per [`find_shadowed_types`], and
+    /// the global names of [`CXX_OWN_VECTOR_ELEMENTS`]: the generated code
+    /// spells a type of either kind through its unshadowing alias.
     pub(crate) shadowed_types: HashSet<QualifiedName>,
     /// Those of [`Self::shadowed_types`] which C++ defined with the class-key
     /// `class`, which the elaborated type specifier naming one has to repeat.

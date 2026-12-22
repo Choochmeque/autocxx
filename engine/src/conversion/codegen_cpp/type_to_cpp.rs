@@ -67,11 +67,10 @@ const UNSHADOWING_ROLE: &str = "unshadowed";
 ///
 /// The alias does change the `type_id!` string, which is how `cxx` decides that
 /// two bridges are talking about the same C++ type. A hand-written
-/// `cxx::bridge` sharing one of these types would have to name the alias too.
-/// That only affects types which previously produced C++ that didn't compile at
-/// all, and a mismatch is a compile error rather than anything worse. Types
-/// brought in with `extern_cpp_type!` take their identity from the other bridge
-/// and so are deliberately left alone here.
+/// `cxx::bridge` sharing one of these types would have to name the alias too,
+/// and so would another `include_cpp!` block importing it with
+/// `extern_cpp_type!`, which spells it by its own name. A mismatch is a compile
+/// error rather than anything worse.
 pub struct UnshadowingAlias {
     /// `struct`, `class`, `union` or `enum`: the class-key C++ defined the type
     /// with. `struct` and `class` are interchangeable here, but the other one
@@ -294,16 +293,19 @@ impl CppNameMap {
                 // its argument through.
                 let qual_name = QualifiedName::from_type_path(typ);
                 let root = self.cpp_name(&qual_name);
+                // Strip all Pins from type names when describing them in C++.
+                // Only cxx's carries an argument: a class of the user's named
+                // `Pin` is spelled as any other.
                 if root.written() == "Pin" {
-                    // Strip all Pins from type names when describing them in C++.
-                    let inner_type = &typ.path.segments.last().unwrap().arguments;
-                    if let syn::PathArguments::AngleBracketed(ab) = inner_type {
-                        let inner_type = ab.args.iter().next().unwrap();
-                        if let syn::GenericArgument::Type(gat) = inner_type {
+                    if let Some(syn::PathSegment {
+                        arguments: syn::PathArguments::AngleBracketed(ab),
+                        ..
+                    }) = typ.path.segments.last()
+                    {
+                        if let Some(syn::GenericArgument::Type(gat)) = ab.args.first() {
                             return self.spell_type(gat, render);
                         }
                     }
-                    panic!("Pin<...> didn't contain the inner types we expected");
                 }
                 let suffix = match &typ.path.segments.last().unwrap().arguments {
                     syn::PathArguments::AngleBracketed(ab) => {

@@ -433,3 +433,312 @@ fn test_method_named_like_an_operator_is_signature_checked() {
         None,
     );
 }
+
+/// The names autocxx's prelude gives the stand-ins it hands bindgen, under the
+/// spellings both before and after bindgen moves one to the type it replaces.
+const STAND_IN_NAMES: &[&str] = &[
+    "Box",
+    "String",
+    "UniquePtr",
+    "SharedPtr",
+    "WeakPtr",
+    "CxxString",
+    "CxxVector",
+    "CppStringView",
+    "str",
+    "Str",
+    "string",
+    "vector",
+    "unique_ptr",
+    "shared_ptr",
+    "weak_ptr",
+    "string_view",
+];
+
+/// Names in the Rust prelude, or in the paths the generated code writes.
+const RUST_PRELUDE_NAMES: &[&str] = &[
+    "Option",
+    "Vec",
+    "Result",
+    "Some",
+    "None",
+    "Ok",
+    "Err",
+    "Send",
+    "Sync",
+    "Copy",
+    "Clone",
+    "Drop",
+    "Default",
+    "Sized",
+    "Unpin",
+    "Iterator",
+    "IntoIterator",
+    "Extend",
+    "From",
+    "Into",
+    "TryFrom",
+    "TryInto",
+    "AsRef",
+    "AsMut",
+    "ToString",
+    "ToOwned",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "PartialEq",
+    "Eq",
+    "PartialOrd",
+    "Ord",
+    "PhantomData",
+    "ManuallyDrop",
+    "MaybeUninit",
+];
+
+/// Names of cxx's and autocxx's own vocabulary.
+const BINDING_VOCABULARY_NAMES: &[&str] = &[
+    "Pin",
+    "ExternType",
+    "Exception",
+    "c_int",
+    "CppRef",
+    "CppPin",
+    "New",
+    "MoveRef",
+    "WithinBox",
+    "WithinUniquePtr",
+    "Emplace",
+];
+
+/// The Rust name of a class named `name`: bindgen escapes a primitive's name.
+fn rust_name_of(name: &str) -> proc_macro2::Ident {
+    if name == "str" {
+        format_ident!("str_")
+    } else {
+        format_ident!("{name}")
+    }
+}
+
+/// A global class of each name, held by value, by reference and mutated
+/// through `Pin<&mut Self>`, in a header which also uses the standard types
+/// the prelude replaces.
+fn run_classes_named(names: &[&str], pod: bool) {
+    let mut hdr = String::from(indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <vector>
+        #include <cxx.h>
+        inline uint32_t text_len(const std::string& s) { return static_cast<uint32_t>(s.size()); }
+        inline uint32_t items(const std::vector<int32_t>& v) { return static_cast<uint32_t>(v.size()); }
+        inline std::unique_ptr<std::string> owned_text() { return std::unique_ptr<std::string>(new std::string(\"abc\")); }
+        inline uint32_t rust_text_len(const rust::String& s) { return static_cast<uint32_t>(s.size()); }
+    "});
+    for name in names {
+        hdr.push_str(&format!(
+            "struct {name} {{\n\
+             \x20   {name}() : v(7) {{}}\n\
+             \x20   int32_t get() const {{ return v; }}\n\
+             \x20   void set(int32_t x) {{ v = x; }}\n\
+             \x20   int32_t v;\n\
+             }};\n\
+             inline {name} create_{name}() {{ return {name}(); }}\n\
+             inline int32_t read_{name}(const {name}& n) {{ return n.v; }}\n"
+        ));
+    }
+    let checks = names.iter().map(|name| {
+        let ty = rust_name_of(name);
+        let create = format_ident!("create_{name}");
+        let read = format_ident!("read_{name}");
+        if pod {
+            quote! {
+                let mut n = ffi::#create();
+                assert_eq!(ffi::#read(&n), 7);
+                ::core::pin::Pin::new(&mut n).set(9);
+                assert_eq!(n.get(), 9);
+                assert_eq!(ffi::#ty { v: 3 }.get(), 3);
+            }
+        } else {
+            quote! {
+                let mut n = ffi::#create().within_unique_ptr();
+                assert_eq!(ffi::#read(&n), 7);
+                n.pin_mut().set(9);
+                assert_eq!(n.get(), 9);
+                assert_eq!(ffi::#ty::new().within_unique_ptr().get(), 7);
+            }
+        }
+    });
+    let rs = quote! {
+        assert_eq!(ffi::text_len(&ffi::owned_text()), 3);
+        let mut v = ::cxx::CxxVector::<i32>::new();
+        v.pin_mut().push(1);
+        assert_eq!(ffi::items(&v), 1);
+        assert_eq!(ffi::rust_text_len(&"hello".to_string()), 5);
+        #(#checks)*
+    };
+    let classes: Vec<String> = names
+        .iter()
+        .map(|name| rust_name_of(name).to_string())
+        .collect();
+    let classes: Vec<&str> = classes.iter().map(String::as_str).collect();
+    let mut functions = vec!["text_len", "items", "owned_text", "rust_text_len"];
+    let named: Vec<String> = names
+        .iter()
+        .flat_map(|name| [format!("create_{name}"), format!("read_{name}")])
+        .collect();
+    functions.extend(named.iter().map(String::as_str));
+    if pod {
+        run_test("", &hdr, rs, &functions, &classes);
+    } else {
+        functions.extend(classes);
+        run_test("", &hdr, rs, &functions, &[]);
+    }
+}
+
+#[test]
+fn test_classes_named_like_prelude_stand_ins() {
+    run_classes_named(STAND_IN_NAMES, false);
+}
+
+#[test]
+fn test_pod_classes_named_like_prelude_stand_ins() {
+    run_classes_named(STAND_IN_NAMES, true);
+}
+
+#[test]
+fn test_classes_named_like_rust_prelude_items() {
+    run_classes_named(RUST_PRELUDE_NAMES, false);
+}
+
+#[test]
+fn test_pod_classes_named_like_rust_prelude_items() {
+    run_classes_named(RUST_PRELUDE_NAMES, true);
+}
+
+#[test]
+fn test_classes_named_like_binding_vocabulary() {
+    run_classes_named(BINDING_VOCABULARY_NAMES, false);
+}
+
+#[test]
+fn test_pod_classes_named_like_binding_vocabulary() {
+    run_classes_named(BINDING_VOCABULARY_NAMES, true);
+}
+
+/// The `AsRef` an upcast writes, beside a class of the user's of that name.
+#[test]
+fn test_upcast_beside_a_class_named_as_ref() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct AsRef { int32_t v; };
+        struct Base {
+            Base() : b(5) {}
+            int32_t base_value() const { return b; }
+            int32_t b;
+        };
+        struct Derived : public Base {
+            Derived() {}
+        };
+        inline AsRef make_as_ref() { return AsRef{4}; }
+    "};
+    let rs = quote! {
+        let d = ffi::Derived::new().within_unique_ptr();
+        let derived: &ffi::Derived = &d;
+        let b: &ffi::Base = derived.as_ref();
+        assert_eq!(b.base_value(), 5);
+        assert_eq!(ffi::make_as_ref().v, 4);
+    };
+    run_test("", hdr, rs, &["Base", "Derived", "make_as_ref"], &["AsRef"]);
+}
+
+/// A bitfield, whose storage helper bindgen writes beside the bindings, in a
+/// header with classes named after the traits the helper uses and a
+/// namespace named `core`.
+#[test]
+fn test_bitfield_beside_classes_named_like_its_traits() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct AsRef { int32_t v; };
+        struct AsMut { int32_t v; };
+        namespace core {
+        struct Flags {
+            uint32_t a : 3;
+            uint32_t b : 5;
+        };
+        inline Flags make_flags() { Flags f; f.a = 5; f.b = 9; return f; }
+        inline uint32_t flag_b(const Flags& f) { return f.b; }
+        } // namespace core
+        inline AsRef make_as_ref() { return AsRef{1}; }
+        inline AsMut make_as_mut() { return AsMut{2}; }
+    "};
+    let rs = quote! {
+        let f = ffi::core::make_flags().within_unique_ptr();
+        assert_eq!(ffi::core::flag_b(&f), 9);
+        assert_eq!(ffi::make_as_ref().v + ffi::make_as_mut().v, 3);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "core::make_flags",
+            "core::flag_b",
+            "make_as_ref",
+            "make_as_mut",
+        ],
+        &["AsRef", "AsMut"],
+    );
+}
+
+/// A class template whose field names an inner type of its parameter, which
+/// bindgen reaches through a trait bounded by the traits the field derives,
+/// beside classes named after those traits.
+#[test]
+fn test_dependent_inner_type_beside_classes_named_like_its_traits() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Default { int32_t v; };
+        struct Copy { int32_t v; };
+        struct Clone { int32_t v; };
+        struct PartialEq { int32_t v; };
+        struct Eq { int32_t v; };
+        struct PartialOrd { int32_t v; };
+        struct Ord { int32_t v; };
+        struct Traits { typedef int32_t value_type; };
+        template <typename T> struct Holder { typename T::value_type value; };
+        inline Holder<Traits> make_held() { Holder<Traits> h; h.value = 5; return h; }
+        inline int32_t held(const Holder<Traits>& h) { return h.value; }
+        inline int32_t sum(Default a, Copy b, Clone c, PartialEq d, Eq e, PartialOrd f, Ord g) {
+            return a.v + b.v + c.v + d.v + e.v + f.v + g.v;
+        }
+    "};
+    let rs = quote! {
+        let h = ffi::make_held();
+        assert_eq!(ffi::held(&h), 5);
+        let total = ffi::sum(
+            ffi::Default { v: 1 },
+            ffi::Copy { v: 2 },
+            ffi::Clone { v: 3 },
+            ffi::PartialEq { v: 4 },
+            ffi::Eq { v: 5 },
+            ffi::PartialOrd { v: 6 },
+            ffi::Ord { v: 7 },
+        );
+        assert_eq!(total, 28);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["make_held", "held", "sum"],
+        &[
+            "Default",
+            "Copy",
+            "Clone",
+            "PartialEq",
+            "Eq",
+            "PartialOrd",
+            "Ord",
+        ],
+    );
+}

@@ -52,6 +52,7 @@ use crate::{
     types::{make_ident, Namespace, QualifiedName},
 };
 use impl_item_creator::create_impl_items;
+pub use impl_item_creator::CXX_OWN_VECTOR_ELEMENTS;
 
 use self::{
     fun_codegen::{gen_function, FunctionNaming},

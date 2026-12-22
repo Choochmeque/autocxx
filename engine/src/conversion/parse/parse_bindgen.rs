@@ -384,11 +384,9 @@ impl<'a> ParseBindgen<'a> {
     /// remove or refuse it. See [`IncludeCppConfig::note_type_named`].
     fn note_directives_naming_type(&self, ns: &Namespace, id: &Ident) {
         // The types autocxx substitutes for bindgen's are noted along with
-        // everything else. A directive naming one is then satisfied by a type
-        // no header declared, which is the lesser of the two mistakes
-        // available here: `is_known_substitute_type` also declines a global
-        // `struct string`, so excluding by that predicate would refuse a
-        // directive which named a type the header really has.
+        // everything else. One left in the prelude's namespace has a name no
+        // directive can spell, and one moved to the place of the type it
+        // replaces answers to that type's name, as it should.
         self.config.note_type_named(
             &api_name(ns, id.clone(), self.parse_callback_results)
                 .name
@@ -524,9 +522,8 @@ impl<'a> ParseBindgen<'a> {
                 let name = api_name_qualified(ns, s.ident.clone(), self.parse_callback_results)?;
                 self.refuse_for_attributes(&name)?;
                 if known_types().is_known_substitute_type(&name.name) {
-                    // This is one of the replacement types, e.g.
-                    // root::Str replacing rust::Str or
-                    // root::string replacing root::std::string
+                    // A stand-in from the prelude which replaced nothing
+                    // the headers declare.
                     return Ok(());
                 }
                 // An enum bindgen wrote as a newtype.

@@ -15,6 +15,7 @@ use syn::{
 
 use crate::{
     conversion::convert_error::{ConvertErrorFromRust, LocatedConvertErrorFromRust},
+    known_types::known_types,
     types::QualifiedName,
 };
 
@@ -193,7 +194,7 @@ fn add_path_to_deps(
             file,
         ));
     }
-    deps.insert(qn);
+    deps.insert(known_types().rust_spelled(qn));
     Ok(())
 }
 
@@ -315,6 +316,10 @@ mod tests {
         run_test_expect_ok(&parse_quote! { fn function(a: Vec<A>)}, &["A"]);
         run_test_expect_ok(&parse_quote! { fn function(a: &A)}, &["A"]);
         run_test_expect_ok(&parse_quote! { fn function(a: Pin<&mut A>)}, &["A"]);
+        run_test_expect_ok(
+            &parse_quote! { fn function(a: String) -> String },
+            &["::std::string::String"],
+        );
         run_test_expect_ok(
             &parse_quote! { fn function(a: A, b: B) -> Box<C>},
             &["A", "B", "C"],

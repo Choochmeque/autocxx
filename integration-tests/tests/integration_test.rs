@@ -49106,6 +49106,38 @@ fn test_extern_rust_fn_name_is_not_reused_for_a_type() {
     do_run_test_manual("", hdr, rs, None, None).unwrap();
 }
 
+/// An `extern_rust_function` taking and returning Rust's `String`, which
+/// autocxx records by its full path.
+#[test]
+fn test_extern_rust_fn_string() {
+    let cpp = indoc! {"
+        rust::String shout_it(rust::String s) {
+            return shout(std::move(s));
+        }
+    "};
+    let hdr = indoc! {"
+        #include <cxx.h>
+        #include <utility>
+        rust::String shout_it(rust::String s);
+    "};
+    run_test_ex(
+        cpp,
+        hdr,
+        quote! {
+            assert_eq!(ffi::shout_it("hi".to_string()), "HI");
+        },
+        directives_from_lists(&["shout_it"], &[], None),
+        Some(Box::new(EnableAutodiscover)),
+        None,
+        Some(quote! {
+            #[autocxx::extern_rust::extern_rust_function]
+            pub fn shout(s: String) -> String {
+                s.to_uppercase()
+            }
+        }),
+    );
+}
+
 /// An `extern_rust_function` taking `&mut` a Rust type. C++ receives a
 /// `RustType&` and hands it straight back to Rust, so the increment has to
 /// land on the caller's own object. This is the mutable counterpart to
@@ -58315,7 +58347,7 @@ fn test_issue_1097() {
     impl CodeCheckerFns for NoBindingsForStr {
         fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
             let text = quote::quote!(#rs).to_string();
-            if text.contains("impl Drop for str") {
+            if text.contains("impl :: core :: ops :: Drop for str") {
                 return Err(TestError::RsCodeExaminationFail(
                     "generated a Drop impl for Rust's str".into(),
                 ));
@@ -58399,12 +58431,10 @@ fn test_user_type_named_like_known_type_in_namespace() {
 }
 
 /// A type of the user's in the global namespace named after one of the types
-/// we substitute is a genuine collision: `bindgen` puts its replacement for
-/// `std::string` in the root mod under that same name, so there is nothing
-/// left to tell the two apart by. All we can do is say so rather than
-/// generating bindings for the wrong one.
+/// we substitute is the user's own: the stand-in bindgen names `string` stays
+/// out of the global namespace when no header declares `std::string`.
 #[test]
-fn test_global_type_named_like_known_type_is_rejected() {
+fn test_global_type_named_like_known_type_is_generated() {
     let hdr = indoc! {"
         #include <cstdint>
         struct string {
@@ -58412,13 +58442,71 @@ fn test_global_type_named_like_known_type_is_rejected() {
         };
         inline uint32_t take_string(string s) { return s.len; }
     "};
-    run_test_expect_fail_with_error(
+    let rs = quote! {
+        assert_eq!(ffi::take_string(ffi::string { len: 3 }), 3);
+    };
+    run_test("", hdr, rs, &["take_string"], &["string"]);
+}
+
+/// As above, in a header which also uses `std::string`, whose stand-in bindgen
+/// moves into `std`.
+#[test]
+fn test_global_type_named_like_known_type_beside_it_is_generated() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct string {
+            uint32_t len;
+        };
+        inline uint32_t take_string(string s) { return s.len; }
+        inline uint32_t text_len(const std::string& s) { return static_cast<uint32_t>(s.size()); }
+        inline std::string make_text() { return std::string(\"abcd\"); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::take_string(ffi::string { len: 3 }), 3);
+        assert_eq!(ffi::text_len(&ffi::make_text()), 4);
+    };
+    run_test(
         "",
         hdr,
-        quote! {},
-        &["take_string"],
+        rs,
+        &["take_string", "text_len", "make_text"],
         &["string"],
-        "DidNotGenerateAnything(\"string\")",
+    );
+}
+
+/// A global type named like an element type cxx supports `std::vector` of
+/// itself has vectors of its own beside cxx's.
+#[test]
+fn test_vectors_of_global_types_named_like_cxx_vector_elements() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #include <vector>
+        struct string {
+            uint32_t len;
+        };
+        inline std::vector<string> make_strings() { return {string{3}, string{5}}; }
+        inline std::vector<std::string> make_texts() { return {\"ab\", \"cde\", \"f\"}; }
+        inline std::vector<uint8_t> make_bytes() { return {9, 10}; }
+    "};
+    let rs = quote! {
+        let strings = ffi::make_strings();
+        assert_eq!(strings.len(), 2);
+        assert_eq!(strings.get(1).map(|s| s.len), Some(5));
+        let texts = ffi::make_texts();
+        assert_eq!(texts.len(), 3);
+        assert_eq!(texts.get(1).map(|t| t.as_bytes()), Some(&b"cde"[..]));
+        let bytes = ffi::make_bytes();
+        assert_eq!(bytes.len(), 2);
+        assert_eq!(bytes.get(1).copied(), Some(10));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["make_strings", "make_texts", "make_bytes"],
+        &["string"],
     );
 }
 
@@ -71000,8 +71088,8 @@ fn test_trivially_destructible_pod_has_no_drop_impl() {
         directives_from_lists(&[], &["fx_Inner", "fx_Outer"], None),
         None,
         Some(make_string_absence_finder(vec![
-            "impl Drop for output :: fx_Outer".to_string(),
-            "impl Drop for output :: fx_Inner".to_string(),
+            "impl :: core :: ops :: Drop for output :: fx_Outer".to_string(),
+            "impl :: core :: ops :: Drop for output :: fx_Inner".to_string(),
         ])),
         None,
     );
@@ -71026,7 +71114,7 @@ fn test_pod_whose_field_has_a_destructor_keeps_drop_impl() {
         fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
             if quote::quote!(#rs)
                 .to_string()
-                .contains("impl Drop for output :: fx_HoldsNoisy")
+                .contains("impl :: core :: ops :: Drop for output :: fx_HoldsNoisy")
             {
                 Ok(())
             } else {
@@ -71148,7 +71236,7 @@ fn test_trivially_destructible_non_pod_keeps_drop_impl() {
         directives_from_lists(&["fx_Plain"], &[], None),
         None,
         Some(make_string_finder(vec![
-            "impl Drop for output :: fx_Plain".to_string()
+            "impl :: core :: ops :: Drop for output :: fx_Plain".to_string(),
         ])),
         None,
     );

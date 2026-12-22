@@ -1,0 +1,232 @@
+Spell the standard traits of generated items by their full paths
+
+The bitfield storage unit and the opaque array helper are written into the
+same module as the bindings, and named `AsRef`, `AsMut`, `Copy` and
+`Default` through the prelude. So did the bounds of the traits a dependent
+qualified type is reached through, the `Clone` and `Default` impls written
+where they cannot be derived, the `PartialEq` bounds of a hand-written
+`PartialEq` impl, the bitfield unit's constructor and the `Sized` bound of a
+flexible array member. A C++ class of any of those names becomes a struct in
+that module, which shadows the prelude's trait, and the code then fails to
+compile with "expected trait, found struct". Each is now spelled through the
+configured prefix, as the other helpers already are. Derives are left as
+they are: a derive macro's name is not shadowed by a type.
+
+The bitfield unit's `core::` paths are made absolute for the same reason: a
+C++ namespace named `core` becomes a module the relative path would find
+first.
+
+The generated code means what it did before.
+
+diff --git a/codegen/bitfield_unit.rs b/codegen/bitfield_unit.rs
+index f6e7d57..785f108 100644
+--- a/codegen/bitfield_unit.rs
++++ b/codegen/bitfield_unit.rs
+@@ -13,7 +13,7 @@ impl<Storage> __BindgenBitfieldUnit<Storage> {
+ 
+ impl<Storage> __BindgenBitfieldUnit<Storage>
+ where
+-    Storage: AsRef<[u8]> + AsMut<[u8]>,
++    Storage: ::core::convert::AsRef<[u8]> + ::core::convert::AsMut<[u8]>,
+ {
+     #[inline]
+     fn extract_bit(byte: u8, index: usize) -> bool {
+@@ -40,11 +40,11 @@ where
+ 
+     #[inline]
+     pub unsafe fn raw_get_bit(this: *const Self, index: usize) -> bool {
+-        debug_assert!(index / 8 < core::mem::size_of::<Storage>());
++        debug_assert!(index / 8 < ::core::mem::size_of::<Storage>());
+ 
+         let byte_index = index / 8;
+         let byte = unsafe {
+-            *(core::ptr::addr_of!((*this).storage) as *const u8)
++            *(::core::ptr::addr_of!((*this).storage) as *const u8)
+                 .offset(byte_index as isize)
+         };
+ 
+@@ -79,11 +79,11 @@ where
+ 
+     #[inline]
+     pub unsafe fn raw_set_bit(this: *mut Self, index: usize, val: bool) {
+-        debug_assert!(index / 8 < core::mem::size_of::<Storage>());
++        debug_assert!(index / 8 < ::core::mem::size_of::<Storage>());
+ 
+         let byte_index = index / 8;
+         let byte = unsafe {
+-            (core::ptr::addr_of_mut!((*this).storage) as *mut u8)
++            (::core::ptr::addr_of_mut!((*this).storage) as *mut u8)
+                 .offset(byte_index as isize)
+         };
+ 
+@@ -142,10 +142,10 @@ where
+         bit_width: u8,
+     ) -> u64 {
+         debug_assert!(bit_width <= 64);
+-        debug_assert!(bit_offset / 8 < core::mem::size_of::<Storage>());
++        debug_assert!(bit_offset / 8 < ::core::mem::size_of::<Storage>());
+         debug_assert!(
+             (bit_offset + (bit_width as usize) + 7) / 8 <=
+-                core::mem::size_of::<Storage>()
++                ::core::mem::size_of::<Storage>()
+         );
+ 
+         if bit_width == 0 {
+@@ -158,7 +158,7 @@ where
+         let bytes_needed = (bit_width as usize + bit_shift + 7) / 8;
+ 
+         let storage_ptr =
+-            unsafe { core::ptr::addr_of!((*this).storage) as *const u8 };
++            unsafe { ::core::ptr::addr_of!((*this).storage) as *const u8 };
+ 
+         if cfg!(target_endian = "big") {
+             for i in 0..bytes_needed {
+@@ -249,10 +249,10 @@ where
+         val: u64,
+     ) {
+         debug_assert!(bit_width <= 64);
+-        debug_assert!(bit_offset / 8 < core::mem::size_of::<Storage>());
++        debug_assert!(bit_offset / 8 < ::core::mem::size_of::<Storage>());
+         debug_assert!(
+             (bit_offset + (bit_width as usize) + 7) / 8 <=
+-                core::mem::size_of::<Storage>()
++                ::core::mem::size_of::<Storage>()
+         );
+ 
+         if bit_width == 0 {
+@@ -282,7 +282,7 @@ where
+         };
+ 
+         let storage_ptr =
+-            unsafe { core::ptr::addr_of_mut!((*this).storage) as *mut u8 };
++            unsafe { ::core::ptr::addr_of_mut!((*this).storage) as *mut u8 };
+ 
+         for i in 0..bytes_needed {
+             let byte_val = (val >> (i * 8)) as u8;
+@@ -505,7 +505,7 @@ impl<const N: usize> __BindgenBitfieldUnit<[u8; N]> {
+         let bytes_needed = (BIT_WIDTH as usize + bit_shift + 7) / 8;
+ 
+         let storage_ptr =
+-            unsafe { core::ptr::addr_of!((*this).storage) as *const u8 };
++            unsafe { ::core::ptr::addr_of!((*this).storage) as *const u8 };
+ 
+         // Use usize for fields that fit, u64 only when necessary.
+         if BIT_WIDTH as usize + bit_shift <= usize::BITS as usize {
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 7ddd82c..41c8add 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -510,11 +510,18 @@ fn associated_type_bounds(
+     )
+     .into_iter()
+     .map(|name| match name {
+-        // Every derivable trait is in the prelude except these two, which have
+-        // to be named by path - through `trait_prefix`, because the prelude the
+-        // bindings get may be core's.
++        // Named by path - through `trait_prefix`, because the prelude the
++        // bindings get may be core's - so that an item of the trait's name in
++        // the bindings' module cannot shadow it.
+         "Debug" => quote! { ::#prefix::fmt::Debug },
+         "Hash" => quote! { ::#prefix::hash::Hash },
++        "Default" => quote! { ::#prefix::default::Default },
++        "Copy" => quote! { ::#prefix::marker::Copy },
++        "Clone" => quote! { ::#prefix::clone::Clone },
++        "PartialEq" => quote! { ::#prefix::cmp::PartialEq },
++        "Eq" => quote! { ::#prefix::cmp::Eq },
++        "PartialOrd" => quote! { ::#prefix::cmp::PartialOrd },
++        "Ord" => quote! { ::#prefix::cmp::Ord },
+         _ => {
+             let ident = ctx.rust_ident(name);
+             quote! { #ident }
+@@ -3367,11 +3374,12 @@ impl FieldCodegen<'_> for BitfieldUnit {
+         fields.extend(Some(field));
+ 
+         if generate_ctor {
++            let prefix = ctx.trait_prefix();
+             methods.extend(Some(quote! {
+                 #[inline]
+                 #[allow(unnecessary_transmutes)]
+                 #access_spec fn #ctor_name ( #( #ctor_params ),* ) -> #unit_field_ty {
+-                    let mut __bindgen_bitfield_unit: #unit_field_ty = Default::default();
++                    let mut __bindgen_bitfield_unit: #unit_field_ty = ::#prefix::default::Default::default();
+                     #ctor_impl
+                     __bindgen_bitfield_unit
+                 }
+@@ -4396,8 +4404,9 @@ impl CodeGenerator for CompInfo {
+             match self.flex_array_member(ctx) {
+                 Some(ty) => {
+                     let inner = ty.to_rust_ty_or_opaque(ctx, &());
++                    let prefix = ctx.trait_prefix();
+                     (
+-                        Some(quote! { FAM: ?Sized = [ #inner; 0 ] }),
++                        Some(quote! { FAM: ?::#prefix::marker::Sized = [ #inner; 0 ] }),
+                         Some(quote! { #inner }),
+                     )
+                 }
+@@ -4420,7 +4429,10 @@ impl CodeGenerator for CompInfo {
+                     None => (None, None),
+                     Some(ty) => (
+                         Some(quote! { [ #ty; 0 ] }),
+-                        Some(quote! { FAM: ?Sized = [ #ty; 0 ] }),
++                        Some({
++                            let prefix = ctx.trait_prefix();
++                            quote! { FAM: ?::#prefix::marker::Sized = [ #ty; 0 ] }
++                        }),
+                     ),
+                 };
+ 
+@@ -4939,8 +4951,9 @@ impl CodeGenerator for CompInfo {
+         };
+ 
+         if needs_clone_impl {
++            let prefix = ctx.trait_prefix();
+             result.push(quote! {
+-                impl #impl_generics_labels Clone for #ty_for_impl #where_clause {
++                impl #impl_generics_labels ::#prefix::clone::Clone for #ty_for_impl #where_clause {
+                     fn clone(&self) -> Self { *self }
+                 }
+             });
+@@ -4971,7 +4984,7 @@ impl CodeGenerator for CompInfo {
+             // non-zero padding bytes, especially when forwards/backwards compatibility is
+             // involved.
+             result.push(quote! {
+-                impl #impl_generics_labels Default for #ty_for_impl #where_clause {
++                impl #impl_generics_labels ::#prefix::default::Default for #ty_for_impl #where_clause {
+                     fn default() -> Self {
+                         #body
+                     }
+@@ -5011,10 +5024,11 @@ impl CodeGenerator for CompInfo {
+                 },
+             ) {
+                 let partialeq_bounds = {
++                    let prefix = ctx.trait_prefix();
+                     let mut predicates: Vec<proc_macro2::TokenStream> =
+                         generic_param_names
+                             .iter()
+-                            .map(|t| quote! { #t: PartialEq })
++                            .map(|t| quote! { #t: ::#prefix::cmp::PartialEq })
+                             .collect();
+                     predicates.extend(inner_type_predicates.iter().cloned());
+                     if predicates.is_empty() {
+@@ -8563,6 +8577,7 @@ pub(crate) mod utils {
+         ctx: &BindgenContext,
+         result: &mut Vec<proc_macro2::TokenStream>,
+     ) {
++        let prefix = ctx.trait_prefix();
+         let mut tys = vec![];
+         // If Bindgen could only determine the size and alignment of a type, it is represented like
+         // this.
+@@ -8582,9 +8597,11 @@ pub(crate) mod utils {
+                 #[derive(PartialEq, Eq, Copy, Clone, Debug, Hash)]
+                 #repr
+                 pub struct #ident<T>(pub T);
+-                impl<T: Copy + Default, const N: usize> Default for #ident<[T; N]> {
++                impl<T: ::#prefix::marker::Copy + ::#prefix::default::Default, const N: usize>
++                    ::#prefix::default::Default for #ident<[T; N]>
++                {
+                     fn default() -> Self {
+-                        Self([<T as Default>::default(); N])
++                        Self([<T as ::#prefix::default::Default>::default(); N])
+                     }
+                 }
+             });
