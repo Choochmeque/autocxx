@@ -7310,8 +7310,8 @@ fn test_map_identity_arguments_named_by_other_routes() {
             assert_eq!(ffi::anon_node(&ffi::make_anon_node()), 2);
         },
         &[
-            "typedef std::map<int, Anon, std::less<int>, std::allocator<std::pair<const int, Anon>>>",
-            "typedef std::map<int, Anon::Node, std::less<int>, std::allocator<std::pair<const int, Anon::Node>>>",
+            "typedef ::std::map<int, Anon, std::less<int>, std::allocator<std::pair<const int, Anon>>>",
+            "typedef ::std::map<int, Anon::Node, std::less<int>, std::allocator<std::pair<const int, Anon::Node>>>",
         ],
         Vec::new,
     );
