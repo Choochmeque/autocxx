@@ -1,0 +1,399 @@
+Subject: Report the structure of each specialization marker argument
+
+`--use-specialization-newtype-wrapper` spells every argument of a
+specialization as text, `std::pair<const int, ns::Outer::A*>`. A consumer
+which has to know what a type is made of reads that text back by its own
+rules, and the text cannot say what clang knows of each scope in it:
+whether `ns::Outer` is a namespace or a class, or which namespaces the
+spelling leaves out, an inline namespace such as libc++'s `std::__1`.
+
+Add `ParseCallbacks::denote_specialization_argument`, called with each
+argument's spelling and a function which gives `CppTypeFacts`, the same
+type by its structure:
+
+- the `const` and `volatile` of every level;
+- pointers, to any depth;
+- every fundamental type libclang has a kind for;
+- each class or enum by its own name and the scopes clang declares it in,
+  outermost first, each with its kind - a namespace, an anonymous
+  namespace or a class with its class-key - and whether it is inline,
+  with the class-key or `enum` it was declared with, whether a declaration
+  of its scope hides its name, and its template arguments.
+
+The callback is made where the marker's spellings are computed, once for
+each argument whose specialization has a spelling for every argument, so
+possibly more than once for one argument and also for a specialization
+whose marker is not written in the end. The structure is built only when a
+callback calls the function it is given, and once however many do, so a
+run in which no callback asks for it builds none.
+
+The structure is walked apart from the spelling, so the two can be
+checked against each other, and it describes more than the marker spells:
+`volatile`, a pointer to a pointer and the extended fundamental types are
+described though the marker still turns them away.
+
+The function gives `None` for what is not described: a class or enum
+without a name, one declared in a function or in a template's
+specialization, and a template argument which is not a type. libclang has
+no type kind for `char8_t`.
+
+The marker and every spelling are unchanged.
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -230,6 +230,25 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// through the scope enclosing it.
+     fn denote_hidden_class_name(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report a type the specialization marker of
++    /// `--use-specialization-newtype-wrapper` spells as `spelling`, one of
++    /// a specialization's arguments or of an argument's own arguments, with
++    /// `facts`, which gives its structure when called: its qualifiers,
++    /// pointers, fundamental types, and each class or enum by the scopes
++    /// clang declares it in, with their kinds, whether a declaration of its
++    /// scope hides its name, and its template arguments. Nothing is built
++    /// unless `facts` is called, and it is built once however often it is,
++    /// by however many callbacks; `None` where the type has no structure
++    /// [`CppTypeFacts`] describes. Reported where the arguments are read, so
++    /// possibly more than once, and also for specializations whose marker
++    /// is not written in the end.
++    fn denote_specialization_argument(
++        &self,
++        _spelling: &str,
++        _facts: &mut dyn FnMut() -> Option<CppTypeFacts>,
++    ) {
++    }
++
+     /// Report every name a namespace reported through [`DiscoveredItem::Mod`]
+     /// declares, the root module's being the global namespace's, when it
+     /// holds an anonymous namespace. Each is reported whether or not bindgen
+@@ -2631,6 +2650,140 @@ pub enum Explicitness {
+     Deleted,
+ }
+ 
++/// A C++ type by its structure, as
++/// [`ParseCallbacks::denote_specialization_argument`] reports it.
++#[derive(Clone, Debug, PartialEq, Eq)]
++#[non_exhaustive]
++pub struct CppTypeFacts {
++    /// Whether this level is `const`.
++    pub is_const: bool,
++    /// Whether this level is `volatile`.
++    pub is_volatile: bool,
++    /// What this level is.
++    pub kind: CppTypeKind,
++}
++
++/// What one level of a [`CppTypeFacts`] is.
++#[derive(Clone, Debug, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum CppTypeKind {
++    /// A fundamental type.
++    Builtin(CppBuiltin),
++    /// A pointer to the type it holds.
++    Pointer(Box<CppTypeFacts>),
++    /// A class or enum.
++    Named(CppNamedType),
++}
++
++/// A fundamental C++ type.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum CppBuiltin {
++    /// `void`.
++    Void,
++    /// `bool`.
++    Bool,
++    /// `char`, whichever its signedness.
++    Char,
++    /// `signed char`.
++    SignedChar,
++    /// `unsigned char`.
++    UnsignedChar,
++    /// `wchar_t`.
++    WChar,
++    /// `char16_t`.
++    Char16,
++    /// `char32_t`.
++    Char32,
++    /// `short`.
++    Short,
++    /// `unsigned short`.
++    UnsignedShort,
++    /// `int`.
++    Int,
++    /// `unsigned int`.
++    UnsignedInt,
++    /// `long`.
++    Long,
++    /// `unsigned long`.
++    UnsignedLong,
++    /// `long long`.
++    LongLong,
++    /// `unsigned long long`.
++    UnsignedLongLong,
++    /// `__int128`.
++    Int128,
++    /// `unsigned __int128`.
++    UnsignedInt128,
++    /// `float`.
++    Float,
++    /// `double`.
++    Double,
++    /// `long double`.
++    LongDouble,
++    /// `_Float16`.
++    Float16,
++    /// `__float128`.
++    Float128,
++    /// `__fp16`.
++    Half,
++    /// `__bf16`.
++    BFloat16,
++}
++
++/// A class or enum in a [`CppTypeFacts`].
++#[derive(Clone, Debug, PartialEq, Eq)]
++#[non_exhaustive]
++pub struct CppNamedType {
++    /// The scopes clang declares it in, outermost first, the global
++    /// namespace and linkage specifications left out.
++    pub scopes: Vec<CppScope>,
++    /// Its own name.
++    pub name: String,
++    /// What it was declared with, where libclang's cursor kind says.
++    pub tag: Option<CppTag>,
++    /// Whether a function, variable, enumerator, using-declaration or member
++    /// of its scope hides its plain name, so that C++ names it only with an
++    /// elaborated type specifier.
++    pub is_hidden: bool,
++    /// Its template arguments, if it is a specialization.
++    pub template_arguments: Option<Vec<CppTypeFacts>>,
++}
++
++/// One scope around a [`CppNamedType`].
++#[derive(Clone, Debug, PartialEq, Eq)]
++#[non_exhaustive]
++pub struct CppScope {
++    /// What the scope is.
++    pub kind: CppScopeKind,
++    /// Its name, empty for an anonymous namespace.
++    pub name: String,
++    /// Whether it is an inline namespace, named or not, whose names C++
++    /// finds through the enclosing one.
++    pub is_inline: bool,
++}
++
++/// What a [`CppScope`] is.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum CppScopeKind {
++    /// A named namespace.
++    Namespace,
++    /// An unnamed namespace.
++    AnonymousNamespace,
++    /// A named class which is not a template's specialization.
++    Class(ClassKey),
++}
++
++/// What a class or enum is declared with.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum CppTag {
++    /// A class, by its class-key.
++    Class(ClassKey),
++    /// `enum`.
++    Enum,
++}
++
+ /// Location in the source code. Roughly equivalent to the same type
+ /// within `clang_sys`.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+--- a/ir/template.rs
++++ b/ir/template.rs
+@@ -31,6 +31,10 @@ use super::function::function_type_qualifiers;
+ use super::context::{BindgenContext, ItemId, TypeId};
+ use super::item::{IsOpaque, Item, ItemAncestors};
+ use super::traversal::{EdgeKind, Trace, Tracer};
++use crate::callbacks::{
++    ClassKey, CppBuiltin, CppNamedType, CppScope, CppScopeKind, CppTag, CppTypeFacts,
++    CppTypeKind,
++};
+ use crate::clang;
+ 
+ /// Template declaration (and such declaration's template parameters) related
+@@ -388,7 +392,23 @@ impl TemplateInstantiation {
+         if params != args.len() {
+             return None;
+         }
+-        args.iter().map(|arg| cpp_spelling(arg, ctx)).collect()
++        let spellings = args
++            .iter()
++            .map(|arg| cpp_spelling(arg, ctx))
++            .collect::<Option<Vec<_>>>()?;
++        // Built only for a callback which asks, and once for all of them.
++        let callbacks = ctx.options().parse_callbacks.clone();
++        for (arg, spelling) in args.iter().zip(&spellings) {
++            let mut built = None;
++            for callback in &callbacks {
++                callback.denote_specialization_argument(spelling, &mut || {
++                    built
++                        .get_or_insert_with(|| cpp_type_facts(arg, ctx))
++                        .clone()
++                });
++            }
++        }
++        Some(spellings)
+     }
+ 
+     /// Whether argument `index` of `template_arguments` is not the
+@@ -725,6 +745,151 @@ fn class_key(declaration: &clang::Cursor) -> Option<&'static str> {
+     }
+ }
+ 
++/// The structure of the canonical type `ty`, as
++/// [`ParseCallbacks::denote_specialization_argument`] reports it: each
++/// level's qualifiers, and each class or enum by the scopes clang declares it
++/// in, of every kind, and its template arguments.
++///
++/// `None` for a level of no kind listed in [`CppTypeKind`], for a class or
++/// enum declared without a name, in a function or in a template's
++/// specialization, and for a template argument which is not a type.
++///
++/// [`ParseCallbacks::denote_specialization_argument`]: crate::callbacks::ParseCallbacks::denote_specialization_argument
++fn cpp_type_facts(
++    ty: &clang::Type,
++    ctx: &mut BindgenContext,
++) -> Option<CppTypeFacts> {
++    use clang_sys::*;
++
++    let kind = match ty.kind() {
++        CXType_Pointer => CppTypeKind::Pointer(Box::new(cpp_type_facts(
++            &ty.pointee_type()?,
++            ctx,
++        )?)),
++        CXType_Record | CXType_Enum => {
++            CppTypeKind::Named(cpp_named_type_facts(ty, ctx)?)
++        }
++        kind => CppTypeKind::Builtin(cpp_builtin(kind)?),
++    };
++    Some(CppTypeFacts {
++        is_const: ty.is_const(),
++        is_volatile: ty.is_volatile(),
++        kind,
++    })
++}
++
++/// The fundamental type of the clang type kind `kind`. libclang has no kind
++/// for `char8_t`.
++fn cpp_builtin(kind: clang_sys::CXTypeKind) -> Option<CppBuiltin> {
++    use clang_sys::*;
++
++    Some(match kind {
++        CXType_Void => CppBuiltin::Void,
++        CXType_Bool => CppBuiltin::Bool,
++        CXType_Char_U | CXType_Char_S => CppBuiltin::Char,
++        CXType_SChar => CppBuiltin::SignedChar,
++        CXType_UChar => CppBuiltin::UnsignedChar,
++        CXType_WChar => CppBuiltin::WChar,
++        CXType_Char16 => CppBuiltin::Char16,
++        CXType_Char32 => CppBuiltin::Char32,
++        CXType_Short => CppBuiltin::Short,
++        CXType_UShort => CppBuiltin::UnsignedShort,
++        CXType_Int => CppBuiltin::Int,
++        CXType_UInt => CppBuiltin::UnsignedInt,
++        CXType_Long => CppBuiltin::Long,
++        CXType_ULong => CppBuiltin::UnsignedLong,
++        CXType_LongLong => CppBuiltin::LongLong,
++        CXType_ULongLong => CppBuiltin::UnsignedLongLong,
++        CXType_Int128 => CppBuiltin::Int128,
++        CXType_UInt128 => CppBuiltin::UnsignedInt128,
++        CXType_Float => CppBuiltin::Float,
++        CXType_Double => CppBuiltin::Double,
++        CXType_LongDouble => CppBuiltin::LongDouble,
++        CXType_Float16 => CppBuiltin::Float16,
++        CXType_Float128 => CppBuiltin::Float128,
++        CXType_Half => CppBuiltin::Half,
++        CXType_BFloat16 => CppBuiltin::BFloat16,
++        _ => return None,
++    })
++}
++
++/// The class or enum `ty` with the scopes around it, outermost first. See
++/// [`cpp_type_facts`].
++fn cpp_named_type_facts(
++    ty: &clang::Type,
++    ctx: &mut BindgenContext,
++) -> Option<CppNamedType> {
++    use clang_sys::*;
++
++    let declaration = ty.declaration();
++    let name = declaration.spelling();
++    if name.is_empty() || declaration.is_anonymous() {
++        return None;
++    }
++    let mut scopes = Vec::new();
++    let mut current = declaration.fallible_semantic_parent();
++    while let Some(parent) = current {
++        if parent == declaration.translation_unit() {
++            break;
++        }
++        let kind = match parent.kind() {
++            CXCursor_LinkageSpec => None,
++            CXCursor_Namespace if parent.spelling().is_empty() => {
++                Some(CppScopeKind::AnonymousNamespace)
++            }
++            CXCursor_Namespace => Some(CppScopeKind::Namespace),
++            CXCursor_StructDecl | CXCursor_ClassDecl | CXCursor_UnionDecl
++                if !parent.spelling().is_empty() &&
++                    !parent.is_anonymous() &&
++                    !parent.is_template_specialization() =>
++            {
++                let Some(CppTag::Class(key)) = cpp_tag(&parent) else {
++                    return None;
++                };
++                Some(CppScopeKind::Class(key))
++            }
++            _ => return None,
++        };
++        if let Some(kind) = kind {
++            scopes.push(CppScope {
++                kind,
++                name: parent.spelling(),
++                is_inline: parent.is_inline_namespace(),
++            });
++        }
++        current = parent.fallible_semantic_parent();
++    }
++    scopes.reverse();
++    let template_arguments = match ty.template_args() {
++        Some(args) => Some(
++            args.map(|arg| cpp_type_facts(&arg, ctx))
++                .collect::<Option<Vec<_>>>()?,
++        ),
++        None => None,
++    };
++    Some(CppNamedType {
++        scopes,
++        name,
++        tag: cpp_tag(&declaration),
++        is_hidden: ctx.is_hidden_class_name(&declaration),
++        template_arguments,
++    })
++}
++
++/// The class-key or `enum` the class or enum `declaration` was declared
++/// with, where its cursor kind says.
++fn cpp_tag(declaration: &clang::Cursor) -> Option<CppTag> {
++    use clang_sys::*;
++
++    match declaration.kind() {
++        CXCursor_StructDecl => Some(CppTag::Class(ClassKey::Struct)),
++        CXCursor_ClassDecl => Some(CppTag::Class(ClassKey::Class)),
++        CXCursor_UnionDecl => Some(CppTag::Class(ClassKey::Union)),
++        CXCursor_EnumDecl => Some(CppTag::Enum),
++        _ => None,
++    }
++}
++
+ /// Whether the marker can name `ty` exactly, by a spelling no other C++ type
+ /// has and which names `ty` from namespace scope.
+ ///
