@@ -72,6 +72,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::{fs::File, io::prelude::*, path::Path, process::Command};
 use tempfile::NamedTempFile;
+use types::through_anonymous_namespaces;
 
 use quote::ToTokens;
 use syn::Result as ParseResult;
@@ -843,13 +844,14 @@ impl IncludeCppEngine {
                 // say which they meant. `ApiVec::push` settles it instead: the
                 // type keeps the name, a function of that name is refiled as a
                 // stub under an invented one, and a variable of it is dropped.
+                let original = format!("{a}_bindgen_original");
                 builder = builder
-                    .allowlist_type(&a)
-                    .allowlist_function(&a)
-                    .allowlist_function(format!("{a}_bindgen_original"))
-                    .allowlist_var(&a);
+                    .allowlist_type(through_anonymous_namespaces(&a))
+                    .allowlist_function(through_anonymous_namespaces(&a))
+                    .allowlist_function(through_anonymous_namespaces(&original))
+                    .allowlist_var(through_anonymous_namespaces(&a));
                 if let Some(escape) = conversion::escaped_variable_spelling(&a) {
-                    builder = builder.allowlist_var(escape);
+                    builder = builder.allowlist_var(through_anonymous_namespaces(&escape));
                 }
             }
             // So that a C++ item spelled as an unshadowing alias is among the
@@ -887,6 +889,7 @@ impl IncludeCppEngine {
 
         // Per-enum overrides of `default_enum_style` above, from `enum_style!`.
         for (name, style) in self.config.enum_styles_for_bindgen() {
+            let name = through_anonymous_namespaces(&name);
             builder = match style {
                 EnumStyle::BitfieldEnum => builder.bitfield_enum(name),
                 EnumStyle::NewtypeEnum => builder.newtype_enum(name),
@@ -898,7 +901,7 @@ impl IncludeCppEngine {
         }
 
         for item in self.config.get_opaquelist() {
-            builder = builder.opaque_type(item);
+            builder = builder.opaque_type(through_anonymous_namespaces(item));
         }
 
         // Make C++ standard library implementation details opaque.
