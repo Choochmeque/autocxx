@@ -20418,17 +20418,17 @@ fn test_map_signature_check_methods() {
         &[MAP_INT_INT_TYPEDEF],
         || {
             vec![
-                Box::new(CppLineCount(&["decltype(void(&C::count))",
+                Box::new(CppLineCount(&["::single(&C::count))",
                     "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::count)>(nullptr))"], 1)),
-                Box::new(CppLineCount(&["decltype(void(&C::fill))",
+                Box::new(CppLineCount(&["::single(&C::fill))",
                     "::param_is<0, std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::fill)>(nullptr))"], 1)),
-                Box::new(CppLineCount(&["decltype(void(&C::make))",
+                Box::new(CppLineCount(&["::single(&C::make))",
                     "::return_is<std::unique_ptr<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&C::make)>(nullptr))"], 1)),
-                Box::new(CppLineCount(&["decltype(void(&C::copy))",
+                Box::new(CppLineCount(&["::single(&C::copy))",
                     "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::copy)>(nullptr))"], 1)),
-                Box::new(CppLineCount(&["decltype(void(&C::copy))",
+                Box::new(CppLineCount(&["::single(&C::copy))",
                     "::return_is<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&C::copy)>(nullptr))"], 1)),
-                Box::new(CppLineCount(&["decltype(void(&C::measure))",
+                Box::new(CppLineCount(&["::single(&C::measure))",
                     "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::measure)>(nullptr))"], 1)),
                 Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::Shelf>::value"], 6)),
             ]
@@ -20472,7 +20472,7 @@ fn test_map_signature_check_of_member_classes() {
             vec![
                 free_signature_check(&["::param_is<0, const std_map_int_ns_Outer_Value", "AutocxxConcrete&>(static_cast<decltype(&::ns::count_values)>(nullptr))"]),
                 free_signature_check(&["::param_is<0, std_map_int_ns_Outer_Value", "AutocxxConcrete&>(static_cast<decltype(&::ns::put)>(nullptr))"]),
-                Box::new(CppLineCount(&["decltype(void(&C::count))",
+                Box::new(CppLineCount(&["::single(&C::count))",
                     "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::count)>(nullptr))"], 1)),
                 Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::ns::Outer::Inner>::value"], 1)),
             ]
@@ -20513,7 +20513,7 @@ fn test_unordered_map_signature_check_free_function_and_method() {
             vec![
                 free_signature_check(&["static_assert(autocxx_signature_0x", "::return_is<std::unique_ptr<std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&::make)>(nullptr))"]),
                 free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
-                Box::new(CppLineCount(&["decltype(void(&C::fill))",
+                Box::new(CppLineCount(&["::single(&C::fill))",
                     "::param_is<0, std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::fill)>(nullptr))"], 1)),
                 Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::Tally>::value"], 1)),
             ]
@@ -20864,7 +20864,7 @@ fn test_map_signature_check_of_attributed_functions() {
                 free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
                 free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count_tagged)>(nullptr))"]),
                 free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count_exported)>(nullptr))"]),
-                Box::new(CppLineCount(&["decltype(void(&C::make))",
+                Box::new(CppLineCount(&["::single(&C::make))",
                     "::return_is<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&C::make)>(nullptr))"], 1)),
             ]
         },
@@ -20887,7 +20887,7 @@ fn test_map_signature_check_skips_variadic_and_deprecated_functions() {
         "},
         &["Spreader", "old_count", "count"],
         &quote! { ffi::count(&ffi::make_default()) },
-        &["decltype(void(&C::spread))", "decltype(&::old_count)"],
+        &["::single(&C::spread))", "decltype(&::old_count)"],
     );
 }
 
@@ -20926,40 +20926,43 @@ fn test_map_signature_check_skips_members_sharing_their_name() {
                 + ffi::Derived::new().within_unique_ptr().pick(&ffi::make_default())
                 - 6
         },
-        &["decltype(void(&C::pick))"],
+        &["::single(&C::pick))"],
     );
 }
 
-/// A member function with an overload bindgen passes over, off Windows, where
-/// it has hidden visibility: the check is made, and the partial specialization it is
-/// made through does not apply, so the build goes through.
+/// A member function with an overload bindgen never sees, because clang is
+/// told a define the C++ compiler is not: the check is made, and the partial
+/// specialization it is made through does not apply, so the build goes through.
 #[test]
 fn test_map_signature_check_of_a_member_with_an_unparsed_overload_still_builds() {
     let hdr = indoc! {"
         #include <cstdint>
         struct Hidden {
             uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
-            #if defined(__GNUC__) && !defined(_WIN32)
-            __attribute__((visibility(\"hidden\")))
-            #endif
+            #if !defined(AUTOCXX_TEST_BINDGEN_ONLY)
             uint32_t pick(uint32_t x) const { return x; }
+            #endif
         };
     "};
-    run_map_test(
-        &with_map_factories(hdr),
-        &with_factory_names(&["Hidden"]),
-        &quote! {
-            assert_eq!(ffi::Hidden::new().within_unique_ptr().pick(&ffi::make_default()), 2);
-        },
-        &[MAP_INT_INT_TYPEDEF],
-        || {
-            if cfg!(windows) {
-                Vec::new()
-            } else {
-                vec![Box::new(CppLineCount(&["decltype(void(&C::pick))"], 1))]
-            }
-        },
-    );
+    let hdr = with_map_factories(hdr);
+    for force in [false, true] {
+        let mut checks = map_checks_for("std_map_", &[MAP_INT_INT_TYPEDEF]);
+        checks.push(Box::new(CppLineCount(&["::single(&C::pick))"], 1)));
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {
+                assert_eq!(ffi::Hidden::new().within_unique_ptr().pick(&ffi::make_default()), 2);
+            },
+            directives_from_lists(&with_factory_names(&["Hidden"]), &[], None),
+            combine_modifiers(
+                make_bindgen_only_clang_arg_adder(&["-DAUTOCXX_TEST_BINDGEN_ONLY"]),
+                force.then(|| Box::new(ForceWrapperGeneration) as BuilderModifier),
+            ),
+            Some(make_checks(checks)),
+            None,
+        );
+    }
 }
 
 /// The check has teeth: bindgen is told a define the C++ compiler is not, so

@@ -162,6 +162,7 @@ fn member_type(
         thread_local,
         mutable,
         in_anonymous_namespace: false,
+        hidden_elsewhere: false,
     };
     match strip_const_markers(ty) {
         Type::Array(_) => Err(ConvertErrorFromCpp::StaticDataMemberOfArrayType(

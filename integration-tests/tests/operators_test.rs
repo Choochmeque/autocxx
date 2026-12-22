@@ -768,23 +768,18 @@ fn test_operators_of_inexact_type_are_noted() {
     );
 }
 
-/// An operator bindgen generated no function for, as for a declaration of
-/// hidden visibility, is noted, a member and a friend alike.
+/// An operator bindgen generated no function for, as for a deleted one, is
+/// noted, a member and a friend alike.
 #[test]
 fn test_operators_bindgen_declined_are_noted() {
     let hdr = indoc! {"
         #include <cstdint>
-        #if defined(__GNUC__) || defined(__clang__)
-        #define FX_HIDDEN __attribute__((visibility(\"hidden\")))
-        #else
-        #define FX_HIDDEN
-        #endif
         class Shy {
         public:
             Shy() : v(2) {}
             int32_t get() const { return v; }
-            FX_HIDDEN int32_t operator+(int32_t k) const { return v + k; }
-            friend FX_HIDDEN int32_t operator-(const Shy& s, int32_t k) { return s.v - k; }
+            int32_t operator+(int32_t k) const = delete;
+            friend int32_t operator-(const Shy& s, int32_t k) = delete;
         private:
             int32_t v;
         };

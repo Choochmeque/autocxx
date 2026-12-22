@@ -145,6 +145,9 @@ pub fn expose_statics(
                     },
                     |member| parse_callback_results.value_attributes(&member.generated, None),
                 );
+                let hidden_elsewhere = member.as_deref().is_some_and(|member| {
+                    parse_callback_results.variable_hidden_elsewhere(&member.generated)
+                });
                 let accessor =
                     per_thread_accessor(name, member.as_deref(), &ty, mutable, name_is_cpp_name)?;
                 let accessor = if internal {
@@ -152,9 +155,9 @@ pub fn expose_statics(
                 } else {
                     accessor
                 };
-                return Ok(Box::new(std::iter::once(naming_the_variable(
-                    accessor,
-                    &attributes,
+                return Ok(Box::new(std::iter::once(linked_elsewhere(
+                    naming_the_variable(accessor, &attributes),
+                    hidden_elsewhere,
                 ))));
             }
             Api::Static {
@@ -167,12 +170,12 @@ pub fn expose_statics(
                     member_types.shape(cpp_ty)
                 });
                 let attributes = parse_callback_results.value_attributes(&member.generated, None);
+                let hidden_elsewhere =
+                    parse_callback_results.variable_hidden_elsewhere(&member.generated);
                 let accessors = member_accessors(name, shape, &member, &mut holders);
-                return Ok(Box::new(
-                    accessors
-                        .into_iter()
-                        .map(move |accessor| naming_the_variable(accessor, &attributes)),
-                ));
+                return Ok(Box::new(accessors.into_iter().map(move |accessor| {
+                    linked_elsewhere(naming_the_variable(accessor, &attributes), hidden_elsewhere)
+                })));
             }
             Api::Static {
                 name,
@@ -993,6 +996,19 @@ fn naming_the_variable<P: crate::conversion::api::AnalysisPhase>(
 ) -> Api<P> {
     if let Api::Function { fun, .. } = &mut accessor {
         fun.facts.attributes = attributes.clone();
+    }
+    accessor
+}
+
+/// `accessor`, naming a static data member whose symbol has hidden visibility
+/// and no definition in the translation unit where `hidden_elsewhere` says so:
+/// the function analysis refuses it, as it would a function so declared.
+fn linked_elsewhere<P: crate::conversion::api::AnalysisPhase>(
+    mut accessor: Api<P>,
+    hidden_elsewhere: bool,
+) -> Api<P> {
+    if let Api::Function { fun, .. } = &mut accessor {
+        fun.facts.hidden_elsewhere = hidden_elsewhere;
     }
     accessor
 }

@@ -614,6 +614,9 @@ pub(crate) struct VariableFacts {
     pub(crate) is_thread_local: bool,
     pub(crate) is_initialized: bool,
     pub(crate) linkage: Option<CppLinkage>,
+    /// Whether its symbol has hidden visibility and the translation unit does
+    /// not define it.
+    pub(crate) hidden_elsewhere: bool,
 }
 
 /// Which sort of item a name is indexed for. C++ lets a function share its
@@ -999,7 +1002,7 @@ impl UnindexedParseCallbackResults {
                         parent: *self.mods_for_items.get(id)?,
                         name: self.variable_names.get(id)?.clone(),
                     },
-                    facts.linkage,
+                    *facts,
                 ))
             })
             .collect();
@@ -1131,6 +1134,10 @@ impl UnindexedParseCallbackResults {
                     is_thread_local: self.is_thread_local(*id),
                     is_initialized: self.initialized_variables.contains(id),
                     linkage: self.linkages.get(id).map(|facts| facts.linkage),
+                    hidden_elsewhere: self
+                        .linkages
+                        .get(id)
+                        .is_some_and(|facts| facts.hidden_elsewhere),
                 };
                 Some((key, facts))
             })
@@ -1326,7 +1333,7 @@ pub struct ParseCallbackResults {
     /// [`Self::get_exception_specification`] can resolve a `noexcept(expr)`.
     exception_specifications_are_part_of_the_type: bool,
     index: HashMap<IndexKey, DiscoveredItemId>,
-    variable_linkages: HashMap<NameAndParent, CppLinkage>,
+    variable_linkages: HashMap<NameAndParent, LinkageFacts>,
     static_data_members: HashMap<NameAndParent, StaticDataMember>,
     template_static_data_members: HashMap<QualifiedName, Vec<TemplateStaticDataMember>>,
     /// The `thread_local` variables at namespace scope.
@@ -1419,14 +1426,16 @@ impl ParseCallbackResults {
             calling_convention,
             defaulted_parameters: self.defaulted_parameters(name),
             cpp_param_names: self.parameter_names(name),
-            linkage: self.function_linkage(name),
+            linkage: self.function_linkage(name).map(|facts| facts.linkage),
+            hidden_elsewhere: self
+                .function_linkage(name)
+                .is_some_and(|facts| facts.hidden_elsewhere),
         }
     }
 
-    fn function_linkage(&self, name: &QualifiedName) -> Option<CppLinkage> {
+    fn function_linkage(&self, name: &QualifiedName) -> Option<&LinkageFacts> {
         self.function_id(name)
             .and_then(|id| self.results.linkages.get(&id))
-            .map(|facts| facts.linkage)
     }
 
     fn get_virtualness(&self, name: &QualifiedName) -> Option<Virtualness> {
@@ -1708,13 +1717,22 @@ impl ParseCallbackResults {
 
     /// The linkage C++ gave a variable bindgen declared as an `extern` static.
     pub(crate) fn get_variable_linkage(&self, name: &QualifiedName) -> Option<CppLinkage> {
+        self.variable_linkage(name).map(|facts| facts.linkage)
+    }
+
+    /// Whether a variable bindgen declared as an `extern` static has hidden
+    /// visibility and no definition in the translation unit.
+    pub(crate) fn variable_hidden_elsewhere(&self, name: &QualifiedName) -> bool {
+        self.variable_linkage(name)
+            .is_some_and(|facts| facts.hidden_elsewhere)
+    }
+
+    fn variable_linkage(&self, name: &QualifiedName) -> Option<&LinkageFacts> {
         let parent = self.mod_id_by_namespace(name.get_namespace())?;
-        self.variable_linkages
-            .get(&NameAndParent {
-                parent,
-                name: name.get_final_item().to_string(),
-            })
-            .copied()
+        self.variable_linkages.get(&NameAndParent {
+            parent,
+            name: name.get_final_item().to_string(),
+        })
     }
 
     /// The static data member bindgen generated as `name`, if it is one.
@@ -3310,6 +3328,7 @@ mod tests {
                     LinkageFacts {
                         linkage,
                         is_thread_local: false,
+                        hidden_elsewhere: false,
                     },
                 );
             }
