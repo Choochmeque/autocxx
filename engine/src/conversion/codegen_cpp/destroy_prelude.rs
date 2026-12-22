@@ -23,6 +23,10 @@ pub(super) const GLOBALS: &[&str] = &["autocxx_destroyer"];
 /// like. The call is qualified, so it runs `T`'s own destructor rather than
 /// dispatching to an override, as a call written `p->A::~A()` would.
 ///
+/// The qualifier starts from the global namespace: MSVC looks a leading `T`
+/// up in the class of `*ptr` first, so `ptr->T::~T()` names a member type
+/// `T` of the class, one a using-declaration brings in included.
+///
 /// A static member of a class rather than a free function, so that no
 /// declaration in a header the bindings include can join the overload set
 /// and be called instead. Callers write `::autocxx_destroyer::destroy`.
@@ -36,7 +40,10 @@ pub(super) fn destroy_prelude() -> String {
         silence_availability(
             &indoc! {"
                 struct autocxx_destroyer {
-                  template <typename T> static void destroy(T* ptr) { ptr->T::~T(); }
+                  template <typename T> struct type_of { typedef T type; };
+                  template <typename T> static void destroy(T* ptr) {
+                    ptr->::autocxx_destroyer::type_of<T>::type::~type();
+                  }
                 };"}
         )
     )
