@@ -21,10 +21,10 @@ use syn::{parse_quote, Attribute, ForeignItem, ForeignItemStatic, Item};
 
 use crate::{
     conversion::name_index::{Entry, Kind, NameIndex, Origin, Phase, Scope},
-    parse_callbacks::ParseCallbackResults,
     types::{make_ident, Namespace},
 };
 
+use super::anonymous_namespaces::ConstantCppNames;
 use super::parse_bindgen::unescaped_keyword;
 use super::parse_foreign_mod::{cpp_name_is_the_rust_ident, link_name_from_attrs};
 
@@ -37,13 +37,13 @@ use super::parse_foreign_mod::{cpp_name_is_the_rust_ident, link_name_from_attrs}
 pub fn name_variables(
     items: &mut [Item],
     config: &IncludeCppConfig,
-    results: &ParseCallbackResults,
+    constants: &ConstantCppNames,
     names: &mut NameIndex,
 ) {
     for item in items {
         if let Item::Mod(root_mod) = item {
             if let Some((_, items)) = &mut root_mod.content {
-                name_in_mod(items, &Namespace::new(), config, results, names);
+                name_in_mod(items, &Namespace::new(), config, constants, names);
             }
         }
     }
@@ -53,7 +53,7 @@ fn name_in_mod(
     items: &mut Vec<Item>,
     ns: &Namespace,
     config: &IncludeCppConfig,
-    results: &ParseCallbackResults,
+    constants: &ConstantCppNames,
     names: &mut NameIndex,
 ) {
     let scope = Scope::Values(ns.clone());
@@ -68,7 +68,7 @@ fn name_in_mod(
         })
         .map(|ident| {
             let nth = emitted.entry(ident.clone()).or_default();
-            let cpp_name = results.constant_cpp_names(ns, &ident).get(*nth).copied();
+            let cpp_name = constants.get(ns, &ident, *nth);
             *nth += 1;
             unescaped_keyword(&ident).filter(|keyword| cpp_name == Some(keyword))
         })
@@ -129,7 +129,7 @@ fn name_in_mod(
             Item::Mod(inner) => {
                 let inner_ns = ns.push(inner.ident.to_string());
                 if let Some((_, items)) = &mut inner.content {
-                    name_in_mod(items, &inner_ns, config, results, names);
+                    name_in_mod(items, &inner_ns, config, constants, names);
                 }
             }
             _ => {}

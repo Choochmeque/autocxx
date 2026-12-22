@@ -892,6 +892,8 @@ pub struct UnindexedParseCallbackResults {
     namespace_mods: HashSet<DiscoveredItemId>,
     /// The modules which stand for anonymous namespaces.
     anonymous_mods: HashSet<DiscoveredItemId>,
+    /// What [`Self::find_shadowed`] finds, once indexing starts.
+    shadowed: HashSet<DiscoveredItemId>,
     mods_for_items: HashMap<DiscoveredItemId, DiscoveredItemId>,
     bases: HashMap<DiscoveredItemId, Vec<ReportedBase>>,
     data_members: HashMap<DiscoveredItemId, Vec<DataMember>>,
@@ -1023,7 +1025,7 @@ impl UnindexedParseCallbackResults {
     }
 
     pub(crate) fn index(
-        self,
+        mut self,
         parse_standard_puts_specifications_in_the_type: bool,
     ) -> ParseCallbackResults {
         // What clang reported its standard to be, unless the declarations it
@@ -1046,6 +1048,7 @@ impl UnindexedParseCallbackResults {
                 });
         let exception_specifications_are_part_of_the_type =
             parse_standard_puts_specifications_in_the_type && !specification_was_dropped;
+        self.shadowed = self.find_shadowed();
         let mut index: HashMap<IndexKey, Filed<DiscoveredItemId>> = HashMap::new();
         for id in self.mods_for_items.keys() {
             let (Some(ReportedName { kind, name }), Some(Placement { parent, through })) =
@@ -1292,11 +1295,24 @@ impl UnindexedParseCallbackResults {
             .filter_map(|id| self.qualified_name(*id))
             .collect();
 
+        // A class or enum declared in an anonymous namespace, or in a
+        // namespace inside one, has internal linkage, and so has every
+        // function naming it. A typedef is the type it names.
+        let internal_types = self
+            .names
+            .iter()
+            .filter(|(id, reported)| {
+                matches!(reported.kind, NameKind::Type)
+                    && !self.aliases.contains(*id)
+                    && self.declared_in_anonymous_namespace(**id)
+            })
+            .filter_map(|(id, _)| self.qualified_name(*id))
+            .collect();
+
         let anonymous_namespaces = AnonymousNamespaces::new(
             self.anonymous_mods
                 .iter()
-                .filter_map(|id| self.qualified_name(*id))
-                .map(|name| name.get_namespace().push(name.get_final_item().to_string())),
+                .filter_map(|id| self.bindgen_mod_path(*id)),
         );
 
         ParseCallbackResults {
@@ -1312,6 +1328,7 @@ impl UnindexedParseCallbackResults {
             initialized_variables,
             misaligned_members,
             anonymous_namespaces,
+            internal_types,
             namespace_variables,
             constant_cpp_names,
             bases,
@@ -1329,6 +1346,18 @@ impl UnindexedParseCallbackResults {
 
     /// Where `id` is filed: see [`Placement`]. `None` for an item never
     /// placed in a module.
+    /// Whether an anonymous namespace encloses `id`, however far out.
+    fn declared_in_anonymous_namespace(&self, id: DiscoveredItemId) -> bool {
+        let mut item = id;
+        while let Some(parent) = self.mods_for_items.get(&item) {
+            if self.anonymous_mods.contains(parent) {
+                return true;
+            }
+            item = *parent;
+        }
+        false
+    }
+
     fn placement(&self, id: DiscoveredItemId) -> Option<Placement> {
         let mut parent = *self.mods_for_items.get(&id)?;
         let mut through = Vec::new();
@@ -1361,29 +1390,98 @@ impl UnindexedParseCallbackResults {
     /// The name autocxx knows an item by, from the name and the namespace
     /// bindgen reported for it - the inverse of
     /// [`ParseCallbackResults::id_by_name`], for the facts bindgen reports by
-    /// identifier rather than by name.
+    /// identifier rather than by name. Anonymous namespaces are left out, as
+    /// the conversion hoists what they declare into the enclosing scope.
     ///
     /// `None` for an item bindgen never named - a template instantiation, which
-    /// it announces through no callback - and for one it named but never placed
+    /// it announces through no callback - for one it named but never placed
     /// in a module, which is one it abandoned before emitting anything: a class
-    /// with non-type template parameters, say.
-    ///
-    /// The walk terminates because each step moves to the enclosing module and
-    /// the root module is reported with no parent at all.
+    /// with non-type template parameters, say - and for one in an anonymous
+    /// namespace which a declaration of the enclosing scope hides.
     fn qualified_name(&self, id: DiscoveredItemId) -> Option<QualifiedName> {
-        let name = &self.names.get(&id)?.name;
-        let root = self.root_mod?;
-        let mut segments = Vec::new();
-        let mut parent = *self.mods_for_items.get(&id)?;
-        while parent != root {
-            segments.push(self.names.get(&parent)?.name.clone());
-            parent = *self.mods_for_items.get(&parent)?;
+        if self.shadowed.contains(&id) {
+            return None;
         }
-        let ns = segments
+        let name = &self.names.get(&id)?.name;
+        let mods = self.enclosing_mods(id)?;
+        if mods.iter().any(|module| self.shadowed.contains(module)) {
+            return None;
+        }
+        let ns = mods
             .into_iter()
-            .rev()
+            .filter(|parent| !self.anonymous_mods.contains(parent))
+            .map(|parent| {
+                self.names
+                    .get(&parent)
+                    .map(|reported| reported.name.clone())
+            })
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
             .fold(Namespace::new(), |ns, segment| ns.push(segment));
         Some(QualifiedName::new(&ns, make_ident(name)))
+    }
+
+    /// The modules enclosing `id` below the root, outermost first. The walk
+    /// terminates because each step moves to the enclosing module and the
+    /// root module is reported with no parent at all.
+    fn enclosing_mods(&self, id: DiscoveredItemId) -> Option<Vec<DiscoveredItemId>> {
+        let root = self.root_mod?;
+        let mut mods = Vec::new();
+        let mut parent = *self.mods_for_items.get(&id)?;
+        while parent != root {
+            mods.push(parent);
+            parent = *self.mods_for_items.get(&parent)?;
+        }
+        mods.reverse();
+        Some(mods)
+    }
+
+    /// The path bindgen emitted the module `id` at, anonymous namespaces
+    /// included.
+    fn bindgen_mod_path(&self, id: DiscoveredItemId) -> Option<Namespace> {
+        self.enclosing_mods(id)?
+            .into_iter()
+            .chain(std::iter::once(id))
+            .map(|module| {
+                self.names
+                    .get(&module)
+                    .map(|reported| reported.name.clone())
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|segments| {
+                segments
+                    .into_iter()
+                    .fold(Namespace::new(), |ns, segment| ns.push(segment))
+            })
+    }
+
+    /// The types and namespaces declared through anonymous namespaces which
+    /// one of the same name declared through fewer of them hides: C++ finds
+    /// that one by the name of the scope, and the hoist drops the others.
+    fn find_shadowed(&self) -> HashSet<DiscoveredItemId> {
+        let mut by_name: HashMap<(DiscoveredItemId, &str), Vec<(DiscoveredItemId, usize)>> =
+            HashMap::new();
+        for (id, ReportedName { kind, name }) in &self.names {
+            if matches!(kind, NameKind::Function) {
+                continue;
+            }
+            if let Some(Placement { parent, through }) = self.placement(*id) {
+                by_name
+                    .entry((parent, name.as_str()))
+                    .or_default()
+                    .push((*id, through.len()));
+            }
+        }
+        by_name
+            .into_values()
+            .flat_map(|declared| {
+                let fewest = declared.iter().map(|(_, depth)| *depth).min().unwrap_or(0);
+                declared
+                    .into_iter()
+                    .filter(move |(_, depth)| *depth > fewest)
+                    .map(|(id, _)| id)
+            })
+            .collect()
     }
 }
 
@@ -1435,6 +1533,9 @@ pub struct ParseCallbackResults {
     initialized_variables: HashMap<NameAndParent, Filed<()>>,
     misaligned_members: HashSet<QualifiedName>,
     anonymous_namespaces: AnonymousNamespaces,
+    /// The types declared in anonymous namespaces, by the names the
+    /// enclosing scopes give them.
+    internal_types: HashSet<QualifiedName>,
     /// What C++ says of each variable at namespace scope, by its C++ name.
     namespace_variables: HashMap<NameAndParent, Filed<VariableFacts>>,
     /// The C++ names of the constants bindgen emitted under each name, in the
@@ -1577,34 +1678,36 @@ impl ParseCallbackResults {
     /// which it does to one named after a Rust keyword.
     pub(crate) fn namespace_spellings(&self) -> NamespaceSpellings {
         let mut spellings = NamespaceSpellings::default();
-        let Some(root) = self.get_root_mod() else {
-            return spellings;
-        };
-        for id in &self.results.namespace_mods {
-            let mut rust_path = Vec::new();
-            let mut cpp_path = Vec::new();
-            let mut current = *id;
-            while current != root {
-                let Some(ReportedName { name, .. }) = self.results.names.get(&current) else {
-                    break;
-                };
-                rust_path.push(name.clone());
-                cpp_path.push(
-                    self.results
-                        .original_names
-                        .get(&current)
-                        .map_or_else(|| name.clone(), |cpp| cpp.for_validation().to_string()),
-                );
-                match self.results.mods_for_items.get(&current) {
-                    Some(parent) => current = *parent,
-                    None => break,
-                }
-            }
-            if current != root || rust_path.is_empty() {
+        let results = &self.results;
+        for id in &results.namespace_mods {
+            let Some(mods) = results.enclosing_mods(*id) else {
+                continue;
+            };
+            if results.anonymous_mods.contains(id)
+                || mods
+                    .iter()
+                    .chain(std::iter::once(id))
+                    .any(|module| results.shadowed.contains(module))
+            {
                 continue;
             }
-            rust_path.reverse();
-            cpp_path.reverse();
+            let named = mods
+                .iter()
+                .chain(std::iter::once(id))
+                .filter(|module| !results.anonymous_mods.contains(*module))
+                .map(|module| {
+                    let rust = results.names.get(module)?.name.clone();
+                    let cpp = results
+                        .original_names
+                        .get(module)
+                        .map_or_else(|| rust.clone(), |cpp| cpp.for_validation().to_string());
+                    Some((rust, cpp))
+                })
+                .collect::<Option<Vec<_>>>();
+            let Some(named) = named else {
+                continue;
+            };
+            let (rust_path, cpp_path): (Vec<_>, Vec<_>) = named.into_iter().unzip();
             spellings.insert(
                 rust_path
                     .into_iter()
@@ -1646,6 +1749,14 @@ impl ParseCallbackResults {
     /// The modules which stand for anonymous namespaces.
     pub(crate) const fn anonymous_namespaces(&self) -> &AnonymousNamespaces {
         &self.anonymous_namespaces
+    }
+
+    /// Whether `name` is a type declared in an anonymous namespace, which has
+    /// internal linkage: a function naming it can only be defined in each C++
+    /// file which calls it.
+    #[must_use]
+    pub(crate) fn has_internal_linkage(&self, name: &QualifiedName) -> bool {
+        self.internal_types.contains(name)
     }
 
     /// The access C++ gave the type or typedef bindgen generated as `name`.

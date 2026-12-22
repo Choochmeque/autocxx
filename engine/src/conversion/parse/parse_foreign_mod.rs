@@ -660,7 +660,8 @@ pub fn cpp_name_is_the_rust_ident(attrs: &[Attribute], ns: &Namespace, ident: &I
     // bindgen marks a name to be taken literally with a leading \u{1}, and
     // Darwin puts an underscore in front of every symbol, so the Itanium form
     // is compared against both spellings rather than searched for.
-    let link_name = link_name.trim_start_matches('\u{1}');
+    let link_name = without_anonymous_namespaces(link_name.trim_start_matches('\u{1}'), ns);
+    let link_name = link_name.as_str();
     let name = ident.to_string();
     let nested: String = ns.iter().fold(String::new(), |mut out, segment| {
         let _ = write!(out, "{}{segment}", segment.len());
@@ -717,6 +718,53 @@ pub fn cpp_name_is_the_rust_ident(attrs: &[Attribute], ns: &Namespace, ident: &I
     is_form(link_name)
         || link_name.strip_prefix('_').is_some_and(is_form)
         || link_name.starts_with(&msvc)
+}
+
+/// `symbol` with the anonymous namespaces it mangles left out, as they are
+/// from the scope the conversion names the variable in: Itanium's
+/// `12_GLOBAL__N_1` component, and MSVC's `?A0x<hash>@`. A variable left at
+/// global scope is mangled as one which was never nested.
+fn without_anonymous_namespaces(symbol: &str, ns: &Namespace) -> String {
+    const ITANIUM: &str = "12_GLOBAL__N_1";
+    let (underscore, itanium) = symbol
+        .strip_prefix('_')
+        .filter(|rest| rest.starts_with("_ZN"))
+        .map_or(("", symbol), |rest| ("_", rest));
+    if let Some(nested) = itanium.strip_prefix("_ZN") {
+        if !nested.contains(ITANIUM) {
+            return symbol.to_string();
+        }
+        let nested = nested.replace(ITANIUM, "");
+        return match nested.strip_suffix('E') {
+            Some(only) if ns.is_empty() => {
+                unnested(only).map_or_else(|| format!("{underscore}_Z{only}"), ToString::to_string)
+            }
+            _ => format!("{underscore}_ZN{nested}"),
+        };
+    }
+    let mut out = String::with_capacity(symbol.len());
+    let mut rest = symbol;
+    while let Some((before, after)) = rest.split_once("?A0x") {
+        out.push_str(before);
+        let unhashed = after.trim_start_matches(|c: char| c.is_ascii_hexdigit());
+        match unhashed.strip_prefix('@') {
+            Some(tail) if unhashed.len() < after.len() => rest = tail,
+            _ => {
+                out.push_str("?A0x");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The name `component` encodes where it is one Itanium source name and
+/// nothing else, which is how a variable at global scope is written.
+fn unnested(component: &str) -> Option<&str> {
+    let name = component.trim_start_matches(|c: char| c.is_ascii_digit());
+    let digits = component.strip_suffix(name)?;
+    (digits.parse::<usize>().ok()? == name.len()).then_some(name)
 }
 
 /// Whether `tags` is a run of Itanium ABI tags, each `B<length><tag>`.
@@ -806,6 +854,32 @@ mod test {
         }
         let ident = Ident::new(name, proc_macro2::Span::call_site());
         cpp_name_is_the_rust_ident(&attrs, &namespace, &ident)
+    }
+
+    /// A variable in an anonymous namespace is named by the enclosing scope,
+    /// at global and at namespace scope, on Linux, Darwin and Windows.
+    #[test]
+    fn test_anonymous_namespace_variable_symbols_name_the_variable() {
+        assert!(names_the_variable("\u{1}_ZN12_GLOBAL__N_18global_sE", &[]));
+        assert!(names_the_variable("\u{1}__ZN12_GLOBAL__N_18global_sE", &[]));
+        assert!(names_the_variable(
+            "\u{1}_ZN12_GLOBAL__N_18global_sB5cxx11E",
+            &[]
+        ));
+        assert!(names_the_variable(
+            "\u{1}_ZN2ns12_GLOBAL__N_18global_sE",
+            &["ns"]
+        ));
+        assert!(names_the_variable("\u{1}?global_s@?A0x1b2c3d4e@@3HB", &[]));
+        assert!(names_the_variable(
+            "\u{1}?global_s@?A0x1b2c3d4e@ns@@3HB",
+            &["ns"]
+        ));
+        assert!(!names_the_variable("\u{1}_ZN12_GLOBAL__N_18global_tE", &[]));
+        assert!(!names_the_variable(
+            "\u{1}_ZN2ns12_GLOBAL__N_18global_sE",
+            &[]
+        ));
     }
 
     /// libstdc++'s `std::string` tags a variable of that type, at global and

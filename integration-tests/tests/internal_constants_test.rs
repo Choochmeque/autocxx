@@ -225,10 +225,12 @@ fn test_mutable_variable_with_internal_linkage_is_refused() {
     );
 }
 
-/// One in an anonymous namespace is turned down: Rust has no path to name
-/// it. The rest of the header is unaffected.
+/// One in an anonymous namespace has internal linkage like a `static` one,
+/// and is named by the enclosing scope: a computed constant is read by a
+/// getter, a mutable one is turned down for the same reason as a `static`
+/// one, and the rest of the header is unaffected.
 #[test]
-fn test_variables_in_an_anonymous_namespace_are_refused() {
+fn test_variables_in_an_anonymous_namespace_are_read_by_getters() {
     let hdr = indoc! {"
         #include <cstdint>
         struct Bob {
@@ -246,11 +248,14 @@ fn test_variables_in_an_anonymous_namespace_are_refused() {
     run_test_ex(
         "",
         hdr,
-        quote! { assert_eq!(ffi::visible(), 3); },
+        quote! {
+            assert_eq!(ffi::visible(), 3);
+            assert_eq!(ffi::HIDDEN_COMPUTED(), 3);
+        },
         quote! { generate_all!() },
         None,
         Some(make_string_finder(vec![
-            "HIDDEN_COMPUTED is declared in an anonymous namespace".to_string(),
+            "The C++ variable hidden_counter has internal linkage and is not `const`".to_string(),
         ])),
         None,
     );

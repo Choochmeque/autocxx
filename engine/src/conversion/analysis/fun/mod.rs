@@ -8079,6 +8079,14 @@ impl<'a> FnAnalyzer<'a> {
             ns,
             ConvertErrorFromCpp::UnsupportedClosureSignature,
         )?;
+        if let Some(internal) = deps
+            .iter()
+            .find(|dep| self.parse_callback_results.has_internal_linkage(dep))
+        {
+            return Err(ConvertErrorFromCpp::ClosureNamesInternalType(
+                internal.clone(),
+            ));
+        }
         let holder = self.closure_holder(&key);
         let glue = ClosureGlue {
             holder,

@@ -10,7 +10,7 @@
 //! in an anonymous namespace. Each is called through a wrapper in the
 //! generated C++ file, which includes the header and so has its own copy.
 
-use crate::code_checkers::{make_string_finder, CppMatcher};
+use crate::code_checkers::CppMatcher;
 use autocxx_integration_tests::{do_run_test_manual, run_test, run_test_ex};
 use indoc::indoc;
 use proc_macro2::Span;
@@ -235,10 +235,10 @@ fn test_static_function_throwing() {
     );
 }
 
-/// One in an anonymous namespace is turned down, an operator included, with a
-/// note saying why. The rest of the header is unaffected.
+/// One in an anonymous namespace is called through a wrapper like a `static`
+/// one, by the name of the enclosing scope.
 #[test]
-fn test_function_in_an_anonymous_namespace_is_refused() {
+fn test_function_in_an_anonymous_namespace_binds() {
     let hdr = indoc! {"
         #include <cstdint>
         namespace {
@@ -261,13 +261,14 @@ fn test_function_in_an_anonymous_namespace_is_refused() {
     run_test_ex(
         "",
         hdr,
-        quote! { assert_eq!(ffi::visible(1), 32); },
+        quote! {
+            assert_eq!(ffi::visible(1), 32);
+            assert_eq!(ffi::hidden(1), 11);
+            assert_eq!(ffi::outer::hidden_too(1), 21);
+        },
         quote! { generate_all!() },
         None,
-        Some(make_string_finder(vec![
-            "hidden is declared in an anonymous namespace".to_string(),
-            "hidden_too is declared in an anonymous namespace".to_string(),
-        ])),
+        None,
         None,
     );
 }

@@ -25,6 +25,7 @@ mod error_reporter;
 mod exception_classes;
 pub mod generated_names;
 mod inner_type_traits;
+mod internal_linkage;
 pub mod iterable_probe;
 pub mod iterables;
 mod layout_assertions;
@@ -231,6 +232,10 @@ impl<'a> BridgeConverter<'a> {
         codegen_options: &CodegenOptions,
         source_file_contents: &str,
     ) -> Result<CodegenResults, ConvertError> {
+        // Before anything else reads the bindgen mod, which then has no
+        // modules for anonymous namespaces.
+        let constant_cpp_names =
+            parse::hoist_anonymous_namespaces(&mut bindgen_mod, parse_callback_results);
         // Read off and stripped before anything else sees the bindgen mod:
         // see `parse::function_signatures`.
         let function_signatures = parse::read_and_strip_function_signatures(
@@ -257,7 +262,7 @@ impl<'a> BridgeConverter<'a> {
             );
         }
         if let Some((_, items)) = &mut bindgen_mod.content {
-            parse::name_variables(items, self.config, parse_callback_results, &mut names);
+            parse::name_variables(items, self.config, &constant_cpp_names, &mut names);
         }
         let (mut analysis_items, written_identities) = match &bindgen_mod.content {
             None => return Err(ConvertError::NoContent),
@@ -580,6 +585,8 @@ impl<'a> BridgeConverter<'a> {
                 // member makes one holding it overlap.
                 let overlapping =
                     classes_overlapping_members(&analyzed_apis, parse_callback_results);
+                let mut internal_linkage = internal_linkage::InternalLinkage::default();
+                internal_linkage.note(&analyzed_apis, parse_callback_results);
                 // We now garbage collect the ones we don't need...
                 let mut analyzed_apis = filter_apis_by_following_edges_from_allowlist(
                     analyzed_apis,
@@ -692,6 +699,7 @@ impl<'a> BridgeConverter<'a> {
                 // Both halves of each type's layout assertion, decided once.
                 let layout_assertions =
                     layout_assertions::layout_assertions(&analyzed_apis, parse_callback_results);
+                internal_linkage.note(&analyzed_apis, parse_callback_results);
                 let cpp = CppCodeGenerator::generate_cpp_code(
                     inclusions,
                     &analyzed_apis,
@@ -711,6 +719,7 @@ impl<'a> BridgeConverter<'a> {
                         global_cpp_names: &parse_observations.global_cpp_names,
                         initialized_variables: &initialized_variables,
                         layout_assertions: &layout_assertions,
+                        internal_linkage: &internal_linkage,
                     },
                 )
                 .map_err(ConvertError::Cpp)?;
@@ -808,6 +817,8 @@ pub struct CppCodegenInputs<'a> {
     pub(crate) initialized_variables: &'a HashSet<QualifiedName>,
     /// See [`layout_assertions::layout_assertions`].
     pub(crate) layout_assertions: &'a HashMap<QualifiedName, layout_assertions::LayoutAssertion>,
+    /// See [`internal_linkage::InternalLinkage`].
+    pub(crate) internal_linkage: &'a internal_linkage::InternalLinkage,
 }
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.

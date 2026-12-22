@@ -504,6 +504,8 @@ pub enum ConvertErrorFromCpp {
     UnsupportedStdFunction,
     #[error("This std::function parameter has a signature no Rust closure can be passed as: {0}. {advice}", advice = STD_FUNCTION_ADVICE)]
     UnsupportedClosureSignature(String),
+    #[error("This std::function parameter is passed a Rust closure, which C++ calls through a function autocxx declares for it, and its signature names {0}, which is declared in an anonymous namespace. A function naming such a type has internal linkage, so it has to be defined in each C++ file which calls it, and the Rust closure's is defined in the one cxx generates. {advice}", advice = STD_FUNCTION_ADVICE)]
+    ClosureNamesInternalType(QualifiedName),
     #[error("A std::function parameter is passed a Rust closure only outside safety!(unsafe_references_wrapped): under that policy a reference handed to the closure would reach it as a CppRef, which carries no lifetime and so could be kept after the call. {advice}", advice = STD_FUNCTION_ADVICE)]
     ClosureUnderWrappedReferences,
     #[error("This std::function has a signature autocxx cannot call from Rust: {0}. {advice}", advice = STD_FUNCTION_ADVICE)]
