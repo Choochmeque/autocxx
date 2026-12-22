@@ -1367,10 +1367,9 @@ const OBSERVER: &str = indoc! {"
     };
 "};
 
-/// The C++ helpers which allocate and free a class's storage are global
-/// templates named `new_appropriately` and `delete_appropriately`, always
-/// called with explicit template arguments, so global functions of those
-/// names are overloads beside them and bind.
+/// Global functions named `new_appropriately` and `delete_appropriately`,
+/// the names the C++ helpers which allocate and free a class's storage once
+/// had, bind.
 #[test]
 fn test_functions_named_like_the_allocation_helpers_bind() {
     let hdr = indoc! {"
@@ -1924,22 +1923,22 @@ fn test_unreached_function_named_like_an_unshadowing_alias() {
     );
 }
 
-/// The storage helpers `new_appropriately` and `delete_appropriately` are
-/// function templates, which a function overloads but a variable clashes with.
+/// The storage helper `autocxx_new_appropriately` is a global function
+/// template, which a variable of its name clashes with.
 #[test]
 fn test_global_variable_named_like_a_storage_helper_is_refused() {
     let hdr = indoc! {"
         #include <cstdint>
-        extern uint32_t new_appropriately;
+        extern uint32_t autocxx_new_appropriately;
         struct Big { Big() : v(3) {} ~Big() {} uint32_t get() const { return v; } uint32_t v; };
     "};
     run_test_expect_fail_with_errors_ex(
-        "uint32_t new_appropriately = 0;",
+        "uint32_t autocxx_new_appropriately = 0;",
         hdr,
         quote! {},
         quote! { generate!("Big") },
         None,
-        &["C++ declares an item named 'new_appropriately' in the global namespace"],
+        &["C++ declares an item named 'autocxx_new_appropriately' in the global namespace"],
     );
 }
 
@@ -2160,7 +2159,8 @@ fn test_variable_named_make_string_binds() {
     );
 }
 
-/// A class may share its name with the storage helpers' function templates.
+/// A class may have the name the storage helpers once had, which MSVC
+/// refuses beside a function template of the same scope.
 #[test]
 fn test_class_named_like_a_storage_helper_binds() {
     let hdr = indoc! {"
@@ -2182,8 +2182,7 @@ fn test_class_named_like_a_storage_helper_binds() {
     );
 }
 
-/// A class named like the storage helpers' function templates, which hide
-/// its name in the generated C++, is spelled there through an alias.
+/// As above, for a class the bindings use.
 #[test]
 fn test_reached_class_named_like_a_storage_helper_binds() {
     for name in ["new_appropriately", "delete_appropriately"] {

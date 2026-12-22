@@ -82828,10 +82828,10 @@ fn test_generated_code_carries_what_default_clippy_asks_for() {
 }
 
 /// The block a `UniquePtr` gives up when the caller moves out of it goes back
-/// through `delete_appropriately`, which has to free it the way `delete p`
-/// would have. Here that is the class's sized deallocation function, the only
-/// one it declares - an arena in miniature, whose blocks a global free would
-/// never reach.
+/// through `autocxx_delete_appropriately`, which has to free it the way
+/// `delete p` would have. Here that is the class's sized deallocation
+/// function, the only one it declares - an arena in miniature, whose blocks a
+/// global free would never reach.
 #[test]
 fn test_uninitialized_storage_freed_by_sized_class_delete() {
     let hdr = indoc! {"
