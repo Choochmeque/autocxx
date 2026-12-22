@@ -2844,6 +2844,7 @@ impl<'a> FnAnalyzer<'a> {
                     .map(QualifiedName::get_final_ident),
                 fun.facts.attributes.is_deprecated(),
                 self.config.is_sync_subclass(&sub.id().to_string()),
+                fun.facts.attributes.never_returns(),
             );
             if is_pure_virtual {
                 self.pure_virtual_overrides
@@ -6519,6 +6520,10 @@ impl<'a> FnAnalyzer<'a> {
             // against. Our wrapper is in a file which includes the header, so
             // it calls that file's own copy.
             _ if fun.facts.has_internal_linkage() => true,
+            // The Rust wrapper returning `!` takes the method's name, so the
+            // bridge declaration it calls needs another, which a C++ wrapper
+            // has.
+            _ if returns_never(fun, &kind) => true,
             _ => false,
         };
         // cxx's shim turns only a `std::exception` into an `Err`, and anything
@@ -6949,6 +6954,8 @@ impl<'a> FnAnalyzer<'a> {
         let rust_wrapper_needed = match kind {
             _ if any_param_needs_rust_conversion || return_needs_rust_conversion => true,
             FnKind::TraitMethod { .. } => true,
+            // cxx has no `!`: the wrapper returns it after the bridge call.
+            _ if returns_never(fun, &kind) => true,
             FnKind::Method { .. } => cxxbridge_name != rust_name,
             // A deprecated function needs a Rust item of its own to carry
             // `#[deprecated]`: the alternative is a `pub use` of the bridge
@@ -9962,6 +9969,16 @@ const fn closure_unsafety(glue: &ClosureGlue) -> UnsafetyNeeded {
 }
 
 /// Whether `ty` is `c_void` as bindgen writes it.
+/// Whether the Rust binding of `fun` returns `!`, or where it may throw an
+/// uninhabited success: C++ says it never returns and declares it to return
+/// `void`, and it is a function or method whose Rust shape is ours. A
+/// subclass's trait method keeps the shape every override shares.
+pub(crate) fn returns_never(fun: &FuncToConvert, kind: &FnKind) -> bool {
+    matches!(kind, FnKind::Function | FnKind::Method { .. })
+        && matches!(fun.output.0, syn::ReturnType::Default)
+        && fun.facts.attributes.never_returns()
+}
+
 fn is_c_void(ty: &Type) -> bool {
     let Type::Path(typ) = ty else { return false };
     typ.path

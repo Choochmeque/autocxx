@@ -1274,3 +1274,236 @@ fn test_unavailable_constant_is_left_out() {
         None,
     );
 }
+
+/// `noreturn` in each spelling C++ compilers accept: the standard one, GNU's
+/// written before and after the declarator and with its scope, and MSVC's
+/// `__declspec(noreturn)`, which MSVC targets read in place of GNU's. MSVC has
+/// no spelling after the declarator, so there the forward declaration says it
+/// before. Every function throws, so that a test can call one and see it not
+/// return.
+const NORETURN_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    #include <string>
+    #if defined(_MSC_VER)
+    #define NR_GNU __declspec(noreturn)
+    #define NR_GNU_SCOPED [[noreturn]]
+    #define NR_LEADING [[noreturn]]
+    #define NR_TRAILING
+    #else
+    #define NR_GNU __attribute__((noreturn))
+    #define NR_GNU_SCOPED [[gnu::noreturn]]
+    #define NR_LEADING
+    #define NR_TRAILING __attribute__((noreturn))
+    #endif
+    [[noreturn]] inline void nr_std(uint32_t v) { throw std::runtime_error(std::to_string(v)); }
+    NR_GNU inline void nr_gnu(uint32_t v) { throw std::runtime_error(std::to_string(v)); }
+    NR_GNU_SCOPED inline void nr_scoped(uint32_t v) { throw std::runtime_error(std::to_string(v)); }
+    NR_LEADING void nr_trailing(uint32_t v) NR_TRAILING;
+    inline void nr_trailing(uint32_t v) { throw std::runtime_error(std::to_string(v)); }
+    class nr_Cls {
+    public:
+        nr_Cls() {}
+        [[noreturn]] void stop(uint32_t v) const { throw std::runtime_error(std::to_string(v)); }
+        NR_GNU void halt(uint32_t v) const { throw std::runtime_error(std::to_string(v)); }
+    };
+    [[noreturn]] inline uint32_t nr_value(uint32_t v) { throw std::runtime_error(std::to_string(v)); }
+"};
+
+const NORETURN_FUNCTIONS: [&str; 6] = [
+    "nr_std",
+    "nr_gnu",
+    "nr_scoped",
+    "nr_trailing",
+    "nr_Cls",
+    "nr_value",
+];
+
+/// Each `void` function returns `!` to Rust, whichever spelling C++ used; one
+/// C++ declares to return a value keeps it.
+#[test]
+fn test_noreturn_functions_return_never() {
+    let rs = quote! {
+        let _: fn(u32) -> ! = ffi::nr_std;
+        let _: fn(u32) -> ! = ffi::nr_gnu;
+        let _: fn(u32) -> ! = ffi::nr_scoped;
+        let _: fn(u32) -> ! = ffi::nr_trailing;
+        let _: fn(&ffi::nr_Cls, u32) -> ! = ffi::nr_Cls::stop;
+        let _: fn(&ffi::nr_Cls, u32) -> ! = ffi::nr_Cls::halt;
+        let _: fn(u32) -> u32 = ffi::nr_value;
+    };
+    run_test("", NORETURN_HDR, rs, &NORETURN_FUNCTIONS, &[]);
+}
+
+/// The same under `generate_all!`, which binds each of them rather than
+/// leaving any out. Without the standard library headers, which
+/// `generate_all!` would bind too: each function loops instead of throwing.
+#[test]
+fn test_noreturn_functions_under_generate_all() {
+    let hdr = NORETURN_HDR
+        .replace("#include <stdexcept>\n#include <string>\n", "")
+        .replace(
+            "throw std::runtime_error(std::to_string(v));",
+            "for (;;) { (void)v; }",
+        );
+    let rs = quote! {
+        let _: fn(u32) -> ! = ffi::nr_std;
+        let _: fn(u32) -> ! = ffi::nr_gnu;
+        let _: fn(u32) -> ! = ffi::nr_scoped;
+        let _: fn(u32) -> ! = ffi::nr_trailing;
+        let _: fn(&ffi::nr_Cls, u32) -> ! = ffi::nr_Cls::halt;
+    };
+    run_test_ex("", &hdr, rs, quote! { generate_all!() }, None, None, None);
+}
+
+/// A `noreturn` function `throws!` makes fallible can only fail: it returns
+/// `Result<Infallible, autocxx::Exception>`, and calling one hands back what
+/// C++ threw.
+#[test]
+fn test_noreturn_functions_which_throw() {
+    let rs = quote! {
+        let r: Result<::core::convert::Infallible, autocxx::Exception> = ffi::nr_std(1);
+        assert_eq!(r.expect_err("C++ threw").what(), "1");
+        assert_eq!(ffi::nr_gnu(2).expect_err("C++ threw").what(), "2");
+        assert_eq!(ffi::nr_scoped(3).expect_err("C++ threw").what(), "3");
+        assert_eq!(ffi::nr_trailing(4).expect_err("C++ threw").what(), "4");
+        let c = ffi::nr_Cls::new().within_unique_ptr();
+        assert_eq!(c.stop(5).expect_err("C++ threw").what(), "5");
+        assert_eq!(c.halt(6).expect_err("C++ threw").what(), "6");
+        assert_eq!(ffi::nr_value(7).expect_err("C++ threw").what(), "7");
+    };
+    run_test_ex(
+        "",
+        NORETURN_HDR,
+        rs,
+        quote! {
+            generate!("nr_std")
+            generate!("nr_gnu")
+            generate!("nr_scoped")
+            generate!("nr_trailing")
+            generate!("nr_Cls")
+            generate!("nr_value")
+            throws!("nr_std")
+            throws!("nr_gnu")
+            throws!("nr_scoped")
+            throws!("nr_trailing")
+            throws!("nr_Cls::stop")
+            throws!("nr_Cls::halt")
+            throws!("nr_value")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A virtual function C++ declares `nothrow`, in GNU's spelling or MSVC's,
+/// overridden in Rust: the override autocxx writes in C++ is `noexcept`, as
+/// C++ requires of an override of a function which may not throw, and a
+/// `noreturn` virtual function keeps the plain shape every override shares.
+/// The Rust override of that one returns, which C++ cannot handle, so the
+/// call into it aborts after it.
+#[test]
+fn test_nothrow_and_noreturn_virtual_functions_in_a_subclass() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #if defined(_MSC_VER)
+        #define NT_ATTR __declspec(nothrow)
+        #else
+        #define NT_ATTR __attribute__((nothrow))
+        #endif
+        class nt_Obs {
+        public:
+            NT_ATTR virtual uint32_t see(uint32_t x) const = 0;
+            [[noreturn]] virtual void quit() const = 0;
+            virtual ~nt_Obs() {}
+        };
+        inline uint32_t nt_drive(const nt_Obs& o) { return o.see(3); }
+    "};
+    let rs = quote! {
+        let obs = MyObs::default_rust_owned();
+        assert_eq!(ffi::nt_drive(obs.as_ref().borrow().as_ref()), 4);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("nt_drive")
+            subclass!("nt_Obs", MyObs)
+        },
+        None,
+        Some(make_string_finder(vec![
+            "; :: std :: process :: abort ()".to_owned()
+        ])),
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MyObs;
+            impl ffi::nt_Obs_methods for MyObs {
+                fn see(&self, x: u32) -> u32 {
+                    x + 1
+                }
+                fn quit(&self) {}
+            }
+        }),
+    );
+}
+
+/// A Rust subclass's override of a `noreturn` virtual function which returns
+/// aborts the process where C++ calls it, before C++ could go on from a call
+/// it declared never to return. The fixture prints before the call, which
+/// says the build went through and the run reached it. Rust aborts with
+/// `SIGABRT` off Windows, and on Windows with the fail-fast status
+/// `0xc0000409`.
+#[test]
+fn test_noreturn_override_which_returns_aborts() {
+    // GCC reads no `noreturn` into a virtual call, so `nr_quit` ends with an
+    // exit whose status is not the abort's.
+    let hdr = indoc! {"
+        #include <cstdlib>
+        class nr_Obs {
+        public:
+            [[noreturn]] virtual void quit() const = 0;
+            virtual ~nr_Obs() {}
+        };
+        [[noreturn]] inline void nr_quit(const nr_Obs& o) { o.quit(); std::_Exit(3); }
+    "};
+    let err = do_run_test(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObs::default_rust_owned();
+            println!("before quit");
+            ffi::nr_quit(obs.as_ref().borrow().as_ref());
+        },
+        quote! {
+            generate!("nr_quit")
+            subclass!("nr_Obs", MyObs)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MyObs;
+            impl ffi::nr_Obs_methods for MyObs {
+                fn quit(&self) {}
+            }
+        }),
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("an override of a noreturn function which returns should abort");
+    let reported = format!("{err:?}");
+    assert!(reported.contains("failed at runtime"), "{reported}");
+    assert!(reported.contains("before quit"), "{reported}");
+    let status = if cfg!(windows) {
+        "0xc0000409"
+    } else {
+        "SIGABRT"
+    };
+    assert!(reported.contains(status), "no {status} in {reported}");
+}

@@ -237,6 +237,7 @@ pub(super) fn create_subclass_function(
     cpp_super_fn_name: Option<Ident>,
     superclass_fn_is_deprecated: bool,
     sync: bool,
+    never_returns: bool,
 ) -> Api<FnPrePhase1> {
     let cpp = sub.cpp();
     let holder_name = sub.holder();
@@ -322,6 +323,7 @@ pub(super) fn create_subclass_function(
             dependencies,
             requires_unsafe,
             cpp_super_fn_name,
+            never_returns,
         }),
     }
 }
