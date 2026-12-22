@@ -1404,8 +1404,18 @@ let v: ffi::Derived_value_type = 4; // the same type as ffi::Base_value_type
 This works for a typedef, a nested class and an enumeration `Base` declares,
 through a chain of using-declarations and for a class in a namespace or nested
 in another. The member type is generated wherever the class is, whether or not
-`Base` is. One C++ keeps protected or private is not re-exported. Neither is
-one `Base` only inherits. A note says so for each.
+`Base` is. One `Base` only inherits is not re-exported, and a note says so.
+
+One `Base` keeps protected or private, or declares in a class which is, is
+public in the class all the same, and C++ code outside can name it only as
+`Derived::value_type`. `autocxx` generates it as the class's own member type,
+`ffi::Derived_value_type`, and never under `Base`'s name. What is declared in a
+nested class goes with it, and the class's methods take and return it. Where
+several classes make one such type public, the first one declared owns it and
+the others re-export it. A class `Base` keeps protected and names only through
+an alias the class makes public is generated under the alias's name. An alias
+written with a type code outside still cannot name, such as a `const` alias of
+such a class, is left out with a note.
 
 A public using-declaration of a public or protected data member makes it a
 public member of the class. A static one gets the associated constant

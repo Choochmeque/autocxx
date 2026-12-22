@@ -192,6 +192,12 @@ impl CppOriginalName {
         Self(name)
     }
 
+    /// The C++ name `name`, as bindgen would report it, for tests.
+    #[cfg(test)]
+    pub(crate) fn from_reported(name: &str) -> Self {
+        Self(name.to_string())
+    }
+
     /// The C++ name of a data member, which is what autocxx names the accessor
     /// it synthesizes for that member after. bindgen reports the member's own
     /// spelling through `denote_data_member`, so this is a C++ name in the
@@ -977,6 +983,12 @@ pub struct UnindexedParseCallbackResults {
     namespace_scope_names: HashMap<(Vec<String>, String), NamespaceScopeName>,
     namespace_scope_usings: Vec<NamespaceScopeUsing>,
     found_through_usings: HashMap<String, FoundThroughUsing>,
+    /// Each member type bindgen generated as a member of the class whose
+    /// public using-declaration exposes it, with the class declaring it.
+    exposed_member_types: HashMap<DiscoveredItemId, DiscoveredItemId>,
+    /// The qualified C++ name each type bindgen moved, or one inside it, had
+    /// where it is declared.
+    former_spellings: HashMap<DiscoveredItemId, String>,
 }
 
 impl UnindexedParseCallbackResults {
@@ -1295,6 +1307,12 @@ impl UnindexedParseCallbackResults {
             .filter_map(|id| self.qualified_name(*id))
             .collect();
 
+        let exposed_type_names = self
+            .former_spellings
+            .keys()
+            .filter_map(|id| self.qualified_name(*id))
+            .collect();
+
         let bindgen_bases = self
             .bases
             .iter()
@@ -1362,6 +1380,7 @@ impl UnindexedParseCallbackResults {
             declared_names,
             bindgen_bases,
             hidden_class_names,
+            exposed_type_names,
             internal_types,
             namespace_variables,
             constant_cpp_names,
@@ -1470,7 +1489,7 @@ impl UnindexedParseCallbackResults {
             }
             false
         };
-        let types = nested
+        let mut types: HashMap<_, _> = nested
             .iter()
             .filter_map(|(name, enclosing, member)| {
                 Some((
@@ -1479,6 +1498,26 @@ impl UnindexedParseCallbackResults {
                 ))
             })
             .collect();
+        // A member type bindgen moved into the class exposing it is still a
+        // member of the class declaring it, for other classes' declarations.
+        for (moved, declaring) in &self.exposed_member_types {
+            let (Some(moved), Some(declaring)) =
+                (self.qualified_name(*moved), self.qualified_name(*declaring))
+            else {
+                continue;
+            };
+            if let Some((_, _, member)) = nested.iter().find(|(name, _, _)| *name == moved) {
+                let reachable = reachable(&moved);
+                types.insert((declaring, member.clone()), (moved, reachable));
+            }
+        }
+        // Clang spells such a type, and those inside it, through that class.
+        let former: Vec<(String, QualifiedName)> = self
+            .former_spellings
+            .iter()
+            .filter_map(|(id, spelling)| Some((spelling.clone(), self.qualified_name(*id)?)))
+            .collect();
+        classes.extend(former);
         let mut data = HashMap::new();
         for (class, members) in &self.data_members {
             let Some(class) = self.qualified_name(*class) else {
@@ -1680,6 +1719,10 @@ pub struct ParseCallbackResults {
     /// The classes and enums a declaration of their scope hides, which C++
     /// names only with an elaborated type specifier.
     hidden_class_names: HashSet<QualifiedName>,
+    /// The types bindgen generated as members of a class whose public
+    /// using-declaration exposes them, and those inside them: C++ names each
+    /// through that declaration.
+    exposed_type_names: HashSet<QualifiedName>,
     /// The types declared in anonymous namespaces, by the names the
     /// enclosing scopes give them.
     internal_types: HashSet<QualifiedName>,
@@ -1903,6 +1946,12 @@ impl ParseCallbackResults {
     /// names only with an elaborated type specifier.
     pub(crate) const fn hidden_class_names(&self) -> &HashSet<QualifiedName> {
         &self.hidden_class_names
+    }
+
+    /// The types C++ names through a using-declaration which exposes them or
+    /// a type enclosing them.
+    pub(crate) const fn exposed_type_names(&self) -> &HashSet<QualifiedName> {
+        &self.exposed_type_names
     }
 
     /// The bases of the class bindgen emitted at `path`.
@@ -3259,6 +3308,24 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_scoped_enum(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().scoped_enums.insert(id);
+    }
+
+    fn denote_member_type_exposed_through_using(
+        &self,
+        id: DiscoveredItemId,
+        declaring_class: DiscoveredItemId,
+    ) {
+        self.results
+            .borrow_mut()
+            .exposed_member_types
+            .insert(id, declaring_class);
+    }
+
+    fn denote_former_spelling(&self, id: DiscoveredItemId, spelling: &str) {
+        self.results
+            .borrow_mut()
+            .former_spellings
+            .insert(id, spelling.to_string());
     }
 
     fn denote_enum_representation(&self, id: DiscoveredItemId, representation: EnumRepresentation) {

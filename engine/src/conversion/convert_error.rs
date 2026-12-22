@@ -755,7 +755,7 @@ pub enum ConvertErrorFromCpp {
         /// The C++ name of the class declaring the member.
         base: String,
     },
-    #[error("This class's using-declaration names a member type of {base} which is protected or private there, or declared in a class which is. autocxx gives no Rust name to a type C++ keeps to a class, so it does not re-export this one on this class either. Use the type it stands for instead.")]
+    #[error("This class's using-declaration names a member type of {base} which is protected or private there, or declared in a class which is, and autocxx did not generate it as this class's member. It does so where neither class is in a class template, code outside every class can name this class and the member type is written only with types code outside every class can name or autocxx generates as members of such a class. Use the type it stands for where code outside every class can name it, or bind a C++ function of your own which takes this class and uses the type.")]
     UsingDeclaredNonPublicType {
         /// The base's C++ spelling.
         base: String,
