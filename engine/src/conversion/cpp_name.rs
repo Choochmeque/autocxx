@@ -79,6 +79,70 @@ impl Scope {
     }
 }
 
+/// Why generated C++ names a class by a typedef autocxx declares for it, in
+/// the class's namespace: each kind's typedef carries its own role in its
+/// name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AliasKind {
+    /// A function, variable or enumerator of the class's scope hides its
+    /// plain name: `A_autocxx_unshadowed`.
+    Unshadowed,
+    /// C++ names the class through a using-declaration which exposes it or
+    /// a class enclosing it: `T_autocxx_exposed`.
+    Exposed,
+    /// An abstract class nested in a class, which cxx can name only at
+    /// namespace scope: `Outer_Inner_autocxx_nested`.
+    NestedAbstract,
+}
+
+impl AliasKind {
+    /// The role the typedef's name carries.
+    #[must_use]
+    pub const fn role(self) -> &'static str {
+        match self {
+            Self::Unshadowed => "unshadowed",
+            Self::Exposed => "exposed",
+            Self::NestedAbstract => "nested",
+        }
+    }
+
+    /// The class-key which names a class with an alias of this kind where
+    /// C++ takes a type, given `defined_with`, the one C++ defined it with:
+    /// only a hidden class is named by one, and not inside an anonymous
+    /// namespace, where MSVC finds no class by a qualified elaborated name
+    /// through a using-directive. `None` where the alias names it everywhere.
+    #[must_use]
+    pub const fn class_key(
+        self,
+        defined_with: Option<&'static str>,
+        in_anonymous_namespace: bool,
+    ) -> Option<&'static str> {
+        match self {
+            Self::Unshadowed if !in_anonymous_namespace => defined_with,
+            Self::Unshadowed | Self::Exposed | Self::NestedAbstract => None,
+        }
+    }
+
+    /// Whether names inside an exposed class are spelled through an alias of
+    /// this kind enclosing them: one which stands for its class itself, not
+    /// for a hidden name.
+    #[must_use]
+    pub const fn encloses_exposed_names(self) -> bool {
+        !matches!(self, Self::Unshadowed)
+    }
+}
+
+/// How generated C++ writes a name in one position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spelling {
+    /// Its scopes and its own name.
+    Plain,
+    /// Elaborated by a class-key: `struct ::ns::A`.
+    ClassKey(&'static str),
+    /// By the typedef autocxx declares for it.
+    Alias,
+}
+
 /// How generated C++ names a class whose plain name a declaration of its
 /// scope hides, or which it names by a typedef for another reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +153,16 @@ struct Hidden {
     /// The typedef autocxx declares for it, in the class's namespace, with
     /// that namespace and no leading `::`.
     alias: String,
+}
+
+impl Hidden {
+    /// How generated C++ writes the class at `position`.
+    const fn spelling(&self, position: NamePosition) -> Spelling {
+        match (self.tag, position) {
+            (Some(tag), NamePosition::Type) => Spelling::ClassKey(tag),
+            (Some(_), NamePosition::ClassName) | (None, _) => Spelling::Alias,
+        }
+    }
 }
 
 /// A C++ entity as C++ names it.
@@ -353,20 +427,14 @@ impl CppName {
             Render::Written => self.written(),
             Render::Cpp(_) if self.builtin => self.item.clone(),
             Render::Cpp(position) => {
-                let tag = self
+                let spelling = self
                     .hidden
                     .as_ref()
-                    .filter(|_| position == NamePosition::Type)
-                    .and_then(|hidden| hidden.tag);
-                let by_alias = position == NamePosition::ClassName
-                    || self
-                        .hidden
-                        .as_ref()
-                        .is_some_and(|hidden| hidden.tag.is_none());
-                let spelled = self.spelled(by_alias);
-                match tag {
-                    Some(tag) => format!("{tag} ::{spelled}"),
-                    None => format!("::{spelled}"),
+                    .map_or(Spelling::Plain, |hidden| hidden.spelling(position));
+                let spelled = self.spelled(spelling == Spelling::Alias);
+                match spelling {
+                    Spelling::ClassKey(tag) => format!("{tag} ::{spelled}"),
+                    Spelling::Plain | Spelling::Alias => format!("::{spelled}"),
                 }
             }
         }
@@ -423,7 +491,7 @@ impl ClangSpelling {
 
 #[cfg(test)]
 mod tests {
-    use super::{CppName, NamePosition, Render, ScopeKind};
+    use super::{AliasKind, CppName, NamePosition, Render, ScopeKind};
 
     #[test]
     fn renders_each_form() {
@@ -455,6 +523,30 @@ mod tests {
         assert_eq!(CppName::std("move").cpp(), "::std::move");
         assert_eq!(CppName::rust("Str").cpp(), "::rust::Str");
         assert_eq!(CppName::rust("Str").written(), "rust::Str");
+    }
+
+    /// Only a hidden class outside every anonymous namespace is named by its
+    /// class-key; every other alias names its class everywhere.
+    #[test]
+    fn each_alias_kind_decides_its_class_key() {
+        assert_eq!(
+            AliasKind::Unshadowed.class_key(Some("union"), false),
+            Some("union")
+        );
+        assert_eq!(AliasKind::Unshadowed.class_key(Some("union"), true), None);
+        assert_eq!(AliasKind::Exposed.class_key(Some("class"), false), None);
+        assert_eq!(AliasKind::NestedAbstract.class_key(None, false), None);
+        assert_eq!(
+            [
+                AliasKind::Unshadowed,
+                AliasKind::Exposed,
+                AliasKind::NestedAbstract
+            ]
+            .map(AliasKind::role),
+            ["unshadowed", "exposed", "nested"]
+        );
+        assert!(!AliasKind::Unshadowed.encloses_exposed_names());
+        assert!(AliasKind::Exposed.encloses_exposed_names());
     }
 
     /// Segments are kept as written, whatever text they hold.
