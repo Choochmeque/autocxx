@@ -36,11 +36,14 @@ use crate::{
         convert_error::{ConvertErrorWithContext, ErrorContext},
         error_reporter::report_any_error,
         inner_type_traits::INNER_TYPE_TRAIT_PREFIX,
+        refusal::item_ident,
     },
     types::validate_ident_ok_for_cxx,
 };
 use autocxx_parser::{IncludeCppConfig, RustPath};
-use syn::{parse_quote, Fields, ForeignItem, Ident, ImplItem, Item, Type, TypePath, UseTree};
+use syn::{
+    parse_quote, Fields, ForeignItem, Ident, ImplItem, Item, ItemUnion, Type, TypePath, UseTree,
+};
 
 use super::opaque_constants::OpaqueTypedConstants;
 use super::parse_foreign_mod::ParseForeignMod;
@@ -371,6 +374,10 @@ impl<'a> ParseBindgen<'a> {
         );
         let mut more_apis = ApiVec::new();
         for item in items {
+            if let Item::Union(u) = item {
+                self.refuse_union_with_bitfield(ns, u, &mut more_apis);
+                continue;
+            }
             report_any_error(ns, &mut more_apis, || {
                 self.parse_item(item, &mut mod_converter, ns, &impls)
             });
@@ -490,6 +497,29 @@ impl<'a> ParseBindgen<'a> {
         } else {
             self.apis.push(UnanalyzedApi::Enum { name, item });
         }
+    }
+
+    /// Files a union as refused: autocxx binds a union through the struct
+    /// bindgen usually renders one as, and a union with a bitfield member
+    /// arrives as a Rust `union` instead. It goes among the mod's other
+    /// refusals, under the name bindgen gave it with the C++ one beside, and
+    /// still counts as a type a directive may name.
+    fn refuse_union_with_bitfield(
+        &mut self,
+        ns: &Namespace,
+        u: &ItemUnion,
+        refused: &mut ApiVec<NullPhase>,
+    ) {
+        self.note_directives_naming_type(ns, &u.ident);
+        let name = api_name(ns, u.ident.clone(), self.parse_callback_results);
+        let cpp_name = name
+            .nested_cpp_spelling()
+            .unwrap_or_else(|| name.name.to_cpp_name_for_diagnostics());
+        refused.push(UnanalyzedApi::IgnoredItem {
+            name,
+            err: ConvertErrorFromCpp::UnionWithBitfield(cpp_name),
+            ctx: Some(ErrorContext::new_for_item(u.ident.clone().into())),
+        });
     }
 
     fn parse_item(
@@ -790,19 +820,6 @@ impl<'a> ParseBindgen<'a> {
                 });
                 Ok(())
             }
-            Item::Union(u) => {
-                // Nothing is made of this: autocxx binds a union through the
-                // struct bindgen usually renders one as, and a union whose
-                // members are all bitfields arrives as a Rust `union`
-                // instead, which the catch-all below declines. It is still a
-                // type the header declared, so a directive naming it has
-                // named something.
-                self.note_directives_naming_type(ns, &u.ident);
-                Err(ConvertErrorWithContext(
-                    ConvertErrorFromCpp::UnexpectedItemInMod,
-                    None,
-                ))
-            }
             // The trait through which bindgen renders a dependent qualified
             // name. Nothing here needs an `Api` for it: it is emitted with the
             // rest of the bindgen mod, which autocxx copies out verbatim, and
@@ -813,7 +830,7 @@ impl<'a> ParseBindgen<'a> {
             Item::Trait(tr) if tr.ident.to_string().starts_with(INNER_TYPE_TRAIT_PREFIX) => Ok(()),
             _ => Err(ConvertErrorWithContext(
                 ConvertErrorFromCpp::UnexpectedItemInMod,
-                None,
+                item_ident(item).map(|id| ErrorContext::new_for_item(id.clone().into())),
             )),
         }
     }

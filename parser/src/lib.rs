@@ -31,7 +31,9 @@ pub use config::{
     ThrowsDesignation, UnmatchedDirective, UnsafePolicy,
 };
 pub use derives::DeriveMap;
-pub use directives::{CALLBACK, EXCEPTION, ITERABLE, MOVABLE, RETURNS_BORROW_FROM};
+pub use directives::{
+    CALLBACK, DERIVE, ENUM_STYLE, EXCEPTION, ITERABLE, MOVABLE, RETURNS_BORROW_FROM, SMART_POINTER,
+};
 pub use enum_style::EnumStyle;
 pub use exception_request::{ExceptionRequest, ThrownText};
 use file_locations::FileLocationStrategy;

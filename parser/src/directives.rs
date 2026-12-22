@@ -70,6 +70,18 @@ pub const CALLBACK: &str = "callback";
 /// The name of the `override_inherited!` directive.
 pub const OVERRIDE_INHERITED: &str = "override_inherited";
 
+/// The name of the `enum_style!` directive. Also read by the engine, which
+/// reports one naming no enum in its own words.
+pub const ENUM_STYLE: &str = "enum_style";
+
+/// The name of the `derive!` directive. Also read by the engine, which
+/// reports one naming nothing in its own words.
+pub const DERIVE: &str = "derive";
+
+/// The name of the `smart_pointer!` directive. Also read by the engine, which
+/// reports one naming no instantiation in its own words.
+pub const SMART_POINTER: &str = "smart_pointer";
+
 static DIRECTIVES: OnceLock<DirectivesMap> = OnceLock::new();
 
 pub fn get_directives() -> &'static DirectivesMap {
@@ -125,7 +137,7 @@ pub fn get_directives() -> &'static DirectivesMap {
             )),
         );
         need_exclamation.insert(
-            "smart_pointer".into(),
+            SMART_POINTER.into(),
             Box::new(StringList(
                 |config| &mut config.smart_pointers,
                 |config| &config.smart_pointers,
@@ -192,8 +204,8 @@ pub fn get_directives() -> &'static DirectivesMap {
             "extern_cpp_opaque_type".into(),
             Box::new(ExternCppType { opaque: true }),
         );
-        need_exclamation.insert("enum_style".into(), Box::new(EnumStyleDirective));
-        need_exclamation.insert("derive".into(), Box::new(DeriveDirective));
+        need_exclamation.insert(ENUM_STYLE.into(), Box::new(EnumStyleDirective));
+        need_exclamation.insert(DERIVE.into(), Box::new(DeriveDirective));
 
         DirectivesMap {
             need_hexathorpe,

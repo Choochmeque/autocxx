@@ -1,0 +1,103 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! Why a declaration was not bound, and what the user is told about it.
+
+use autocxx_parser::{CALLBACK, DERIVE, ENUM_STYLE, MOVABLE, RETURNS_BORROW_FROM, SMART_POINTER};
+use syn::{ForeignItem, Ident, Item};
+
+/// Kinds of declaration bindgen drops before autocxx sees them, so that no
+/// reason is ever recorded for one. An entry goes when autocxx learns of its
+/// kind.
+const UNREPORTED_DECLARATIONS: &[&str] = &[
+    "a function-like macro, or one whose value is not a constant",
+    "a friend function defined only inside its class",
+    "a function with hidden visibility",
+    "a declaration in an anonymous namespace, which no directive can name",
+];
+
+/// The kinds of declaration of [`UNREPORTED_DECLARATIONS`], as one clause.
+#[must_use]
+pub fn unreported_declarations() -> String {
+    UNREPORTED_DECLARATIONS.join("; ")
+}
+
+/// What a directive which matched nothing is told: advice of its own for a
+/// directive which has some, the shared advice otherwise.
+#[must_use]
+pub fn directive_matched_nothing(directive: &str, request: &str) -> String {
+    match directive {
+        CALLBACK => format!("The 'callback' directive for '{request}' matched no function autocxx saw, so it did nothing. Perhaps it was mis-spelled, or written without the namespace or class which declares the function, or names one no 'generate' directive brings in?"),
+        DERIVE => format!("The 'derive' directive for '{request}' matched nothing autocxx generated. Perhaps this was mis-spelled, or you didn't qualify the name with any namespaces, or there is no 'generate' directive for it?"),
+        ENUM_STYLE => format!("The 'enum_style' directive for '{request}' matched no enum, so its style applies to nothing: none bindgen wrote out, and none with enumerators which the headers declare. Name the enum as C++ spells it, with its namespaces and any enclosing class: 'ns::Outer::Status'. An anonymous enum is named by one of its enumerators."),
+        MOVABLE => format!("The 'movable' directive for '{request}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, the element of a std::list, std::deque or std::forward_list or the mapped type of a std::multimap or std::unordered_multimap, so it permitted nothing. Name the class in full as C++ spells it, with any enclosing class: 'ns::Outer::Value'."),
+        RETURNS_BORROW_FROM => format!("The 'returns_borrow_from' directive for '{request}' reached no function which returns a reference, so it promised nothing about anything. Perhaps it was mis-spelled, or written without the namespace or the class which declares the function, or names something no 'generate' directive brings in - or names a function which returns something other than a reference, which has no lifetime for a directive to be about."),
+        SMART_POINTER => format!("The 'smart_pointer' directive for '{request}' matched no template instantiation. Name the class template - 'smart_pointer!(\"MyPtr\")', not 'MyPtr<Widget>' - and check that something autocxx generates uses an instantiation of it; a directive which matches nothing would leave you without the accessor you asked for."),
+        _ => format!("The '{directive}' directive for '{request}' matched nothing autocxx saw, so it did nothing. Perhaps it was mis-spelled, or written without the namespace which declares the item, or names something no 'generate' directive brings in?"),
+    }
+}
+
+/// The name of an item bindgen wrote, where the item has one: the name a
+/// note about it goes under.
+#[must_use]
+pub fn item_ident(item: &Item) -> Option<&Ident> {
+    match item {
+        Item::Const(i) => Some(&i.ident),
+        Item::Enum(i) => Some(&i.ident),
+        Item::ExternCrate(i) => Some(&i.ident),
+        Item::Fn(i) => Some(&i.sig.ident),
+        Item::Macro(i) => i.ident.as_ref(),
+        Item::Mod(i) => Some(&i.ident),
+        Item::Static(i) => Some(&i.ident),
+        Item::Struct(i) => Some(&i.ident),
+        Item::Trait(i) => Some(&i.ident),
+        Item::TraitAlias(i) => Some(&i.ident),
+        Item::Type(i) => Some(&i.ident),
+        Item::Union(i) => Some(&i.ident),
+        _ => None,
+    }
+}
+
+/// [`item_ident`], for an item of a foreign module.
+#[must_use]
+pub fn foreign_item_ident(item: &ForeignItem) -> Option<&Ident> {
+    match item {
+        ForeignItem::Fn(i) => Some(&i.sig.ident),
+        ForeignItem::Static(i) => Some(&i.ident),
+        ForeignItem::Type(i) => Some(&i.ident),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{foreign_item_ident, item_ident};
+    use syn::{parse_quote, ForeignItem, Item};
+
+    /// An item of a kind autocxx does not expect is noted under its own
+    /// name where it has one, and goes unnamed where it has none.
+    #[test]
+    fn unexpected_items_are_noted_under_their_names() {
+        let named: Item = parse_quote! { pub trait Unexpected {} };
+        assert_eq!(
+            item_ident(&named).map(ToString::to_string).as_deref(),
+            Some("Unexpected")
+        );
+        let unnamed: Item = parse_quote! { impl Unexpected for u8 {} };
+        assert!(item_ident(&unnamed).is_none());
+        let foreign: ForeignItem = parse_quote! { pub type Opaque; };
+        assert_eq!(
+            foreign_item_ident(&foreign)
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("Opaque")
+        );
+        let verbatim: ForeignItem = parse_quote! { some_macro!(); };
+        assert!(foreign_item_ident(&verbatim).is_none());
+    }
+}

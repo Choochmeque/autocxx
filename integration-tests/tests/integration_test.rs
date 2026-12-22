@@ -75182,7 +75182,7 @@ fn test_derive_matching_nothing_refused() {
             generate_pod!("fx_Present")
             derive!("fx_Absent", "Debug")
         },
-        "DeriveDirectiveMatchedNothing",
+        "DirectiveMatchedNothing { directive: \"derive\"",
     );
 }
 
