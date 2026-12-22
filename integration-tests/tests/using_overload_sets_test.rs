@@ -17,7 +17,7 @@ use quote::quote;
 
 /// Each member of the set is bound on the importer, the protected ones the
 /// declaration makes public too. The address is taken on the importer, where
-/// those may be named, with the pointer typed as a member of the base.
+/// those may be named, and the member selected by its type in the base.
 #[test]
 fn test_using_declared_overload_set_binds_each_member_protected_ones_too() {
     let hdr = indoc! {"
@@ -60,11 +60,11 @@ fn test_using_declared_overload_set_binds_each_member_protected_ones_too() {
             make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
             Box::new(CppMatcher::new(
                 &[
-                    "::uint32_t (::uo_B::*const autocxx_callee)(::uint32_t, ::uint32_t) const = &::uo_D::get;",
-                    "void (::uo_B::*const autocxx_callee)(::uint32_t) = &::uo_D::set;",
-                    "(static_cast<const ::uo_B&>(",
+                    "auto const autocxx_callee = ::autocxx_exact_member<::uint32_t (::uo_B::*const )(::uint32_t, ::uint32_t) const, ::uo_D>::of(&::uo_D::get);",
+                    "auto const autocxx_callee = ::autocxx_exact_member<void (::uo_B::*const )(::uint32_t), ::uo_D>::of(&::uo_D::set);",
+                    "((autocxx_gen_this).*autocxx_callee)(",
                 ],
-                &[],
+                &["static_cast<const ::uo_B&>(autocxx_gen_this).*"],
             )),
         ])),
         None,
@@ -115,6 +115,52 @@ fn test_using_declared_overload_set_dispatches_virtually() {
     );
 }
 
+/// Over a virtual base, whose members' pointers convert to no pointer to a
+/// member of the importer, the set binds and dispatches virtually as well.
+#[test]
+fn test_using_declared_overload_set_over_a_virtual_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        class uo_WB {
+        public:
+            virtual ~uo_WB() {}
+            uint32_t f(uint32_t a) const { return a + 1u; }
+        protected:
+            virtual uint32_t f(uint32_t a, uint32_t b) const { return a + b; }
+        };
+        class uo_WD : public virtual uo_WB {
+        public:
+            using uo_WB::f;
+        };
+        class uo_WM : public uo_WD {
+        protected:
+            uint32_t f(uint32_t a, uint32_t b) const override { return a * b; }
+        };
+        inline std::unique_ptr<uo_WD> uo_make_wm() {
+            return std::unique_ptr<uo_WD>(new uo_WM());
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let plain = ffi::uo_WD::new().within_unique_ptr();
+            assert_eq!(plain.f(1), 2);
+            assert_eq!(plain.f1(2, 3), 5);
+            let most = ffi::uo_make_wm();
+            assert_eq!(most.f1(2, 3), 6);
+        },
+        directives_from_lists(&["uo_WD", "uo_make_wm"], &[], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["::autocxx_exact_member<::uint32_t (::uo_WB::*const )(::uint32_t, ::uint32_t) const, ::uo_WD>::of(&::uo_WD::f);"],
+            &[],
+        ))),
+        None,
+    );
+}
+
 /// A chain of using-declarations in namespaced classes: the set of the class
 /// the chain ends at is bound on the first, its address taken there.
 #[test]
@@ -148,7 +194,7 @@ fn test_using_declared_overload_set_through_a_chain_in_a_namespace() {
         directives_from_lists(&["uo_n::C"], &[], None),
         None,
         Some(Box::new(CppMatcher::new(
-            &["(::uo_n::A::*const autocxx_callee)(::uint32_t) const = &::uo_n::C::f;"],
+            &["::autocxx_exact_member<::uint32_t (::uo_n::A::*const )(::uint32_t) const, ::uo_n::C>::of(&::uo_n::C::f);"],
             &[],
         ))),
         None,

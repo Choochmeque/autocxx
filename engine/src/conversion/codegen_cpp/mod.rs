@@ -8,6 +8,7 @@
 
 mod construct_if_prelude;
 mod destroy_prelude;
+mod exact_member_prelude;
 mod function_pointer_prelude;
 mod function_wrapper_cpp;
 mod move_or_copy_prelude;
@@ -235,6 +236,10 @@ struct TypedCallee {
     pointer_type: String,
     /// What it points to.
     target: String,
+    /// The class `target` names a member on which a using-declaration there
+    /// brings in from a base, whose pointer is then selected through
+    /// `autocxx_exact_member`: see [`exact_member_prelude`].
+    importer: Option<String>,
 }
 
 impl TypedCallee {
@@ -245,7 +250,31 @@ impl TypedCallee {
             declaration: format!("{} = {target}; ", declarator(TYPED_CALLEE)),
             pointer_type: declarator(""),
             target,
+            importer: None,
         }
+    }
+
+    /// As this pointer, with `target` naming the member on `importer`. The
+    /// pointer is `auto`, as it points to a member of the base or of
+    /// `importer` depending on the compiler, and either is called on an
+    /// `importer`.
+    fn through_importer(mut self, importer: String) -> Self {
+        self.importer = Some(importer);
+        self.declaration = format!(
+            "auto const {TYPED_CALLEE} = {}; ",
+            self.selected_as(&self.pointer_type)
+        );
+        self
+    }
+
+    /// An expression which compiles where `target` names a function of the
+    /// type `pointer` points to.
+    fn selected_as(&self, pointer: &str) -> String {
+        let target = &self.target;
+        self.importer.as_ref().map_or_else(
+            || format!("static_cast<{pointer}>({target})"),
+            |importer| format!("::autocxx_exact_member<{pointer}, {importer}>::of({target})"),
+        )
     }
 }
 
@@ -428,6 +457,7 @@ enum Header {
     MoveOrCopyPrelude,
     ConstructIfPrelude,
     DestroyPrelude,
+    ExactMemberPrelude,
     StringViewPrelude,
     FunctionPointerPrelude,
     CallingConventionPrelude(CallingConvention),
@@ -457,6 +487,7 @@ impl Header {
             Self::MoveOrCopyPrelude => move_or_copy_prelude::MOVE_OR_COPY_PRELUDE.to_string(),
             Self::ConstructIfPrelude => construct_if_prelude::construct_if_prelude(),
             Self::DestroyPrelude => destroy_prelude::destroy_prelude(),
+            Self::ExactMemberPrelude => exact_member_prelude::EXACT_MEMBER_PRELUDE.to_string(),
             Self::StringViewPrelude => string_view_prelude::STRING_VIEW_PRELUDE.to_string(),
             Self::FunctionPointerPrelude => {
                 function_pointer_prelude::FUNCTION_POINTER_PRELUDE.to_string()
@@ -478,6 +509,7 @@ impl Header {
             Self::MoveOrCopyPrelude => move_or_copy_prelude::GLOBALS,
             Self::ConstructIfPrelude => construct_if_prelude::GLOBALS,
             Self::DestroyPrelude => destroy_prelude::GLOBALS,
+            Self::ExactMemberPrelude => exact_member_prelude::GLOBALS,
             Self::System(_)
             | Self::CxxH
             | Self::CxxgenH
@@ -496,6 +528,7 @@ pub fn prelude_globals() -> impl Iterator<Item = &'static str> {
         Header::MoveOrCopyPrelude,
         Header::ConstructIfPrelude,
         Header::DestroyPrelude,
+        Header::ExactMemberPrelude,
     ]
     .into_iter()
     .flat_map(|header| header.globals().iter().copied())
@@ -2642,11 +2675,18 @@ impl<'a> CppCodeGenerator<'a> {
                     ReceiverMutability::Const => "const ",
                     ReceiverMutability::Mutable => "",
                 };
-                (
+                // Named on the importer, the pointer may be to a member of
+                // either class, and only the importer has both.
+                let receiver = if named_through.is_some() {
+                    format!("({receiver})")
+                } else {
                     format!(
-                        "(static_cast<{cast_constness}{}&>({receiver}).*{TYPED_CALLEE})({arg_list})",
+                        "static_cast<{cast_constness}{}&>({receiver})",
                         base.cpp(Legacy::Qualified)
-                    ),
+                    )
+                };
+                (
+                    format!("({receiver}.*{TYPED_CALLEE})({arg_list})"),
                     String::new(),
                     false,
                 )
@@ -3072,17 +3112,14 @@ impl<'a> CppCodeGenerator<'a> {
                 // declared: a compiler stopping at the pointer has then given
                 // the reason already.
                 match &typed_callee {
-                    Some(TypedCallee {
-                        pointer_type,
-                        target,
-                        ..
-                    }) => {
+                    Some(callee @ TypedCallee { pointer_type, .. }) => {
                         let trait_name = format!("{name}_declared");
+                        let selected = callee.selected_as("AutocxxP");
                         typed_callee_trait = format!(
                             "template <typename AutocxxP, typename = void> struct {trait_name} \
                              : {false_type} {{}}; \
                              template <typename AutocxxP> struct {trait_name}<AutocxxP, \
-                             decltype(static_cast<void>(static_cast<AutocxxP>({target})))> \
+                             decltype(static_cast<void>({selected}))> \
                              : {true_type} {{}}; "
                         );
                         format!(
@@ -3211,6 +3248,12 @@ impl<'a> CppCodeGenerator<'a> {
         if !typed_callee_trait.is_empty() {
             headers.push(Header::System("type_traits"));
         }
+        if typed_callee
+            .as_ref()
+            .is_some_and(|callee| callee.importer.is_some())
+        {
+            headers.push(Header::ExactMemberPrelude);
+        }
         if need_construct_if {
             headers.push(Header::System("type_traits"));
             headers.push(Header::System("utility"));
@@ -3321,7 +3364,7 @@ impl<'a> CppCodeGenerator<'a> {
             ""
         };
         let method = method.to_string_for_cpp_generation();
-        Ok(render_declaration(&TypedPointer {
+        let pointer = render_declaration(&TypedPointer {
             calling_convention: cc,
             member_of: Some(&class.cpp(Legacy::Qualified)),
             ret: &ret,
@@ -3329,7 +3372,12 @@ impl<'a> CppCodeGenerator<'a> {
             params: &params,
             qualifiers: &format!("{constness}{ref_qualifier}"),
             initializer: &format!("&{}", named_on.member(method).cpp(Legacy::Qualified)),
-        }))
+        });
+        Ok(if named_on == class {
+            pointer
+        } else {
+            pointer.through_importer(named_on.cpp(Legacy::Qualified))
+        })
     }
 
     /// As [`Self::typed_member_pointer`], a pointer to the function `target`.
@@ -4451,6 +4499,7 @@ mod tests {
             Header::MoveOrCopyPrelude,
             Header::ConstructIfPrelude,
             Header::DestroyPrelude,
+            Header::ExactMemberPrelude,
         ];
         for header in headers {
             let text = match header {
@@ -4461,6 +4510,9 @@ mod tests {
                     super::move_or_copy_prelude::MOVE_OR_COPY_PRELUDE.to_string()
                 }
                 Header::ConstructIfPrelude => super::construct_if_prelude::construct_if_prelude(),
+                Header::ExactMemberPrelude => {
+                    super::exact_member_prelude::EXACT_MEMBER_PRELUDE.to_string()
+                }
                 _ => super::destroy_prelude::destroy_prelude(),
             };
             let spelled = text
