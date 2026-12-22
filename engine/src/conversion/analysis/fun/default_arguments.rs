@@ -970,6 +970,15 @@ enum Call {
         inherited: bool,
     },
     Constructor(Ident),
+    /// A static member a using-declaration brings into `importer`, called by
+    /// name there. `lookup` is the class whose declarations of the name that
+    /// call may reach: the declaring base's where lookup in the importer finds
+    /// those alone, otherwise the importer, whose using-declaration of the
+    /// name withholds every form.
+    UsingStatic {
+        importer: QualifiedName,
+        lookup: QualifiedName,
+    },
     /// A member of a class template on an instantiation, called by name
     /// beside a check that the instantiation declares only the member of
     /// `signature` under that name.
@@ -997,6 +1006,7 @@ impl Call {
     fn lookup_scope(&self) -> Option<DeclarationScope> {
         match self {
             Self::Base { base, .. }
+            | Self::UsingStatic { lookup: base, .. }
             | Self::Static {
                 class: base,
                 inherited: true,
@@ -1015,6 +1025,7 @@ impl Call {
         matches!(
             self,
             Self::Base { .. }
+                | Self::UsingStatic { .. }
                 | Self::Static {
                     inherited: true,
                     ..
@@ -1085,6 +1096,21 @@ fn omittable<'a>(
         (_, None, Some(instantiation)) => instantiation,
         (
             FnKind::Method {
+                impl_for,
+                method_kind: MethodKind::Static,
+            },
+            None,
+            None,
+        ) if analysis.using_static.is_some() => Call::UsingStatic {
+            importer: impl_for.clone(),
+            lookup: analysis
+                .using_static
+                .as_ref()
+                .filter(|import| import.alone)
+                .map_or_else(|| impl_for.clone(), |import| import.base.clone()),
+        },
+        (
+            FnKind::Method {
                 method_kind:
                     MethodKind::Normal | MethodKind::Virtual(_) | MethodKind::PureVirtual(_),
                 ..
@@ -1127,7 +1153,7 @@ fn omittable<'a>(
     // class template's member is called by name only beside its own binding,
     // whose pointer to member fails to compile for an instantiation declaring
     // it otherwise.
-    let declared = if matches!(call, Call::Base { .. }) {
+    let declared = if matches!(call, Call::Base { .. } | Call::UsingStatic { .. }) {
         matches!(fun.provenance, Provenance::SynthesizedOther)
     } else if is_instantiation_member(fun) {
         analysis.ignore_reason.is_ok()
@@ -1308,7 +1334,10 @@ fn shortened(
             CppFunctionBody::PlacementNew(ns, class.clone()),
             CppFunctionKind::Constructor,
         ),
-        Call::Static { class, .. } => (
+        Call::Static { class, .. }
+        | Call::UsingStatic {
+            importer: class, ..
+        } => (
             CppFunctionBody::StaticMethodCall(
                 class.get_namespace().clone(),
                 class.get_final_ident(),
@@ -1387,6 +1416,7 @@ fn shortened(
             Call::Function
             | Call::Method
             | Call::Static { .. }
+            | Call::UsingStatic { .. }
             | Call::Constructor(_)
             | Call::Instantiation { .. } => impl_for,
         };

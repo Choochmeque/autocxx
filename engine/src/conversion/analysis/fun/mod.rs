@@ -318,6 +318,9 @@ pub struct FnAnalysis {
     /// The `callback!` requests naming this function, which hold it to
     /// binding with the closure they ask for.
     pub(crate) callback_requests: Vec<CallbackReach>,
+    /// Where this is a static member a `using Base::foo;` brings in, how it
+    /// is called on the importer.
+    pub(crate) using_static: Option<StaticImport>,
 }
 
 /// A `callback!` request which reaches a function.
@@ -869,6 +872,9 @@ pub struct FnAnalyzer<'a> {
     /// by a `using Base::foo;` and called by name came from, by the import's
     /// name, which its doc comment names.
     using_declared_overloads: HashMap<QualifiedName, ClangSpelling>,
+    /// How each static member a `using Base::foo;` brings in is called on
+    /// the importer, by the import's name.
+    using_declared_statics: HashMap<QualifiedName, StaticImport>,
     /// Every class's base classes, for the two passes which have to answer
     /// what a name means when it is looked up in a derived class.
     ancestry: HashMap<QualifiedName, Ancestry>,
@@ -1136,6 +1142,7 @@ impl<'a> FnAnalyzer<'a> {
             ),
             using_declared_bases: HashMap::new(),
             using_declared_overloads: HashMap::new(),
+            using_declared_statics: HashMap::new(),
             ancestry,
             scoped_enums,
             closure_referent_classes: apis
@@ -2091,6 +2098,11 @@ impl<'a> FnAnalyzer<'a> {
                 .using_declared_bases
                 .get(&name.name)
                 .map(|base| (base.clone(), method.clone())),
+            // A static member such an import calls on the importer.
+            None => self
+                .using_declared_statics
+                .get(&name.name)
+                .map(|import| (import.base.clone(), name.cpp_name())),
             _ => None,
         }
     }
@@ -3273,8 +3285,8 @@ impl<'a> FnAnalyzer<'a> {
     ///
     /// Member functions are imported, and so are the accessors autocxx gave a
     /// data member of the base, which read and write it on the importer. A
-    /// static member, whose call needs no receiver and so needs a shim of a
-    /// different shape, is not. A chain - `C` writing
+    /// static member is called on the importer, see
+    /// [`Self::static_import_call`]. A chain - `C` writing
     /// `using B::foo;` where `B` writes `using A::foo;` - imports `A`'s member
     /// into `C` directly, as bindgen reports no member of `B` for it; see
     /// [`UsingIndex::member_imports`].
@@ -3355,9 +3367,10 @@ impl<'a> FnAnalyzer<'a> {
                             FnKind::Method {
                                 impl_for: base,
                                 method_kind:
-                                    MethodKind::Normal
+                                    method_kind @ (MethodKind::Normal
                                     | MethodKind::Virtual(_)
-                                    | MethodKind::PureVirtual(_),
+                                    | MethodKind::PureVirtual(_)
+                                    | MethodKind::Static),
                             },
                         ignore_reason,
                         ..
@@ -3366,6 +3379,7 @@ impl<'a> FnAnalyzer<'a> {
             else {
                 continue;
             };
+            let is_static = matches!(method_kind, MethodKind::Static);
             // A `block_functions!` directive names the member on the class
             // which declares it, and re-exporting it under another class's
             // name would hand back the very thing it withheld. Every other
@@ -3385,6 +3399,12 @@ impl<'a> FnAnalyzer<'a> {
             // An accessor stands for a data member, which no member function
             // shares a name with: no overload set and no hiding by name apply.
             let accessor = accessed_member(fun).is_some();
+            // A static data member's accessors are given on the importer by
+            // `static_member_apis`, and nothing else autocxx synthesized is a
+            // member of the base.
+            if is_static && (accessor || !matches!(fun.provenance, Provenance::Bindgen)) {
+                continue;
+            }
             // An overload set was imported above.
             if !accessor && members_named.get(&(base.clone(), cpp_name.clone())) != Some(&1) {
                 continue;
@@ -3419,6 +3439,86 @@ impl<'a> FnAnalyzer<'a> {
                         fun,
                         None,
                     ));
+                    continue;
+                }
+                // A member function template of the name comes in with the
+                // member and is never bound.
+                let templates: Vec<String> = std::iter::once(base)
+                    .chain(imported.through.iter())
+                    .flat_map(|class| {
+                        self.member_function_templates
+                            .get(class)
+                            .into_iter()
+                            .flatten()
+                    })
+                    .filter(|member| {
+                        member.name == cpp_name
+                            && !matches!(member.visibility, CppVisibility::Private)
+                            && !matches!(member.kind, CppMethodKind::Constructor)
+                    })
+                    .map(|member| {
+                        format!(
+                            "a member function template `{cpp_name}` with {} template parameters of its own",
+                            member.template_parameters
+                        )
+                    })
+                    .collect();
+                if let (false, Some(original)) = (templates.is_empty(), name.cpp_name_if_present())
+                {
+                    beside_own_members.notes.push((
+                        importer.clone(),
+                        name.name.get_final_item().to_string(),
+                        original.clone(),
+                        ConvertErrorFromCpp::UsingDeclaredOverloadsLeftOut {
+                            base: cpp_spellings
+                                .get(base)
+                                .cloned()
+                                .unwrap_or_else(|| base.to_cpp_name()),
+                            left_out: templates.join("; "),
+                        },
+                    ));
+                }
+                if is_static {
+                    let own = declared.get(&(importer.clone(), cpp_name.clone()));
+                    let imported_key = HidingKey::of(fun, analysis, &types);
+                    match self.static_import_call(
+                        imported,
+                        base,
+                        &cpp_name,
+                        &imported_key,
+                        own,
+                        false,
+                    ) {
+                        Ok(call) => {
+                            let import =
+                                import_member_into(importer, imported.visibility, name, fun, None);
+                            self.using_declared_bases
+                                .insert(import.0.name.clone(), base.clone());
+                            self.using_declared_statics
+                                .insert(import.0.name.clone(), call);
+                            if own.is_some() {
+                                beside_own_members.imports.push(import);
+                            } else {
+                                imports.push(import);
+                            }
+                        }
+                        Err(why) => {
+                            if let Some(cpp_name) = name.cpp_name_if_present() {
+                                beside_own_members.notes.push((
+                                    importer.clone(),
+                                    name.name.get_final_item().to_string(),
+                                    cpp_name.clone(),
+                                    ConvertErrorFromCpp::UsingDeclaredStaticLeftOut {
+                                        base: cpp_spellings
+                                            .get(base)
+                                            .cloned()
+                                            .unwrap_or_else(|| base.to_cpp_name()),
+                                        why: why.to_string(),
+                                    },
+                                ));
+                            }
+                        }
+                    }
                     continue;
                 }
                 let Some(own) = declared.get(&(importer.clone(), cpp_name.clone())) else {
@@ -3583,8 +3683,57 @@ impl<'a> FnAnalyzer<'a> {
                         base: base_spelling.clone(),
                         left_out: family.left_out.clone(),
                     });
-                // Static members and the rest the family leaves out are
-                // listed already.
+                if matches!(method_kind, MethodKind::Static) {
+                    // A refused member is listed by the family already.
+                    if !matches!(fun.provenance, Provenance::Bindgen)
+                        || matches!(fun.facts.is_deleted, Some(Explicitness::Deleted))
+                        || matches!(fun.facts.cpp_vis, CppVisibility::Private)
+                        || !matches!(
+                            analysis.ignore_reason,
+                            Ok(())
+                                | Err(ConvertErrorWithContext(
+                                    ConvertErrorFromCpp::MethodOfNonAllowlistedType,
+                                    _
+                                ))
+                        )
+                    {
+                        continue;
+                    }
+                    let own = declared.get(&(importer.clone(), cpp_name.clone()));
+                    let imported_key = HidingKey::of(fun, analysis, types);
+                    match self.static_import_call(
+                        imported,
+                        base,
+                        &cpp_name,
+                        &imported_key,
+                        own,
+                        true,
+                    ) {
+                        Ok(call) => {
+                            let import =
+                                import_member_into(importer, imported.visibility, name, fun, None);
+                            self.using_declared_bases
+                                .insert(import.0.name.clone(), base.clone());
+                            self.using_declared_overloads.insert(
+                                import.0.name.clone(),
+                                ClangSpelling::new(base_spelling.clone()),
+                            );
+                            self.using_declared_statics
+                                .insert(import.0.name.clone(), call);
+                            if own.is_some() {
+                                beside_own_members.imports.push(import);
+                            } else {
+                                imports.push(import);
+                            }
+                        }
+                        Err(why) => note.left_out.push(format!(
+                            "`{}`: {why}",
+                            described_member(&cpp_name, fun, analysis)
+                        )),
+                    }
+                    continue;
+                }
+                // The rest the family leaves out is listed already.
                 if !matches!(
                     method_kind,
                     MethodKind::Normal | MethodKind::Virtual(_) | MethodKind::PureVirtual(_)
@@ -3652,6 +3801,50 @@ impl<'a> FnAnalyzer<'a> {
             ));
         }
         imports
+    }
+
+    /// How a static member of `base` named `cpp_name`, which `imported`'s
+    /// using-declaration brings into its importer beside the importer's own
+    /// members `own` of the name, is called there, or why it is left out.
+    ///
+    /// The call names the member on the importer, where the declaration makes
+    /// it public: a static member needs no conversion to `base`, so neither a
+    /// private base nor a protected member stands in the way. It is by name
+    /// where lookup there finds the member alone, and through a pointer typed
+    /// with its declaration where it is one of a set, the importer declares
+    /// members of the name or a member function template shares it, which a
+    /// call by name could reach instead.
+    fn static_import_call(
+        &self,
+        imported: &MemberImport,
+        base: &QualifiedName,
+        cpp_name: &str,
+        imported_key: &HidingKey,
+        own: Option<&Vec<HidingKey>>,
+        in_set: bool,
+    ) -> Result<StaticImport, &'static str> {
+        if own.is_some_and(|own| !own.iter().all(|own| own.cannot_hide(imported_key))) {
+            return Err("this class declares a member of the name which may hide it");
+        }
+        let has_template = |class: &QualifiedName| {
+            self.member_function_templates
+                .get(class)
+                .is_some_and(|members| members.iter().any(|member| member.name == cpp_name))
+        };
+        let alone = own.is_none()
+            && !has_template(&imported.importer)
+            && !imported.through.iter().any(has_template);
+        let exact = in_set || !alone || has_template(base);
+        if exact && !self.member_function_address_may_be_taken(base, cpp_name) {
+            return Err(
+                "autocxx calls it through a pointer typed with its declaration, which selects it among the others of its name, and C++ forbids taking its address",
+            );
+        }
+        Ok(StaticImport {
+            base: base.clone(),
+            exact,
+            alone,
+        })
     }
 
     /// How [`Self::add_using_declared_families`] imports one member of a set
@@ -4458,7 +4651,11 @@ impl<'a> FnAnalyzer<'a> {
                 Err(ConvertErrorWithContext(err, _)) => Some(err),
             };
             let why = match (method_kind, &analysis.member_signature, refusal) {
-                (MethodKind::Static, _, _) => Some("a static member function".to_string()),
+                (MethodKind::Static, _, _) if !protected_too => {
+                    Some("a static member function".to_string())
+                }
+                // Called on the importer, see `static_import_call`.
+                (MethodKind::Static, _, None) => None,
                 (
                     _,
                     Err(
@@ -6230,18 +6427,20 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => member_signature.clone(),
         };
-        let receiverless_signature = match kind {
+        let (receiverless_signature, receiverless_inexact) = match kind {
             FnKind::Function
             | FnKind::Method {
                 method_kind: MethodKind::Static,
                 ..
             } if return_converted => {
-                exact_signature(fun, &param_details, None, &return_analysis, |ty| {
+                match exact_signature(fun, &param_details, None, &return_analysis, |ty| {
                     self.type_converter.declared_type_spelling(ty)
-                })
-                .ok()
+                }) {
+                    Ok(signature) => (Some(signature), None),
+                    Err(inexact) => (None, Some(inexact)),
+                }
             }
-            _ => None,
+            _ => (None, None),
         };
         let mut deps = params_deps;
         deps.extend(return_analysis.deps.drain(..));
@@ -6884,7 +7083,22 @@ impl<'a> FnAnalyzer<'a> {
                 signature_check::declaration_scope(name, fun),
                 signature_check::member_key(name, fun),
             ))
-            .is_some_and(|count| *count > 1);
+            .is_some_and(|count| *count > 1)
+            || self
+                .using_declared_statics
+                .get(&name.name)
+                .is_some_and(|import| import.exact)
+            // Beside the members a using-declaration of its name brings in,
+            // what a call by name finds depends on which of them C++ deems
+            // hidden, and MSVC hides fewer: a base's static member is not
+            // hidden there by a `const` one of the class taking the same
+            // parameters.
+            || (matches!(fun.provenance, Provenance::Bindgen)
+                && signature_check::receiver_class(fun).is_some_and(|class| {
+                    self.parse_callback_results
+                        .usings()
+                        .class_declares(&class, &signature_check::member_key(name, fun))
+                }));
         let is_static = matches!(
             kind,
             FnKind::Method {
@@ -7041,6 +7255,22 @@ impl<'a> FnAnalyzer<'a> {
             } else {
                 None
             };
+            // A static member a using-declaration brings in beside others of
+            // its name has no call by name to fall back on.
+            if exact_overload_call.is_none()
+                && fun.synthetic_cpp.is_none()
+                && self
+                    .using_declared_statics
+                    .get(&name.name)
+                    .is_some_and(|import| import.exact)
+            {
+                set_ignore_reason(ConvertErrorFromCpp::OverloadInexact(
+                    receiverless_inexact.map_or_else(
+                        || "its address may not be taken".to_string(),
+                        |inexact| inexact.to_string(),
+                    ),
+                ));
+            }
             // A member comparison operator which cannot be called through a
             // pointer of its type is called by name, which only a class
             // declaring no other of its kind selects it by.
@@ -7372,6 +7602,7 @@ impl<'a> FnAnalyzer<'a> {
             signature_check,
             member_signature: member_pointer_signature,
             callback_requests,
+            using_static: self.using_declared_statics.get(&name.name).cloned(),
         };
         // For everything other than functions, the API name is immutable.
         // It would be nice to get to that point with functions, but at present
@@ -11328,8 +11559,8 @@ fn template_member_rust_names(
 /// may cast.
 /// A note for each public using-declaration in a class which brought nothing
 /// into it and which `answered` holds no import or note for: one inheriting
-/// constructors, one naming an overload set, a data member, a static member, a
-/// member type or a member function template, and one the chain of
+/// constructors, one naming an overload set, a data member, a static member
+/// function, a member type or a member function template, and one the chain of
 /// using-declarations cannot be followed through. A name a `block_functions!`
 /// directive withheld on the base gets none.
 fn unanswered_using_notes(
@@ -11706,6 +11937,19 @@ fn family_arities(
     arities
 }
 
+/// How a static member a `using Base::foo;` brings in is called on the
+/// importer: see [`FnAnalyzer::static_import_call`].
+#[derive(Clone, Debug)]
+pub struct StaticImport {
+    /// The class declaring the member.
+    pub(super) base: QualifiedName,
+    /// Through a pointer typed with its declaration, not by name.
+    pub(super) exact: bool,
+    /// Lookup of the name in the importer finds `base`'s declarations of it
+    /// and nothing else.
+    pub(super) alone: bool,
+}
+
 /// How an import's shim calls the base member: by name, or through a pointer
 /// to member of the member's own type, which an overload set needs. The
 /// pointer's address is taken on the base, or with `NamedOnImporter` on the
@@ -11779,8 +12023,13 @@ fn import_member_into(
     // member of the importer either.
     fun.facts.virtualness = None;
     fun.facts.special_member = None;
-    // A data member's accessor reads or writes it on the importer as it is.
+    // A data member's accessor reads or writes it on the importer as it is,
+    // and a static member is called on the importer as one of its own.
     if accessed_member(&fun).is_some() {
+        return (name, Box::new(fun));
+    }
+    if matches!(fun.facts.method_kind, Some(CppMethodKind::Static)) {
+        fun.synthesized_this_type = None;
         return (name, Box::new(fun));
     }
     // A postfix operator is called with the `int` its parameters no longer

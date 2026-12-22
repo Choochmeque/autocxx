@@ -912,10 +912,10 @@ fn test_using_enum_of_an_empty_unnamed_or_alias_template_enumeration() {
     );
 }
 
-/// Each public using-declaration in a class which brings nothing into it
-/// leaves a note: a static member function. A single member function is still
-/// imported, and so are an overload set, an overloaded operator, the inherited
-/// constructors and a protected data member. A member type is re-exported.
+/// Each public using-declaration in a class brings something into it: a
+/// single member function and a static one are imported, and so are an
+/// overload set, an overloaded operator, the inherited constructors and a
+/// protected data member. A member type is re-exported.
 #[test]
 fn test_using_declarations_which_bring_in_nothing_leave_notes() {
     let hdr = indoc! {"
@@ -955,22 +955,16 @@ fn test_using_declarations_which_bring_in_nothing_leave_notes() {
             assert_eq!(d.over(2), 2);
             assert_eq!(d.over1(2, 3), 5);
             assert_eq!(d.prot_m(), 2);
+            assert_eq!(ffi::cu_Derived::make(), 3);
             let v: ffi::cu_Derived_value_type = 4u32;
             assert_eq!(v, 4);
         },
         directives_from_lists(&["cu_Derived"], &[], None),
         None,
-        Some(make_checks(vec![
-            make_string_finder(vec![
-            "fn make (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "names a member of cu_Base which autocxx does not bind on this class. That is so for \
-             a static member"
-                .to_string(),
-        ]),
-            make_string_absence_finder(vec![
-                "fn value_type (_uhoh".to_string(),
-                "fn prot_m (_uhoh".to_string(),
-            ]),
+        Some(make_string_absence_finder(vec![
+            "fn make (_uhoh".to_string(),
+            "fn value_type (_uhoh".to_string(),
+            "fn prot_m (_uhoh".to_string(),
         ])),
         None,
     );

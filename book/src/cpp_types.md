@@ -1391,7 +1391,18 @@ where no other declaration of `foo` in `Base` accepts its number of arguments
 and no member function template of that name exists. Beside a `foo` the class
 declares itself, a member of `Base` is bound only where it is public and no
 own `foo` may hide it. What is left out is listed, with why, in one note on the
-class.
+class, a member function template of the name included.
+
+A static member function the declaration brings in is bound as one of the
+class's own, `Derived::make(args)`, and the generated C++ calls it on the class
+too. A static member needs no conversion to `Base`, so this works over a private
+base and for one `Base` keeps protected. It is called by name where lookup in
+the class finds it alone, and through a pointer typed with its declaration
+where it is one of several members named `make`, static or not, beside the
+class's own `make` or a member function template of the name. One an own
+`make` may hide is left out with a note. A form leaving out defaulted arguments
+calls it by name on the class where lookup there finds only `Base`'s members of
+the name and no other of them takes that call.
 
 A public using-declaration of a member type, `using Base::value_type;`, makes
 the type a member of the class, and `autocxx` re-exports it under the name it
@@ -1429,9 +1440,8 @@ or private section binds nothing, as the class's own members there get no
 accessors either.
 
 A public using-declaration which binds nothing on the class leaves a note in its
-place, a method named after what it names: one naming a static member function,
-a member function template, a bitfield or a member of a class template's
-instantiation.
+place, a method named after what it names: one naming a member function
+template, a bitfield or a member of a class template's instantiation.
 
 `using Base::Base;` gives the class the constructors it inherits, as C++ does:
 each public constructor of `Base` taking arguments other than its copy and move

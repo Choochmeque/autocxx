@@ -285,7 +285,7 @@ fn test_using_declared_overload_set_beside_own_members() {
 }
 
 /// What the set leaves out on a public base is listed with why, and the rest
-/// is bound.
+/// is bound, a static member included.
 #[test]
 fn test_using_declared_overload_set_lists_what_it_leaves_out() {
     let hdr = indoc! {"
@@ -308,12 +308,12 @@ fn test_using_declared_overload_set_lists_what_it_leaves_out() {
         quote! {
             let d = ffi::uo_MD::new().within_unique_ptr();
             assert_eq!(d.foo(1), 2);
+            assert_eq!(ffi::uo_MD::foo1(1, 2), 3);
         },
         directives_from_lists(&["uo_MD"], &[], None),
         None,
         Some(make_string_finder(vec![
             "brings in the several member functions uo_MB declares of this name".to_string(),
-            "a static member function".to_string(),
             "it is `&&`-qualified".to_string(),
             "a member function template `foo` with 1 template parameters of its own".to_string(),
         ])),
