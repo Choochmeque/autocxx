@@ -21,15 +21,15 @@ keywords = ["ffi"]
 categories = ["development-tools::ffi", "api-bindings"]
 
 [dependencies]
-proc-macro2 = "1.0.11"
+proc-macro2 = { workspace = true }
 # The suite installs its own logger - see `init_logging` - rather than letting
 # `test-log` put one on each test, because the filter it wants is an argument
 # to that crate's attribute and there are over six hundred of those.
 env_logger = { workspace = true }
 rust_info = "0.3.1"
-# 1.0.89 for `cc::Build::get_files`, which is how a failed C++ build's
-# diagnostics are recovered - see `build_cpp`.
-cc = "1.0.89"
+# `cc::Build::get_files` (1.0.89) is how a failed C++ build's diagnostics are
+# recovered - see `build_cpp`.
+cc = { workspace = true }
 quote = { workspace = true }
 # To read `cargo metadata` and `cargo build --message-format=json` - see
 # `workspace_dirs` and `fixture.rs`.
@@ -39,11 +39,11 @@ toml = "1"
 autocxx = { path = "..", version = "=0.33.0" }
 autocxx-engine = { workspace = true, features = ["build"] }
 link-cplusplus = { workspace = true }
-tempfile = "3.20"
+tempfile = { workspace = true }
 indoc = { workspace = true }
 log = { workspace = true }
 cxx = { workspace = true }
-itertools = "0.15"
+itertools = { workspace = true }
 rustversion = { workspace = true }
 static_assertions = { workspace = true }
 # For the fingerprints `AUTOCXX_TEST_FINGERPRINTS` records - see

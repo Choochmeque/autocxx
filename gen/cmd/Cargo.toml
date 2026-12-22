@@ -26,16 +26,16 @@ static = ["autocxx-engine/static"]
 [dependencies]
 autocxx-engine = { workspace = true }
 clap = { workspace = true, features = ["cargo"] }
-proc-macro2 = "1.0"
+proc-macro2 = { workspace = true }
 env_logger = { workspace = true }
 miette = { workspace = true, features = ["fancy"] }
 pathdiff = "0.2.1"
 indexmap = { workspace = true }
-tempfile = "3.20"
+tempfile = { workspace = true }
 
 [dev-dependencies]
 assert_cmd = { workspace = true }
 autocxx = { path = "../.." }
 autocxx-integration-tests = { workspace = true }
 cxx = { workspace = true }
-itertools = "0.15.0"
+itertools = { workspace = true }

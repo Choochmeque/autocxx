@@ -24,15 +24,15 @@ categories = ["development-tools::ffi", "api-bindings"]
 exclude = ["fuzz"]
 
 [dependencies]
-proc-macro2 = "1.0"
+proc-macro2 = { workspace = true }
 quote = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-thiserror = "2.0"
+thiserror = { workspace = true }
 # The archive key and the hash-derived symbol names in generated code outlive
 # the process which computed them; `std`'s `DefaultHasher` is documented as
 # unspecified across releases. See `src/stable_hash.rs`.
 rustc-stable-hash = "0.1.2"
-itertools = "0.15.0"
+itertools = { workspace = true }
 indexmap = { workspace = true, features = ["serde"] }
 serde_json = { workspace = true }
 
@@ -44,4 +44,4 @@ features = ["full", "extra-traits"]
 reproduction_case = []
 
 [dev-dependencies]
-tempfile = "3.10"
+tempfile = { workspace = true }
