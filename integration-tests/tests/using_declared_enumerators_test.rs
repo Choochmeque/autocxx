@@ -95,9 +95,8 @@ fn test_using_declared_enumerators_bind_on_the_importer() {
 /// associated constant of the class, the enumeration being found as C++
 /// finds it: in the class's bases, in enclosing namespaces, through a
 /// using-directive, an inline namespace or from the global namespace, one
-/// `Base` keeps protected included. A using-declaration naming an enumerator
-/// of a scoped enumeration binds the same way. The enumeration is generated
-/// with the class.
+/// `Base` keeps protected included. The enumeration is generated with the
+/// class.
 #[test]
 fn test_using_enum_declarations_bind_on_the_importer() {
     let hdr = indoc! {"
@@ -128,10 +127,6 @@ fn test_using_enum_declarations_bind_on_the_importer() {
             using enum Scoped;
             using enum PScoped;
         };
-        class ue_DS : public ue_B {
-        public:
-            using Scoped::S1;
-        };
         class ue_DG {
         public:
             using enum ::ue_Top;
@@ -153,11 +148,44 @@ fn test_using_enum_declarations_bind_on_the_importer() {
             assert_eq!(ffi::ue_D::Y1.0, 21);
             assert!(ffi::ue_D::S2 == ffi::ue_B_Scoped::S2);
             assert_eq!(ffi::ue_D::P1.0, 8);
-            assert!(ffi::ue_DS::S1 == ffi::ue_B_Scoped::S1);
             assert!(ffi::ue_DG::T1 == ffi::ue_Top::T1);
             assert!(ffi::ue_c::ue_DC::Z1 == ffi::ue_c::E5::Z1);
         },
-        directives_from_lists(&["ue_D", "ue_DS", "ue_DG", "ue_c::ue_DC"], &[], None),
+        directives_from_lists(&["ue_D", "ue_DG", "ue_c::ue_DC"], &[], None),
+        make_cpp20_adder(),
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "BindingGenerationFailure".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A using-declaration naming an enumerator of a scoped enumeration, which
+/// C++20 allows in a class, binds as the enumerators a `using enum` brings in
+/// do. The enumeration is generated with the class.
+// cl.exe rejects such a declaration in a class (C2868, at every standard it
+// offers), so the header does not compile there.
+#[cfg(not(target_env = "msvc"))]
+#[test]
+fn test_using_declaration_of_a_scoped_enumerator_binds_on_the_importer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class ue_B {
+        public:
+            enum class Scoped : uint32_t { S1 = 5u, S2 = 6u };
+        };
+        class ue_DS : public ue_B {
+        public:
+            using Scoped::S1;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert!(ffi::ue_DS::S1 == ffi::ue_B_Scoped::S1);
+        },
+        directives_from_lists(&["ue_DS"], &[], None),
         make_cpp20_adder(),
         Some(make_checks(vec![make_string_absence_finder(vec![
             "BindingGenerationFailure".to_string(),
