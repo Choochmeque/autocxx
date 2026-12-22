@@ -714,6 +714,7 @@ impl FnAnalyzer<'_> {
                                 },
                                 signature: None,
                                 postfix,
+                                named_through: None,
                             },
                             CppFunctionKind::Method,
                         )

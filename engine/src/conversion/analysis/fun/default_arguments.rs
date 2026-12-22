@@ -980,11 +980,14 @@ enum Call {
         signature: Box<MemberSignature>,
     },
     /// A member a class inherits, called on the receiver cast to the base
-    /// declaring it, so that C++ looks the name up there.
+    /// declaring it, so that C++ looks the name up there; or, with
+    /// `named_through`, cast to the receiver's class, whose using-declaration
+    /// brings in the base's members of the name and nothing else.
     Base {
         base: QualifiedName,
         base_cpp_spelling: ClangSpelling,
         receiver_mutability: ReceiverMutability,
+        named_through: Option<(QualifiedName, ClangSpelling)>,
     },
 }
 
@@ -1034,12 +1037,14 @@ fn omittable<'a>(
                 base,
                 base_cpp_spelling,
                 receiver_mutability,
+                named_through,
                 ..
             }
             | CppFunctionBody::InheritedOverloadCall {
                 base,
                 base_cpp_spelling,
                 receiver_mutability,
+                named_through,
                 ..
             },
             CppFunctionKind::Method,
@@ -1047,6 +1052,7 @@ fn omittable<'a>(
             base: base.clone(),
             base_cpp_spelling: base_cpp_spelling.clone(),
             receiver_mutability: *receiver_mutability,
+            named_through: named_through.clone(),
         }),
         _ => None,
     };
@@ -1268,7 +1274,7 @@ fn last(n: usize) -> String {
 }
 
 /// `no arguments`, `1 argument` or `n arguments`.
-fn count_of_arguments(n: usize) -> String {
+pub(super) fn count_of_arguments(n: usize) -> String {
     match n {
         0 => "no arguments".to_string(),
         1 => "1 argument".to_string(),
@@ -1338,10 +1344,12 @@ fn shortened(
             base,
             base_cpp_spelling,
             receiver_mutability,
+            named_through,
         } => (
             CppFunctionBody::BaseClassMethodCall {
                 base: base.clone(),
                 base_cpp_spelling: base_cpp_spelling.clone(),
+                named_through: named_through.clone(),
                 method: callee,
                 receiver_mutability: *receiver_mutability,
             },

@@ -911,9 +911,9 @@ fn test_using_enum_of_an_empty_unnamed_or_alias_template_enumeration() {
 }
 
 /// Each public using-declaration in a class which brings nothing into it
-/// leaves a note: an overload set, a data member, a member type, a static
-/// member and an overloaded operator. A single member function is still
-/// imported, and so are the inherited constructors.
+/// leaves a note: a data member, a member type and a static member. A single
+/// member function is still imported, and so are an overload set, an
+/// overloaded operator and the inherited constructors.
 #[test]
 fn test_using_declarations_which_bring_in_nothing_leave_notes() {
     let hdr = indoc! {"
@@ -949,13 +949,13 @@ fn test_using_declarations_which_bring_in_nothing_leave_notes() {
         quote! {
             assert_eq!(ffi::cu_Derived::new().within_unique_ptr().get(), 1);
             assert_eq!(ffi::cu_Derived::new1(7).within_unique_ptr().get(), 7);
+            let d = ffi::cu_Derived::new().within_unique_ptr();
+            assert_eq!(d.over(2), 2);
+            assert_eq!(d.over1(2, 3), 5);
         },
         directives_from_lists(&["cu_Derived"], &[], None),
         None,
         Some(make_checks(vec![make_string_finder(vec![
-            "fn over (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "brings in cu_Base's member functions of this name, and cu_Base declares more than one"
-                .to_string(),
             "fn prot_m (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "fn value_type (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "names a member of cu_Base which is no member function autocxx binds".to_string(),
@@ -963,7 +963,6 @@ fn test_using_declarations_which_bring_in_nothing_leave_notes() {
             "names a member of cu_Base which autocxx does not bind on this class. That is so for \
              a static member"
                 .to_string(),
-            "fn operator_call (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
         ])])),
         None,
     );
