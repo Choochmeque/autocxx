@@ -67,15 +67,45 @@ impl Namespace {
         self.0.join("::")
     }
 
-    /// Whether this is, or is inside, an anonymous namespace. C++ has no
-    /// spelling for one, and bindgen calls it `_bindgen_mod_<id>`.
+    /// Whether a segment of this is spelled like the module bindgen invents
+    /// for an anonymous namespace. For messages only: what is one is decided
+    /// by [`AnonymousNamespaces`].
     pub(crate) fn is_within_anonymous_namespace(&self) -> bool {
         self.iter().any(is_anonymous_namespace_segment)
     }
+
+    /// Whether `self` is `outer` or inside it.
+    fn starts_with(&self, outer: &Self) -> bool {
+        self.0.starts_with(&outer.0)
+    }
 }
 
-/// Whether a namespace segment is the module bindgen invents for an anonymous
-/// namespace: `_bindgen_mod_id_` and the item's decimal id.
+/// The modules bindgen reported as standing for anonymous namespaces
+/// (138-anonymous-namespace-fact.patch), by their bindgen paths.
+#[derive(Default, Clone, Debug)]
+pub struct AnonymousNamespaces(Vec<Namespace>);
+
+impl AnonymousNamespaces {
+    pub(crate) fn new(namespaces: impl IntoIterator<Item = Namespace>) -> Self {
+        Self(namespaces.into_iter().collect())
+    }
+
+    /// Whether `ns` is, or is inside, an anonymous namespace.
+    #[must_use]
+    pub(crate) fn contain(&self, ns: &Namespace) -> bool {
+        self.0.iter().any(|anonymous| ns.starts_with(anonymous))
+    }
+
+    /// Whether `name` is declared in an anonymous namespace, directly or
+    /// through namespaces nested in one.
+    #[must_use]
+    pub(crate) fn declare(&self, name: &QualifiedName) -> bool {
+        self.contain(name.get_namespace())
+    }
+}
+
+/// Whether a namespace segment is spelled like the module bindgen invents for
+/// an anonymous namespace: `_bindgen_mod_id_` and the item's decimal id.
 fn is_anonymous_namespace_segment(segment: &str) -> bool {
     segment
         .strip_prefix("_bindgen_mod_id_")
@@ -265,8 +295,9 @@ impl QualifiedName {
         }
     }
 
-    /// Whether this is declared in an anonymous namespace, directly or
-    /// through namespaces nested in one.
+    /// Whether a segment of the namespace is spelled like the module bindgen
+    /// invents for an anonymous namespace. For messages only: what is one is
+    /// decided by [`AnonymousNamespaces`].
     pub(crate) fn is_in_anonymous_namespace(&self) -> bool {
         self.0.is_within_anonymous_namespace()
     }

@@ -50,7 +50,7 @@ use crate::{
     conversion::codegen_rs::unqualify::{unqualify_params, unqualify_ret_type, unqualify_type},
     conversion::layout_assertions::LayoutAssertion,
     minisyn::minisynize_punctuated,
-    types::{make_ident, Namespace, QualifiedName},
+    types::{make_ident, AnonymousNamespaces, Namespace, QualifiedName},
 };
 use impl_item_creator::create_impl_items;
 pub use impl_item_creator::CXX_OWN_VECTOR_ELEMENTS;
@@ -355,6 +355,7 @@ pub struct RsCodeGenerator<'a> {
     function_value_types: HashSet<QualifiedName>,
     /// See [`constructed_into_rust_storage`].
     constructed_into_rust_storage: HashSet<QualifiedName>,
+    anonymous_namespaces: AnonymousNamespaces,
 }
 
 impl<'a> RsCodeGenerator<'a> {
@@ -393,6 +394,7 @@ impl<'a> RsCodeGenerator<'a> {
             named_per_bridge,
             function_value_types: function_value_types(&all_apis).into_keys().collect(),
             constructed_into_rust_storage: constructed_into_rust_storage(&all_apis),
+            anonymous_namespaces: inputs.parse_observations.anonymous_namespaces.clone(),
         };
         c.rs_codegen(all_apis)
     }
@@ -4267,7 +4269,7 @@ impl<'a> RsCodeGenerator<'a> {
         F: FnOnce() -> Option<Item>,
     {
         // cxx's container support is C++ which names the type.
-        let in_anonymous_namespace = name.is_in_anonymous_namespace();
+        let in_anonymous_namespace = self.anonymous_namespaces.declare(name);
         let movable = movable && !in_anonymous_namespace;
         let destroyable = destroyable && !in_anonymous_namespace;
         let mut output_mod_items = Vec::new();
@@ -6538,6 +6540,7 @@ mod map_surface_tests {
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
+            anonymous_namespaces: crate::types::AnonymousNamespaces::default(),
         };
         let name = QualifiedName::new(&Namespace::new(), make_ident("IntMap"));
         let mut result = RsCodegenResult::default();
@@ -6696,6 +6699,7 @@ mod map_surface_tests {
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
+            anonymous_namespaces: crate::types::AnonymousNamespaces::default(),
         };
         let none = ExceptionClasses::default();
         let (bridge, items) = generator(&none).generate_exception_classes();
@@ -6802,6 +6806,7 @@ mod map_surface_tests {
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
+            anonymous_namespaces: crate::types::AnonymousNamespaces::default(),
         };
         let (_, items) = generator.generate_exception_classes();
         let items: Vec<String> = items

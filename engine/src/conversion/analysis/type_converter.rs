@@ -46,7 +46,7 @@ use crate::{
     },
     known_types::{known_types, CxxGenericType, TypeDatabase},
     parse_callbacks::ParseCallbackResults,
-    types::{is_va_list, make_ident, Namespace, QualifiedName},
+    types::{is_va_list, make_ident, AnonymousNamespaces, Namespace, QualifiedName},
     vendored_bindgen::callbacks::SpecialMemberKind,
 };
 use autocxx_parser::IncludeCppConfig;
@@ -484,6 +484,7 @@ pub struct TypeConverter<'a> {
     access: AccessGate<'a>,
     config: &'a IncludeCppConfig,
     original_name_map: CppNameMap,
+    anonymous_namespaces: AnonymousNamespaces,
     /// The names `concrete!` directives give the instantiations they name.
     concrete_names: &'a ConcreteNames,
     /// The identity of each concrete type made under a directive's name.
@@ -598,6 +599,7 @@ impl<'a> TypeConverter<'a> {
             config,
             original_name_map: CppNameMap::new_for_analysis(apis)
                 .with_namespace_spellings(parse_callback_results.namespace_spellings()),
+            anonymous_namespaces: parse_callback_results.anonymous_namespaces().clone(),
             concrete_names,
             directive_identities: HashMap::new(),
             root_items: names
@@ -1928,7 +1930,7 @@ impl<'a> TypeConverter<'a> {
             };
         // Generated C++ naming this type would have to spell the namespace
         // bindgen invented for it. Field data names nothing.
-        if !ctx.pointee_is_only_data() && tn.is_in_anonymous_namespace() {
+        if !ctx.pointee_is_only_data() && self.anonymous_namespaces.declare(&tn) {
             return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(tn));
         }
         // A cxx smart pointer whose payload C++ qualified `const` -
@@ -2386,7 +2388,7 @@ impl<'a> TypeConverter<'a> {
                     if encountered.contains(&new_tn) {
                         return Err(ConvertErrorFromCpp::InfinitelyRecursiveTypedef(tn.clone()));
                     }
-                    if new_tn.is_in_anonymous_namespace() {
+                    if self.anonymous_namespaces.declare(&new_tn) {
                         return Err(ConvertErrorFromCpp::TypedefToTypeInAnonymousNamespace);
                     }
                     encountered.insert(new_tn.clone());
@@ -3133,7 +3135,7 @@ impl<'a> TypeConverter<'a> {
         match ty {
             Type::Path(typ) => {
                 let qn = QualifiedName::from_type_path(&typ);
-                if qn.is_in_anonymous_namespace() {
+                if self.anonymous_namespaces.declare(&qn) {
                     if let Some(target) = self.typedefs.get(&qn) {
                         return self.look_through_anonymous_aliases(target.ty.clone());
                     }
@@ -3178,7 +3180,7 @@ impl<'a> TypeConverter<'a> {
     ) -> Option<QualifiedName> {
         find_in_paths(ty, &mut |path| {
             let qn = QualifiedName::from_type_path(path);
-            if !qn.is_in_anonymous_namespace() {
+            if !self.anonymous_namespaces.declare(&qn) {
                 return None;
             }
             match self.typedefs.get(&qn) {

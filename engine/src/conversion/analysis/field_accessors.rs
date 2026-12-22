@@ -35,7 +35,7 @@ use crate::{
     known_types::known_types,
     minisyn::{Attribute, FnArg, ReturnType},
     parse_callbacks::DataMember,
-    types::{make_ident, QualifiedName},
+    types::{make_ident, AnonymousNamespaces, QualifiedName},
     ParseCallbackResults,
 };
 
@@ -218,7 +218,11 @@ fn accessor_for(
     else {
         let anonymous = find_in_paths(&field.ty, &mut |path| {
             let qn = QualifiedName::from_type_path(path);
-            qn.is_in_anonymous_namespace().then_some(qn)
+            facts
+                .parse_callback_results
+                .anonymous_namespaces()
+                .declare(&qn)
+                .then_some(qn)
         })?;
         let api_name = allocate_accessor_item(self_ty, name, ACCESSOR_ROLE, names);
         return Some((
@@ -295,10 +299,10 @@ fn accessor_for(
                 self_ty,
                 api_name,
                 name,
-                reason.into_error(format!(
-                    "{}::{cpp_name}",
-                    self_ty.to_cpp_name_for_diagnostics()
-                )),
+                reason.into_error(
+                    format!("{}::{cpp_name}", self_ty.to_cpp_name_for_diagnostics()),
+                    facts.parse_callback_results.anonymous_namespaces(),
+                ),
             ),
             None,
         ),
@@ -670,10 +674,10 @@ enum Refusal {
 }
 
 impl Refusal {
-    fn into_error(self, member: String) -> ConvertErrorFromCpp {
+    fn into_error(self, member: String, anonymous: &AnonymousNamespaces) -> ConvertErrorFromCpp {
         match self {
             Self::Kind(kind) => ConvertErrorFromCpp::UnrepresentableDataMember(member, kind),
-            Self::NotNameable(ty) if ty.is_in_anonymous_namespace() => {
+            Self::NotNameable(ty) if anonymous.declare(&ty) => {
                 ConvertErrorFromCpp::TypeInAnonymousNamespace(ty)
             }
             Self::NotNameable(ty) => {

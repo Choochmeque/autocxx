@@ -65,7 +65,8 @@ use crate::layout_rules::LayoutRules;
 use crate::{
     attributes::CarriedAttributes,
     types::{
-        is_std_function, is_va_list, make_ident, Namespace, NamespaceSpellings, QualifiedName,
+        is_std_function, is_va_list, make_ident, AnonymousNamespaces, Namespace,
+        NamespaceSpellings, QualifiedName,
     },
     CodegenOptions, CppFilePair, ParseCallbackResults, UnsafePolicy,
 };
@@ -372,6 +373,7 @@ impl<'a> BridgeConverter<'a> {
                     shadowed_classes,
                     names_duplicated_by_bindgen,
                     namespace_spellings: parse_callback_results.namespace_spellings(),
+                    anonymous_namespaces: parse_callback_results.anonymous_namespaces().clone(),
                     newtype_enums,
                     parsed_cpp_names,
                     global_cpp_names,
@@ -764,6 +766,8 @@ pub struct ParseObservations {
     pub(crate) names_duplicated_by_bindgen: HashSet<QualifiedName>,
     /// See [`NamespaceSpellings`].
     pub(crate) namespace_spellings: NamespaceSpellings,
+    /// See [`AnonymousNamespaces`].
+    pub(crate) anonymous_namespaces: AnonymousNamespaces,
     /// Every enum bindgen wrote as a newtype, by the name bindgen gave it,
     /// with its underlying type: the bindgen mod holds them all, whether or
     /// not an `Api` survives for one.

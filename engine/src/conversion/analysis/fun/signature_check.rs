@@ -304,7 +304,10 @@ impl FnAnalyzer<'_> {
         let target = match kind {
             FnKind::Function => {
                 let ns = name.name.get_namespace();
-                if ns.is_within_anonymous_namespace()
+                if self
+                    .parse_callback_results
+                    .anonymous_namespaces()
+                    .contain(ns)
                     || self.bindgen_declarations.get(&(
                         DeclarationScope::Namespace(ns.clone()),
                         cpp_name.to_string(),
@@ -335,7 +338,10 @@ impl FnAnalyzer<'_> {
                     | MethodKind::Virtual(_)
                     | MethodKind::PureVirtual(_),
             } => {
-                if impl_for.is_in_anonymous_namespace()
+                if self
+                    .parse_callback_results
+                    .anonymous_namespaces()
+                    .declare(impl_for)
                     || self.types_in_anonymous_namespace.contains(impl_for)
                     || self.is_generic_type(impl_for)
                     || receiver_class(fun).as_ref() != Some(impl_for)

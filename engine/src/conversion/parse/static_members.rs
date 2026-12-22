@@ -26,7 +26,7 @@ use crate::{
         ConvertErrorFromCpp,
     },
     parse_callbacks::TemplateStaticDataMember,
-    types::{make_ident, validate_str_ok_for_rust, QualifiedName},
+    types::{make_ident, validate_str_ok_for_rust, AnonymousNamespaces, QualifiedName},
     ParseCallbackResults,
 };
 
@@ -120,6 +120,7 @@ pub fn static_member_api(
             facts.is_thread_local,
             variable_is_mutable(facts.is_const),
             &display,
+            results.anonymous_namespaces(),
         ) {
             Ok((cpp_ty, reach)) => UnanalyzedApi::Static {
                 name,
@@ -181,8 +182,9 @@ fn member_type(
     thread_local: bool,
     mutable: bool,
     display: &str,
+    anonymous: &AnonymousNamespaces,
 ) -> Result<(Option<QualifiedName>, VariableReach), ConvertErrorFromCpp> {
-    refuse_unrepresentable_variable(ty, display)?;
+    refuse_unrepresentable_variable(ty, display, anonymous)?;
     let facts = StaticFacts {
         thread_local,
         mutable,
@@ -194,7 +196,7 @@ fn member_type(
             display.to_string(),
         )),
         Type::Ptr(_) if !thread_local => Ok((None, VariableReach::Symbol)),
-        _ => analyze_static(None, facts, ty, display),
+        _ => analyze_static(None, facts, ty, display, anonymous),
     }
 }
 
@@ -298,6 +300,7 @@ fn instantiation_static_member<P: AnalysisPhase>(
                     member.is_thread_local,
                     variable_is_mutable(member.is_const),
                     &display,
+                    results.anonymous_namespaces(),
                 )?,
             ))
         });

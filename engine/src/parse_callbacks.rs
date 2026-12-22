@@ -14,7 +14,9 @@ use crate::conversion::{
     ConversionTarget, CppRefQualifier, FunctionFacts, ObjectParameter, SpecialName,
 };
 use crate::cpp_operators::CppOperator;
-use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace, NamespaceSpellings};
+use crate::types::{
+    make_ident, strip_bindgen_original_suffix, AnonymousNamespaces, Namespace, NamespaceSpellings,
+};
 use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, BitfieldAccessorInfo, CallOperatorInfo, ClassKey, ComparisonFunction,
@@ -823,6 +825,8 @@ pub struct UnindexedParseCallbackResults {
     names: HashMap<DiscoveredItemId, ReportedName>,
     /// Every module bindgen reported, the root included.
     namespace_mods: HashSet<DiscoveredItemId>,
+    /// The modules which stand for anonymous namespaces.
+    anonymous_mods: HashSet<DiscoveredItemId>,
     mods_for_items: HashMap<DiscoveredItemId, DiscoveredItemId>,
     bases: HashMap<DiscoveredItemId, Vec<ReportedBase>>,
     data_members: HashMap<DiscoveredItemId, Vec<DataMember>>,
@@ -1246,6 +1250,13 @@ impl UnindexedParseCallbackResults {
             .filter_map(|id| self.qualified_name(*id))
             .collect();
 
+        let anonymous_namespaces = AnonymousNamespaces::new(
+            self.anonymous_mods
+                .iter()
+                .filter_map(|id| self.qualified_name(*id))
+                .map(|name| name.get_namespace().push(name.get_final_item().to_string())),
+        );
+
         ParseCallbackResults {
             results: self,
             exception_specifications_are_part_of_the_type,
@@ -1258,6 +1269,7 @@ impl UnindexedParseCallbackResults {
             namespace_value_attributes,
             initialized_variables,
             misaligned_members,
+            anonymous_namespaces,
             namespace_variables,
             constant_cpp_names,
             bases,
@@ -1349,6 +1361,7 @@ pub struct ParseCallbackResults {
     /// The variables generated as statics whose initializers clang evaluated.
     initialized_variables: HashSet<NameAndParent>,
     misaligned_members: HashSet<QualifiedName>,
+    anonymous_namespaces: AnonymousNamespaces,
     /// What C++ says of each variable at namespace scope, by its C++ name.
     namespace_variables: HashMap<NameAndParent, VariableFacts>,
     /// The C++ names of the constants bindgen emitted under each name, in the
@@ -1531,6 +1544,11 @@ impl ParseCallbackResults {
     pub(crate) fn is_alias(&self, name: &QualifiedName) -> bool {
         self.type_id(name)
             .is_some_and(|id| self.results.aliases.contains(&id))
+    }
+
+    /// The modules which stand for anonymous namespaces.
+    pub(crate) const fn anonymous_namespaces(&self) -> &AnonymousNamespaces {
+        &self.anonymous_namespaces
     }
 
     /// The access C++ gave the type or typedef bindgen generated as `name`.
@@ -2423,6 +2441,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         }
     }
 
+    fn denote_anonymous_namespace(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().anonymous_mods.insert(id);
+    }
+
     fn denote_virtualness(&self, id: DiscoveredItemId, virtualness: Virtualness) {
         self.results.borrow_mut().virtuals.insert(id, virtualness);
     }
@@ -3124,6 +3146,62 @@ mod tests {
     };
     use crate::types::{Namespace, QualifiedName};
     use std::{cell::RefCell, rc::Rc};
+
+    /// A module is an anonymous namespace where bindgen says so, whatever it
+    /// is called; everything inside one is in it.
+    #[test]
+    fn anonymous_namespaces_are_known_by_the_fact_not_the_name() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let callbacks = AutocxxParseCallbacks::new(None, results.clone());
+        let module = |id: usize, name: &str, parent: Option<usize>| {
+            let id = DiscoveredItemId::new(id);
+            let parent_id = parent.map(DiscoveredItemId::new);
+            callbacks.new_item_found(
+                id,
+                DiscoveredItem::Mod {
+                    final_name: name.to_string(),
+                    parent_id,
+                },
+                None,
+            );
+            id
+        };
+        module(0, "root", None);
+        let ns = module(1, "ns", Some(0));
+        callbacks.denote_cpp_name(ns, Some("ns"), Some(DiscoveredItemId::new(0)));
+        let anonymous = module(5, "_bindgen_mod_id_5", Some(1));
+        callbacks.denote_cpp_name(anonymous, None, Some(ns));
+        callbacks.denote_anonymous_namespace(anonymous);
+        let named = module(7, "_bindgen_mod_id_7", Some(0));
+        callbacks.denote_cpp_name(
+            named,
+            Some("_bindgen_mod_id_7"),
+            Some(DiscoveredItemId::new(0)),
+        );
+        drop(callbacks);
+        let results = Rc::try_unwrap(results)
+            .expect("the callbacks are dropped")
+            .into_inner()
+            .index(true);
+        let anonymous = results.anonymous_namespaces();
+        for (ns, expected) in [
+            ("ns::_bindgen_mod_id_5", true),
+            ("ns::_bindgen_mod_id_5::inner", true),
+            ("ns", false),
+            ("_bindgen_mod_id_7", false),
+            ("_bindgen_mod_id_5", false),
+        ] {
+            assert_eq!(
+                anonymous.contain(&Namespace::from_user_input(ns)),
+                expected,
+                "{ns}"
+            );
+        }
+        assert!(anonymous.declare(&QualifiedName::new_from_cpp_name(
+            "ns::_bindgen_mod_id_5::A"
+        )));
+        assert!(!anonymous.declare(&QualifiedName::new_from_cpp_name("_bindgen_mod_id_7::A")));
+    }
 
     /// Only an operator whose two parameters are both the enum replaces its
     /// built-in comparison; an enum reported with none has none.
