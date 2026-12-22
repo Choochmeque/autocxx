@@ -949,9 +949,20 @@ impl<'a> CppCodeGenerator<'a> {
                     None,
                 ),
             };
-            lines.push(format!(
+            let cursor_definition = format!(
                 "struct {cursor} {{ decltype({helpers}::first(::std::declval<const {range}&>(), 0)) current; decltype({helpers}::last(::std::declval<const {range}&>(), 0)) end; }};"
-            ));
+            );
+            lines.push(match &entry.origin {
+                // Its iterator is whatever the range's `begin` returns, which
+                // may have internal linkage though the range has not. Only
+                // the file cxx generates uses the cursor.
+                IterableOrigin::Requested(_) => {
+                    InternalLinkage::in_anonymous_namespace(&cursor_definition)
+                }
+                IterableOrigin::Automatic(_) => self
+                    .internal_linkage
+                    .scope_definition([&entry.range], cursor_definition),
+            });
             lines.extend(resolved);
             lines.extend([
                 format!(
@@ -3844,8 +3855,11 @@ impl<'a> CppCodeGenerator<'a> {
             }
         }
         if which.iter {
-            lines.push(format!(
-                "struct {cursor} {{ {holder}::const_iterator current; {holder}::const_iterator end; }};"
+            lines.push(self.internal_linkage.scope_definition(
+                [tn],
+                format!(
+                    "struct {cursor} {{ {holder}::const_iterator current; {holder}::const_iterator end; }};"
+                ),
             ));
             shims.extend([MapShim::Iter, MapShim::Next]);
         }

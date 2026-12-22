@@ -7243,8 +7243,8 @@ fn test_map_identity_user_template_partial_specialization_value_is_refused() {
 /// Classes C++ reaches by other routes than their declaration's: through a
 /// using-declaration in another namespace, as an unnamed struct given a name
 /// by a typedef, and declared in an `extern "C"` block. Each is named back as
-/// C++ would name it. One in an unnamed namespace, which nothing outside this
-/// translation unit can name, is refused.
+/// C++ would name it. A class in an unnamed namespace and a member class of
+/// one are named through the enclosing scope and bind too.
 #[test]
 fn test_map_identity_arguments_named_by_other_routes() {
     let hdr = indoc! {"
@@ -7288,10 +7288,30 @@ fn test_map_identity_arguments_named_by_other_routes() {
         #include <cstddef>
         #include <cstdint>
         #include <map>
-        namespace { struct Anon { int x; }; }
-        inline uint32_t anon(const std::map<int, Anon>& m) { return static_cast<uint32_t>(m.size()); }
+        #include <memory>
+        namespace { struct Anon { struct Node { int a; }; int x; }; }
+        inline uint32_t anon(const std::map<int, Anon>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline uint32_t anon_node(const std::map<int, Anon::Node>& m) { return static_cast<uint32_t>(m.size() + 2); }
+        inline std::unique_ptr<std::map<int, Anon>> make_anon() {
+            return std::make_unique<std::map<int, Anon>>();
+        }
+        inline std::unique_ptr<std::map<int, Anon::Node>> make_anon_node() {
+            return std::make_unique<std::map<int, Anon::Node>>();
+        }
     "};
-    assert_map_marker_declined(anon, &["anon"], "anon");
+    run_map_test(
+        anon,
+        &["anon", "anon_node", "make_anon", "make_anon_node"],
+        &quote! {
+            assert_eq!(ffi::anon(&ffi::make_anon()), 1);
+            assert_eq!(ffi::anon_node(&ffi::make_anon_node()), 2);
+        },
+        &[
+            "typedef std::map<int, Anon, std::less<int>, std::allocator<std::pair<const int, Anon>>>",
+            "typedef std::map<int, Anon::Node, std::less<int>, std::allocator<std::pair<const int, Anon::Node>>>",
+        ],
+        Vec::new,
+    );
 }
 
 /// `Outer::Inner` beside a global `Outer_Inner`, the name bindgen flattens
@@ -7787,10 +7807,9 @@ fn test_unordered_map_member_enum_key_and_deep_member_class_value() {
 /// A member class nobody can name from namespace scope, or whose plain name
 /// names something else, as a `std::map` value: a private or protected one
 /// reached through a public alias, a public one inside a private one, one in
-/// an explicit specialization of a class template, in a class in an unnamed
-/// namespace or in an unnamed class, and one a data member, member function
-/// or enumerator of an unnamed enum of the same name hides. Each map is
-/// refused.
+/// an explicit specialization of a class template or in an unnamed class, and
+/// one a data member, member function or enumerator of an unnamed enum of the
+/// same name hides. Each map is refused.
 #[test]
 fn test_map_identity_unnameable_member_class_arguments_are_refused() {
     let hdr = indoc! {"
@@ -7809,7 +7828,6 @@ fn test_map_identity_unnameable_member_class_arguments_are_refused() {
         };
         template <class T> struct Tmpl { T t; };
         template <> struct Tmpl<long> { struct Node { int n; }; };
-        namespace { struct Anon { struct Node { int a; }; }; }
         struct ByField { struct Node { int f; }; int Node; };
         struct ByMethod { struct Node { int m; }; void Node() {} };
         struct Holder { struct { struct Node { int u; }; int x; } unnamed; };
@@ -7818,8 +7836,6 @@ fn test_map_identity_unnameable_member_class_arguments_are_refused() {
         inline uint32_t prot(const std::map<int, Outer::PValue>& m) { return static_cast<uint32_t>(m.size() + 2); }
         inline uint32_t inner(const std::map<int, Outer::IValue>& m) { return static_cast<uint32_t>(m.size() + 3); }
         inline uint32_t specialized(const std::map<int, Tmpl<long>::Node>& m) { return static_cast<uint32_t>(m.size() + 4); }
-        inline uint32_t anonymous(const std::map<int, Anon::Node>& m) { return static_cast<uint32_t>(m.size() + 5); }
-        inline uint32_t anonymous_empty() { return anonymous(std::map<int, Anon::Node>()); }
         inline uint32_t by_field(const std::map<int, struct ByField::Node>& m) { return static_cast<uint32_t>(m.size() + 6); }
         inline uint32_t by_method(const std::map<int, struct ByMethod::Node>& m) { return static_cast<uint32_t>(m.size() + 7); }
         inline uint32_t in_unnamed(const std::map<int, decltype(Holder::unnamed)::Node>& m) { return static_cast<uint32_t>(m.size() + 8); }
@@ -7830,7 +7846,6 @@ fn test_map_identity_unnameable_member_class_arguments_are_refused() {
         "prot",
         "inner",
         "specialized",
-        "anonymous",
         "by_field",
         "by_method",
         "in_unnamed",
@@ -39690,8 +39705,9 @@ fn test_anonymous_namespace_types_in_template_arguments_bind() {
 
 /// A class template of the header's own instantiated over a type from an
 /// anonymous namespace, which autocxx names in C++ by writing the arguments
-/// out again: directly, nested, through a pointer, as an enum and inside a
-/// function type, as a parameter, a return and a data member. GCC's
+/// out again: directly, nested, through a pointer and as an enum, as a
+/// parameter, a return and a data member. A function type argument is
+/// refused, as it is whatever it names. GCC's
 /// `-Wsubobject-linkage` is off for the class holding one, which is what it
 /// warns about.
 #[test]
@@ -39746,37 +39762,297 @@ fn test_anonymous_namespace_types_in_user_template_arguments_bind() {
 }
 
 /// The standard library's own templates over such a type, each of which
-/// autocxx names by writing the arguments out again. clang spells a map and
-/// a deque over it through the anonymous namespace, which C++ cannot name.
+/// autocxx names by writing the arguments out again, a conversion operator
+/// to one, a base class instantiated over one and a `concrete!` name for a
+/// class template declared in one. clang spells them through the anonymous
+/// namespace, which autocxx leaves out, as C++ finds the type by the name of
+/// the enclosing scope.
 #[test]
-fn test_anonymous_namespace_types_in_std_template_arguments() {
+fn test_anonymous_namespace_types_in_std_template_arguments_bind() {
     let hdr = indoc! {"
         #include <deque>
         #include <map>
         #include <utility>
         namespace {
             struct A { int x; };
+            template <class T> struct Tpl { T v; };
         }
+        namespace outer { namespace { struct B { int y; }; } }
+        template <class T> struct Wrap { T value; };
         struct Reader {
             int pair(const std::pair<int, A>& p) const { return p.first; }
             int map(const std::map<int, A>& m) const { return static_cast<int>(m.size()); }
             int deque(const std::deque<A>& d) const { return static_cast<int>(d.size()); }
+            int bmap(const std::map<int, outer::B>& m) const { return m.at(1).y; }
             int other() const { return 1; }
+            operator A() const { return A{3}; }
         };
+        inline std::map<int, A> two() {
+            std::map<int, A> m;
+            m[1] = A{1};
+            m[2] = A{2};
+            return m;
+        }
+        inline std::deque<A> three() { return std::deque<A>(3); }
+        inline std::map<int, outer::B> bs() {
+            std::map<int, outer::B> m;
+            m[1] = outer::B{5};
+            return m;
+        }
+        #if defined(__GNUC__) && !defined(__clang__)
+        #pragma GCC diagnostic push
+        #pragma GCC diagnostic ignored \"-Wsubobject-linkage\"
+        #endif
+        struct Derived : Wrap<A> {
+            int get() const { return value.x; }
+        };
+        #if defined(__GNUC__) && !defined(__clang__)
+        #pragma GCC diagnostic pop
+        #endif
+        inline Derived make_derived() {
+            Derived d;
+            d.value.x = 6;
+            return d;
+        }
+        inline Tpl<int> make_tpl() { return Tpl<int>{8}; }
+        inline int read_tpl(const Tpl<int>& t) { return t.v; }
     "};
     run_test_ex(
         "",
         hdr,
         quote! {
-            assert_eq!(ffi::Reader::new().within_unique_ptr().other(), c_int(1));
+            let reader = ffi::Reader::new().within_unique_ptr();
+            assert_eq!(reader.other(), c_int(1));
+            assert_eq!(reader.map(&ffi::two()), c_int(2));
+            assert_eq!(reader.deque(&ffi::three()), c_int(3));
+            assert_eq!(reader.bmap(&ffi::bs()), c_int(5));
+            assert_eq!(reader.to_A().within_unique_ptr().x(), c_int(3));
+            assert_eq!(ffi::make_derived().within_unique_ptr().get(), c_int(6));
+            let tpl: cxx::UniquePtr<ffi::TplOfInt> = ffi::make_tpl();
+            assert_eq!(ffi::read_tpl(&tpl), c_int(8));
         },
-        directives_from_lists(&["Reader"], &[], None),
+        quote! {
+            generate!("Reader")
+            generate!("A")
+            generate!("two")
+            generate!("three")
+            generate!("bs")
+            generate!("Derived")
+            generate!("make_derived")
+            generate!("make_tpl")
+            generate!("read_tpl")
+            concrete!("Tpl<int>", TplOfInt)
+        },
         None,
-        Some(make_string_finder(vec![
-            "fn map (_uhoh".into(),
-            "fn deque (_uhoh".into(),
+        None,
+        None,
+    );
+}
+
+/// Iterating a container of a type an anonymous namespace declares, a range
+/// which is one or is instantiated over one, or a range whose iterator names
+/// one: the cursor C++ keeps the iterators in holds that type, so it is a
+/// different class in each C++ file as well.
+#[test]
+fn test_anonymous_namespace_types_iterate() {
+    let hdr = indoc! {"
+        #include <deque>
+        #include <map>
+        #include <vector>
+        namespace {
+            struct A { int x; };
+            class Bag {
+            public:
+                Bag() : items_{A{4}, A{5}} {}
+                std::vector<A>::const_iterator begin() const { return items_.begin(); }
+                std::vector<A>::const_iterator end() const { return items_.end(); }
+            private:
+                std::vector<A> items_;
+            };
+            typedef A Alias;
+            const A row_items[2] = {A{50}, A{51}};
+        }
+        struct Row {
+            const A* begin() const { return row_items; }
+            const A* end() const { return row_items + 2; }
+        };
+        template <class T> struct Shelf {
+            std::vector<T> items;
+            typename std::vector<T>::const_iterator begin() const { return items.begin(); }
+            typename std::vector<T>::const_iterator end() const { return items.end(); }
+        };
+        typedef Shelf<A> AShelf;
+        template <class T> struct Rack {
+            std::vector<T> items;
+            typename std::vector<T>::const_iterator begin() const { return items.begin(); }
+            typename std::vector<T>::const_iterator end() const { return items.end(); }
+        };
+        typedef Rack<Alias> AliasRack;
+        typedef A Global;
+        typedef Rack<Global> GlobalRack;
+        inline int value_of(const A& a) { return a.x; }
+        inline std::map<int, A> two() {
+            std::map<int, A> m;
+            m[1] = A{1};
+            m[2] = A{2};
+            return m;
+        }
+        inline std::deque<A> three() {
+            std::deque<A> d;
+            d.push_back(A{7});
+            d.push_back(A{8});
+            d.push_back(A{9});
+            return d;
+        }
+        inline std::multimap<int, A> pairs() {
+            std::multimap<int, A> m;
+            m.emplace(1, A{10});
+            m.emplace(1, A{11});
+            m.emplace(2, A{12});
+            return m;
+        }
+        inline AShelf shelf() {
+            AShelf s;
+            s.items.push_back(A{20});
+            s.items.push_back(A{21});
+            return s;
+        }
+        inline AliasRack rack() {
+            AliasRack r;
+            r.items.push_back(A{30});
+            return r;
+        }
+        inline GlobalRack global_rack() {
+            GlobalRack r;
+            r.items.push_back(A{40});
+            return r;
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let map = ffi::two();
+            let entries: Vec<(i32, i32)> =
+                map.iter().map(|(k, v)| (k.0, ffi::value_of(v).0)).collect();
+            assert_eq!(entries, [(1, 1), (2, 2)]);
+            let deque = ffi::three();
+            let values: Vec<i32> = deque.iter().map(|a| ffi::value_of(a).0).collect();
+            assert_eq!(values, [7, 8, 9]);
+            let pairs = ffi::pairs();
+            let values: Vec<i32> = pairs
+                .get_all(&c_int(1))
+                .map(|entry| ffi::value_of(entry.second()).0)
+                .collect();
+            assert_eq!(values, [10, 11]);
+            let row = ffi::Row::new().within_unique_ptr();
+            let values: Vec<i32> = row.iter().map(|a| ffi::value_of(a).0).collect();
+            assert_eq!(values, [50, 51]);
+            let bag = ffi::Bag::new().within_unique_ptr();
+            let values: Vec<i32> = bag.iter().map(|a| ffi::value_of(a).0).collect();
+            assert_eq!(values, [4, 5]);
+            let shelf = ffi::shelf();
+            let values: Vec<i32> = shelf.iter().map(|a| ffi::value_of(a).0).collect();
+            assert_eq!(values, [20, 21]);
+            let rack = ffi::rack();
+            let values: Vec<i32> = rack.iter().map(|a| ffi::value_of(a).0).collect();
+            assert_eq!(values, [30]);
+            let rack = ffi::global_rack();
+            let values: Vec<i32> = rack.iter().map(|a| ffi::value_of(a).0).collect();
+            assert_eq!(values, [40]);
+        },
+        quote! {
+            generate!("A")
+            generate!("Bag")
+            generate!("value_of")
+            generate!("two")
+            generate!("three")
+            generate!("pairs")
+            generate!("shelf")
+            generate!("rack")
+            generate!("global_rack")
+            generate!("Row")
+            iterable!("Bag")
+            iterable!("Row")
+            iterable!("AShelf")
+            iterable!("AliasRack")
+            iterable!("GlobalRack")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A template argument naming a type an anonymous namespace declares where
+/// its enclosing namespace declares the same name is not bound: C++ finds
+/// the enclosing namespace's by that name, which is another type.
+#[test]
+fn test_anonymous_namespace_type_hidden_by_its_scope_in_template_arguments_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        namespace outer {
+            struct S { int x; };
+            namespace {
+                struct S { int y; };
+                typedef std::map<int, S> HiddenMap;
+            }
+            inline int count(const std::map<int, outer::S>& m) { return static_cast<int>(m.size()); }
+            inline int hidden_count(const HiddenMap& m) { return static_cast<int>(m.size()); }
+            inline std::map<int, outer::S> one() {
+                std::map<int, outer::S> m;
+                m[1] = outer::S{1};
+                return m;
+            }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::outer::count(&ffi::outer::one()), c_int(1));
+        },
+        quote! {
+            generate_ns!("outer")
+        },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("hidden_count"),
+            make_string_finder(vec![
+                "which is not bound because another declaration of its scope has its name"
+                    .to_string(),
+            ]),
         ])),
         None,
+    );
+}
+
+/// A function an anonymous namespace declares does not hide a class its
+/// enclosing namespace declares itself: qualified lookup finds the class
+/// first, so a `std::map` over it binds.
+#[test]
+fn test_anonymous_namespace_function_leaves_the_scopes_class_nameable_in_template_arguments() {
+    let hdr = indoc! {"
+        #include <map>
+        namespace outer {
+            struct Kept { int x; };
+            namespace { inline int Kept(int a) { return a; } }
+            inline int count(const std::map<int, outer::Kept>& m) { return static_cast<int>(m.size()); }
+            inline std::map<int, outer::Kept> one() {
+                std::map<int, outer::Kept> m;
+                m[1] = outer::Kept{2};
+                return m;
+            }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::outer::count(&ffi::outer::one()), c_int(1));
+        },
+        &["outer::count", "outer::one"],
+        &[],
     );
 }
 
@@ -103039,15 +103315,27 @@ const ANON_FNPTR_HDR: &str = indoc! {"
     struct Hidden {
         int32_t v;
     };
+    inline int32_t twice(Hidden* h) { return h->v * 2; }
     }
-    inline void fp_param(void (*f)(Hidden*)) { (void)f; }
-    inline void fp_ref_arg(void (*f)(const Hidden&)) { (void)f; }
-    inline void (*fp_return())(Hidden*) { return nullptr; }
-    inline void each(void (*f)(Hidden*, void*), void* user) { (void)f; (void)user; }
+    inline int32_t fp_param(int32_t (*f)(Hidden*), int32_t v) {
+        Hidden h{v};
+        return f(&h);
+    }
+    inline int32_t fp_ref_arg(int32_t (*f)(const Hidden&), int32_t v) {
+        Hidden h{v};
+        return f(h);
+    }
+    inline int32_t (*fp_return())(Hidden*) { return twice; }
+    inline void each(void (*f)(Hidden*, void*), void* user) {
+        Hidden a{1};
+        Hidden b{2};
+        f(&a, user);
+        f(&b, user);
+    }
     inline void kept(void (*f)(Hidden*, void*), void* user, void (*destroy)(void*)) {
-        (void)f;
-        (void)user;
-        (void)destroy;
+        Hidden a{3};
+        f(&a, user);
+        destroy(user);
     }
     inline void value(std::function<void(Hidden*)> f) { (void)f; }
     extern void (*current)(Hidden*);
@@ -103079,21 +103367,15 @@ const ANON_FNPTR_FIELDS_HDR: &str = indoc! {"
 "};
 
 /// A function pointer or callback whose signature names a type in an
-/// anonymous namespace is refused wherever it is: a parameter by either entry
-/// point, a return and a callback a `callback!` directive pairs with its
-/// context, as clang spells it relative to its scope; a Rust closure for a
-/// function value, which C++ calls through a function with internal linkage;
-/// a variable of one, which has internal linkage itself; an opaque class's
-/// field accessor. A POD struct's field of one is data, as one pointing at such a
-/// type is, and binds as bindgen wrote it.
+/// anonymous namespace binds as one naming any other type does, the types
+/// spelled through the enclosing namespace: a parameter by either entry
+/// point, a return, a callback each `callback!` scope pairs with its context
+/// and an opaque class's field accessor. A Rust closure for a function value
+/// is refused, as C++ calls it through a function with internal linkage, and
+/// so is a mutable variable of one, which has internal linkage itself.
 #[test]
-fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
-    let unspellable = "C++ cannot name from outside its scope";
+fn test_anonymous_namespace_types_in_function_pointer_signatures_bind() {
     for (directives, reason) in [
-        (quote! { generate!("an::fp_param") }, unspellable),
-        (quote! { generate!("an::fp_ref_arg") }, unspellable),
-        (quote! { generate!("an::fp_return") }, unspellable),
-        (quote! { generate!("an::each") }, unspellable),
         (
             quote! { generate!("an::value") },
             "its signature names an::Hidden, which is declared in an anonymous namespace",
@@ -103101,29 +103383,6 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
         (
             quote! { generate!("an::current") },
             "The C++ variable current has internal linkage and is not `const`",
-        ),
-        (
-            quote! { generate!("an::each") callback!("an::each", scope = call) },
-            unspellable,
-        ),
-        (
-            quote! { generate!("an::each") callback!("an::each", scope = forever) },
-            unspellable,
-        ),
-        (
-            quote! { generate!("an::each") callback!("an::each", scope = manual) },
-            unspellable,
-        ),
-        (
-            quote! { generate!("an::each") callback!("an::each", scope = once) },
-            unspellable,
-        ),
-        (
-            quote! {
-                generate!("an::kept")
-                callback!("an::kept", scope = notified, destroy = "destroy")
-            },
-            unspellable,
         ),
     ] {
         run_test_expect_fail_with_errors_ex(
@@ -103135,6 +103394,78 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
             &[reason],
         );
     }
+    run_test_ex(
+        "",
+        ANON_FNPTR_HDR,
+        quote! {
+            assert_eq!(ffi::an::fp_param(|h| unsafe { (*h).v } + 1, 4), 5);
+            assert_eq!(ffi::an::fp_ref_arg(|h| h.v * 3, 4), 12);
+            unsafe extern "C" fn read(h: *mut ffi::an::Hidden) -> i32 {
+                unsafe { (*h).v }
+            }
+            assert_eq!(unsafe { ffi::an::fp_param_fn(Some(read), 6) }, 6);
+            let twice = ffi::an::fp_return().expect("C++ returns twice");
+            let mut h = ffi::an::Hidden { v: 7 };
+            assert_eq!(unsafe { twice(&mut h) }, 14);
+            let total = ::std::cell::Cell::new(0);
+            ffi::an::each(|h| total.set(total.get() + unsafe { (*h).v }));
+            assert_eq!(total.get(), 3);
+        },
+        quote! {
+            generate!("an::fp_param")
+            generate!("an::fp_ref_arg")
+            generate!("an::fp_return")
+            generate!("an::each")
+            generate_pod!("an::Hidden")
+            callback!("an::each", scope = call)
+        },
+        None,
+        None,
+        None,
+    );
+    for scope in [
+        quote! { scope = forever },
+        quote! { scope = manual },
+        quote! { scope = once },
+    ] {
+        run_test_ex(
+            "",
+            ANON_FNPTR_HDR,
+            quote! {
+                assert_eq!(ffi::an::plain(), 4);
+            },
+            quote! {
+                generate!("an::each")
+                generate!("an::plain")
+                callback!("an::each", #scope)
+            },
+            None,
+            Some(make_string_absence_finder(vec![
+                "fn each (_uhoh".to_string()
+            ])),
+            None,
+        );
+    }
+    run_test_ex(
+        "",
+        ANON_FNPTR_HDR,
+        quote! {
+            let seen = ::std::sync::Arc::new(::std::sync::atomic::AtomicI32::new(0));
+            let in_callback = seen.clone();
+            ffi::an::kept(move |h| {
+                in_callback.store(unsafe { (*h).v }, ::std::sync::atomic::Ordering::SeqCst);
+            });
+            assert_eq!(seen.load(::std::sync::atomic::Ordering::SeqCst), 3);
+        },
+        quote! {
+            generate!("an::kept")
+            generate_pod!("an::Hidden")
+            callback!("an::kept", scope = notified, destroy = "destroy")
+        },
+        None,
+        None,
+        None,
+    );
     // GCC cannot compile these classes at all, so they are built where the
     // C++ compiler is clang or MSVC.
     if !cfg!(any(target_os = "macos", target_env = "msvc")) {
@@ -103144,7 +103475,8 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
         "",
         ANON_FNPTR_FIELDS_HDR,
         quote! {
-            let _ = ffi::an::Opaque::new().within_unique_ptr();
+            let opaque = ffi::an::Opaque::new().within_unique_ptr();
+            assert!(opaque.f().is_none());
             let holder = ffi::an::Holder { f: None, after: 2 };
             assert_eq!(holder.after, 2);
             assert_eq!(ffi::an::plain(), 4);
@@ -103155,12 +103487,7 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
             generate!("an::plain")
         },
         None,
-        Some(make_checks(vec![
-            make_rust_code_finder(vec![quote! {
-                fn f(_uhoh: autocxx::BindingGenerationFailure)
-            }]),
-            make_string_finder(vec![unspellable.into()]),
-        ])),
+        None,
         None,
     );
 }

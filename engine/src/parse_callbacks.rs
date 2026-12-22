@@ -15,7 +15,8 @@ use crate::conversion::{
 };
 use crate::cpp_operators::CppOperator;
 use crate::types::{
-    make_ident, strip_bindgen_original_suffix, AnonymousNamespaces, Namespace, NamespaceSpellings,
+    make_ident, spelled_without_anonymous_namespaces, strip_bindgen_original_suffix,
+    AnonymousNamespaces, Namespace, NamespaceSpellings,
 };
 use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
@@ -3102,7 +3103,9 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                     .instantiation
                     .map(|instantiation| ReportedInstantiation {
                         rendered: instantiation.rendered.map(str::to_owned),
-                        spelling: instantiation.spelling.map(str::to_owned),
+                        spelling: instantiation
+                            .spelling
+                            .map(spelled_without_anonymous_namespaces),
                         template: instantiation.template,
                         kind: instantiation.kind,
                     }),
@@ -3200,7 +3203,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 id,
                 ConversionTarget {
                     written: function.target_type.to_string(),
-                    canonical: function.canonical_target_type.to_string(),
+                    canonical: spelled_without_anonymous_namespaces(function.canonical_target_type),
                 },
             );
         }

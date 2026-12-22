@@ -23,8 +23,8 @@ use indexmap::IndexSet as HashSet;
 use syn::{
     parse_quote,
     visit_mut::{self, VisitMut},
-    Attribute, Expr, ExprLit, ForeignItem, Item, ItemMod, ItemUse, Lit, Meta, Path, UseTree,
-    Visibility,
+    Attribute, Expr, ExprLit, ForeignItem, GenericArgument, Item, ItemMod, ItemUse, Lit, LitStr,
+    Meta, Path, UseTree, Visibility,
 };
 
 use itertools::Itertools;
@@ -32,7 +32,10 @@ use itertools::Itertools;
 use crate::{
     conversion::ConvertErrorFromCpp,
     parse_callbacks::ParseCallbackResults,
-    types::{make_ident, AnonymousNamespaces, Namespace, QualifiedName},
+    types::{
+        make_ident, spelled_without_anonymous_namespaces, AnonymousNamespaces, Namespace,
+        QualifiedName,
+    },
 };
 
 /// Carries a constant's C++ name across the hoist; never left in the output.
@@ -806,7 +809,8 @@ fn remove_first_super(tree: UseTree) -> UseTree {
     }
 }
 
-/// Drops anonymous namespace modules from paths written from `root`.
+/// Drops anonymous namespace modules from paths written from `root`, and the
+/// anonymous namespaces clang writes from the C++ spellings markers carry.
 struct RootPaths<'a> {
     anonymous: &'a AnonymousNamespaces,
 }
@@ -846,6 +850,20 @@ impl VisitMut for RootPaths<'_> {
                 .collect();
         }
         visit_mut::visit_path_mut(self, path);
+    }
+
+    fn visit_generic_argument_mut(&mut self, argument: &mut GenericArgument) {
+        if let GenericArgument::Const(Expr::Lit(ExprLit {
+            lit: Lit::Str(spelling),
+            ..
+        })) = argument
+        {
+            *spelling = LitStr::new(
+                &spelled_without_anonymous_namespaces(&spelling.value()),
+                spelling.span(),
+            );
+        }
+        visit_mut::visit_generic_argument_mut(self, argument);
     }
 }
 
@@ -991,6 +1009,45 @@ mod tests {
                         pub struct D { pub a: root::A }
                     }
                     pub struct After { pub a: root::A }
+                }
+            }
+        };
+        assert_eq!(hoisted, tokens(&expected));
+    }
+
+    /// The C++ spellings a marker carries lose the anonymous namespaces
+    /// clang writes in them, and its paths lose their modules.
+    #[test]
+    fn marker_spellings_name_the_type_through_the_enclosing_scope() {
+        let (hoisted, _) = hoisted(
+            parse_quote! {
+                mod bindgen {
+                    pub mod root {
+                        pub mod outer {
+                            pub mod _bindgen_mod_id_1 {
+                                pub struct B;
+                            }
+                        }
+                        pub type M = __bindgen_marker_Specialization<
+                            root::std::map,
+                            (__bindgen_marker_CppName<root::outer::_bindgen_mod_id_1::B, "outer::(anonymous namespace)::B">,),
+                        >;
+                    }
+                }
+            },
+            &["outer::_bindgen_mod_id_1"],
+            &[],
+        );
+        let expected: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    pub mod outer {
+                        pub struct B;
+                    }
+                    pub type M = __bindgen_marker_Specialization<
+                        root::std::map,
+                        (__bindgen_marker_CppName<root::outer::B, "outer::B">,),
+                    >;
                 }
             }
         };
