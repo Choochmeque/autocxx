@@ -522,6 +522,7 @@ impl<'a> ParseBindgen<'a> {
                 // cxx::bridge can't cope with type aliases to generic
                 // types at the moment.
                 let name = api_name_qualified(ns, s.ident.clone(), self.parse_callback_results)?;
+                self.refuse_for_attributes(&name)?;
                 if known_types().is_known_substitute_type(&name.name) {
                     // This is one of the replacement types, e.g.
                     // root::Str replacing rust::Str or
@@ -618,6 +619,7 @@ impl<'a> ParseBindgen<'a> {
             Item::Enum(e) => {
                 self.note_directives_naming_type(ns, &e.ident);
                 let name = api_name_qualified(ns, e.ident.clone(), self.parse_callback_results)?;
+                self.refuse_for_attributes(&name)?;
                 let item = EnumDefinition {
                     shape: EnumShape::Rust(e.clone().into()),
                     underlying: self.enum_underlying(&name)?,
@@ -906,6 +908,22 @@ impl<'a> ParseBindgen<'a> {
                 api => api,
             })
             .collect();
+    }
+
+    /// Refuse a type an attribute says cannot be bound, as `C++` makes naming
+    /// it an error.
+    fn refuse_for_attributes(&self, name: &ApiName) -> Result<(), ConvertErrorWithContext> {
+        match self
+            .parse_callback_results
+            .type_attributes(&name.name)
+            .refusal()
+        {
+            Some(refusal) => Err(ConvertErrorWithContext(
+                ConvertErrorFromCpp::RefusedByAttribute(refusal),
+                Some(ErrorContext::new_for_item(name.name.get_final_ident())),
+            )),
+            None => Ok(()),
+        }
     }
 
     fn confirm_all_generate_directives_obeyed(&self) -> Result<(), ConvertErrorFromCpp> {

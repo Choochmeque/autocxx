@@ -197,6 +197,12 @@ impl<'a> ParseForeignMod<'a> {
                 ) {
                     self.statics.push(member);
                 }
+                let attributes = self.parse_callback_results.value_attributes(
+                    &generated,
+                    self.variable_cpp_names
+                        .get(&item.ident.to_string())
+                        .map(String::as_str),
+                );
                 let thread_local = facts.map_or_else(
                     || {
                         self.parse_callback_results
@@ -209,12 +215,13 @@ impl<'a> ParseForeignMod<'a> {
                     mutable: matches!(item.mutability, syn::StaticMutability::Mut(_)),
                     in_anonymous_namespace: self.ns.is_within_anonymous_namespace(),
                 };
-                let (cpp_ty, reach) = match analyze_static(
-                    linkage,
-                    static_facts,
-                    &item.ty,
-                    &item.ident.to_string(),
-                ) {
+                let analyzed = match attributes.refusal() {
+                    Some(refusal) => Err(ConvertErrorFromCpp::RefusedByAttribute(refusal)),
+                    None => {
+                        analyze_static(linkage, static_facts, &item.ty, &item.ident.to_string())
+                    }
+                };
+                let (cpp_ty, reach) = match analyzed {
                     Ok(analyzed) => analyzed,
                     Err(err) => {
                         let ctx = ErrorContext::new_for_item(item.ident.clone().into());

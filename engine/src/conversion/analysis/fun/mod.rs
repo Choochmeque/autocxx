@@ -5631,6 +5631,9 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(err) = fun.facts.calling_convention.refusal() {
             set_ignore_reason(err);
         }
+        if let Some(refusal) = fun.facts.attributes.refusal() {
+            set_ignore_reason(ConvertErrorFromCpp::RefusedByAttribute(refusal));
+        }
         // A call by name passing nothing, which needs no object either, is a
         // constant expression; any other call of an immediate function is not.
         if fun.facts.is_consteval

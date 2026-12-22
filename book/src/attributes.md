@@ -1,0 +1,25 @@
+<!-- description: What autocxx does with the attributes C++ writes on declarations: deprecated, unavailable and the attributes which change nothing a binding has to honour. -->
+
+# C++ attributes
+
+C++ writes attributes on functions, classes, enums, variables and their
+parts: `[[deprecated]]`, `__attribute__((unavailable))`, `[[nodiscard]]`
+and many more. autocxx reads every one of them, in every spelling - the
+standard `[[...]]` form with or without a scope, GNU's `__attribute__((...))`,
+`__declspec(...)` and a macro expanding to any of these - and on every
+declaration of an entity, so an attribute written only on a forward
+declaration or an out-of-line definition counts too.
+
+What it does about each attribute is one of these:
+
+| Attribute | What autocxx does |
+|---|---|
+| `deprecated`, `availability(..., deprecated=...)` | A function or method gets `#[deprecated]` with the message C++ wrote. |
+| `unavailable`, `availability(..., unavailable)` for the target | The declaration is not bound: naming it is an error in C++. A function, method, class, enum or variable marked so is left out with a note giving the attribute's message, and a directive naming it is an error. |
+| `always_inline`, `cold`, `const`, `dllexport`, `dllimport`, `flatten`, `format`, `hot`, `malloc`, `maybe_unused`, `noinline`, `pure`, `unused`, `used`, `visibility("default")` and the like | Nothing: the binding is what it would be without the attribute. |
+| `nonnull`, `returns_nonnull` | Nothing: a pointer stays a raw pointer, which Rust lets be null whatever C++ promises. |
+| `[[clang::trivial_abi]]` | Nothing: a class passed by value already goes through C++ which constructs and destroys it, so its register-passing convention is C++'s alone. Such a class in a function pointer's or a `std::function`'s signature is refused, as any class by value is there. |
+| any other | Nothing, except that autocxx does not take the address of a function carrying it. |
+
+`availability` attributes for a platform other than the target are ignored,
+as C++ ignores them.

@@ -16,6 +16,7 @@
 - [C++ exceptions](exceptions.md)
 - [Callbacks into Rust](rust_calls.md)
 - [Other C++ features](other_features.md)
+- [C++ attributes](attributes.md)
 - [Safety](safety.md)
 - [Rustic bindings](rustic.md)
 - [Large codebases](large_codebase.md)
