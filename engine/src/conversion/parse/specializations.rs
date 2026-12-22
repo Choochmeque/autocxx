@@ -665,18 +665,21 @@ fn mentions(ty: &Type, marker: &str) -> bool {
 
 /// Whether the arguments of `typ` are uses of their own: those of anything
 /// outside the bindgen mod - another marker bindgen wraps a type in, or the
-/// `Option` round a function pointer - and those of a standard template whose
-/// [`StdKind::policy`] says so. Another class template's arguments are named
-/// by writing them out as bindgen wrote them.
+/// `Option` round a function pointer - and those of a type the type database
+/// knows, by its Rust or its C++ name, whose [`StdKind::policy`] says so.
+/// Another class template's arguments are named by writing them out as
+/// bindgen wrote them.
 fn holds_a_use(typ: &TypePath) -> bool {
     let in_the_bindgen_mod = typ
         .path
         .segments
         .first()
         .is_some_and(|segment| segment.ident == "root");
-    !in_the_bindgen_mod
-        || StdKind::of(&QualifiedName::from_type_path(typ))
-            .is_some_and(|kind| kind.policy().arguments_are_uses)
+    !in_the_bindgen_mod || {
+        let name = QualifiedName::from_type_path(typ);
+        known_types().is_known_type(&name)
+            && StdKind::of_cpp_name(&name).is_some_and(|kind| kind.policy().arguments_are_uses)
+    }
 }
 
 /// Whether the marker `written`, `arguments` instantiates a template
@@ -1461,6 +1464,74 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+    }
+
+    /// A path the type database knows by its Rust name holds a use as the
+    /// standard template it stands for does.
+    #[test]
+    fn map_inside_a_cxx_type_by_its_rust_name_is_completed() {
+        let map = map(&syn::parse_str(INT).expect("an int marker parses"));
+        for holder in ["UniquePtr", "SharedPtr", "WeakPtr", "CxxVector"] {
+            let holder = syn::Ident::new(holder, proc_macro2::Span::call_site());
+            let text = analysed(taker(&parse_quote! { root::cxx::#holder<#map> }));
+            assert!(
+                text.contains(&format!("root :: cxx :: {holder} < root :: std :: map <")),
+                "{text}"
+            );
+            assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+        }
+    }
+
+    /// Every name the type database knows holds a use exactly where its
+    /// entry is one of cxx's generic containers.
+    #[test]
+    fn known_names_hold_a_use_where_cxx_has_a_container() {
+        use super::holds_a_use;
+        use crate::known_types::{known_types, CxxGenericType};
+        for name in known_types().all_names() {
+            let mut segments = vec!["root".to_string()];
+            segments.extend(name.ns_segment_iter().map(str::to_string));
+            segments.push(name.get_final_item().to_string());
+            // A C++ name such as `unsigned int` is no path bindgen writes.
+            let Ok(path) = syn::parse_str::<syn::TypePath>(&segments.join("::")) else {
+                continue;
+            };
+            let container = matches!(
+                known_types().cxx_generic_behavior(name),
+                CxxGenericType::CppUniquePtr
+                    | CxxGenericType::CppSharedPtr
+                    | CxxGenericType::CppVector
+            );
+            assert_eq!(holds_a_use(&path), container, "{name}");
+        }
+    }
+
+    /// A path outside the bindgen mod holds a use, whatever it names: no
+    /// name is made of it.
+    #[test]
+    fn paths_outside_the_bindgen_mod_hold_a_use() {
+        use super::holds_a_use;
+        let paths: [syn::TypePath; 4] = [
+            parse_quote! { output },
+            parse_quote! { output::X },
+            parse_quote! { cxx::UniquePtr },
+            parse_quote! { Option },
+        ];
+        for path in &paths {
+            assert!(holds_a_use(path), "{}", path.to_token_stream());
+        }
+    }
+
+    /// A standard template under a namespace the type database does not
+    /// know is written out like any other class template.
+    #[test]
+    fn map_inside_an_unknown_std_namespace_is_written_back() {
+        let map = map(&syn::parse_str(INT).expect("an int marker parses"));
+        let text = analysed(taker(&parse_quote! { root::std::__1::unique_ptr<#map> }));
+        assert!(
+            text.contains("root :: std :: __1 :: unique_ptr < root :: std :: map >"),
+            "{text}"
+        );
     }
 
     /// `map(value)` as a tuple element, spelled as its arguments are, or as
