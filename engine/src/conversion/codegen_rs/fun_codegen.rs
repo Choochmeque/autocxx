@@ -30,6 +30,7 @@ use super::{
 };
 use crate::conversion::codegen_cpp::type_to_cpp::CppNameMap;
 use crate::conversion::generated_names;
+use crate::conversion::name_index::LocalNames;
 use crate::{
     conversion::{
         analysis::bridge_type_names::BridgeTypeNames,
@@ -126,11 +127,12 @@ pub(super) fn gen_function(
     // back the copies it made: see `CppCodeGenerator::generate_exception_capture`.
     let exception_copies = exception_copies.filter(|_| may_throw);
     let exception_slot = exception_copies.map(|_| {
-        make_ident(generated_names::exception_slot_param(|name| {
+        let mut params = LocalNames::past(
             param_details
                 .iter()
-                .any(|pd| pd.name.to_token_stream().to_string() == name)
-        }))
+                .map(|pd| pd.name.to_token_stream().to_string()),
+        );
+        make_ident(params.allocate_by(0, generated_names::exception_slot_param))
     });
     let never_returns = returns_never(&fun, &kind);
     let must_use = fun.facts.attributes.rust_must_use();

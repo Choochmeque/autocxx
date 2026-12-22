@@ -320,16 +320,17 @@ pub fn exception_destroy(config: &IncludeCppConfig) -> String {
 /// and the receiver, so it meets none of them.
 pub const EXCEPTION_SLOT: &str = "autocxx_exception_slot";
 
-/// The bridge's name for the parameter [`EXCEPTION_SLOT`] names in C++, and
-/// the Rust wrapper's for the local holding it: `autocxx_exception_slot`,
-/// with `_` appended while `taken` says a parameter of the function already
-/// has that name.
-pub fn exception_slot_param(taken: impl Fn(&str) -> bool) -> String {
-    let mut name = EXCEPTION_SLOT.to_string();
-    while taken(&name) {
-        name.push('_');
-    }
-    name
+/// The `n`th candidate for the bridge's name for the parameter
+/// [`EXCEPTION_SLOT`] names in C++, and the Rust wrapper's for the local
+/// holding it: `autocxx_exception_slot` with `n` `_` appended.
+pub fn exception_slot_param(n: usize) -> String {
+    trailing_underscores(EXCEPTION_SLOT, n)
+}
+
+/// `<stem>` with `n` `_` appended: the `n`th retry of a local of generated
+/// Rust which a binding of the same function holds.
+pub fn trailing_underscores(stem: &str, n: usize) -> String {
+    format!("{stem}{}", "_".repeat(n))
 }
 
 /// The Rust static describing a block's [`exception_copies`], which an
