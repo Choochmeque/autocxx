@@ -8,11 +8,11 @@
 
 use indexmap::set::IndexSet as HashSet;
 
+use crate::conversion::CppName;
 use autocxx_parser::{
     directive_names::{EXTERN_RUST_FUN, EXTERN_RUST_TYPE},
     RustFun, RustPath,
 };
-use itertools::Itertools;
 use proc_macro2::Ident;
 use syn::visit_mut::{visit_type_mut, VisitMut};
 use syn::{
@@ -165,9 +165,9 @@ impl PerModDiscoveries<'_> {
         let mut seg_iter = path.segments.iter();
         if let Some(first_seg) = seg_iter.next() {
             if first_seg.ident == "ffi" {
-                self.discoveries
-                    .cpp_list
-                    .insert(seg_iter.map(|seg| seg.ident.to_string()).join("::"));
+                self.discoveries.cpp_list.insert(CppName::written_path(
+                    seg_iter.map(|seg| seg.ident.to_string()),
+                ));
             }
         }
         for seg in &path.segments {

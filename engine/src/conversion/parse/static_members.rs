@@ -148,7 +148,7 @@ impl StaticMemberFacts<'_> {
                 declared(&QualifiedName::new(ns, make_ident(candidate)))
             })),
         ));
-        let display = format!("{}::{cpp_name}", class.to_cpp_name());
+        let display = class.as_cpp_name().member(cpp_name).written();
         // As a data member's: a member function of the setter's name keeps it.
         let withheld_setter =
             setter_name_clash(class, &generated_names::field_setter(cpp_name), results)
@@ -335,7 +335,7 @@ fn instantiation_static_member<P: AnalysisPhase>(
             ))
         })),
     ));
-    let display = format!("{}::{}", class.to_cpp_name(), member.cpp_name);
+    let display = class.as_cpp_name().member(&member.cpp_name).written();
     let result = member
         .ty
         .as_ref()

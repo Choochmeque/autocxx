@@ -16,6 +16,7 @@
 //! `new` is decided apart from them ([`construction`]), and settled with them,
 //! as is whether a class mapped value is moved in ([`mapped_class`]).
 
+use crate::conversion::CppName;
 use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -747,7 +748,7 @@ fn specialized_functor(
             StandardFunctor::Less => ("comparator", "less"),
             StandardFunctor::EqualTo => ("key equality", "equal_to"),
         };
-        (role, format!("std::{template}<{key}>"))
+        (role, format!("{}<{key}>", CppName::std(template).written()))
     };
     let Some(specializations) = specializations else {
         let named: Vec<String> = functors.iter().map(|&f| spelled(f).1).collect();

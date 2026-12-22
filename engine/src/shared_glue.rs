@@ -17,6 +17,7 @@
 //! with `extern_cpp_type!` has no such impls, and a holder each block names
 //! for itself, or a function wrapper, has a name of its own.
 
+use crate::conversion::{CppName, ScopeKind};
 use indexmap::map::IndexMap;
 use std::fmt::Write as _;
 use syn::{
@@ -163,7 +164,7 @@ pub fn glue_of(
             let name = string_attr(&attrs, "cxx_name").unwrap_or_else(|| ident.clone());
             let symbol_name = ns
                 .as_ref()
-                .map_or_else(|| name.clone(), |ns| format!("{ns}::{name}"));
+                .map_or_else(|| name.clone(), |ns| attribute_scoped(ns, &name));
             let concrete = concrete_spelling(&ident);
             let glue = GlueType {
                 cpp_name: concrete.clone().unwrap_or_else(|| symbol_name.clone()),
@@ -231,9 +232,9 @@ fn glue_fn(
     .join("$");
     let name = string_attr(attrs, "cxx_name").unwrap_or(ident);
     let cpp_name = match (&class, &self_type, &ns) {
-        (Some(class), _, _) => format!("{}::{name}", class.cpp_name),
-        (None, Some(self_type), _) => format!("{self_type}::{name}"),
-        (None, None, Some(ns)) => format!("{ns}::{name}"),
+        (Some(class), _, _) => attribute_scoped(&class.cpp_name, &name),
+        (None, Some(self_type), _) => attribute_scoped(self_type, &name),
+        (None, None, Some(ns)) => attribute_scoped(ns, &name),
         (None, None, None) => name,
     };
     GlueFn {
@@ -244,6 +245,12 @@ fn glue_fn(
 }
 
 /// The type a method's `self` names, behind a reference or a `Pin`.
+/// `name` inside `scope`, a namespace or class as a cxx attribute or the
+/// bridge writes it, kept as written.
+fn attribute_scoped(scope: &str, name: &str) -> String {
+    CppName::in_scopes(ScopeKind::Namespace, [scope], name).written()
+}
+
 fn receiver_ident(sig: &Signature) -> Option<String> {
     let FnArg::Receiver(receiver) = sig.inputs.first()? else {
         return None;

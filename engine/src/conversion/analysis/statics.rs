@@ -563,7 +563,11 @@ fn member_accessors(
         }
         MemberShape::Copied { class } => class,
         MemberShape::Array => {
-            let display = format!("{}::{}", member.class.to_cpp_name(), member.cpp_name);
+            let display = member
+                .class
+                .as_cpp_name()
+                .member(&member.cpp_name)
+                .written();
             return vec![member_refusal(
                 name,
                 member,
@@ -572,7 +576,11 @@ fn member_accessors(
         }
     };
     let ty = strip_const_markers(&member.ty);
-    let cpp_name = format!("{}::{}", member.class.to_cpp_name(), member.cpp_name);
+    let cpp_name = member
+        .class
+        .as_cpp_name()
+        .member(&member.cpp_name)
+        .written();
     let read = getter_doc(
         format!("Reads the C++ static data member `{cpp_name}`."),
         member,

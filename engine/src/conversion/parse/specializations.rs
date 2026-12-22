@@ -59,6 +59,7 @@
 //! writes that specialization spelled directly, so both spellings are one
 //! type; any other keeps the mark for the type converter to refuse.
 
+use crate::conversion::{CppName, ScopeKind};
 use std::cell::RefCell;
 
 use super::identity::{identity_of_marker, WrittenIdentities};
@@ -1053,13 +1054,13 @@ fn expected_spelling(
                     // A member class keeps its enclosing classes' names,
                     // which bindgen's path runs together into one.
                     Some(match names(&qn).filter(|cpp| cpp.contains("::")) {
-                        Some(member) => path[..path.len() - 1]
-                            .iter()
-                            .map(String::as_str)
-                            .chain(std::iter::once(member.as_str()))
-                            .collect::<Vec<_>>()
-                            .join("::"),
-                        None => path.join("::"),
+                        Some(member) => CppName::in_scopes(
+                            ScopeKind::Namespace,
+                            &path[..path.len() - 1],
+                            &member,
+                        )
+                        .written(),
+                        None => CppName::written_path(path),
                     })
                 }
                 _ => None,
@@ -1200,7 +1201,7 @@ fn user_specialization_spelling(
     }
     Some(format!(
         "{}<{}>",
-        path.join("::"),
+        CppName::written_path(&path),
         argument_spellings(arguments)?.join(", ")
     ))
 }

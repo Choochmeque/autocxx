@@ -391,20 +391,31 @@ impl Display for FoundSignature {
             None => &self.signature.template,
         };
         write!(f, "{template} at ")?;
-        let ns = self.ns.to_cpp_path();
-        let ns = if ns.is_empty() { ns } else { format!("{ns}::") };
+        let named = |name: &str| self.ns.name_of(name);
         match &self.position {
             SignaturePosition::Parameter {
                 function,
                 index,
                 passing,
-            } => write!(f, "parameter {index} of {ns}{function} ({passing:?})")?,
+            } => write!(
+                f,
+                "parameter {index} of {} ({passing:?})",
+                named(function).written()
+            )?,
             SignaturePosition::Return { function, passing } => {
-                write!(f, "the return of {ns}{function} ({passing:?})")?;
+                write!(
+                    f,
+                    "the return of {} ({passing:?})",
+                    named(function).written()
+                )?;
             }
-            SignaturePosition::Typedef { name } => write!(f, "typedef {ns}{name}")?,
-            SignaturePosition::Field { class, field } => write!(f, "field {ns}{class}::{field}")?,
-            SignaturePosition::Static { name, .. } => write!(f, "variable {ns}{name}")?,
+            SignaturePosition::Typedef { name } => write!(f, "typedef {}", named(name).written())?,
+            SignaturePosition::Field { class, field } => {
+                write!(f, "field {}", named(class).member(field).written())?;
+            }
+            SignaturePosition::Static { name, .. } => {
+                write!(f, "variable {}", named(name).written())?;
+            }
             SignaturePosition::Other => write!(f, "another position in {}", self.ns)?,
         }
         if !self.signature.is_closure_target() && !self.signature.is_function_pointer() {

@@ -53,7 +53,7 @@ pub use codegen_cpp::CppCodeGenerator;
 pub(crate) use codegen_cpp::{define_generated_source, silence_availability};
 pub use convert_error::ConvertError;
 use convert_error::{ConvertErrorFromCpp, ConvertErrorWithContext, ErrorContext};
-pub(crate) use cpp_name::CppName;
+pub(crate) use cpp_name::{CppName, ScopeKind};
 use exception_classes::ExceptionClasses;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -206,12 +206,8 @@ impl<'a> BridgeConverter<'a> {
         reported: &dyn Fn(&QualifiedName) -> Option<String>,
     ) -> bool {
         let flattened = template.to_cpp_name();
-        let spelled = reported(template).map(|cpp| {
-            template
-                .ns_segment_iter()
-                .chain(std::iter::once(cpp.as_str()))
-                .join("::")
-        });
+        let spelled =
+            reported(template).map(|cpp| template.get_namespace().name_of(&cpp).written());
         [Some(flattened), spelled]
             .into_iter()
             .flatten()
@@ -2028,11 +2024,10 @@ fn confirm_no_throws_on_subclassed_virtual(
         if let Some(class) = class {
             return Err(ConvertErrorFromCpp::ThrowsOnSubclassVirtual {
                 request: request.clone(),
-                function: format!(
-                    "{}::{}",
-                    impl_for.to_cpp_name(),
-                    name.cpp_name().to_string_for_cpp_generation()
-                ),
+                function: impl_for
+                    .as_cpp_name()
+                    .member(name.cpp_name().to_string_for_cpp_generation())
+                    .written(),
                 class: class.to_cpp_name(),
             });
         }

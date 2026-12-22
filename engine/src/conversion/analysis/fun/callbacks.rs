@@ -9,6 +9,7 @@
 //! The `callback!` directive: a function pointer parameter and the `void*`
 //! C++ hands back to it, passed one Rust closure.
 
+use crate::conversion::api::NestedCppNames;
 use crate::conversion::cpp_name::ClangSpelling;
 use autocxx_parser::{BorrowSource, CallbackMatch, CallbackRequest};
 use syn::{punctuated::Punctuated, token::Comma, Type};
@@ -76,7 +77,7 @@ impl FnAnalyzer<'_> {
             .flat_map(|spelling| {
                 members
                     .iter()
-                    .map(move |member| format!("{spelling}::{member}"))
+                    .map(move |member| NestedCppNames::member_spelling(&spelling, member))
             });
         for spelling in spellings {
             let answer = self.config.callback_request(&spelling);
@@ -137,11 +138,9 @@ impl FnAnalyzer<'_> {
         let declared = declaring_base.map_or_else(
             || function.clone(),
             |base| {
-                format!(
-                    "{}::{}",
-                    base.to_cpp_name(),
-                    diagnostic_name.get_final_item()
-                )
+                base.as_cpp_name()
+                    .member(diagnostic_name.get_final_item())
+                    .written()
             },
         );
         let reach = |request: usize| CallbackReach {

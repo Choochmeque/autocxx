@@ -402,7 +402,7 @@ fn accessor_for(
                 self_ty,
                 api_name,
                 name,
-                reason.into_error(format!("{}::{cpp_name}", self_ty.to_cpp_name())),
+                reason.into_error(self_ty.as_cpp_name().member(cpp_name).written()),
             ),
             None,
         ),
@@ -622,7 +622,8 @@ pub fn withheld_setter_text(self_ty: &QualifiedName, clash: &SetterClash) -> Str
             format!("autocxx generated no setter: `{class_name}` already has a member called `{setter}`.")
         }
         SetterClash::NumberedOverload { setter, stem } => format!(
-            "autocxx generated no setter: `{setter}` could be the name of a numbered overload of `{class_name}::{stem}`."
+            "autocxx generated no setter: `{setter}` could be the name of a numbered overload of `{}`.",
+            self_ty.as_cpp_name().member(stem).written()
         ),
     }
 }
