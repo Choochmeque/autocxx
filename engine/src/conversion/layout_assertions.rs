@@ -20,6 +20,7 @@ use crate::conversion::{
     },
     api::{Api, EnumUnderlying, StructDetails, TypeKind},
     apivec::ApiVec,
+    class_graph::ClassGraph,
 };
 use crate::parse_callbacks::ParseCallbackResults;
 use crate::types::QualifiedName;
@@ -148,6 +149,7 @@ pub fn layout_assertions(
             _ => None,
         })
         .collect();
+    let graph = ClassGraph::of(apis);
     apis.iter()
         .filter_map(|api| match api {
             Api::Struct {
@@ -156,7 +158,7 @@ pub fn layout_assertions(
                 analysis:
                     PodAndDepAnalysis {
                         pod:
-                            pod @ PodAnalysis {
+                            PodAnalysis {
                                 kind,
                                 num_generics: 0,
                                 ..
@@ -180,7 +182,7 @@ pub fn layout_assertions(
                             base_placements(
                                 &name.name,
                                 details,
-                                pod,
+                                &graph,
                                 &struct_layouts,
                                 parse_callback_results,
                             )
@@ -274,7 +276,7 @@ fn field_placements(
 fn base_placements(
     name: &QualifiedName,
     details: &StructDetails,
-    pod: &PodAnalysis,
+    graph: &ClassGraph,
     struct_layouts: &IndexMap<&QualifiedName, TypeLayout>,
     parse_callback_results: &ParseCallbackResults,
 ) -> Vec<BasePlacement> {
@@ -290,7 +292,7 @@ fn base_placements(
             break;
         };
         let base = QualifiedName::from_type_path(typ);
-        if !pod.bases.contains(&base)
+        if !graph.has_base(name, &base)
             || own_members
                 .iter()
                 .any(|member| member.name.as_deref() == Some(rust_name.as_str()))

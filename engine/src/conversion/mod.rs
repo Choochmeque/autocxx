@@ -12,6 +12,7 @@ mod api;
 mod apivec;
 mod array_witness;
 pub(crate) mod calling_convention;
+mod class_graph;
 mod codegen_cpp;
 mod codegen_rs;
 pub mod concrete_probe;
@@ -47,6 +48,7 @@ use autocxx_parser::{
     name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, CALLBACK, ENUM_STYLE,
     SMART_POINTER,
 };
+use class_graph::ClassGraph;
 pub(crate) use codegen_cpp::prelude_globals;
 pub(crate) use codegen_cpp::type_to_cpp::{
     nested_abstract_alias_names, unshadowing_alias_names, unshadowing_alias_pattern,
@@ -1027,6 +1029,7 @@ fn classes_overlapping_members(
         })
         .cloned()
         .collect();
+    let graph = ClassGraph::of(apis);
     loop {
         let holders: Vec<QualifiedName> = apis
             .iter()
@@ -1037,7 +1040,7 @@ fn classes_overlapping_members(
                             .pod
                             .field_definition_deps
                             .iter()
-                            .chain(&analysis.pod.bases)
+                            .chain(graph.bases(&name.name))
                             .any(|held| overlapping.contains(held)) =>
                 {
                     Some(name.name.clone())
