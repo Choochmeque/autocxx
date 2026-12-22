@@ -9,7 +9,7 @@
 //! What a header declares in an anonymous namespace.
 
 use crate::code_checkers::{
-    make_checks, make_error_finder, make_string_absence_finder, make_string_finder,
+    make_checks, make_error_finder, make_string_absence_finder, make_string_finder, CppMatcher,
 };
 use autocxx_integration_tests::{run_test, run_test_ex, run_test_expect_fail_with_errors_ex};
 use indoc::indoc;
@@ -967,6 +967,54 @@ fn test_anonymous_namespace_class_beside_a_using_declaration_of_a_function_binds
         },
         &["n::read", "n::make"],
         &[],
+    );
+}
+
+/// A hidden class of an anonymous namespace is named from inside that
+/// namespace: at global scope, through two anonymous namespaces and in a
+/// namespace an anonymous namespace declares.
+#[test]
+fn test_hidden_anonymous_namespace_classes_are_named_inside_their_namespace() {
+    let hdr = indoc! {"
+        namespace { struct G { int g; }; }
+        enum GlobalE { G };
+        inline int read_g(const struct G& g) { return g.g; }
+        namespace w {
+            namespace { namespace { struct H { int h; }; } }
+            inline int H(int a) { return a; }
+            inline int read_h(const struct H& h) { return h.h; }
+        }
+        namespace v {
+            namespace { namespace m { struct K { int k; }; enum E { K }; } }
+            inline int read_k(const struct m::K& k) { return k.k; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::read_g(&ffi::G { g: 1 }), c_int(1));
+            assert_eq!(ffi::w::read_h(&ffi::w::H { h: 2 }), c_int(2));
+            assert_eq!(ffi::v::read_k(&ffi::v::m::K { k: 3 }), c_int(3));
+        },
+        quote! {
+            generate!("read_g")
+            generate_pod!("G")
+            generate!("w::read_h")
+            generate_pod!("w::H")
+            generate!("v::read_k")
+            generate_pod!("v::m::K")
+        },
+        None,
+        Some(Box::new(CppMatcher::new(
+            &[
+                "namespace { typedef struct G G_autocxx_unshadowed; }",
+                "namespace w { namespace { namespace { typedef struct H H_autocxx_unshadowed; } } }",
+                "namespace v { namespace { namespace m { typedef struct K K_autocxx_unshadowed; } } }",
+            ],
+            &[],
+        ))),
+        None,
     );
 }
 
