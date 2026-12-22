@@ -151,6 +151,41 @@ impl InstIndex {
         }
     }
 
+    /// The concrete type `spelling` names.
+    #[must_use]
+    pub fn made_for_spelling(&self, spelling: &str) -> Option<&QualifiedName> {
+        self.by_spelling.get(spelling)
+    }
+
+    /// The concrete type of each spelling, in the order the spellings were
+    /// met: a type once per spelling of it.
+    pub fn spelled_types(&self) -> impl Iterator<Item = &QualifiedName> {
+        self.by_spelling.values()
+    }
+
+    /// What an earlier phase made `made` from.
+    #[must_use]
+    pub fn written_definition(&self, made: &QualifiedName) -> Option<&Type> {
+        self.rows
+            .get(made)
+            .and_then(|row| row.written_definition.as_ref())
+    }
+
+    /// The template `made` is a completed specialization of.
+    #[must_use]
+    pub fn canonical(&self, made: &QualifiedName) -> Option<&CanonicalTemplate> {
+        self.rows.get(made).and_then(|row| row.canonical.as_ref())
+    }
+
+    /// The argument nothing in this header defines which `made` holds by
+    /// value.
+    #[must_use]
+    pub fn incomplete_argument(&self, made: &QualifiedName) -> Option<&QualifiedName> {
+        self.rows
+            .get(made)
+            .and_then(|row| row.incomplete_argument.as_ref())
+    }
+
     /// The `std::pair` first made for `identity`.
     #[must_use]
     pub fn pair_made_for(&self, identity: &str) -> Option<&QualifiedName> {
@@ -307,6 +342,30 @@ mod tests {
             index.by_spelling.get("Foo<signed int>"),
             Some(&name("Foo_int"))
         );
+    }
+
+    #[test]
+    fn a_type_is_listed_once_per_spelling_with_its_facts() {
+        let mut index = InstIndex::default();
+        let map = name("Map_int");
+        let other = name("Other");
+        index.bind_spelling("std::map<int, int>", &map);
+        index.bind_spelling("Other<int>", &other);
+        index.bind_spelling("std::map<signed int, int>", &map);
+        index.set_canonical(&map, CanonicalTemplate::Map(MapContainer::Ordered));
+        index.set_incomplete_argument(&other, name("Incomplete"));
+        assert_eq!(
+            index.spelled_types().collect::<Vec<_>>(),
+            [&map, &other, &map]
+        );
+        assert_eq!(index.made_for_spelling("Other<int>"), Some(&other));
+        assert_eq!(
+            index.canonical(&map),
+            Some(&CanonicalTemplate::Map(MapContainer::Ordered))
+        );
+        assert_eq!(index.canonical(&other), None);
+        assert_eq!(index.incomplete_argument(&other), Some(&name("Incomplete")));
+        assert_eq!(index.written_definition(&map), None);
     }
 
     #[test]

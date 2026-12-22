@@ -606,8 +606,8 @@ impl<'a> TypeConverter<'a> {
         me.classes_we_may_not_destroy =
             me.find_classes_we_may_not_destroy(apis, parse_callback_results);
         let pairs: Vec<(QualifiedName, Type)> = me
-            .concrete_definitions
-            .iter()
+            .instantiations
+            .written_definitions()
             .map(|(name, definition)| (name.clone(), definition.clone()))
             .collect();
         for (name, definition) in pairs {
@@ -878,7 +878,7 @@ impl<'a> TypeConverter<'a> {
         if !outermost && self.forward_declarations.contains_key(&qn) {
             return Some(qn);
         }
-        if let Some(argument) = self.instantiations_on_incomplete_types.get(&qn) {
+        if let Some(argument) = self.instantiations.incomplete_argument(&qn) {
             return Some(argument.clone());
         }
         if let Some(member) = found.get(&qn) {
@@ -909,7 +909,7 @@ impl<'a> TypeConverter<'a> {
         }
         // A concrete instantiation's name carries none of its arguments, so
         // read what it was built from.
-        if let Some(definition) = self.concrete_definitions.get(&qn) {
+        if let Some(definition) = self.instantiations.written_definition(&qn) {
             if let Some(argument) = self.destruction_blocked_by(definition, found, seen, outermost)
             {
                 return Some(argument);
@@ -1835,14 +1835,14 @@ impl<'a> TypeConverter<'a> {
 
     /// Whether `name` is a concrete type made for a completed specialization.
     pub(crate) fn is_canonical_specialization(&self, name: &QualifiedName) -> bool {
-        self.canonical_specializations.contains_key(name)
+        self.instantiations.canonical(name).is_some()
     }
 
     /// Whether `name` is a concrete type made for a completed specialization
     /// of a template other than a map's.
     pub(crate) fn is_completed_instantiation(&self, name: &QualifiedName) -> bool {
         matches!(
-            self.canonical_specializations.get(name),
+            self.instantiations.canonical(name),
             Some(CanonicalTemplate::Other(_))
         )
     }
@@ -1850,8 +1850,8 @@ impl<'a> TypeConverter<'a> {
     fn specialization(&self, ty: &Type) -> Option<CanonicalTemplate> {
         match ty {
             Type::Path(typ) => self
-                .canonical_specializations
-                .get(&QualifiedName::from_type_path(typ))
+                .instantiations
+                .canonical(&QualifiedName::from_type_path(typ))
                 .cloned(),
             _ => None,
         }
@@ -2961,8 +2961,8 @@ impl<'a> TypeConverter<'a> {
             self.concrete_names.is_chosen(name)
                 || self.root_items.contains(name)
                 || self
-                    .concrete_templates
-                    .values()
+                    .instantiations
+                    .spelled_types()
                     .any(|n| n.get_final_item() == name)
         };
         if !taken(&synthetic_ident) {
@@ -2997,7 +2997,7 @@ impl<'a> TypeConverter<'a> {
         signature: FunctionValueCpp,
         directive_name: Option<&QualifiedName>,
     ) -> (QualifiedName, Option<UnanalyzedApi>) {
-        if let Some(made) = self.concrete_templates.get(&cpp_definition) {
+        if let Some(made) = self.instantiations.made_for_spelling(&cpp_definition) {
             return (made.clone(), None);
         }
         if let Some(name) = directive_name {
@@ -3167,18 +3167,21 @@ impl<'a> TypeConverter<'a> {
         // The counter numbers clashing names among the concrete types which
         // existed before completed specializations did, as it always has.
         let count = self
-            .concrete_templates
-            .values()
-            .filter(|name| !self.canonical_specializations.contains_key(*name))
+            .instantiations
+            .spelled_types()
+            .filter(|name| self.instantiations.canonical(name).is_none())
             .count();
         // We just use this as a hash key, essentially.
         let cpp_definition = self
             .original_name_map
             .spell_type(rs_definition, Render::Written)?;
-        let e = self.concrete_templates.get(&cpp_definition);
-        if let Some(tn) = e {
-            self.instantiations.find_definition(tn, rs_definition);
-            Ok((tn.clone(), None))
+        if let Some(tn) = self
+            .instantiations
+            .made_for_spelling(&cpp_definition)
+            .cloned()
+        {
+            self.instantiations.find_definition(&tn, rs_definition);
+            Ok((tn, None))
         } else {
             // Another block's type, which this one declares and makes
             // nothing of.
@@ -3195,8 +3198,8 @@ impl<'a> TypeConverter<'a> {
             // already, in this phase or an earlier one.
             if let Some((name, identity)) = &directive_name {
                 let made = self
-                    .concrete_templates
-                    .values()
+                    .instantiations
+                    .spelled_types()
                     .find(|made| made.get_namespace().is_empty() && made.get_final_item() == name)
                     .cloned();
                 if let Some(made) = made {
@@ -3487,7 +3490,7 @@ impl<'a> TypeConverter<'a> {
         if !names_a_marked_specialization(typ) && self.forward_declarations.contains_key(&qn) {
             return Some(qn);
         }
-        if let Some(argument) = self.instantiations_on_incomplete_types.get(&qn) {
+        if let Some(argument) = self.instantiations.incomplete_argument(&qn) {
             return Some(argument.clone());
         }
         // `seen` gates only this, the one step which leaves the type in hand
@@ -3765,7 +3768,7 @@ impl<'a> TypeConverter<'a> {
         &self,
         qn: &QualifiedName,
     ) -> Option<ConvertErrorFromCpp> {
-        self.instantiations_on_incomplete_types.get(qn).map(|arg| {
+        self.instantiations.incomplete_argument(qn).map(|arg| {
             ConvertErrorFromCpp::InstantiationOnIncompleteType {
                 instantiation: qn.clone(),
                 argument: arg.clone(),
