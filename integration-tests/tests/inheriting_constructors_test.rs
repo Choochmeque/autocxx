@@ -8,6 +8,7 @@
 
 //! The constructors `using Base::Base;` gives a class.
 
+use crate::builder_modifiers::make_cpp17_adder;
 use crate::code_checkers::{make_checks, make_string_absence_finder, make_string_finder};
 use autocxx_integration_tests::{directives_from_lists, run_test, run_test_ex};
 use indoc::indoc;
@@ -72,6 +73,10 @@ fn test_inheriting_constructors_binds_each_but_default_copy_and_move() {
 /// would inherit, and two bases inheriting one taking as many arguments may
 /// make a call ambiguous; the rest are inherited. One C++ inherits as deleted
 /// counts all the same.
+///
+/// Two using-declarations inheriting constructors of one signature are
+/// well-formed from C++17 (P0136R1): clang and GCC apply that to C++14 as well,
+/// MSVC keeps C++14's rule and rejects the class, so this compiles as C++17.
 #[test]
 fn test_inheriting_constructors_leaves_out_hidden_and_ambiguous_ones() {
     let hdr = format!(
@@ -118,7 +123,7 @@ fn test_inheriting_constructors_leaves_out_hidden_and_ambiguous_ones() {
             assert_eq!(ffi::ic_Two::new1(5, true).within_unique_ptr().sum(), 105);
         },
         directives_from_lists(&["ic_Hide", "ic_Two", "ic_Mix"], &[], None),
-        None,
+        make_cpp17_adder(),
         Some(make_checks(vec![
             make_string_finder(vec![
                 "fn ic_R (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
@@ -407,6 +412,9 @@ fn test_inheriting_constructors_in_namespaces_nested_classes_and_from_templates(
 /// defaulted one or with a parameter spelled through an alias, a deleted or
 /// private constructor another using-declaration inherits, and one which
 /// copies the class.
+///
+/// C++17, for the reason [`test_inheriting_constructors_leaves_out_hidden_and_ambiguous_ones`]
+/// gives.
 #[test]
 fn test_inheriting_constructors_leaves_out_what_construction_may_not_pick() {
     let hdr = indoc! {"
@@ -478,7 +486,7 @@ fn test_inheriting_constructors_leaves_out_what_construction_may_not_pick() {
             &[],
             None,
         ),
-        None,
+        make_cpp17_adder(),
         Some(make_checks(vec![
             make_string_finder(vec![
                 "fn ic_AliasB (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
@@ -585,6 +593,9 @@ fn test_inheriting_constructors_beside_a_virtual_base_or_unbound_constructors() 
 /// one the class declares accepts arguments as any other. Candidates a base
 /// inherited in turn count, deleted ones and templates included, and a
 /// parameter naming the class through an alias copies it.
+///
+/// C++17, for the reason [`test_inheriting_constructors_leaves_out_hidden_and_ambiguous_ones`]
+/// gives.
 #[test]
 fn test_inheriting_constructors_count_defaulted_inherited_and_aliased_candidates() {
     let hdr = indoc! {"
@@ -647,7 +658,7 @@ fn test_inheriting_constructors_count_defaulted_inherited_and_aliased_candidates
             assert_eq!(ffi::ic_DB::new1(7).within_unique_ptr().get(), 7);
         },
         directives_from_lists(&["ic_DB", "ic_DD", "ic_D2", "ic_DT", "ic_AD"], &[], None),
-        None,
+        make_cpp17_adder(),
         Some(make_checks(vec![
             make_string_finder(vec![
                 "fn ic_B2 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
