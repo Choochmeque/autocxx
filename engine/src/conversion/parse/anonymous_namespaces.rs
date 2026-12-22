@@ -27,9 +27,12 @@ use syn::{
     Visibility,
 };
 
+use itertools::Itertools;
+
 use crate::{
+    conversion::ConvertErrorFromCpp,
     parse_callbacks::ParseCallbackResults,
-    types::{AnonymousNamespaces, Namespace},
+    types::{make_ident, AnonymousNamespaces, Namespace, QualifiedName},
 };
 
 /// Carries a constant's C++ name across the hoist; never left in the output.
@@ -51,12 +54,20 @@ impl ConstantCppNames {
     }
 }
 
+/// What the hoist found.
+#[derive(Default)]
+pub struct Hoisted {
+    pub constant_cpp_names: ConstantCppNames,
+    /// What it left out, each with its reason.
+    pub unbound: Vec<Unbound>,
+}
+
 /// Hoists the items of every anonymous namespace module in `bindgen_mod`
 /// into its enclosing module.
 pub fn hoist_anonymous_namespaces(
     bindgen_mod: &mut ItemMod,
     results: &ParseCallbackResults,
-) -> ConstantCppNames {
+) -> Hoisted {
     hoist_with(bindgen_mod, results.anonymous_namespaces(), &|ns, ident| {
         results
             .constant_cpp_names(ns, ident)
@@ -74,21 +85,26 @@ fn hoist_with(
     bindgen_mod: &mut ItemMod,
     anonymous: &AnonymousNamespaces,
     reported: &ReportedConstants<'_>,
-) -> ConstantCppNames {
-    let mut names = ConstantCppNames::default();
+) -> Hoisted {
+    let mut hoisted = Hoisted::default();
     let Some((_, items)) = &mut bindgen_mod.content else {
-        return names;
+        return hoisted;
     };
     for root in items.iter_mut().filter_map(as_mod_items) {
         tag_constants(root, &Namespace::new(), reported);
-        let mut hidden = HashSet::new();
-        hide_clashes(root, &Namespace::new(), anonymous, &mut hidden);
-        drop_naming_hidden(root, &Namespace::new(), &mut hidden);
+        let mut hiding = Hiding {
+            anonymous,
+            hidden: HashSet::new(),
+            unbound: Vec::new(),
+        };
+        hiding.hide_clashes(root, &Namespace::new());
+        hiding.drop_naming_hidden(root);
+        hoisted.unbound.extend(hiding.unbound);
         hoist(root, &Namespace::new(), anonymous);
         RootPaths { anonymous }.visit_items(root);
-        take_constant_tags(root, &Namespace::new(), &mut names);
+        take_constant_tags(root, &Namespace::new(), &mut hoisted.constant_cpp_names);
     }
-    names
+    hoisted
 }
 
 fn as_mod_items(item: &mut Item) -> Option<&mut Vec<Item>> {
@@ -253,122 +269,320 @@ impl Declared {
         }
     }
 
-    /// Whether what `source` declares as `key` is hidden: the scope declares
-    /// it too, or so does another anonymous namespace.
-    fn hides(&self, key: &(Class, String), source: &Source) -> bool {
-        source.is_some() && self.0.get(key).is_some_and(|sources| sources.len() > 1)
+    /// The anonymous namespace modules which declare `key`.
+    fn anonymous_sources(&self, key: &(Class, String)) -> Vec<&Namespace> {
+        self.0
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter_map(Option::as_ref)
+            .collect()
+    }
+
+    /// Whether the scope itself declares `key`.
+    fn declared_by_scope(&self, key: &(Class, String)) -> bool {
+        self.0
+            .get(key)
+            .is_some_and(|sources| sources.contains(&None))
     }
 }
 
-/// Drops from each anonymous namespace module what the scope it is hoisted
-/// into, or another one hoisted there, also declares. Records the bindgen
-/// path of each type and module dropped.
-fn hide_clashes(
-    items: &mut [Item],
-    ns: &Namespace,
-    anonymous: &AnonymousNamespaces,
-    hidden: &mut HashSet<Namespace>,
-) {
-    let mut declared = Declared::default();
-    declared.collect(items, ns, &None, anonymous);
-    drop_declared(items, ns, anonymous, &declared, hidden);
+/// An item the hoist leaves out, by the name it would have had, and why.
+pub struct Unbound {
+    pub name: QualifiedName,
+    pub why: ConvertErrorFromCpp,
 }
 
-fn drop_declared(
-    items: &mut [Item],
-    ns: &Namespace,
-    anonymous: &AnonymousNamespaces,
-    declared: &Declared,
-    hidden: &mut HashSet<Namespace>,
-) {
-    for item in items.iter_mut() {
-        let Item::Mod(module) = item else {
-            continue;
-        };
-        let inner = ns.push(module.ident.to_string());
-        let Some((_, inner_items)) = &mut module.content else {
-            continue;
-        };
-        if anonymous.is(&inner) {
-            let source = Some(inner.clone());
-            retain_undeclared(inner_items, &inner, &source, declared, hidden);
-            drop_declared(inner_items, &inner, anonymous, declared, hidden);
-        } else {
-            hide_clashes(inner_items, &inner, anonymous, hidden);
+/// What the hoist leaves out, and why.
+struct Hiding<'a> {
+    anonymous: &'a AnonymousNamespaces,
+    /// The bindgen paths of the types and modules left out.
+    hidden: HashSet<Namespace>,
+    unbound: Vec<Unbound>,
+}
+
+impl Hiding<'_> {
+    /// `ns` without its anonymous namespaces: the scope C++ finds it by.
+    fn flattened(&self, ns: &Namespace) -> Namespace {
+        let mut bindgen_path = Namespace::new();
+        let mut flattened = Namespace::new();
+        for segment in ns.iter() {
+            bindgen_path = bindgen_path.push(segment.to_string());
+            if !self.anonymous.is(&bindgen_path) {
+                flattened = flattened.push(segment.to_string());
+            }
         }
+        flattened
     }
-}
 
-fn retain_undeclared(
-    items: &mut Vec<Item>,
-    ns: &Namespace,
-    source: &Source,
-    declared: &Declared,
-    hidden: &mut HashSet<Namespace>,
-) {
-    items.retain_mut(|item| {
-        if let Item::ForeignMod(foreign) = item {
-            foreign.items.retain(|foreign_item| {
-                foreign_key(foreign_item)
-                    .is_none_or(|key| !declared.hides(&(Class::Value, key), source))
+    /// How clang writes `name` declared in the bindgen module `ns`.
+    fn display(&self, ns: &Namespace, name: &str) -> String {
+        let mut bindgen_path = Namespace::new();
+        let mut segments = Vec::new();
+        for segment in ns.iter() {
+            bindgen_path = bindgen_path.push(segment.to_string());
+            segments.push(if self.anonymous.is(&bindgen_path) {
+                "(anonymous namespace)".to_string()
+            } else {
+                segment.to_string()
             });
-            return true;
         }
-        let dropped = keys(item).iter().any(|key| declared.hides(key, source));
-        if dropped {
+        segments.push(name.to_string());
+        segments.join("::")
+    }
+
+    fn leave_out(&mut self, ns: &Namespace, name: &str, why: ConvertErrorFromCpp) {
+        self.unbound.push(Unbound {
+            name: QualifiedName::new(&self.flattened(ns), make_ident(name)),
+            why,
+        });
+    }
+
+    /// The declarations anonymous namespaces hoisted into `ns` make of `key`.
+    fn anonymous_declarations(&self, declared: &Declared, key: &(Class, String)) -> String {
+        declared
+            .anonymous_sources(key)
+            .into_iter()
+            .map(|source| format!("`{}`", self.display(source, &key.1)))
+            .join(", ")
+    }
+
+    /// Settles every clash in the scope `ns` and in the scopes inside it.
+    fn hide_clashes(&mut self, items: &mut Vec<Item>, ns: &Namespace) {
+        let mut declared = Declared::default();
+        declared.collect(items, ns, &None, self.anonymous);
+        if ns.is_empty() {
+            self.drop_global(items, &declared);
+        }
+        self.note_winners(items, ns, &declared);
+        self.drop_declared(items, ns, ns, &declared);
+    }
+
+    /// Drops what the global scope declares under a name an anonymous
+    /// namespace also declares, other than a constant: the C++ autocxx
+    /// generates writes a global name unqualified, which finds both.
+    fn drop_global(&mut self, items: &mut Vec<Item>, declared: &Declared) {
+        let global = Namespace::new();
+        let mut left_out = Vec::new();
+        items.retain_mut(|item| {
+            if matches!(item, Item::Const(_)) {
+                return true;
+            }
+            if let Item::ForeignMod(foreign) = item {
+                foreign.items.retain(|foreign_item| {
+                    let Some(key) = foreign_key(foreign_item) else {
+                        return true;
+                    };
+                    let key = (Class::Value, key);
+                    let clashes = !declared.anonymous_sources(&key).is_empty();
+                    if clashes {
+                        left_out.push(key);
+                    }
+                    !clashes
+                });
+                return true;
+            }
+            let Some(key) = keys(item)
+                .into_iter()
+                .find(|key| !declared.anonymous_sources(key).is_empty())
+            else {
+                return true;
+            };
             if let Some(name) = type_key(item) {
-                hidden.insert(ns.push(name));
+                self.hidden.insert(global.push(name));
+            }
+            left_out.push(key);
+            false
+        });
+        for key in left_out {
+            let declarations = self.anonymous_declarations(declared, &key);
+            self.leave_out(
+                &global,
+                &key.1,
+                ConvertErrorFromCpp::AlsoDeclaredInAnonymousNamespace(declarations),
+            );
+        }
+    }
+
+    /// Notes on each declaration of the scope what it hides.
+    fn note_winners(&self, items: &mut [Item], ns: &Namespace, declared: &Declared) {
+        let note = |key: &(Class, String)| -> Option<Attribute> {
+            let declarations = self.anonymous_declarations(declared, key);
+            (!declarations.is_empty()).then(|| {
+                let text = format!(
+                    " An anonymous namespace of this scope declares the same name, {declarations}, which this declaration hides from C++ and which is not bound."
+                );
+                parse_quote!(#[doc = #text])
+            })
+        };
+        for item in items {
+            match item {
+                Item::ForeignMod(foreign) => {
+                    for foreign_item in &mut foreign.items {
+                        let Some(note) =
+                            foreign_key(foreign_item).and_then(|key| note(&(Class::Value, key)))
+                        else {
+                            continue;
+                        };
+                        match foreign_item {
+                            ForeignItem::Fn(function) => function.attrs.push(note),
+                            ForeignItem::Static(variable) => variable.attrs.push(note),
+                            _ => {}
+                        }
+                    }
+                }
+                Item::Mod(module) if self.anonymous.is(&ns.push(module.ident.to_string())) => {}
+                item => {
+                    let notes: Vec<Attribute> = keys(item).iter().filter_map(note).collect();
+                    if let Some(attrs) = attrs_mut(item) {
+                        attrs.extend(notes);
+                    }
+                }
             }
         }
-        !dropped
-    });
-}
+    }
 
-/// Drops everything which names a dropped type or anything in a dropped
-/// module, until nothing more is dropped: after the hoist the name would
-/// find the enclosing scope's declaration instead.
-fn drop_naming_hidden(root: &mut Vec<Item>, ns: &Namespace, hidden: &mut HashSet<Namespace>) {
-    loop {
-        let before = hidden.len();
-        drop_naming(root, ns, hidden);
-        if hidden.len() == before {
-            return;
+    fn drop_declared(
+        &mut self,
+        items: &mut [Item],
+        ns: &Namespace,
+        scope: &Namespace,
+        declared: &Declared,
+    ) {
+        for item in items.iter_mut() {
+            let Item::Mod(module) = item else {
+                continue;
+            };
+            let inner = ns.push(module.ident.to_string());
+            let Some((_, inner_items)) = &mut module.content else {
+                continue;
+            };
+            if self.anonymous.is(&inner) {
+                self.retain_undeclared(inner_items, &inner, scope, declared);
+                self.drop_declared(inner_items, &inner, scope, declared);
+            } else {
+                self.hide_clashes(inner_items, &inner);
+            }
         }
+    }
+
+    /// Drops from the anonymous namespace module `ns` what another
+    /// declaration hoisted into `scope` also declares.
+    fn retain_undeclared(
+        &mut self,
+        items: &mut Vec<Item>,
+        ns: &Namespace,
+        scope: &Namespace,
+        declared: &Declared,
+    ) {
+        let mut ambiguous = Vec::new();
+        let clashes =
+            |key: &(Class, String)| declared.0.get(key).is_some_and(|sources| sources.len() > 1);
+        items.retain_mut(|item| {
+            if let Item::ForeignMod(foreign) = item {
+                foreign.items.retain(|foreign_item| {
+                    let Some(key) = foreign_key(foreign_item) else {
+                        return true;
+                    };
+                    let key = (Class::Value, key);
+                    let clash = clashes(&key);
+                    if clash && !declared.declared_by_scope(&key) {
+                        ambiguous.push(key);
+                    }
+                    !clash
+                });
+                return true;
+            }
+            let Some(key) = keys(item).into_iter().find(|key| clashes(key)) else {
+                return true;
+            };
+            if let Some(name) = type_key(item) {
+                self.hidden.insert(ns.push(name));
+            }
+            if !declared.declared_by_scope(&key) {
+                ambiguous.push(key);
+            }
+            false
+        });
+        for key in ambiguous {
+            let declarations = self.anonymous_declarations(declared, &key);
+            self.leave_out(
+                scope,
+                &key.1,
+                ConvertErrorFromCpp::DeclaredInSeveralAnonymousNamespaces(declarations),
+            );
+        }
+    }
+
+    /// Drops everything which names a dropped type or anything in a dropped
+    /// module, until nothing more is dropped: after the hoist the name would
+    /// find another declaration instead.
+    fn drop_naming_hidden(&mut self, root: &mut Vec<Item>) {
+        loop {
+            let before = self.hidden.len();
+            self.drop_naming(root, &Namespace::new());
+            if self.hidden.len() == before {
+                return;
+            }
+        }
+    }
+
+    fn drop_naming(&mut self, items: &mut Vec<Item>, ns: &Namespace) {
+        let mut newly = Vec::new();
+        let mut left_out = Vec::new();
+        items.retain_mut(|item| {
+            if let Item::Mod(module) = item {
+                let inner = ns.push(module.ident.to_string());
+                if let Some((_, inner_items)) = &mut module.content {
+                    self.drop_naming(inner_items, &inner);
+                }
+                return true;
+            }
+            if let Item::ForeignMod(foreign) = item {
+                foreign.items.retain_mut(|foreign_item| {
+                    let named = Mentions::of(ns, &self.hidden).in_foreign_item(foreign_item);
+                    if let (Some(named), Some(key)) = (&named, foreign_key(foreign_item)) {
+                        left_out.push((key, named.clone()));
+                    }
+                    named.is_none()
+                });
+                return true;
+            }
+            let Some(named) = Mentions::of(ns, &self.hidden).in_item(item) else {
+                return true;
+            };
+            if let Some(name) = type_key(item) {
+                newly.push(ns.push(name.clone()));
+                left_out.push((name, named));
+            }
+            false
+        });
+        for (name, named) in left_out {
+            let display = self.display(&named.parent(), named.last());
+            self.leave_out(ns, &name, ConvertErrorFromCpp::NamesUnboundItem(display));
+        }
+        self.hidden.extend(newly);
     }
 }
 
-fn drop_naming(items: &mut Vec<Item>, ns: &Namespace, hidden: &mut HashSet<Namespace>) {
-    let mut newly = Vec::new();
-    items.retain_mut(|item| {
-        if let Item::Mod(module) = item {
-            let inner = ns.push(module.ident.to_string());
-            if let Some((_, inner_items)) = &mut module.content {
-                drop_naming(inner_items, &inner, hidden);
-            }
-            return true;
-        }
-        if let Item::ForeignMod(foreign) = item {
-            foreign
-                .items
-                .retain_mut(|foreign_item| !Mentions::of(ns, hidden).in_foreign_item(foreign_item));
-            return true;
-        }
-        let dropped = Mentions::of(ns, hidden).in_item(item);
-        if dropped {
-            if let Some(name) = type_key(item) {
-                newly.push(ns.push(name));
-            }
-        }
-        !dropped
-    });
-    hidden.extend(newly);
+fn attrs_mut(item: &mut Item) -> Option<&mut Vec<Attribute>> {
+    match item {
+        Item::Struct(item) => Some(&mut item.attrs),
+        Item::Enum(item) => Some(&mut item.attrs),
+        Item::Union(item) => Some(&mut item.attrs),
+        Item::Type(item) => Some(&mut item.attrs),
+        Item::Trait(item) => Some(&mut item.attrs),
+        Item::Mod(item) => Some(&mut item.attrs),
+        Item::Const(item) => Some(&mut item.attrs),
+        _ => None,
+    }
 }
 
 /// Finds a path, written in the module `ns`, to anything `hidden` holds.
 struct Mentions<'a> {
     ns: &'a Namespace,
     hidden: &'a HashSet<Namespace>,
-    found: bool,
+    found: Option<Namespace>,
 }
 
 impl<'a> Mentions<'a> {
@@ -376,16 +590,17 @@ impl<'a> Mentions<'a> {
         Self {
             ns,
             hidden,
-            found: false,
+            found: None,
         }
     }
 
-    fn in_item(mut self, item: &mut Item) -> bool {
+    /// The left-out item `item` names, if it names one.
+    fn in_item(mut self, item: &mut Item) -> Option<Namespace> {
         self.visit_item_mut(item);
         self.found
     }
 
-    fn in_foreign_item(mut self, item: &mut ForeignItem) -> bool {
+    fn in_foreign_item(mut self, item: &mut ForeignItem) -> Option<Namespace> {
         self.visit_foreign_item_mut(item);
         self.found
     }
@@ -411,8 +626,14 @@ impl<'a> Mentions<'a> {
 
 impl Mentions<'_> {
     fn note(&mut self, segments: &[String], leading_colon: bool) {
-        if let Some(named) = self.resolve(segments, leading_colon) {
-            self.found |= self.hidden.iter().any(|hidden| named.starts_with(hidden));
+        if self.found.is_none() {
+            if let Some(named) = self.resolve(segments, leading_colon) {
+                self.found = self
+                    .hidden
+                    .iter()
+                    .find(|hidden| named.starts_with(hidden))
+                    .cloned();
+            }
         }
     }
 
@@ -692,7 +913,7 @@ mod tests {
     use quote::ToTokens;
     use syn::{parse_quote, ItemMod};
 
-    use super::{hoist_with, ConstantCppNames};
+    use super::{hoist_with, Hoisted};
     use crate::types::{AnonymousNamespaces, Namespace};
 
     /// `bindgen` hoisted with the anonymous namespace modules `anonymous`
@@ -701,17 +922,34 @@ mod tests {
         mut bindgen: ItemMod,
         anonymous: &[&str],
         reported: &[(&str, &str, &[&str])],
-    ) -> (String, ConstantCppNames) {
+    ) -> (String, Hoisted) {
         let anonymous =
             AnonymousNamespaces::new(anonymous.iter().map(|ns| Namespace::from_user_input(ns)));
-        let names = hoist_with(&mut bindgen, &anonymous, &|ns, ident| {
+        let hoisted = hoist_with(&mut bindgen, &anonymous, &|ns, ident| {
             reported
                 .iter()
                 .filter(|(module, name, _)| ns.to_cpp_path() == *module && ident == *name)
                 .flat_map(|(_, _, cpp_names)| cpp_names.iter().map(ToString::to_string))
                 .collect()
         });
-        (bindgen.into_token_stream().to_string(), names)
+        (bindgen.into_token_stream().to_string(), hoisted)
+    }
+
+    /// Each name left out, with the start of its reason.
+    fn left_out(hoisted: &Hoisted) -> Vec<(String, String)> {
+        hoisted
+            .unbound
+            .iter()
+            .map(|unbound| {
+                let why = unbound.why.to_string();
+                (
+                    unbound.name.to_cpp_name(),
+                    why.split_once(':')
+                        .map_or(why.as_str(), |(head, _)| head)
+                        .to_string(),
+                )
+            })
+            .collect()
     }
 
     fn tokens(module: &ItemMod) -> String {
@@ -799,52 +1037,107 @@ mod tests {
 
     #[test]
     fn what_the_enclosing_scope_also_declares_is_dropped_with_what_names_it() {
-        let (hoisted, _) = hoisted(
+        let (hoisted, left) = hoisted(
+            parse_quote! {
+                mod bindgen {
+                    pub mod root {
+                        pub mod outer {
+                            pub mod _bindgen_mod_id_1 {
+                                pub struct A { pub x: i32 }
+                                impl Default for A { fn default() -> Self { unimplemented!() } }
+                                pub struct Holder { pub a: root::outer::_bindgen_mod_id_1::A }
+                                pub struct Kept;
+                                unsafe extern "C" {
+                                    pub fn f_bindgen_original();
+                                    pub fn take_bindgen_original(a: *const root::outer::_bindgen_mod_id_1::A);
+                                    pub fn g_bindgen_original();
+                                }
+                            }
+                            pub struct A { pub y: i32 }
+                            unsafe extern "C" {
+                                pub fn f_bindgen_original1(x: i32);
+                            }
+                        }
+                    }
+                }
+            },
+            &["outer::_bindgen_mod_id_1"],
+            &[],
+        );
+        let type_note = " An anonymous namespace of this scope declares the same name, `outer::(anonymous namespace)::A`, which this declaration hides from C++ and which is not bound.";
+        let function_note = " An anonymous namespace of this scope declares the same name, `outer::(anonymous namespace)::f`, which this declaration hides from C++ and which is not bound.";
+        let expected: ItemMod = parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    pub mod outer {
+                        pub struct Kept;
+                        unsafe extern "C" {
+                            pub fn g_bindgen_original();
+                        }
+                        #[doc = #type_note]
+                        pub struct A { pub y: i32 }
+                        unsafe extern "C" {
+                            #[doc = #function_note]
+                            pub fn f_bindgen_original1(x: i32);
+                        }
+                    }
+                }
+            }
+        };
+        assert_eq!(hoisted, tokens(&expected));
+        assert_eq!(
+            left_out(&left),
+            [
+                ("outer::Holder".to_string(), "This names outer".to_string()),
+                ("outer::take".to_string(), "This names outer".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_global_name_an_anonymous_namespace_declares_is_dropped_from_both() {
+        let (hoisted, left) = hoisted(
             parse_quote! {
                 mod bindgen {
                     pub mod root {
                         pub mod _bindgen_mod_id_1 {
                             pub struct A { pub x: i32 }
-                            impl Default for A { fn default() -> Self { unimplemented!() } }
-                            pub struct Holder { pub a: root::_bindgen_mod_id_1::A }
-                            pub struct Outer { pub h: root::_bindgen_mod_id_1::Holder }
-                            pub struct Kept;
-                            unsafe extern "C" {
-                                pub fn f_bindgen_original();
-                                pub fn take_bindgen_original(a: *const root::_bindgen_mod_id_1::A);
-                                pub fn g_bindgen_original();
-                            }
+                            pub const LIMIT: i32 = 1;
                         }
                         pub struct A { pub y: i32 }
-                        unsafe extern "C" {
-                            pub fn f_bindgen_original1(x: i32);
-                        }
+                        pub struct User { pub a: root::A }
+                        pub const LIMIT: i32 = 2;
                     }
                 }
             },
             &["_bindgen_mod_id_1"],
             &[],
         );
+        let note = " An anonymous namespace of this scope declares the same name, `(anonymous namespace)::LIMIT`, which this declaration hides from C++ and which is not bound.";
         let expected: ItemMod = parse_quote! {
             mod bindgen {
                 pub mod root {
-                    pub struct Kept;
-                    unsafe extern "C" {
-                        pub fn g_bindgen_original();
-                    }
-                    pub struct A { pub y: i32 }
-                    unsafe extern "C" {
-                        pub fn f_bindgen_original1(x: i32);
-                    }
+                    #[doc = #note]
+                    pub const LIMIT: i32 = 2;
                 }
             }
         };
         assert_eq!(hoisted, tokens(&expected));
+        assert_eq!(
+            left_out(&left),
+            [
+                (
+                    "A".to_string(),
+                    "This is declared at global scope, and an anonymous namespace declares the same name".to_string()
+                ),
+                ("User".to_string(), "This names A, which is not bound because another declaration of its scope has its name. See the note on that name.".to_string()),
+            ]
+        );
     }
 
     #[test]
     fn a_name_two_anonymous_namespaces_declare_is_dropped_from_both() {
-        let (hoisted, _) = hoisted(
+        let (hoisted, left) = hoisted(
             parse_quote! {
                 mod bindgen {
                     pub mod root {
@@ -871,11 +1164,23 @@ mod tests {
             }
         };
         assert_eq!(hoisted, tokens(&expected));
+        let several =
+            "Anonymous namespaces hoisted into this scope declare this name more than once"
+                .to_string();
+        assert_eq!(
+            left_out(&left),
+            [
+                ("LIMIT".to_string(), several.clone()),
+                ("inner".to_string(), several.clone()),
+                ("LIMIT".to_string(), several.clone()),
+                ("inner".to_string(), several),
+            ]
+        );
     }
 
     #[test]
     fn constants_keep_their_cpp_names_in_the_order_of_the_hoisted_items() {
-        let (hoisted, names) = hoisted(
+        let (hoisted, left) = hoisted(
             parse_quote! {
                 mod bindgen {
                     pub mod root {
@@ -896,16 +1201,19 @@ mod tests {
                 ("", "type_", &["type_"]),
             ],
         );
+        let note = " An anonymous namespace of this scope declares the same name, `(anonymous namespace)::LIMIT`, which this declaration hides from C++ and which is not bound.";
         let expected: ItemMod = parse_quote! {
             mod bindgen {
                 pub mod root {
                     pub const type_: i32 = 5;
+                    #[doc = #note]
                     pub const LIMIT: i32 = 2;
                     pub const type_: i32 = 6;
                 }
             }
         };
         assert_eq!(hoisted, tokens(&expected));
+        let names = &left.constant_cpp_names;
         let root = Namespace::new();
         assert_eq!(names.get(&root, "type_", 0), Some("type"));
         assert_eq!(names.get(&root, "type_", 1), Some("type_"));

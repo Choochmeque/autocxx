@@ -8,7 +8,9 @@
 
 //! What a header declares in an anonymous namespace.
 
-use crate::code_checkers::{make_error_finder, make_string_finder};
+use crate::code_checkers::{
+    make_checks, make_error_finder, make_string_absence_finder, make_string_finder,
+};
 use autocxx_integration_tests::{run_test, run_test_ex, run_test_expect_fail_with_errors_ex};
 use indoc::indoc;
 use quote::quote;
@@ -479,5 +481,139 @@ fn test_subclass_override_naming_anonymous_namespace_type_is_refused() {
                 }
             }
         }),
+    );
+}
+
+/// Where a named namespace declares a name an anonymous namespace inside it
+/// declares too, C++ finds the named namespace's, and so does Rust. That
+/// declaration carries a note, and what names the hidden one is not bound.
+#[test]
+fn test_name_the_enclosing_namespace_declares_too_is_left_to_it() {
+    let hdr = indoc! {"
+        namespace outer {
+            struct S { int x = 1; };
+            namespace {
+                struct S { int y = 2; };
+                inline int take(const S& s) { return s.y; }
+                constexpr int ONLY_HERE = 3;
+            }
+            inline int read(const outer::S& s) { return s.x; }
+            inline int only_here() { return ONLY_HERE; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::outer::read(&ffi::outer::S::new().within_unique_ptr()), c_int(1));
+            assert_eq!(c_int(ffi::outer::ONLY_HERE), ffi::outer::only_here());
+            assert_eq!(ffi::outer::ONLY_HERE, 3);
+        },
+        quote! {
+            generate_ns!("outer")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "An anonymous namespace of this scope declares the same name, `outer::(anonymous namespace)::S`".to_string(),
+                "This names outer::(anonymous namespace)::S, which is not bound".to_string(),
+            ]),
+            make_error_finder("take"),
+        ])),
+        None,
+    );
+}
+
+/// A global name an anonymous namespace declares too is ambiguous where the
+/// generated C++ writes it, so neither declaration is bound. Constants are
+/// read in Rust alone, so the global one binds with its value.
+#[test]
+fn test_global_name_an_anonymous_namespace_declares_too_is_refused() {
+    let hdr = indoc! {"
+        struct S2 { int x = 1; };
+        namespace { struct S2 { int y = 2; }; }
+        constexpr int C = 1;
+        namespace { constexpr int C = 2; }
+        inline int c() { return ::C; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(c_int(ffi::C), ffi::c());
+            assert_eq!(ffi::C, 1);
+        },
+        quote! {
+            generate_all!()
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "This is declared at global scope, and an anonymous namespace declares the same name: `(anonymous namespace)::S2`".to_string(),
+                "An anonymous namespace of this scope declares the same name, `(anonymous namespace)::C`".to_string(),
+            ]),
+            make_error_finder("S2"),
+        ])),
+        None,
+    );
+}
+
+/// A name two anonymous namespaces hoisted into one scope both declare is
+/// found by neither from that scope, so neither is bound.
+#[test]
+fn test_name_two_anonymous_namespaces_declare_is_refused() {
+    let hdr = indoc! {"
+        inline namespace v { namespace { struct T { int a; }; } }
+        namespace { struct T { int b; }; }
+        inline int other() { return 5; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::other(), c_int(5));
+        },
+        quote! {
+            generate_all!()
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "Anonymous namespaces hoisted into this scope declare this name more than once"
+                    .to_string(),
+            ]),
+            make_error_finder("T"),
+        ])),
+        None,
+    );
+}
+
+/// A namespace inside an anonymous namespace which has the name of one its
+/// scope declares is hidden by that one, as C++ finds it.
+#[test]
+fn test_namespace_an_anonymous_namespace_redeclares_is_left_to_the_scope() {
+    let hdr = indoc! {"
+        namespace a {
+            namespace b { inline int f() { return 1; } }
+            namespace { namespace b { inline int g() { return 2; } } }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::a::b::f(), c_int(1));
+        },
+        quote! {
+            generate_ns!("a")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "An anonymous namespace of this scope declares the same name, `a::(anonymous namespace)::b`".to_string(),
+            ]),
+            make_string_absence_finder(vec!["fn g".to_string()]),
+        ])),
+        None,
     );
 }

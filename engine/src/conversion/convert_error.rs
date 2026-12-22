@@ -513,6 +513,12 @@ pub enum ConvertErrorFromCpp {
     UnsupportedClosureSignature(String),
     #[error("This std::function parameter is passed a Rust closure, which C++ calls through a function autocxx declares for it, and its signature names {0}, which is declared in an anonymous namespace. A function naming such a type has internal linkage, so it has to be defined in each C++ file which calls it, and the Rust closure's is defined in the one cxx generates. {advice}", advice = STD_FUNCTION_ADVICE)]
     ClosureNamesInternalType(QualifiedName),
+    #[error("This is declared at global scope, and an anonymous namespace declares the same name: {0}. The C++ autocxx generates writes a global name without qualification, which finds both, so neither is bound. Rename one of them, or move one into a named namespace.")]
+    AlsoDeclaredInAnonymousNamespace(String),
+    #[error("Anonymous namespaces hoisted into this scope declare this name more than once: {0}. C++ finds none of them by the name of the scope, so none is bound.")]
+    DeclaredInSeveralAnonymousNamespaces(String),
+    #[error("This names {0}, which is not bound because another declaration of its scope has its name. See the note on that name.")]
+    NamesUnboundItem(String),
     #[error("A std::function parameter is passed a Rust closure only outside safety!(unsafe_references_wrapped): under that policy a reference handed to the closure would reach it as a CppRef, which carries no lifetime and so could be kept after the call. {advice}", advice = STD_FUNCTION_ADVICE)]
     ClosureUnderWrappedReferences,
     #[error("This std::function has a signature autocxx cannot call from Rust: {0}. {advice}", advice = STD_FUNCTION_ADVICE)]

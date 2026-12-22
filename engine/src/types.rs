@@ -45,6 +45,20 @@ impl Namespace {
         self.0.is_empty()
     }
 
+    /// The namespace enclosing this one; the global namespace encloses itself.
+    #[must_use]
+    pub(crate) fn parent(&self) -> Self {
+        let mut smaller = (*self.0).clone();
+        smaller.pop();
+        Self(Arc::new(smaller))
+    }
+
+    /// The innermost segment; empty for the global namespace.
+    #[must_use]
+    pub(crate) fn last(&self) -> &str {
+        self.0.last().map_or("", String::as_str)
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(std::string::String::as_str)
     }

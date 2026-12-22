@@ -108,6 +108,7 @@ use self::{
         add_instantiation_static_members, find_shadowed_types, items_for_analysis,
         strip_specialization_markers, ParseBindgen, TemplateFacts,
     },
+    refusal::Note,
 };
 
 const LOG_APIS: bool = true;
@@ -234,8 +235,10 @@ impl<'a> BridgeConverter<'a> {
     ) -> Result<CodegenResults, ConvertError> {
         // Before anything else reads the bindgen mod, which then has no
         // modules for anonymous namespaces.
-        let constant_cpp_names =
-            parse::hoist_anonymous_namespaces(&mut bindgen_mod, parse_callback_results);
+        let parse::Hoisted {
+            constant_cpp_names,
+            unbound: left_out_by_hoist,
+        } = parse::hoist_anonymous_namespaces(&mut bindgen_mod, parse_callback_results);
         // Read off and stripped before anything else sees the bindgen mod:
         // see `parse::function_signatures`.
         let function_signatures = parse::read_and_strip_function_signatures(
@@ -324,7 +327,7 @@ impl<'a> BridgeConverter<'a> {
                 let parser =
                     ParseBindgen::new(self.config, parse_callback_results, &opaque_constants);
                 let parse::ParsedItems {
-                    apis,
+                    mut apis,
                     blocked_enums,
                     newtype_enums,
                 } = parser.parse_items(
@@ -334,6 +337,18 @@ impl<'a> BridgeConverter<'a> {
                     &concrete_names,
                     &names,
                 )?;
+                // Each name once; none an `Api` has, as the hoist left out
+                // every declaration of it.
+                for parse::Unbound { name, why } in left_out_by_hoist {
+                    if apis.iter().any(|api| api.name() == &name) {
+                        continue;
+                    }
+                    apis.push(Api::IgnoredItem {
+                        note: Note::Stub(ErrorContext::new_for_item(name.get_final_ident())),
+                        name: ApiName::new_from_qualified_name(name),
+                        err: why,
+                    });
+                }
                 confirm_enum_style_directives_matched(
                     self.config,
                     &apis,

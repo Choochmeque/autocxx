@@ -19,7 +19,7 @@ mod specializations;
 mod static_members;
 mod variable_names;
 
-pub use anonymous_namespaces::hoist_anonymous_namespaces;
+pub use anonymous_namespaces::{hoist_anonymous_namespaces, Hoisted, Unbound};
 pub use function_signatures::{
     closure_referent, is_scalar as is_signature_scalar, read_and_strip_function_signatures,
     FunctionPointerKind, FunctionSignature, FunctionSignatures, ParamSignature, Passing,
