@@ -171,6 +171,8 @@ impl InstantiationBaseUses {
 pub struct InstantiationBaseUse {
     /// How C++ spells the instantiation.
     pub(crate) base: String,
+    /// How clang spells its canonical type, where bindgen could say.
+    pub(crate) spelling: Option<String>,
     /// The concrete type the directive names.
     pub(crate) concrete: QualifiedName,
     pub(crate) members: InstantiationBaseMembers,

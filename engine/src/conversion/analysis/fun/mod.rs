@@ -1240,7 +1240,8 @@ impl<'a> FnAnalyzer<'a> {
         // Last of the methods, so that every name the importer had before is
         // taken before these are numbered.
         let results = me.add_imports_beside_own_members(results, beside_own_members);
-        let results = me.add_instantiation_base_members(results);
+        let (results, answered) = me.add_instantiation_base_members(results);
+        let results = me.add_instantiation_using_notes(results, &answered);
         let results = me.add_function_value_entry_points(results);
         let results = me.add_function_value_members(results);
         let results = me.add_constructors_present(results);
@@ -10348,12 +10349,15 @@ impl<'a> FnAnalyzer<'a> {
         notes: &mut Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
     ) -> Vec<&'f FuncToConvert> {
         // Each base's inheritable constructors, once for a base named twice.
+        // An instantiation has no source scope, and is told apart by how it
+        // is written.
         let mut bases: Vec<(&UsingDeclaration, InheritableFrom<'_, 'f>)> = Vec::new();
         for using in self.constructor_usings(class) {
-            if !bases
-                .iter()
-                .any(|(seen, _)| seen.source_scope == using.source_scope)
-            {
+            if !bases.iter().any(|(seen, _)| {
+                seen.source_scope == using.source_scope
+                    && seen.specialization == using.specialization
+                    && (using.specialization.is_none() || seen.written_scope == using.written_scope)
+            }) {
                 let found = self.inheritable_from(class, items_found, using, facts);
                 bases.push((using, found));
             }
@@ -10450,6 +10454,13 @@ impl<'a> FnAnalyzer<'a> {
                 .cloned()
                 .unwrap_or_else(|| base.to_cpp_name())
         };
+        if using.specialization.is_some() {
+            return Err(format!(
+                "autocxx knows no constructors of {}: it binds none of a class template \
+                 instantiation's",
+                using.written_scope.as_deref().unwrap_or("its base")
+            ));
+        }
         let Some(base) = &using.source_scope else {
             return Err("autocxx could not tell which base it names".to_string());
         };
@@ -11550,14 +11561,6 @@ fn template_member_rust_names(
     TemplateMemberRustNames { names, withheld }
 }
 
-/// Each class by the C++ spelling of its name, which is what a shim's cast to
-/// it has to write. Taken here rather than left to codegen because codegen's
-/// name map holds only the classes which survive garbage collection, and a
-/// base nobody asked for does not; its fallback is bindgen's flattened
-/// identifier, which names nothing in C++. A class bindgen reported no name for
-/// is absent altogether: it is one C++ hid - a private nested class, say -
-/// whose public members stay callable on a derived object that nothing outside
-/// may cast.
 /// A note for each public using-declaration in a class which brought nothing
 /// into it and which `answered` holds no import or note for: one inheriting
 /// constructors, one naming an overload set, a data member, a static member
@@ -11580,6 +11583,15 @@ fn unanswered_using_notes(
         .iter()
         .filter_map(|api| match api {
             Api::Struct { name, .. } => Some(&name.name),
+            _ => None,
+        })
+        .collect();
+    // A class template's using-declarations are noted on its `instantiable!`
+    // instantiations: see `add_instantiation_using_notes`.
+    let templates: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Struct { name, analysis, .. } if analysis.num_generics > 0 => Some(&name.name),
             _ => None,
         })
         .collect();
@@ -11613,13 +11625,6 @@ fn unanswered_using_notes(
         })
         .map(Api::name)
         .collect();
-    let templates: HashSet<&QualifiedName> = apis
-        .iter()
-        .filter_map(|api| match api {
-            Api::Struct { name, analysis, .. } if analysis.num_generics > 0 => Some(&name.name),
-            _ => None,
-        })
-        .collect();
     // The enumerations generated, their names being ones cxx takes.
     let enumerations: HashSet<&QualifiedName> = apis
         .iter()
@@ -11629,17 +11634,16 @@ fn unanswered_using_notes(
         })
         .collect();
     let mut notes = Vec::new();
-    for &class in &classes {
-        notes.extend(enumerator_notes(
-            class,
-            usings,
-            &enumerations,
-            templates.contains(class),
-        ));
+    for &class in classes.iter().filter(|class| !templates.contains(*class)) {
+        notes.extend(enumerator_notes(class, usings, &enumerations));
         // Two using-declarations of one name in a class get one note.
         let mut noted = HashSet::new();
         for using in usings.in_class(class) {
+            // One naming a member of an instantiation is bound or noted with
+            // the members inherited from it: see
+            // `add_instantiation_using_notes`.
             if !matches!(using.visibility, CppVisibility::Public)
+                || using.specialization.is_some()
                 || answered.contains(&(class.clone(), using.name.clone()))
                 || !noted.insert(using.name.as_str())
             {
@@ -11753,17 +11757,25 @@ fn unanswered_using_notes(
 }
 
 /// The note for each public declaration written in `class` whose enumerators
-/// get no associated constant of it: see `using_reexports`.
+/// get no associated constant of it: see `using_reexports`. One naming an
+/// enumerator of a class template instantiation is noted with the members
+/// inherited from it.
 fn enumerator_notes(
     class: &QualifiedName,
     usings: &UsingIndex,
     enumerations: &HashSet<&QualifiedName>,
-    template: bool,
 ) -> Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> {
     let mut notes = Vec::new();
     let mut noted = HashSet::new();
     for import in usings.enumerators_of(class) {
-        if !matches!(import.visibility, CppVisibility::Public) {
+        if !matches!(import.visibility, CppVisibility::Public)
+            || import.enumerator.as_ref().is_some_and(|enumerator| {
+                usings
+                    .in_class(class)
+                    .iter()
+                    .any(|using| using.name == *enumerator && using.specialization.is_some())
+            })
+        {
             continue;
         }
         // One code outside cannot name is bound through bindgen's type.
@@ -11785,9 +11797,6 @@ fn enumerator_notes(
             .zip(import.enumerator.as_ref())
             .map(|(scope, enumerator)| format!("{scope}_{enumerator}"));
         let why = match (generated, &import.written) {
-            (Some(_), _) if template => "this class is a class template, which gets no \
-                associated constants"
-                .to_string(),
             (Some(_), _) => continue,
             (None, Some(written)) if import.enumeration.is_none() => format!(
                 "lookup of `{written}` found no enumeration autocxx follows: the name is \
@@ -11829,6 +11838,14 @@ fn enumerator_notes(
     notes
 }
 
+/// Each class by the C++ spelling of its name, which is what a shim's cast to
+/// it has to write. Taken here rather than left to codegen because codegen's
+/// name map holds only the classes which survive garbage collection, and a
+/// base nobody asked for does not; its fallback is bindgen's flattened
+/// identifier, which names nothing in C++. A class bindgen reported no name for
+/// is absent altogether: it is one C++ hid - a private nested class, say -
+/// whose public members stay callable on a derived object that nothing outside
+/// may cast.
 fn cpp_spellings_of_classes<P: AnalysisPhase>(apis: &ApiVec<P>) -> HashMap<&QualifiedName, String> {
     apis.iter()
         .filter_map(|api| match api {
@@ -12549,25 +12566,33 @@ fn inheriting_constructors_note(
     spellings: &HashMap<&QualifiedName, String>,
     why: String,
 ) -> (QualifiedName, String, CppOriginalName, ConvertErrorFromCpp) {
-    let base = using
-        .source_scope
-        .as_ref()
-        .map_or(using.name.as_str(), QualifiedName::get_final_item);
     // A class template instantiation's constructors are named after the
-    // template.
-    let named = base.split_once('<').map_or(base, |(template, _)| template);
+    // template, and the header's spelling of it is the one there is.
+    let (named, base) = match (&using.specialization, &using.written_scope) {
+        (Some(_), Some(written)) => (
+            instantiation_bases::written_class_name(written),
+            written.clone(),
+        ),
+        _ => {
+            let base = using
+                .source_scope
+                .as_ref()
+                .map_or(using.name.as_str(), QualifiedName::get_final_item);
+            (
+                base,
+                using
+                    .source_scope
+                    .as_ref()
+                    .and_then(|base| spellings.get(base).cloned())
+                    .unwrap_or_else(|| base.to_string()),
+            )
+        }
+    };
     (
         class.clone(),
         named.to_string(),
         CppOriginalName::from_data_member_name(named),
-        ConvertErrorFromCpp::InheritingConstructors {
-            base: using
-                .source_scope
-                .as_ref()
-                .and_then(|base| spellings.get(base).cloned())
-                .unwrap_or_else(|| base.to_string()),
-            why,
-        },
+        ConvertErrorFromCpp::InheritingConstructors { base, why },
     )
 }
 

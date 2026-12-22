@@ -44,6 +44,7 @@ use crate::{
         generated_names,
         name_index::{self, Scope},
         std_kinds::is_within_std,
+        using_index::{Introduces, UsingDeclaration, UsingIndex},
         ConvertErrorFromCpp, CppOriginalName,
     },
     cpp_operators::overloaded_operator_cpp_name,
@@ -89,12 +90,13 @@ enum SharedBase {
 struct Subobjects {
     /// Of each `instantiable!` concrete type.
     counts: HashMap<QualifiedName, usize>,
-    /// The template each of those instantiates, as bindgen reported it.
-    templates: HashMap<QualifiedName, Option<QualifiedName>>,
-    /// The template of each other instantiation, `None` where bindgen named
-    /// none. It may be one of the concrete types where autocxx did not see
-    /// which instantiation it is.
-    unnamed_templates: Vec<Option<QualifiedName>>,
+    /// The template each of those instantiates and the spelling of the
+    /// instantiation, as bindgen reported them.
+    templates: HashMap<QualifiedName, (Option<QualifiedName>, Option<String>)>,
+    /// The template and the spelling of each other instantiation, `None`
+    /// where bindgen reported none. It may be one of the concrete types
+    /// where autocxx did not see which instantiation it is.
+    unnamed_templates: Vec<(Option<QualifiedName>, Option<String>)>,
     /// Each instantiation whose own bases autocxx does not see, by its concrete
     /// type where it is one.
     opaque: Vec<Option<QualifiedName>>,
@@ -110,20 +112,32 @@ struct Subobjects {
 impl Subobjects {
     /// Whether the class certainly holds one `concrete` subobject.
     fn is_unique(&self, concrete: &QualifiedName) -> bool {
-        let template = self.templates.get(concrete).and_then(Option::as_ref);
+        let (template, spelling) = self
+            .templates
+            .get(concrete)
+            .map_or((None, None), |(template, spelling)| {
+                (template.as_ref(), spelling.as_deref())
+            });
+        // Another instantiation of the template is this one unless the two
+        // are spelled apart.
+        let may_be_this = |(other, other_spelling): &(Option<QualifiedName>, Option<String>)| {
+            let same_template = match (other, template) {
+                (Some(other), Some(template)) => other == template,
+                _ => true,
+            };
+            same_template
+                && !matches!(
+                    (other_spelling.as_deref(), spelling),
+                    (Some(other), Some(this)) if !same_spelling(other, this)
+                )
+        };
         self.counts.get(concrete) == Some(&1)
             && !self.unseen
             && self
                 .opaque
                 .iter()
                 .all(|holder| holder.as_ref() == Some(concrete))
-            && !self
-                .unnamed_templates
-                .iter()
-                .any(|other| match (other, template) {
-                    (Some(other), Some(template)) => other == template,
-                    _ => true,
-                })
+            && !self.unnamed_templates.iter().any(may_be_this)
     }
 
     /// The member names more than one instantiation declares, which C++'s
@@ -145,8 +159,16 @@ struct Inheritance<'a> {
     derived: &'a QualifiedName,
     base: &'a InstantiationBaseUse,
     /// Every name a class between them declares, which hides an inherited
-    /// one.
+    /// one, a using-declaration naming another class included.
     declared: HashSet<String>,
+    /// Every name a using-declaration naming this base gives protected or
+    /// private access in a class between them.
+    narrowed: HashSet<String>,
+    /// The using-declarations of the class itself naming this base.
+    naming: Vec<&'a UsingDeclaration>,
+    /// Every name those decide: lookup of it stops at the class, so no other
+    /// base makes it ambiguous.
+    named_here: HashSet<String>,
     /// Whether the class holds this one subobject of the instantiation.
     unique: bool,
     ambiguous_names: &'a HashSet<String>,
@@ -168,17 +190,23 @@ impl FnAnalyzer<'_> {
     /// bases are named. An inherited member whose Rust name is already taken
     /// there is withheld with a note rather than numbered, so none of those
     /// names moves.
+    ///
+    /// A public using-declaration naming the instantiation changes nothing of
+    /// that. One in a protected or private section withholds the members of
+    /// its name, and one naming another class hides them. Also returns each
+    /// class and member name bound or withheld here.
     pub(super) fn add_instantiation_base_members(
         &mut self,
         apis: ApiVec<FnPrePhase1>,
-    ) -> ApiVec<FnPrePhase1> {
+    ) -> (ApiVec<FnPrePhase1>, HashSet<(QualifiedName, String)>) {
+        let mut answered = HashSet::new();
         if self.instantiable_concrete_types.is_empty() {
-            return apis;
+            return (apis, answered);
         }
         let instantiables = self.instantiables(&apis);
         let uses = self.instantiation_base_uses(&apis, &instantiables);
         if uses.is_empty() {
-            return apis;
+            return (apis, answered);
         }
         let bound = bound_instantiation_members(&apis);
         let mut members = Vec::new();
@@ -200,22 +228,65 @@ impl FnAnalyzer<'_> {
             let subobjects = self.subobjects(derived, &apis, &instantiables);
             let ambiguous_names = subobjects.ambiguous_names();
             for (base, path) in reached {
-                // A member any class on the way declares hides the inherited
-                // one.
-                let mut declared = declared_names(&apis, derived);
-                for between in &path {
-                    declared.extend(declared_names(&apis, between));
+                // Name lookup stops at the nearest class on the way which
+                // declares the name, a using-declaration included: one of
+                // its own or one naming another class hides the inherited
+                // member, and a using-declaration naming this base decides
+                // its access.
+                let usings = self.parse_callback_results.usings();
+                let mut declared = HashSet::new();
+                let mut narrowed = HashSet::new();
+                let mut decided = HashSet::new();
+                let mut named_here = HashSet::new();
+                for class in std::iter::once(derived).chain(&path) {
+                    let own = declared_names(&apis, class);
+                    let in_class = usings.in_class(class);
+                    let names: HashSet<&String> = own
+                        .iter()
+                        .chain(in_class.iter().map(|using| &using.name))
+                        .collect();
+                    for name in names {
+                        if !decided.insert(name.clone()) {
+                            continue;
+                        }
+                        let of_name = || in_class.iter().filter(|using| &using.name == name);
+                        if own.contains(name)
+                            || of_name().any(|using| !names_instantiation(using, base))
+                        {
+                            declared.insert(name.clone());
+                        } else if of_name()
+                            .any(|using| !matches!(using.visibility, CppVisibility::Public))
+                        {
+                            narrowed.insert(name.clone());
+                        } else if class == derived {
+                            named_here.insert(name.clone());
+                        }
+                    }
                 }
+                let naming = usings
+                    .in_class(derived)
+                    .iter()
+                    .filter(|using| names_instantiation(using, base))
+                    .collect();
                 let inheritance = Inheritance {
                     derived,
                     base,
                     declared,
+                    narrowed,
+                    naming,
+                    named_here,
                     unique: subobjects.is_unique(&base.concrete),
                     ambiguous_names: &ambiguous_names,
                     class_names: &subobjects.class_names,
                     bound: &bound,
                 };
-                self.inherited_members(&inheritance, &apis, &mut members, &mut numbered_last);
+                self.inherited_members(
+                    &inheritance,
+                    &apis,
+                    &mut members,
+                    &mut numbered_last,
+                    &mut answered,
+                );
             }
         }
         members.extend(numbered_last);
@@ -258,7 +329,7 @@ impl FnAnalyzer<'_> {
         }
         self.add_declined_notes(&mut results, notes);
         self.add_inherited_conversion_notes(&mut results, conversion_notes);
-        results
+        let results = results
             .into_iter()
             .map(|api| match api {
                 Api::Struct {
@@ -277,7 +348,8 @@ impl FnAnalyzer<'_> {
                 }
                 other => other,
             })
-            .collect()
+            .collect();
+        (results, answered)
     }
 
     /// Each `instantiable!` concrete type.
@@ -337,6 +409,7 @@ impl FnAnalyzer<'_> {
                 match named {
                     Some(instantiable) => uses.uses.push(InstantiationBaseUse {
                         base: instantiable.cpp_definition.to_owned(),
+                        spelling: base.spelling.clone(),
                         concrete: instantiable.name.clone(),
                         members: members_of(base, instantiable),
                     }),
@@ -460,9 +533,11 @@ impl FnAnalyzer<'_> {
                 subobjects
                     .templates
                     .entry(instantiable.name.clone())
-                    .or_insert_with(|| base.template.clone());
+                    .or_insert_with(|| (base.template.clone(), base.spelling.clone()));
             } else {
-                subobjects.unnamed_templates.push(base.template.clone());
+                subobjects
+                    .unnamed_templates
+                    .push((base.template.clone(), base.spelling.clone()));
             }
             if !self.holds_no_bases(base) {
                 subobjects
@@ -553,6 +628,7 @@ impl FnAnalyzer<'_> {
         apis: &ApiVec<FnPrePhase1>,
         members: &mut Vec<Member>,
         numbered_last: &mut Vec<Member>,
+        answered: &mut HashSet<(QualifiedName, String)>,
     ) {
         let Inheritance { derived, base, .. } = *inheritance;
         let Some(template) = apis.iter().find_map(|api| match api {
@@ -614,13 +690,23 @@ impl FnAnalyzer<'_> {
             }
             .unwrap_or_else(|| ideal_rust_name(ident.clone(), Some(&cpp_name)));
             let lookup_name = template_member_lookup_name(member);
-            let withheld_for = if inheritance.declared.contains(&lookup_name) {
+            answered.extend(
+                inheritance
+                    .naming
+                    .iter()
+                    .filter(|using| using.name == lookup_name)
+                    .map(|using| (derived.clone(), written_declaration(using, &using.name))),
+            );
+            let named_here = inheritance.named_here.contains(&lookup_name);
+            let withheld_for = if inheritance.narrowed.contains(&lookup_name) {
+                Some(InstantiationMemberWithheld::NotPublicThroughUsing)
+            } else if inheritance.declared.contains(&lookup_name) {
                 Some(InstantiationMemberWithheld::Hidden)
             } else if !inheritance.unique {
                 Some(InstantiationMemberWithheld::AmbiguousSubobject)
-            } else if inheritance.ambiguous_names.contains(&lookup_name) {
+            } else if !named_here && inheritance.ambiguous_names.contains(&lookup_name) {
                 Some(InstantiationMemberWithheld::AmbiguousName)
-            } else if inheritance.class_names.contains(&lookup_name) {
+            } else if !named_here && inheritance.class_names.contains(&lookup_name) {
                 Some(InstantiationMemberWithheld::AmbiguousNameWithClass)
             } else if self.is_method_name_taken(derived, &rust_name) {
                 Some(InstantiationMemberWithheld::NameTaken)
@@ -744,6 +830,164 @@ impl FnAnalyzer<'_> {
         }
     }
 
+    /// A note for each public using-declaration naming a member of a class
+    /// template instantiation which `answered`, by class and declaration,
+    /// holds nothing for: written in
+    /// a class, or in the class template of an `instantiable!`
+    /// instantiation, whose note goes on the instantiation. Inherited
+    /// constructors get theirs with the constructors.
+    pub(super) fn add_instantiation_using_notes(
+        &mut self,
+        apis: ApiVec<FnPrePhase1>,
+        answered: &HashSet<(QualifiedName, String)>,
+    ) -> ApiVec<FnPrePhase1> {
+        let callbacks = self.parse_callback_results;
+        let usings = callbacks.usings();
+        let mut notes = Vec::new();
+        {
+            let instantiables = self.instantiables(&apis);
+            let typedefs: HashSet<&QualifiedName> = apis
+                .iter()
+                .filter_map(|api| match api {
+                    Api::Typedef { name, .. } => Some(&name.name),
+                    _ => None,
+                })
+                .collect();
+            for api in apis.iter() {
+                let Api::Struct {
+                    name,
+                    analysis:
+                        PodAnalysis {
+                            num_generics: 0, ..
+                        },
+                    ..
+                } = api
+                else {
+                    continue;
+                };
+                let class = &name.name;
+                let mut noted = HashSet::new();
+                for using in usings.in_class(class) {
+                    let Some(specialization) = &using.specialization else {
+                        continue;
+                    };
+                    let declaration = written_declaration(using, &using.name);
+                    if !matches!(using.visibility, CppVisibility::Public)
+                        || usings.introduces(class, using) == Introduces::Constructors
+                        || answered.contains(&(class.clone(), declaration.clone()))
+                        || !noted.insert(declaration.clone())
+                    {
+                        continue;
+                    }
+                    let why = self.instantiation_using_refusal(
+                        class,
+                        specialization.as_deref(),
+                        &instantiables,
+                        &typedefs,
+                    );
+                    notes.push(using_note(
+                        class,
+                        &using.name,
+                        ConvertErrorFromCpp::UsingDeclaredInstantiationMember {
+                            declaration,
+                            base: written_base(using),
+                            why,
+                        },
+                    ));
+                }
+            }
+            notes.extend(class_template_using_notes(usings, &instantiables));
+        }
+        let mut results = apis;
+        self.add_declined_notes(&mut results, notes);
+        results
+    }
+
+    /// Why nothing is bound for a public using-declaration in `class` naming
+    /// a member of the base instantiation `specialization`, which the
+    /// inherited members did not answer.
+    fn instantiation_using_refusal(
+        &self,
+        class: &QualifiedName,
+        specialization: Option<&str>,
+        instantiables: &[Instantiable<'_>],
+        typedefs: &HashSet<&QualifiedName>,
+    ) -> String {
+        const UNKNOWN: &str = "autocxx could not tell which base of this class it names";
+        // bindgen reports a base written through a typedef as the typedef,
+        // and no instantiation.
+        let through_typedef = |class: &QualifiedName| {
+            self.parse_callback_results
+                .get_bases(class)
+                .is_some_and(|bases| bases.named.iter().any(|base| typedefs.contains(&base.name)))
+        };
+        let Some(specialization) = specialization else {
+            return UNKNOWN.to_string();
+        };
+        // Through the named bases, whatever their access, as C++ lets a
+        // using-declaration name an indirect base.
+        // Each class with whether the path to it is public and whether it
+        // crosses a virtual base.
+        let mut pending = vec![(class.clone(), true, false)];
+        let mut seen = HashSet::new();
+        while let Some((next, public, through_virtual)) = pending.pop() {
+            if !seen.insert(next.clone()) {
+                continue;
+            }
+            let Some(bases) = self.parse_callback_results.get_bases(&next) else {
+                continue;
+            };
+            if let Some(base) = bases.instantiations.iter().find(|base| {
+                base.spelling
+                    .as_deref()
+                    .is_some_and(|spelling| same_spelling(spelling, specialization))
+            }) {
+                return match self.instantiable_named_by(base, instantiables) {
+                    None => "autocxx binds the members of an instantiation on a class deriving \
+                             from it only where an `instantiable!` directive names the \
+                             instantiation"
+                        .to_string(),
+                    Some(_) if !(public && base.is_public) => "it is not a public base of this \
+                        class, and autocxx calls the members of an instantiation on a class \
+                        deriving from it only through public bases"
+                        .to_string(),
+                    Some(_) if through_virtual || base.is_virtual => "this class reaches it \
+                        through a virtual base, and autocxx binds the members of no \
+                        instantiation it reaches only through one"
+                        .to_string(),
+                    Some(instantiable) => members_of(base, instantiable).refusal().map_or_else(
+                        || {
+                            "it names no public member function the class template declares, \
+                             and autocxx binds only those of an instantiation on a class \
+                             deriving from it"
+                                .to_string()
+                        },
+                        |refusal| {
+                            format!(
+                                "autocxx binds none of the instantiation's members on this \
+                                 class: {refusal}"
+                            )
+                        },
+                    ),
+                };
+            }
+            pending.extend(bases.named.iter().map(|base| {
+                (
+                    base.name.clone(),
+                    public && base.is_public,
+                    through_virtual || base.is_virtual,
+                )
+            }));
+        }
+        if through_typedef(class) {
+            return "this class writes that base through a typedef, and autocxx binds the \
+                    members of an instantiation on a class deriving from it only where the class \
+                    writes the instantiation itself as its base"
+                .to_string();
+        }
+        UNKNOWN.to_string()
+    }
+
     fn is_method_name_taken(&self, class: &QualifiedName, name: &str) -> bool {
         self.names.is_taken(&Scope::members_of(class), name)
     }
@@ -821,6 +1065,131 @@ fn same_spelling(a: &str, b: &str) -> bool {
             .collect::<String>()
     };
     tokens(a) == tokens(b)
+}
+
+/// A note on each `instantiable!` instantiation for each public
+/// using-declaration and using-enum-declaration its class template writes.
+fn class_template_using_notes(
+    usings: &UsingIndex,
+    instantiables: &[Instantiable<'_>],
+) -> Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> {
+    let mut notes = Vec::new();
+    for instantiable in instantiables {
+        let Some(template) = &instantiable.template else {
+            continue;
+        };
+        let mut noted = HashSet::new();
+        for using in usings.in_class(template) {
+            // clang names one inheriting constructors after the class
+            // template with its parameters, or after a dependent base
+            // by its canonical spelling: it is spelled as written.
+            let inherits_constructors = usings.introduces(template, using)
+                == Introduces::Constructors
+                || using
+                    .name
+                    .starts_with(&format!("{}<", template.get_final_item()))
+                || using.name.starts_with("type-parameter-");
+            let name = match &using.written_scope {
+                Some(scope) if inherits_constructors => written_class_name(scope),
+                _ => using.name.as_str(),
+            };
+            let declaration = written_declaration(using, name);
+            if !matches!(using.visibility, CppVisibility::Public)
+                || !noted.insert(declaration.clone())
+            {
+                continue;
+            }
+            notes.push(using_note(
+                instantiable.name,
+                name,
+                ConvertErrorFromCpp::UsingInClassTemplate { declaration },
+            ));
+        }
+        // A using-enum-declaration is no using-declaration.
+        for import in usings.enumerators_of(template) {
+            let (None, Some(written)) = (&import.enumerator, &import.written) else {
+                continue;
+            };
+            let declaration = format!("`using enum {written};`");
+            if !matches!(import.visibility, CppVisibility::Public)
+                || !noted.insert(declaration.clone())
+            {
+                continue;
+            }
+            notes.push(using_note(
+                instantiable.name,
+                written_class_name(written),
+                ConvertErrorFromCpp::UsingInClassTemplate { declaration },
+            ));
+        }
+    }
+    notes
+}
+
+/// The note on `class` for a using-declaration bringing in `name`, under the
+/// name when it is an identifier and under `operator` when it names an
+/// operator or a conversion function.
+fn using_note(
+    class: &QualifiedName,
+    name: &str,
+    err: ConvertErrorFromCpp,
+) -> (QualifiedName, String, CppOriginalName, ConvertErrorFromCpp) {
+    let ident = if name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        name
+    } else {
+        "operator"
+    };
+    (
+        class.clone(),
+        ident.to_string(),
+        CppOriginalName::from_data_member_name(ident),
+        err,
+    )
+}
+
+/// The declaration as the header writes it, where bindgen saw how.
+fn written_declaration(using: &UsingDeclaration, name: &str) -> String {
+    using.written_scope.as_deref().map_or_else(
+        || format!("using-declaration of `{name}`"),
+        |scope| format!("`using {scope}::{name};`"),
+    )
+}
+
+/// The class a using-declaration names, as the header writes it.
+fn written_base(using: &UsingDeclaration) -> String {
+    using
+        .written_scope
+        .clone()
+        .unwrap_or_else(|| "its base".to_string())
+}
+
+/// The name of the class the last component of the nested-name-specifier
+/// `scope` names, without template arguments: `TB` for `ns::TB<int>`.
+pub(super) fn written_class_name(scope: &str) -> &str {
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut previous = None;
+    for (index, c) in scope.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 && previous == Some(':') => start = index + 1,
+            _ => {}
+        }
+        previous = Some(c);
+    }
+    let last = scope.get(start..).unwrap_or(scope);
+    last.split_once('<').map_or(last, |(name, _)| name).trim()
+}
+
+/// Whether the class-scope `using` names the instantiation `base`. One whose
+/// specialization, or whose base's, bindgen could not spell is taken not to,
+/// so it hides the base's members of its name.
+fn names_instantiation(using: &UsingDeclaration, base: &InstantiationBaseUse) -> bool {
+    match (&using.specialization, &base.spelling) {
+        (Some(Some(specialization)), Some(spelling)) => same_spelling(spelling, specialization),
+        _ => false,
+    }
 }
 
 /// Each member of an instantiation which was bound on it, by its concrete

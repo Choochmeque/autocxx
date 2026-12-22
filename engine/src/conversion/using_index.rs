@@ -34,7 +34,14 @@ pub struct UsingDeclaration {
     /// the derived class, so this is the derived class's own name.
     pub name: String,
     /// The base class the name is taken from, where bindgen could say.
+    /// `None` for a class template specialization.
     pub source_scope: Option<QualifiedName>,
+    /// The nested-name-specifier as the header writes it, without its last
+    /// `::`.
+    pub written_scope: Option<String>,
+    /// Where the nested-name-specifier names a class template
+    /// specialization: as a base instantiation is spelled where that is known.
+    pub specialization: Option<Option<String>>,
     /// The access the declaration gives the name in the class which wrote it.
     /// It is the declaration's own, not the member's: `using Base::foo;` in a
     /// `public:` section is how C++ widens a `protected` member.
@@ -622,6 +629,8 @@ mod tests {
         UsingDeclaration {
             name: name.to_string(),
             source_scope: Some(class(base)),
+            written_scope: Some(base.to_string()),
+            specialization: None,
             visibility: Visibility::Public,
         }
     }
