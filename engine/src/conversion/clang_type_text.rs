@@ -2067,8 +2067,8 @@ mod tests {
     #[test]
     fn what_the_corpus_does_not_round_trip() {
         for (text, expected) in [
-            // `FunctionPointerFacts::cpp_type` joins a return type clang
-            // printed and `(*)` with a space.
+            // clang writes no space between a return type ending in `*`
+            // and `(*)`.
             ("const int * (*)(void *)", "differs const int *(*)(void *)"),
             ("void * (*)(void *)", "differs void *(*)(void *)"),
             ("fp::Node * (*)(int)", "differs fp::Node *(*)(int)"),
