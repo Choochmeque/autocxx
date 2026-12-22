@@ -10,6 +10,9 @@ use indoc::indoc;
 
 use super::silence_availability;
 
+/// The names the prelude defines in the global namespace.
+pub(super) const GLOBALS: &[&str] = &["autocxx_destroyer"];
+
 /// Runs the destructor of the object a pointer points to, without the caller
 /// spelling the type's name.
 ///

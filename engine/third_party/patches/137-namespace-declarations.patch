@@ -1,0 +1,78 @@
+Subject: Report namespaces declared outside system headers
+
+bindgen generates a module for a namespace only where it generates
+something in it. A namespace which is empty, or holds nothing bindgen
+generates, reaches no callback and no output, though it declares its name
+in its enclosing scope as surely as any other. A consumer which writes C++
+of its own beside the header's has no way to tell such a name is taken.
+
+Report each declaration of a named namespace through an additive
+`ParseCallbacks::denote_namespace`, with its name qualified by the
+namespaces enclosing it. Inline and anonymous enclosing namespaces are
+left out of that name, since C++ finds their members in the namespace
+enclosing them. Declarations in system headers are not reported. The
+generated code is unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -856,6 +856,17 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report a named namespace declared outside a system header.
++    ///
++    /// bindgen generates a module for a namespace only where it generates
++    /// something in it, so nothing in the output tells a header which
++    /// declares an empty namespace, or one holding nothing bindgen
++    /// generates, from a header which does not. Called while parsing, for
++    /// each declaration of one, whatever is allowlisted. `qualified_name` is
++    /// its name with the namespaces enclosing it, inline and anonymous ones
++    /// left out, joined by `::`.
++    fn denote_namespace(&self, _qualified_name: &str) {}
++
+     /// Report a variable generated as a static whose initializer clang
+     /// evaluated: one C++ may assign, or a `volatile` one. Such a variable may
+     /// be `inline`, which C++ defines only where something uses it, so a
+--- a/ir/module.rs
++++ b/ir/module.rs
+@@ -81,6 +81,7 @@ impl ClangSubItemParser for Module {
+         use clang_sys::*;
+         match cursor.kind() {
+             CXCursor_Namespace => {
++                report_namespace(&cursor, ctx);
+                 let module_id = ctx.module(cursor);
+                 ctx.with_module(module_id, |ctx| {
+                     cursor.visit_sorted(ctx, |ctx, child| {
+@@ -94,3 +95,32 @@ impl ClangSubItemParser for Module {
+         }
+     }
+ }
++
++/// Report a named namespace declared outside a system header through
++/// [`crate::callbacks::ParseCallbacks::denote_namespace`].
++fn report_namespace(cursor: &clang::Cursor, ctx: &BindgenContext) {
++    use clang_sys::*;
++    if cursor.is_in_system_header() || cursor.is_anonymous() {
++        return;
++    }
++    let mut segments = vec![cursor.spelling()];
++    let mut parent = cursor.fallible_semantic_parent();
++    while let Some(scope) = parent {
++        parent = scope.fallible_semantic_parent();
++        match scope.kind() {
++            // C++ finds the members of these in the namespace enclosing them.
++            CXCursor_Namespace if scope.is_anonymous() || scope.is_inline_namespace() => {}
++            CXCursor_Namespace => segments.push(scope.spelling()),
++            CXCursor_LinkageSpec => {}
++            // The translation unit, the one scope with no parent. Its kind's
++            // value differs between libclang versions.
++            _ if parent.is_none() => {}
++            _ => return,
++        }
++    }
++    segments.reverse();
++    let qualified_name = segments.join("::");
++    ctx.options().for_each_callback(|cb| {
++        cb.denote_namespace(&qualified_name);
++    });
++}

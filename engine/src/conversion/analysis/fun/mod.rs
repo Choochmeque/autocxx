@@ -492,6 +492,17 @@ pub struct SubclassAnalysis {
     /// no Rust subclass may override and which the superclass implements, by
     /// Rust name, each with why. Pure virtual ones refuse the subclass instead.
     pub(crate) virtuals_not_overridable: Vec<(String, ConvertErrorFromCpp)>,
+    /// The peer's upcasts to the superclass.
+    pub(crate) upcasts: PeerUpcasts,
+}
+
+/// The names of a peer's upcasts to its superclass, `As_<superclass>` and
+/// `As_<superclass>_mut`, each numbered past the names of virtual methods,
+/// which the peer declares to override them.
+#[derive(Clone, std::fmt::Debug)]
+pub struct PeerUpcasts {
+    pub as_ref: String,
+    pub as_mut: String,
 }
 
 /// A generated override of a pure virtual method.
@@ -757,6 +768,9 @@ pub struct FnAnalyzer<'a> {
     concrete_type_aliases: HashMap<QualifiedName, Vec<QualifiedName>>,
     types_in_anonymous_namespace: HashSet<QualifiedName>,
     existing_superclass_trait_api_names: HashSet<QualifiedName>,
+    /// The key each superclass trait item is filed under, by the key it
+    /// asks for: see [`Self::superclass_trait_item_key`].
+    superclass_trait_item_keys: HashMap<QualifiedName, QualifiedName>,
     cpp_names_taken_on_peer_classes: HashSet<String>,
     /// For each class, the first pure virtual method it declares which a Rust
     /// subclass could not be given an override for. Recorded for every class,
@@ -1058,6 +1072,7 @@ impl<'a> FnAnalyzer<'a> {
             instantiable_concrete_types: instantiable_concrete_types(&apis, config),
             concrete_type_aliases: concrete_type_aliases(&apis),
             existing_superclass_trait_api_names: HashSet::new(),
+            superclass_trait_item_keys: HashMap::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
             all_unoverridable_pure_virtuals: Vec::new(),
@@ -1556,6 +1571,42 @@ impl<'a> FnAnalyzer<'a> {
     /// been converted, and that happens long after this. Erring wide only ever
     /// costs an unrelated helper an extra `autocxx` in a name nobody was going
     /// to collide with; erring narrow would let a real collision through.
+    /// The key of the trait item standing for `superclass`'s method
+    /// `rust_name`: `<superclass>_<method>_trait_item`, or its first numbered
+    /// form no other item holds. One per method, whichever subclass asks.
+    fn superclass_trait_item_key(
+        &mut self,
+        superclass: &QualifiedName,
+        rust_name: &str,
+    ) -> QualifiedName {
+        let stem = SubclassName::get_trait_api_name(superclass, rust_name);
+        if let Some(key) = self.superclass_trait_item_keys.get(&stem) {
+            return key.clone();
+        }
+        let key = self.names.allocate_item(
+            stem.get_namespace(),
+            stem.get_final_item(),
+            Entry::generated(Kind::Item, Phase::Functions),
+        );
+        self.superclass_trait_item_keys.insert(stem, key.clone());
+        key
+    }
+
+    /// The names of a peer's upcasts to `superclass`: see [`PeerUpcasts`].
+    fn peer_upcasts(&self, superclass: &QualifiedName) -> PeerUpcasts {
+        let free = |stem: String| {
+            name_index::first_free(&stem, 0, |candidate| {
+                self.cpp_names_taken_on_peer_classes.contains(candidate)
+            })
+            .0
+        };
+        let super_name = superclass.get_final_item();
+        PeerUpcasts {
+            as_ref: free(generated_names::subclass_as(super_name, "")),
+            as_mut: free(generated_names::subclass_as(super_name, "_mut")),
+        }
+    }
+
     fn build_virtual_method_cpp_names(apis: &ApiVec<PodPhase>) -> HashSet<String> {
         apis.iter()
             .filter_map(|api| match api {
@@ -2572,6 +2623,7 @@ impl<'a> FnAnalyzer<'a> {
                             .get(&superclass)
                             .cloned()
                             .unwrap_or_default(),
+                        upcasts: self.peer_upcasts(&superclass),
                     },
                     superclass,
                 })))
@@ -2794,7 +2846,7 @@ impl<'a> FnAnalyzer<'a> {
                 &Namespace::new(),
                 &analysis.cxxbridge_name.to_string(),
             );
-            let trait_api_name = SubclassName::get_trait_api_name(superclass, &analysis.rust_name);
+            let trait_api_name = self.superclass_trait_item_key(superclass, &analysis.rust_name);
 
             // The override's own signature names these types too, so it
             // has to go wherever they do.
@@ -3244,8 +3296,9 @@ impl<'a> FnAnalyzer<'a> {
         }
         (rust_name_is_a_member
             || self
-                .existing_superclass_trait_api_names
-                .contains(&SubclassName::get_trait_api_name(superclass, rust_name)))
+                .superclass_trait_item_keys
+                .get(&SubclassName::get_trait_api_name(superclass, rust_name))
+                .is_some_and(|key| self.existing_superclass_trait_api_names.contains(key)))
         .then(|| ConvertErrorFromCpp::InheritedVirtualNameClash {
             class: base.to_cpp_name(),
             rust_name: rust_name.to_string(),
@@ -7569,8 +7622,8 @@ impl<'a> FnAnalyzer<'a> {
     /// The two halves of the `unsafe impl MakeCppStorage`, which promise that
     /// the block one hands out is aligned for `T` and that the other frees it
     /// through the allocator which produced it. Both rest entirely on the C++
-    /// they call: `new_appropriately`/`delete_appropriately`, in
-    /// `codegen_cpp::new_and_delete_prelude`. `moveit` turns the returned
+    /// they call: `autocxx_new_appropriately`/`autocxx_delete_appropriately`,
+    /// in `codegen_cpp::new_and_delete_prelude`. `moveit` turns the returned
     /// pointer straight into a `&mut MaybeUninit<T>`, so an under-aligned
     /// block is undefined behaviour on the Rust side and not only in C++.
     fn generate_alloc_or_deallocate(

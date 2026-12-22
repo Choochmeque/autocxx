@@ -36,7 +36,7 @@ mod type_helpers;
 mod utilities;
 
 pub use super::parse_callbacks::CppOriginalName;
-use crate::vendored_bindgen::callbacks::ClassKey;
+use crate::vendored_bindgen::callbacks::{ClassKey, Visibility as CppVisibility};
 use access::AccessGate;
 use analysis::fun::{BuildFacts, CallbackFacts, FnAnalyzer, Naming, OverrideInheritedGrant};
 pub use api::{ConversionTarget, FunctionFacts, ObjectParameter, SpecialName};
@@ -44,6 +44,8 @@ use autocxx_parser::{
     name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, MOVABLE,
     RETURNS_BORROW_FROM,
 };
+pub(crate) use codegen_cpp::prelude_globals;
+pub(crate) use codegen_cpp::type_to_cpp::{unshadowing_alias_names, UNSHADOWING_ALIAS_PATTERN};
 pub use codegen_cpp::CppCodeGenerator;
 pub(crate) use codegen_cpp::{define_generated_source, silence_availability};
 pub use convert_error::ConvertError;
@@ -243,6 +245,15 @@ impl<'a> BridgeConverter<'a> {
         let concrete_outcomes = concrete_probes.outcomes(&bindgen_mod, self.config);
         // Every name the conversion gives out.
         let mut names = NameIndex::default();
+        if !self.config.exclude_utilities() {
+            // The utilities' Rust function, which a C++ function of the
+            // name gives way to.
+            names.give(
+                &name_index::Scope::Values(Namespace::new()),
+                generated_names::MAKE_STRING_RUST_NAME,
+                name_index::Entry::generated(name_index::Kind::Function, name_index::Phase::Parse),
+            );
+        }
         if let Some((_, items)) = &mut bindgen_mod.content {
             parse::name_variables(items, self.config, parse_callback_results, &mut names);
         }
@@ -335,8 +346,21 @@ impl<'a> BridgeConverter<'a> {
                 // Rust codegen needs it to repair the bindgen mod.
                 let names_duplicated_by_bindgen = find_names_duplicated_by_bindgen(&apis);
                 let parsed_cpp_names = parsed_cpp_names(&apis, parse_callback_results);
+                let declared_namespaces: HashSet<&str> =
+                    parse_callback_results.declared_namespaces().collect();
+                let namespace_spellings = parse_callback_results.namespace_spellings();
+                let shadowed_types = unshadowing_alias_names(
+                    &apis,
+                    |ns, name| {
+                        let qualified =
+                            CppName::in_namespace(&namespace_spellings.cpp_path(ns), name);
+                        declared_namespaces.contains(qualified.written().as_str())
+                    },
+                    shadowed_types,
+                );
+                let global_cpp_names = prelude_globals_declared(&apis, &declared_namespaces);
                 let shadowed_classes = shadowed_types
-                    .iter()
+                    .keys()
                     .filter(|name| {
                         parse_callback_results.get_class_key(name) == Some(ClassKey::Class)
                     })
@@ -349,6 +373,7 @@ impl<'a> BridgeConverter<'a> {
                     namespace_spellings: parse_callback_results.namespace_spellings(),
                     newtype_enums,
                     parsed_cpp_names,
+                    global_cpp_names,
                 };
                 let apis = refuse_items_in_ambiguous_namespaces(
                     apis,
@@ -417,8 +442,9 @@ impl<'a> BridgeConverter<'a> {
                     &function_signatures,
                     &mut names,
                 );
-                let analyzed_apis = add_assignment_operators(analyzed_apis, self.config);
-                let analyzed_apis = create_alloc_and_frees(analyzed_apis, self.config);
+                let analyzed_apis =
+                    add_assignment_operators(analyzed_apis, self.config, &mut names);
+                let analyzed_apis = create_alloc_and_frees(analyzed_apis, self.config, &mut names);
                 // Next, figure out how we materialize different functions.
                 // Some will be simple entries in the cxx::bridge module; others will
                 // require C++ wrapper functions. This is probably the most complex
@@ -475,11 +501,13 @@ impl<'a> BridgeConverter<'a> {
                 // to generate UniquePtr implementations for the type, since it can't
                 // be instantiated.
                 Self::dump_apis("analyze fns", &analyzed_apis);
+                let analyzed_apis = mark_types_abstract(analyzed_apis, parse_callback_results);
                 // Before anything C++ declares under a subclass's names is
                 // garbage collected: C++ meets the declaration all the same.
-                confirm_subclass_names_free(&analyzed_apis, &mut names)
+                // After the superclass's destructor is known to be virtual,
+                // which one of the names depends on.
+                confirm_subclass_names_free(self.config, &analyzed_apis, &mut names)
                     .map_err(ConvertError::Cpp)?;
-                let analyzed_apis = mark_types_abstract(analyzed_apis, parse_callback_results);
                 Self::dump_apis("marking abstract", &analyzed_apis);
                 // Similarly, if a type's destructor turned out to be
                 // inaccessible, Rust must never own one, so withdraw the
@@ -502,7 +530,8 @@ impl<'a> BridgeConverter<'a> {
                 Self::dump_apis("ignoring ignorable fns", &analyzed_apis);
                 // Remove any APIs whose names are not compatible with cxx, and
                 // settle on the name each type goes by within the bridge mod.
-                let (analyzed_apis, bridge_type_names) = check_names(analyzed_apis, &mut names);
+                let (analyzed_apis, bridge_type_names) =
+                    check_names(analyzed_apis, &mut names, !self.config.exclude_utilities());
                 Self::dump_names("checking names", &names);
                 // Nothing reads the index after this.
                 drop(names);
@@ -676,6 +705,7 @@ impl<'a> BridgeConverter<'a> {
                         iterables: &iterables,
                         namespace_spellings: &parse_observations.namespace_spellings,
                         parsed_cpp_names: &parse_observations.parsed_cpp_names,
+                        global_cpp_names: &parse_observations.global_cpp_names,
                         initialized_variables: &initialized_variables,
                         layout_assertions: &layout_assertions,
                     },
@@ -722,9 +752,9 @@ impl<'a> BridgeConverter<'a> {
 pub struct ParseObservations {
     /// The type names C++ won't look up unqualified because a variable or
     /// function of the same name hides them, per [`find_shadowed_types`], and
-    /// the global names of [`CXX_OWN_VECTOR_ELEMENTS`]: the generated code
-    /// spells a type of either kind through its unshadowing alias.
-    pub(crate) shadowed_types: HashSet<QualifiedName>,
+    /// the global names of [`CXX_OWN_VECTOR_ELEMENTS`], each with the alias
+    /// the generated code names it by instead.
+    pub(crate) shadowed_types: HashMap<QualifiedName, String>,
     /// Those of [`Self::shadowed_types`] which C++ defined with the class-key
     /// `class`, which the elaborated type specifier naming one has to repeat.
     pub(crate) shadowed_classes: HashSet<QualifiedName>,
@@ -741,12 +771,15 @@ pub struct ParseObservations {
     /// `Outer::Inner` for bindgen's `Outer_Inner`. A template argument still
     /// names a member type the analysis discarded.
     pub(crate) parsed_cpp_names: HashMap<QualifiedName, CppOriginalName>,
+    /// The C++ name of every item parsed in the global namespace which a
+    /// prelude may define there, per [`codegen_cpp::prelude_globals`].
+    pub(crate) global_cpp_names: HashSet<String>,
 }
 
 /// What the C++ code generator needs to know beyond the `Api`s themselves.
 pub struct CppCodegenInputs<'a> {
     /// See [`ParseObservations::shadowed_types`].
-    pub(crate) shadowed_types: &'a HashSet<QualifiedName>,
+    pub(crate) shadowed_types: &'a HashMap<QualifiedName, String>,
     /// See [`ParseObservations::shadowed_classes`].
     pub(crate) shadowed_classes: &'a HashSet<QualifiedName>,
     /// The width of `wchar_t` the bindings were generated for.
@@ -763,6 +796,8 @@ pub struct CppCodegenInputs<'a> {
     pub(crate) namespace_spellings: &'a NamespaceSpellings,
     /// See [`ParseObservations::parsed_cpp_names`].
     pub(crate) parsed_cpp_names: &'a HashMap<QualifiedName, CppOriginalName>,
+    /// See [`ParseObservations::global_cpp_names`].
+    pub(crate) global_cpp_names: &'a HashSet<String>,
     /// The variables re-exported to Rust whose initializers clang evaluated:
     /// C++ defines one which is `inline` only where something uses it.
     pub(crate) initialized_variables: &'a HashSet<QualifiedName>,
@@ -917,6 +952,47 @@ fn parsed_cpp_names(
                 .any(|scope| class_templates.contains(&scope))
         })
         .map(|(name, cpp_name)| (name.clone(), cpp_name.clone()))
+        .collect()
+}
+
+/// Which of the names a prelude may define in the global namespace C++ gives
+/// an item there: a namespace, or an item other than a method.
+/// `declared_namespaces` are the C++ names of the namespaces C++ declares,
+/// including those no item of `apis` is in.
+fn prelude_globals_declared(
+    apis: &ApiVec<NullPhase>,
+    declared_namespaces: &HashSet<&str>,
+) -> HashSet<String> {
+    let reserved: HashSet<&str> = codegen_cpp::prelude_globals().collect();
+    let items = apis.iter().filter_map(|api| {
+        if let Api::Function { fun, .. } = api {
+            if fun.facts.method_kind.is_some() {
+                return None;
+            }
+        }
+        let name = api.name();
+        if !name.get_namespace().is_empty() {
+            return None;
+        }
+        Some(
+            api.name_info()
+                .cpp_name_if_present()
+                .map_or_else(|| name.get_final_item(), |cpp| cpp.for_validation()),
+        )
+    });
+    let namespaces = apis
+        .iter()
+        .filter_map(|api| api.name().get_namespace().iter().next())
+        .chain(
+            declared_namespaces
+                .iter()
+                .copied()
+                .filter(|name| !name.contains("::")),
+        );
+    items
+        .chain(namespaces)
+        .filter(|name| reserved.contains(name))
+        .map(ToString::to_string)
         .collect()
 }
 
@@ -1160,7 +1236,8 @@ fn note_discarded_pure_virtual_overrides(apis: ApiVec<FnPhase>) -> ApiVec<FnPhas
 /// The `#[subclass]` attribute and the user's code spell these, so none can be
 /// numbered away from an item; the directive is refused instead. The
 /// companions are reserved in the name index for the items generated later.
-fn confirm_subclass_names_free<P: AnalysisPhase>(
+fn confirm_subclass_names_free<P: AnalysisPhase<SubclassAnalysis = SubclassAnalysis>>(
+    config: &IncludeCppConfig,
     apis: &ApiVec<P>,
     names: &mut NameIndex,
 ) -> Result<(), ConvertErrorFromCpp> {
@@ -1170,18 +1247,47 @@ fn confirm_subclass_names_free<P: AnalysisPhase>(
             .filter(|api| !matches!(api, Api::Subclass { .. } | Api::SubclassTraitItem { .. })),
         name_index::Phase::Functions,
     );
+    names.note_namespaces(apis.iter(), name_index::Phase::Functions);
     for api in apis.iter() {
         let Api::Subclass {
-            name, superclass, ..
+            name,
+            superclass,
+            analysis,
         } = api
         else {
             continue;
         };
         let root = name.0.name.get_namespace();
         let super_ns = superclass.get_namespace();
-        let methods = SubclassName::get_methods_trait_name(superclass);
-        let supers = SubclassName::get_supers_trait_name(superclass);
-        let needed = [
+        let sync = config.is_sync_subclass(&name.id().to_string());
+        // Generated only where a method has a superclass implementation to
+        // call.
+        let has_supers = apis.iter().any(|api| {
+            matches!(api, Api::SubclassTraitItem { details, .. }
+                if details.receiver == *superclass && details.has_super_helper)
+        });
+        // The plain traits are generated beside the `sync` ones.
+        let traits = [false]
+            .into_iter()
+            .chain(sync.then_some(true))
+            .flat_map(|sync| {
+                let methods = (
+                    "methods trait",
+                    super_ns,
+                    SubclassName::methods_trait_name(superclass, sync)
+                        .get_final_item()
+                        .to_string(),
+                );
+                let supers = (
+                    "supers trait",
+                    super_ns,
+                    SubclassName::supers_trait_name(superclass, sync)
+                        .get_final_item()
+                        .to_string(),
+                );
+                std::iter::once(methods).chain(has_supers.then_some(supers))
+            });
+        let mut needed = vec![
             (
                 "C++ peer class",
                 root,
@@ -1198,17 +1304,25 @@ fn confirm_subclass_names_free<P: AnalysisPhase>(
                 root,
                 name.remove_ownership().to_string(),
             ),
-            (
-                "methods trait",
-                super_ns,
-                methods.get_final_item().to_string(),
-            ),
-            (
-                "supers trait",
-                super_ns,
-                supers.get_final_item().to_string(),
-            ),
         ];
+        needed.extend(traits);
+        // Generated only where `generate_subclass` offers the conversion.
+        if analysis.superclass_destructor_virtual
+            && matches!(
+                analysis.superclass_destructor_visibility,
+                Some(CppVisibility::Public)
+            )
+        {
+            needed.push((
+                "peer's UniquePtr upcast",
+                root,
+                generated_names::subclass_as_unique_ptr(
+                    name.cpp().get_final_item(),
+                    superclass.get_final_item(),
+                )
+                .0,
+            ));
+        }
         for (role, ns, needed_name) in needed {
             let scope = name_index::Scope::Items(ns.clone());
             // A function wrapped for C++ is filed under its wrapper's name;

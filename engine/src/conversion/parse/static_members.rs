@@ -20,7 +20,7 @@ use crate::{
         api::{AnalysisPhase, Api, ApiName, StaticMember, UnanalyzedApi, VariableReach},
         apivec::ApiVec,
         convert_error::ErrorContext,
-        generated_names,
+        generated_names, name_index,
         type_helpers::strip_const_markers,
         ConvertErrorFromCpp,
     },
@@ -49,12 +49,15 @@ const STATIC_MEMBER_ROLE: &str = "static";
 /// where C++ fixed the value and `constant` carries it, accessors on the class
 /// otherwise - see `analysis::statics` - or the refusal saying why there are
 /// none, documented on the class. `refusal` is a reason found already.
+/// `declared` says which keys other items of the namespace hold: see
+/// [`member_key`].
 pub fn static_member_api(
     generated: &QualifiedName,
     ty: &Type,
     constant: Option<&ItemConst>,
     refusal: Option<ConvertErrorFromCpp>,
     results: &ParseCallbackResults,
+    declared: impl Fn(&str) -> bool,
 ) -> Option<UnanalyzedApi> {
     let facts = results.static_data_member(generated)?;
     // As a data member which is not public gets no accessor.
@@ -64,10 +67,7 @@ pub fn static_member_api(
     }
     let name = ApiName::new_from_qualified_name(QualifiedName::new(
         generated.get_namespace(),
-        make_ident(generated_names::companion(
-            generated.get_final_item(),
-            STATIC_MEMBER_ROLE,
-        )),
+        make_ident(member_key(generated.get_final_item(), declared)),
     ));
     let display = format!(
         "{}::{}",
@@ -123,6 +123,23 @@ pub fn static_member_api(
             Err(err) => refuse(err),
         },
     )
+}
+
+/// The key of the API presenting the static data member bindgen generated as
+/// `generated`: the first form of `<generated>_autocxx_static` which, with
+/// its setter's key [`member_setter_key`], no other item holds by `declared`.
+pub fn member_key(generated: &str, declared: impl Fn(&str) -> bool) -> String {
+    let stem = generated_names::companion(generated, STATIC_MEMBER_ROLE);
+    name_index::first_free(&stem, 0, |candidate| {
+        declared(candidate) || declared(&member_setter_key(candidate))
+    })
+    .0
+}
+
+/// The key of the API carrying the setter of the static data member whose
+/// own API is filed under `member_key`.
+pub fn member_setter_key(member_key: &str) -> String {
+    format!("{member_key}_setter")
 }
 
 /// The Rust name of the associated constant or getter of `class`'s member
@@ -209,8 +226,9 @@ pub fn add_instantiation_static_members<P: AnalysisPhase<TypedefAnalysis = Typed
                 pass_over_non_public_data_member(&name.name, &member.cpp_name);
                 continue;
             }
+            let declared = |key: &QualifiedName| apis.iter().any(|api| api.name() == key);
             added.push(instantiation_static_member(
-                &name.name, &template, member, results,
+                &name.name, &template, member, results, &declared,
             ));
         }
     }
@@ -225,6 +243,7 @@ fn instantiation_static_member<P: AnalysisPhase>(
     template: &QualifiedName,
     member: &TemplateStaticDataMember,
     results: &ParseCallbackResults,
+    declared: &dyn Fn(&QualifiedName) -> bool,
 ) -> Api<P> {
     // Named as bindgen would have named a member of a class of the
     // instantiation's name.
@@ -234,10 +253,12 @@ fn instantiation_static_member<P: AnalysisPhase>(
     );
     let name = ApiName::new_from_qualified_name(QualifiedName::new(
         class.get_namespace(),
-        make_ident(generated_names::companion(
-            generated.get_final_item(),
-            STATIC_MEMBER_ROLE,
-        )),
+        make_ident(member_key(generated.get_final_item(), |candidate| {
+            declared(&QualifiedName::new(
+                class.get_namespace(),
+                make_ident(candidate),
+            ))
+        })),
     ));
     let display = format!(
         "{}::{}",

@@ -852,6 +852,23 @@ impl IncludeCppEngine {
                     builder = builder.allowlist_var(escape);
                 }
             }
+            // So that a C++ item spelled as an unshadowing alias is among the
+            // items the alias is numbered past.
+            // A namespace is known of by what it holds.
+            for name in [conversion::UNSHADOWING_ALIAS_PATTERN.to_string()]
+                .into_iter()
+                .chain(conversion::prelude_globals().map(regex::escape))
+            {
+                let within = format!("{name}::.*");
+                builder = builder
+                    .allowlist_type(&name)
+                    .allowlist_function(&name)
+                    .allowlist_function(format!("{name}_bindgen_original"))
+                    .allowlist_var(&name)
+                    .allowlist_type(&within)
+                    .allowlist_function(&within)
+                    .allowlist_var(&within);
+            }
             builder = builder
                 .allowlist_var(cpp_standard::PARSE_STANDARD_PROBE)
                 .allowlist_var(layout_rules::ProbeNames::new(&self.config).constant());

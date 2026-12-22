@@ -8,6 +8,9 @@
 
 use indoc::indoc;
 
+/// The names the prelude defines in the global namespace.
+pub(super) const GLOBALS: &[&str] = &["autocxx_move_or_copy_t", "autocxx_move_or_copy"];
+
 /// A replacement for `std::move` used when handing a C++ function a parameter
 /// by value out of storage which Rust owns and will destroy after the call.
 ///

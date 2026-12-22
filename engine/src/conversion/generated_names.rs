@@ -97,6 +97,13 @@ pub fn per_bridge(config: &IncludeCppConfig, name: &str) -> String {
     config.uniquify_name_per_mod(name)
 }
 
+/// The traits of the string utilities, which every module of the bindings
+/// names.
+pub const STRING_UTILITY_TRAITS: &[&str] = &["ToCppString", "AsCppStringView"];
+
+/// The Rust name of the utility making a C++ string from a `&str`.
+pub const MAKE_STRING_RUST_NAME: &str = "make_string";
+
 /// The C++ function making a `std::string` from Rust,
 /// `autocxx_make_string_0x<hash>`. The parser crate owns the spelling.
 pub fn make_string_function(config: &IncludeCppConfig) -> String {

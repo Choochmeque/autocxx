@@ -854,6 +854,9 @@ pub struct UnindexedParseCallbackResults {
     /// The function and variable templates declared at namespace scope, by
     /// their qualified C++ names.
     namespace_templates: Vec<(String, NamespaceTemplateKind)>,
+    /// The named namespaces declared outside system headers, by their
+    /// qualified C++ names, whether or not bindgen made a module of one.
+    declared_namespaces: HashSet<String>,
     default_arguments: HashMap<DiscoveredItemId, usize>,
     parameter_names: HashMap<DiscoveredItemId, Vec<Option<String>>>,
     /// The methods bindgen generated for conversion functions, with what each
@@ -1970,6 +1973,12 @@ impl ParseCallbackResults {
         &self.results.namespace_templates
     }
 
+    /// Each named namespace declared outside a system header, empty or not,
+    /// by its qualified C++ name.
+    pub fn declared_namespaces(&self) -> impl Iterator<Item = &str> {
+        self.results.declared_namespaces.iter().map(String::as_str)
+    }
+
     /// Whether a class is declared in a class template specialization, which
     /// bindgen names by its member name alone.
     pub(crate) fn is_class_in_specialization(&self, name: &QualifiedName) -> bool {
@@ -2658,6 +2667,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 is_const: member.is_const,
             },
         );
+    }
+
+    fn denote_namespace(&self, qualified_name: &str) {
+        self.results
+            .borrow_mut()
+            .declared_namespaces
+            .insert(qualified_name.to_string());
     }
 
     fn denote_namespace_template(&self, qualified_name: &str, kind: NamespaceTemplateKind) {
@@ -3729,5 +3745,19 @@ mod tests {
         assert!(results
             .get_original_name(&QualifiedName::new_from_cpp_name("a::B"))
             .is_none());
+    }
+
+    /// A namespace is reported by its C++ name, with no module of its own.
+    #[test]
+    fn declared_namespaces_are_reported_with_no_module() {
+        let mut unindexed = UnindexedParseCallbackResults::default();
+        unindexed.declared_namespaces.insert("a::type".into());
+        let results = unindexed.index(true);
+        assert_eq!(
+            results.declared_namespaces().collect::<Vec<_>>(),
+            ["a::type"]
+        );
+        let ns = Namespace::new().push("a".into());
+        assert_eq!(results.namespace_spellings().cpp_path(&ns), "a");
     }
 }

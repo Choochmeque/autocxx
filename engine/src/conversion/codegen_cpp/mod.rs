@@ -469,6 +469,35 @@ impl Header {
     const fn is_system(&self) -> bool {
         matches!(self, Self::System(_) | Self::CxxH)
     }
+
+    /// The names a prelude defines in the global namespace.
+    const fn globals(&self) -> &'static [&'static str] {
+        match self {
+            Self::NewDeletePrelude => new_and_delete_prelude::GLOBALS,
+            Self::MoveOrCopyPrelude => move_or_copy_prelude::GLOBALS,
+            Self::ConstructIfPrelude => construct_if_prelude::GLOBALS,
+            Self::DestroyPrelude => destroy_prelude::GLOBALS,
+            Self::System(_)
+            | Self::CxxH
+            | Self::CxxgenH
+            | Self::StringViewPrelude
+            | Self::FunctionPointerPrelude
+            | Self::CallingConventionPrelude(_) => &[],
+        }
+    }
+}
+
+/// Every name a prelude may define in the global namespace, which bindgen is
+/// asked to report a C++ item of.
+pub fn prelude_globals() -> impl Iterator<Item = &'static str> {
+    [
+        Header::NewDeletePrelude,
+        Header::MoveOrCopyPrelude,
+        Header::ConstructIfPrelude,
+        Header::DestroyPrelude,
+    ]
+    .into_iter()
+    .flat_map(|header| header.globals().iter().copied())
 }
 
 enum ConversionDirection {
@@ -634,7 +663,27 @@ impl<'a> CppCodeGenerator<'a> {
         }
         gen.generate_layout_assertions(inputs.layout_assertions);
         gen.generate_signature_checks(apis);
+        gen.confirm_prelude_globals_free(inputs.global_cpp_names)?;
         Ok(gen.generate())
+    }
+
+    /// Refuses the bindings where C++ declares an item in the global
+    /// namespace under a name one of the preludes they need defines there.
+    fn confirm_prelude_globals_free(
+        &self,
+        global_cpp_names: &HashSet<String>,
+    ) -> Result<(), ConvertErrorFromCpp> {
+        let taken = self
+            .additional_functions
+            .iter()
+            .flat_map(|extra| extra.headers.iter().chain(&extra.cpp_headers))
+            .flat_map(Header::globals)
+            .find(|name| global_cpp_names.contains(**name));
+        taken.map_or(Ok(()), |name| {
+            Err(ConvertErrorFromCpp::NameReservedForPrelude(
+                (*name).to_string(),
+            ))
+        })
     }
 
     /// Emit the typedefs which let us name types whose own names are hidden by
@@ -2917,14 +2966,14 @@ impl<'a> CppCodeGenerator<'a> {
             CppFunctionBody::AllocUninitialized(ty) => {
                 let namespaced_ty = self.original_name_map.spell(ty, Legacy::Bare);
                 (
-                    format!("::new_appropriately<{namespaced_ty}>();"),
+                    format!("::autocxx_new_appropriately<{namespaced_ty}>();"),
                     String::new(),
                     true,
                 )
             }
             CppFunctionBody::FreeUninitialized(ty) => (
                 format!(
-                    "::delete_appropriately<{}>(arg0);",
+                    "::autocxx_delete_appropriately<{}>(arg0);",
                     self.original_name_map.spell(ty, Legacy::Bare)
                 ),
                 String::new(),
@@ -4075,8 +4124,8 @@ impl<'a> CppCodeGenerator<'a> {
         }
         // In future, for each superclass..
         let super_name = superclass.get_final_item();
-        let as_super = generated_names::subclass_as(super_name, "");
-        let as_super_mut = generated_names::subclass_as(super_name, "_mut");
+        let as_super = &analysis.upcasts.as_ref;
+        let as_super_mut = &analysis.upcasts.as_mut;
         method_decls.push(format!(
             "const {super_name}& {as_super}() const {{ return *this; }}",
         ));
@@ -4321,7 +4370,37 @@ fn operator_expression(
 
 #[cfg(test)]
 mod tests {
-    use super::size_helpers;
+    use super::{size_helpers, Header};
+
+    /// Each name a prelude spells with the `autocxx_` marker is one it says
+    /// it defines in the global namespace.
+    #[test]
+    fn prelude_globals_list_every_name_of_theirs() {
+        let headers = [
+            Header::NewDeletePrelude,
+            Header::MoveOrCopyPrelude,
+            Header::ConstructIfPrelude,
+            Header::DestroyPrelude,
+        ];
+        for header in headers {
+            let text = match header {
+                Header::NewDeletePrelude => {
+                    super::new_and_delete_prelude::NEW_AND_DELETE_PRELUDE.to_string()
+                }
+                Header::MoveOrCopyPrelude => {
+                    super::move_or_copy_prelude::MOVE_OR_COPY_PRELUDE.to_string()
+                }
+                Header::ConstructIfPrelude => super::construct_if_prelude::construct_if_prelude(),
+                _ => super::destroy_prelude::destroy_prelude(),
+            };
+            let spelled = text
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|word| word.starts_with("autocxx_"));
+            for word in spelled {
+                assert!(header.globals().contains(&word), "{word} is not listed");
+            }
+        }
+    }
 
     /// A `size_type` no wider than `std::size_t` is cast, a wider one
     /// clamped; the width picks the overload, so neither is compiled for a

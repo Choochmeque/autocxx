@@ -8,17 +8,46 @@
 
 use indoc::indoc;
 
+/// The names the prelude defines in the global namespace, which no C++
+/// item there may have.
+pub(super) const GLOBALS: &[&str] = &[
+    "autocxx_new_appropriately",
+    "autocxx_delete_appropriately",
+    "autocxx_over_aligned",
+    "autocxx_void",
+    "autocxx_has_plain_new",
+    "autocxx_has_plain_delete",
+    "autocxx_has_sized_delete",
+    "autocxx_has_aligned_new",
+    "autocxx_has_aligned_delete",
+    "autocxx_has_sized_aligned_delete",
+    "autocxx_deletes_alignment_aware",
+    "autocxx_deletes_via_class_aligned",
+    "autocxx_deletes_via_class_sized_aligned",
+    "autocxx_deletes_via_class_plain",
+    "autocxx_deletes_via_class_sized",
+    "autocxx_deletes_globally",
+    "autocxx_news_via_class_aligned",
+    "autocxx_news_via_class_plain",
+    "autocxx_news_globally",
+    "autocxx_uses_aligned_global",
+    "autocxx_delete_globally",
+    "autocxx_new_globally",
+    "autocxx_delete_imp",
+    "autocxx_new_imp",
+];
+
 /// Allocation and deallocation for storage which holds no object: the block
 /// `moveit` hands to a constructor, and the block it gives back when a
 /// constructor fails or when the caller moves out of a `UniquePtr`.
 ///
 /// Both halves have to agree with the C++ that surrounds them, and there are
-/// two partners to agree with. `new_appropriately` allocates the block whose
-/// eventual `delete p` - inside cxx's `std::unique_ptr` - the class author
-/// chose their allocation functions for, so it calls the function the
-/// *new-expression* would have called. `delete_appropriately` frees a block
-/// which never became an object, so it calls the deallocation half of the
-/// *delete-expression* without the destructor call. Selecting anything else
+/// two partners to agree with. `autocxx_new_appropriately` allocates the block
+/// whose eventual `delete p` - inside cxx's `std::unique_ptr` - the class
+/// author chose their allocation functions for, so it calls the function the
+/// *new-expression* would have called. `autocxx_delete_appropriately` frees a
+/// block which never became an object, so it calls the deallocation half of
+/// the *delete-expression* without the destructor call. Selecting anything else
 /// pairs one allocator's block with another's free.
 ///
 /// The selection rules, which are C++'s own and are measured rather than
@@ -321,7 +350,7 @@ pub(super) static NEW_AND_DELETE_PRELUDE: &str = indoc! {"
     #endif
     }
 
-    template <typename T> void delete_appropriately(T *obj) {
+    template <typename T> void autocxx_delete_appropriately(T *obj) {
     #if defined(__cpp_aligned_new)
       // Where the allocation came from the aligned global, a deallocation
       // function of the class's own is being handed a block it may free with
@@ -380,7 +409,7 @@ pub(super) static NEW_AND_DELETE_PRELUDE: &str = indoc! {"
     #endif
     }
 
-    template <typename T> T *new_appropriately() {
+    template <typename T> T *autocxx_new_appropriately() {
       void *storage = ::autocxx_new_imp<T>(sizeof(T));
       // A class may declare a `noexcept` operator new, which reports failure
       // by returning null. `new T` would then construct nothing; this has no

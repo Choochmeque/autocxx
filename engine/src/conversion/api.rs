@@ -2845,9 +2845,9 @@ impl<T: AnalysisPhase> Api<T> {
     ///
     /// The tests for this live in `apivec`, not the integration suite, because
     /// such a header can't get as far as Rust: our generated C++ names a type
-    /// without the `struct` tag which would rescue it, so `new_appropriately
-    /// <stat>` and cxx's `is_complete<::stat>` both resolve to the variable
-    /// and fail to compile. That is true whether or not we make an [`Api`] for
+    /// without the `struct` tag which would rescue it, so
+    /// `autocxx_new_appropriately<stat>` and cxx's `is_complete<::stat>` both
+    /// resolve to the variable and fail to compile. That is true whether or not we make an [`Api`] for
     /// the variable at all, so it's a separate limitation of our C++ codegen.
     ///
     /// [`ApiVec::push`]: crate::conversion::apivec::ApiVec::push

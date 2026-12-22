@@ -9,6 +9,7 @@
 use crate::attributes::AttributeFacts;
 use crate::conversion::cpp_name::Render;
 use crate::conversion::generated_names;
+use crate::conversion::parse::member_setter_key;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use syn::parse_quote;
@@ -583,6 +584,7 @@ fn member_accessors(
         format!("Reads the C++ static data member `{cpp_name}`."),
         member,
     );
+    let setter = member_setter_name(&name.name);
     let mut accessors = vec![Api::Function {
         fun: Box::new(
             variable_accessor(
@@ -606,7 +608,6 @@ fn member_accessors(
         analysis: (),
     }];
     if member.mutable && member.withheld_setter.is_none() && !copies_class {
-        let setter = member_setter_name(member);
         let write = format!("Writes the C++ static data member `{cpp_name}`.");
         accessors.push(Api::Function {
             fun: Box::new(
@@ -630,10 +631,6 @@ fn member_accessors(
     }
     accessors
 }
-
-/// What the API carrying a static data member's setter is named after:
-/// `<generated>_autocxx_static_setter`.
-const STATIC_SETTER_ROLE: &str = "static_setter";
 
 /// The stub documenting on its class why a static data member has no
 /// accessors.
@@ -915,6 +912,7 @@ fn member_function_pointer_accessors(
         ),
         member,
     );
+    let setter = member_setter_name(&name.name);
     let mut accessors = vec![Api::Function {
         fun: Box::new(
             variable_accessor(
@@ -938,7 +936,6 @@ fn member_function_pointer_accessors(
         analysis: (),
     }];
     if member.mutable && member.withheld_setter.is_none() {
-        let setter = member_setter_name(member);
         let write = format!(
             "Writes the C++ static data member `{}`, a function pointer.",
             variable.to_cpp_name_for_diagnostics()
@@ -977,14 +974,12 @@ fn getter_doc(read: String, member: &StaticMember) -> String {
     }
 }
 
-/// The name of the API carrying a static data member's setter.
-fn member_setter_name(member: &StaticMember) -> QualifiedName {
+/// The name of the API carrying the setter of the static data member whose
+/// own API is `member_api`.
+fn member_setter_name(member_api: &QualifiedName) -> QualifiedName {
     QualifiedName::new(
-        member.generated.get_namespace(),
-        make_ident(generated_names::companion(
-            member.generated.get_final_item(),
-            STATIC_SETTER_ROLE,
-        )),
+        member_api.get_namespace(),
+        make_ident(member_setter_key(member_api.get_final_item())),
     )
 }
 
