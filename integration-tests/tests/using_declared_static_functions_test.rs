@@ -167,7 +167,8 @@ fn test_using_declared_static_member_functions_with_default_arguments() {
 /// Beside the importer's own members of the name an imported static member
 /// is bound, numbered after them, where none of them may hide it. One an own
 /// member may hide is left out with a note, whether the own member is static
-/// or not.
+/// or not. The own members are called through pointers of their types, as
+/// compilers differ on which of the imported ones they hide.
 #[test]
 fn test_using_declared_static_member_functions_beside_own_members() {
     let hdr = indoc! {"
@@ -214,6 +215,8 @@ fn test_using_declared_static_member_functions_beside_own_members() {
                 &[
                     "::uint32_t (*const autocxx_callee)(::uint32_t) = &::us_HD::sum;",
                     "::uint32_t (*const autocxx_callee)(::uint32_t, ::uint32_t) = &::us_HD::pick;",
+                    "::uint32_t (*const autocxx_callee)(::uint32_t, ::uint32_t) = &::us_HD::sum;",
+                    "::uint32_t (::us_HD::*const autocxx_callee)(::uint32_t) const = &::us_HD::pick;",
                 ],
                 &["us_HB::"],
             )),

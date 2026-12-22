@@ -7087,7 +7087,18 @@ impl<'a> FnAnalyzer<'a> {
             || self
                 .using_declared_statics
                 .get(&name.name)
-                .is_some_and(|import| import.exact);
+                .is_some_and(|import| import.exact)
+            // Beside the members a using-declaration of its name brings in,
+            // what a call by name finds depends on which of them C++ deems
+            // hidden, and MSVC hides fewer: a base's static member is not
+            // hidden there by a `const` one of the class taking the same
+            // parameters.
+            || (matches!(fun.provenance, Provenance::Bindgen)
+                && signature_check::receiver_class(fun).is_some_and(|class| {
+                    self.parse_callback_results
+                        .usings()
+                        .class_declares(&class, &signature_check::member_key(name, fun))
+                }));
         let is_static = matches!(
             kind,
             FnKind::Method {
