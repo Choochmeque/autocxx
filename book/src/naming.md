@@ -210,6 +210,11 @@ fn main() {
 )
 ```
 
+A nested class may be abstract, and may be the superclass of a Rust
+subclass. The `subclass!` directive names it as C++ does,
+`subclass!("A::B", MySub)`, and its traits are named after its Rust name:
+`A_B_methods` and `A_B_supers`.
+
 A type, typedef, `using` alias or enum declared in a class may be a template
 argument of what a function takes or returns, such as
 `std::reverse_iterator<Mol::iterator>`, whether or not it is generated itself.

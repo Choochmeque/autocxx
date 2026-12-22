@@ -1124,6 +1124,245 @@ fn test_sync_subclass_mutable_receivers_for_each_superclass_kind_references_wrap
     .expect("the test failed");
 }
 
+/// `RECEIVER_KINDS` again with nested superclasses: the abstract one in a
+/// class, the concrete one two classes deep in a namespace and built from an
+/// argument. And C++ which calls them from threads of its own.
+const NESTED_RECEIVER_KINDS: &str = indoc! {"
+    #include <atomic>
+    #include <cstdint>
+    #include <memory>
+    #include <thread>
+    #include <vector>
+
+    class fx_Panel {
+    public:
+        class Abstract {
+        public:
+            Abstract() {}
+            virtual ~Abstract() {}
+            virtual uint32_t poke(uint32_t v) = 0;
+            virtual uint32_t nudge(uint32_t v) { return total.fetch_add(v) + v; }
+        private:
+            std::atomic<uint32_t> total{0u};
+        };
+    };
+
+    namespace fx_sns {
+    class Panel {
+    public:
+        class Group {
+        public:
+            class Concrete {
+            public:
+                explicit Concrete(uint32_t start) : total(start) {}
+                virtual ~Concrete() {}
+                virtual uint32_t nudge(uint32_t v) { return total.fetch_add(v * 2u) + v * 2u; }
+                virtual uint32_t read() const { return total.load(); }
+            private:
+                std::atomic<uint32_t> total;
+            };
+        };
+    };
+    }
+
+    // Calls `poke(1)` `calls` times from each of `threads` threads at once and
+    // adds up what it returned.
+    inline uint32_t fx_poke_from_threads(const fx_Panel::Abstract& a, uint32_t threads, uint32_t calls) {
+        fx_Panel::Abstract* target = const_cast<fx_Panel::Abstract*>(&a);
+        std::atomic<uint32_t> sum(0u);
+        std::vector<std::thread> workers;
+        for (uint32_t t = 0u; t < threads; ++t) {
+            workers.emplace_back([target, &sum, calls]() {
+                for (uint32_t i = 0u; i < calls; ++i) {
+                    sum.fetch_add(target->poke(1u));
+                }
+            });
+        }
+        for (std::thread& w : workers) {
+            w.join();
+        }
+        return sum.load();
+    }
+
+    // Calls `nudge(1)` `calls` times from each of `threads` threads at once,
+    // then reads `c`.
+    inline uint32_t fx_nudge_from_threads(const fx_sns::Panel::Group::Concrete& c, uint32_t threads, uint32_t calls) {
+        fx_sns::Panel::Group::Concrete* target = const_cast<fx_sns::Panel::Group::Concrete*>(&c);
+        std::vector<std::thread> workers;
+        for (uint32_t t = 0u; t < threads; ++t) {
+            workers.emplace_back([target, calls]() {
+                for (uint32_t i = 0u; i < calls; ++i) {
+                    target->nudge(1u);
+                }
+            });
+        }
+        for (std::thread& w : workers) {
+            w.join();
+        }
+        return c.read();
+    }
+
+    // Pokes `a` once, then destroys it on a thread of its own.
+    inline uint32_t fx_own_abstract(std::unique_ptr<fx_Panel::Abstract> a) {
+        uint32_t poked = a->poke(2u);
+        fx_Panel::Abstract* raw = a.release();
+        std::thread([raw]() { delete raw; }).join();
+        return poked;
+    }
+
+    // Nudges `c` once and reads it, then destroys it on a thread of its own.
+    inline uint32_t fx_own_concrete(std::unique_ptr<fx_sns::Panel::Group::Concrete> c) {
+        c->nudge(1u);
+        uint32_t read = c->read();
+        fx_sns::Panel::Group::Concrete* raw = c.release();
+        std::thread([raw]() { delete raw; }).join();
+        return read;
+    }
+"};
+
+/// `references_wrapped` says that C++ functions take references as
+/// `CppRef`s.
+fn nested_receiver_kinds_main(references_wrapped: bool) -> TokenStream {
+    let sup_arg = if references_wrapped {
+        quote! { autocxx::CppRef::from_ptr(sup) }
+    } else {
+        quote! { sup }
+    };
+    quote! {
+        let abs = SyncAbstract::new_rust_owned(SyncAbstract::new());
+        let sup: &ffi::fx_Panel_Abstract = (*abs).as_ref();
+        assert_eq!(ffi::fx_poke_from_threads(#sup_arg, 4, 50), 2000);
+        assert_eq!(abs.pokes.load(Ordering::SeqCst), 200);
+        assert_eq!(fx_Panel_Abstract_sync_methods::poke(sup, 1), 10);
+        assert_eq!(fx_Panel_Abstract_sync_methods::nudge(sup, 1), 1);
+        assert_eq!(fx_Panel_Abstract_sync_methods::nudge(sup, 4), 5);
+        let conc = SyncConcrete::new_rust_owned(SyncConcrete {
+            start: 5,
+            cpp_peer: Default::default(),
+        });
+        let sup: &ffi::fx_sns::Panel_Group_Concrete = (*conc).as_ref();
+        assert_eq!(ffi::fx_nudge_from_threads(#sup_arg, 4, 50), 406);
+        assert_eq!(Panel_Group_Concrete_sync_methods::nudge(sup, 1), 407);
+        assert_eq!(Panel_Group_Concrete_sync_methods::read(sup), 408);
+        let owned = SyncAbstract::new_cpp_owned(SyncAbstract::new());
+        assert_eq!(
+            ffi::fx_own_abstract(SyncAbstract::as_fx_Panel_Abstract_unique_ptr(owned)),
+            20
+        );
+        let owned = SyncConcrete::new_cpp_owned(SyncConcrete {
+            start: 3,
+            cpp_peer: Default::default(),
+        });
+        assert_eq!(
+            ffi::fx_own_concrete(SyncConcrete::as_Panel_Group_Concrete_unique_ptr(owned)),
+            6
+        );
+    }
+}
+
+fn nested_receiver_kinds_directives() -> TokenStream {
+    quote! {
+        generate!("fx_poke_from_threads")
+        generate!("fx_nudge_from_threads")
+        generate!("fx_own_abstract")
+        generate!("fx_own_concrete")
+        subclass!("fx_Panel::Abstract", SyncAbstract, sync)
+        subclass!("fx_sns::Panel::Group::Concrete", SyncConcrete, sync)
+    }
+}
+
+fn nested_receiver_kinds_rust() -> TokenStream {
+    quote! {
+        use autocxx::subclass::prelude::*;
+        use ffi::fx_Panel_Abstract_sync_methods;
+        use ffi::fx_sns::{Panel_Group_Concrete_sync_methods, Panel_Group_Concrete_sync_supers};
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        #[autocxx::subclass::subclass(sync)]
+        pub struct SyncAbstract {
+            pokes: AtomicU32,
+        }
+
+        impl SyncAbstract {
+            fn new() -> Self {
+                Self {
+                    pokes: AtomicU32::new(0),
+                    cpp_peer: Default::default(),
+                }
+            }
+        }
+
+        impl fx_Panel_Abstract_sync_methods for SyncAbstract {
+            fn poke(&self, v: u32) -> u32 {
+                self.pokes.fetch_add(1, Ordering::SeqCst);
+                v * 10
+            }
+        }
+
+        #[autocxx::subclass::subclass(sync)]
+        pub struct SyncConcrete {
+            start: u32,
+        }
+
+        impl Panel_Group_Concrete_sync_methods for SyncConcrete {
+            fn read(&self) -> u32 {
+                Panel_Group_Concrete_sync_supers::read_super(self) + 1
+            }
+        }
+
+        // SAFETY: `make_peer` returns the peer it made with `peer_holder`.
+        unsafe impl CppPeerConstructorSync<ffi::SyncConcreteCpp> for SyncConcrete {
+            fn make_peer(
+                &mut self,
+                peer_holder: CppSubclassRustPeerHolderSync<Self>,
+            ) -> cxx::UniquePtr<ffi::SyncConcreteCpp> {
+                ffi::SyncConcreteCpp::new(peer_holder, self.start)
+            }
+        }
+    }
+}
+
+/// `sync` subclasses of an abstract and a concrete nested superclass: C++
+/// calls them from its threads, each superclass's own `sync` traits reach
+/// their non-`const` methods, and C++ owns one of each and destroys it on
+/// another thread.
+#[test]
+fn test_sync_subclass_of_nested_classes() {
+    run_test_ex(
+        "",
+        NESTED_RECEIVER_KINDS,
+        nested_receiver_kinds_main(false),
+        nested_receiver_kinds_directives(),
+        None,
+        Some(receiver_kinds_checks()),
+        Some(nested_receiver_kinds_rust()),
+    );
+}
+
+/// The same under the policy which wraps references.
+#[test]
+fn test_sync_subclass_of_nested_classes_references_wrapped() {
+    if !rustversion::cfg!(nightly) {
+        // "unsafe_references_wrapped" requires arbitrary_self_types, which
+        // requires nightly.
+        return;
+    }
+    do_run_test(
+        "",
+        NESTED_RECEIVER_KINDS,
+        nested_receiver_kinds_main(true),
+        nested_receiver_kinds_directives(),
+        None,
+        Some(receiver_kinds_checks()),
+        Some(nested_receiver_kinds_rust()),
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .expect("the test failed");
+}
+
 /// A field which is not `Send` is refused where the subclass is declared,
 /// naming the field's type.
 #[test]

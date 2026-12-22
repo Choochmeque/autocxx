@@ -487,4 +487,20 @@ mod tests {
         assert_eq!(name.written(), "n::A");
         assert_eq!(name.member("f").cpp(), "::n::A_autocxx_unshadowed::f");
     }
+
+    /// A class nothing hides but generated C++ names by its typedef is that
+    /// typedef in every position, and its own name in text a person reads.
+    #[test]
+    fn an_untagged_alias_in_every_position() {
+        let nested = CppName::in_namespace("ns", "Outer")
+            .member("Inner")
+            .hidden(None, "ns::Outer_Inner_autocxx_nested".into());
+        assert_eq!(nested.cpp(), "::ns::Outer_Inner_autocxx_nested");
+        assert_eq!(
+            nested.render(Render::Cpp(NamePosition::ClassName)),
+            "::ns::Outer_Inner_autocxx_nested"
+        );
+        assert_eq!(nested.type_id(), "ns::Outer_Inner_autocxx_nested");
+        assert_eq!(nested.written(), "ns::Outer::Inner");
+    }
 }

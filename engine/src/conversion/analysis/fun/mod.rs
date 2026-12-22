@@ -2912,7 +2912,9 @@ impl<'a> FnAnalyzer<'a> {
         if superclasses.is_empty() {
             return apis;
         }
-        let mut requests = override_inherited::Requests::new(self.config, &superclasses);
+        let nested_cpp_names = NestedCppNames::new(self.config, apis.iter().map(Api::name_info));
+        let mut requests =
+            override_inherited::Requests::new(self.config, &nested_cpp_names, &superclasses);
         let lookup = override_inherited::InheritedLookup::new(
             self.ancestry.clone(),
             self.declared_member_names(&apis),

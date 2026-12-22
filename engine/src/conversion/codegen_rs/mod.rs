@@ -63,7 +63,7 @@ use self::{
 
 use super::{
     analysis::{
-        abstract_types::AbstractThroughInstantiation,
+        abstract_types::{nested_abstract_classes, AbstractThroughInstantiation},
         bridge_type_names::BridgeTypeNames,
         doc_label::make_doc_attrs,
         fun::{
@@ -80,8 +80,8 @@ use super::{
         map_iterator_name, named_per_bridge, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
         CopiedEnum, CustomPtrShim, EnumConstruction, EnumUnderlying, HolderSurface,
         ImportedDefinition, InsertedValue, MapConstruction, MapContainer, MapLookup, MapShim,
-        MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
-        WeakPtrShim,
+        MutableValue, NestedCppNames, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
+        VectorShim, WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -398,7 +398,8 @@ impl<'a> RsCodeGenerator<'a> {
                 &inputs.parse_observations.shadowed_classes,
                 &inputs.parse_observations.exposed_types,
             )
-            .with_namespace_spellings(inputs.parse_observations.namespace_spellings.clone()),
+            .with_namespace_spellings(inputs.parse_observations.namespace_spellings.clone())
+            .with_nested_abstract_aliases(&nested_abstract_classes(&all_apis)),
             config,
             header_name,
             names_duplicated_by_bindgen: &inputs.parse_observations.names_duplicated_by_bindgen,
@@ -1592,10 +1593,11 @@ impl<'a> RsCodeGenerator<'a> {
         &self,
         apis: &ApiVec<FnPhase>,
     ) -> HashMap<QualifiedName, SuperclassTraitContents> {
+        let nested_cpp_names = NestedCppNames::new(self.config, apis.iter().map(Api::name_info));
         let mut results: HashMap<QualifiedName, SuperclassTraitContents> = HashMap::new();
         results.extend(self.config.superclasses().map(|sc| {
             (
-                QualifiedName::new_from_cpp_name(sc),
+                nested_cpp_names.name_for_spelling(sc),
                 SuperclassTraitContents::default(),
             )
         }));
@@ -4296,7 +4298,9 @@ impl<'a> RsCodeGenerator<'a> {
         let mut output_mod_items = Vec::new();
         // As the match on `type_kind` below decides.
         let storage = match type_kind {
-            TypeKind::Abstract if !self.is_nested_in_class(name) => SuperclassStorage::ZeroSized,
+            TypeKind::Abstract if !self.is_declared_as_bindgen_alias(name) => {
+                SuperclassStorage::ZeroSized
+            }
             TypeKind::Pod | TypeKind::NonPod | TypeKind::Opaque | TypeKind::Abstract => {
                 SuperclassStorage::InUnsafeCell
             }
@@ -4369,9 +4373,10 @@ impl<'a> RsCodeGenerator<'a> {
             TypeKind::Abstract => {
                 if num_generics > 0 {
                     RsCodegenResult::default()
-                } else if self.is_nested_in_class(name) {
-                    // For types nested within a class (e.g. Foo::CallbackType),
-                    // a bare "type T;" makes cxx emit a forward declaration
+                } else if self.is_declared_as_bindgen_alias(name) {
+                    // For types nested within a class (e.g. Foo::CallbackType)
+                    // which have no alias at namespace scope, a bare "type T;"
+                    // makes cxx emit a forward declaration
                     // 'namespace Foo { using CallbackType = ...; }' which
                     // treats the enclosing class as a namespace and fails to
                     // compile. Alias the bindgen definition instead; cxx does
@@ -5062,6 +5067,13 @@ impl<'a> RsCodeGenerator<'a> {
     /// namespace), e.g. a class-scoped typedef or nested class. Such types
     /// have an original C++ name with extra path segments relative to their
     /// enclosing namespace.
+    /// Whether an abstract type is declared to cxx as an alias of its bindgen
+    /// type rather than as a `type T;` of cxx's own: a type nested in a class
+    /// which has no alias at namespace scope to give cxx instead.
+    fn is_declared_as_bindgen_alias(&self, name: &QualifiedName) -> bool {
+        self.is_nested_in_class(name) && self.original_name_map.unshadowing_alias(name).is_none()
+    }
+
     fn is_nested_in_class(&self, name: &QualifiedName) -> bool {
         self.original_name_map.get(name).is_some_and(|cpp_name| {
             cpp_name

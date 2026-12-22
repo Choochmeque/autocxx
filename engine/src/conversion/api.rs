@@ -2396,6 +2396,18 @@ impl<'a> NestedCppNames<'a> {
         self.spellings(name)
             .any(|spelling| self.config.is_on_allowlist(&spelling))
     }
+
+    /// The type a directive's `spelling` names: the nested type C++ spells
+    /// that way, or else whatever the spelling reads as.
+    pub(crate) fn name_for_spelling(&self, spelling: &str) -> QualifiedName {
+        // As the parse phase reads it, which drops a leading `::`.
+        let read = QualifiedName::new_from_cpp_name(spelling);
+        let normalized = read.to_cpp_name();
+        self.spellings
+            .iter()
+            .find(|(_, nested)| **nested == normalized)
+            .map_or(read, |(name, _)| name.clone())
+    }
 }
 
 impl std::fmt::Debug for ApiName {
