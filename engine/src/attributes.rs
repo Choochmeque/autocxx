@@ -63,6 +63,13 @@ pub struct Attribute {
     pub message: Option<String>,
 }
 
+/// C++'s word that a result must not be dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MustUse {
+    /// The message it says it with, if any.
+    pub message: Option<String>,
+}
+
 /// The macros of a translation unit, as far as the condition of an
 /// `enable_if` may be spelled through them.
 #[derive(Debug, Default, Clone)]
@@ -239,7 +246,10 @@ pub const POLICY: &[Rule] = &[
     row("maybe_unused", Ignore, true),
     row("no_sanitize", Ignore, false),
     row("nodebug", Ignore, false),
-    row("nodiscard", Ignore, true),
+    // `#[must_use]` with C++'s message on the binding of a function, a
+    // method, a constructor's recipe beside what the recipe says, a class or
+    // an enum.
+    row("nodiscard", Carry, true),
     row("noescape", Ignore, false),
     row("noinline", Ignore, true),
     // A pointer parameter stays a raw pointer, which Rust lets be null
@@ -276,7 +286,8 @@ pub const POLICY: &[Rule] = &[
     row("used", Ignore, true),
     // bindgen leaves out a function whose visibility is not the default.
     row("visibility", Ignore, true),
-    row("warn_unused_result", Ignore, true),
+    // As `nodiscard`, which clang also reports under this name.
+    row("warn_unused_result", Carry, true),
 ];
 
 /// What autocxx does about an attribute [`POLICY`] does not list: it is
@@ -384,6 +395,31 @@ impl AttributeFacts {
             })
     }
 
+    /// Where C++ says a result must not be dropped and [`POLICY`] carries
+    /// that.
+    #[must_use]
+    pub fn must_use(&self) -> Option<MustUse> {
+        self.attributes
+            .iter()
+            .filter(|attribute| {
+                matches!(attribute.name.as_str(), "nodiscard" | "warn_unused_result")
+                    && rule(&attribute.name).action == Carry
+            })
+            .map(|attribute| attribute.message.clone())
+            .reduce(Option::or)
+            .map(|message| MustUse { message })
+    }
+
+    /// The `#[must_use]` the Rust binding carries, with C++'s message.
+    #[must_use]
+    pub fn rust_must_use(&self) -> Option<syn::Attribute> {
+        let must_use = self.must_use()?;
+        Some(must_use.message.map_or_else(
+            || parse_quote! { #[must_use] },
+            |note| parse_quote! { #[must_use = #note] },
+        ))
+    }
+
     /// Whether C++ says the function never returns, and [`POLICY`] carries
     /// that into Rust.
     #[must_use]
@@ -465,22 +501,32 @@ impl AttributeFacts {
     }
 }
 
-/// The `#[deprecated]` each deprecated declaration other than a function
-/// carries in Rust, by the name of its binding, and those of the members and
-/// enumerators it declares, by their Rust names.
+/// The attributes each declaration other than a function carries in Rust, by
+/// the name of its binding: `#[deprecated]`, and `#[must_use]` on a type; and
+/// the `#[deprecated]` of the members and enumerators it declares, by their
+/// Rust names.
 #[derive(Debug, Default)]
-pub struct Deprecations {
-    items: HashMap<QualifiedName, syn::Attribute>,
+pub struct CarriedAttributes {
+    deprecated: HashMap<QualifiedName, syn::Attribute>,
+    must_use: HashMap<QualifiedName, syn::Attribute>,
     members: HashMap<QualifiedName, HashMap<String, syn::Attribute>>,
     /// The deprecated bitfields of each class, by what their accessors read.
     bitfields: HashMap<QualifiedName, Vec<DeprecatedBitfield>>,
 }
 
-impl Deprecations {
+impl CarriedAttributes {
     /// Record what `facts` say of the declaration bound as `name`.
     pub fn add_item(&mut self, name: &QualifiedName, facts: &AttributeFacts) {
         if let Some(attribute) = facts.rust_deprecation() {
-            self.items.insert(name.clone(), attribute);
+            self.deprecated.insert(name.clone(), attribute);
+        }
+    }
+
+    /// Record what `facts` say of the class or enum bound as `name`.
+    pub fn add_type(&mut self, name: &QualifiedName, facts: &AttributeFacts) {
+        self.add_item(name, facts);
+        if let Some(attribute) = facts.rust_must_use() {
+            self.must_use.insert(name.clone(), attribute);
         }
     }
 
@@ -526,20 +572,30 @@ impl Deprecations {
 
     /// The `#[deprecated]` of the declaration bound as `name`.
     #[must_use]
-    pub fn item(&self, name: &QualifiedName) -> Option<&syn::Attribute> {
-        self.items.get(name)
+    pub fn deprecation(&self, name: &QualifiedName) -> Option<&syn::Attribute> {
+        self.deprecated.get(name)
+    }
+
+    /// The `#[must_use]` of the class or enum bound as `name`.
+    #[must_use]
+    pub fn must_use(&self, name: &QualifiedName) -> Option<&syn::Attribute> {
+        self.must_use.get(name)
     }
 
     /// The `#[deprecated]` of `member` of `owner`.
     #[must_use]
-    pub fn member(&self, owner: &QualifiedName, member: &str) -> Option<&syn::Attribute> {
+    pub fn member_deprecation(
+        &self,
+        owner: &QualifiedName,
+        member: &str,
+    ) -> Option<&syn::Attribute> {
         self.members.get(owner)?.get(member)
     }
 
-    /// Whether nothing is deprecated.
+    /// Whether nothing carries anything.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.members.is_empty()
+        self.deprecated.is_empty() && self.must_use.is_empty() && self.members.is_empty()
     }
 }
 

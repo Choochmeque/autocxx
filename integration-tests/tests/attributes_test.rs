@@ -13,7 +13,7 @@
 //! others: GCC and MSVC warn about an attribute they do not know, and the
 //! fixtures build with warnings as errors.
 
-use crate::builder_modifiers::make_cpp17_adder;
+use crate::builder_modifiers::{make_cpp17_adder, make_cpp20_adder};
 use crate::code_checkers::make_string_finder;
 use autocxx_integration_tests::{
     directives_from_lists, do_run_test, run_test, run_test_ex, run_test_expect_fail_with_error_ex,
@@ -1743,4 +1743,131 @@ fn test_diagnose_if_and_availability_introduced_bind() {
         assert_eq!(ffi::av_ios(1), 4);
     };
     run_test("", hdr, rs, &["dg_fn", "av_new", "av_ios"], &[]);
+}
+
+/// `[[nodiscard]]`, with and without a message, and GNU's
+/// `warn_unused_result`, on functions, a method, a constructor, a class and an
+/// enum. C++20, for `nodiscard`'s message.
+const NODISCARD_HDR: &str = indoc! {"
+    #include <cstdint>
+    [[nodiscard]] inline uint32_t nd_plain() { return 1; }
+    [[nodiscard(\"check the count\")]] inline uint32_t nd_msg() { return 2; }
+    #if defined(__GNUC__)
+    __attribute__((warn_unused_result)) inline uint32_t nd_gnu() { return 3; }
+    #else
+    [[nodiscard]] inline uint32_t nd_gnu() { return 3; }
+    #endif
+    class nd_Cls {
+    public:
+        [[nodiscard(\"made for keeping\")]] nd_Cls() {}
+        [[nodiscard(\"read the size\")]] uint32_t size() const { return 4; }
+        ~nd_Cls() {}
+    };
+    struct [[nodiscard(\"a status\")]] nd_Status { uint32_t code; };
+    inline nd_Status nd_status() { return nd_Status{5}; }
+    enum class [[nodiscard(\"an outcome\")]] nd_Outcome { good, bad };
+    inline nd_Outcome nd_outcome() { return nd_Outcome::good; }
+    class [[nodiscard(\"a handle\")]] nd_Handle {
+    public:
+        nd_Handle() {}
+        ~nd_Handle() {}
+        uint32_t id() const { return 6; }
+    };
+    inline nd_Handle nd_handle() { return nd_Handle(); }
+"};
+
+fn nodiscard_directives() -> proc_macro2::TokenStream {
+    directives_from_lists(
+        &[
+            "nd_plain",
+            "nd_msg",
+            "nd_gnu",
+            "nd_Cls",
+            "nd_status",
+            "nd_Outcome",
+            "nd_outcome",
+            "nd_Handle",
+            "nd_handle",
+        ],
+        &["nd_Status"],
+        None,
+    )
+}
+
+/// Each result Rust drops is reported with C++'s message, and a constructor's
+/// recipe says both what C++ wrote and that it constructs nothing yet.
+#[test]
+fn test_nodiscard_results_must_be_used() {
+    let rs = quote! {
+        #[deny(unused_must_use)]
+        fn drops_them() {
+            ffi::nd_plain();
+            ffi::nd_msg();
+            ffi::nd_gnu();
+            ffi::nd_Cls::new();
+            ffi::nd_Cls::new().within_unique_ptr().size();
+            ffi::nd_status();
+            ffi::nd_outcome();
+        }
+        drops_them();
+    };
+    let err = do_run_test(
+        "",
+        NODISCARD_HDR,
+        rs,
+        nodiscard_directives(),
+        make_cpp20_adder(),
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("dropping a nodiscard result should be an error under deny(unused_must_use)");
+    let reported = format!("{err:?}");
+    // Nothing but the lint fails the build.
+    assert!(!reported.contains("error[E"), "{reported}");
+    for expected in [
+        "`nd_plain` that must be used",
+        "`nd_msg` that must be used",
+        "note: check the count",
+        "`nd_gnu` that must be used",
+        "note: made for keeping; this is a recipe for constructing a C++ object",
+        "size` that must be used",
+        "note: read the size",
+        "`root::nd_Status` that must be used",
+        "note: a status",
+        "`root::nd_Outcome` that must be used",
+        "note: an outcome",
+    ] {
+        assert!(reported.contains(expected), "no `{expected}` in {reported}");
+    }
+}
+
+/// The same used where they must be: the generated code drops none of them.
+#[test]
+fn test_nodiscard_results_used() {
+    let rs = quote! {
+        assert_eq!(ffi::nd_plain(), 1);
+        assert_eq!(ffi::nd_msg(), 2);
+        assert_eq!(ffi::nd_gnu(), 3);
+        let c = ffi::nd_Cls::new().within_unique_ptr();
+        assert_eq!(c.size(), 4);
+        assert_eq!(ffi::nd_status().code, 5);
+        assert!(ffi::nd_outcome() == ffi::nd_Outcome::good);
+        assert_eq!(ffi::nd_handle().within_unique_ptr().id(), 6);
+    };
+    do_run_test(
+        "",
+        NODISCARD_HDR,
+        rs,
+        nodiscard_directives(),
+        make_cpp20_adder(),
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(unused_must_use)]
+        }),
+    )
+    .expect("the bindings should build without dropping a result of their own");
 }
