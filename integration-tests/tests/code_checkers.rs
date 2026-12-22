@@ -245,6 +245,68 @@ pub fn make_checks(checkers: Vec<CodeChecker>) -> CodeChecker {
     Box::new(AllOf(checkers))
 }
 
+/// Finds each `&mut *p` in the generated Rust whose `p` is spelled as a cast
+/// of a reference to a raw pointer (`ptr::from_ref`, `cast_mut`, `as *mut`):
+/// unless the pointee is zero-sized, such a `&mut` has no right to write.
+/// rustc's `invalid_reference_casting` lint stopped flagging this for
+/// zero-sized and interior-mutable types, so a newer toolchain builds what an
+/// older one rejects. Only the spelling is seen: a pointer bound to a variable
+/// first is not followed, and any `as *mut` counts.
+struct SharedToUniqueCasts(Vec<String>);
+
+impl SharedToUniqueCasts {
+    fn is_cast_from_shared(expr: &syn::Expr) -> bool {
+        let text = expr.to_token_stream().to_string();
+        ["from_ref", "cast_mut", "as * mut"]
+            .iter()
+            .any(|cast| text.contains(cast))
+    }
+
+    fn without_parens(mut expr: &syn::Expr) -> &syn::Expr {
+        while let syn::Expr::Paren(paren) = expr {
+            expr = &paren.expr;
+        }
+        expr
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for SharedToUniqueCasts {
+    fn visit_expr_reference(&mut self, reference: &'ast syn::ExprReference) {
+        if reference.mutability.is_some() {
+            if let syn::Expr::Unary(unary) = Self::without_parens(&reference.expr) {
+                if matches!(unary.op, syn::UnOp::Deref(_)) && Self::is_cast_from_shared(&unary.expr)
+                {
+                    self.0.push(reference.to_token_stream().to_string());
+                }
+            }
+        }
+        syn::visit::visit_expr_reference(self, reference);
+    }
+}
+
+struct NoSharedToUniqueCast;
+
+impl CodeCheckerFns for NoSharedToUniqueCast {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let mut casts = SharedToUniqueCasts(Vec::new());
+        syn::visit::Visit::visit_file(&mut casts, &rs);
+        if casts.0.is_empty() {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "a `&mut` made from a shared reference: {}",
+                casts.0.join("; ")
+            )))
+        }
+    }
+}
+
+/// Returns a code checker which refuses generated Rust spelling a `&mut` as a
+/// cast of a shared reference. See [`SharedToUniqueCasts`].
+pub fn make_no_shared_to_unique_cast_checker() -> CodeChecker {
+    Box::new(NoSharedToUniqueCast)
+}
+
 pub struct NoSystemHeadersChecker;
 
 impl CodeCheckerFns for NoSystemHeadersChecker {
