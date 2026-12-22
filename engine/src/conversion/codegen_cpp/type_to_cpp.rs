@@ -128,6 +128,12 @@ pub struct UnshadowingAlias {
     pub(crate) original: CppName,
     /// The final segment of the alias, e.g. `bar_autocxx_unshadowed`.
     pub(crate) alias: String,
+    /// The anonymous namespaces enclosing the type, per
+    /// [`crate::parse_callbacks::ParseCallbackResults::anonymous_namespaces_enclosing`].
+    /// The typedef goes inside them and names the type unqualified: MSVC
+    /// finds no class by a qualified elaborated name through a
+    /// using-directive where a value of the named scope hides it.
+    pub(crate) anonymous_namespaces: Vec<usize>,
 }
 
 /// Map from `QualifiedName` to original C++ name. Original C++ name does not
@@ -191,6 +197,7 @@ impl CppNameMap {
                             name,
                         ),
                         alias: alias.clone(),
+                        anonymous_namespaces: Vec::new(),
                     },
                 ))
             })
@@ -208,6 +215,20 @@ impl CppNameMap {
             alias.original = unaliased_cpp_name(&self.original_names, &spellings, name);
         }
         self.namespace_spellings = spellings;
+        self
+    }
+
+    /// Place each alias inside the anonymous namespaces `enclosing` gives
+    /// for its type.
+    pub(crate) fn with_anonymous_namespaces(
+        mut self,
+        enclosing: &HashMap<QualifiedName, Vec<usize>>,
+    ) -> Self {
+        for (name, alias) in &mut self.unshadowing_aliases {
+            if let Some(anonymous) = enclosing.get(name) {
+                alias.anonymous_namespaces.clone_from(anonymous);
+            }
+        }
         self
     }
 

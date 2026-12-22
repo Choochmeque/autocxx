@@ -33,9 +33,9 @@ use crate::{
         std_containers::{is_std_string, StdContainer},
         std_kinds::StdKind,
         type_helpers::{
-            extract_pinned_mutable_reference_type, is_pointer, is_volatile_qualified,
-            is_volatile_through_aliases, mentions_cpp_array, mentions_float128,
-            mentions_long_double, mentions_nullptr, mentions_volatile,
+            extract_pinned_mutable_reference_type, hidden_class_argument, is_pointer,
+            is_volatile_qualified, is_volatile_through_aliases, mentions_cpp_array,
+            mentions_float128, mentions_long_double, mentions_nullptr, mentions_volatile,
             mentions_written_arguments_differ, nullptr_target, ptr_is_mut, strip_qualifier_markers,
             type_is_reference, unqualified_array_element_type, unwrap_bitfield, unwrap_const,
             unwrap_data_member_pointer, unwrap_float128, unwrap_function_pointer,
@@ -1057,6 +1057,10 @@ impl<'a> TypeConverter<'a> {
                 return Err(ConvertErrorFromCpp::LongDouble);
             }
             self.convert_type(ty.clone(), ns, ctx)
+        } else if let Some(hidden) = hidden_class_argument(&typ) {
+            Err(ConvertErrorFromCpp::ClassNameHiddenInTemplateArgument(
+                hidden,
+            ))
         } else if let Some(ty) = unwrap_written_arguments_differ(&typ) {
             // Only uses keep the mark; see `conversion::parse::specializations`.
             // A template already refused keeps its own reason.

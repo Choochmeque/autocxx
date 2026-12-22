@@ -1,0 +1,304 @@
+Subject: Report the classes and enums whose plain name is hidden
+
+A function, variable, enumerator or using-declaration hides a class or
+enum of the same name declared in its scope: C++ then names the class
+only with an elaborated type specifier, `struct A`. bindgen knows this
+for the specialization marker, but a consumer writing C++ itself sees
+only the items bindgen generates, and the hiding declaration is often
+not among them: an enumerator is generated as a constant of its enum,
+and a function the allowlist does not reach is not generated at all.
+
+Add `ParseCallbacks::denote_hidden_class_name`, called after
+`new_item_found` for each class, union or enum declared in a namespace
+which such a declaration hides, as the specialization marker decides it:
+what an anonymous namespace declares is hidden by what is declared in
+the scope enclosing it. The same goes for a member class of a class no
+template encloses, which a member function, data member or enumerator
+of its class hides: C++ names it `struct Outer::A`.
+
+A linkage specification, `extern "C" { ... }`, declares what it holds
+in the scope holding it: a function in one hides a class of that scope,
+and a class in one is hidden by a function of the scope. The facts
+behind the specialization marker filed both under the linkage
+specification instead.
+
+The specialization marker used to leave out a specialization with such
+an argument, which left a consumer nothing to say why. It now spells the
+argument as C++ has to, with its class key: `std::map<int, struct A>`.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -222,6 +222,15 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// C++ cannot write.
+     fn denote_anonymous_namespace(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report that a class, union or enum reported through
++    /// [`ParseCallbacks::new_item_found`], declared in a namespace or in a
++    /// class no template encloses, is hidden from its plain name by a
++    /// function, variable, enumerator or using-declaration of its scope, or
++    /// by a member: C++ names it there only with an elaborated type
++    /// specifier, `struct A`. What an anonymous namespace declares is named
++    /// through the scope enclosing it.
++    fn denote_hidden_class_name(&self, _id: DiscoveredItemId) {}
++
+     /// Report every name a namespace reported through [`DiscoveredItem::Mod`]
+     /// declares, the root module's being the global namespace's, when it
+     /// holds an anonymous namespace. Each is reported whether or not bindgen
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -10257,5 +10257,12 @@ pub(crate) mod utils {
+                 source_location.as_ref(),
+             );
+         });
++        if ctx.has_hidden_class_name(item.id()) {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_hidden_class_name(DiscoveredItemId::new(
++                    item.id().as_usize(),
++                ));
++            });
++        }
+     }
+ }
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -433,6 +433,10 @@ pub(crate) struct BindgenContext {
+     /// found on first use. See `NamespaceScopeFacts`.
+     namespace_scope_facts: Option<NamespaceScopeFacts>,
+ 
++    /// The classes, unions and enums declared in a namespace which
++    /// `BindgenContext::is_hidden_class_name` finds hidden.
++    hidden_class_names: HashSet<ItemId>,
++
+     /// Every name each module holding an anonymous namespace declares, found
+     /// before code generation. See `BindgenContext::declared_names`.
+     declared_names: HashMap<ItemId, Vec<DeclaredName>>,
+@@ -721,6 +725,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             translation_unit,
+             namespace_scope_facts: None,
+             declared_names: HashMap::default(),
++            hidden_class_names: HashSet::default(),
+             redeclared_default_arguments: None,
+             fallback_tu: None,
+             wchar_is_signed: std::cell::OnceCell::new(),
+@@ -875,6 +880,10 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             "should not have already associated an item with the given id"
+         );
+ 
++        if is_type && !is_unnamed && !is_template_instantiation {
++            self.note_hidden_class_name(id, declaration);
++        }
++
+         // Unnamed items can have an USR, but they can't be referenced from
+         // other sites explicitly and the USR can match if the unnamed items are
+         // nested, so don't bother tracking them.
+@@ -2620,7 +2629,8 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+     /// declared there or in an anonymous namespace of it hides it. So does
+     /// one for a global class, which is named unqualified.
+     pub(crate) fn is_hidden_class_name(&mut self, declaration: &Cursor) -> bool {
+-        let parent = declaration.semantic_parent();
++        let parent =
++            outside_linkage_specifications(declaration.semantic_parent());
+         if is_anonymous_namespace(parent) ||
+             parent == self.translation_unit.cursor()
+         {
+@@ -2637,6 +2647,51 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         self.namespace_scope_facts().hiding_names.contains(&key)
+     }
+ 
++    /// Records the class, union or enum `id` declared by `declaration` in
++    /// a namespace or a class if a declaration of its scope hides its name.
++    fn note_hidden_class_name(
++        &mut self,
++        id: ItemId,
++        declaration: Option<Cursor>,
++    ) {
++        use clang_sys::*;
++        let Some(declaration) = declaration else {
++            return;
++        };
++        if !matches!(
++            declaration.kind(),
++            CXCursor_StructDecl |
++                CXCursor_ClassDecl |
++                CXCursor_UnionDecl |
++                CXCursor_EnumDecl
++        ) {
++            return;
++        }
++        let scope =
++            outside_linkage_specifications(declaration.semantic_parent());
++        // A member of a named class which no template encloses: one of a
++        // template is named with its arguments.
++        let class_scope = matches!(
++            scope.kind(),
++            CXCursor_StructDecl | CXCursor_ClassDecl | CXCursor_UnionDecl
++        ) && !scope.is_anonymous() &&
++            !declaration.is_within_a_class_template() &&
++            !declaration.is_in_class_template_specialization();
++        if (scope.kind() == CXCursor_Namespace ||
++            scope == self.translation_unit.cursor() ||
++            class_scope) &&
++            self.is_hidden_class_name(&declaration)
++        {
++            self.hidden_class_names.insert(id);
++        }
++    }
++
++    /// Whether `BindgenContext::is_hidden_class_name` finds the class, union
++    /// or enum `id`, declared in a namespace, hidden.
++    pub(crate) fn has_hidden_class_name(&self, id: ItemId) -> bool {
++        self.hidden_class_names.contains(&id)
++    }
++
+     /// Every name the module `id` declares, if it holds an anonymous
+     /// namespace: see [`DeclaredName`].
+     pub(crate) fn declared_names(&self, id: ItemId) -> Option<&[DeclaredName]> {
+@@ -4563,7 +4618,9 @@ fn note_hiding_name(
+     facts
+         .hiding_names_through_anonymous_namespaces
+         .insert((scope_key(through_anonymous_namespaces(scope)), name.clone()));
+-    facts.hiding_names.insert((scope_key(scope), name));
++    facts
++        .hiding_names
++        .insert((scope_key(outside_linkage_specifications(scope)), name));
+ }
+ 
+ /// Whether `scope` is an anonymous namespace.
+@@ -4574,8 +4631,19 @@ fn is_anonymous_namespace(scope: Cursor) -> bool {
+ /// The scope in which C++ finds by plain name what `scope` declares: the
+ /// first scope enclosing it which is not an anonymous namespace.
+ fn through_anonymous_namespaces(scope: Cursor) -> Cursor {
+-    let mut scope = scope;
++    let mut scope = outside_linkage_specifications(scope);
+     while is_anonymous_namespace(scope) {
++        scope = outside_linkage_specifications(scope.semantic_parent());
++    }
++    scope
++}
++
++/// The scope a declaration of `scope` is declared in: a linkage
++/// specification, `extern "C" { ... }`, declares its contents in the scope
++/// holding it.
++fn outside_linkage_specifications(scope: Cursor) -> Cursor {
++    let mut scope = scope;
++    while scope.kind() == clang_sys::CXCursor_LinkageSpec {
+         scope = scope.semantic_parent();
+     }
+     scope
+--- a/ir/template.rs
++++ b/ir/template.rs
+@@ -388,7 +388,7 @@ impl TemplateInstantiation {
+         if params != args.len() {
+             return None;
+         }
+-        args.iter().map(cpp_spelling).collect()
++        args.iter().map(|arg| cpp_spelling(arg, ctx)).collect()
+     }
+ 
+     /// Whether argument `index` of `template_arguments` is not the
+@@ -613,11 +613,12 @@ fn written_arguments_differing(
+ 
+ /// The C++ spelling of the canonical type `ty`, built from what clang says
+ /// each class, enum and builtin in it is: a class or enum by its qualified
+-/// name, with the standard library's inline namespaces left out.
++/// name, with the standard library's inline namespaces left out, and after
++/// its keyword where a declaration of its scope hides that name.
+ ///
+ /// `None` for anything [`nameable`] turns away, and for a template argument
+ /// which is not a type.
+-fn cpp_spelling(ty: &clang::Type) -> Option<String> {
++fn cpp_spelling(ty: &clang::Type, ctx: &mut BindgenContext) -> Option<String> {
+     use clang_sys::*;
+ 
+     let unqualified = match ty.kind() {
+@@ -637,7 +638,8 @@ fn cpp_spelling(ty: &clang::Type) -> Option<String> {
+         CXType_Float => "float".to_owned(),
+         CXType_Double => "double".to_owned(),
+         CXType_Pointer => {
+-            let spelled = format!("{}*", cpp_spelling(&ty.pointee_type()?)?);
++            let spelled =
++                format!("{}*", cpp_spelling(&ty.pointee_type()?, ctx)?);
+             // A pointer's own `const` follows it.
+             return Some(if ty.is_const() {
+                 format!("{spelled} const")
+@@ -645,7 +647,15 @@ fn cpp_spelling(ty: &clang::Type) -> Option<String> {
+                 spelled
+             });
+         }
+-        CXType_Record | CXType_Enum => qualified_spelling(ty)?,
++        CXType_Record | CXType_Enum => {
++            let qualified = qualified_spelling(ty, ctx)?;
++            let declaration = ty.declaration();
++            if ctx.is_hidden_class_name(&declaration) {
++                format!("{} {qualified}", class_key(&declaration)?)
++            } else {
++                qualified
++            }
++        }
+         _ => return None,
+     };
+     Some(if ty.is_const() {
+@@ -657,7 +667,10 @@ fn cpp_spelling(ty: &clang::Type) -> Option<String> {
+ 
+ /// The qualified C++ name of the class or enum `ty`, with its arguments if
+ /// it is a specialization. See [`cpp_spelling`].
+-fn qualified_spelling(ty: &clang::Type) -> Option<String> {
++fn qualified_spelling(
++    ty: &clang::Type,
++    ctx: &mut BindgenContext,
++) -> Option<String> {
+     use clang_sys::*;
+ 
+     let declaration = ty.declaration();
+@@ -690,13 +703,28 @@ fn qualified_spelling(ty: &clang::Type) -> Option<String> {
+     let name = scopes.join("::");
+     if let Some(args) = ty.template_args() {
+         let args = args
+-            .map(|arg| cpp_spelling(&arg))
++            .map(|arg| cpp_spelling(&arg, ctx))
+             .collect::<Option<Vec<_>>>()?;
+         return Some(format!("{name}<{}>", args.join(", ")));
+     }
+     Some(name)
+ }
+ 
++/// The keyword an elaborated type specifier names the class or enum
++/// `declaration` with, as it was declared: MSVC warns where `struct` and
++/// `class` differ.
++fn class_key(declaration: &clang::Cursor) -> Option<&'static str> {
++    use clang_sys::*;
++
++    match declaration.kind() {
++        CXCursor_StructDecl => Some("struct"),
++        CXCursor_ClassDecl => Some("class"),
++        CXCursor_UnionDecl => Some("union"),
++        CXCursor_EnumDecl => Some("enum"),
++        _ => None,
++    }
++}
++
+ /// Whether the marker can name `ty` exactly, by a spelling no other C++ type
+ /// has and which names `ty` from namespace scope.
+ ///
+@@ -707,8 +735,9 @@ fn qualified_spelling(ty: &clang::Type) -> Option<String> {
+ /// of their own, `float`, `double`, a pointer to any of those or to a class
+ /// or enum - not to another pointer - with `const` at either level, and a
+ /// class or enum which [`is_declared_in_a_namespace`], is complete or can be
+-/// completed (see [`can_be_complete`]), and whose name no function, variable
+-/// or enumerator hides. Nothing `volatile`.
++/// completed (see [`can_be_complete`]). Nothing `volatile`. A class or enum
++/// whose name a function, variable or enumerator hides is spelled with an
++/// elaborated type specifier, `struct A`, the one way C++ names it.
+ fn nameable(ty: &clang::Type, ctx: &mut BindgenContext) -> bool {
+     use clang_sys::*;
+ 
+@@ -727,8 +756,7 @@ fn nameable(ty: &clang::Type, ctx: &mut BindgenContext) -> bool {
+             let declaration = ty.declaration();
+             !ty.spelling().contains("type-parameter") &&
+                 is_declared_in_a_namespace(declaration) &&
+-                can_be_complete(ty, ctx) &&
+-                !ctx.is_hidden_class_name(&declaration)
++                can_be_complete(ty, ctx)
+         }
+         _ => false,
+     }

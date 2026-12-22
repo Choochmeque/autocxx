@@ -22,12 +22,13 @@ use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, BitfieldAccessorInfo, CallOperatorInfo, ClassKey, ComparisonFunction,
     ComparisonOperator, ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo,
-    DiscoveredItem, DiscoveredItemId, EnumRepresentation, EnumVariantValue, ExceptionSpecification,
-    ExceptionSpecifications, Explicitness, InstantiationKind, MemberFunctionTemplateInfo,
-    MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
-    NamespaceScopeUsingInfo, NamespaceScopeUsingKind, OverloadSetMemberKind, OverloadedOperator,
-    OverloadedOperatorFunction, OverriddenTemplateMember, RefQualifier, SpecialMemberKind,
-    SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
+    DeclaredName, DeclaredNameKind, DiscoveredItem, DiscoveredItemId, EnumRepresentation,
+    EnumVariantValue, ExceptionSpecification, ExceptionSpecifications, Explicitness,
+    InstantiationKind, MemberFunctionTemplateInfo, MemberOperator, MemberOverloadSetMemberInfo,
+    MethodKind, NamespaceScopeOverloadSetMemberInfo, NamespaceScopeUsingInfo,
+    NamespaceScopeUsingKind, OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction,
+    OverriddenTemplateMember, RefQualifier, SpecialMemberKind, SpecializedArgument,
+    StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
     TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
     UngeneratedOverloadedOperator, UsingDeclarationInfo, Visibility,
 };
@@ -839,12 +840,23 @@ struct ReportedBase {
     instantiation: Option<ReportedInstantiation>,
 }
 
+/// A base class as the hoist of anonymous namespaces sees it.
+#[derive(Debug, Clone)]
+pub enum BindgenBase {
+    /// A class bindgen emitted, by the path it emitted it at.
+    Emitted(Namespace),
+    /// An instantiation bindgen did not emit, as clang spells it.
+    Spelled(String),
+}
+
 /// [`InstantiationBase`] before its template's identifier has been turned
 /// back into a name.
 #[derive(Debug, Clone)]
 struct ReportedInstantiation {
     rendered: Option<String>,
     spelling: Option<String>,
+    /// `spelling` with the anonymous namespaces clang writes in it.
+    clang_spelling: Option<String>,
     template: Option<DiscoveredItemId>,
     kind: InstantiationKind,
 }
@@ -893,6 +905,10 @@ pub struct UnindexedParseCallbackResults {
     namespace_mods: HashSet<DiscoveredItemId>,
     /// The modules which stand for anonymous namespaces.
     anonymous_mods: HashSet<DiscoveredItemId>,
+    /// Every name each module holding an anonymous namespace declares.
+    declared_names: HashMap<DiscoveredItemId, Vec<DeclaredName>>,
+    /// The classes and enums a declaration of their scope hides.
+    hidden_class_names: HashSet<DiscoveredItemId>,
     /// What [`Self::find_shadowed`] finds, once indexing starts.
     shadowed: HashSet<DiscoveredItemId>,
     mods_for_items: HashMap<DiscoveredItemId, DiscoveredItemId>,
@@ -1296,9 +1312,57 @@ impl UnindexedParseCallbackResults {
             .filter_map(|id| self.qualified_name(*id))
             .collect();
 
+        let anonymous_namespaces = AnonymousNamespaces::new(
+            self.anonymous_mods
+                .iter()
+                .filter_map(|id| self.bindgen_mod_path(*id)),
+        );
+
+        let hidden_class_names = self
+            .hidden_class_names
+            .iter()
+            .filter_map(|id| self.qualified_name(*id))
+            .collect();
+
+        let bindgen_bases = self
+            .bases
+            .iter()
+            .filter_map(|(derived, reported)| {
+                let bases = reported
+                    .iter()
+                    .filter_map(|base| {
+                        self.bindgen_item_path(base.base)
+                            .map(BindgenBase::Emitted)
+                            .or_else(|| {
+                                base.instantiation
+                                    .as_ref()?
+                                    .clang_spelling
+                                    .clone()
+                                    .map(BindgenBase::Spelled)
+                            })
+                    })
+                    .collect();
+                Some((self.bindgen_item_path(*derived)?, bases))
+            })
+            .collect();
+
+        let declared_names: HashMap<Namespace, Vec<DeclaredName>> = self
+            .declared_names
+            .iter()
+            .filter_map(|(id, names)| {
+                let path = if Some(*id) == self.root_mod {
+                    Namespace::new()
+                } else {
+                    self.bindgen_mod_path(*id)?
+                };
+                Some((path, names.clone()))
+            })
+            .collect();
+
         // A class or enum declared in an anonymous namespace, or in a
         // namespace inside one, has internal linkage, and so has every
-        // function naming it. A typedef is the type it names.
+        // function naming it, unless the name is the named scope's own type.
+        // A typedef is the type it names.
         let internal_types = self
             .names
             .iter()
@@ -1308,13 +1372,8 @@ impl UnindexedParseCallbackResults {
                     && self.declared_in_anonymous_namespace(**id)
             })
             .filter_map(|(id, _)| self.qualified_name(*id))
+            .filter(|name| !declared_by_its_scope(&declared_names, &anonymous_namespaces, name))
             .collect();
-
-        let anonymous_namespaces = AnonymousNamespaces::new(
-            self.anonymous_mods
-                .iter()
-                .filter_map(|id| self.bindgen_mod_path(*id)),
-        );
 
         ParseCallbackResults {
             results: self,
@@ -1329,6 +1388,9 @@ impl UnindexedParseCallbackResults {
             initialized_variables,
             misaligned_members,
             anonymous_namespaces,
+            declared_names,
+            bindgen_bases,
+            hidden_class_names,
             internal_types,
             namespace_variables,
             constant_cpp_names,
@@ -1420,6 +1482,18 @@ impl UnindexedParseCallbackResults {
             .into_iter()
             .fold(Namespace::new(), |ns, segment| ns.push(segment));
         Some(QualifiedName::new(&ns, make_ident(name)))
+    }
+
+    /// The path bindgen emitted the item `id` at, anonymous namespaces
+    /// included and the root left out.
+    fn bindgen_item_path(&self, id: DiscoveredItemId) -> Option<Namespace> {
+        let parent = *self.mods_for_items.get(&id)?;
+        let ns = if Some(parent) == self.root_mod {
+            Namespace::new()
+        } else {
+            self.bindgen_mod_path(parent)?
+        };
+        Some(ns.push(self.names.get(&id)?.name.clone()))
     }
 
     /// The modules enclosing `id` below the root, outermost first. The walk
@@ -1534,6 +1608,14 @@ pub struct ParseCallbackResults {
     initialized_variables: HashMap<NameAndParent, Filed<()>>,
     misaligned_members: HashSet<QualifiedName>,
     anonymous_namespaces: AnonymousNamespaces,
+    /// Every name each module holding an anonymous namespace declares, by
+    /// the path bindgen emitted the module at.
+    declared_names: HashMap<Namespace, Vec<DeclaredName>>,
+    /// The bases of each class, by the paths bindgen emitted them at.
+    bindgen_bases: HashMap<Namespace, Vec<BindgenBase>>,
+    /// The classes and enums a declaration of their scope hides, which C++
+    /// names only with an elaborated type specifier.
+    hidden_class_names: HashSet<QualifiedName>,
     /// The types declared in anonymous namespaces, by the names the
     /// enclosing scopes give them.
     internal_types: HashSet<QualifiedName>,
@@ -1752,12 +1834,63 @@ impl ParseCallbackResults {
         &self.anonymous_namespaces
     }
 
+    /// The classes and enums a declaration of their scope hides, which C++
+    /// names only with an elaborated type specifier.
+    pub(crate) const fn hidden_class_names(&self) -> &HashSet<QualifiedName> {
+        &self.hidden_class_names
+    }
+
+    /// The bases of the class bindgen emitted at `path`.
+    pub(crate) fn bindgen_bases(&self, path: &Namespace) -> &[BindgenBase] {
+        self.bindgen_bases.get(path).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every name the module bindgen emitted at `ns` declares, whether or not
+    /// bindgen generated it, if the module holds an anonymous namespace.
+    pub(crate) fn declared_names(&self, ns: &Namespace) -> &[DeclaredName] {
+        self.declared_names.get(ns).map_or(&[], Vec::as_slice)
+    }
+
     /// Whether `name` is a type declared in an anonymous namespace, which has
     /// internal linkage: a function naming it can only be defined in each C++
     /// file which calls it.
     #[must_use]
     pub(crate) fn has_internal_linkage(&self, name: &QualifiedName) -> bool {
         self.internal_types.contains(name)
+    }
+
+    /// The anonymous namespaces enclosing the type bindgen generated as
+    /// `name`, outermost first, each as the number of named namespaces of
+    /// `name`'s namespace around it. None for a type bindgen did not report.
+    #[must_use]
+    pub(crate) fn anonymous_namespaces_enclosing(&self, name: &QualifiedName) -> Vec<usize> {
+        let results = &self.results;
+        let Some(mods) = self.type_id(name).and_then(|id| results.enclosing_mods(id)) else {
+            return Vec::new();
+        };
+        let mut named = 0;
+        let mut anonymous = Vec::new();
+        for module in mods {
+            if results.anonymous_mods.contains(&module) {
+                anonymous.push(named);
+            } else {
+                named += 1;
+            }
+        }
+        anonymous
+    }
+
+    /// Whether a header declares a type `name`, by the name the enclosing
+    /// scope gives it, in an anonymous namespace, whether or not bindgen
+    /// generated it, and C++ finds it by that name: a named scope's own type
+    /// of the name is found first.
+    pub(crate) fn declares_type_in_anonymous_namespace(&self, name: &QualifiedName) -> bool {
+        if declared_by_its_scope(&self.declared_names, &self.anonymous_namespaces, name) {
+            return false;
+        }
+        self.internal_types.contains(name)
+            || types_declared(&self.declared_names, &self.anonymous_namespaces, name)
+                .any(|declared| !declared.anonymous_namespaces.is_empty())
     }
 
     /// The access C++ gave the type or typedef bindgen generated as `name`.
@@ -2543,6 +2676,36 @@ fn literal_beyond_i64(tokens: &[Token]) -> Option<(usize, String)> {
         .then_some((index, spelling))
 }
 
+/// The types and using-declarations named like `name` which the scope C++
+/// finds `name` in declares, itself or in its anonymous namespaces.
+fn types_declared<'a>(
+    declared_names: &'a HashMap<Namespace, Vec<DeclaredName>>,
+    anonymous: &'a AnonymousNamespaces,
+    name: &'a QualifiedName,
+) -> impl Iterator<Item = &'a DeclaredName> {
+    declared_names
+        .iter()
+        .filter(|(path, _)| anonymous.flattened(path) == *name.get_namespace())
+        .flat_map(|(_, names)| names)
+        .filter(|declared| {
+            declared.name == name.get_final_item()
+                && !matches!(declared.kind, DeclaredNameKind::Value)
+        })
+}
+
+/// Whether the named scope of `name` declares a type of that name itself,
+/// which C++ finds by it before what an anonymous namespace there declares.
+/// At global scope autocxx refuses both.
+fn declared_by_its_scope(
+    declared_names: &HashMap<Namespace, Vec<DeclaredName>>,
+    anonymous: &AnonymousNamespaces,
+    name: &QualifiedName,
+) -> bool {
+    !name.get_namespace().is_empty()
+        && types_declared(declared_names, anonymous, name)
+            .any(|declared| declared.anonymous_namespaces.is_empty())
+}
+
 /// The name an `operator=` is indexed under: bindgen's, with a character no
 /// Rust or C++ identifier has, so no member's name can be the same.
 fn assignment_operator_key(bindgen_name: &str) -> String {
@@ -2647,6 +2810,17 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_anonymous_namespace(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().anonymous_mods.insert(id);
+    }
+
+    fn denote_hidden_class_name(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().hidden_class_names.insert(id);
+    }
+
+    fn denote_declared_names(&self, id: DiscoveredItemId, names: &[DeclaredName]) {
+        self.results
+            .borrow_mut()
+            .declared_names
+            .insert(id, names.to_vec());
     }
 
     fn denote_virtualness(&self, id: DiscoveredItemId, virtualness: Virtualness) {
@@ -3106,6 +3280,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                         spelling: instantiation
                             .spelling
                             .map(spelled_without_anonymous_namespaces),
+                        clang_spelling: instantiation.spelling.map(str::to_owned),
                         template: instantiation.template,
                         kind: instantiation.kind,
                     }),
@@ -3351,6 +3526,7 @@ mod tests {
         UnindexedParseCallbackResults, Virtualness, Visibility,
     };
     use crate::types::{Namespace, QualifiedName};
+    use crate::vendored_bindgen::callbacks::{DeclaredName, DeclaredNameKind};
     use std::{cell::RefCell, rc::Rc};
 
     /// A module is an anonymous namespace where bindgen says so, whatever it
@@ -3537,6 +3713,97 @@ mod tests {
         assert_eq!(constants("_bindgen_mod_id_10", "type_"), ["type"]);
         assert_eq!(constants("", "LIMIT"), ["LIMIT"]);
         assert_eq!(constants("_bindgen_mod_id_11", "LIMIT"), ["LIMIT"]);
+    }
+
+    /// A named namespace's own class is the one C++ finds by its name, so an
+    /// anonymous namespace's class of that name gives it no internal linkage.
+    #[test]
+    fn a_class_hidden_by_its_scope_lends_its_name_no_internal_linkage() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let reporter = Reporter(AutocxxParseCallbacks::new(None, results.clone()));
+        let root = DiscoveredItemId::new(0);
+        reporter.0.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        let n = reporter.module(10, "n", 0, false);
+        let anonymous = reporter.module(11, "_bindgen_mod_id_11", 10, true);
+        reporter.class(1, "Token", anonymous, ClassKey::Struct);
+        reporter.class(2, "Only", anonymous, ClassKey::Struct);
+        let declared = |name: &str, through: &[&str]| DeclaredName {
+            name: name.to_string(),
+            kind: DeclaredNameKind::Type,
+            anonymous_namespaces: through.iter().map(ToString::to_string).collect(),
+        };
+        reporter.0.denote_declared_names(
+            n,
+            &[
+                declared("Token", &[]),
+                declared("Token", &["_bindgen_mod_id_11"]),
+                declared("Only", &["_bindgen_mod_id_11"]),
+            ],
+        );
+        drop(reporter);
+        let results = Rc::try_unwrap(results)
+            .expect("the callbacks are dropped")
+            .into_inner()
+            .index(true);
+        let token = QualifiedName::new_from_cpp_name("n::Token");
+        let only = QualifiedName::new_from_cpp_name("n::Only");
+        assert!(!results.has_internal_linkage(&token));
+        assert!(!results.declares_type_in_anonymous_namespace(&token));
+        assert!(results.has_internal_linkage(&only));
+        assert!(results.declares_type_in_anonymous_namespace(&only));
+    }
+
+    /// Each anonymous namespace around a type is placed by the named
+    /// namespaces outside it.
+    #[test]
+    fn anonymous_namespaces_enclosing_a_type_are_placed_among_the_named_ones() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let reporter = Reporter(AutocxxParseCallbacks::new(None, results.clone()));
+        let root = DiscoveredItemId::new(0);
+        reporter.0.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        let global = reporter.module(10, "_bindgen_mod_id_10", 0, true);
+        let n = reporter.module(11, "n", 0, false);
+        let in_n = reporter.module(12, "_bindgen_mod_id_12", 11, true);
+        let twice = reporter.module(13, "_bindgen_mod_id_13", 12, true);
+        let m = reporter.module(14, "m", 12, false);
+        reporter.class(1, "Plain", n, ClassKey::Struct);
+        reporter.class(2, "G", global, ClassKey::Struct);
+        reporter.class(3, "A", in_n, ClassKey::Struct);
+        reporter.class(4, "B", twice, ClassKey::Struct);
+        reporter.class(5, "C", m, ClassKey::Struct);
+        drop(reporter);
+        let results = Rc::try_unwrap(results)
+            .expect("the callbacks are dropped")
+            .into_inner()
+            .index(true);
+        for (name, expected) in [
+            ("n::Plain", vec![]),
+            ("G", vec![0]),
+            ("n::A", vec![1]),
+            ("n::B", vec![1, 1]),
+            ("n::m::C", vec![1]),
+            ("n::Unreported", vec![]),
+        ] {
+            assert_eq!(
+                results.anonymous_namespaces_enclosing(&QualifiedName::new_from_cpp_name(name)),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     /// Only an operator whose two parameters are both the enum replaces its

@@ -185,6 +185,23 @@ impl CppName {
         out
     }
 
+    /// The name as written inside its innermost namespace: `Outer::Inner`
+    /// for `ns::Outer::Inner`.
+    #[must_use]
+    pub fn in_its_namespace(&self) -> String {
+        let classes = self
+            .scopes
+            .iter()
+            .rposition(|scope| scope.kind == ScopeKind::Namespace)
+            .map_or(&self.scopes[..], |last| &self.scopes[last + 1..]);
+        classes
+            .iter()
+            .map(|scope| scope.name.as_str())
+            .chain(std::iter::once(self.item.as_str()))
+            .collect::<Vec<_>>()
+            .join("::")
+    }
+
     /// The name as a person writes it, in messages and directives: no
     /// leading `::`.
     #[must_use]
@@ -265,6 +282,9 @@ mod tests {
         assert_eq!(name.cpp(Legacy::Bare), "a::b::Outer::Inner");
         assert_eq!(name.cpp(Legacy::Qualified), "::a::b::Outer::Inner");
         assert_eq!(name.written(), "a::b::Outer::Inner");
+        assert_eq!(name.in_its_namespace(), "Outer::Inner");
+        assert_eq!(CppName::in_namespace("a", "A").in_its_namespace(), "A");
+        assert_eq!(CppName::in_namespace("", "O::I").in_its_namespace(), "O::I");
         assert_eq!(
             name.member("f").cpp(Legacy::Qualified),
             "::a::b::Outer::Inner::f"
