@@ -20,8 +20,10 @@ What it does about each attribute is one of these:
 | `nothrow`, `__declspec(nothrow)` | Read as `noexcept`: a Rust subclass's override of such a function is `noexcept` in C++. |
 | `always_inline`, `cold`, `const`, `dllexport`, `dllimport`, `flatten`, `format`, `hot`, `malloc`, `maybe_unused`, `noinline`, `pure`, `unused`, `used`, `visibility("default")` and the like | Nothing: the binding is what it would be without the attribute. |
 | `nonnull`, `returns_nonnull` | Nothing: a pointer stays a raw pointer, which Rust lets be null whatever C++ promises. |
+| `enable_if`, `pass_object_size`, `overloadable` | C++ forbids taking the address of such a function, which binding one directly would, so autocxx calls it through a C++ wrapper. A function whose `enable_if` condition names its parameters is not bound, with a note: C++ may call it only with constant arguments, and a call from Rust passes none. Nor is one whose `enable_if` a function-like macro writes, as its condition then reads as the macro spells it, or whose condition names a macro whose replacement names its parameters or pastes tokens. A condition naming a constant spelled like a parameter of such a function-like macro is refused too, as its text cannot tell the two apart. |
+| `diagnose_if`, `availability(..., introduced=...)` | Nothing: the binding calls the function through C++ which neither checks a condition on constant arguments nor warns about a function introduced after the deployment target. |
 | `[[clang::trivial_abi]]` | Nothing: a class passed by value already goes through C++ which constructs and destroys it, so its register-passing convention is C++'s alone. Such a class in a function pointer's or a `std::function`'s signature is refused, as any class by value is there. |
-| any other | Nothing, except that autocxx does not take the address of a function carrying it. |
+| any other | autocxx calls a function carrying it through a C++ wrapper rather than taking its address, whatever the attribute says about that. |
 
 `availability` attributes for a platform other than the target are ignored,
 as C++ ignores them.

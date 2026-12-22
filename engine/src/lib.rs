@@ -1337,7 +1337,7 @@ pub fn do_cxx_cpp_generation(
     // include first are read inside the silencing, for clang's report of a
     // deprecated member at its class's declaration.
     let silenced =
-        |code: &[u8]| conversion::silence_deprecation(&String::from_utf8_lossy(code)).into_bytes();
+        |code: &[u8]| conversion::silence_availability(&String::from_utf8_lossy(code)).into_bytes();
     let header = silenced(&cxx_generated.header);
     let mut implementation = conversion::define_generated_source().into_bytes();
     implementation.extend(silenced(&cxx_generated.implementation));

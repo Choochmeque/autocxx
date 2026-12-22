@@ -164,9 +164,10 @@ fn synthesized_members(apis: &ApiVec<FnPhase>) -> HashMap<QualifiedName, Synthes
     members
 }
 
-/// Bracket generated C++ with a pragma silencing deprecation warnings on
-/// every compiler, restoring them after.
-pub(crate) fn silence_deprecation(code: &str) -> String {
+/// Bracket generated C++ with pragmas silencing what each compiler says about
+/// naming a declaration whose availability is restricted - deprecated, or on
+/// clang introduced after the deployment target - restoring them after.
+pub(crate) fn silence_availability(code: &str) -> String {
     format!(
         "{}\n{code}\n{}",
         indoc! {"
@@ -176,8 +177,15 @@ pub(crate) fn silence_deprecation(code: &str) -> String {
             #elif defined(__GNUC__)
             #pragma GCC diagnostic push
             #pragma GCC diagnostic ignored \"-Wdeprecated-declarations\"
+            #endif
+            #if defined(__clang__)
+            #pragma clang diagnostic push
+            #pragma clang diagnostic ignored \"-Wunguarded-availability\"
             #endif"},
         indoc! {"
+            #if defined(__clang__)
+            #pragma clang diagnostic pop
+            #endif
             #if defined(_MSC_VER)
             #pragma warning(pop)
             #elif defined(__GNUC__)
@@ -1432,7 +1440,7 @@ impl<'a> CppCodeGenerator<'a> {
             // rather than as a use. clang reports a deprecated member's use in
             // a class's implicit constructors where the class is declared, so
             // the user's headers are read inside the silencing too.
-            let body = silence_deprecation(&format!(
+            let body = silence_availability(&format!(
                 "{}\n{standard_check}{type_definitions}\n{shared_declarations}\n{declarations}",
                 self.inclusions,
             ));
@@ -1449,7 +1457,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let definitions = format!(
                     "{GENERATED_FILE_HEADER}\n{}{}",
                     define_generated_source(),
-                    silence_deprecation(&format!(
+                    silence_availability(&format!(
                         "#include \"{header_name}\"\n{cpp_headers}\n{definitions}"
                     ))
                 );
@@ -3084,8 +3092,8 @@ impl<'a> CppCodeGenerator<'a> {
         };
         let (declaration, definition) = if details.calls_deprecated {
             (
-                declaration.as_deref().map(silence_deprecation),
-                definition.as_deref().map(silence_deprecation),
+                declaration.as_deref().map(silence_availability),
+                definition.as_deref().map(silence_availability),
             )
         } else {
             (declaration, definition)

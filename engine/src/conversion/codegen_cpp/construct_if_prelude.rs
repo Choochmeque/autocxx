@@ -8,7 +8,7 @@
 
 use indoc::indoc;
 
-use super::silence_deprecation;
+use super::silence_availability;
 
 /// Builds a `T` in place from the arguments only where the condition holds.
 /// Deprecation is silenced as for the wrapper the constructor is called from.
@@ -21,7 +21,7 @@ use super::silence_deprecation;
 pub(super) fn construct_if_prelude() -> String {
     format!(
         "#ifndef AUTOCXX_CONSTRUCT_IF_PRELUDE\n#define AUTOCXX_CONSTRUCT_IF_PRELUDE\n{}\n#endif // AUTOCXX_CONSTRUCT_IF_PRELUDE\n",
-        silence_deprecation(CONSTRUCT_IF)
+        silence_availability(CONSTRUCT_IF)
     )
 }
 

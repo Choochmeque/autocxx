@@ -843,6 +843,10 @@ pub enum ConvertErrorFromCpp {
     Variadic,
     #[error("autocxx does not bind this declaration: {0}.")]
     RefusedByAttribute(crate::attributes::AttributeRefusal),
+    #[error("autocxx does not bind this function: its `enable_if` condition{0} names its parameters, so C++ may call it only with constant arguments, and a call from Rust passes none.")]
+    ConditionOnArguments(String),
+    #[error("autocxx does not bind this function: its `enable_if` condition{1} goes through the macro `{0}`, so autocxx cannot read whether it names the function's parameters, which would let C++ call it only with constant arguments.")]
+    ConditionThroughMacro(String, String),
     #[error("A type had a template inside a std::vector, which is not supported.")]
     GenericsWithinVector,
     #[error("This typedef takes generic parameters, not yet supported by autocxx.")]
