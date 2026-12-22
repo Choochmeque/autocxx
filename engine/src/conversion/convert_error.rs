@@ -110,6 +110,8 @@ pub enum ConvertErrorFromCpp {
     OverrideOfRValueSmartPointerWhenReferencesWrapped,
     #[error("This method takes or returns a {0}, and a Rust subclass cannot override a method which does: a closure, a function value or a function pointer crosses only into and out of calls Rust makes to C++. Calling the method from Rust is unaffected, and a Rust subclass leaves it to the superclass's own implementation, where there is one.")]
     OverrideWithFunctionType(&'static str),
+    #[error("This method names {}, which is declared in an anonymous namespace, and a Rust subclass cannot override a method which does: C++ calls the override through a function naming that type, which has internal linkage and so has to be defined in each C++ file which calls it, and the override's is defined in the one cxx generates. Calling the method from Rust is unaffected, and a Rust subclass leaves it to the superclass's own implementation, where there is one.", .0.to_cpp_name_for_diagnostics())]
+    OverrideNamesInternalType(QualifiedName),
     #[error("The 'callback' directive for {function} names neither the callback nor its context, which it may leave out only where the declaration has exactly one function pointer parameter taking exactly one void* and exactly one void* parameter of its own; {reason}. Name both, as callback = \"...\" and context = \"...\".")]
     CallbackShortForm { function: String, reason: String },
     #[error("The 'callback' directive for {function} names '{parameter}', which is none of its parameters. Name a parameter as C++ declares it, or by position as \"#0\", counting from zero and not counting the object a method is called on.")]
@@ -333,6 +335,11 @@ pub enum ConvertErrorFromCpp {
         superclass: QualifiedName,
         method: String,
         err: Box<Self>,
+    },
+    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} is declared in an anonymous namespace, so each C++ file has a superclass of its own, and the subclass autocxx generates is one class shared by the C++ files of the bindings. Declare it in a named namespace if Rust is to subclass it.", .superclass.to_cpp_name_for_diagnostics())]
+    SubclassOfInternalClass {
+        subclass: String,
+        superclass: QualifiedName,
     },
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} is declared final, and C++ lets no class derive from it.", .superclass.to_cpp_name_for_diagnostics())]
     SubclassOfFinalClass {

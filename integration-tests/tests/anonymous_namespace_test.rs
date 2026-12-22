@@ -9,7 +9,7 @@
 //! What a header declares in an anonymous namespace.
 
 use crate::code_checkers::{make_error_finder, make_string_finder};
-use autocxx_integration_tests::{run_test, run_test_ex};
+use autocxx_integration_tests::{run_test, run_test_ex, run_test_expect_fail_with_errors_ex};
 use indoc::indoc;
 use quote::quote;
 
@@ -263,5 +263,221 @@ fn test_anonymous_namespace_items_answer_namespace_and_block_directives() {
         None,
         Some(make_error_finder("take")),
         None,
+    );
+}
+
+/// A class from an anonymous namespace binds with its constructors, methods,
+/// static and virtual methods, destructor and comparison, as does a free
+/// function beside it; each is called through the generated C++ file's copy.
+#[test]
+fn test_anonymous_namespace_methods_and_functions_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace an {
+        namespace {
+        int32_t destroyed = 0;
+        class Counter {
+        public:
+            explicit Counter(int32_t start) : n(start) {}
+            virtual ~Counter() { ++destroyed; }
+            int32_t get() const { return n; }
+            void add(int32_t by) { n += by; }
+            virtual int32_t twice() const { return 2 * n; }
+            static int32_t base() { return 100; }
+            bool operator==(const Counter& other) const { return n == other.n; }
+        private:
+            int32_t n;
+        };
+        int32_t twice_of(const Counter& c) { return c.twice(); }
+        int32_t destroyed_count() { return destroyed; }
+        }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut c = ffi::an::Counter::new(3).within_unique_ptr();
+            c.pin_mut().add(4);
+            assert_eq!(c.get(), 7);
+            assert_eq!(c.twice(), 14);
+            assert_eq!(ffi::an::twice_of(&c), 14);
+            assert_eq!(ffi::an::Counter::base(), 100);
+            let boxed = ffi::an::Counter::new(5).within_box();
+            assert_eq!(boxed.get(), 5);
+            let same = ffi::an::Counter::new(7).within_unique_ptr();
+            assert!(c.operator_eq(&same));
+            assert!(!c.operator_eq(&boxed));
+            let before = ffi::an::destroyed_count();
+            drop(same);
+            assert_eq!(ffi::an::destroyed_count(), before + 1);
+        },
+        &["an::Counter", "an::twice_of", "an::destroyed_count"],
+        &[],
+    );
+}
+
+/// A Rust subclass of a class from an anonymous namespace is refused: the
+/// class autocxx generates for it is shared by the C++ files of the
+/// bindings, and each has a superclass of its own.
+#[test]
+fn test_subclass_of_anonymous_namespace_class_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace {
+        class Hidden {
+        public:
+            virtual ~Hidden() {}
+            virtual int32_t value() const { return 1; }
+        };
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("Hidden")
+            subclass!("Hidden", HiddenSub)
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct HiddenSub;
+            impl ffi::Hidden_methods for HiddenSub {}
+        }),
+        &["Its superclass Hidden is declared in an anonymous namespace"],
+    );
+}
+
+/// A class in a namespace inside an anonymous namespace has internal linkage
+/// too, so a Rust subclass of it is refused for the same reason.
+#[test]
+fn test_subclass_of_class_in_a_namespace_inside_an_anonymous_namespace_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace {
+        namespace detail {
+        class Base {
+        public:
+            virtual ~Base() {}
+            virtual int32_t value() const { return 1; }
+        };
+        }
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("detail::Base")
+            subclass!("detail::Base", BaseSub)
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct BaseSub;
+            impl ffi::detail::Base_methods for BaseSub {}
+        }),
+        &["Its superclass detail::Base is declared in an anonymous namespace"],
+    );
+}
+
+/// A typedef from an anonymous namespace is the type it names: a virtual
+/// method returning one which names `int` is overridden in Rust.
+#[test]
+fn test_subclass_override_naming_an_anonymous_namespace_typedef_of_int_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        namespace { using Number = int32_t; }
+        class Counter {
+        public:
+            Counter() {}
+            virtual ~Counter() {}
+            virtual Number value() const { return 1; }
+        };
+        inline int32_t ask_counter(std::unique_ptr<Counter> c) { return c->value(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let counter = MyCounter::new_cpp_owned(MyCounter::default());
+            assert_eq!(ffi::ask_counter(MyCounter::as_Counter_unique_ptr(counter)), 7);
+        },
+        quote! {
+            generate!("ask_counter")
+            subclass!("Counter", MyCounter)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MyCounter;
+            impl ffi::Counter_methods for MyCounter {
+                fn value(&self) -> i32 {
+                    7
+                }
+            }
+        }),
+    );
+}
+
+/// A Rust subclass of a named class overrides its virtual methods except
+/// one naming a type from an anonymous namespace, which C++ would call
+/// through a function it cannot define in its own file. That one keeps the
+/// superclass's implementation.
+#[test]
+fn test_subclass_override_naming_anonymous_namespace_type_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        namespace {
+        struct Token { int32_t v = 5; };
+        }
+        class Observer {
+        public:
+            Observer() {}
+            virtual ~Observer() {}
+            virtual int32_t value() const { return 1; }
+            virtual int32_t take(const Token& t) const { return t.v; }
+        };
+        inline int32_t ask(std::unique_ptr<Observer> o) {
+            Token t;
+            return o->value() * 10 + o->take(t);
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_cpp_owned(MyObserver::default());
+            assert_eq!(ffi::ask(MyObserver::as_Observer_unique_ptr(obs)), 75);
+        },
+        quote! {
+            generate!("ask")
+            subclass!("Observer", MyObserver)
+        },
+        None,
+        Some(make_string_finder(vec![
+            "This method names Token, which is declared in an anonymous namespace, and a Rust subclass cannot override a method which does".to_string(),
+        ])),
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MyObserver;
+            impl ffi::Observer_methods for MyObserver {
+                fn value(&self) -> i32 {
+                    7
+                }
+            }
+        }),
     );
 }

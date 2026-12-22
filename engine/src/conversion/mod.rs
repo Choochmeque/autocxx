@@ -628,6 +628,7 @@ impl<'a> BridgeConverter<'a> {
                     self.config,
                     &analyzed_apis,
                     &callback_late_refusals,
+                    parse_callback_results,
                 )
                 .map_err(ConvertError::Cpp)?;
                 // Asked of what codegen will emit, which is only settled here.
@@ -1374,8 +1375,20 @@ fn confirm_subclass_directives_obeyed(
     config: &IncludeCppConfig,
     apis: &ApiVec<FnPhase>,
     late_refusals: &HashMap<QualifiedName, ConvertErrorFromCpp>,
+    results: &ParseCallbackResults,
 ) -> Result<(), ConvertErrorFromCpp> {
     for api in apis.iter() {
+        if let Api::Subclass {
+            name, superclass, ..
+        } = api
+        {
+            if results.has_internal_linkage(superclass) {
+                return Err(ConvertErrorFromCpp::SubclassOfInternalClass {
+                    subclass: name.0.name.get_final_item().to_string(),
+                    superclass: superclass.clone(),
+                });
+            }
+        }
         if let Api::Subclass {
             name,
             superclass,
