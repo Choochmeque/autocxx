@@ -617,17 +617,33 @@ impl<'a> TypeConverter<'a> {
         me
     }
 
+    /// The maps the instantiation index holds the facts of.
+    fn registries(&self) -> Registries<'_> {
+        Registries {
+            concrete_templates: &self.concrete_templates,
+            concrete_definitions: &self.concrete_definitions,
+            canonical_specializations: &self.canonical_specializations,
+            instantiations_on_incomplete_types: &self.instantiations_on_incomplete_types,
+        }
+    }
+
     /// Asserts that the instantiation index holds what the maps beside it do.
     fn check_instantiations(&self) {
         debug_assert_eq!(
-            self.instantiations.disagreement(&Registries {
-                concrete_templates: &self.concrete_templates,
-                concrete_definitions: &self.concrete_definitions,
-                canonical_specializations: &self.canonical_specializations,
-                instantiations_on_incomplete_types: &self.instantiations_on_incomplete_types,
-            }),
+            self.instantiations.disagreement(&self.registries()),
             None,
             "the instantiation index disagrees with a map"
+        );
+    }
+
+    /// Asserts that the entry of `made` a write just touched agrees with the
+    /// maps beside the index.
+    fn check_instantiation(&self, made: &QualifiedName) {
+        debug_assert_eq!(
+            self.instantiations
+                .entry_disagreement(made, &self.registries()),
+            None,
+            "the instantiation index disagrees with a map about {made}"
         );
     }
 
@@ -2925,6 +2941,7 @@ impl<'a> TypeConverter<'a> {
     /// once conversion is over. Each is the surface of the first conversion
     /// which asked for one, which is the rule a holder made here follows too.
     pub(crate) fn take_deferred_surfaces(&mut self) -> HashMap<QualifiedName, HolderSurface> {
+        self.check_instantiations();
         std::mem::take(&mut self.deferred_surfaces)
     }
 
@@ -2986,7 +3003,7 @@ impl<'a> TypeConverter<'a> {
         if let Some(name) = directive_name {
             self.instantiations.bind_spelling(&cpp_definition, name);
             self.concrete_templates.insert(cpp_definition, name.clone());
-            self.check_instantiations();
+            self.check_instantiation(name);
             return (name.clone(), None);
         }
         let name = self.generated_concrete_name(
@@ -3009,7 +3026,7 @@ impl<'a> TypeConverter<'a> {
             .bind_spelling(&cpp_definition, api.name());
         self.concrete_templates
             .insert(cpp_definition, api.name().clone());
-        self.check_instantiations();
+        self.check_instantiation(api.name());
         (api.name().clone(), Some(api))
     }
 
@@ -3161,7 +3178,6 @@ impl<'a> TypeConverter<'a> {
         let e = self.concrete_templates.get(&cpp_definition);
         if let Some(tn) = e {
             self.instantiations.find_definition(tn, rs_definition);
-            self.check_instantiations();
             Ok((tn.clone(), None))
         } else {
             // Another block's type, which this one declares and makes
@@ -3171,7 +3187,7 @@ impl<'a> TypeConverter<'a> {
                     .bind_spelling(&cpp_definition, &imported);
                 self.concrete_templates
                     .insert(cpp_definition, imported.clone());
-                self.check_instantiations();
+                self.check_instantiation(&imported);
                 return Ok((imported, None));
             }
             let directive_name = self.directive_name_for(rs_definition);
@@ -3189,7 +3205,7 @@ impl<'a> TypeConverter<'a> {
                     }
                     self.instantiations.bind_spelling(&cpp_definition, &made);
                     self.concrete_templates.insert(cpp_definition, made.clone());
-                    self.check_instantiations();
+                    self.check_instantiation(&made);
                     return Ok((made, None));
                 }
             }
@@ -3257,7 +3273,7 @@ impl<'a> TypeConverter<'a> {
                 .bind_spelling(&cpp_definition, api.name());
             self.concrete_templates
                 .insert(cpp_definition, api.name().clone());
-            self.check_instantiations();
+            self.check_instantiation(api.name());
             Ok((api.name().clone(), Some(api)))
         }
     }
