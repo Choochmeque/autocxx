@@ -23,20 +23,21 @@ publish = false
 autocxx-engine = { workspace = true }
 autocxx-parser = { workspace = true, features = ["reproduction_case"] }
 clap = { workspace = true, features = ["cargo", "string"] }
-tempfile = "3.20"
+tempfile = { workspace = true }
 indoc = { workspace = true }
-itertools = "0.15"
+itertools = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }
-serde_derive = "1.0"
+# The `serde` floor: `serde_core` asks for this crate at exactly its own version.
+serde_derive = "1.0.228"
 syn = { workspace = true }
 quote = { workspace = true }
 cxx-gen = { workspace = true }
-regex = "1.5"
+regex = { workspace = true }
 indexmap = { workspace = true }
 
 [dev-dependencies]
 assert_cmd = { workspace = true }
-tempfile = "3.20"
+tempfile = { workspace = true }
 indoc = { workspace = true }
-proc-macro2 = "1.0"
+proc-macro2 = { workspace = true }

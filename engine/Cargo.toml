@@ -52,7 +52,7 @@ static = ["clang-sys/static"]
 
 [dependencies]
 log = { workspace = true }
-proc-macro2 = "1.0.80"
+proc-macro2 = { workspace = true }
 quote = { workspace = true }
 indoc = { workspace = true }
 # bindgen is vendored, not depended on: `build.rs` patches the sources in
@@ -60,26 +60,26 @@ indoc = { workspace = true }
 # `crate::vendored_bindgen`. These are the dependencies that copy needs, taken
 # from `third_party/rust-bindgen/bindgen/Cargo.toml`. Versions have to stay at
 # or above what that manifest asks for.
-bitflags = "2.2.1"
+bitflags = "2.4.0"
 cexpr = "0.6"
 clang-sys = { version = "1.1", features = ["clang_11_0"] } # 1.0 has no clang_11_0
 rustc-hash = "2.1.0"
-itertools = "0.15.0"
+itertools = { workspace = true }
 # Only to read BINDGEN_EXTRA_CLANG_ARGS exactly as bindgen reads it - see
 # src/clang_target.rs. Already in the tree: bindgen and cc both use it.
-shlex = "2"
-cc = { version = "1.0", optional = true }
+shlex = "2.0.1"
+cc = { workspace = true, optional = true }
 # Keep in step with cxx; see the workspace manifest.
 cxx-gen = { workspace = true }
 autocxx-parser = { workspace = true }
 # 3.10 for `Builder::permissions`, which is how a staged output is given the
 # mode its destination had before the umask can narrow it - see
 # `src/atomic_write.rs`.
-tempfile = "3.10"
+tempfile = { workspace = true }
 serde_json = { workspace = true, optional = true }
 miette = { workspace = true }
-thiserror = "2"
-regex = "1.5.3" # the floor the vendored bindgen asks for
+thiserror = { workspace = true }
+regex = { workspace = true } # bindgen asks for 1.5.3
 indexmap = { workspace = true }
 prettyplease = { version = "0.3", features = ["verbatim"] }
 rustversion = { workspace = true }
@@ -102,4 +102,4 @@ features = ["build", "nightly"]
 diffy = { workspace = true }
 
 [dev-dependencies]
-cc = "1.0"
+cc = { workspace = true }

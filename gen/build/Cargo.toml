@@ -40,4 +40,4 @@ features = ["full"]
 
 [dev-dependencies]
 # The rerun-tracking tests run a real codegen over fixture sources on disk.
-tempfile = "3.4"
+tempfile = { workspace = true }

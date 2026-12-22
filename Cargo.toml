@@ -68,13 +68,18 @@ repository = "https://github.com/Choochmeque/autocxx"
 homepage = "https://autocxx.dev/"
 
 # Dependencies named by more than one member, where every member asks for the
-# same version. Members add features and `optional` themselves.
+# same version. Members add features and `optional` themselves. A floor is
+# never below what another dependency, itself at its floor, asks for: the
+# minimal-versions workflow cannot resolve the workspace otherwise.
 [workspace.dependencies]
 assert_cmd = "2"
 autocxx-engine = { version = "=0.33.0", path = "engine" }
 autocxx-integration-tests = { version = "=0.33.0", path = "integration-tests" }
 autocxx-parser = { version = "=0.33.0", path = "parser" }
-clap = "4"
+# 1.7.0 for `Tool::get_envs`, which `integration-tests/src/fingerprint.rs`
+# reads the compiler's environment with.
+cc = "1.7.0"
+clap = "4.3.11"
 # Two things set the floor. `reference_wrapper.rs` needs `UniquePtr::as_ptr` and
 # `as_mut_ptr`, which both first appear in cxx 1.0.136 (1.0.135 has neither). The
 # binding one is 1.0.161, which deleted `#[automatically_derived]` from the impl
@@ -111,17 +116,27 @@ cxx-build = "1.0.161"
 cxx-gen = "0.7.161"
 diffy = "0.5"
 env_logger = "0.11"
-indexmap = "2"
+indexmap = "2.11.4"
 indoc = "2.0"
-link-cplusplus = "1.0"
-log = "0.4"
+itertools = "0.15.0"
+link-cplusplus = "1.0.9"
+# 0.4.14: earlier macros end in a `;` which rustc reports as a future error
+# where the vendored bindgen uses one as an expression.
+log = "0.4.14"
 miette = "7"
-quote = "1.0"
-rustversion = "1.0"
-serde = "1.0"
-serde_json = "1.0"
+proc-macro2 = "1.0.91"
+quote = "1.0.35"
+regex = "1.12.2"
+# 1.0.6 for `rustversion::cfg`, which `cxxbridge-macro` uses while asking only
+# for "1".
+rustversion = "1.0.6"
+serde = "1.0.228"
+serde_json = "1.0.145"
 static_assertions = "1.1.0"
 syn = "3"
+# 3.20 for `TempDir::keep`.
+tempfile = "3.20"
+thiserror = "2.0"
 
 #[patch.crates-io]
 #cxx = { path="../cxx" }
