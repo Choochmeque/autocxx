@@ -8,8 +8,54 @@
 
 //! Why a declaration was not bound, and what the user is told about it.
 
+use super::convert_error::ErrorContext;
 use autocxx_parser::{CALLBACK, DERIVE, ENUM_STYLE, MOVABLE, RETURNS_BORROW_FROM, SMART_POINTER};
+use std::fmt::Display;
 use syn::{ForeignItem, Ident, Item};
+
+/// What the user is told about a declaration which was not bound.
+#[derive(Clone, Debug)]
+pub enum Note {
+    /// A documentation stub standing in for the item.
+    Stub(ErrorContext),
+    /// Nothing of its own: [`Quiet`] says why none is owed.
+    Quiet(Quiet),
+}
+
+impl Note {
+    /// The note for an error raised about an item under `ctx`: a stub under
+    /// it, or none where the item has no name.
+    #[must_use]
+    pub fn for_context(ctx: Option<ErrorContext>) -> Self {
+        ctx.map_or(Self::Quiet(Quiet::Unnamed), Self::Stub)
+    }
+}
+
+/// Why a declaration which was not bound has no note of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Quiet {
+    /// A method a Rust subclass implements or calls through its superclass:
+    /// the superclass carries the note.
+    #[error("the superclass's member carries the note")]
+    SubclassMember,
+    /// An item with no name a stub could go under.
+    #[error("it has no name a note could go under")]
+    Unnamed,
+}
+
+/// The doc line of the stub standing in for a declaration which was not
+/// bound because of `reason`.
+#[must_use]
+pub fn stub_doc(reason: &impl Display) -> String {
+    format!(" autocxx bindings couldn't be generated: {reason}")
+}
+
+/// The doc line saying which C++ declaration an item stands for and why its
+/// name is not that declaration's: `why` completes the sentence.
+#[must_use]
+pub fn cpp_name_doc(cpp_name: &str, why: &str) -> String {
+    format!(" C++: `{cpp_name}`, {why}.")
+}
 
 /// Kinds of declaration bindgen drops before autocxx sees them, so that no
 /// reason is ever recorded for one. An entry goes when autocxx learns of its

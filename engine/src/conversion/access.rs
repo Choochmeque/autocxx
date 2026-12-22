@@ -24,6 +24,7 @@ use super::api::{AnalysisPhase, Api, ApiName};
 use super::apivec::ApiVec;
 use super::convert_error::{ConvertErrorFromCpp, ErrorContext};
 use super::generated_names;
+use super::refusal::Note;
 use crate::types::make_ident;
 
 /// Who C++ lets use a declaration from outside its class.
@@ -118,11 +119,11 @@ pub fn refuse_unreachable_aliases<P: AnalysisPhase>(
     apis.into_iter()
         .map(|api| match api {
             Api::Typedef { ref name, .. } if !gate.type_reach(&name.name).anyone() => {
-                let ctx = Some(ErrorContext::new_for_item(name.name.get_final_ident()));
+                let ctx = ErrorContext::new_for_item(name.name.get_final_ident());
                 Api::IgnoredItem {
                     name: api.name_info().clone(),
                     err: ConvertErrorFromCpp::NonPublicNestedType,
-                    ctx,
+                    note: Note::Stub(ctx),
                 }
             }
             other => other,
@@ -177,7 +178,7 @@ pub fn note_protected_methods(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
                 )),
             )),
             err,
-            ctx: Some(function_error_context(analysis)),
+            note: Note::Stub(function_error_context(analysis)),
         });
     }
     let mut apis = apis;

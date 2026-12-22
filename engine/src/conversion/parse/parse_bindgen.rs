@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::refusal::Note;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
@@ -518,7 +519,7 @@ impl<'a> ParseBindgen<'a> {
         refused.push(UnanalyzedApi::IgnoredItem {
             name,
             err: ConvertErrorFromCpp::UnionWithBitfield(cpp_name),
-            ctx: Some(ErrorContext::new_for_item(u.ident.clone().into())),
+            note: Note::Stub(ErrorContext::new_for_item(u.ident.clone().into())),
         });
     }
 
@@ -888,7 +889,7 @@ impl<'a> ParseBindgen<'a> {
                 NamespaceTemplateKind::Variable => ConvertErrorFromCpp::VariableTemplate,
             };
             self.apis.push(Api::IgnoredItem {
-                ctx: Some(ErrorContext::new_for_item(name.get_final_ident())),
+                note: Note::Stub(ErrorContext::new_for_item(name.get_final_ident())),
                 name: ApiName::new_from_qualified_name(name),
                 err,
             });

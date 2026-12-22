@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::conversion::refusal::Note;
 use crate::conversion::{generated_names, name_index};
 use indexmap::set::IndexSet as HashSet;
 
@@ -56,7 +57,10 @@ const fn is_displaced_function<P: AnalysisPhase>(api: &Api<P>) -> bool {
 /// answers to however many times we have had to re-file it.
 fn displaced_function_name<P: AnalysisPhase>(stub: &Api<P>) -> Ident {
     match stub {
-        Api::IgnoredItem { ctx: Some(ctx), .. } => match ctx.get_type() {
+        Api::IgnoredItem {
+            note: Note::Stub(ctx),
+            ..
+        } => match ctx.get_type() {
             ErrorContextType::SanitizedItem { lookup, .. } => lookup.clone(),
             other => panic!("a displaced function's stub had context {other:?}"),
         },
@@ -155,7 +159,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
         self.push(Api::IgnoredItem {
             name: ApiName::new_from_qualified_name(name.clone()),
             err: ConvertErrorFromCpp::DuplicateItemsFoundInParsing,
-            ctx: Some(ErrorContext::new_for_item(name.get_final_ident())),
+            note: Note::Stub(ErrorContext::new_for_item(name.get_final_ident())),
         });
     }
 
@@ -195,7 +199,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
         self.insert(Api::IgnoredItem {
             name: ApiName::new_from_qualified_name(filed_under),
             err: ConvertErrorFromCpp::FunctionHiddenByType { numbered_from },
-            ctx: Some(ErrorContext::new_for_displaced_item(lookup, display)),
+            note: Note::Stub(ErrorContext::new_for_displaced_item(lookup, display)),
         });
     }
 
@@ -311,6 +315,7 @@ mod tests {
         VariableReach,
     };
     use crate::conversion::convert_error::ErrorContextType;
+    use crate::conversion::refusal::Note;
 
     use crate::conversion::ConvertErrorFromCpp;
     use crate::types::QualifiedName;
@@ -415,7 +420,7 @@ mod tests {
                 ConvertErrorFromCpp::FunctionHiddenByType {
                     numbered_from: None,
                 },
-            ctx: Some(ctx),
+            note: Note::Stub(ctx),
             ..
         } = survivors[1]
         else {

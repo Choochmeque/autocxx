@@ -23,6 +23,7 @@
 //! place it was found and written back as `T`, so nothing after
 //! [`read_and_strip_function_signatures`] sees one.
 
+use crate::conversion::refusal::Note;
 use std::fmt::{self, Display};
 
 use quote::ToTokens;
@@ -575,7 +576,7 @@ impl FunctionSignatures {
         };
         let out_of_reach =
             |name: &QualifiedName| !AccessGate::new(callback_results).type_reach(name).anyone();
-        let (name, err, ctx) = match api {
+        let (name, err, note) = match api {
             Api::OpaqueTypedef {
                 name,
                 forward_declaration: true,
@@ -585,29 +586,29 @@ impl FunctionSignatures {
                 && is_function(&name.name)
                 && out_of_reach(&name.name) =>
             {
-                let ctx = Some(ErrorContext::new_for_item(name.name.get_final_ident()));
+                let note = Note::Stub(ErrorContext::new_for_item(name.name.get_final_ident()));
                 return Api::IgnoredItem {
                     name,
                     err: ConvertErrorFromCpp::NonPublicNestedType,
-                    ctx,
+                    note,
                 };
             }
-            Api::IgnoredItem { name, err, ctx } => (name, err, ctx),
+            Api::IgnoredItem { name, err, note } => (name, err, note),
             other => return other,
         };
         let reason = match err {
             ConvertErrorFromCpp::BindgenOpaqueBlob(_) => err.clone(),
             ConvertErrorFromCpp::NestedOpaqueTypedef => ConvertErrorFromCpp::UnsupportedStdFunction,
-            _ => return Api::IgnoredItem { name, err, ctx },
+            _ => return Api::IgnoredItem { name, err, note },
         };
         if !name.cpp_name().is_nested() || !is_function(&name.name) {
-            return Api::IgnoredItem { name, err, ctx };
+            return Api::IgnoredItem { name, err, note };
         }
         if out_of_reach(&name.name) {
             return Api::IgnoredItem {
                 name,
                 err: ConvertErrorFromCpp::NonPublicNestedType,
-                ctx,
+                note,
             };
         }
         Api::OpaqueTypedef {
@@ -636,11 +637,11 @@ impl FunctionSignatures {
                         ns == name.name.get_namespace() && typedef == name.name.get_final_item()
                     }) =>
                 {
-                    let ctx = Some(ErrorContext::new_for_item(name.name.get_final_ident()));
+                    let note = Note::Stub(ErrorContext::new_for_item(name.name.get_final_ident()));
                     Api::IgnoredItem {
                         name,
                         err: ConvertErrorFromCpp::DataMemberPointer,
-                        ctx,
+                        note,
                     }
                 }
                 other => other,

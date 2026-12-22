@@ -26,6 +26,7 @@ use crate::conversion::iterables::{
     ContainerLookup, ContainerMutation, ContainerNew, ContainerSize, IterableEntry, IterableOrigin,
     Iterables, KeyedShim, MutatorShims, PairAccessors,
 };
+use crate::conversion::refusal::{stub_doc, Note};
 use crate::conversion::std_containers::{Mutator, Operand, Withheld};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
@@ -2277,10 +2278,18 @@ impl<'a> RsCodeGenerator<'a> {
             }
             Api::IgnoredItem {
                 err,
-                ctx: Some(ctx),
+                note: Note::Stub(ctx),
                 ..
             } => Self::generate_error_entry(&err, ctx),
-            Api::IgnoredItem { .. } | Api::SubclassTraitItem { .. } => RsCodegenResult::default(),
+            Api::IgnoredItem {
+                name,
+                err,
+                note: Note::Quiet(why),
+            } => {
+                log::info!("No note for {}, {why}: {err}", name.name);
+                RsCodegenResult::default()
+            }
+            Api::SubclassTraitItem { .. } => RsCodegenResult::default(),
         }
     }
 
@@ -3604,7 +3613,7 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
             Err(refusal) => {
-                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                let doc = stub_doc(&refusal);
                 parse_quote! {
                     // Holds the name of the constructor it stands in for.
                     #[allow(clippy::new_ret_no_self)]
@@ -3681,7 +3690,7 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
             Err(refusal) => {
-                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                let doc = stub_doc(&refusal);
                 parse_quote! {
                     #[doc = #doc]
                     const fn get(_uhoh: autocxx::BindingGenerationFailure) {}
@@ -3732,7 +3741,7 @@ impl<'a> RsCodeGenerator<'a> {
                         }
                     }
                     Err(refusal) => {
-                        let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                        let doc = stub_doc(&refusal);
                         parse_quote! {
                             #[doc = #doc]
                             const fn get_copied(_uhoh: autocxx::BindingGenerationFailure) {}
@@ -3818,7 +3827,7 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
             Err(refusal) => {
-                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                let doc = stub_doc(&refusal);
                 parse_quote! {
                     #[doc = #doc]
                     const fn index_mut(_uhoh: autocxx::BindingGenerationFailure) {}
@@ -3991,7 +4000,7 @@ impl<'a> RsCodeGenerator<'a> {
                 ]
             }
             Err(refusal) => {
-                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                let doc = stub_doc(&refusal);
                 [
                     parse_quote! {
                         #[doc = #doc]
@@ -4029,7 +4038,7 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
             Err(refusal) => {
-                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                let doc = stub_doc(&refusal);
                 parse_quote! {
                     #[doc = #doc]
                     const fn erase(_uhoh: autocxx::BindingGenerationFailure) {}
@@ -4187,7 +4196,7 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
             Err(refusal) => {
-                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                let doc = stub_doc(&refusal);
                 parse_quote! {
                     #[doc = #doc]
                     const fn iter(_uhoh: autocxx::BindingGenerationFailure) {}
@@ -4794,7 +4803,7 @@ impl<'a> RsCodeGenerator<'a> {
             // `ErrorContextType::is_declarable`.
             return RsCodegenResult::default();
         }
-        let err = format!(" autocxx bindings couldn't be generated: {err}");
+        let err = stub_doc(err);
         let (impl_entry, output_mod_items) = match ctx {
             ErrorContextType::Item(id) | ErrorContextType::SanitizedItem { display: id, .. } => (
                 None,

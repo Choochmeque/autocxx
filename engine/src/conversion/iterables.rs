@@ -12,6 +12,7 @@
 //! directive where nothing withholds it; and the accessors of each
 //! `std::pair`.
 
+use crate::conversion::refusal::Note;
 use autocxx_parser::{IncludeCppConfig, UnsafePolicy};
 use indexmap::map::IndexMap;
 use indexmap::set::IndexSet as HashSet;
@@ -1497,7 +1498,7 @@ fn has_method(range: &QualifiedName, method: &str, apis: &ApiVec<FnPhase>) -> bo
         }
         Api::IgnoredItem {
             name,
-            ctx: Some(ctx),
+            note: Note::Stub(ctx),
             ..
         } => {
             name.name.get_namespace() == range.get_namespace()
@@ -1618,6 +1619,7 @@ pub fn element_names(iterables: &PendingIterables) -> HashSet<QualifiedName> {
 #[cfg(test)]
 mod tests {
     use super::{automatic_operations, pair_accessors};
+    use crate::conversion::refusal::{Note, Quiet};
     use crate::conversion::{
         analysis::{fun::FnPhase, map_lookup::IMPORTED},
         api::{Api, ApiName, ConcreteProvenance, ImportedDefinition, MappedClass},
@@ -1784,7 +1786,7 @@ mod tests {
         apis.push(Api::IgnoredItem {
             name: name("IntPair_first"),
             err: ConvertErrorFromCpp::UnusedTemplateParam,
-            ctx: Some(ErrorContext::new_for_method(
+            note: Note::Stub(ErrorContext::new_for_method(
                 crate::types::make_ident("IntPair"),
                 crate::types::make_ident("first"),
             )),
@@ -1898,7 +1900,7 @@ mod tests {
         apis.push(Api::IgnoredItem {
             name: name("ItemList_contains"),
             err: ConvertErrorFromCpp::UnusedTemplateParam,
-            ctx: Some(ErrorContext::new_for_method(
+            note: Note::Stub(ErrorContext::new_for_method(
                 crate::types::make_ident("ItemList"),
                 crate::types::make_ident("contains"),
             )),
@@ -1992,7 +1994,7 @@ mod tests {
         apis.push(Api::IgnoredItem {
             name: name("ItemList_autocxx_get_all_iterator"),
             err: ConvertErrorFromCpp::UnusedTemplateParam,
-            ctx: None,
+            note: Note::Quiet(Quiet::Unnamed),
         });
         let api = apis.iter().next().unwrap();
         let operations =
@@ -2252,7 +2254,7 @@ mod tests {
         apis.push(Api::IgnoredItem {
             name: name("ItemList_clear"),
             err: ConvertErrorFromCpp::UnusedTemplateParam,
-            ctx: Some(ErrorContext::new_for_method(
+            note: Note::Stub(ErrorContext::new_for_method(
                 crate::types::make_ident("ItemList"),
                 crate::types::make_ident("clear"),
             )),

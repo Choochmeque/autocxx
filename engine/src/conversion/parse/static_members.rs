@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::refusal::Note;
 use syn::{ItemConst, Type};
 
 use autocxx_parser::IncludeCppConfig;
@@ -96,7 +97,7 @@ pub fn static_member_api(
     let refuse = |err| UnanalyzedApi::IgnoredItem {
         name: name.clone(),
         err,
-        ctx: Some(ErrorContext::new_for_method(
+        note: Note::Stub(ErrorContext::new_for_method(
             member.class.get_final_ident(),
             make_ident(&member.cpp_name),
         )),
@@ -326,7 +327,7 @@ fn instantiation_static_member<P: AnalysisPhase>(
         Err(err) => Api::IgnoredItem {
             name,
             err,
-            ctx: Some(ErrorContext::new_for_method(
+            note: Note::Stub(ErrorContext::new_for_method(
                 class.get_final_ident(),
                 make_ident(&member.cpp_name),
             )),

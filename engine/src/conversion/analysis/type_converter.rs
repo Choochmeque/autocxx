@@ -4077,7 +4077,7 @@ pub fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
             provenance,
             std_container,
         },
-        Api::IgnoredItem { name, err, ctx } => Api::IgnoredItem { name, err, ctx },
+        Api::IgnoredItem { name, err, note } => Api::IgnoredItem { name, err, note },
         _ => panic!("Function analysis created an unexpected type of extra API"),
     }
 }

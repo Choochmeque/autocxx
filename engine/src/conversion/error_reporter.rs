@@ -15,6 +15,7 @@ use super::{
     convert_error::{ConvertErrorWithContext, ErrorContext},
     ConvertErrorFromCpp,
 };
+use crate::conversion::refusal::Note;
 use crate::{
     conversion::convert_error::ErrorContextType,
     types::{Namespace, QualifiedName},
@@ -50,7 +51,7 @@ where
             apis.push(Api::IgnoredItem {
                 name,
                 err,
-                ctx: Some(ctx),
+                note: Note::Stub(ctx),
             });
             None
         }
@@ -186,11 +187,11 @@ pub fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
                 subclass,
                 details,
             }))),
-            Api::IgnoredItem { name, err, ctx } => {
+            Api::IgnoredItem { name, err, note } => {
                 Ok(Box::new(std::iter::once(Api::IgnoredItem {
                     name,
                     err,
-                    ctx,
+                    note,
                 })))
             }
             Api::SubclassTraitItem { name, details } => {
@@ -246,9 +247,11 @@ fn api_or_error<T: AnalysisPhase + 'static>(
 ) -> Box<dyn Iterator<Item = Api<T>>> {
     match api_or_error {
         Ok(opt) => opt,
-        Err(ConvertErrorWithContext(err, ctx)) => {
-            Box::new(std::iter::once(Api::IgnoredItem { name, err, ctx }))
-        }
+        Err(ConvertErrorWithContext(err, ctx)) => Box::new(std::iter::once(Api::IgnoredItem {
+            name,
+            err,
+            note: Note::for_context(ctx),
+        })),
     }
 }
 

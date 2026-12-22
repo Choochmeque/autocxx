@@ -49,6 +49,7 @@
 //! numbering, so no other binding's name changes.
 
 use crate::conversion::cpp_name::ClangSpelling;
+use crate::conversion::refusal::Note;
 use autocxx_parser::BorrowSource;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -577,7 +578,10 @@ fn note_taken_names(
                     names.give(&Scope::Values(ns.clone()), &analysis.rust_name, generated);
                 }
             },
-            Api::IgnoredItem { ctx: Some(ctx), .. } => {
+            Api::IgnoredItem {
+                note: Note::Stub(ctx),
+                ..
+            } => {
                 if let ErrorContextType::Method { self_ty, method } = ctx.get_type() {
                     names.give(
                         &Scope::Members(ns.clone(), self_ty.to_string()),
@@ -1425,6 +1429,6 @@ fn note(
             name.cpp_name_if_present().cloned(),
         ),
         err,
-        ctx: Some(ctx),
+        note: Note::Stub(ctx),
     }
 }
