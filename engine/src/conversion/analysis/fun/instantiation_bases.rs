@@ -40,7 +40,8 @@ use crate::{
         api::{Api, ApiName, FuncToConvert, TypeKind},
         apivec::ApiVec,
         convert_error::InstantiationMemberWithheld,
-        name_index::Scope,
+        generated_names,
+        name_index::{self, Scope},
         std_kinds::is_within_std,
         ConvertErrorFromCpp, CppOriginalName,
     },
@@ -570,7 +571,13 @@ impl FnAnalyzer<'_> {
         let Some(template_members) = self.template_member_functions.get(&template) else {
             return;
         };
-        let concrete_idents = instantiation_member_idents(&base.concrete, template_members);
+        let concrete_idents = self
+            .instantiation_member_idents
+            .get(&base.concrete)
+            .cloned()
+            .unwrap_or_else(|| {
+                instantiation_member_idents(&base.concrete, template_members, |_| false)
+            });
         let mut idents: HashSet<String> = HashSet::new();
         for (member, concrete_ident) in template_members.iter().zip(concrete_idents) {
             let Some(concrete_ident) = concrete_ident else {
@@ -587,12 +594,11 @@ impl FnAnalyzer<'_> {
                 base.concrete.get_final_item(),
                 member.name
             );
-            let mut ident = stem.clone();
-            let mut suffix = 1;
-            while !idents.insert(ident.clone()) {
-                ident = format!("{stem}{suffix}");
-                suffix += 1;
-            }
+            let items = Scope::Items(derived.get_namespace().clone());
+            let (ident, _) = name_index::first_free(&stem, 0, |candidate| {
+                idents.contains(candidate) || self.names.is_given(&items, candidate)
+            });
+            idents.insert(ident.clone());
             let cpp_name = CppOriginalName::from_template_member_function_name(&member.name);
             // An operator is named as it is on the instantiation, where the
             // ordinary members of its class template have kept their names.
@@ -776,11 +782,13 @@ const fn is_special_member(member: &TemplateMemberFunction) -> bool {
 }
 
 /// The identifier `add_template_instantiation_members` files each member of
-/// `concrete`'s class template under, by position in `members`. `None` for
-/// one it does not bind on the instantiation.
+/// `concrete`'s class template under, by position in `members`: the first
+/// form of `<concrete>_<member>` neither another member nor `taken` holds.
+/// `None` for one it does not bind on the instantiation.
 pub(super) fn instantiation_member_idents(
     concrete: &QualifiedName,
     members: &[TemplateMemberFunction],
+    taken: impl Fn(&str) -> bool,
 ) -> Vec<Option<String>> {
     let mut idents: HashSet<String> = HashSet::new();
     members
@@ -789,13 +797,11 @@ pub(super) fn instantiation_member_idents(
             if !matches!(member.visibility, CppVisibility::Public) || is_special_member(member) {
                 return None;
             }
-            let stem = format!("{}_{}", concrete.get_final_item(), member.name);
-            let mut ident = stem.clone();
-            let mut suffix = 1;
-            while !idents.insert(ident.clone()) {
-                ident = format!("{stem}{suffix}");
-                suffix += 1;
-            }
+            let stem = generated_names::member_item(concrete.get_final_item(), &member.name);
+            let (ident, _) = name_index::first_free(&stem, 0, |candidate| {
+                idents.contains(candidate) || taken(candidate)
+            });
+            idents.insert(ident.clone());
             Some(ident)
         })
         .collect()

@@ -20,7 +20,7 @@ use crate::{
         check_for_fatal_attrs,
         concrete_probe::ConcreteNames,
         convert_error::LocatedConvertErrorFromRust,
-        name_index::{NameIndex, Scope},
+        name_index::{Because, NameIndex, Scope},
         type_helpers::type_is_reference,
         utilities::generate_utilities,
         ConvertError, ConvertErrorFromCpp, CppOriginalName,
@@ -91,7 +91,7 @@ pub(crate) fn flattened_name_note(name: &ApiName) -> Option<syn::Attribute> {
     if !cpp_name.contains("::") || !numbered {
         return None;
     }
-    let note = format!(" C++: `{cpp_name}`, numbered because another type is `{flattened}`.");
+    let note = Because::Flattened.rename_note(cpp_name, &flattened)?;
     Some(syn::parse_quote! { #[doc = #note] })
 }
 
