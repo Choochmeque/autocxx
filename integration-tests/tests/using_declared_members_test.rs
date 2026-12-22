@@ -9,7 +9,9 @@
 //! What a class-scope `using Base::x;` brings in other than member
 //! functions, data members and constructors.
 
-use crate::code_checkers::{make_checks, make_string_absence_finder, make_string_finder};
+use crate::code_checkers::{
+    make_checks, make_string_absence_finder, make_string_finder, CppMatcher,
+};
 use autocxx_integration_tests::{directives_from_lists, run_test_ex};
 use indoc::indoc;
 use quote::quote;
@@ -650,6 +652,119 @@ fn test_using_declared_non_public_member_types_moved_out_of_an_anonymous_namespa
         Some(make_checks(vec![make_string_absence_finder(vec![
             "BindingGenerationFailure".to_string(),
         ])])),
+        None,
+    );
+}
+
+/// A class a using-declaration exposes, and a base's overload set a
+/// using-declaration inside it brings in.
+const EXPOSED_OWNER_HEADER: &str = indoc! {"
+    #include <cstdint>
+    class nx_Pub {
+    public:
+        uint32_t f(uint32_t a) const { return a + 1; }
+        uint32_t f(uint32_t a, uint32_t b) const { return a + b; }
+    };
+    class nx_Base {
+    protected:
+        struct T : nx_Pub {
+            using nx_Pub::f;
+            struct Inner { uint32_t seven() const { return 7; } };
+        };
+    };
+    class nx_D : public nx_Base {
+    public:
+        using nx_Base::T;
+    };
+"};
+
+/// A type inside an exposed class requested alone, which leaves that class
+/// without a binding or an alias, is named through a scope which does not
+/// pass along the class's exposed name.
+#[test]
+fn test_using_declared_non_public_member_types_inside_an_unbound_exposed_class() {
+    run_test_ex(
+        "",
+        EXPOSED_OWNER_HEADER,
+        quote! {
+            let inner = ffi::nx_D_T_Inner::new().within_unique_ptr();
+            assert_eq!(inner.seven(), 7);
+        },
+        directives_from_lists(&["nx_D::T::Inner"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
+            Box::new(CppMatcher::new(
+                &["::autocxx_scope<::nx_D::T>::type::Inner"],
+                &["::nx_D::T::Inner"],
+            )),
+        ])),
+        None,
+    );
+}
+
+/// An overload set a using-declaration brings into an exposed class is
+/// selected through the class's alias rather than along its exposed name.
+#[test]
+fn test_using_declared_non_public_member_types_call_an_overload_set_inside() {
+    run_test_ex(
+        "",
+        EXPOSED_OWNER_HEADER,
+        quote! {
+            let t = ffi::nx_D_T::new().within_unique_ptr();
+            assert_eq!(t.f(1), 2);
+            assert_eq!(t.f1(1, 2), 3);
+        },
+        directives_from_lists(&["nx_D"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
+            Box::new(CppMatcher::new(
+                &["::autocxx_exact_member<::uint32_t (::nx_Pub::*const )(::uint32_t) const, ::nx_D_T_autocxx_exposed>::of(&::nx_D_T_autocxx_exposed::f);"],
+                &["::nx_D::T::f"],
+            )),
+        ])),
+        None,
+    );
+}
+
+/// A typedef inside an exposed class is named through an alias, so the
+/// bridge and the bindings give it one identity.
+#[test]
+fn test_using_declared_non_public_member_types_with_an_opaque_typedef_inside() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        class nt_Base {
+        protected:
+            struct T {
+                using Name = std::string;
+                Name name() const { return \"nt\"; }
+                uint32_t size(const Name& name) const { return static_cast<uint32_t>(name.size()); }
+            };
+        };
+        class nt_D : public nt_Base {
+        public:
+            using nt_Base::T;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let t = ffi::nt_D_T::new().within_unique_ptr();
+            let name = t.name();
+            assert_eq!(t.size(&name), 2);
+        },
+        directives_from_lists(&["nt_D"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
+            Box::new(CppMatcher::new(
+                &["typedef ::nt_D_T_autocxx_exposed::Name nt_D_T_Name_autocxx_exposed;"],
+                &["::nt_D::T::Name"],
+            )),
+        ])),
         None,
     );
 }

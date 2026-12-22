@@ -192,6 +192,12 @@ impl CppOriginalName {
         Self(name)
     }
 
+    /// The C++ name `name`, as bindgen would report it, for tests.
+    #[cfg(test)]
+    pub(crate) fn from_reported(name: &str) -> Self {
+        Self(name.to_string())
+    }
+
     /// The C++ name of a data member, which is what autocxx names the accessor
     /// it synthesizes for that member after. bindgen reports the member's own
     /// spelling through `denote_data_member`, so this is a C++ name in the
@@ -1301,6 +1307,12 @@ impl UnindexedParseCallbackResults {
             .filter_map(|id| self.qualified_name(*id))
             .collect();
 
+        let exposed_type_names = self
+            .former_spellings
+            .keys()
+            .filter_map(|id| self.qualified_name(*id))
+            .collect();
+
         let bindgen_bases = self
             .bases
             .iter()
@@ -1368,6 +1380,7 @@ impl UnindexedParseCallbackResults {
             declared_names,
             bindgen_bases,
             hidden_class_names,
+            exposed_type_names,
             internal_types,
             namespace_variables,
             constant_cpp_names,
@@ -1706,6 +1719,10 @@ pub struct ParseCallbackResults {
     /// The classes and enums a declaration of their scope hides, which C++
     /// names only with an elaborated type specifier.
     hidden_class_names: HashSet<QualifiedName>,
+    /// The types bindgen generated as members of a class whose public
+    /// using-declaration exposes them, and those inside them: C++ names each
+    /// through that declaration.
+    exposed_type_names: HashSet<QualifiedName>,
     /// The types declared in anonymous namespaces, by the names the
     /// enclosing scopes give them.
     internal_types: HashSet<QualifiedName>,
@@ -1929,6 +1946,12 @@ impl ParseCallbackResults {
     /// names only with an elaborated type specifier.
     pub(crate) const fn hidden_class_names(&self) -> &HashSet<QualifiedName> {
         &self.hidden_class_names
+    }
+
+    /// The types C++ names through a using-declaration which exposes them or
+    /// a type enclosing them.
+    pub(crate) const fn exposed_type_names(&self) -> &HashSet<QualifiedName> {
+        &self.exposed_type_names
     }
 
     /// The bases of the class bindgen emitted at `path`.

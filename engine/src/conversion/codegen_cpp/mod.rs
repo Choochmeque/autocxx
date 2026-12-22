@@ -13,6 +13,7 @@ mod function_pointer_prelude;
 mod function_wrapper_cpp;
 mod move_or_copy_prelude;
 mod new_and_delete_prelude;
+mod scope_prelude;
 mod standard_check;
 mod string_view_prelude;
 pub mod type_to_cpp;
@@ -458,6 +459,7 @@ enum Header {
     ConstructIfPrelude,
     DestroyPrelude,
     ExactMemberPrelude,
+    ScopePrelude,
     StringViewPrelude,
     FunctionPointerPrelude,
     CallingConventionPrelude(CallingConvention),
@@ -488,6 +490,7 @@ impl Header {
             Self::ConstructIfPrelude => construct_if_prelude::construct_if_prelude(),
             Self::DestroyPrelude => destroy_prelude::destroy_prelude(),
             Self::ExactMemberPrelude => exact_member_prelude::EXACT_MEMBER_PRELUDE.to_string(),
+            Self::ScopePrelude => scope_prelude::SCOPE_PRELUDE.to_string(),
             Self::StringViewPrelude => string_view_prelude::STRING_VIEW_PRELUDE.to_string(),
             Self::FunctionPointerPrelude => {
                 function_pointer_prelude::FUNCTION_POINTER_PRELUDE.to_string()
@@ -510,6 +513,7 @@ impl Header {
             Self::ConstructIfPrelude => construct_if_prelude::GLOBALS,
             Self::DestroyPrelude => destroy_prelude::GLOBALS,
             Self::ExactMemberPrelude => exact_member_prelude::GLOBALS,
+            Self::ScopePrelude => scope_prelude::GLOBALS,
             Self::System(_)
             | Self::CxxH
             | Self::CxxgenH
@@ -529,6 +533,7 @@ pub fn prelude_globals() -> impl Iterator<Item = &'static str> {
         Header::ConstructIfPrelude,
         Header::DestroyPrelude,
         Header::ExactMemberPrelude,
+        Header::ScopePrelude,
     ]
     .into_iter()
     .flat_map(|header| header.globals().iter().copied())
@@ -665,6 +670,7 @@ impl<'a> CppCodeGenerator<'a> {
                 apis,
                 inputs.shadowed_types,
                 inputs.shadowed_classes,
+                inputs.exposed_types,
             )
             .with_namespace_spellings(inputs.namespace_spellings.clone())
             .with_anonymous_namespaces(inputs.shadowed_in_anonymous_namespaces)
@@ -728,6 +734,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// a variable of the same name. See
     /// [`crate::conversion::codegen_cpp::type_to_cpp::UnshadowingAlias`].
     fn generate_unshadowing_aliases(&mut self) {
+        if self.original_name_map.names_through_scopes() {
+            self.additional_functions.push(ExtraCpp {
+                headers: vec![Header::ScopePrelude],
+                ..Default::default()
+            });
+        }
         let typedefs = self
             .original_name_map
             .unshadowing_aliases()
@@ -742,7 +754,11 @@ impl<'a> CppCodeGenerator<'a> {
                 } else {
                     alias.original.in_its_namespace()
                 };
-                let typedef = format!("typedef {} {target} {};", alias.tag, alias.alias);
+                let typedef = format!(
+                    "typedef {}{target} {};",
+                    alias.tag.map_or_else(String::new, |tag| format!("{tag} ")),
+                    alias.alias
+                );
                 // Emit the typedef in the type's own namespace, so that only
                 // the final segment of its C++ name changes.
                 let ns = self.original_name_map.namespace(name.get_namespace());
@@ -3495,9 +3511,13 @@ impl<'a> CppCodeGenerator<'a> {
     }
 
     /// The base class a call is made through: the engine's name for it where
-    /// clang's spelling is that name inside the base's namespace, otherwise
-    /// clang's spelling, named from the global namespace.
+    /// clang's spelling is that name inside the base's namespace or the class
+    /// is exposed through a using-declaration, otherwise clang's spelling,
+    /// named from the global namespace.
     fn base_class(&self, base: &QualifiedName, spelling: &ClangSpelling) -> CppName {
+        if let Some(exposed) = self.original_name_map.exposed_name(base) {
+            return exposed;
+        }
         let spelling = spelling.as_str();
         let ns = base.get_namespace();
         match spelling.strip_prefix(&format!("{ns}::")) {
@@ -4500,6 +4520,7 @@ mod tests {
             Header::ConstructIfPrelude,
             Header::DestroyPrelude,
             Header::ExactMemberPrelude,
+            Header::ScopePrelude,
         ];
         for header in headers {
             let text = match header {
@@ -4513,6 +4534,7 @@ mod tests {
                 Header::ExactMemberPrelude => {
                     super::exact_member_prelude::EXACT_MEMBER_PRELUDE.to_string()
                 }
+                Header::ScopePrelude => super::scope_prelude::SCOPE_PRELUDE.to_string(),
                 _ => super::destroy_prelude::destroy_prelude(),
             };
             let spelled = text

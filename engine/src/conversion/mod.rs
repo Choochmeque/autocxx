@@ -378,6 +378,28 @@ impl<'a> BridgeConverter<'a> {
                 let declared_namespaces: HashSet<&str> =
                     parse_callback_results.declared_namespaces().collect();
                 let namespace_spellings = parse_callback_results.namespace_spellings();
+                // A type exposed through a using-declaration is spelled
+                // through the alias of the nearest one of them enclosing it.
+                let exposed_types: HashSet<QualifiedName> = parse_callback_results
+                    .exposed_type_names()
+                    .iter()
+                    .filter(|name| !shadowed_types.contains(*name))
+                    .cloned()
+                    .collect();
+                let aliased_exposed_types: HashSet<QualifiedName> = apis
+                    .iter()
+                    .filter(|api| {
+                        matches!(
+                            api,
+                            Api::Struct { .. }
+                                | Api::ForwardDeclaration { .. }
+                                | Api::Enum { .. }
+                                | Api::Typedef { .. }
+                                | Api::OpaqueTypedef { .. }
+                        ) && exposed_types.contains(api.name())
+                    })
+                    .map(|api| api.name().clone())
+                    .collect();
                 let shadowed_types = unshadowing_alias_names(
                     &apis,
                     |ns, name| {
@@ -386,6 +408,7 @@ impl<'a> BridgeConverter<'a> {
                         declared_namespaces.contains(qualified.written().as_str())
                     },
                     shadowed_types,
+                    &aliased_exposed_types,
                 );
                 let global_cpp_names = prelude_globals_declared(&apis, &declared_namespaces);
                 let shadowed_classes = shadowed_types
@@ -409,6 +432,7 @@ impl<'a> BridgeConverter<'a> {
                     shadowed_types,
                     shadowed_classes,
                     shadowed_in_anonymous_namespaces,
+                    exposed_types,
                     names_duplicated_by_bindgen,
                     namespace_spellings: parse_callback_results.namespace_spellings(),
                     newtype_enums,
@@ -756,6 +780,7 @@ impl<'a> BridgeConverter<'a> {
                         shadowed_classes: &parse_observations.shadowed_classes,
                         shadowed_in_anonymous_namespaces: &parse_observations
                             .shadowed_in_anonymous_namespaces,
+                        exposed_types: &parse_observations.exposed_types,
                         wchar_t_size: self.wchar_t_size,
                         parse_cplusplus: self.parse_cplusplus,
                         layout_rules: self.layout_rules,
@@ -822,6 +847,10 @@ pub struct ParseObservations {
     /// an anonymous namespace declares, per
     /// [`ParseCallbackResults::anonymous_namespaces_enclosing`].
     pub(crate) shadowed_in_anonymous_namespaces: HashMap<QualifiedName, Vec<usize>>,
+    /// The types C++ names through a using-declaration which exposes them or
+    /// a type enclosing them; [`Self::shadowed_types`] holds the aliases of
+    /// the classes and enums among them.
+    pub(crate) exposed_types: HashSet<QualifiedName>,
     /// The names bindgen defined more than once, per
     /// [`find_names_duplicated_by_bindgen`].
     pub(crate) names_duplicated_by_bindgen: HashSet<QualifiedName>,
@@ -848,6 +877,8 @@ pub struct CppCodegenInputs<'a> {
     pub(crate) shadowed_classes: &'a HashSet<QualifiedName>,
     /// See [`ParseObservations::shadowed_in_anonymous_namespaces`].
     pub(crate) shadowed_in_anonymous_namespaces: &'a HashMap<QualifiedName, Vec<usize>>,
+    /// See [`ParseObservations::exposed_types`].
+    pub(crate) exposed_types: &'a HashSet<QualifiedName>,
     /// The width of `wchar_t` the bindings were generated for.
     pub(crate) wchar_t_size: u32,
     /// `__cplusplus` as clang had it while parsing. See [`crate::cpp_standard`].

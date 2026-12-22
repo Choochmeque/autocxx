@@ -381,6 +381,7 @@ impl<'a> RsCodeGenerator<'a> {
                 &all_apis,
                 &inputs.parse_observations.shadowed_types,
                 &inputs.parse_observations.shadowed_classes,
+                &inputs.parse_observations.exposed_types,
             )
             .with_namespace_spellings(inputs.parse_observations.namespace_spellings.clone()),
             config,
@@ -525,7 +526,10 @@ impl<'a> RsCodeGenerator<'a> {
             // And the `iterable!` shims.
             || !self.iterables.is_empty()
             // Each type's C++ half is written into that header too.
-            || !layout_assertions.is_empty();
+            || !layout_assertions.is_empty()
+            // And the typedefs naming types through an alias, which the
+            // bridge names.
+            || self.original_name_map.unshadowing_aliases().next().is_some();
         extern_c_mod_items.extend(self.build_include_foreign_items(has_additional_cpp_needs));
         // The by-value use which tells cxx an array element is trivially
         // movable. No Rust caller can reach one: the bridge mod is private and
@@ -6598,6 +6602,7 @@ mod map_surface_tests {
                 &apis,
                 &indexmap::IndexMap::new(),
                 &HashSet::new(),
+                &HashSet::new(),
             ),
             config: &config,
             header_name: None,
@@ -6757,6 +6762,7 @@ mod map_surface_tests {
                 &apis,
                 &indexmap::IndexMap::new(),
                 &HashSet::new(),
+                &HashSet::new(),
             ),
             config: &config,
             header_name: None,
@@ -6863,6 +6869,7 @@ mod map_surface_tests {
             original_name_map: CppNameMap::new_from_apis(
                 &apis,
                 &indexmap::IndexMap::new(),
+                &HashSet::new(),
                 &HashSet::new(),
             ),
             config: &config,

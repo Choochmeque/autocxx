@@ -6,8 +6,11 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use super::scope_prelude::SCOPE;
 use crate::conversion::analysis::fun::function_wrapper::DeclaredCppType;
-use crate::conversion::cpp_name::{ClangSpelling, CppName, Legacy, Render, ScopeKind};
+use crate::conversion::cpp_name::{
+    split_scopes, ClangSpelling, CppName, Legacy, Render, ScopeKind,
+};
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
@@ -31,14 +34,20 @@ use syn::Type;
 /// [`UnshadowingAlias`].
 const UNSHADOWING_ROLE: &str = "unshadowed";
 
+/// The role of the alias of a type C++ names through a using-declaration
+/// which exposes it or a type enclosing it. See [`UnshadowingAlias`].
+const EXPOSED_ROLE: &str = "exposed";
+
 /// The alias of each of `shadowed`, the types C++ won't look up by name: the
 /// first form of `<type>_autocxx_unshadowed` no item of `apis` in the type's
 /// namespace has, nor a namespace there `is_declared_namespace` names, nor
-/// another alias. bindgen reports a C++ item of any such name.
+/// another alias. bindgen reports a C++ item of any such name. Each of
+/// `exposed` not among them is given `<type>_autocxx_exposed` likewise.
 pub fn unshadowing_alias_names<P: AnalysisPhase>(
     apis: &ApiVec<P>,
     is_declared_namespace: impl Fn(&Namespace, &str) -> bool,
     shadowed: HashSet<QualifiedName>,
+    exposed: &HashSet<QualifiedName>,
 ) -> HashMap<QualifiedName, String> {
     let mut taken: HashSet<QualifiedName> = apis
         .iter()
@@ -47,11 +56,18 @@ pub fn unshadowing_alias_names<P: AnalysisPhase>(
             namespaces_as_items(name.get_namespace()).chain(std::iter::once(name.clone()))
         })
         .collect();
+    let exposed: Vec<(QualifiedName, &str)> = exposed
+        .iter()
+        .filter(|name| !shadowed.contains(*name))
+        .map(|name| (name.clone(), EXPOSED_ROLE))
+        .collect();
     shadowed
         .into_iter()
-        .map(|name| {
+        .map(|name| (name, UNSHADOWING_ROLE))
+        .chain(exposed)
+        .map(|(name, role)| {
             let ns = name.get_namespace();
-            let stem = generated_names::companion(name.get_final_item(), UNSHADOWING_ROLE);
+            let stem = generated_names::companion(name.get_final_item(), role);
             let (alias, _) = name_index::first_free(&stem, 0, |candidate| {
                 taken.contains(&QualifiedName::new(ns, make_ident(candidate)))
                     || is_declared_namespace(ns, candidate)
@@ -74,7 +90,7 @@ fn namespaces_as_items(ns: &Namespace) -> impl Iterator<Item = QualifiedName> + 
 
 /// A pattern matching every name [`unshadowing_alias_names`] gives, for
 /// bindgen's allowlist.
-pub const UNSHADOWING_ALIAS_PATTERN: &str = ".*autocxx_(underscored_)?unshadowed[0-9]*";
+pub const UNSHADOWING_ALIAS_PATTERN: &str = ".*autocxx_(underscored_)?(unshadowed|exposed)[0-9]*";
 
 /// A typedef we generate so that a type whose name is hidden by a same-named
 /// variable or function can still be named.
@@ -117,12 +133,23 @@ pub const UNSHADOWING_ALIAS_PATTERN: &str = ".*autocxx_(underscored_)?unshadowed
 /// and so would another `include_cpp!` block importing it with
 /// `extern_cpp_type!`, which spells it by its own name. A mismatch is a compile
 /// error rather than anything worse.
+///
+/// A class, union, enum or typedef C++ names through a public
+/// using-declaration which exposes it or a class enclosing it, `D::T` for a
+/// `T` its base keeps protected, gets such a typedef too, with no class-key,
+/// and so does each one inside it, spelled through the alias of the type enclosing it. MSVC
+/// checks access along a nested-name-specifier passing through `D::T` as if
+/// it passed through the base's `T`, so `D::T::Inner` and `&D::T::f` do not
+/// compile there; through an alias they do, on every compiler. A name inside
+/// such a type which gets no alias is spelled through the enclosing one's.
 pub struct UnshadowingAlias {
     /// `struct`, `class`, `union` or `enum`: the class-key C++ defined the type
     /// with. `struct` and `class` are interchangeable here, but the other one
     /// draws `-Wmismatched-tags` from clang and C4099 from MSVC, which the
     /// typedef's pragmas silence only for a header that mixes the two itself.
-    pub(crate) tag: &'static str,
+    /// `None` for a type exposed through a using-declaration, whose name is
+    /// not hidden.
+    pub(crate) tag: Option<&'static str>,
     /// The type as it would be named without the alias, e.g. `ns::bar` or
     /// `ns::Outer::Inner`.
     pub(crate) original: CppName,
@@ -146,6 +173,10 @@ pub struct CppNameMap {
     /// Types whose plain C++ name is hidden by a variable or function, and the
     /// typedef we generate to get at them anyway.
     unshadowing_aliases: HashMap<QualifiedName, UnshadowingAlias>,
+    /// The types C++ names through a using-declaration which exposes them or
+    /// a type enclosing them, spelled through the nearest alias enclosing
+    /// them: see [`UnshadowingAlias`].
+    exposed: HashSet<QualifiedName>,
     namespace_spellings: NamespaceSpellings,
 }
 
@@ -154,11 +185,14 @@ impl CppNameMap {
     /// map. `shadowed_types` holds the names which C++ won't look up as
     /// types, per [`crate::conversion::parse::find_shadowed_types`], each with
     /// its alias, per [`unshadowing_alias_names`], and `shadowed_classes`
-    /// those of them C++ defined as a `class`.
+    /// those of them C++ defined as a `class`. `exposed` holds the types C++
+    /// names through a using-declaration, whose aliases `shadowed_types`
+    /// holds too.
     pub(crate) fn new_from_apis<T: AnalysisPhase>(
         apis: &ApiVec<T>,
         shadowed_types: &HashMap<QualifiedName, String>,
         shadowed_classes: &HashSet<QualifiedName>,
+        exposed: &HashSet<QualifiedName>,
     ) -> Self {
         let original_names: HashMap<_, _> = apis
             .iter()
@@ -174,16 +208,27 @@ impl CppNameMap {
                 // Only a class, struct, union or enum can be named with an
                 // elaborated type specifier, so those are the only kinds we can
                 // rescue. A typedef whose name is shadowed cannot be named at
-                // all.
+                // all. Those are also the kinds a name may be nested in. An
+                // exposed name needs no class-key, so an exposed typedef gets
+                // an alias too, which cxx and the bindings then both name.
                 let tag = match api {
-                    Api::Struct { details, .. } if is_union(&details.item) => "union",
+                    Api::Struct { .. }
+                    | Api::ForwardDeclaration { .. }
+                    | Api::Enum { .. }
+                    | Api::Typedef { .. }
+                    | Api::OpaqueTypedef { .. }
+                        if exposed.contains(api.name()) =>
+                    {
+                        None
+                    }
+                    Api::Struct { details, .. } if is_union(&details.item) => Some("union"),
                     Api::Struct { .. } | Api::ForwardDeclaration { .. }
                         if shadowed_classes.contains(api.name()) =>
                     {
-                        "class"
+                        Some("class")
                     }
-                    Api::Struct { .. } | Api::ForwardDeclaration { .. } => "struct",
-                    Api::Enum { .. } => "enum",
+                    Api::Struct { .. } | Api::ForwardDeclaration { .. } => Some("struct"),
+                    Api::Enum { .. } => Some("enum"),
                     _ => return None,
                 };
                 let name = api.name();
@@ -205,16 +250,36 @@ impl CppNameMap {
         Self {
             original_names,
             unshadowing_aliases,
+            exposed: exposed.clone(),
             namespace_spellings: NamespaceSpellings::default(),
         }
+        .aim_aliases()
     }
 
     /// Spell namespaces bindgen renamed as C++ does.
     pub(crate) fn with_namespace_spellings(mut self, spellings: NamespaceSpellings) -> Self {
-        for (name, alias) in &mut self.unshadowing_aliases {
-            alias.original = unaliased_cpp_name(&self.original_names, &spellings, name);
-        }
         self.namespace_spellings = spellings;
+        self.aim_aliases()
+    }
+
+    /// Point each alias at its type, spelled through the alias of the type
+    /// exposed through a using-declaration which encloses it, if one does.
+    fn aim_aliases(mut self) -> Self {
+        let targets: Vec<(QualifiedName, CppName)> = self
+            .unshadowing_aliases
+            .keys()
+            .map(|name| {
+                let target = self.exposed_spelling(name).unwrap_or_else(|| {
+                    unaliased_cpp_name(&self.original_names, &self.namespace_spellings, name)
+                });
+                (name.clone(), target)
+            })
+            .collect();
+        for (name, target) in targets {
+            if let Some(alias) = self.unshadowing_aliases.get_mut(&name) {
+                alias.original = target;
+            }
+        }
         self
     }
 
@@ -230,6 +295,63 @@ impl CppNameMap {
             }
         }
         self
+    }
+
+    /// `qual_name`, a type C++ names through a using-declaration, spelled
+    /// through the alias of the nearest type enclosing it which has one, and
+    /// each scope inside that, or inside its outermost class where none
+    /// does, through [`SCOPE`]: a class enclosing it which has no binding has
+    /// no alias. `None` for any other name, and for one no class encloses.
+    fn exposed_spelling(&self, qual_name: &QualifiedName) -> Option<CppName> {
+        if !self.exposed.contains(qual_name) {
+            return None;
+        }
+        let cpp_name = self.original_names.get(qual_name)?.for_original_name_map();
+        let ns = qual_name.get_namespace();
+        let enclosing = self
+            .unshadowing_aliases
+            .iter()
+            .filter(|(name, alias)| {
+                alias.tag.is_none() && *name != qual_name && name.get_namespace() == ns
+            })
+            .filter_map(|(name, alias)| {
+                let enclosing = self.original_names.get(name)?.for_original_name_map();
+                let rest = cpp_name.strip_prefix(enclosing)?.strip_prefix("::")?;
+                Some((enclosing.len(), alias.alias.as_str(), rest))
+            })
+            .max_by_key(|(len, _, _)| *len);
+        let (outermost, rest) = match enclosing {
+            Some((_, alias, rest)) => (alias, rest),
+            None => {
+                let outermost = *split_scopes(cpp_name).0.first()?;
+                (outermost, cpp_name.get(outermost.len() + 2..)?)
+            }
+        };
+        let (mut segments, item) = split_scopes(rest);
+        segments.push(item);
+        let (first, inner) = segments.split_first()?;
+        let named = self
+            .namespace_spellings
+            .cpp_name_with_final_item(qual_name, &format!("{outermost}::{first}"));
+        Some(
+            inner
+                .iter()
+                .fold(named, |scope, segment| scope.member_through(SCOPE, segment)),
+        )
+    }
+
+    /// Whether a name may be spelled through [`SCOPE`], whose prelude must
+    /// then precede it.
+    pub(crate) fn names_through_scopes(&self) -> bool {
+        !self.exposed.is_empty()
+    }
+
+    /// [`Self::cpp_name`] of `qual_name` if it is a type C++ names through a
+    /// using-declaration, whose own spelling may not reach inside it.
+    pub(crate) fn exposed_name(&self, qual_name: &QualifiedName) -> Option<CppName> {
+        self.exposed
+            .contains(qual_name)
+            .then(|| self.cpp_name(qual_name))
     }
 
     /// Also spell the names in `parsed` of items no longer among the APIs,
@@ -267,15 +389,19 @@ impl CppNameMap {
     /// unshadowing aliases don't exist yet at that point and would only make
     /// those keys harder to match up.
     pub(crate) fn new_for_analysis<T: AnalysisPhase>(apis: &ApiVec<T>) -> Self {
-        Self::new_from_apis(apis, &HashMap::new(), &HashSet::new())
+        Self::new_from_apis(apis, &HashMap::new(), &HashSet::new(), &HashSet::new())
     }
 
     /// The aliases we need to emit typedefs for, in the order the types were
-    /// found.
+    /// found, each after the one it is spelled through.
     pub(crate) fn unshadowing_aliases(
         &self,
     ) -> impl Iterator<Item = (&QualifiedName, &UnshadowingAlias)> {
-        self.unshadowing_aliases.iter()
+        self.unshadowing_aliases.iter().sorted_by_key(|(name, _)| {
+            self.original_names.get(*name).map_or(0, |cpp_name| {
+                cpp_name.for_original_name_map().matches("::").count()
+            })
+        })
     }
 
     /// The unshadowing alias for this type, if it has one. This is the name
@@ -295,7 +421,9 @@ impl CppNameMap {
                 .namespace_spellings
                 .cpp_name_with_final_item(qual_name, &alias.alias);
         }
-        unaliased_cpp_name(&self.original_names, &self.namespace_spellings, qual_name)
+        self.exposed_spelling(qual_name).unwrap_or_else(|| {
+            unaliased_cpp_name(&self.original_names, &self.namespace_spellings, qual_name)
+        })
     }
 
     /// [`Self::cpp_name`] rendered for generated C++.
@@ -603,9 +731,10 @@ fn cpp_name_of(typ: &syn::TypePath) -> Option<ClangSpelling> {
 
 #[cfg(test)]
 mod tests {
-    use super::CppNameMap;
-    use crate::conversion::cpp_name::{Legacy, Render};
-    use crate::types::NamespaceSpellings;
+    use super::{CppNameMap, UnshadowingAlias};
+    use crate::conversion::cpp_name::{CppName, Legacy, Render};
+    use crate::parse_callbacks::CppOriginalName;
+    use crate::types::{make_ident, Namespace, NamespaceSpellings, QualifiedName};
     use indexmap::map::IndexMap as HashMap;
     use syn::{parse_quote, Type};
 
@@ -613,10 +742,130 @@ mod tests {
         let map = CppNameMap {
             original_names: HashMap::new(),
             unshadowing_aliases: HashMap::new(),
+            exposed: indexmap::IndexSet::new(),
             namespace_spellings: NamespaceSpellings::default(),
         };
         map.spell_type(ty, Render::Cpp(Legacy::Bare))
             .expect("a type C++ can spell")
+    }
+
+    /// A type inside one exposed through a using-declaration is spelled
+    /// through the nearest alias enclosing it, whether or not it has one of
+    /// its own, and each alias is emitted after the one it is spelled through.
+    #[test]
+    fn exposed_types_are_spelled_through_the_alias_enclosing_them() {
+        let ns = Namespace::new().push("n".to_string());
+        let name = |item: &str| QualifiedName::new(&ns, make_ident(item));
+        let original_names: HashMap<QualifiedName, CppOriginalName> = [
+            ("D_T", "D::T"),
+            ("D_T_Deep", "D::T::Deep"),
+            ("D_T_Deep_size", "D::T::Deep::size"),
+            ("D_TT", "D::TT"),
+        ]
+        .into_iter()
+        .map(|(item, cpp)| (name(item), CppOriginalName::from_reported(cpp)))
+        .collect();
+        let alias = |cpp: &str, alias: &str| UnshadowingAlias {
+            tag: None,
+            original: CppName::in_namespace("n", cpp),
+            alias: alias.to_string(),
+            anonymous_namespaces: Vec::new(),
+        };
+        let unshadowing_aliases: HashMap<QualifiedName, UnshadowingAlias> = [
+            (
+                name("D_T_Deep"),
+                alias("D::T::Deep", "D_T_Deep_autocxx_exposed"),
+            ),
+            (name("D_T"), alias("D::T", "D_T_autocxx_exposed")),
+        ]
+        .into_iter()
+        .collect();
+        let map = CppNameMap {
+            original_names,
+            unshadowing_aliases,
+            exposed: ["D_T", "D_T_Deep", "D_T_Deep_size"]
+                .into_iter()
+                .map(name)
+                .collect(),
+            namespace_spellings: NamespaceSpellings::default(),
+        }
+        .aim_aliases();
+        let spelled = |item: &str| map.cpp_name(&name(item)).cpp(Legacy::Qualified);
+        assert_eq!(spelled("D_T"), "::n::D_T_autocxx_exposed");
+        assert_eq!(spelled("D_T_Deep"), "::n::D_T_Deep_autocxx_exposed");
+        assert_eq!(
+            spelled("D_T_Deep_size"),
+            "::n::D_T_Deep_autocxx_exposed::size"
+        );
+        assert_eq!(spelled("D_TT"), "::n::D::TT");
+        let emitted: Vec<(String, String)> = map
+            .unshadowing_aliases()
+            .map(|(_, alias)| (alias.alias.clone(), alias.original.cpp(Legacy::Qualified)))
+            .collect();
+        assert_eq!(
+            emitted,
+            vec![
+                ("D_T_autocxx_exposed".to_string(), "::n::D::T".to_string()),
+                (
+                    "D_T_Deep_autocxx_exposed".to_string(),
+                    "::n::D_T_autocxx_exposed::Deep".to_string()
+                ),
+            ]
+        );
+    }
+
+    /// A class enclosing an exposed type which has no binding has no alias,
+    /// so each scope inside the outermost class is named through
+    /// `autocxx_scope`.
+    #[test]
+    fn exposed_types_no_alias_encloses_are_spelled_through_scopes() {
+        let ns = Namespace::new().push("n".to_string());
+        let name = |item: &str| QualifiedName::new(&ns, make_ident(item));
+        let original_names: HashMap<QualifiedName, CppOriginalName> = [
+            ("D_In_X", "D::In::X"),
+            ("D_In_X_Y_v", "D::In::X::Y::v"),
+            ("D_T", "D::T"),
+        ]
+        .into_iter()
+        .map(|(item, cpp)| (name(item), CppOriginalName::from_reported(cpp)))
+        .collect();
+        let unshadowing_aliases: HashMap<QualifiedName, UnshadowingAlias> = [(
+            name("D_In_X"),
+            UnshadowingAlias {
+                tag: None,
+                original: CppName::in_namespace("n", "D::In::X"),
+                alias: "D_In_X_autocxx_exposed".to_string(),
+                anonymous_namespaces: Vec::new(),
+            },
+        )]
+        .into_iter()
+        .collect();
+        let map = CppNameMap {
+            original_names,
+            unshadowing_aliases,
+            exposed: ["D_In_X", "D_In_X_Y_v", "D_T"]
+                .into_iter()
+                .map(name)
+                .collect(),
+            namespace_spellings: NamespaceSpellings::default(),
+        }
+        .aim_aliases();
+        let spelled = |item: &str| map.cpp_name(&name(item)).cpp(Legacy::Qualified);
+        assert_eq!(spelled("D_T"), "::n::D::T");
+        assert_eq!(
+            spelled("D_In_X_Y_v"),
+            "::autocxx_scope<::n::D_In_X_autocxx_exposed::Y>::type::v"
+        );
+        let emitted: Vec<String> = map
+            .unshadowing_aliases()
+            .map(|(_, alias)| alias.original.cpp(Legacy::Qualified))
+            .collect();
+        assert_eq!(emitted, vec!["::autocxx_scope<::n::D::In>::type::X"]);
+        assert_eq!(
+            map.exposed_name(&name("D_T")),
+            Some(CppName::in_namespace("n", "D::T"))
+        );
+        assert_eq!(map.exposed_name(&name("E")), None);
     }
 
     #[test]

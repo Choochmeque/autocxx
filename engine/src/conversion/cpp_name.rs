@@ -167,6 +167,15 @@ impl CppName {
         }
     }
 
+    /// `item`, a member of this class, named through `{template}<this>::type`
+    /// rather than along this name.
+    #[must_use]
+    pub fn member_through(&self, template: &str, item: &str) -> Self {
+        Self::global(&format!("{template}<{}>", self.cpp(Legacy::Qualified)))
+            .member("type")
+            .member(item)
+    }
+
     /// The name in generated C++.
     #[must_use]
     pub fn cpp(&self, legacy: Legacy) -> String {
@@ -234,7 +243,7 @@ fn is_fundamental(text: &str) -> bool {
 
 /// `text` split at each `::` outside template arguments and parentheses: the
 /// segments before the last, and the last.
-fn split_scopes(text: &str) -> (Vec<&str>, &str) {
+pub fn split_scopes(text: &str) -> (Vec<&str>, &str) {
     let mut segments = Vec::new();
     let mut depth = 0usize;
     let mut start = 0;
