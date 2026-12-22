@@ -9,6 +9,7 @@
 use crate::conversion::refusal::{Note, Quiet};
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
+use std::rc::Rc;
 
 use crate::{
     conversion::{
@@ -48,7 +49,7 @@ use syn::{
 
 use super::opaque_constants::OpaqueTypedConstants;
 use super::parse_foreign_mod::ParseForeignMod;
-use super::static_members::static_member_api;
+use super::static_members::static_member_apis;
 
 /// Parses a bindgen mod in order to understand the APIs within it.
 pub struct ParseBindgen<'a> {
@@ -65,6 +66,8 @@ pub struct ParseBindgen<'a> {
     /// What the hoist of anonymous namespaces left out, which a directive
     /// may name: it is noted as not bound.
     left_out_by_hoist: HashSet<String>,
+    /// What bindgen declares in each namespace.
+    declared: Rc<DeclaredNames>,
 }
 
 /// What [`ParseBindgen::parse_items`] found.
@@ -135,6 +138,7 @@ impl<'a> ParseBindgen<'a> {
             assignment_operators: HashMap::new(),
             variable_cpp_names: HashMap::new(),
             left_out_by_hoist: HashSet::new(),
+            declared: Rc::default(),
         }
     }
 
@@ -174,6 +178,7 @@ impl<'a> ParseBindgen<'a> {
             })
             .collect();
         let root_ns = Namespace::new();
+        self.declared = Rc::new(DeclaredNames::of(items.map_or(&[], Vec::as_slice)));
         self.parse_mod_items(items, &root_ns);
         self.note_namespace_templates();
         self.note_variables_cpp_names(names);
@@ -414,7 +419,7 @@ impl<'a> ParseBindgen<'a> {
             ns.clone(),
             self.parse_callback_results,
             variable_cpp_names,
-            impls.declared.clone(),
+            Rc::clone(&self.declared),
         );
         let mut more_apis = ApiVec::new();
         for item in items {
@@ -819,13 +824,13 @@ impl<'a> ParseBindgen<'a> {
                     ));
                 }
                 let opaque = self.opaque_constants.contains(&name.name);
-                if let Some(member) = static_member_api(
+                for member in static_member_apis(
                     &name.name,
                     &const_item.ty,
                     Some(const_item),
-                    opaque.then_some(ConvertErrorFromCpp::ConstantOfOpaqueType),
+                    opaque.then_some(&ConvertErrorFromCpp::ConstantOfOpaqueType),
                     self.parse_callback_results,
-                    |candidate| impls.declared.contains(candidate),
+                    |key| self.declared.holds(key),
                 ) {
                     self.apis.push(member);
                 }
@@ -1101,9 +1106,6 @@ impl<'a> ParseBindgen<'a> {
 /// it, keyed by the type's identifier.
 #[derive(Default)]
 struct ImplFacts {
-    /// The identifier of every item bindgen declares in the mod, which a key
-    /// made up for an item of the mod must not repeat.
-    declared: HashSet<String>,
     /// The associated constants of each type, in the order bindgen wrote them:
     /// a newtype enum's enumerators, aliases included, and a Rust enum's
     /// aliases.
@@ -1115,10 +1117,7 @@ struct ImplFacts {
 
 impl ImplFacts {
     fn of(items: &[Item]) -> Self {
-        let mut facts = Self {
-            declared: declared_idents(items),
-            ..Self::default()
-        };
+        let mut facts = Self::default();
         for item in items {
             let Item::Impl(imp) = item else { continue };
             let Some(ty) = Self::self_ident(imp) else {
@@ -1151,6 +1150,40 @@ impl ImplFacts {
     /// Whether `imp` is one of the operator impls of a bitfield enum.
     fn is_enum_trait_impl(&self, imp: &syn::ItemImpl) -> bool {
         Self::self_ident(imp).is_some_and(|ty| self.bitwise.contains(ty))
+    }
+}
+
+/// The identifier of every item bindgen declares, by namespace, which a key
+/// made up for an item must not repeat in its namespace.
+#[derive(Default)]
+pub(crate) struct DeclaredNames(HashMap<Namespace, HashSet<String>>);
+
+impl DeclaredNames {
+    fn of(items: &[Item]) -> Self {
+        let mut names = Self::default();
+        names.add(&Namespace::new(), items);
+        names
+    }
+
+    fn add(&mut self, ns: &Namespace, items: &[Item]) {
+        self.0
+            .entry(ns.clone())
+            .or_default()
+            .extend(declared_idents(items));
+        for item in items {
+            if let Item::Mod(m) = item {
+                if let Some((_, inner)) = &m.content {
+                    self.add(&ns.push(m.ident.to_string()), inner);
+                }
+            }
+        }
+    }
+
+    /// Whether an item bindgen declares holds `key`.
+    pub(crate) fn holds(&self, key: &QualifiedName) -> bool {
+        self.0
+            .get(key.get_namespace())
+            .is_some_and(|names| names.contains(key.get_final_item()))
     }
 }
 

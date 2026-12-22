@@ -964,6 +964,25 @@ impl Ancestry {
     }
 }
 
+/// How many base subobjects of one class another holds, from the bases each
+/// class in the APIs declares.
+pub struct Subobjects(HashMap<QualifiedName, Ancestry>);
+
+impl Subobjects {
+    #[must_use]
+    pub fn of(apis: &ApiVec<PodPhase>) -> Self {
+        Self(FnAnalyzer::build_ancestry(apis))
+    }
+
+    /// Whether `derived` holds exactly one `ancestor` subobject, through bases
+    /// of any access: what naming a non-static member of `ancestor` on a
+    /// `derived` object needs. `ancestor` itself is one.
+    #[must_use]
+    pub fn exactly_one(&self, derived: &QualifiedName, ancestor: &QualifiedName) -> bool {
+        derived == ancestor || reached_exactly_once(&self.0, derived, ancestor, Inheritance::Any)
+    }
+}
+
 /// Which bases a walk up an ancestry may pass through.
 #[derive(Clone, Copy)]
 enum Inheritance {
@@ -11332,6 +11351,21 @@ fn unanswered_using_notes(
             _ => None,
         })
         .collect();
+    // The classes `add_field_accessors` gives the accessors of the members
+    // using-declarations make public.
+    let accessor_classes: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Struct {
+                name,
+                analysis: PodAnalysis {
+                    num_generics: 0, ..
+                },
+                ..
+            } => Some(&name.name),
+            _ => None,
+        })
+        .collect();
     let types: HashSet<&QualifiedName> = apis
         .iter()
         .filter(|api| {
@@ -11385,6 +11419,17 @@ fn unanswered_using_notes(
                 if types.contains(&import.target) {
                     continue;
                 }
+            }
+            // A static data member gets accessors or a refusal on the class:
+            // see `static_member_apis`. So does one which is not public where
+            // it is declared, on a class which gets accessors: see
+            // `add_field_accessors`.
+            if usings.data_members_of(class).iter().any(|import| {
+                import.name == using.name
+                    && (import.member.is_static
+                        || (!import.member.is_public && accessor_classes.contains(class)))
+            }) {
+                continue;
             }
             let mut members = 0usize;
             let mut blocked = false;
