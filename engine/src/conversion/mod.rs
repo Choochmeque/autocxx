@@ -62,6 +62,7 @@ pub(crate) use codegen_cpp::{define_generated_source, silence_availability};
 pub use convert_error::ConvertError;
 use convert_error::{ConvertErrorFromCpp, ConvertErrorWithContext, ErrorContext};
 pub(crate) use cpp_name::{CppName, ScopeKind};
+pub(crate) use cpp_type::{CppType, Style};
 use exception_classes::ExceptionClasses;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;

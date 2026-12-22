@@ -9,8 +9,7 @@
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::refusal::{Note, Quiet};
 use crate::vendored_bindgen::callbacks::{
-    Explicitness, InstantiationKind, MethodKind as CppMethodKind, OverriddenTemplateMember,
-    Virtualness,
+    Explicitness, InstantiationKind, MethodKind as CppMethodKind, Virtualness,
 };
 use indexmap::map::IndexMap as HashMap;
 use syn::{punctuated::Punctuated, token::Comma};
@@ -41,8 +40,8 @@ use crate::{
     known_types::{known_types, CxxGenericType},
     minisyn::FnArg,
     parse_callbacks::{
-        CppOriginalName, InstantiationBase, ParseCallbackResults, TemplateMemberFunction,
-        TemplateMemberOperator, CALL_OPERATOR,
+        CppOriginalName, InstantiationBase, OverriddenMember, ParseCallbackResults,
+        SpecializationSpelling, TemplateMemberFunction, TemplateMemberOperator, CALL_OPERATOR,
     },
 };
 use crate::{
@@ -137,7 +136,7 @@ pub struct InstantiationVirtual {
     /// The C++ name of the function.
     pub(crate) method: String,
     /// The base as libclang spells a specialization, where it does.
-    specialization: Option<String>,
+    specialization: Option<SpecializationSpelling>,
     /// The template member the function was instantiated from, by USR.
     usr: Option<String>,
     pure: bool,
@@ -149,7 +148,7 @@ pub struct InstantiationVirtual {
 impl InstantiationVirtual {
     /// Whether one of `overrides` is an override of this function. A
     /// specialization libclang does not spell matches on the member alone.
-    fn overridden_by(&self, overrides: &HashSet<OverriddenTemplateMember>) -> bool {
+    fn overridden_by(&self, overrides: &HashSet<OverriddenMember>) -> bool {
         self.usr.as_ref().is_some_and(|usr| {
             overrides.iter().any(|member| {
                 &member.usr == usr
@@ -198,9 +197,10 @@ fn cpp_spelling(member: &TemplateMemberFunction) -> String {
 
 /// How a base `class` takes from a class template instantiation is spelled.
 fn instantiation_spelling(base: &InstantiationBase, template: &QualifiedName) -> String {
-    base.spelling
-        .clone()
-        .unwrap_or_else(|| template.to_cpp_name())
+    base.spelling.as_ref().map_or_else(
+        || template.to_cpp_name(),
+        |spelling| spelling.as_str().to_owned(),
+    )
 }
 
 /// The virtual functions `class` takes from the class template instantiations
@@ -264,7 +264,7 @@ fn unread_bases(
             (_, Some(template)) => Some(format!("`{}`", instantiation_spelling(base, template))),
             (_, None) => Some(base.spelling.as_ref().map_or_else(
                 || "a base class autocxx cannot name".to_string(),
-                |spelling| format!("`{spelling}`"),
+                |spelling| format!("`{}`", spelling.as_str()),
             )),
         })
         .collect();
@@ -510,10 +510,7 @@ pub fn mark_types_abstract(
         /// the class, whose state this is and whose member functions override
         /// `overrides`, or a class sharing their base overrides. A pure
         /// override carries the obligation on as the class's own.
-        fn settle_instantiation_virtuals(
-            &mut self,
-            overrides: Option<&HashSet<OverriddenTemplateMember>>,
-        ) {
+        fn settle_instantiation_virtuals(&mut self, overrides: Option<&HashSet<OverriddenMember>>) {
             let mut overridden = Vec::new();
             for through in [
                 &mut self.undefined_through_instantiation,
