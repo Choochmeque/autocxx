@@ -1,0 +1,1409 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! A [`CppType`] read from the text clang or bindgen printed for it.
+//!
+//! [`CppType::parse_clang`] reads the grammar those printers write: names
+//! with `::` and template arguments, cv-qualifiers, pointers, references,
+//! member pointers, arrays and function types with what follows their
+//! parameters, and clang's spellings of types no C++ can name. It is lenient
+//! about spaces; which printer wrote a text is decided by the [`Style`] that
+//! writes it back.
+//!
+//! What the text does not establish stays so: its scopes are
+//! [`ScopeKind::Unestablished`], an argument which is a bare name or an
+//! integer without its type is [`TemplateArg::Unestablished`].
+//!
+//! [`observe`] checks a text where it reaches the engine: where
+//! [`AUTOCXX_CLANG_TYPE_TEXTS`] names a file, it appends the text with the
+//! style which writes its structure back, or why none does.
+
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use super::analysis::cv_type::Cv;
+use super::calling_convention::CallingConvention;
+use super::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
+use super::cpp_type::{
+    read_character_literal, Builtin, CppType, ExceptionSpec, FunctionType, NamedType, Style,
+    TemplateArg, Unestablished, Unnameable, UnnameableReason, OPERATORS,
+};
+use super::parse::CppRefQualifier;
+
+/// Names a file to append each C++ type text clang printed to, where it
+/// reaches the engine, with its verdict: see [`observe`].
+pub const AUTOCXX_CLANG_TYPE_TEXTS: &str = "AUTOCXX_CLANG_TYPE_TEXTS";
+
+/// Why a text is not read as a type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unparsed {
+    /// The byte offset reading stopped at.
+    pub at: usize,
+    pub reason: &'static str,
+}
+
+impl std::fmt::Display for Unparsed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} at byte {}", self.reason, self.at)
+    }
+}
+
+/// What one token is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Word,
+    Number,
+    Character,
+    Punct,
+    /// `(anonymous namespace)`.
+    AnonymousNamespace,
+    Unnameable(UnnameableReason),
+    /// `__attribute__((...))`.
+    Attribute,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Token<'a> {
+    kind: Kind,
+    text: &'a str,
+    start: usize,
+}
+
+const PUNCTUATION: &[&str] = &[
+    "::", "...", "&&", "<", ">", ",", "(", ")", "[", "]", "*", "&",
+];
+
+/// The texts clang prints in parentheses for a type it has no name for.
+const UNNAMED_OPENINGS: &[(&str, UnnameableReason)] = &[
+    ("(lambda at ", UnnameableReason::Lambda),
+    ("(unnamed ", UnnameableReason::Unnamed),
+    ("(anonymous struct", UnnameableReason::Unnamed),
+    ("(anonymous union", UnnameableReason::Unnamed),
+    ("(anonymous class", UnnameableReason::Unnamed),
+    ("(anonymous enum", UnnameableReason::Unnamed),
+    ("(anonymous at ", UnnameableReason::Unnamed),
+];
+
+const ANONYMOUS_NAMESPACE: &str = "(anonymous namespace)";
+
+/// The prefixes of character literals of types other than `char`.
+const CHARACTER_PREFIXES: [&str; 4] = ["u8", "L", "u", "U"];
+
+/// How deep types, template arguments and declarators nest in a text read.
+const MAX_DEPTH: usize = 128;
+
+const TOO_DEEP: &str = "nesting deeper than the reader takes";
+
+/// The byte length of the character literal `text` starts with, from its
+/// opening quote to its closing one.
+fn quoted(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices().skip(1);
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '\'' => return Some(at + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The byte length of the text from `text`'s start to its parenthesis
+/// balancing the first one, inclusive.
+fn balanced(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+const fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+}
+
+fn tokenize(text: &str) -> Result<Vec<Token<'_>>, Unparsed> {
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        let Some(c) = rest.chars().next() else {
+            break;
+        };
+        if c.is_whitespace() {
+            at += c.len_utf8();
+            continue;
+        }
+        let (kind, len) = token_at(rest).ok_or(Unparsed {
+            at,
+            reason: "an unknown character",
+        })?;
+        tokens.push(Token {
+            kind,
+            text: &rest[..len],
+            start: at,
+        });
+        at += len;
+    }
+    Ok(tokens)
+}
+
+/// The kind and byte length of the token `rest` starts with.
+fn token_at(rest: &str) -> Option<(Kind, usize)> {
+    if rest.starts_with(ANONYMOUS_NAMESPACE) {
+        return Some((Kind::AnonymousNamespace, ANONYMOUS_NAMESPACE.len()));
+    }
+    if let Some((_, reason)) = UNNAMED_OPENINGS
+        .iter()
+        .find(|(opening, _)| rest.starts_with(opening))
+    {
+        return Some((Kind::Unnameable(*reason), balanced(rest)?));
+    }
+    if let Some(parameter) = rest.strip_prefix("type-parameter-") {
+        let digits = parameter
+            .find(|c: char| !(c.is_ascii_digit() || c == '-'))
+            .unwrap_or(parameter.len());
+        return Some((
+            Kind::Unnameable(UnnameableReason::TemplateParameter),
+            "type-parameter-".len() + digits,
+        ));
+    }
+    for (keyword, kind) in [
+        ("decltype", Kind::Unnameable(UnnameableReason::Decltype)),
+        ("__attribute__", Kind::Attribute),
+    ] {
+        if let Some(after) = rest.strip_prefix(keyword) {
+            if after.starts_with('(') {
+                return Some((kind, keyword.len() + balanced(after)?));
+            }
+        }
+    }
+    if let Some(prefix) = std::iter::once("")
+        .chain(CHARACTER_PREFIXES)
+        .find(|prefix| {
+            rest.strip_prefix(prefix)
+                .is_some_and(|after| after.starts_with('\''))
+        })
+    {
+        return Some((
+            Kind::Character,
+            prefix.len() + quoted(&rest[prefix.len()..])?,
+        ));
+    }
+    let first = rest.chars().next()?;
+    if first.is_ascii_digit() {
+        let len = rest.find(|c: char| !is_word_char(c)).unwrap_or(rest.len());
+        return Some((Kind::Number, len));
+    }
+    if is_word_char(first) {
+        let len = rest.find(|c: char| !is_word_char(c)).unwrap_or(rest.len());
+        return Some((Kind::Word, len));
+    }
+    if let Some(punct) = PUNCTUATION.iter().find(|punct| rest.starts_with(**punct)) {
+        return Some((Kind::Punct, punct.len()));
+    }
+    first
+        .is_ascii_punctuation()
+        .then_some((Kind::Punct, first.len_utf8()))
+}
+
+/// What one level of an abstract declarator makes of the type it wraps.
+enum Operation {
+    Pointer(Cv),
+    LvalueReference,
+    RvalueReference,
+    MemberPointer(NamedType, Cv),
+    Array(Option<u64>),
+    Function(FunctionSuffix),
+}
+
+/// What a function declarator says beyond its return type.
+struct FunctionSuffix {
+    params: Vec<CppType>,
+    variadic: bool,
+    object_cv: Cv,
+    ref_qualifier: CppRefQualifier,
+    exception: ExceptionSpec,
+    calling_convention: CallingConvention,
+}
+
+/// One segment of a name: `vector<int>` in `std::vector<int>::iterator`.
+struct Segment {
+    name: String,
+    args: Option<Vec<TemplateArg>>,
+}
+
+struct Parser<'a> {
+    text: &'a str,
+    tokens: Vec<Token<'a>>,
+    at: usize,
+    depth: usize,
+    /// Where reading went deeper than [`MAX_DEPTH`], which fails the text
+    /// whatever else read it.
+    too_deep: Option<usize>,
+}
+
+const CLASS_KEYS: &[&str] = &["struct", "class", "union", "enum"];
+
+/// Whether `word` is one of those fundamental types are spelled with.
+fn is_builtin_word(word: &str) -> bool {
+    Builtin::ALL
+        .iter()
+        .any(|builtin| builtin.spelling().split(' ').any(|part| part == word))
+}
+
+/// Words which are no name.
+const RESERVED_WORDS: &[&str] = &[
+    "const",
+    "volatile",
+    "__restrict",
+    "restrict",
+    "typename",
+    "template",
+    "auto",
+    "noexcept",
+    "throw",
+    "operator",
+];
+
+impl<'a> Parser<'a> {
+    fn peek(&self) -> Option<Token<'a>> {
+        self.tokens.get(self.at).copied()
+    }
+
+    fn peek_at(&self, offset: usize) -> Option<Token<'a>> {
+        self.tokens.get(self.at + offset).copied()
+    }
+
+    fn is(&self, offset: usize, kind: Kind, text: &str) -> bool {
+        self.peek_at(offset)
+            .is_some_and(|token| token.kind == kind && token.text == text)
+    }
+
+    fn is_punct(&self, text: &str) -> bool {
+        self.is(0, Kind::Punct, text)
+    }
+
+    fn is_word(&self, text: &str) -> bool {
+        self.is(0, Kind::Word, text)
+    }
+
+    fn offset(&self) -> usize {
+        self.peek().map_or(self.text.len(), |token| token.start)
+    }
+
+    fn fail<T>(&self, reason: &'static str) -> Result<T, Unparsed> {
+        Err(Unparsed {
+            at: self.offset(),
+            reason,
+        })
+    }
+
+    fn expect_punct(&mut self, text: &'static str) -> Result<(), Unparsed> {
+        if self.is_punct(text) {
+            self.at += 1;
+            Ok(())
+        } else {
+            self.fail(text)
+        }
+    }
+
+    fn eat_punct(&mut self, text: &str) -> bool {
+        let found = self.is_punct(text);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    fn eat_word(&mut self, text: &str) -> bool {
+        let found = self.is_word(text);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    /// `const` and `volatile`, in any order, added to `cv`.
+    fn cv(&mut self, mut cv: Cv) -> Result<Cv, Unparsed> {
+        loop {
+            if self.eat_word("const") {
+                cv.is_const = true;
+            } else if self.eat_word("volatile") {
+                cv.is_volatile = true;
+            } else if self.is_word("__restrict") || self.is_word("restrict") {
+                return self.fail("a restrict qualifier");
+            } else {
+                return Ok(cv);
+            }
+        }
+    }
+
+    /// What `read` reads, one level deeper.
+    fn nested<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, Unparsed>,
+    ) -> Result<T, Unparsed> {
+        if self.depth == MAX_DEPTH {
+            let at = self.offset();
+            self.too_deep.get_or_insert(at);
+            return self.fail(TOO_DEEP);
+        }
+        self.depth += 1;
+        let read = read(self);
+        self.depth -= 1;
+        read
+    }
+
+    fn ty(&mut self) -> Result<CppType, Unparsed> {
+        let base = self.base()?;
+        let operations = self.declarator()?;
+        Ok(operations.into_iter().fold(base, apply))
+    }
+
+    /// The type an abstract declarator wraps, with its qualifiers.
+    fn base(&mut self) -> Result<CppType, Unparsed> {
+        let cv = self.cv(Cv::default())?;
+        let mut class_key = None;
+        if let Some(token) = self.peek() {
+            if token.kind == Kind::Word {
+                if let Some(key) = CLASS_KEYS.iter().find(|key| **key == token.text) {
+                    class_key = Some(*key);
+                    self.at += 1;
+                }
+            }
+        }
+        let mut words = Vec::new();
+        while let Some(token) = self.peek() {
+            if class_key.is_some() || token.kind != Kind::Word {
+                break;
+            }
+            if !is_builtin_word(token.text) {
+                break;
+            }
+            words.push(token.text);
+            self.at += 1;
+        }
+        let ty = if words.is_empty() {
+            match self.peek() {
+                Some(Token {
+                    kind: Kind::Unnameable(reason),
+                    text,
+                    ..
+                }) if class_key.is_none() => {
+                    self.at += 1;
+                    CppType::Unnameable(Unnameable {
+                        cv: Cv::default(),
+                        reason,
+                        spelling: ClangSpelling::part_of_checked(text.to_string()),
+                    })
+                }
+                _ => {
+                    let mut name = self.name()?;
+                    name.class_key = class_key;
+                    CppType::named(name)
+                }
+            }
+        } else {
+            let Some(builtin) = Builtin::from_spelling(&words.join(" ")) else {
+                return self.fail("a fundamental type clang spells otherwise");
+            };
+            CppType::builtin(builtin)
+        };
+        let cv = self.cv(cv)?;
+        Ok(ty.qualified(cv))
+    }
+
+    /// A name, from its first segment to the last which is not followed by
+    /// `::*`.
+    fn name(&mut self) -> Result<NamedType, Unparsed> {
+        self.eat_punct("::");
+        let mut segments = Vec::new();
+        loop {
+            let name = match self.peek() {
+                Some(Token {
+                    kind: Kind::Word,
+                    text: "operator",
+                    ..
+                }) => {
+                    let Some((count, operator)) = self.operator_tokens() else {
+                        return self.fail("a name");
+                    };
+                    self.at += count;
+                    if operator.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                        format!("operator {operator}")
+                    } else {
+                        format!("operator{operator}")
+                    }
+                }
+                Some(Token {
+                    kind: Kind::Word,
+                    text,
+                    ..
+                }) if !RESERVED_WORDS.contains(&text) && !CLASS_KEYS.contains(&text) => {
+                    text.to_string()
+                }
+                Some(Token {
+                    kind: Kind::AnonymousNamespace,
+                    text,
+                    ..
+                }) => text.to_string(),
+                _ => return self.fail("a name"),
+            };
+            self.at += 1;
+            let args = if self.is_punct("<") {
+                Some(self.arguments()?)
+            } else {
+                None
+            };
+            segments.push(Segment { name, args });
+            let continues = self.is_punct("::")
+                && self.peek_at(1).is_some_and(|token| {
+                    matches!(token.kind, Kind::Word | Kind::AnonymousNamespace)
+                });
+            if !continues {
+                break;
+            }
+            self.at += 1;
+        }
+        named_type(segments).map_or_else(|| self.fail("a name"), Ok)
+    }
+
+    /// The operator an operator function's name names, after the
+    /// `operator` here, with the number of tokens it takes: the longest
+    /// after which a template argument can go on, so that `operator>>`
+    /// ending `T<&C::operator>>` is `operator>`.
+    fn operator_tokens(&self) -> Option<(usize, &'static str)> {
+        let first = self.peek_at(1)?;
+        let rest = &self.text[first.start..];
+        OPERATORS.into_iter().find_map(|operator| {
+            let after = rest.strip_prefix(operator)?;
+            if operator.ends_with(is_word_char) && after.starts_with(is_word_char) {
+                return None;
+            }
+            let end = first.start + operator.len();
+            let mut count = 0;
+            while let Some(token) = self.peek_at(1 + count) {
+                if token.start >= end {
+                    break;
+                }
+                if token.start + token.text.len() > end {
+                    return None;
+                }
+                count += 1;
+            }
+            let next = self.peek_at(1 + count)?;
+            (next.kind == Kind::Punct && matches!(next.text, "," | ">" | "<" | "(" | ")"))
+                .then_some((count, operator))
+        })
+    }
+
+    fn arguments(&mut self) -> Result<Vec<TemplateArg>, Unparsed> {
+        self.nested(|parser| {
+            parser.expect_punct("<")?;
+            let mut args = Vec::new();
+            if parser.eat_punct(">") {
+                return Ok(args);
+            }
+            loop {
+                args.push(parser.argument()?);
+                if parser.eat_punct(">") {
+                    return Ok(args);
+                }
+                parser.expect_punct(",")?;
+            }
+        })
+    }
+
+    /// One template argument: a value, an entity or a type, or else the
+    /// text up to the next `,` or `>` which closes nothing it opened.
+    fn argument(&mut self) -> Result<TemplateArg, Unparsed> {
+        let start = self.at;
+        if let Some(arg) = self.structured_argument() {
+            if self.is_punct(",") || self.is_punct(">") {
+                return Ok(arg);
+            }
+        }
+        if self.too_deep.is_some() {
+            return self.fail(TOO_DEEP);
+        }
+        self.at = start;
+        self.opaque_argument()
+    }
+
+    fn structured_argument(&mut self) -> Option<TemplateArg> {
+        let token = self.peek()?;
+        match (token.kind, token.text) {
+            (Kind::Word, "true" | "false") => {
+                self.at += 1;
+                Some(TemplateArg::Integral {
+                    value: i128::from(token.text == "true"),
+                    ty: CppType::builtin(Builtin::Bool),
+                })
+            }
+            (Kind::Word, "nullptr") => {
+                self.at += 1;
+                Some(TemplateArg::NullPtr)
+            }
+            (Kind::Number, _) | (Kind::Punct, "-") => self.literal(),
+            (Kind::Character, text) => {
+                self.at += 1;
+                let (prefix, literal) = text.split_at(text.find('\'')?);
+                let code = read_character_literal(literal)?;
+                if prefix.is_empty() {
+                    return (code < 0x100)
+                        .then_some(TemplateArg::Unestablished(Unestablished::Character(code)));
+                }
+                let builtin = Builtin::of_character_prefix(prefix)?;
+                let value = i128::from(code);
+                builtin.holds(value).then(|| TemplateArg::Integral {
+                    value,
+                    ty: CppType::builtin(builtin),
+                })
+            }
+            (Kind::Punct, "(") => {
+                self.at += 1;
+                let ty = self.ty().ok()?;
+                if !self.eat_punct(")") {
+                    return None;
+                }
+                let value = self.cast_operand(&ty)?;
+                Some(TemplateArg::Integral { value, ty })
+            }
+            (Kind::Punct, "&") => {
+                self.at += 1;
+                let name = self.name().ok()?;
+                let plain = name.member_of.is_none() && name.args.is_none();
+                plain.then_some(TemplateArg::Declaration {
+                    name: name.name,
+                    address: true,
+                })
+            }
+            _ => Some(match self.ty().ok()? {
+                CppType::Named { cv, name } if cv == Cv::default() && name.class_key.is_none() => {
+                    TemplateArg::Unestablished(Unestablished::Name(*name))
+                }
+                ty => TemplateArg::Type(ty),
+            }),
+        }
+    }
+
+    /// An integer literal: of the type its suffix gives, which must hold
+    /// it, or of none without one.
+    fn literal(&mut self) -> Option<TemplateArg> {
+        let (value, builtin) = self.integer()?;
+        builtin.map_or(
+            Some(TemplateArg::Unestablished(Unestablished::Value(value))),
+            |builtin| {
+                builtin.holds(value).then(|| TemplateArg::Integral {
+                    value,
+                    ty: CppType::builtin(builtin),
+                })
+            },
+        )
+    }
+
+    /// The value cast to `ty`, which it must hold: digits, or for `signed
+    /// char` and `unsigned char` a character literal, as clang writes them.
+    fn cast_operand(&mut self, ty: &CppType) -> Option<i128> {
+        let builtin = match ty {
+            CppType::Builtin { builtin, .. } => Some(*builtin),
+            CppType::Named { .. } => None,
+            _ => return None,
+        };
+        let value = match (self.peek()?, builtin) {
+            (
+                Token {
+                    kind: Kind::Character,
+                    text,
+                    ..
+                },
+                Some(builtin @ (Builtin::SignedChar | Builtin::UnsignedChar)),
+            ) => {
+                self.at += 1;
+                let code = i128::from(read_character_literal(text)?);
+                if builtin == Builtin::SignedChar && code > 0x7f {
+                    code - 0x100
+                } else {
+                    code
+                }
+            }
+            _ => match self.integer()? {
+                (value, None) => value,
+                (_, Some(_)) => return None,
+            },
+        };
+        builtin
+            .is_none_or(|builtin| builtin.holds(value))
+            .then_some(value)
+    }
+
+    /// A decimal integer literal, `-` before it for a negative one, and the
+    /// type its suffix gives: `None` for none.
+    fn integer(&mut self) -> Option<(i128, Option<Builtin>)> {
+        let negative = self.is_punct("-");
+        let token = self.peek_at(usize::from(negative))?;
+        if token.kind != Kind::Number {
+            return None;
+        }
+        let digits = token.text.trim_end_matches(['u', 'U', 'l', 'L']);
+        let suffix = &token.text[digits.len()..];
+        let builtin = if suffix.is_empty() {
+            None
+        } else {
+            Some(Builtin::of_literal_suffix(suffix)?)
+        };
+        if !digits.bytes().all(|b| b.is_ascii_digit())
+            || (digits.len() > 1 && digits.starts_with('0'))
+        {
+            return None;
+        }
+        let magnitude: i128 = digits.parse().ok()?;
+        self.at += 1 + usize::from(negative);
+        Some((if negative { -magnitude } else { magnitude }, builtin))
+    }
+
+    fn opaque_argument(&mut self) -> Result<TemplateArg, Unparsed> {
+        let start = self.offset();
+        let mut depth = 0usize;
+        while let Some(token) = self.peek() {
+            if token.kind == Kind::Word && token.text == "operator" {
+                if let Some((count, _)) = self.operator_tokens() {
+                    self.at += 1 + count;
+                    continue;
+                }
+            }
+            if token.kind == Kind::Punct {
+                match token.text {
+                    "(" | "[" | "<" => depth += 1,
+                    ")" | "]" | "," | ">" if depth == 0 => break,
+                    ")" | "]" | ">" => depth -= 1,
+                    _ => {}
+                }
+            }
+            self.at += 1;
+        }
+        let end = self.offset();
+        let text = self.text[start..end].trim();
+        if text.is_empty() {
+            return self.fail("a template argument");
+        }
+        Ok(TemplateArg::Opaque(ClangSpelling::part_of_checked(
+            text.to_string(),
+        )))
+    }
+
+    /// An abstract declarator: the operations it applies to the type before
+    /// it, innermost first.
+    fn declarator(&mut self) -> Result<Vec<Operation>, Unparsed> {
+        self.nested(Self::declarator_here)
+    }
+
+    fn declarator_here(&mut self) -> Result<Vec<Operation>, Unparsed> {
+        let mut operations = Vec::new();
+        loop {
+            if self.eat_punct("*") {
+                operations.push(Operation::Pointer(self.cv(Cv::default())?));
+            } else if self.eat_punct("&") {
+                operations.push(Operation::LvalueReference);
+            } else if self.eat_punct("&&") {
+                operations.push(Operation::RvalueReference);
+            } else if self.member_pointer_follows(0) {
+                let class = self.name()?;
+                self.expect_punct("::")?;
+                self.expect_punct("*")?;
+                operations.push(Operation::MemberPointer(class, self.cv(Cv::default())?));
+            } else {
+                break;
+            }
+        }
+        let inner = if self.is_punct("(") && self.groups() {
+            self.at += 1;
+            let inner = self.declarator()?;
+            self.expect_punct(")")?;
+            inner
+        } else {
+            Vec::new()
+        };
+        let mut suffixes = Vec::new();
+        loop {
+            if self.eat_punct("[") {
+                let size = match self.peek() {
+                    Some(Token {
+                        kind: Kind::Number,
+                        text,
+                        ..
+                    }) => {
+                        self.at += 1;
+                        let Ok(size) = text.parse() else {
+                            return self.fail("an array bound");
+                        };
+                        Some(size)
+                    }
+                    _ => None,
+                };
+                self.expect_punct("]")?;
+                suffixes.push(Operation::Array(size));
+            } else if self.is_punct("(") {
+                suffixes.push(Operation::Function(self.function_suffix()?));
+            } else {
+                break;
+            }
+        }
+        operations.extend(suffixes.into_iter().rev());
+        operations.extend(inner);
+        Ok(operations)
+    }
+
+    /// Whether the `(` here opens a nested declarator rather than a
+    /// function's parameters.
+    fn groups(&self) -> bool {
+        self.peek_at(1).is_some_and(|token| {
+            token.kind == Kind::Punct && matches!(token.text, "*" | "&" | "&&")
+        }) || self.member_pointer_follows(1)
+    }
+
+    /// Whether a member pointer's `C::*` starts `offset` tokens on.
+    fn member_pointer_follows(&self, offset: usize) -> bool {
+        let mut at = offset;
+        if self.is(at, Kind::Punct, "::") {
+            at += 1;
+        }
+        loop {
+            match self.peek_at(at) {
+                Some(Token {
+                    kind: Kind::Word | Kind::AnonymousNamespace,
+                    ..
+                }) => at += 1,
+                _ => return false,
+            }
+            if self.is(at, Kind::Punct, "<") {
+                let mut depth = 0usize;
+                loop {
+                    match self.peek_at(at) {
+                        Some(token) if token.kind == Kind::Punct && token.text == "<" => {
+                            depth += 1;
+                        }
+                        Some(token) if token.kind == Kind::Punct && token.text == ">" => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        Some(_) => {}
+                        None => return false,
+                    }
+                    at += 1;
+                }
+                at += 1;
+            }
+            if !self.is(at, Kind::Punct, "::") {
+                return false;
+            }
+            at += 1;
+            if self.is(at, Kind::Punct, "*") {
+                return true;
+            }
+        }
+    }
+
+    fn function_suffix(&mut self) -> Result<FunctionSuffix, Unparsed> {
+        self.expect_punct("(")?;
+        let mut params = Vec::new();
+        let mut variadic = false;
+        if !self.eat_punct(")") {
+            loop {
+                if self.eat_punct("...") {
+                    variadic = true;
+                    self.expect_punct(")")?;
+                    break;
+                }
+                params.push(self.ty()?);
+                if self.eat_punct(")") {
+                    break;
+                }
+                self.expect_punct(",")?;
+            }
+        }
+        let mut suffix = FunctionSuffix {
+            params,
+            variadic,
+            object_cv: Cv::default(),
+            ref_qualifier: CppRefQualifier::None,
+            exception: ExceptionSpec::None,
+            calling_convention: CallingConvention::Default,
+        };
+        loop {
+            if let Some(Token {
+                kind: Kind::Attribute,
+                text,
+                ..
+            }) = self.peek()
+            {
+                let Some(convention) = CallingConvention::from_clang_attribute(text) else {
+                    return self.fail("an attribute which is no calling convention");
+                };
+                suffix.calling_convention = convention;
+                self.at += 1;
+            } else if self.is_word("const") || self.is_word("volatile") {
+                suffix.object_cv = self.cv(suffix.object_cv)?;
+            } else if self.eat_punct("&") {
+                suffix.ref_qualifier = CppRefQualifier::LValue;
+            } else if self.eat_punct("&&") {
+                suffix.ref_qualifier = CppRefQualifier::RValue;
+            } else if self.eat_word("noexcept") {
+                suffix.exception = self.noexcept_operand()?;
+            } else if self.eat_word("throw") {
+                self.expect_punct("(")?;
+                if !self.eat_punct(")") {
+                    return self.fail("a dynamic exception specification");
+                }
+                suffix.exception = ExceptionSpec::ThrowNothing;
+            } else {
+                return Ok(suffix);
+            }
+        }
+    }
+
+    fn noexcept_operand(&mut self) -> Result<ExceptionSpec, Unparsed> {
+        if !self.eat_punct("(") {
+            return Ok(ExceptionSpec::Noexcept);
+        }
+        let spec = if self.eat_word("true") {
+            ExceptionSpec::NoexceptTrue
+        } else if self.eat_word("false") {
+            ExceptionSpec::NoexceptFalse
+        } else {
+            return self.fail("a computed noexcept");
+        };
+        self.expect_punct(")")?;
+        Ok(spec)
+    }
+}
+
+/// The type a name of `segments` names: each segment with arguments is a
+/// specialization, and what follows one is its member. `None` for no
+/// segments.
+fn named_type(segments: Vec<Segment>) -> Option<NamedType> {
+    let mut outer: Option<NamedType> = None;
+    let mut scopes = Vec::new();
+    let count = segments.len();
+    for (index, segment) in segments.into_iter().enumerate() {
+        if segment.args.is_none() && index + 1 < count {
+            let kind = if segment.name == ANONYMOUS_NAMESPACE {
+                ScopeKind::AnonymousNamespace
+            } else {
+                ScopeKind::Unestablished
+            };
+            scopes.push((kind, segment.name));
+            continue;
+        }
+        let name = CppName::in_scopes_of(std::mem::take(&mut scopes), &segment.name);
+        outer = Some(NamedType {
+            member_of: outer.map(Box::new),
+            name,
+            args: segment.args,
+            class_key: None,
+        });
+    }
+    outer
+}
+
+fn apply(ty: CppType, operation: Operation) -> CppType {
+    match operation {
+        Operation::Pointer(cv) => ty.pointer().qualified(cv),
+        Operation::LvalueReference => ty.lvalue_reference(),
+        Operation::RvalueReference => ty.rvalue_reference(),
+        Operation::MemberPointer(class, cv) => CppType::MemberPointer {
+            cv,
+            class: Box::new(class),
+            pointee: Box::new(ty),
+        },
+        Operation::Array(size) => CppType::Array {
+            element: Box::new(ty),
+            size,
+        },
+        Operation::Function(suffix) => CppType::Function(Box::new(FunctionType {
+            ret: ty,
+            params: suffix.params,
+            variadic: suffix.variadic,
+            object_cv: suffix.object_cv,
+            ref_qualifier: suffix.ref_qualifier,
+            exception: suffix.exception,
+            calling_convention: suffix.calling_convention,
+        })),
+    }
+}
+
+impl CppType {
+    /// The type clang or bindgen printed as `text`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unparsed`] where `text` is not one type in the grammar the module
+    /// documentation lists, or holds a form the model has no place for: a
+    /// `restrict` qualifier, a computed `noexcept`, a dynamic exception
+    /// specification naming types, an attribute which is no calling
+    /// convention, a fundamental type spelled otherwise than clang does,
+    /// nesting deeper than [`MAX_DEPTH`].
+    pub fn parse_clang(text: &str) -> Result<Self, Unparsed> {
+        let mut parser = Parser {
+            text,
+            tokens: tokenize(text)?,
+            at: 0,
+            depth: 0,
+            too_deep: None,
+        };
+        let ty = parser.ty();
+        if let Some(at) = parser.too_deep {
+            return Err(Unparsed {
+                at,
+                reason: TOO_DEEP,
+            });
+        }
+        let ty = ty?;
+        if parser.peek().is_some() {
+            return parser.fail("text after the type");
+        }
+        Ok(ty)
+    }
+}
+
+/// The styles a text clang or bindgen printed may be in, by name.
+const STYLES: [(&str, Style); 4] = [
+    ("clang", Style::CLANG),
+    ("marker", Style::MARKER),
+    ("global", Style::GLOBAL_CLANG),
+    ("generated", Style::generated(NamePosition::Type)),
+];
+
+/// How `text` reads: `ok <style>` where that style writes its structure
+/// back, with `opaque` where part of it stays text, `differs` where none
+/// does, or `unparsed` and why.
+#[must_use]
+pub fn verdict(text: &str) -> String {
+    match CppType::parse_clang(text) {
+        Ok(ty) => STYLES
+            .iter()
+            .find(|(_, style)| ty.try_render(*style).is_ok_and(|written| written == text))
+            .map_or_else(
+                || format!("differs {}", ty.render(Style::CLANG)),
+                |(name, _)| {
+                    let opaque = if ty.holds_opaque_text() {
+                        " opaque"
+                    } else {
+                        ""
+                    };
+                    format!("ok {name}{opaque}")
+                },
+            ),
+        Err(unparsed) => format!("unparsed {unparsed}"),
+    }
+}
+
+/// Checks the C++ type `text` clang or bindgen printed where it reaches
+/// the engine, where [`AUTOCXX_CLANG_TYPE_TEXTS`] names a file: one line,
+/// the caller's source location, the [`verdict`] and the text, separated by
+/// tabs, is appended to it. Nothing is done otherwise. The variable is read
+/// once, at the first text.
+///
+/// # Panics
+///
+/// Panics if the file cannot be opened or written, as the other
+/// diagnostic files the engine writes on request do.
+#[track_caller]
+pub fn observe(text: &str) {
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let path = PATH.get_or_init(|| std::env::var_os(AUTOCXX_CLANG_TYPE_TEXTS).map(PathBuf::from));
+    if let Some(path) = path {
+        let site = std::panic::Location::caller();
+        append(path, &site.to_string(), text);
+    }
+}
+
+fn append(path: &Path, site: &str, text: &str) {
+    let line = format!("{site}\t{}\t{}\n", verdict(text), text.replace('\n', "\\n"));
+    let written = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(line.as_bytes()));
+    if let Err(err) = written {
+        panic!("{AUTOCXX_CLANG_TYPE_TEXTS} {}: {err}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{append, verdict, CppType, Style, MAX_DEPTH, TOO_DEEP};
+    use crate::conversion::analysis::cv_type::Cv;
+    use crate::conversion::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
+    use crate::conversion::cpp_type::{
+        Builtin, NamedType, TemplateArg, Unestablished, Unnameable, UnnameableReason, Unwritable,
+    };
+
+    /// Each text is read and written back in `style`.
+    fn round_trips(style: Style, texts: &[&str]) {
+        for text in texts {
+            let ty = CppType::parse_clang(text)
+                .unwrap_or_else(|err| panic!("`{text}` is not read: {err}"));
+            assert_eq!(ty.try_render(style).as_deref(), Ok(*text), "{ty:?}");
+        }
+    }
+
+    #[test]
+    fn clang_s_spellings_round_trip() {
+        round_trips(
+            Style::CLANG,
+            &[
+                "int",
+                "unsigned long long",
+                "const ns::A &",
+                "ns::A *",
+                "int *const",
+                "const int *const *",
+                "volatile int &&",
+                "int **",
+                "int (*)(int) noexcept",
+                "int (int) noexcept",
+                "void (*)()",
+                "void (*)() noexcept(false)",
+                "void (*)(X *)",
+                "int (&)(const ns::A &, long)",
+                "int (ns::C::*)(int) const &&",
+                "int ns::C::*",
+                "int[3]",
+                "int (*)[3]",
+                "int *[2]",
+                "int[][3]",
+                "void (*(*)(int))()",
+                "void (int, ...)",
+                "void (...)",
+                "Point<2>",
+                "ns::Box<ns::Unit, 3>::Inner *",
+                "std::__1::basic_string<char, std::__1::char_traits<char>>",
+                "n::(anonymous namespace)::S",
+                "Box<n::(anonymous namespace)::S, 1>",
+                "(anonymous namespace)::X *",
+                "Box<-1>",
+                "std::array<int, 3UL>",
+                "T<true, 'a', (short)2, nullptr, &ns::v>",
+                "A<B<1>>",
+                "std::tuple<>",
+                "(lambda at /tmp/a.h:3:5) *",
+                "(unnamed struct at a.h:1:1)",
+                "type-parameter-0-0 *",
+                "int (*)() __attribute__((stdcall))",
+                "void () throw()",
+                "struct ns::A",
+                "R C::*",
+                "T<(signed char)'a', (unsigned char)'a', 'a', L'a', u8'a', u'a', U'a'>",
+                "T<'\\n', '\\'', '\\\\', (signed char)'\\xff', U'\\U0001f600'>",
+                "T<-9223372036854775808LL, -2147483648, 18446744073709551615ULL>",
+                "const decltype(x) *",
+                "const (lambda at a.h:3:5) *",
+                "const volatile type-parameter-0-0 &",
+                "T<2147483648, -1U, 4294967296U, (short)70000>",
+                "T<n, ns::A, const ns::A>",
+                "T<&C::operator<>",
+                "T<&C::operator>>",
+                "T<&C::operator<<>",
+                "T<&C::operator>>, int>",
+                "T<&C::operator>>>",
+                "T<&C::operator()>",
+                "T<&C::operator[]>",
+                "T<&C::operator->>",
+                "T<&C::operator,>",
+                "T<&C::operator<=>>",
+                "T<&C::operator new[]>",
+                "T<&operator<<int>>",
+                "T<decltype(&C::operator<)>",
+            ],
+        );
+    }
+
+    fn read(text: &str) -> CppType {
+        CppType::parse_clang(text).unwrap_or_else(|err| panic!("`{text}` is not read: {err}"))
+    }
+
+    /// The template arguments of the specialization `text`.
+    fn arguments(text: &str) -> Vec<TemplateArg> {
+        let CppType::Named { name, .. } = read(text) else {
+            panic!("`{text}` names no specialization");
+        };
+        name.args
+            .unwrap_or_else(|| panic!("`{text}` has no arguments"))
+    }
+
+    fn opaque(text: &str) -> TemplateArg {
+        TemplateArg::Opaque(ClangSpelling::part_of_checked(text.into()))
+    }
+
+    fn plain(name: CppName) -> NamedType {
+        NamedType {
+            member_of: None,
+            name,
+            args: None,
+            class_key: None,
+        }
+    }
+
+    #[test]
+    fn integers_claim_only_the_type_their_text_gives() {
+        assert_eq!(
+            arguments("T<2147483648, -1U, 4294967296U, 3U, -2147483648, (short)70000, (short)-1>"),
+            vec![
+                TemplateArg::Unestablished(Unestablished::Value(2_147_483_648)),
+                opaque("-1U"),
+                opaque("4294967296U"),
+                TemplateArg::Integral {
+                    value: 3,
+                    ty: CppType::builtin(Builtin::UnsignedInt),
+                },
+                TemplateArg::Unestablished(Unestablished::Value(-2_147_483_648)),
+                opaque("(short)70000"),
+                TemplateArg::Integral {
+                    value: -1,
+                    ty: CppType::builtin(Builtin::Short),
+                },
+            ]
+        );
+        assert_eq!(
+            arguments("T<-9223372036854775808LL>"),
+            vec![TemplateArg::Integral {
+                value: i128::from(i64::MIN),
+                ty: CppType::builtin(Builtin::LongLong),
+            }]
+        );
+        assert_eq!(
+            arguments("T<'a', (signed char)'\\xff', L'a'>"),
+            vec![
+                TemplateArg::Unestablished(Unestablished::Character(97)),
+                TemplateArg::Integral {
+                    value: -1,
+                    ty: CppType::builtin(Builtin::SignedChar),
+                },
+                TemplateArg::Integral {
+                    value: 97,
+                    ty: CppType::builtin(Builtin::WChar),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn names_claim_no_kind_their_text_does_not_give() {
+        let unestablished = |scopes: &[&str], item: &str| {
+            plain(CppName::in_scopes(ScopeKind::Unestablished, scopes, item))
+        };
+        assert_eq!(
+            arguments("T<n, ns::A, const ns::A, ns::A *, int, struct ns::A>"),
+            vec![
+                TemplateArg::Unestablished(Unestablished::Name(unestablished(&[], "n"))),
+                TemplateArg::Unestablished(Unestablished::Name(unestablished(&["ns"], "A"))),
+                TemplateArg::Type(CppType::named(unestablished(&["ns"], "A")).qualified(Cv {
+                    is_const: true,
+                    is_volatile: false,
+                })),
+                TemplateArg::Type(CppType::named(unestablished(&["ns"], "A")).pointer()),
+                TemplateArg::Type(CppType::builtin(Builtin::Int)),
+                TemplateArg::Type(CppType::named(NamedType {
+                    class_key: Some("struct"),
+                    ..unestablished(&["ns"], "A")
+                })),
+            ]
+        );
+        assert_eq!(
+            arguments("T<&C::operator<, &C::operator>>"),
+            vec![
+                TemplateArg::Declaration {
+                    name: CppName::in_scopes(ScopeKind::Unestablished, ["C"], "operator<"),
+                    address: true,
+                },
+                TemplateArg::Declaration {
+                    name: CppName::in_scopes(ScopeKind::Unestablished, ["C"], "operator>"),
+                    address: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn anonymous_namespaces_are_their_own_scope() {
+        let ty = read("n::(anonymous namespace)::S *");
+        let expected = CppName::in_scopes_of(
+            [
+                (ScopeKind::Unestablished, "n"),
+                (ScopeKind::AnonymousNamespace, "(anonymous namespace)"),
+            ],
+            "S",
+        );
+        assert_eq!(ty, CppType::named(plain(expected)).pointer());
+        assert_eq!(
+            ty.try_render(Style::generated(NamePosition::Type)),
+            Err(Unwritable::AnonymousNamespace(
+                "n::(anonymous namespace)::S".into()
+            ))
+        );
+        assert_eq!(
+            verdict("::(anonymous namespace)::X"),
+            "differs (anonymous namespace)::X"
+        );
+    }
+
+    #[test]
+    fn unnameable_types_keep_their_qualifiers() {
+        let CppType::Pointer { pointee, .. } = read("const decltype(x) *") else {
+            panic!("a pointer");
+        };
+        assert_eq!(
+            *pointee,
+            CppType::Unnameable(Unnameable {
+                cv: Cv {
+                    is_const: true,
+                    is_volatile: false,
+                },
+                reason: UnnameableReason::Decltype,
+                spelling: ClangSpelling::part_of_checked("decltype(x)".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn nesting_is_bounded() {
+        let depth = MAX_DEPTH - 1;
+        let deep = format!("{}int{}", "A<".repeat(depth), ">".repeat(depth));
+        assert_eq!(read(&deep).render(Style::CLANG), deep);
+        for text in [
+            "T<".repeat(100_000),
+            format!("{}int{}", "A<".repeat(MAX_DEPTH), ">".repeat(MAX_DEPTH)),
+            format!("int {}{}", "(*".repeat(100_000), ")".repeat(100_000)),
+            format!("{}int{}", "A<&B<".repeat(100_000), ">".repeat(100_000)),
+        ] {
+            assert_eq!(
+                CppType::parse_clang(&text).map_err(|err| err.reason),
+                Err(TOO_DEEP)
+            );
+        }
+    }
+
+    #[test]
+    fn other_printers_round_trip() {
+        round_trips(
+            Style::MARKER,
+            &[
+                "const ns::A*",
+                "ns::A* const",
+                "struct ns::A",
+                "std::map<ns::K, const ns::V*>",
+            ],
+        );
+        round_trips(
+            Style::GLOBAL_CLANG,
+            &[
+                "const ::ns::Unit &",
+                "::ns::Point<2>",
+                "::ns::Box< ::ns::Unit, 3>::Inner *",
+                "::std::__1::basic_string<char, ::std::__1::char_traits<char>>",
+            ],
+        );
+        round_trips(
+            Style::generated(NamePosition::Type),
+            &["const ::Foo* const*", "::Foo* volatile const*"],
+        );
+    }
+
+    #[test]
+    fn structure_is_read() {
+        let Ok(CppType::Named { name, .. }) = CppType::parse_clang("std::array<int, 3UL>") else {
+            panic!("a specialization");
+        };
+        assert_eq!(name.name.written(), "std::array");
+        assert_eq!(
+            name.args,
+            Some(vec![
+                TemplateArg::Type(CppType::builtin(Builtin::Int)),
+                TemplateArg::Integral {
+                    value: 3,
+                    ty: CppType::builtin(Builtin::UnsignedLong),
+                },
+            ])
+        );
+        let Ok(CppType::Named { name, .. }) =
+            CppType::parse_clang("std::pair<a::B, c::D>::first_type")
+        else {
+            panic!("a member of a specialization");
+        };
+        assert_eq!(name.name.written(), "first_type");
+        assert_eq!(
+            name.member_of.map(|outer| outer.name.written()),
+            Some("std::pair".to_string())
+        );
+    }
+
+    #[test]
+    fn what_is_not_read_says_why() {
+        for (text, reason) in [
+            ("int *__restrict", "a restrict qualifier"),
+            ("void (*)() noexcept(x)", "a computed noexcept"),
+            ("long int", "a fundamental type clang spells otherwise"),
+            (
+                "int (*)() __attribute__((noreturn))",
+                "an attribute which is no calling convention",
+            ),
+            ("int x", "text after the type"),
+            ("int int", "a fundamental type clang spells otherwise"),
+            ("ns::A<int", ","),
+        ] {
+            assert_eq!(
+                CppType::parse_clang(text).map_err(|err| err.reason),
+                Err(reason),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn verdicts() {
+        assert_eq!(verdict("const ns::A &"), "ok clang");
+        assert_eq!(verdict("const ns::A&"), "ok marker");
+        assert_eq!(verdict("Point<1 + 1>"), "ok clang opaque");
+        assert_eq!(verdict("A<B<1> >"), "differs A<B<1>>");
+        assert_eq!(verdict("int const"), "differs const int");
+        assert_eq!(
+            verdict("int *__restrict"),
+            "unparsed a restrict qualifier at byte 5"
+        );
+    }
+
+    #[test]
+    fn each_text_is_one_line_of_the_record() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("texts.tsv");
+        append(&path, "a.rs:1:2", "const ns::A &");
+        append(&path, "b.rs:3:4", "int\nx");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the record"),
+            "a.rs:1:2\tok clang\tconst ns::A &\n\
+             b.rs:3:4\tunparsed text after the type at byte 4\tint\\nx\n"
+        );
+    }
+}

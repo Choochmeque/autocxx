@@ -53,13 +53,19 @@ pub enum Render {
 }
 
 /// What a scope around a name is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScopeKind {
     Namespace,
     Class,
+    /// `(anonymous namespace)`, which generated C++ never writes: a name
+    /// through it is spelled by a typedef enclosing it.
+    AnonymousNamespace,
+    /// A scope read from text, which does not say whether it is a namespace
+    /// or a class.
+    Unestablished,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Scope {
     kind: ScopeKind,
     name: String,
@@ -148,7 +154,7 @@ enum Spelling {
 
 /// How generated C++ names a class whose plain name a declaration of its
 /// scope hides, or which it names by a typedef for another reason.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Hidden {
     /// `struct`, `class`, `union` or `enum`, as C++ defined it. `None` where
     /// generated C++ names the class by its typedef in every position.
@@ -169,7 +175,7 @@ impl Hidden {
 }
 
 /// A C++ entity as C++ names it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CppName {
     scopes: Vec<Scope>,
     item: String,
@@ -240,10 +246,20 @@ impl CppName {
         scopes: impl IntoIterator<Item = S>,
         item: &str,
     ) -> Self {
+        Self::in_scopes_of(scopes.into_iter().map(|name| (kind, name)), item)
+    }
+
+    /// `item` inside `scopes`, outermost first, each of its own kind and
+    /// kept as written.
+    #[must_use]
+    pub fn in_scopes_of<S: AsRef<str>>(
+        scopes: impl IntoIterator<Item = (ScopeKind, S)>,
+        item: &str,
+    ) -> Self {
         Self {
             scopes: scopes
                 .into_iter()
-                .map(|name| Scope::new(kind, name.as_ref().to_string()))
+                .map(|(kind, name)| Scope::new(kind, name.as_ref().to_string()))
                 .collect(),
             item: item.to_string(),
             builtin: false,
@@ -364,13 +380,18 @@ impl CppName {
     }
 
     /// The name as written inside its innermost namespace: `Outer::Inner`
-    /// for `ns::Outer::Inner`.
+    /// for `ns::Outer::Inner`. An unestablished scope counts as a class.
     #[must_use]
     pub fn in_its_namespace(&self) -> String {
         let classes = self
             .scopes
             .iter()
-            .rposition(|scope| scope.kind == ScopeKind::Namespace)
+            .rposition(|scope| {
+                matches!(
+                    scope.kind,
+                    ScopeKind::Namespace | ScopeKind::AnonymousNamespace
+                )
+            })
             .map_or(&self.scopes[..], |last| &self.scopes[last + 1..]);
         classes
             .iter()
@@ -399,6 +420,26 @@ impl CppName {
                 out
             }
         }
+    }
+
+    /// Whether generated C++ would write an anonymous namespace in this
+    /// name at `position`: one no typedef after it stands for.
+    #[must_use]
+    pub fn through_anonymous_namespace(&self, position: NamePosition) -> bool {
+        let by_alias = self
+            .hidden
+            .as_ref()
+            .is_some_and(|hidden| hidden.spelling(position) == Spelling::Alias);
+        let written = self
+            .scopes
+            .iter()
+            .rposition(|scope| scope.alias.is_some())
+            .map_or(&self.scopes[..], |aliased| &self.scopes[aliased + 1..]);
+        !self.builtin
+            && !by_alias
+            && written
+                .iter()
+                .any(|scope| scope.kind == ScopeKind::AnonymousNamespace)
     }
 
     /// The qualified name of a member being defined, `Peer::f`, for the
@@ -480,8 +521,18 @@ pub fn split_scopes(text: &str) -> (Vec<&str>, &str) {
 pub struct ClangSpelling(String);
 
 impl ClangSpelling {
+    /// The text, which is checked where it reaches the engine: see
+    /// [`super::clang_type_text::observe`].
     #[must_use]
-    pub const fn new(text: String) -> Self {
+    #[track_caller]
+    pub fn new(text: String) -> Self {
+        super::clang_type_text::observe(&text);
+        Self(text)
+    }
+
+    /// A part of a text checked as a whole, which reading it kept as text.
+    #[must_use]
+    pub const fn part_of_checked(text: String) -> Self {
         Self(text)
     }
 

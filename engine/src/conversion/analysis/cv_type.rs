@@ -22,7 +22,7 @@ use super::cv_policy::{self, CvPosition, CvShape, Decision, Object, RustForm};
 use super::type_converter::UnwrittenVolatile;
 
 /// The qualifiers on one level of a type.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Cv {
     pub is_const: bool,
     pub is_volatile: bool,
