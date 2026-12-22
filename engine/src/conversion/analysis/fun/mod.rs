@@ -6344,7 +6344,7 @@ impl<'a> FnAnalyzer<'a> {
                         set_ignore_reason(ConvertErrorFromCpp::VolatileMemberFunction);
                     }
                     if let Some(target) = fun.facts.conversion_target() {
-                        if conversion_names::globally_qualified(&target.canonical).is_none() {
+                        if target.operator_spelling().is_none() {
                             set_ignore_reason(ConvertErrorFromCpp::ConversionTargetNotSpellable(
                                 target.canonical.clone(),
                             ));
@@ -7234,9 +7234,7 @@ impl<'a> FnAnalyzer<'a> {
             let conversion_call = fun.facts.conversion_target().and_then(|target| {
                 Some((
                     CppFunctionBody::ConversionFunctionCall {
-                        target: ClangSpelling::new(conversion_names::globally_qualified(
-                            &target.canonical,
-                        )?),
+                        target: ClangSpelling::new(target.operator_spelling()?),
                     },
                     CppFunctionKind::Method,
                 ))
@@ -11321,10 +11319,10 @@ fn template_member_function(
         Some(TemplateMemberOperator::Conversion {
             target_type: Some(written),
             canonical_target_type: Some(canonical),
-        }) => Some(SpecialName::Conversion(ConversionTarget {
-            written: written.clone(),
-            canonical: canonical.clone(),
-        })),
+        }) => Some(SpecialName::Conversion(ConversionTarget::new(
+            written.clone(),
+            canonical.clone(),
+        ))),
         Some(TemplateMemberOperator::Conversion { .. }) => {
             return Err(ConvertErrorFromCpp::InstantiationMemberInexact(
                 "it is a conversion operator whose target type bindgen did not report".to_string(),
@@ -11498,7 +11496,7 @@ fn template_member_cpp_name(
         Some(TemplateMemberOperator::Conversion {
             canonical_target_type: Some(target),
             ..
-        }) => conversion_names::globally_qualified(target).map_or_else(
+        }) => conversion_names::operator_spelling_of(target).map_or_else(
             || cpp_name.to_effective_name(),
             |target| CppEffectiveName::of_conversion_function(&target),
         ),
@@ -12156,7 +12154,7 @@ fn import_member_into(
     } else if let Some(target) = fun
         .facts
         .conversion_target()
-        .and_then(|target| conversion_names::globally_qualified(&target.canonical))
+        .and_then(ConversionTarget::operator_spelling)
     {
         CppEffectiveName::of_conversion_function(&target)
     } else {

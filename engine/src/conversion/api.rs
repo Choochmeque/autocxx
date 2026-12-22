@@ -6,7 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::analysis::fun::conversion_names;
 use crate::conversion::calling_convention::CallingConvention;
+use crate::conversion::cpp_type::CppType;
 use crate::conversion::refusal::Note;
 use crate::cpp_operators::CppOperator;
 use crate::vendored_bindgen::callbacks::{
@@ -2220,6 +2222,27 @@ pub struct ConversionTarget {
     /// typedef and the type it names declare conversion functions to one
     /// type.
     pub(crate) canonical: String,
+    /// `canonical` read as a structure; `None` where it is not read back as
+    /// clang printed it.
+    pub(crate) canonical_type: Option<CppType>,
+}
+
+impl ConversionTarget {
+    /// The target clang spelled `written` and `canonical`, read once here.
+    pub(crate) fn new(written: String, canonical: String) -> Self {
+        let canonical_type = conversion_names::read_target(&canonical);
+        Self {
+            written,
+            canonical,
+            canonical_type,
+        }
+    }
+
+    /// The target as generated C++ writes it after `operator`; `None` where
+    /// it cannot be written there.
+    pub(crate) fn operator_spelling(&self) -> Option<String> {
+        conversion_names::operator_spelling(self.canonical_type.as_ref(), &self.canonical)
+    }
 }
 
 /// Layers of analysis which may be applied to decorate each API.
