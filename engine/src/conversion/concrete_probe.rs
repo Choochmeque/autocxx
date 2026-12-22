@@ -32,14 +32,17 @@ use super::{
 };
 use crate::known_types::known_types;
 use crate::types::{strip_bindgen_original_suffix, Namespace, QualifiedName};
-use autocxx_parser::IncludeCppConfig;
+use autocxx_parser::{DirectiveSpelling, IncludeCppConfig};
 
 /// One `concrete!` directive, or `extern_cpp_type!` one naming an
 /// instantiation, and the alias which asks about it.
 #[derive(Debug, Clone)]
 struct Probe {
     alias: String,
+    /// The C++ the directive names, as autocxx matches it.
     text: String,
+    /// The directive's text as written, for messages.
+    written: String,
     /// The chosen name, or the name an import declares the type by: the
     /// final segment of its Rust path.
     name: String,
@@ -49,7 +52,7 @@ struct Probe {
 impl Probe {
     fn directive(&self) -> DirectiveName {
         DirectiveName {
-            text: self.text.clone(),
+            text: self.written.clone(),
             name: self.name.clone(),
             imported_from: self.imported_from.clone(),
         }
@@ -91,9 +94,8 @@ pub enum ConcreteProbeFailure {
 
 impl ConcreteProbes {
     pub(crate) fn new(config: &IncludeCppConfig) -> Self {
-        let mut directives: Vec<(&String, String)> = config
+        let mut directives: Vec<(&DirectiveSpelling, String)> = config
             .concretes
-            .0
             .iter()
             .map(|(text, name)| (text, name.to_string()))
             .collect();
@@ -106,22 +108,22 @@ impl ConcreteProbes {
                     config,
                     &format!("autocxx_concrete_probe_{index}"),
                 ),
-                text: text.clone(),
+                text: text.cpp().to_string(),
+                written: text.written().to_string(),
                 name,
                 imported_from: None,
             })
             .collect();
-        let mut imports: Vec<(&String, String, Import)> = config
+        let mut imports: Vec<(&DirectiveSpelling, String, Import)> = config
             .externs
-            .0
             .iter()
-            .filter(|(text, _)| text.contains('<'))
+            .filter(|(text, _)| text.cpp().contains('<'))
             .filter_map(|(text, details)| {
                 let name = details.rust_path.path.segments.last()?.ident.to_string();
                 Some((text, name, Import::of(details)))
             })
             .collect();
-        imports.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
+        imports.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cpp().cmp(b.0.cpp())));
         probes.extend(
             imports
                 .into_iter()
@@ -131,7 +133,8 @@ impl ConcreteProbes {
                         config,
                         &format!("autocxx_import_probe_{index}"),
                     ),
-                    text: text.clone(),
+                    text: text.cpp().to_string(),
+                    written: text.written().to_string(),
                     name,
                     imported_from: Some(import),
                 }),
@@ -462,7 +465,7 @@ impl ConcreteProbes {
                 _ => "it is not a type autocxx binds".into(),
             };
             return Err(ConvertErrorFromCpp::ConcreteDirectiveNotBound {
-                text: probe.text.clone(),
+                text: probe.written.clone(),
                 name: probe.name.clone(),
                 why,
             });
@@ -603,7 +606,6 @@ impl ConcreteNames {
             .collect();
         let chosen = config
             .concretes
-            .0
             .values()
             .map(ToString::to_string)
             .chain(

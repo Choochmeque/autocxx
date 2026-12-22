@@ -27,8 +27,12 @@ pub use borrow_source::BorrowSource;
 pub use callback_request::{CallbackRequest, CallbackScope};
 pub use config::{
     name_matches_directive, AllowlistEntry, BorrowSourceMatch, CallbackList, CallbackMatch,
-    ConfigHash, DirectiveList, ExternCppType, IncludeCppConfig, RustFun, Subclass,
-    ThrowsDesignation, UnmatchedDirective, UnsafePolicy,
+    ConcretesMap, ConfigHash, DirectiveList, ExternCppType, ExternCppTypeMap, IncludeCppConfig,
+    RustFun, SpelledMap, Subclass, ThrowsDesignation, UnmatchedDirective, UnsafePolicy,
+};
+pub use cpp_names::{
+    cpp_tokens, without_global_qualifiers, CppToken, DirectiveSpelling, GlobalQualifierError,
+    Literals, SpellingKind,
 };
 pub use derives::DeriveMap;
 pub use directives::{

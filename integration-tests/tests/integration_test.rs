@@ -63680,7 +63680,7 @@ fn test_throws_wildcard_matching_nothing_refused() {
 /// refused before any C++ is read.
 #[test]
 fn test_throws_misplaced_wildcard_refused() {
-    for request in ["foo*", "*::f", "a::*::b", "**", "wc_Goat::*::x", "::*"] {
+    for request in ["foo*", "*::f", "a::*::b", "**", "wc_Goat::*::x"] {
         run_test_expect_fail_with_errors_ex(
             "",
             WC_HDR,
@@ -63693,6 +63693,18 @@ fn test_throws_misplaced_wildcard_refused() {
             &[request, "\"*\"", "::*"],
         );
     }
+    // A leading `::` is read before the wildcard: `::*` names nothing.
+    run_test_expect_fail_with_errors_ex(
+        "",
+        WC_HDR,
+        quote! {},
+        quote! {
+            generate!("wc_outside")
+            throws!("::*")
+        },
+        None,
+        &["\"::*\" has a `::` with no name after it"],
+    );
 }
 
 /// A class's own copy constructor stays infallible under `Class::*`, as it
@@ -105239,4 +105251,559 @@ fn test_name_listed_twice_reexported_once_through_using() {
         Some(make_string_absence_finder(vec!["Gadget1".to_string()])),
         None,
     );
+}
+
+const LEADING_COLONS_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <vector>
+    struct dc_Global {
+        int32_t v;
+    };
+    inline int32_t dc_global_value(const dc_Global& g) { return g.v; }
+    namespace dc_ns {
+    struct Widget {
+        int32_t v;
+        int32_t get() const { return v; }
+    };
+    struct Outer {
+        struct Inner {
+            int32_t v;
+        };
+    };
+    enum class Color : int32_t { Red = 1, Green = 2 };
+    inline int32_t twice(int32_t x) { return x * 2; }
+    inline Outer::Inner make_inner() {
+        Outer::Inner i;
+        i.v = 9;
+        return i;
+    }
+    inline int32_t color_value(Color c) { return static_cast<int32_t>(c); }
+    inline std::vector<Widget> widgets() {
+        std::vector<Widget> w;
+        w.push_back(Widget{5});
+        w.push_back(Widget{6});
+        return w;
+    }
+    template <typename T> struct Box {
+        T value;
+    };
+    inline Box<Widget> make_box() {
+        Box<Widget> b;
+        b.value.v = 6;
+        return b;
+    }
+    inline int32_t box_value(const Box<Widget>& b) { return b.value.v; }
+    class Bag {
+    public:
+        Bag() : items_{Widget{1}, Widget{2}} {}
+        std::vector<Widget>::const_iterator begin() const { return items_.begin(); }
+        std::vector<Widget>::const_iterator end() const { return items_.end(); }
+    private:
+        std::vector<Widget> items_;
+    };
+    }
+"};
+
+/// Every directive naming a type or a function takes the name with a leading
+/// `::` as it takes it without: a global type, a namespaced one, a nested
+/// class, functions and an enum.
+#[test]
+fn test_leading_colons_name_types_and_functions() {
+    run_test_ex(
+        "",
+        LEADING_COLONS_HDR,
+        quote! {
+            let g = ffi::dc_Global { v: 7 };
+            assert_eq!(ffi::dc_global_value(&g), 7);
+            let w = ffi::dc_ns::Widget { v: 3 };
+            assert_eq!(w.get(), 3);
+            assert_eq!(ffi::dc_ns::make_inner().v, 9);
+            assert_eq!(ffi::dc_ns::twice(4), 8);
+            assert_eq!(ffi::dc_ns::color_value(ffi::dc_ns::Color::Green), 2);
+            assert_eq!(format!("{:?}", ffi::dc_ns::Color::Red), "Red");
+        },
+        quote! {
+            generate!("::dc_global_value")
+            generate_pod!("::dc_Global")
+            generate!("::dc_ns::Widget")
+            pod!("::dc_ns::Widget")
+            generate_pod!("::dc_ns::Outer::Inner")
+            generate!("::dc_ns::make_inner")
+            generate!(":: dc_ns::twice")
+            generate!("::dc_ns::color_value")
+            enum_style!(RustifiedEnum, "::dc_ns::Color")
+            derive!("::dc_ns::Color", "Debug")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The same item named with and without a leading `::` is one request, as
+/// naming it twice the same way is.
+#[test]
+fn test_leading_colons_and_without_name_one_item() {
+    run_test_ex(
+        "",
+        LEADING_COLONS_HDR,
+        quote! {
+            let w = ffi::dc_ns::Widget { v: 3 };
+            assert_eq!(w.get(), 3);
+            assert_eq!(ffi::dc_ns::twice(4), 8);
+        },
+        quote! {
+            generate_pod!("dc_ns::Widget")
+            generate_pod!("::dc_ns::Widget")
+            generate!("dc_ns::twice")
+            generate!("::dc_ns::twice")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A directive naming nothing is reported as the user spelled it, with its
+/// leading `::`.
+#[test]
+fn test_leading_colons_quoted_as_written() {
+    run_test_expect_fail_with_error_ex(
+        "",
+        LEADING_COLONS_HDR,
+        quote! {},
+        quote! { generate!("::dc_ns::Missing") },
+        "::dc_ns::Missing",
+    );
+    run_test_expect_fail_with_error_ex(
+        "",
+        LEADING_COLONS_HDR,
+        quote! {},
+        quote! {
+            generate!("dc_ns::twice")
+            block!("::dc_ns::Missing")
+        },
+        "The 'block' directive for '::dc_ns::Missing' matched nothing",
+    );
+}
+
+/// A name in a template argument may start with `::` too, written right
+/// after the `<` or after a space, and the type's own name may as well.
+#[test]
+fn test_leading_colons_in_template_arguments() {
+    run_test_ex(
+        "",
+        LEADING_COLONS_HDR,
+        quote! {
+            fn value(b: &ffi::WidgetBox) -> i32 {
+                ffi::dc_ns::box_value(b)
+            }
+            let widgets = ffi::dc_ns::widgets();
+            let values: Vec<i32> = widgets.iter().map(|w| w.get()).collect();
+            assert_eq!(values, [5, 6]);
+            let b = ffi::dc_ns::make_box();
+            assert_eq!(value(&b), 6);
+            let bag = ffi::dc_ns::Bag::new().within_unique_ptr();
+            let values: Vec<i32> = bag.iter().map(|w| w.get()).collect();
+            assert_eq!(values, [1, 2]);
+        },
+        quote! {
+            generate_pod!("dc_ns::Widget")
+            generate!("dc_ns::widgets")
+            generate!("dc_ns::make_box")
+            generate!("dc_ns::box_value")
+            generate!("dc_ns::Bag")
+            concrete!("::dc_ns::Box< ::dc_ns::Widget>", WidgetBox)
+            iterable!("::dc_ns::Bag")
+            iterable!("std::vector<::dc_ns::Widget>")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+const LEADING_COLONS_NS_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace dcn {
+    struct Widget {
+        int32_t v;
+        int32_t get() const { return v; }
+        int32_t hidden() const { return v + 1; }
+    };
+    struct Blocked {
+        int32_t v;
+    };
+    struct NoCtors {
+        int32_t v;
+    };
+    inline int32_t value_of(const Widget& w) { return w.get(); }
+    }
+"};
+
+/// `generate_ns!` takes a namespace with a leading `::`, and the directives
+/// which withhold items take their names with one.
+#[test]
+fn test_leading_colons_namespace_and_blocks() {
+    run_test_ex(
+        "",
+        LEADING_COLONS_NS_HDR,
+        quote! {
+            let w = ffi::dcn::Widget::new().within_unique_ptr();
+            assert_eq!(ffi::dcn::value_of(&w), 0);
+        },
+        quote! {
+            generate_ns!("::dcn")
+            block!("::dcn::Blocked")
+            block_constructors!("::dcn::NoCtors")
+            block_functions!("::dcn::Widget::hidden")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+const LEADING_COLONS_FN_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace dcf {
+    class Failure {
+    public:
+        explicit Failure(int32_t c) : c_(c) {}
+        int32_t code() const { return c_; }
+    private:
+        int32_t c_;
+    };
+    inline int32_t fail(int32_t c) {
+        if (c != 0) {
+            throw Failure(c);
+        }
+        return 0;
+    }
+    inline int32_t each(void (*f)(int32_t, void*), void* context) {
+        f(4, context);
+        return 1;
+    }
+    template <typename A, typename B> struct Box {
+        A a;
+        B b;
+    };
+    struct Unit {
+        int32_t id;
+    };
+    class Holder {
+    public:
+        Holder() : unit_{3} {}
+        const Unit& unit() const { return unit_; }
+        operator const ::dcf::Unit &() const { return unit_; }
+    private:
+        Unit unit_;
+    };
+    }
+"};
+
+/// The directives naming a function take it with a leading `::`, as do the
+/// names inside a conversion operator's name.
+#[test]
+fn test_leading_colons_function_directives() {
+    run_test_ex(
+        "",
+        LEADING_COLONS_FN_HDR,
+        quote! {
+            let mut e = ffi::dcf::fail(3).expect_err("fail(3) throws");
+            let f = e.take_as::<ffi::dcf::Failure>().expect("a copy of the thrown object");
+            assert_eq!(f.code(), 3);
+            assert_eq!(ffi::dcf::fail(0).ok(), Some(0));
+            let seen = ::std::cell::Cell::new(0);
+            assert_eq!(ffi::dcf::each(|v| seen.set(v)), 1);
+            assert_eq!(seen.get(), 4);
+            let h = ffi::dcf::Holder::new().within_unique_ptr();
+            assert_eq!(h.unit().id, 3);
+            assert_eq!(h.to_Unit().id, 3);
+        },
+        quote! {
+            generate!("::dcf::fail")
+            generate!("::dcf::Failure")
+            throws!("::dcf::fail")
+            exception!("::dcf::Failure")
+            generate!("::dcf::each")
+            callback!("::dcf::each", scope = call)
+            generate_pod!("::dcf::Unit")
+            generate!("::dcf::Holder")
+            returns_borrow_from!("::dcf::Holder::unit", "self")
+            returns_borrow_from!("::dcf::Holder::operator const ::dcf::Unit &", "self")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+const LEADING_COLONS_SUBCLASS_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace dcs {
+    class Base {
+    public:
+        Base() {}
+        virtual ~Base() {}
+        virtual int32_t value() const { return 1; }
+        int32_t call() const { return value(); }
+    };
+    class Derived : public Base {
+    public:
+        Derived() {}
+    };
+    inline int32_t call_it(const Base& b) { return b.call(); }
+    }
+"};
+
+/// `subclass!` and `override_inherited!` take the superclass with a leading
+/// `::`.
+#[test]
+fn test_leading_colons_subclass_and_override_inherited() {
+    run_test_ex(
+        "",
+        LEADING_COLONS_SUBCLASS_HDR,
+        quote! {
+            let s = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(s.borrow().as_ref().call(), 2);
+            let d = MyDerived::new_rust_owned(MyDerived { cpp_peer: Default::default() });
+            assert_eq!(d.borrow().as_ref().call(), 3);
+        },
+        quote! {
+            generate!("::dcs::Base")
+            generate!("::dcs::Derived")
+            subclass!("::dcs::Base", MySub)
+            subclass!("::dcs::Derived", MyDerived)
+            override_inherited!("::dcs::Derived", "value")
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct MySub;
+            impl ffi::dcs::Base_methods for MySub {
+                fn value(&self) -> i32 {
+                    2
+                }
+            }
+            #[subclass]
+            pub struct MyDerived;
+            impl ffi::dcs::Derived_methods for MyDerived {
+                fn value(&self) -> i32 {
+                    3
+                }
+            }
+        }),
+    );
+}
+
+const LEADING_COLONS_TEMPLATE_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace dct {
+    struct Widget {
+        int32_t v;
+    };
+    template <typename T> class Ptr {
+    public:
+        explicit Ptr(T* p) : p_(p) {}
+        Ptr(Ptr&& other) : p_(other.p_) { other.p_ = nullptr; }
+        ~Ptr() { delete p_; }
+        T* get() const { return p_; }
+    private:
+        T* p_;
+    };
+    inline Ptr<Widget> make_ptr() { return Ptr<Widget>(new Widget{8}); }
+    template <typename T> class Holder {
+    public:
+        T value;
+    };
+    typedef Holder<int32_t> IntHolder;
+    }
+"};
+
+/// `smart_pointer!` and `instantiable!` take their names with a leading `::`.
+#[test]
+fn test_leading_colons_template_directives() {
+    run_test_ex(
+        "",
+        LEADING_COLONS_TEMPLATE_HDR,
+        quote! {
+            let p = ffi::dct::make_ptr();
+            let widget = unsafe { &*p.get() };
+            assert_eq!(widget.v, 8);
+            let h = ffi::dct::IntHolder::new();
+            assert!(!h.is_null());
+        },
+        quote! {
+            generate!("::dct::make_ptr")
+            generate_pod!("::dct::Widget")
+            smart_pointer!("::dct::Ptr")
+            generate!("::dct::IntHolder")
+            instantiable!("::dct::IntHolder")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `extern_cpp_opaque_type!` takes the type with a leading `::`.
+#[test]
+fn test_leading_colons_extern_cpp_opaque_type() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        pub mod base {
+            autocxx::include_cpp! {
+                #hexathorpe include "input.h"
+                name!(ffi_base)
+                safety!(unsafe_ffi)
+                generate!("dcs::Base")
+            }
+            pub use ffi_base::*;
+        }
+        pub mod dependent {
+            autocxx::include_cpp! {
+                #hexathorpe include "input.h"
+                name!(ffi_dep)
+                safety!(unsafe_ffi)
+                generate!("dcs::call_it")
+                extern_cpp_opaque_type!("::dcs::Base", crate::base::dcs::Base)
+            }
+            pub use ffi_dep::*;
+        }
+        fn main() {
+            use autocxx::prelude::*;
+            let b = crate::base::dcs::Base::new().within_unique_ptr();
+            assert_eq!(b.call(), 1);
+            assert_eq!(crate::dependent::dcs::call_it(&b), 1);
+        }
+    };
+    do_run_test_manual("", LEADING_COLONS_SUBCLASS_HDR, rs, None, None)
+        .expect("a leading `::` names the imported type");
+}
+
+/// A name in a template argument starting with `::` right after the `<`,
+/// where the type's own name has none.
+#[test]
+fn test_leading_colons_only_in_template_argument() {
+    run_test_ex(
+        "",
+        LEADING_COLONS_HDR,
+        quote! {
+            fn value(b: &ffi::WidgetBox) -> i32 {
+                ffi::dc_ns::box_value(b)
+            }
+            let b = ffi::dc_ns::make_box();
+            assert_eq!(value(&b), 6);
+        },
+        quote! {
+            generate_pod!("dc_ns::Widget")
+            generate!("dc_ns::widgets")
+            generate!("dc_ns::make_box")
+            generate!("dc_ns::box_value")
+            concrete!("dc_ns::Box<::dc_ns::Widget>", WidgetBox)
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A type named twice the same way is one request.
+#[test]
+fn test_same_name_twice_names_one_item() {
+    run_test_ex(
+        "",
+        LEADING_COLONS_HDR,
+        quote! {
+            let w = ffi::dc_ns::Widget { v: 3 };
+            assert_eq!(w.get(), 3);
+            assert_eq!(ffi::dc_ns::twice(4), 8);
+        },
+        quote! {
+            generate_pod!("dc_ns::Widget")
+            generate_pod!("dc_ns::Widget")
+            generate!("dc_ns::twice")
+            generate!("dc_ns::twice")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+const LEADING_COLONS_USING_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace dcu_a {
+    struct Gadget {
+        int32_t v;
+    };
+    inline int32_t gadget_value(const Gadget& g) { return g.v; }
+    }
+    namespace dcu_b {
+    using dcu_a::Gadget;
+    }
+"};
+
+/// A name a namespace-scope `using` makes visible is re-exported once
+/// whether a directive names it with a leading `::` or without.
+#[test]
+fn test_leading_colons_through_using_reexport_once() {
+    run_test_ex(
+        "",
+        LEADING_COLONS_USING_HDR,
+        quote! {
+            let g = ffi::dcu_b::Gadget { v: 4 };
+            assert_eq!(ffi::dcu_a::gadget_value(&g), 4);
+        },
+        quote! {
+            generate_pod!("dcu_a::Gadget")
+            generate!("dcu_a::gadget_value")
+            generate!("dcu_b::Gadget")
+            generate!("::dcu_b::Gadget")
+        },
+        None,
+        Some(make_string_absence_finder(vec!["Gadget1".to_string()])),
+        None,
+    );
+}
+
+/// A conversion operator to a type qualified from the global namespace is
+/// designated with or without the `::`, as C++ declares it or as its
+/// canonical type.
+#[test]
+fn test_leading_colons_designate_a_conversion_operator() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        using dco_Alias = int32_t;
+        class dco_Length {
+        public:
+            dco_Length() {}
+            operator ::dco_Alias() const { throw std::runtime_error(\"no\"); }
+        };
+    "};
+    for request in [
+        "dco_Length::operator ::dco_Alias",
+        "dco_Length::operator dco_Alias",
+        "::dco_Length::operator ::dco_Alias",
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                let l = ffi::dco_Length::new().within_unique_ptr();
+                assert!(l.to_dco_Alias().is_err());
+            },
+            quote! {
+                generate!("dco_Length")
+                throws!(#request)
+            },
+            None,
+            None,
+            None,
+        );
+    }
 }

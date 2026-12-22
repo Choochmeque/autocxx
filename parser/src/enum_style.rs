@@ -9,8 +9,8 @@
 //! The `enum_style!` directive: per-enum overrides of how `bindgen` renders a
 //! C++ `enum` in Rust.
 
-use crate::cpp_names::is_plain_qualified_name;
-use indexmap::map::IndexMap as HashMap;
+use crate::config::SpelledMap;
+use crate::cpp_names::{is_plain_qualified_name, DirectiveSpelling};
 use proc_macro2::{Ident, Span};
 use quote::{quote, ToTokens};
 use syn::parse::Parse;
@@ -116,17 +116,8 @@ impl ToTokens for EnumStyle {
 /// Keyed by enum name rather than by style so that asking for one enum in two
 /// different styles is a parse error rather than a silent race between two
 /// `bindgen` builder calls.
-#[derive(Debug, Default)]
-pub struct EnumStyleMap(HashMap<String, EnumStyle>);
-
-impl std::hash::Hash for EnumStyleMap {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        for (name, style) in &self.0 {
-            name.hash(state);
-            style.hash(state);
-        }
-    }
-}
+#[derive(Debug, Default, Hash)]
+pub struct EnumStyleMap(SpelledMap<EnumStyle>);
 
 /// Why an `enum_style!` name was rejected.
 pub enum EnumStyleError {
@@ -138,18 +129,26 @@ pub enum EnumStyleError {
 
 impl EnumStyleMap {
     /// Record that `name` should be rendered in `style`, or report why not.
-    pub(crate) fn insert(&mut self, name: String, style: EnumStyle) -> Result<(), EnumStyleError> {
+    pub(crate) fn insert(
+        &mut self,
+        name: DirectiveSpelling,
+        style: EnumStyle,
+    ) -> Result<(), EnumStyleError> {
         // `bindgen` would happily take a regex here, but autocxx has to
         // recognize the same enum again later - to know not to synthesize
         // constructors for something which is really an enum - and it does
         // that by matching the name literally. Rather than let the two drift
         // apart silently, insist on a name we can match.
-        if !is_plain_qualified_name(&name) {
+        if !is_plain_qualified_name(name.cpp()) {
             return Err(EnumStyleError::NotAPlainName);
         }
-        match self.0.insert(name, style) {
-            Some(previous) if previous != style => Err(EnumStyleError::Conflict(previous)),
-            _ => Ok(()),
+        match self.0.get(name.cpp()) {
+            Some(&previous) if previous != style => Err(EnumStyleError::Conflict(previous)),
+            Some(_) => Ok(()),
+            None => {
+                self.0.insert(name, style);
+                Ok(())
+            }
         }
     }
 
@@ -160,6 +159,11 @@ impl EnumStyleMap {
 
     /// Every (name, style) pair, in the order the directives were written.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, EnumStyle)> {
-        self.0.iter().map(|(name, style)| (name.as_str(), *style))
+        self.spellings().map(|(name, style)| (name.cpp(), style))
+    }
+
+    /// As [`Self::iter`], each name as written and as matched.
+    pub(crate) fn spellings(&self) -> impl Iterator<Item = (&DirectiveSpelling, EnumStyle)> {
+        self.0.iter().map(|(name, style)| (name, *style))
     }
 }

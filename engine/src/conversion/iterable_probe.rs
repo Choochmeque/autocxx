@@ -29,7 +29,7 @@ use crate::conversion::analysis::cv_policy::{
 };
 use crate::conversion::cpp_name::CppName;
 use crate::types::QualifiedName;
-use autocxx_parser::IncludeCppConfig;
+use autocxx_parser::{DirectiveSpelling, IncludeCppConfig};
 
 use super::generated_names;
 
@@ -62,9 +62,8 @@ impl ProbeNames {
                 .collect(),
             concrete_texts: config
                 .concretes
-                .0
                 .iter()
-                .map(|(text, name)| (name.to_string(), text.clone()))
+                .map(|(text, name)| (name.to_string(), text.cpp().to_string()))
                 .collect(),
         }
     }
@@ -123,7 +122,7 @@ impl ProbeNames {
     /// where there are none. One line per alias, so that a line clang reports
     /// an error on names the request and the alias. The iterator is
     /// dereferenced as an lvalue, as the generated C++ dereferences it.
-    pub(crate) fn probe_text(&self, requests: &[&str]) -> String {
+    pub(crate) fn probe_text(&self, requests: &[&DirectiveSpelling]) -> String {
         if self.is_empty() {
             return String::new();
         }
@@ -136,8 +135,8 @@ impl ProbeNames {
             let request = self
                 .concrete_texts
                 .iter()
-                .find(|(name, _)| name == request)
-                .map_or(*request, |(_, text)| text.as_str());
+                .find(|(name, _)| name == request.cpp())
+                .map_or(request.cpp(), |(_, text)| text.as_str());
             // The request is the user's own C++, as `concrete!` text is.
             lines.push(format!("using {range} = {request};"));
             let range = CppName::global(range).cpp();
@@ -658,7 +657,7 @@ fn resolve_item(
 pub fn discover(
     apis: ApiVec<PodPhase>,
     names: &ProbeNames,
-    requests: &[&str],
+    requests: &[&DirectiveSpelling],
     raw: &[RawItem],
 ) -> (ApiVec<PodPhase>, Vec<Discovery>) {
     if names.is_empty() {
@@ -668,6 +667,7 @@ pub fn discover(
         .iter()
         .enumerate()
         .map(|(index, request)| {
+            let request = request.written();
             let range = probe_target(&apis, request, names.range_alias(index), true)
                 .and_then(|(ty, _)| resolve_range(&apis, request, ty));
             let item = resolve_item(&apis, request, names.item_alias(index), raw[index]);
@@ -702,7 +702,8 @@ mod tests {
             iterable!("ns::B<int, char>")
         };
         let names = ProbeNames::new(&config);
-        let text = names.probe_text(&["A", "ns::B<int, char>"]);
+        let requests: Vec<_> = config.iterable_requests().collect();
+        let text = names.probe_text(&requests);
         let lines: Vec<&str> = text.lines().collect();
         let helpers = names.helpers().len();
         assert_eq!(lines.len(), helpers + 4);
@@ -724,10 +725,11 @@ mod tests {
         }
         let named: IncludeCppConfig = parse_quote! {
             concrete!("Ring<int>", IntRing)
-            iterable!("IntRing")
+            iterable!("::IntRing")
         };
         let names = ProbeNames::new(&named);
-        let text = names.probe_text(&["IntRing"]);
+        let requests: Vec<_> = named.iterable_requests().collect();
+        let text = names.probe_text(&requests);
         assert!(
             text.contains(&format!("using {} = Ring<int>;", names.range_alias(0))),
             "{text}"

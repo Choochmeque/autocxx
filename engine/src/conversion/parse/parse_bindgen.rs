@@ -43,7 +43,7 @@ use crate::{
     },
     types::validate_ident_ok_for_cxx,
 };
-use autocxx_parser::{IncludeCppConfig, RustPath};
+use autocxx_parser::{DirectiveSpelling, IncludeCppConfig, RustPath};
 use syn::{
     parse_quote, Fields, ForeignItem, Ident, ImplItem, Item, ItemUnion, Type, TypePath, UseTree,
 };
@@ -195,10 +195,10 @@ impl<'a> ParseBindgen<'a> {
                 .subclasses
                 .iter()
                 .filter_map(|sc| {
-                    let read = QualifiedName::new_from_cpp_name(&sc.superclass);
+                    let superclass = sc.superclass.cpp();
                     spellings
-                        .nested_name_for_spelling(&sc.superclass)
-                        .map(|name| (read.to_cpp_name(), name.clone()))
+                        .nested_name_for_spelling(superclass)
+                        .map(|name| (superclass.to_string(), name.clone()))
                 })
                 .collect()
         };
@@ -241,7 +241,7 @@ impl<'a> ParseBindgen<'a> {
         self.apis
             .extend(self.config.subclasses.iter().map(|sc| Api::Subclass {
                 name: SubclassName::new(sc.subclass.clone().into()),
-                superclass: QualifiedName::new_from_cpp_name(&sc.superclass),
+                superclass: QualifiedName::new_from_cpp_name(sc.superclass.cpp()),
                 analysis: (),
             }));
         for fun in &self.config.extern_rust_funs {
@@ -266,14 +266,14 @@ impl<'a> ParseBindgen<'a> {
         self.apis.extend(
             self.config
                 .concretes
-                .0
                 .iter()
+                .map(|(cpp_definition, rust_id)| (cpp_definition.cpp(), rust_id))
                 .filter(|(cpp_definition, _)| text_directives.contains(*cpp_definition))
                 .map(|(cpp_definition, rust_id)| {
                     let name = ApiName::new_in_root_namespace(rust_id.clone().into());
                     Api::ConcreteType {
                         name,
-                        cpp_definition: cpp_definition.clone(),
+                        cpp_definition: cpp_definition.to_string(),
                         function_value: None,
                         rs_definition: None,
                         holder_surface: None,
@@ -320,9 +320,8 @@ impl<'a> ParseBindgen<'a> {
         if let Some(internal) = self
             .config
             .externs
-            .0
-            .keys()
-            .flat_map(|cpp_definition| written_names(cpp_definition))
+            .iter()
+            .flat_map(|(cpp_definition, _)| written_names(cpp_definition.cpp()))
             .map(|cpp_name| api_name_for(cpp_name).name)
             .find(|name| {
                 self.parse_callback_results
@@ -336,17 +335,18 @@ impl<'a> ParseBindgen<'a> {
         let replacements: HashMap<_, _> = self
             .config
             .externs
-            .0
             .iter()
             .map(|(cpp_definition, details)| {
+                let cpp_definition = cpp_definition.cpp();
                 // Keep the name of whatever we're replacing, so that the C++
                 // we go on to generate spells the type the way C++ can find
                 // it: for a nested type the flat `Outer_Inner` which bindgen
                 // gave it names nothing at all. See google/autocxx#1422.
                 // An instantiation is declared by the name of its Rust type,
                 // which is the C++ name the defining block gave it.
-                let instantiation_typedef =
-                    cpp_definition.contains('<').then(|| cpp_definition.clone());
+                let instantiation_typedef = cpp_definition
+                    .contains('<')
+                    .then(|| cpp_definition.to_string());
                 let name = match &instantiation_typedef {
                     Some(_) => ApiName::new_in_root_namespace(
                         details
@@ -1052,26 +1052,27 @@ impl<'a> ParseBindgen<'a> {
             }
             api_names.extend(api.name_info().keyword_cpp_spelling());
         }
-        for generate_directive in self.config.must_generate_list() {
+        for directive in self.config.must_generate_list() {
+            let generate_directive = directive.cpp();
             // A name a namespace-scope `using` makes visible is re-exported
             // from what lookup finds through it, once that is generated.
             let reexported = || {
                 self.parse_callback_results
                     .usings()
-                    .generated_through_using(&generate_directive)
+                    .generated_through_using(generate_directive)
                     .is_some_and(|targets| targets.iter().any(|target| api_names.contains(target)))
             };
-            if !api_names.contains(&generate_directive)
-                && !self.left_out_by_hoist.contains(&generate_directive)
-                && !names_an_overload(&generate_directive, &overloaded_stems)
+            if !api_names.contains(generate_directive)
+                && !self.left_out_by_hoist.contains(generate_directive)
+                && !names_an_overload(generate_directive, &overloaded_stems)
                 && !reexported()
             {
-                return Err(match bindgen_spelling(&generate_directive) {
+                return Err(match bindgen_spelling(generate_directive) {
                     Some(spelling) => ConvertErrorFromCpp::DidNotGenerateAnythingUnderKeywordName(
-                        generate_directive,
+                        directive.written().to_string(),
                         spelling,
                     ),
-                    None => self.using_behind_directive(generate_directive),
+                    None => self.using_behind_directive(directive),
                 });
             }
         }
@@ -1080,7 +1081,8 @@ impl<'a> ParseBindgen<'a> {
 
     /// Why a `generate!` directive which matched nothing did not, where a
     /// namespace-scope `using` brings its name in from elsewhere.
-    fn using_behind_directive(&self, directive: String) -> ConvertErrorFromCpp {
+    fn using_behind_directive(&self, spelling: &DirectiveSpelling) -> ConvertErrorFromCpp {
+        let (directive, written) = (spelling.cpp(), spelling.written().to_string());
         let quoted = |names: &[String]| {
             names
                 .iter()
@@ -1088,17 +1090,17 @@ impl<'a> ParseBindgen<'a> {
                 .collect::<Vec<_>>()
                 .join(" or ")
         };
-        match self.parse_callback_results.usings().behind_name(&directive) {
+        match self.parse_callback_results.usings().behind_name(directive) {
             Some(UsingBehindName::Declaration(targets)) => {
                 let named = if targets.is_empty() {
                     "the declaration it names".to_string()
                 } else {
                     quoted(&targets)
                 };
-                ConvertErrorFromCpp::DidNotGenerateUsingDeclared(directive, named)
+                ConvertErrorFromCpp::DidNotGenerateUsingDeclared(written, named)
             }
             Some(UsingBehindName::Enum(enumeration)) => {
-                ConvertErrorFromCpp::DidNotGenerateUsingEnumerator(directive, enumeration)
+                ConvertErrorFromCpp::DidNotGenerateUsingEnumerator(written, enumeration)
             }
             Some(UsingBehindName::Directive(namespaces)) => {
                 let name = directive.rsplit("::").next().unwrap_or_default();
@@ -1110,12 +1112,9 @@ impl<'a> ParseBindgen<'a> {
                             .written()
                     })
                     .collect();
-                ConvertErrorFromCpp::DidNotGenerateThroughUsingDirective(
-                    directive,
-                    quoted(&instead),
-                )
+                ConvertErrorFromCpp::DidNotGenerateThroughUsingDirective(written, quoted(&instead))
             }
-            None => ConvertErrorFromCpp::DidNotGenerateAnything(directive),
+            None => ConvertErrorFromCpp::DidNotGenerateAnything(written),
         }
     }
 }

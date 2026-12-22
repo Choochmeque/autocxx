@@ -71,14 +71,15 @@ pub fn using_reexports(
 ) -> Result<Vec<UsingReExport>, ConvertErrorFromCpp> {
     let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     let mut reexports = Vec::new();
-    for directive in config.must_generate_list() {
-        let Some(found) = usings.found_through_using(&directive) else {
+    for spelling in config.must_generate_list() {
+        let directive = spelling.cpp();
+        let Some(found) = usings.found_through_using(directive) else {
             continue;
         };
         if found.ambiguous {
-            return Err(ambiguity(directive, found));
+            return Err(ambiguity(spelling.written().to_string(), found));
         }
-        let visible = QualifiedName::new_from_cpp_name(&directive);
+        let visible = QualifiedName::new_from_cpp_name(directive);
         let namespace = rust_namespace(visible.get_namespace(), namespace_spellings);
         let reached = reached_items(found, apis, &nested_cpp_names);
         // The name the `using` makes visible, which is its target's own:

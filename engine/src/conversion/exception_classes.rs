@@ -71,7 +71,7 @@ impl ExceptionClasses {
                     let named: Vec<&Api<FnPhase>> = apis
                         .iter()
                         .filter(|api| !matches!(api, Api::Function { .. }))
-                        .filter(|api| nested_cpp_names.answers_to(api.name(), request))
+                        .filter(|api| nested_cpp_names.answers_to(api.name(), request.cpp()))
                         .collect();
                     let found = named
                         .iter()
@@ -80,7 +80,7 @@ impl ExceptionClasses {
                         .ok_or_else(|| {
                             ConvertErrorFromCpp::ExceptionClassNotFound(request.to_string())
                         })?;
-                    let entry = resolve(config, request, found)?;
+                    let entry = resolve(config, request.written(), found)?;
                     let name = match &entry {
                         ExceptionEntry::Class(name) | ExceptionEntry::Enum(name, _) => name.clone(),
                         _ => unreachable!("a name resolves to a class or an enum"),
@@ -232,7 +232,9 @@ mod tests {
             ("double", "f64"),
             ("size_t", "usize"),
         ] {
-            let Ok(ExceptionRequest::Scalar(cpp)) = ExceptionRequest::new(spelling) else {
+            let request = autocxx_parser::DirectiveSpelling::new(spelling.to_string())
+                .expect("a spelling the rule takes");
+            let Ok(ExceptionRequest::Scalar(cpp)) = ExceptionRequest::new(&request) else {
                 panic!("{spelling} is not a scalar");
             };
             let path = known_types()

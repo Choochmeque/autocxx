@@ -27,6 +27,7 @@ use crate::exception_request::ExceptionRequest;
 use crate::config::Allowlist;
 
 use crate::config::{check_throws_request, DirectiveList};
+use crate::cpp_names::{DirectiveSpelling, SpellingKind};
 use crate::derives::DeriveError;
 use crate::directive_names::{EXTERN_RUST_FUN, EXTERN_RUST_TYPE, SUBCLASS};
 use crate::enum_style::{EnumStyle, EnumStyleError};
@@ -99,6 +100,7 @@ pub fn get_directives() -> &'static DirectivesMap {
             Box::new(StringList(
                 |config| &mut config.pod_requests,
                 |config| &config.pod_requests,
+                SpellingKind::Pattern,
             )),
         );
         need_exclamation.insert(
@@ -106,6 +108,7 @@ pub fn get_directives() -> &'static DirectivesMap {
             Box::new(StringList(
                 |config| &mut config.blocklist,
                 |config| &config.blocklist,
+                SpellingKind::Name,
             )),
         );
         need_exclamation.insert(
@@ -113,6 +116,7 @@ pub fn get_directives() -> &'static DirectivesMap {
             Box::new(StringList(
                 |config| &mut config.opaquelist,
                 |config| &config.opaquelist,
+                SpellingKind::Pattern,
             )),
         );
         need_exclamation.insert(
@@ -120,6 +124,7 @@ pub fn get_directives() -> &'static DirectivesMap {
             Box::new(StringList(
                 |config| &mut config.constructor_blocklist,
                 |config| &config.constructor_blocklist,
+                SpellingKind::Name,
             )),
         );
         need_exclamation.insert(
@@ -127,6 +132,7 @@ pub fn get_directives() -> &'static DirectivesMap {
             Box::new(StringList(
                 |config| &mut config.function_blocklist,
                 |config| &config.function_blocklist,
+                SpellingKind::Name,
             )),
         );
         need_exclamation.insert(
@@ -134,6 +140,7 @@ pub fn get_directives() -> &'static DirectivesMap {
             Box::new(StringList(
                 |config| &mut config.instantiable,
                 |config| &config.instantiable,
+                SpellingKind::Name,
             )),
         );
         need_exclamation.insert(
@@ -141,6 +148,7 @@ pub fn get_directives() -> &'static DirectivesMap {
             Box::new(StringList(
                 |config| &mut config.smart_pointers,
                 |config| &config.smart_pointers,
+                SpellingKind::Name,
             )),
         );
         need_exclamation.insert("throws".into(), Box::new(Throws));
@@ -149,6 +157,7 @@ pub fn get_directives() -> &'static DirectivesMap {
             Box::new(StringList(
                 |config| &mut config.movable.0,
                 |config| &config.movable.0,
+                SpellingKind::Name,
             )),
         );
         need_exclamation.insert(EXCEPTION.into(), Box::new(ExceptionDirective));
@@ -263,14 +272,14 @@ impl Directive for Generate {
         config: &mut IncludeCppConfig,
         span: &Span,
     ) -> ParseResult<()> {
-        let generate: syn::LitStr = args.parse()?;
+        let generate = DirectiveSpelling::parse_as(&args.parse()?, SpellingKind::Pattern)?;
+        if self.0 {
+            config.pod_requests.push(generate.clone());
+        }
         config
             .allowlist
-            .push(AllowlistEntry::Item(generate.value()))
+            .push(AllowlistEntry::Item(generate))
             .map_err(|e| allowlist_err_to_syn_err(&e, span))?;
-        if self.0 {
-            config.pod_requests.push(generate.value());
-        }
         Ok(())
     }
 
@@ -284,7 +293,7 @@ impl Directive for Generate {
                 items
                     .iter()
                     .filter_map(|i| match i {
-                        AllowlistEntry::Item(s) => Some(s),
+                        AllowlistEntry::Item(s) => Some(s.written()),
                         AllowlistEntry::Namespace(_) => None,
                     })
                     .map(|s| quote! { #s }),
@@ -304,10 +313,10 @@ impl Directive for GenerateNs {
         config: &mut IncludeCppConfig,
         span: &Span,
     ) -> ParseResult<()> {
-        let generate: syn::LitStr = args.parse()?;
+        let generate = DirectiveSpelling::parse_as(&args.parse()?, SpellingKind::Pattern)?;
         config
             .allowlist
-            .push(AllowlistEntry::Namespace(generate.value()))
+            .push(AllowlistEntry::Namespace(generate))
             .map_err(|e| allowlist_err_to_syn_err(&e, span))?;
         Ok(())
     }
@@ -322,7 +331,7 @@ impl Directive for GenerateNs {
                 items
                     .iter()
                     .filter_map(|i| match i {
-                        AllowlistEntry::Namespace(s) => Some(s),
+                        AllowlistEntry::Namespace(s) => Some(s.written()),
                         AllowlistEntry::Item(_) => None,
                     })
                     .map(|s| quote! { #s }),
@@ -394,7 +403,7 @@ fn allowlist_err_to_syn_err(err: &AllowlistErr, span: &Span) -> syn::Error {
 
 /// A directive taking one string per invocation, accumulated into one of the
 /// config's [`DirectiveList`]s.
-struct StringList<SET, GET>(SET, GET)
+struct StringList<SET, GET>(SET, GET, SpellingKind)
 where
     SET: Fn(&mut IncludeCppConfig) -> &mut DirectiveList,
     GET: Fn(&IncludeCppConfig) -> &DirectiveList;
@@ -410,8 +419,7 @@ where
         config: &mut IncludeCppConfig,
         _ident_span: &Span,
     ) -> ParseResult<()> {
-        let val: syn::LitStr = args.parse()?;
-        self.0(config).push(val.value());
+        self.0(config).push(DirectiveSpelling::parse_as(&args.parse()?, self.2)?);
         Ok(())
     }
 
@@ -420,11 +428,16 @@ where
         &self,
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
-        Box::new(self.1(config).as_written().map(|val| {
-            quote! {
-                #val
-            }
-        }))
+        Box::new(
+            self.1(config)
+                .as_written()
+                .map(DirectiveSpelling::written)
+                .map(|val| {
+                    quote! {
+                        #val
+                    }
+                }),
+        )
     }
 }
 
@@ -440,7 +453,7 @@ impl Directive for ExceptionDirective {
         _ident_span: &Span,
     ) -> ParseResult<()> {
         let val: syn::LitStr = args.parse()?;
-        let request = val.value();
+        let request = DirectiveSpelling::parse(&val)?;
         ExceptionRequest::new(&request).map_err(|message| syn::Error::new(val.span(), message))?;
         config.exception_classes.0.push(request);
         Ok(())
@@ -451,11 +464,18 @@ impl Directive for ExceptionDirective {
         &self,
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
-        Box::new(config.exception_classes.0.as_written().map(|val| {
-            quote! {
-                #val
-            }
-        }))
+        Box::new(
+            config
+                .exception_classes
+                .0
+                .as_written()
+                .map(DirectiveSpelling::written)
+                .map(|val| {
+                    quote! {
+                        #val
+                    }
+                }),
+        )
     }
 }
 
@@ -471,8 +491,9 @@ impl Directive for IterableDirective {
         _ident_span: &Span,
     ) -> ParseResult<()> {
         let val: syn::LitStr = args.parse()?;
-        let request = val.value();
-        check_iterable_request(&request).map_err(|message| syn::Error::new(val.span(), message))?;
+        let request = DirectiveSpelling::parse(&val)?;
+        check_iterable_request(request.cpp())
+            .map_err(|message| syn::Error::new(val.span(), message))?;
         config.iterables.0.push(request);
         Ok(())
     }
@@ -482,11 +503,18 @@ impl Directive for IterableDirective {
         &self,
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
-        Box::new(config.iterables.0.as_written().map(|val| {
-            quote! {
-                #val
-            }
-        }))
+        Box::new(
+            config
+                .iterables
+                .0
+                .as_written()
+                .map(DirectiveSpelling::written)
+                .map(|val| {
+                    quote! {
+                        #val
+                    }
+                }),
+        )
     }
 }
 
@@ -514,21 +542,17 @@ fn check_iterable_request(request: &str) -> Result<(), String> {
 /// The name becomes the identifier of the type in the bridge, so each segment
 /// between `::`s has to be one. An instantiation of a class template as C++
 /// spells it is taken too, which the engine resolves.
-fn check_extern_cpp_type_name(directive: &str, name: &str) -> Result<(), String> {
+fn check_extern_cpp_type_name(directive: &str, spelling: &DirectiveSpelling) -> Result<(), String> {
     let is_identifier = |segment: &str| {
         syn::parse::Parser::parse_str(<syn::Ident as syn::ext::IdentExt>::parse_any, segment)
             .is_ok()
     };
-    let (scopes, last) = name.rsplit_once("::").unwrap_or(("", name));
-    if is_identifier(last)
-        && scopes
-            .split("::")
-            .all(|segment| segment.is_empty() || is_identifier(segment))
-    {
+    let (cpp, name) = (spelling.cpp(), spelling.written());
+    if cpp.split("::").all(is_identifier) {
         return Ok(());
     }
-    if name.contains('<') {
-        match char_outside_a_type(name) {
+    if cpp.contains('<') {
+        match char_outside_a_type(cpp) {
             None => Ok(()),
             Some(c) => Err(format!(
                 "{directive}!(\"{name}\") names an instantiation of a class template as C++ would write it at global scope, and {c:?} has no place in one"
@@ -553,8 +577,9 @@ impl Directive for Throws {
         _ident_span: &Span,
     ) -> ParseResult<()> {
         let val: syn::LitStr = args.parse()?;
-        check_throws_request(&val.value()).map_err(|msg| syn::Error::new(val.span(), msg))?;
-        config.throws_list.push(val.value());
+        let request = DirectiveSpelling::parse(&val)?;
+        check_throws_request(&request).map_err(|msg| syn::Error::new(val.span(), msg))?;
+        config.throws_list.push(request);
         Ok(())
     }
 
@@ -563,11 +588,17 @@ impl Directive for Throws {
         &self,
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
-        Box::new(config.throws_list.as_written().map(|val| {
-            quote! {
-                #val
-            }
-        }))
+        Box::new(
+            config
+                .throws_list
+                .as_written()
+                .map(DirectiveSpelling::written)
+                .map(|val| {
+                    quote! {
+                        #val
+                    }
+                }),
+        )
     }
 }
 
@@ -640,18 +671,19 @@ impl Directive for Concrete {
         _ident_span: &Span,
     ) -> ParseResult<()> {
         let definition: syn::LitStr = args.parse()?;
+        let spelling = DirectiveSpelling::parse(&definition)?;
         args.parse::<syn::token::Comma>()?;
         let rust_id: syn::Ident = args.parse()?;
-        let text = definition.value();
-        if let Some(earlier) = config.concretes.0.get(&text) {
+        let text = spelling.written();
+        if let Some((earlier_text, earlier)) = config.concretes.get_spelled(spelling.cpp()) {
             return Err(syn::Error::new(
                 definition.span(),
                 format!(
-                    "concrete!(\"{text}\", {rust_id}) names the same C++ type as concrete!(\"{text}\", {earlier}): one type takes one name"
+                    "concrete!(\"{text}\", {rust_id}) names the same C++ type as concrete!(\"{earlier_text}\", {earlier}): one type takes one name"
                 ),
             ));
         }
-        if let Some((earlier, _)) = config.concretes.0.iter().find(|(_, id)| **id == rust_id) {
+        if let Some((earlier, _)) = config.concretes.iter().find(|(_, id)| **id == rust_id) {
             return Err(syn::Error::new(
                 rust_id.span(),
                 format!(
@@ -659,7 +691,7 @@ impl Directive for Concrete {
                 ),
             ));
         }
-        config.concretes.0.insert(text, rust_id);
+        config.concretes.insert(spelling, rust_id);
         Ok(())
     }
 
@@ -668,7 +700,8 @@ impl Directive for Concrete {
         &self,
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
-        Box::new(config.concretes.0.iter().map(|(k, v)| {
+        Box::new(config.concretes.iter().map(|(k, v)| {
+            let k = k.written();
             quote! {
                 #k,#v
             }
@@ -716,7 +749,7 @@ impl Directive for Subclass {
         config: &mut IncludeCppConfig,
         _ident_span: &Span,
     ) -> ParseResult<()> {
-        let superclass: syn::LitStr = args.parse()?;
+        let superclass = DirectiveSpelling::parse(&args.parse()?)?;
         args.parse::<syn::token::Comma>()?;
         let subclass: syn::Ident = args.parse()?;
         let sync = if args.parse::<Option<syn::token::Comma>>()?.is_some() {
@@ -732,7 +765,7 @@ impl Directive for Subclass {
             false
         };
         config.subclasses.push(crate::config::Subclass {
-            superclass: superclass.value(),
+            superclass,
             subclass,
             sync,
         });
@@ -745,7 +778,7 @@ impl Directive for Subclass {
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
         Box::new(config.subclasses.iter().map(|sc| {
-            let superclass = &sc.superclass;
+            let superclass = sc.superclass.written();
             let subclass = &sc.subclass;
             let sync = sc.sync.then(|| quote! { , sync });
             quote! {
@@ -800,17 +833,18 @@ impl Directive for ExternCppType {
         _ident_span: &Span,
     ) -> ParseResult<()> {
         let definition: syn::LitStr = args.parse()?;
+        let spelling = DirectiveSpelling::parse(&definition)?;
         let directive = if self.opaque {
             "extern_cpp_opaque_type"
         } else {
             "extern_cpp_type"
         };
-        check_extern_cpp_type_name(directive, &definition.value())
+        check_extern_cpp_type_name(directive, &spelling)
             .map_err(|message| syn::Error::new(definition.span(), message))?;
         args.parse::<syn::token::Comma>()?;
         let rust_path: syn::TypePath = args.parse()?;
-        config.externs.0.insert(
-            definition.value(),
+        config.externs.insert(
+            spelling,
             crate::config::ExternCppType {
                 rust_path,
                 opaque: self.opaque,
@@ -828,10 +862,10 @@ impl Directive for ExternCppType {
         Box::new(
             config
                 .externs
-                .0
                 .iter()
                 .filter_map(move |(definition, details)| {
                     if details.opaque == opaque_needed {
+                        let definition = definition.written();
                         let rust_path = &details.rust_path;
                         Some(quote! {
                             #definition, #rust_path
@@ -863,7 +897,10 @@ impl Directive for EnumStyleDirective {
             // Asking for two different styles for one enum can only ever have
             // been a mistake: `bindgen` would silently honour whichever call
             // we happened to make last.
-            match config.enum_styles.insert(name.value(), style) {
+            match config
+                .enum_styles
+                .insert(DirectiveSpelling::parse(&name)?, style)
+            {
                 Ok(()) => {}
                 Err(EnumStyleError::Conflict(previous)) => {
                     return Err(syn::Error::new(
@@ -898,7 +935,8 @@ impl Directive for EnumStyleDirective {
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
         // One directive per enum, which re-parses to the same map as whatever
         // grouping the user originally wrote.
-        Box::new(config.enum_styles.iter().map(|(name, style)| {
+        Box::new(config.enum_styles.spellings().map(|(name, style)| {
+            let name = name.written();
             quote! {
                 #style, #name
             }
@@ -918,6 +956,7 @@ impl Directive for DeriveDirective {
         _ident_span: &Span,
     ) -> ParseResult<()> {
         let cpp_name: syn::LitStr = args.parse()?;
+        let spelling = DirectiveSpelling::parse(&cpp_name)?;
         args.parse::<syn::token::Comma>()?;
         let traits: syn::punctuated::Punctuated<syn::LitStr, syn::token::Comma> =
             syn::punctuated::Punctuated::parse_separated_nonempty(args)?;
@@ -935,7 +974,7 @@ impl Directive for DeriveDirective {
                     ),
                 )
             })?;
-            match config.derives.insert(cpp_name.value(), trait_path) {
+            match config.derives.insert(spelling.clone(), trait_path) {
                 Ok(()) => {}
                 Err(DeriveError::NotAPlainName) => {
                     return Err(syn::Error::new(
@@ -970,6 +1009,7 @@ impl Directive for DeriveDirective {
         // One directive per type, which re-parses to the same map as whatever
         // grouping the user originally wrote.
         Box::new(config.derives.iter().map(|(cpp_name, traits)| {
+            let cpp_name = cpp_name.written();
             // Back into the string literals the directive reads, so that the
             // reproduction case re-parses to the same map.
             let traits = traits
@@ -996,6 +1036,7 @@ impl Directive for ReturnsBorrowFromDirective {
         _ident_span: &Span,
     ) -> ParseResult<()> {
         let function: syn::LitStr = args.parse()?;
+        let spelling = DirectiveSpelling::parse(&function)?;
         args.parse::<syn::token::Comma>()?;
         let source: syn::LitStr = args.parse()?;
         // The parameter is read here, where the string the user wrote still
@@ -1020,7 +1061,7 @@ impl Directive for ReturnsBorrowFromDirective {
         })?;
         config
             .returns_borrow_from
-            .push(function.value(), parsed)
+            .push(spelling, parsed)
             .map_err(|previous| {
                 syn::Error::new(
                     source.span(),
@@ -1079,9 +1120,14 @@ impl Directive for OverrideInheritedDirective {
                  its class, such as override_inherited!(\"ns::Derived\", \"method\")",
             ));
         }
-        let request = (superclass.value(), method_name);
-        if !config.override_inherited.0.contains(&request) {
-            config.override_inherited.0.push(request);
+        let superclass = DirectiveSpelling::parse(&superclass)?;
+        if !config
+            .override_inherited
+            .0
+            .iter()
+            .any(|(held, method)| held.cpp() == superclass.cpp() && *method == method_name)
+        {
+            config.override_inherited.0.push((superclass, method_name));
         }
         Ok(())
     }
@@ -1094,7 +1140,10 @@ impl Directive for OverrideInheritedDirective {
         Box::new(
             config
                 .override_inherited_requests()
-                .map(|(superclass, method)| quote! { #superclass, #method }),
+                .map(|(superclass, method)| {
+                    let superclass = superclass.written();
+                    quote! { #superclass, #method }
+                }),
         )
     }
 }
@@ -1113,19 +1162,17 @@ impl Directive for CallbackDirective {
         ident_span: &Span,
     ) -> ParseResult<()> {
         let function: syn::LitStr = args.parse()?;
+        let spelling = DirectiveSpelling::parse(&function)?;
         let request = CallbackRequest::parse(args, *ident_span)?;
-        config
-            .callbacks
-            .push(function.value(), request)
-            .map_err(|_| {
-                syn::Error::new(
-                    function.span(),
-                    format!(
-                        "callback!({:?}) is written twice, saying different things",
-                        function.value()
-                    ),
-                )
-            })
+        config.callbacks.push(spelling, request).map_err(|_| {
+            syn::Error::new(
+                function.span(),
+                format!(
+                    "callback!({:?}) is written twice, saying different things",
+                    function.value()
+                ),
+            )
+        })
     }
 
     #[cfg(feature = "reproduction_case")]
@@ -1134,6 +1181,7 @@ impl Directive for CallbackDirective {
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
         Box::new(config.callbacks.iter().map(|(function, request)| {
+            let function = function.written();
             let rest = request.to_tokens();
             quote! {
                 #function #rest
@@ -1144,7 +1192,13 @@ impl Directive for CallbackDirective {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_extern_cpp_type_name, get_directives, EnumStyle};
+    use super::{check_extern_cpp_type_name, get_directives, DirectiveSpelling, EnumStyle};
+
+    /// `name` as a directive gives it, checked as `directive!` checks it.
+    fn check_name(directive: &str, name: &str) -> Result<(), String> {
+        let spelling = DirectiveSpelling::new(name.to_string()).expect("a spelling the rule takes");
+        check_extern_cpp_type_name(directive, &spelling)
+    }
 
     /// The dictionary the weekly fuzz job runs with. Its header promises it
     /// lists every directive, and a directive missing from it costs the
@@ -1215,7 +1269,7 @@ mod tests {
             "a\u{b7}b",
             "type",
         ] {
-            assert_eq!(check_extern_cpp_type_name("extern_cpp_type", name), Ok(()));
+            assert_eq!(check_name("extern_cpp_type", name), Ok(()));
         }
     }
 
@@ -1226,12 +1280,12 @@ mod tests {
             "std::set<Item, std::less<Item>>",
             "ns::Pair<A*, const B>",
         ] {
-            assert_eq!(check_extern_cpp_type_name("extern_cpp_type", name), Ok(()));
+            assert_eq!(check_name("extern_cpp_type", name), Ok(()));
         }
-        let err = check_extern_cpp_type_name("extern_cpp_type", "Interval<int>;").unwrap_err();
+        let err = check_name("extern_cpp_type", "Interval<int>;").expect_err("a `;`");
         assert!(err.ends_with("';' has no place in one"), "{err}");
         assert_eq!(
-            check_extern_cpp_type_name("extern_cpp_opaque_type", "Interval<int>"),
+            check_name("extern_cpp_opaque_type", "Interval<int>"),
             Ok(())
         );
     }
@@ -1264,7 +1318,7 @@ mod tests {
     #[test]
     fn extern_cpp_type_refuses_other_spellings() {
         for name in ["", "ns::", "unsigned int", "A*", "9a", "a\u{b2}"] {
-            let err = check_extern_cpp_type_name("extern_cpp_opaque_type", name).unwrap_err();
+            let err = check_name("extern_cpp_opaque_type", name).expect_err(name);
             assert!(
                 err.starts_with(&format!(
                     "extern_cpp_opaque_type!(\"{name}\") is not a name extern_cpp_opaque_type! can take"

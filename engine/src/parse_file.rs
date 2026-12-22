@@ -15,7 +15,7 @@ use crate::{
 };
 use crate::{proc_macro_span_to_miette_span, CodegenOptions, CppCodegenOptions, LocatedSynError};
 use autocxx_parser::directive_names::SUBCLASS;
-use autocxx_parser::{AllowlistEntry, RustPath, Subclass, SubclassAttrs};
+use autocxx_parser::{AllowlistEntry, DirectiveSpelling, RustPath, Subclass, SubclassAttrs};
 use indexmap::map::IndexMap as HashMap;
 use miette::{Diagnostic, SourceSpan};
 use proc_macro2::Ident;
@@ -297,7 +297,7 @@ fn parse_file_contents(
                     engine
                         .config_mut()
                         .allowlist
-                        .push(AllowlistEntry::Item(cpp))
+                        .push(AllowlistEntry::Item(DirectiveSpelling::discovered(cpp)))
                         .map_err(|_| ParseError::ConflictingAllowlist)?;
                 }
             }
