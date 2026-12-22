@@ -911,9 +911,9 @@ fn test_using_enum_of_an_empty_unnamed_or_alias_template_enumeration() {
 }
 
 /// Each public using-declaration in a class which brings nothing into it
-/// leaves a note: inherited constructors, an overload set, a data member, a
-/// member type, a static member and an overloaded operator. A single member
-/// function is still imported.
+/// leaves a note: an overload set, a data member, a member type, a static
+/// member and an overloaded operator. A single member function is still
+/// imported, and so are the inherited constructors.
 #[test]
 fn test_using_declarations_which_bring_in_nothing_leave_notes() {
     let hdr = indoc! {"
@@ -948,12 +948,11 @@ fn test_using_declarations_which_bring_in_nothing_leave_notes() {
         hdr,
         quote! {
             assert_eq!(ffi::cu_Derived::new().within_unique_ptr().get(), 1);
+            assert_eq!(ffi::cu_Derived::new1(7).within_unique_ptr().get(), 7);
         },
         directives_from_lists(&["cu_Derived"], &[], None),
         None,
         Some(make_checks(vec![make_string_finder(vec![
-            "fn cu_Base (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "This class inherits cu_Base's constructors through a using-declaration".to_string(),
             "fn over (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "brings in cu_Base's member functions of this name, and cu_Base declares more than one"
                 .to_string(),

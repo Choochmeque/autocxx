@@ -924,3 +924,38 @@ fn test_generate_through_using_directives_of_a_namespace_or_a_qualified_typedef_
         );
     }
 }
+
+/// A using-declaration may name the base through an alias, for a member as
+/// for the constructors, and brings in what naming the base itself does.
+#[test]
+fn test_using_declaration_naming_the_base_through_an_alias() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace ua_n {
+            struct B {
+                uint32_t get() const { return 3; }
+            };
+        }
+        class ua_D : private ua_n::B {
+            using Base = ua_n::B;
+            typedef ua_n::B Other;
+        public:
+            using Base::get;
+        };
+        class ua_E : private ua_n::B {
+            typedef ua_n::B Other;
+        public:
+            using Other::get;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::ua_D::new().within_unique_ptr().get(), 3);
+            assert_eq!(ffi::ua_E::new().within_unique_ptr().get(), 3);
+        },
+        &["ua_D", "ua_E"],
+        &[],
+    );
+}

@@ -1,0 +1,31 @@
+Subject: Spell the base a using-declaration names through an alias as the class
+
+`using Base::f;` and `using Base::Base;` may name the base through an alias,
+as in `struct D : B { using Base = B; using Base::Base; };`. Patch 21 spelled
+the type its `CXCursor_TypeRef` names, which for an alias is the alias:
+`D::Base`, a name no consumer finds among the class's bases. The spelling is
+now the canonical type's, which is the class the alias names. A base named
+directly is spelled as before.
+
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -133,7 +133,8 @@ impl UsingDeclaration {
+     /// a proper subset of the declarations the using-declaration actually
+     /// introduces. Only a `CXCursor_TypeRef` written before the name counts:
+     /// the name of a conversion function, `operator T`, holds one of its own
+-    /// for `T`.
++    /// for `T`. A base named through an alias is spelled as the class the
++    /// alias names.
+     fn from_cursor(cursor: &clang::Cursor) -> Self {
+         let name_offset = cursor.location().location().3;
+         let mut source_scope = None;
+@@ -141,7 +142,8 @@ impl UsingDeclaration {
+             if child.kind() == clang_sys::CXCursor_TypeRef &&
+                 child.location().location().3 < name_offset
+             {
+-                source_scope = Some(child.cur_type().qualified_spelling());
++                source_scope =
++                    Some(child.cur_type().canonical_type().qualified_spelling());
+             }
+             clang_sys::CXChildVisit_Continue
+         });

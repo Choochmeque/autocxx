@@ -1380,11 +1380,51 @@ naming a class which took `foo` by `using Base::foo;` itself, is followed to
 `Base`, unless a class on the way declares a `foo` of its own beside it.
 
 A public using-declaration which binds nothing on the class leaves a note in its
-place, a method named after what it names: one inheriting constructors
-(`using Base::Base;`), one naming a member function the base overloads or a
-static member, a data member, a member type or a member function template. The
-class gets only its own constructors, the ones it declares and the ones C++
-gives it implicitly.
+place, a method named after what it names: one naming a member function the
+base overloads or a static member, a data member, a member type or a member
+function template.
+
+`using Base::Base;` gives the class the constructors it inherits, as C++ does:
+each public constructor of `Base` taking arguments other than its copy and move
+constructors, numbered after the class's own, whatever the access of the
+using-declaration itself; `autocxx` inherits none taking no arguments. A class
+inherits what its base inherited in turn, and the base may be named through an
+alias.
+
+```cpp
+struct Base {
+    Base();
+    explicit Base(uint32_t a);
+};
+struct Derived : public Base {
+    using Base::Base;
+};
+```
+
+```rust,ignore
+let d = ffi::Derived::new().within_unique_ptr(); // the implicit Derived()
+let e = ffi::Derived::new1(7).within_unique_ptr(); // Base(uint32_t)
+```
+
+An inherited constructor takes every argument, a defaulted one included, and is
+called by constructing the class with them. So `autocxx` leaves one out where
+that construction might pick something else: where the class declares a
+constructor, of any access, which accepts as many arguments; where another
+using-declaration in the class inherits one which does, deleted or inaccessible
+ones and those its base inherited in turn included; where either of those is a
+constructor template; and where its one parameter names the class or one of its
+bases, directly or through a typedef. This is stricter than C++, which may still
+pick the inherited one by its parameter types.
+
+C++ initializes the rest of the class as its implicit default constructor
+would. `autocxx` inherits nothing where it cannot establish that this works: a
+const or lvalue reference member without a default member initializer, an
+rvalue reference member, a member or other base it does not know to be
+default-constructible, or a virtual base anywhere among the class's bases. Nor does it inherit from a base the class has
+more than once, or from a class template instantiation, whose constructors it
+does not bind. A public using-declaration which brings in none leaves a note
+saying why. An abstract class gets none, as it gets none of its own, while a
+`subclass!` of it gets each.
 
 A class whose base is an instantiation of a class template, such as
 `class B : public S<A>`, binds its own members and any constructor it writes

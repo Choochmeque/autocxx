@@ -79423,12 +79423,11 @@ fn test_using_declaration_reexports_a_virtual_method() {
 }
 
 /// `using Base::Base;` inherits constructors rather than importing a member,
-/// and clang names such a declaration after the *derived* class. Inheriting
-/// constructors is a feature of its own and autocxx does not offer it; what
-/// this pins is that the declaration is recognised and passed over rather than
-/// mistaken for a member called `fx_Derived`.
+/// and clang names such a declaration after the *derived* class. The class
+/// gets the base's constructor taking a `uint32_t` and keeps its own default
+/// constructor.
 #[test]
-fn test_inheriting_constructor_declaration_is_passed_over() {
+fn test_inheriting_constructor_declaration_binds_the_constructors() {
     let hdr = indoc! {"
         #include <cstdint>
         class fx_Base {
@@ -79448,6 +79447,8 @@ fn test_inheriting_constructor_declaration_is_passed_over() {
     let rs = quote! {
         let d = ffi::fx_Derived::new().within_unique_ptr();
         assert_eq!(d.get(), 1);
+        let v = ffi::fx_Derived::new1(7).within_unique_ptr();
+        assert_eq!(v.get(), 7);
     };
     run_test("", hdr, rs, &["fx_Derived"], &[]);
 }
