@@ -67,7 +67,7 @@ use crate::conversion::api::MapContainer;
 use crate::conversion::std_containers::StdContainer;
 use crate::conversion::std_kinds::{StdFunctor, StdKind};
 use crate::conversion::type_helpers::unwrap_written_arguments_differ;
-use crate::known_types::{known_types, CxxGenericType, TypeDatabase};
+use crate::known_types::{known_types, TypeDatabase};
 use crate::types::QualifiedName;
 use syn::parse_quote;
 use syn::{
@@ -665,10 +665,9 @@ fn mentions(ty: &Type, marker: &str) -> bool {
 
 /// Whether the arguments of `typ` are uses of their own: those of anything
 /// outside the bindgen mod - another marker bindgen wraps a type in, or the
-/// `Option` round a function pointer - and the payload of a `std::unique_ptr`,
-/// `std::shared_ptr` or `std::vector`, which cxx names as a type of its own.
-/// Another class template's arguments are named by writing them out as
-/// bindgen wrote them.
+/// `Option` round a function pointer - and those of a standard template whose
+/// [`StdKind::policy`] says so. Another class template's arguments are named
+/// by writing them out as bindgen wrote them.
 fn holds_a_use(typ: &TypePath) -> bool {
     let in_the_bindgen_mod = typ
         .path
@@ -676,10 +675,8 @@ fn holds_a_use(typ: &TypePath) -> bool {
         .first()
         .is_some_and(|segment| segment.ident == "root");
     !in_the_bindgen_mod
-        || matches!(
-            known_types().cxx_generic_behavior(&QualifiedName::from_type_path(typ)),
-            CxxGenericType::CppUniquePtr | CxxGenericType::CppSharedPtr | CxxGenericType::CppVector
-        )
+        || StdKind::of(&QualifiedName::from_type_path(typ))
+            .is_some_and(|kind| kind.policy().arguments_are_uses)
 }
 
 /// Whether the marker `written`, `arguments` instantiates a template

@@ -256,6 +256,26 @@ impl StdKind {
             },
         }
     }
+
+    /// How autocxx treats an instantiation of this kind.
+    #[must_use]
+    pub const fn policy(self) -> StdPolicy {
+        StdPolicy {
+            arguments_are_uses: matches!(
+                self,
+                Self::UniquePtr | Self::SharedPtr | Self::WeakPtr | Self::Vector
+            ),
+        }
+    }
+}
+
+/// How autocxx treats the instantiations of one [`StdKind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StdPolicy {
+    /// Whether each template argument is a type of its own, which cxx names in
+    /// the bridge, rather than text written out in the instantiation's C++
+    /// name: true of the templates cxx has a type for.
+    pub arguments_are_uses: bool,
 }
 
 /// `spelling` with every inline namespace after a `std::` removed.
@@ -453,5 +473,20 @@ mod tests {
         let stand_in = QualifiedName::new_from_cpp_name("cxx::WeakPtr");
         assert_eq!(StdKind::of(&stand_in), None);
         assert_eq!(StdKind::of_cpp_name(&stand_in), Some(StdKind::WeakPtr));
+    }
+
+    #[test]
+    fn arguments_are_uses_where_cxx_has_the_template() {
+        use crate::known_types::{known_types, CxxGenericType};
+        for kind in ALL {
+            let cxx_has_it = matches!(
+                known_types()
+                    .cxx_generic_behavior(&QualifiedName::new_from_cpp_name(kind.cpp_name())),
+                CxxGenericType::CppUniquePtr
+                    | CxxGenericType::CppSharedPtr
+                    | CxxGenericType::CppVector
+            );
+            assert_eq!(kind.policy().arguments_are_uses, cxx_has_it, "{kind:?}");
+        }
     }
 }
