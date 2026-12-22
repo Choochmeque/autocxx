@@ -58475,6 +58475,41 @@ fn test_global_type_named_like_known_type_beside_it_is_generated() {
     );
 }
 
+/// A global type named like an element type cxx supports `std::vector` of
+/// itself has vectors of its own beside cxx's.
+#[test]
+fn test_vectors_of_global_types_named_like_cxx_vector_elements() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #include <vector>
+        struct string {
+            uint32_t len;
+        };
+        inline std::vector<string> make_strings() { return {string{3}, string{5}}; }
+        inline std::vector<std::string> make_texts() { return {\"ab\", \"cde\", \"f\"}; }
+        inline std::vector<uint8_t> make_bytes() { return {9, 10}; }
+    "};
+    let rs = quote! {
+        let strings = ffi::make_strings();
+        assert_eq!(strings.len(), 2);
+        assert_eq!(strings.get(1).map(|s| s.len), Some(5));
+        let texts = ffi::make_texts();
+        assert_eq!(texts.len(), 3);
+        assert_eq!(texts.get(1).map(|t| t.as_bytes()), Some(&b"cde"[..]));
+        let bytes = ffi::make_bytes();
+        assert_eq!(bytes.len(), 2);
+        assert_eq!(bytes.get(1).copied(), Some(10));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["make_strings", "make_texts", "make_bytes"],
+        &["string"],
+    );
+}
+
 /// The other side of that rule: a global type whose name matches an entry in
 /// autocxx's type database which bindgen substitutes nothing for is the user's
 /// own type and binds like any other.
