@@ -645,6 +645,11 @@ impl<'a> ParseBindgen<'a> {
                 Ok(())
             }
             Item::Mod(itm) => {
+                // The prelude's stand-ins and the inner types they declare are
+                // autocxx's own: nothing in their namespace is the user's.
+                if ns.is_empty() && itm.ident == crate::known_types::PRELUDE_NAMESPACE {
+                    return Ok(());
+                }
                 if let Some((_, items)) = &itm.content {
                     let new_ns = ns.push(itm.ident.to_string());
                     self.parse_mod_items(Some(items), &new_ns);
