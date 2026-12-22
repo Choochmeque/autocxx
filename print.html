@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5bb3e2ff.js";
+            window.path_to_searchindex_js = "searchindex-161c3a89.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -326,6 +326,12 @@ many methods as possible. For those methods where it can’t generate bindings, 
 generate some placeholder function or struct with documentation explaining what went wrong:</p>
 <p><img src="vscode2.png" alt="VSCode showing an error for an API where autocxx couldn’t generate bindings"></p>
 <p><em>This</em> is why it’s crucial to use an IDE with <code>autocxx</code>.</p>
+<p>A few kinds of declaration never reach <code>autocxx</code> at all, because <code>bindgen</code> skips them while it
+reads the header and says nothing: function-like macros and macros whose value is not a
+constant, friend functions defined only inside their class, functions with hidden visibility
+and anything in an anonymous namespace that a directive names. Under <code>generate_all!</code> these leave
+no placeholder; a <code>generate!</code> naming one fails, and its error lists these kinds. To reach one
+from Rust, declare a function with external linkage in a named namespace which uses it.</p>
 <h2 id="how-can-i-see-what-bindings-autocxx-has-generated"><a class="header" href="#how-can-i-see-what-bindings-autocxx-has-generated">How can I see what bindings <code>autocxx</code> has generated?</a></h2>
 <p>Options:</p>
 <ul>
@@ -1288,8 +1294,8 @@ instead, as every <code>concrete!</code> did before: the C++ typedef is that tex
 signature gets the type only where it spells it the same way. That is a class
 nested in an instantiation, such as <code>Outer&lt;int&gt;::Inner</code>; an instantiation with
 a non-type or template template argument or a parameter pack; one with an
-argument the headers only declare, or declare inside a class, a function or an
-unnamed namespace; one with an argument of a kind autocxx does not tell from
+argument the headers only declare, or declare inside a class or a function;
+one with an argument of a kind autocxx does not tell from
 others, such as a reference, a function type, <code>wchar_t</code>, <code>long double</code> or
 anything <code>volatile</code>; and a type autocxx binds as a <code>cxx</code> type, such as
 <code>std::vector&lt;int&gt;</code>, or through a <a href="#your-own-smart-pointers"><code>smart_pointer!</code></a>
@@ -1837,12 +1843,107 @@ the access of a protected one, so its call is made on the object itself - there
 being no cast to a private base to make. A chain of them, <code>using Mid::foo;</code>
 naming a class which took <code>foo</code> by <code>using Base::foo;</code> itself, is followed to
 <code>Base</code>, unless a class on the way declares a <code>foo</code> of its own beside it.</p>
+<p>Where <code>Base</code> declares several members named <code>foo</code>, each is bound on the class
+in its own right, numbered like the class’s own overloads, so no call is left
+to overload resolution; a form leaving out defaulted arguments calls by name
+only where no other member could take that call. Over a public base reached
+once, each is called through
+a pointer to member typed with its exact signature and taken on the class
+itself, which reaches the protected members the declaration makes public. Over
+a private or protected base the member is called by name, so it is bound only
+where no other declaration of <code>foo</code> in <code>Base</code> accepts its number of arguments
+and no member function template of that name exists. Beside a <code>foo</code> the class
+declares itself, a member of <code>Base</code> is bound only where it is public and no
+own <code>foo</code> may hide it. What is left out is listed, with why, in one note on the
+class, a member function template of the name included.</p>
+<p>A static member function the declaration brings in is bound as one of the
+class’s own, <code>Derived::make(args)</code>, and the generated C++ calls it on the class
+too. A static member needs no conversion to <code>Base</code>, so this works over a private
+base and for one <code>Base</code> keeps protected. It is called by name where lookup in
+the class finds it alone, and through a pointer typed with its declaration
+where it is one of several members named <code>make</code>, static or not, beside the
+class’s own <code>make</code> or a member function template of the name. One an own
+<code>make</code> may hide is left out with a note. A form leaving out defaulted arguments
+calls it by name on the class where lookup there finds only <code>Base</code>’s members of
+the name and no other of them takes that call.</p>
+<p>A public using-declaration of a member type, <code>using Base::value_type;</code>, makes
+the type a member of the class, and <code>autocxx</code> re-exports it under the name it
+gives the class’s own member types:</p>
+<pre><code class="language-rust ignore">let v: ffi::Derived_value_type = 4; // the same type as ffi::Base_value_type</code></pre>
+<p>This works for a typedef, a nested class and an enumeration <code>Base</code> declares,
+through a chain of using-declarations and for a class in a namespace or nested
+in another. The member type is generated wherever the class is, whether or not
+<code>Base</code> is. One <code>Base</code> only inherits is not re-exported, and a note says so.</p>
+<p>One <code>Base</code> keeps protected or private, or declares in a class which is, is
+public in the class all the same, and C++ code outside can name it only as
+<code>Derived::value_type</code>. <code>autocxx</code> generates it as the class’s own member type,
+<code>ffi::Derived_value_type</code>, and never under <code>Base</code>’s name. What is declared in a
+nested class goes with it, and the class’s methods take and return it. Where
+several classes make one such type public, the first one declared owns it and
+the others re-export it. A class <code>Base</code> keeps protected and names only through
+an alias the class makes public is generated under the alias’s name. An alias
+written with a type code outside still cannot name, such as a <code>const</code> alias of
+such a class, is left out with a note.</p>
+<p>A public using-declaration of a public or protected data member makes it a
+public member of the class. A static one gets the associated constant
+or the accessors it gets on its own class, as members of the class:
+<code>Derived::count()</code> and <code>Derived::set_count()</code> read and write <code>Derived::count</code>.
+One which is not static and not public in <code>Base</code> gets the accessors a public
+member of a non-POD class gets, which read and write it on the class, on a POD
+class too. (A public one is reached through the accessors of <code>Base</code>.) This works through a chain of
+using-declarations and over a private base. A using-declaration in a protected
+or private section binds nothing, as the class’s own members there get no
+accessors either.</p>
+<p>An enumerator a public using-declaration names, <code>using Base::Red;</code>, is an
+associated constant of the class, typed by its enumeration, and so is each
+enumerator of the enumeration a public C++20 <code>using enum Colour;</code> names:</p>
+<pre><code class="language-rust ignore">let c: ffi::Base_Colour = ffi::Derived::Red;</code></pre>
+<p>The enumeration is generated with the class. <code>using enum</code> finds it as C++ does,
+in the class and its bases and then in the enclosing namespaces, through their
+inline and unnamed namespaces, using-declarations and using-directives. One <code>Base</code> keeps
+protected binds too: Rust code uses the constant without naming its type, as
+C++ code outside the class does. An enumerator of an unnamed enumeration is
+bound only as the constant <code>generate!("Base_Red")</code> asks for, and a <code>using enum</code>
+naming its enumeration through a template specialization binds nothing; each
+leaves a note.</p>
 <p>A public using-declaration which binds nothing on the class leaves a note in its
-place, a method named after what it names: one inheriting constructors
-(<code>using Base::Base;</code>), one naming a member function the base overloads or a
-static member, a data member, a member type or a member function template. The
-class gets only its own constructors, the ones it declares and the ones C++
-gives it implicitly.</p>
+place, a method named after what it names: one naming a member function
+template or a bitfield, say. One naming a member of a class template’s
+instantiation is described with <a href="#instantiation-bases-and-using-declarations">instantiation bases</a>.</p>
+<p><code>using Base::Base;</code> gives the class the constructors it inherits, as C++ does:
+each public constructor of <code>Base</code> taking arguments other than its copy and move
+constructors, numbered after the class’s own, whatever the access of the
+using-declaration itself; <code>autocxx</code> inherits none taking no arguments. A class
+inherits what its base inherited in turn, and the base may be named through an
+alias.</p>
+<pre><code class="language-cpp">struct Base {
+    Base();
+    explicit Base(uint32_t a);
+};
+struct Derived : public Base {
+    using Base::Base;
+};
+</code></pre>
+<pre><code class="language-rust ignore">let d = ffi::Derived::new().within_unique_ptr(); // the implicit Derived()
+let e = ffi::Derived::new1(7).within_unique_ptr(); // Base(uint32_t)</code></pre>
+<p>An inherited constructor takes every argument, a defaulted one included, and is
+called by constructing the class with them. So <code>autocxx</code> leaves one out where
+that construction might pick something else: where the class declares a
+constructor, of any access, which accepts as many arguments; where another
+using-declaration in the class inherits one which does, deleted or inaccessible
+ones and those its base inherited in turn included; where either of those is a
+constructor template; and where its one parameter names the class or one of its
+bases, directly or through a typedef. This is stricter than C++, which may still
+pick the inherited one by its parameter types.</p>
+<p>C++ initializes the rest of the class as its implicit default constructor
+would. <code>autocxx</code> inherits nothing where it cannot establish that this works: a
+const or lvalue reference member without a default member initializer, an
+rvalue reference member, a member or other base it does not know to be
+default-constructible, or a virtual base anywhere among the class’s bases. Nor does it inherit from a base the class has
+more than once, or from a class template instantiation, whose constructors it
+does not bind. A public using-declaration which brings in none leaves a note
+saying why. An abstract class gets none, as it gets none of its own, while a
+<code>subclass!</code> of it gets each.</p>
 <p>A class whose base is an instantiation of a class template, such as
 <code>class B : public S&lt;A&gt;</code>, binds its own members and any constructor it writes
 out in the C++ source. What it inherits from <code>S&lt;A&gt;</code> is bound only once an
@@ -1893,6 +1994,27 @@ understanding the base. The generated type’s documentation says so and names
 the base where it can. Write the constructor out (<code>B() {}</code>) or make one through
 a C++ factory function. Reach an inherited member through a C++ function which
 takes the class.</p>
+<h3 id="instantiation-bases-and-using-declarations"><a class="header" href="#instantiation-bases-and-using-declarations">Instantiation bases and using-declarations</a></h3>
+<p>With the directive, a using-declaration in <code>B</code> naming the instantiation, as
+<code>using S&lt;A&gt;::f;</code>, <code>using S::f;</code> through the injected class name or
+<code>using SA::f;</code> through a typedef, changes nothing where it is public: <code>B</code> gets
+<code>f</code> as it inherits it. One in a protected or private section gives <code>f</code> that access on
+<code>B</code>, so <code>B</code> gets a note in its place, and a using-declaration of <code>f</code> naming
+another base hides it. As in C++ lookup the class nearest <code>B</code> which declares
+<code>f</code> decides, so a public using-declaration in <code>B</code> makes callable what a base
+of <code>B</code> narrowed or hid.</p>
+<p>Whatever else such a declaration names gets a note on <code>B</code> which spells the
+instantiation as the header writes it and says why nothing is bound: a data
+member, a member type, an enumerator or a member <code>S</code> keeps protected, a member
+of an instantiation no <code>instantiable!</code> directive names and one reached over a
+private or a virtual base. <code>using S&lt;A&gt;::S;</code> inherits no constructor, and says so.</p>
+<p>The using-declarations a class template writes itself bind nothing on its
+instantiations, whether they name a parameter, as <code>using T::f;</code> in
+<code>template &lt;class T&gt; struct D : T</code>, a class, as <code>using Base::f;</code>, or an
+instantiation which depends on a parameter, as <code>using S&lt;T&gt;::f;</code>. bindgen
+reports nothing of what one names once the template is instantiated. Each
+instantiation an <code>instantiable!</code> directive names gets a note for each of them,
+a using-enum-declaration and inherited constructors included.</p>
 <h2 id="abstract-types"><a class="header" href="#abstract-types">Abstract types</a></h2>
 <p><code>autocxx</code> does not allow instantiation of abstract types<sup class="footnote-reference" id="fr-abstract-1"><a href="#footnote-abstract">3</a></sup> (aka types with pure virtual methods).</p>
 <p>An abstract type also needs a virtual destructor before <code>autocxx</code> offers Rust a
@@ -4104,42 +4226,93 @@ fn main() {
     assert_eq!(ffi::loop_::spin(2), 4);
 }
 </code></pre>
-<p>A name a <code>using</code> brings into a namespace from elsewhere has nothing generated
-under it: <code>using a::T;</code> in <code>namespace b</code>, <code>using namespace a;</code> there or
-<code>using enum a::E;</code>. Name the item where it is declared instead, as
-<code>generate!("a::T")</code>. A directive naming <code>b::T</code> fails with an error which says
-which item that is, or which enumeration an enumerator comes from.</p>
+<p>A name a <code>using</code> brings into a namespace from elsewhere can be named there
+too. Given <code>using a::T;</code> in <code>namespace b</code>, or <code>using namespace a;</code> there,
+<code>generate!("b::T")</code> generates <code>a::T</code> and re-exports it as <code>ffi::b::T</code>. What
+is found is what C++ finds for <code>b::T</code>: a name <code>b</code> declares itself comes
+first, and a using-directive is followed on through the directives of the
+namespace it nominates. Functions found in several namespaces are one
+overload set, numbered as overloads are. A type found in two namespaces is
+one C++ does not let <code>b::T</code> name, and the directive fails with an error
+naming both. An enumerator <code>using enum a::E;</code> brings in is a constant of the
+enumeration’s type, <code>ffi::b::One</code>, equal to <code>ffi::a::E::One</code>. Where nothing
+could be generated for what the name finds, the error says which item that
+is.</p>
 <h2 id="anonymous-namespaces"><a class="header" href="#anonymous-namespaces">Anonymous namespaces</a></h2>
-<p>autocxx does not bind a type declared in an anonymous namespace, whether that
-namespace is at the top level, inside a named namespace or inside another
-anonymous one, nor a type in a named namespace inside an anonymous one. Nor
-does it bind anything which names such a type: a function, a method or a data
-member’s accessor which takes or returns one by value, by reference or through
-a pointer. A template argument naming one counts too, at any depth, in the
-standard library’s templates such as <code>std::vector&lt;A&gt;</code>, <code>std::map&lt;int, A&gt;</code> or
-<code>std::function&lt;int(const A&amp;)&gt;</code> and in the header’s own such as <code>Wrap&lt;A*&gt;</code>.</p>
-<p>Each of those appears in the bindings as an item whose documentation names
-the type that stopped it. The rest of the header binds as usual, so a class
-holding one, deriving from one or with a method taking one keeps its other
-members. A <code>generate!</code> naming such a function fails with the same reason, as
-does a <code>generate_pod!</code> for a struct holding such a type. A <code>generate!</code> naming
-the type itself reports that nothing was generated.</p>
-<p>A typedef in an anonymous namespace to a type autocxx binds works like any
-other typedef, a template argument included. Functions and variables in an
-anonymous namespace are not bound either: bindgen puts them in a module named
-after an internal id, <code>_bindgen_mod_id_&lt;n&gt;</code>, which changes as the header does
-and which no directive can name.</p>
-<p>To use such a type from Rust, move it into a named namespace. Where the header
-cannot change, write a wrapper in C++ which takes and returns only types
-autocxx binds:</p>
-<pre><code class="language-cpp">namespace {
+<p>What an anonymous namespace declares is named in Rust as C++ names it, by the
+enclosing scope: a struct <code>Reading</code> declared in a <code>namespace {}</code> inside
+<code>namespace sensors</code> is <code>ffi::sensors::Reading</code>, and a directive names it
+<code>sensors::Reading</code>. Types, functions, methods, constants, variables C++ cannot
+assign and anything naming such a type bind as they would anywhere else,
+template arguments, function pointers and callbacks included. Each C++ file
+has a copy of what an anonymous namespace declares, and the bindings reach the
+copy in the file autocxx generates, which includes the header.</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">
+namespace sensors {
+namespace {
 struct Reading { int celsius; };
-inline Reading sample() { return Reading{21}; }
+constexpr int OFFSET = 2;
+inline int adjusted(const Reading&amp; r) { return r.celsius + OFFSET; }
+}
 }
 
-// Bound: its signature names nothing from the anonymous namespace.
-inline int sample_celsius() { return sample().celsius; }
 </code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate_pod!("sensors::Reading")
+    generate!("sensors::adjusted")
+    generate!("sensors::OFFSET")
+}
+
+fn main() {
+    let r = ffi::sensors::Reading { celsius: 19 };
+    assert_eq!(ffi::sensors::adjusted(&amp;r), autocxx::c_int(21));
+    assert_eq!(ffi::sensors::OFFSET, 2);
+}
+</code></pre>
+<p>Where the enclosing scope declares a name an anonymous namespace inside it
+declares too, C++ finds the scope’s own by that name, and so does Rust: that
+declaration binds with a note naming the other, which is not bound, nor is
+anything naming it, a class deriving from it included. This holds whether or
+not a directive reaches the scope’s declaration, and a class of the scope
+hides a function or variable of the anonymous namespace as well. What a
+namespace left out this way declares is listed as not bound. At the top level
+the C++ autocxx generates writes such a name without qualification, which
+finds both, so neither binds; a constant is the exception, as it is read in
+Rust alone. A name two anonymous namespaces declare in one scope, one of them
+through an inline namespace or nested in the other, binds from neither. Each
+declaration left out has a note which says why.</p>
+<p>A class or enum whose name a function, variable or enumerator of its scope
+hides, <code>struct B</code> beside <code>enum E { B }</code>, binds and is written in the generated
+C++ as <code>struct B</code>. So does a member class hidden by a data member, member
+function or enumerator of its class, written <code>struct Outer::Node</code>, and a class
+beside a using-declaration which brings in only a function. As a template
+argument such a class is not bound, with a note: C++ would have to spell the
+specialization <code>std::map&lt;int, struct B&gt;</code>.</p>
+<p>These stay unbound, each with a note:</p>
+<ul>
+<li>a Rust closure for a <code>std::function</code> whose signature names such a type, and
+a Rust subclass’s override of a virtual method which does. C++ calls either
+through a function naming the type, which has internal linkage and so has to
+be defined in each C++ file which calls it, while the Rust side’s is defined
+in the one cxx generates;</li>
+<li>a <code>subclass!</code> of a class declared in an anonymous namespace, as the C++
+subclass autocxx generates is one class shared by the C++ files of the
+bindings, and each has a superclass of its own;</li>
+<li>a variable C++ may assign, as Rust could reach only the generated file’s
+copy. See <a href="#variables-and-constants">variables</a>.</li>
+</ul>
+<p>An <code>extern_cpp_type!</code> naming a type a header of the block declares in an
+anonymous namespace, or a specialization of such a template or with such an
+argument, is an error: each C++ file has a type of its own by that name, so
+the type the other block binds is not this one. Where the enclosing scope
+declares a type of that name itself, that type is the one imported.</p>
 <h2 id="nested-types"><a class="header" href="#nested-types">Nested types</a></h2>
 <p>There is support for generating bindings of nested types, with some
 restrictions. Currently the C++ type <code>A::B</code> will be given the Rust name
@@ -4171,6 +4344,10 @@ fn main() {
     let _turducken = ffi::Turkey_Duck_Hen::new().within_box();
 }
 </code></pre>
+<p>A nested class may be abstract, and may be the superclass of a Rust
+subclass. The <code>subclass!</code> directive names it as C++ does,
+<code>subclass!("A::B", MySub)</code>, and its traits are named after its Rust name:
+<code>A_B_methods</code> and <code>A_B_supers</code>.</p>
 <p>A type, typedef, <code>using</code> alias or enum declared in a class may be a template
 argument of what a function takes or returns, such as
 <code>std::reverse_iterator&lt;Mol::iterator&gt;</code>, whether or not it is generated itself.
@@ -4685,8 +4862,9 @@ fn main() {
     assert_eq!(ffi::next_id(), 2);
 }
 </code></pre>
-<p>A function in an anonymous namespace is not bound, as Rust has no path to
-name it; see <a href="#anonymous-namespaces">anonymous namespaces</a>.</p>
+<p>A function in an anonymous namespace binds by the name of the enclosing scope,
+and calls the copy in the C++ file autocxx generates; see
+<a href="#anonymous-namespaces">anonymous namespaces</a>.</p>
 <h2 id="conversion-operators"><a class="header" href="#conversion-operators">Conversion operators</a></h2>
 <p>A public conversion operator is bound as a method called <code>to_</code> and the type it
 converts to:</p>
@@ -7480,8 +7658,9 @@ own.</li>
 </ul>
 <p>A variable with internal linkage which C++ may assign, <code>static int count;</code>, is
 not bound: Rust could reach only the generated file’s copy, and an assignment
-to it would be seen by no other file. Neither is a variable in an anonymous
-namespace, which Rust has no path to name; see
+to it would be seen by no other file. A variable in an anonymous namespace has
+internal linkage, so it binds by the name of the enclosing scope where it is
+<code>const</code> and not where C++ may assign it; see
 <a href="#anonymous-namespaces">anonymous namespaces</a>.</p>
 <p>A variable of non-POD type is reached differently, because there is no
 non-POD value <code>autocxx</code> can hand Rust at all. Such a variable appears as a
@@ -7729,6 +7908,10 @@ promise the object does not change while it lives, a plain pointer would be
 read with ordinary loads and a member function called through either names the
 object without the qualifier, which C++ makes undefined. Bind a C++ function
 which performs the access itself.</p>
+<p>A public data member of such a pointer type follows the same two rules, its
+getter being a return and its setter a parameter. <code>volatile uint32_t* reg;</code>
+gets a getter returning <code>autocxx::VolatilePtr&lt;u32&gt;</code> and a setter taking one;
+<code>volatile Regs* regs;</code> gets the setter only.</p>
 <p>Inside the signature of a <code>std::function</code> or of a function pointer, a pointee
 or referent qualified <code>volatile</code> is refused, because a closure has no place for
 the handle: it would be handed the plain pointer. The one exception is a

@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5bb3e2ff.js";
+            window.path_to_searchindex_js = "searchindex-161c3a89.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -675,8 +675,9 @@ fn main() {
     assert_eq!(ffi::next_id(), 2);
 }
 </code></pre>
-<p>A function in an anonymous namespace is not bound, as Rust has no path to
-name it; see <a href="naming.html#anonymous-namespaces">anonymous namespaces</a>.</p>
+<p>A function in an anonymous namespace binds by the name of the enclosing scope,
+and calls the copy in the C++ file autocxx generates; see
+<a href="naming.html#anonymous-namespaces">anonymous namespaces</a>.</p>
 <h2 id="conversion-operators"><a class="header" href="#conversion-operators">Conversion operators</a></h2>
 <p>A public conversion operator is bound as a method called <code>to_</code> and the type it
 converts to:</p>

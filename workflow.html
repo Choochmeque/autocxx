@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5bb3e2ff.js";
+            window.path_to_searchindex_js = "searchindex-161c3a89.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -207,6 +207,12 @@ many methods as possible. For those methods where it can’t generate bindings, 
 generate some placeholder function or struct with documentation explaining what went wrong:</p>
 <p><img src="vscode2.png" alt="VSCode showing an error for an API where autocxx couldn’t generate bindings"></p>
 <p><em>This</em> is why it’s crucial to use an IDE with <code>autocxx</code>.</p>
+<p>A few kinds of declaration never reach <code>autocxx</code> at all, because <code>bindgen</code> skips them while it
+reads the header and says nothing: function-like macros and macros whose value is not a
+constant, friend functions defined only inside their class, functions with hidden visibility
+and anything in an anonymous namespace that a directive names. Under <code>generate_all!</code> these leave
+no placeholder; a <code>generate!</code> naming one fails, and its error lists these kinds. To reach one
+from Rust, declare a function with external linkage in a named namespace which uses it.</p>
 <h2 id="how-can-i-see-what-bindings-autocxx-has-generated"><a class="header" href="#how-can-i-see-what-bindings-autocxx-has-generated">How can I see what bindings <code>autocxx</code> has generated?</a></h2>
 <p>Options:</p>
 <ul>

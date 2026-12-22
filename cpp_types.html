@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5bb3e2ff.js";
+            window.path_to_searchindex_js = "searchindex-161c3a89.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -864,8 +864,8 @@ instead, as every <code>concrete!</code> did before: the C++ typedef is that tex
 signature gets the type only where it spells it the same way. That is a class
 nested in an instantiation, such as <code>Outer&lt;int&gt;::Inner</code>; an instantiation with
 a non-type or template template argument or a parameter pack; one with an
-argument the headers only declare, or declare inside a class, a function or an
-unnamed namespace; one with an argument of a kind autocxx does not tell from
+argument the headers only declare, or declare inside a class or a function;
+one with an argument of a kind autocxx does not tell from
 others, such as a reference, a function type, <code>wchar_t</code>, <code>long double</code> or
 anything <code>volatile</code>; and a type autocxx binds as a <code>cxx</code> type, such as
 <code>std::vector&lt;int&gt;</code>, or through a <a href="#your-own-smart-pointers"><code>smart_pointer!</code></a>
@@ -1413,12 +1413,107 @@ the access of a protected one, so its call is made on the object itself - there
 being no cast to a private base to make. A chain of them, <code>using Mid::foo;</code>
 naming a class which took <code>foo</code> by <code>using Base::foo;</code> itself, is followed to
 <code>Base</code>, unless a class on the way declares a <code>foo</code> of its own beside it.</p>
+<p>Where <code>Base</code> declares several members named <code>foo</code>, each is bound on the class
+in its own right, numbered like the class’s own overloads, so no call is left
+to overload resolution; a form leaving out defaulted arguments calls by name
+only where no other member could take that call. Over a public base reached
+once, each is called through
+a pointer to member typed with its exact signature and taken on the class
+itself, which reaches the protected members the declaration makes public. Over
+a private or protected base the member is called by name, so it is bound only
+where no other declaration of <code>foo</code> in <code>Base</code> accepts its number of arguments
+and no member function template of that name exists. Beside a <code>foo</code> the class
+declares itself, a member of <code>Base</code> is bound only where it is public and no
+own <code>foo</code> may hide it. What is left out is listed, with why, in one note on the
+class, a member function template of the name included.</p>
+<p>A static member function the declaration brings in is bound as one of the
+class’s own, <code>Derived::make(args)</code>, and the generated C++ calls it on the class
+too. A static member needs no conversion to <code>Base</code>, so this works over a private
+base and for one <code>Base</code> keeps protected. It is called by name where lookup in
+the class finds it alone, and through a pointer typed with its declaration
+where it is one of several members named <code>make</code>, static or not, beside the
+class’s own <code>make</code> or a member function template of the name. One an own
+<code>make</code> may hide is left out with a note. A form leaving out defaulted arguments
+calls it by name on the class where lookup there finds only <code>Base</code>’s members of
+the name and no other of them takes that call.</p>
+<p>A public using-declaration of a member type, <code>using Base::value_type;</code>, makes
+the type a member of the class, and <code>autocxx</code> re-exports it under the name it
+gives the class’s own member types:</p>
+<pre><code class="language-rust ignore">let v: ffi::Derived_value_type = 4; // the same type as ffi::Base_value_type</code></pre>
+<p>This works for a typedef, a nested class and an enumeration <code>Base</code> declares,
+through a chain of using-declarations and for a class in a namespace or nested
+in another. The member type is generated wherever the class is, whether or not
+<code>Base</code> is. One <code>Base</code> only inherits is not re-exported, and a note says so.</p>
+<p>One <code>Base</code> keeps protected or private, or declares in a class which is, is
+public in the class all the same, and C++ code outside can name it only as
+<code>Derived::value_type</code>. <code>autocxx</code> generates it as the class’s own member type,
+<code>ffi::Derived_value_type</code>, and never under <code>Base</code>’s name. What is declared in a
+nested class goes with it, and the class’s methods take and return it. Where
+several classes make one such type public, the first one declared owns it and
+the others re-export it. A class <code>Base</code> keeps protected and names only through
+an alias the class makes public is generated under the alias’s name. An alias
+written with a type code outside still cannot name, such as a <code>const</code> alias of
+such a class, is left out with a note.</p>
+<p>A public using-declaration of a public or protected data member makes it a
+public member of the class. A static one gets the associated constant
+or the accessors it gets on its own class, as members of the class:
+<code>Derived::count()</code> and <code>Derived::set_count()</code> read and write <code>Derived::count</code>.
+One which is not static and not public in <code>Base</code> gets the accessors a public
+member of a non-POD class gets, which read and write it on the class, on a POD
+class too. (A public one is reached through the accessors of <code>Base</code>.) This works through a chain of
+using-declarations and over a private base. A using-declaration in a protected
+or private section binds nothing, as the class’s own members there get no
+accessors either.</p>
+<p>An enumerator a public using-declaration names, <code>using Base::Red;</code>, is an
+associated constant of the class, typed by its enumeration, and so is each
+enumerator of the enumeration a public C++20 <code>using enum Colour;</code> names:</p>
+<pre><code class="language-rust ignore">let c: ffi::Base_Colour = ffi::Derived::Red;</code></pre>
+<p>The enumeration is generated with the class. <code>using enum</code> finds it as C++ does,
+in the class and its bases and then in the enclosing namespaces, through their
+inline and unnamed namespaces, using-declarations and using-directives. One <code>Base</code> keeps
+protected binds too: Rust code uses the constant without naming its type, as
+C++ code outside the class does. An enumerator of an unnamed enumeration is
+bound only as the constant <code>generate!("Base_Red")</code> asks for, and a <code>using enum</code>
+naming its enumeration through a template specialization binds nothing; each
+leaves a note.</p>
 <p>A public using-declaration which binds nothing on the class leaves a note in its
-place, a method named after what it names: one inheriting constructors
-(<code>using Base::Base;</code>), one naming a member function the base overloads or a
-static member, a data member, a member type or a member function template. The
-class gets only its own constructors, the ones it declares and the ones C++
-gives it implicitly.</p>
+place, a method named after what it names: one naming a member function
+template or a bitfield, say. One naming a member of a class template’s
+instantiation is described with <a href="#instantiation-bases-and-using-declarations">instantiation bases</a>.</p>
+<p><code>using Base::Base;</code> gives the class the constructors it inherits, as C++ does:
+each public constructor of <code>Base</code> taking arguments other than its copy and move
+constructors, numbered after the class’s own, whatever the access of the
+using-declaration itself; <code>autocxx</code> inherits none taking no arguments. A class
+inherits what its base inherited in turn, and the base may be named through an
+alias.</p>
+<pre><code class="language-cpp">struct Base {
+    Base();
+    explicit Base(uint32_t a);
+};
+struct Derived : public Base {
+    using Base::Base;
+};
+</code></pre>
+<pre><code class="language-rust ignore">let d = ffi::Derived::new().within_unique_ptr(); // the implicit Derived()
+let e = ffi::Derived::new1(7).within_unique_ptr(); // Base(uint32_t)</code></pre>
+<p>An inherited constructor takes every argument, a defaulted one included, and is
+called by constructing the class with them. So <code>autocxx</code> leaves one out where
+that construction might pick something else: where the class declares a
+constructor, of any access, which accepts as many arguments; where another
+using-declaration in the class inherits one which does, deleted or inaccessible
+ones and those its base inherited in turn included; where either of those is a
+constructor template; and where its one parameter names the class or one of its
+bases, directly or through a typedef. This is stricter than C++, which may still
+pick the inherited one by its parameter types.</p>
+<p>C++ initializes the rest of the class as its implicit default constructor
+would. <code>autocxx</code> inherits nothing where it cannot establish that this works: a
+const or lvalue reference member without a default member initializer, an
+rvalue reference member, a member or other base it does not know to be
+default-constructible, or a virtual base anywhere among the class’s bases. Nor does it inherit from a base the class has
+more than once, or from a class template instantiation, whose constructors it
+does not bind. A public using-declaration which brings in none leaves a note
+saying why. An abstract class gets none, as it gets none of its own, while a
+<code>subclass!</code> of it gets each.</p>
 <p>A class whose base is an instantiation of a class template, such as
 <code>class B : public S&lt;A&gt;</code>, binds its own members and any constructor it writes
 out in the C++ source. What it inherits from <code>S&lt;A&gt;</code> is bound only once an
@@ -1469,6 +1564,27 @@ understanding the base. The generated type’s documentation says so and names
 the base where it can. Write the constructor out (<code>B() {}</code>) or make one through
 a C++ factory function. Reach an inherited member through a C++ function which
 takes the class.</p>
+<h3 id="instantiation-bases-and-using-declarations"><a class="header" href="#instantiation-bases-and-using-declarations">Instantiation bases and using-declarations</a></h3>
+<p>With the directive, a using-declaration in <code>B</code> naming the instantiation, as
+<code>using S&lt;A&gt;::f;</code>, <code>using S::f;</code> through the injected class name or
+<code>using SA::f;</code> through a typedef, changes nothing where it is public: <code>B</code> gets
+<code>f</code> as it inherits it. One in a protected or private section gives <code>f</code> that access on
+<code>B</code>, so <code>B</code> gets a note in its place, and a using-declaration of <code>f</code> naming
+another base hides it. As in C++ lookup the class nearest <code>B</code> which declares
+<code>f</code> decides, so a public using-declaration in <code>B</code> makes callable what a base
+of <code>B</code> narrowed or hid.</p>
+<p>Whatever else such a declaration names gets a note on <code>B</code> which spells the
+instantiation as the header writes it and says why nothing is bound: a data
+member, a member type, an enumerator or a member <code>S</code> keeps protected, a member
+of an instantiation no <code>instantiable!</code> directive names and one reached over a
+private or a virtual base. <code>using S&lt;A&gt;::S;</code> inherits no constructor, and says so.</p>
+<p>The using-declarations a class template writes itself bind nothing on its
+instantiations, whether they name a parameter, as <code>using T::f;</code> in
+<code>template &lt;class T&gt; struct D : T</code>, a class, as <code>using Base::f;</code>, or an
+instantiation which depends on a parameter, as <code>using S&lt;T&gt;::f;</code>. bindgen
+reports nothing of what one names once the template is instantiated. Each
+instantiation an <code>instantiable!</code> directive names gets a note for each of them,
+a using-enum-declaration and inherited constructors included.</p>
 <h2 id="abstract-types"><a class="header" href="#abstract-types">Abstract types</a></h2>
 <p><code>autocxx</code> does not allow instantiation of abstract types<sup class="footnote-reference" id="fr-abstract-1"><a href="#footnote-abstract">3</a></sup> (aka types with pure virtual methods).</p>
 <p>An abstract type also needs a virtual destructor before <code>autocxx</code> offers Rust a

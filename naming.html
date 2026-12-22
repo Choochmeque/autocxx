@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5bb3e2ff.js";
+            window.path_to_searchindex_js = "searchindex-161c3a89.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -253,42 +253,93 @@ fn main() {
     assert_eq!(ffi::loop_::spin(2), 4);
 }
 </code></pre>
-<p>A name a <code>using</code> brings into a namespace from elsewhere has nothing generated
-under it: <code>using a::T;</code> in <code>namespace b</code>, <code>using namespace a;</code> there or
-<code>using enum a::E;</code>. Name the item where it is declared instead, as
-<code>generate!("a::T")</code>. A directive naming <code>b::T</code> fails with an error which says
-which item that is, or which enumeration an enumerator comes from.</p>
+<p>A name a <code>using</code> brings into a namespace from elsewhere can be named there
+too. Given <code>using a::T;</code> in <code>namespace b</code>, or <code>using namespace a;</code> there,
+<code>generate!("b::T")</code> generates <code>a::T</code> and re-exports it as <code>ffi::b::T</code>. What
+is found is what C++ finds for <code>b::T</code>: a name <code>b</code> declares itself comes
+first, and a using-directive is followed on through the directives of the
+namespace it nominates. Functions found in several namespaces are one
+overload set, numbered as overloads are. A type found in two namespaces is
+one C++ does not let <code>b::T</code> name, and the directive fails with an error
+naming both. An enumerator <code>using enum a::E;</code> brings in is a constant of the
+enumeration’s type, <code>ffi::b::One</code>, equal to <code>ffi::a::E::One</code>. Where nothing
+could be generated for what the name finds, the error says which item that
+is.</p>
 <h2 id="anonymous-namespaces"><a class="header" href="#anonymous-namespaces">Anonymous namespaces</a></h2>
-<p>autocxx does not bind a type declared in an anonymous namespace, whether that
-namespace is at the top level, inside a named namespace or inside another
-anonymous one, nor a type in a named namespace inside an anonymous one. Nor
-does it bind anything which names such a type: a function, a method or a data
-member’s accessor which takes or returns one by value, by reference or through
-a pointer. A template argument naming one counts too, at any depth, in the
-standard library’s templates such as <code>std::vector&lt;A&gt;</code>, <code>std::map&lt;int, A&gt;</code> or
-<code>std::function&lt;int(const A&amp;)&gt;</code> and in the header’s own such as <code>Wrap&lt;A*&gt;</code>.</p>
-<p>Each of those appears in the bindings as an item whose documentation names
-the type that stopped it. The rest of the header binds as usual, so a class
-holding one, deriving from one or with a method taking one keeps its other
-members. A <code>generate!</code> naming such a function fails with the same reason, as
-does a <code>generate_pod!</code> for a struct holding such a type. A <code>generate!</code> naming
-the type itself reports that nothing was generated.</p>
-<p>A typedef in an anonymous namespace to a type autocxx binds works like any
-other typedef, a template argument included. Functions and variables in an
-anonymous namespace are not bound either: bindgen puts them in a module named
-after an internal id, <code>_bindgen_mod_id_&lt;n&gt;</code>, which changes as the header does
-and which no directive can name.</p>
-<p>To use such a type from Rust, move it into a named namespace. Where the header
-cannot change, write a wrapper in C++ which takes and returns only types
-autocxx binds:</p>
-<pre><code class="language-cpp">namespace {
+<p>What an anonymous namespace declares is named in Rust as C++ names it, by the
+enclosing scope: a struct <code>Reading</code> declared in a <code>namespace {}</code> inside
+<code>namespace sensors</code> is <code>ffi::sensors::Reading</code>, and a directive names it
+<code>sensors::Reading</code>. Types, functions, methods, constants, variables C++ cannot
+assign and anything naming such a type bind as they would anywhere else,
+template arguments, function pointers and callbacks included. Each C++ file
+has a copy of what an anonymous namespace declares, and the bindings reach the
+copy in the file autocxx generates, which includes the header.</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">
+namespace sensors {
+namespace {
 struct Reading { int celsius; };
-inline Reading sample() { return Reading{21}; }
+constexpr int OFFSET = 2;
+inline int adjusted(const Reading&amp; r) { return r.celsius + OFFSET; }
+}
 }
 
-// Bound: its signature names nothing from the anonymous namespace.
-inline int sample_celsius() { return sample().celsius; }
 </code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate_pod!("sensors::Reading")
+    generate!("sensors::adjusted")
+    generate!("sensors::OFFSET")
+}
+
+fn main() {
+    let r = ffi::sensors::Reading { celsius: 19 };
+    assert_eq!(ffi::sensors::adjusted(&amp;r), autocxx::c_int(21));
+    assert_eq!(ffi::sensors::OFFSET, 2);
+}
+</code></pre>
+<p>Where the enclosing scope declares a name an anonymous namespace inside it
+declares too, C++ finds the scope’s own by that name, and so does Rust: that
+declaration binds with a note naming the other, which is not bound, nor is
+anything naming it, a class deriving from it included. This holds whether or
+not a directive reaches the scope’s declaration, and a class of the scope
+hides a function or variable of the anonymous namespace as well. What a
+namespace left out this way declares is listed as not bound. At the top level
+the C++ autocxx generates writes such a name without qualification, which
+finds both, so neither binds; a constant is the exception, as it is read in
+Rust alone. A name two anonymous namespaces declare in one scope, one of them
+through an inline namespace or nested in the other, binds from neither. Each
+declaration left out has a note which says why.</p>
+<p>A class or enum whose name a function, variable or enumerator of its scope
+hides, <code>struct B</code> beside <code>enum E { B }</code>, binds and is written in the generated
+C++ as <code>struct B</code>. So does a member class hidden by a data member, member
+function or enumerator of its class, written <code>struct Outer::Node</code>, and a class
+beside a using-declaration which brings in only a function. As a template
+argument such a class is not bound, with a note: C++ would have to spell the
+specialization <code>std::map&lt;int, struct B&gt;</code>.</p>
+<p>These stay unbound, each with a note:</p>
+<ul>
+<li>a Rust closure for a <code>std::function</code> whose signature names such a type, and
+a Rust subclass’s override of a virtual method which does. C++ calls either
+through a function naming the type, which has internal linkage and so has to
+be defined in each C++ file which calls it, while the Rust side’s is defined
+in the one cxx generates;</li>
+<li>a <code>subclass!</code> of a class declared in an anonymous namespace, as the C++
+subclass autocxx generates is one class shared by the C++ files of the
+bindings, and each has a superclass of its own;</li>
+<li>a variable C++ may assign, as Rust could reach only the generated file’s
+copy. See <a href="other_features.html#variables-and-constants">variables</a>.</li>
+</ul>
+<p>An <code>extern_cpp_type!</code> naming a type a header of the block declares in an
+anonymous namespace, or a specialization of such a template or with such an
+argument, is an error: each C++ file has a type of its own by that name, so
+the type the other block binds is not this one. Where the enclosing scope
+declares a type of that name itself, that type is the one imported.</p>
 <h2 id="nested-types"><a class="header" href="#nested-types">Nested types</a></h2>
 <p>There is support for generating bindings of nested types, with some
 restrictions. Currently the C++ type <code>A::B</code> will be given the Rust name
@@ -320,6 +371,10 @@ fn main() {
     let _turducken = ffi::Turkey_Duck_Hen::new().within_box();
 }
 </code></pre>
+<p>A nested class may be abstract, and may be the superclass of a Rust
+subclass. The <code>subclass!</code> directive names it as C++ does,
+<code>subclass!("A::B", MySub)</code>, and its traits are named after its Rust name:
+<code>A_B_methods</code> and <code>A_B_supers</code>.</p>
 <p>A type, typedef, <code>using</code> alias or enum declared in a class may be a template
 argument of what a function takes or returns, such as
 <code>std::reverse_iterator&lt;Mol::iterator&gt;</code>, whether or not it is generated itself.

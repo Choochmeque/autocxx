@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5bb3e2ff.js";
+            window.path_to_searchindex_js = "searchindex-161c3a89.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -314,8 +314,9 @@ own.</li>
 </ul>
 <p>A variable with internal linkage which C++ may assign, <code>static int count;</code>, is
 not bound: Rust could reach only the generated file’s copy, and an assignment
-to it would be seen by no other file. Neither is a variable in an anonymous
-namespace, which Rust has no path to name; see
+to it would be seen by no other file. A variable in an anonymous namespace has
+internal linkage, so it binds by the name of the enclosing scope where it is
+<code>const</code> and not where C++ may assign it; see
 <a href="naming.html#anonymous-namespaces">anonymous namespaces</a>.</p>
 <p>A variable of non-POD type is reached differently, because there is no
 non-POD value <code>autocxx</code> can hand Rust at all. Such a variable appears as a
@@ -563,6 +564,10 @@ promise the object does not change while it lives, a plain pointer would be
 read with ordinary loads and a member function called through either names the
 object without the qualifier, which C++ makes undefined. Bind a C++ function
 which performs the access itself.</p>
+<p>A public data member of such a pointer type follows the same two rules, its
+getter being a return and its setter a parameter. <code>volatile uint32_t* reg;</code>
+gets a getter returning <code>autocxx::VolatilePtr&lt;u32&gt;</code> and a setter taking one;
+<code>volatile Regs* regs;</code> gets the setter only.</p>
 <p>Inside the signature of a <code>std::function</code> or of a function pointer, a pointee
 or referent qualified <code>volatile</code> is refused, because a closure has no place for
 the handle: it would be handed the plain pointer. The one exception is a
