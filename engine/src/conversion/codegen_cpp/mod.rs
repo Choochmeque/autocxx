@@ -500,12 +500,6 @@ pub fn prelude_globals() -> impl Iterator<Item = &'static str> {
     .flat_map(|header| header.globals().iter().copied())
 }
 
-/// Those of [`prelude_globals`] which are function templates: a C++ function
-/// of the name overloads one, and only another kind of item clashes.
-pub fn overloadable_prelude_globals() -> impl Iterator<Item = &'static str> {
-    new_and_delete_prelude::OVERLOADABLE_GLOBALS.iter().copied()
-}
-
 enum ConversionDirection {
     RustCallsCpp,
     CppCallsCpp,
@@ -2972,14 +2966,14 @@ impl<'a> CppCodeGenerator<'a> {
             CppFunctionBody::AllocUninitialized(ty) => {
                 let namespaced_ty = self.original_name_map.spell(ty, Legacy::Bare);
                 (
-                    format!("::new_appropriately<{namespaced_ty}>();"),
+                    format!("::autocxx_new_appropriately<{namespaced_ty}>();"),
                     String::new(),
                     true,
                 )
             }
             CppFunctionBody::FreeUninitialized(ty) => (
                 format!(
-                    "::delete_appropriately<{}>(arg0);",
+                    "::autocxx_delete_appropriately<{}>(arg0);",
                     self.original_name_map.spell(ty, Legacy::Bare)
                 ),
                 String::new(),

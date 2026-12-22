@@ -306,15 +306,11 @@ impl<'a> BridgeConverter<'a> {
                 // happen before parsing, which discards the hiding declaration.
                 // A global type named like one of cxx's own vector elements
                 // is spelled through its alias too, so that its vector's
-                // symbols are not cxx's, and so is a global class named like
-                // the prelude's function templates, which hide it as a
-                // function does.
+                // symbols are not cxx's.
                 let mut shadowed_types = find_shadowed_types(items);
                 shadowed_types.extend(
                     CXX_OWN_VECTOR_ELEMENTS
                         .iter()
-                        .copied()
-                        .chain(codegen_cpp::overloadable_prelude_globals())
                         .map(|name| QualifiedName::new(&Namespace::new(), make_ident(name))),
                 );
                 // Parse the bindgen mod.
@@ -960,32 +956,29 @@ fn parsed_cpp_names(
 }
 
 /// Which of the names a prelude may define in the global namespace C++ gives
-/// an item there: a namespace, or an item other than a method. A function or
-/// a class may share its name with a prelude's function template, which only
-/// a variable or a typedef clashes with. `declared_namespaces` are the C++
-/// names of the namespaces C++ declares, including those no item of `apis`
-/// is in.
+/// an item there: a namespace, or an item other than a method.
+/// `declared_namespaces` are the C++ names of the namespaces C++ declares,
+/// including those no item of `apis` is in.
 fn prelude_globals_declared(
     apis: &ApiVec<NullPhase>,
     declared_namespaces: &HashSet<&str>,
 ) -> HashSet<String> {
     let reserved: HashSet<&str> = codegen_cpp::prelude_globals().collect();
-    let overloadable: HashSet<&str> = codegen_cpp::overloadable_prelude_globals().collect();
     let items = apis.iter().filter_map(|api| {
-        let clashes_with_a_function_template = match api {
-            Api::Function { fun, .. } if fun.facts.method_kind.is_some() => return None,
-            Api::Static { .. } | Api::Const { .. } | Api::Typedef { .. } => true,
-            _ => false,
-        };
+        if let Api::Function { fun, .. } = api {
+            if fun.facts.method_kind.is_some() {
+                return None;
+            }
+        }
         let name = api.name();
         if !name.get_namespace().is_empty() {
             return None;
         }
-        let cpp_name = api
-            .name_info()
-            .cpp_name_if_present()
-            .map_or_else(|| name.get_final_item(), |cpp| cpp.for_validation());
-        (clashes_with_a_function_template || !overloadable.contains(cpp_name)).then_some(cpp_name)
+        Some(
+            api.name_info()
+                .cpp_name_if_present()
+                .map_or_else(|| name.get_final_item(), |cpp| cpp.for_validation()),
+        )
     });
     let namespaces = apis
         .iter()

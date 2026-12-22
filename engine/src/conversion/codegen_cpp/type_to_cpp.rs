@@ -101,7 +101,7 @@ pub const UNSHADOWING_ALIAS_PATTERN: &str = ".*autocxx_(underscored_)?unshadowed
 /// pair and `type_id!` string which decide what `cxx` generates. A typedef name
 /// is not hidden by the declaration which hid the type, and is valid in every
 /// context where we spell a type, including as a template argument
-/// (`new_appropriately<T>`), in a
+/// (`autocxx_new_appropriately<T>`), in a
 /// placement new, and in a pseudo-destructor call (`p->T::~T()`) - none of
 /// which accept an elaborated specifier directly.
 ///
