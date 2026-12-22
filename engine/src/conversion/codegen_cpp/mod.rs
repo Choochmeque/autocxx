@@ -682,7 +682,10 @@ impl<'a> CppCodeGenerator<'a> {
             )
             .with_namespace_spellings(inputs.namespace_spellings.clone())
             .with_anonymous_namespaces(inputs.shadowed_in_anonymous_namespaces)
-            .with_nested_abstract_aliases(&nested_abstract_classes(apis))
+            .with_nested_abstract_aliases(
+                &nested_abstract_classes(apis),
+                inputs.nested_abstract_aliases,
+            )
             .with_discarded_names(inputs.parsed_cpp_names),
             config,
             cpp_codegen_options,

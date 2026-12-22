@@ -32,6 +32,22 @@ pub fn companion(base: &str, role: &str) -> String {
 /// which would make a `__`.
 const UNDERSCORED: &str = "autocxx_underscored";
 
+/// Whether `name` is a [`companion`] in one of `roles`, or a numbered form of
+/// one.
+pub fn is_companion(name: &str, roles: &[&str]) -> bool {
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    roles.iter().any(|role| {
+        stem.strip_suffix(role).is_some_and(|rest| {
+            rest.ends_with("autocxx_") || rest.ends_with(&format!("{UNDERSCORED}_"))
+        })
+    })
+}
+
+/// A regular expression matching every name [`is_companion`] accepts.
+pub fn companion_pattern(roles: &[&str]) -> String {
+    format!(".*autocxx_(underscored_)?({})[0-9]*", roles.join("|"))
+}
+
 /// `segments` joined by `_` without making a `__` where one segment ends in
 /// `_` or the next starts with one. Empty segments are left out. Two lists may join to the same name; the
 /// callers number whatever they have already handed out.
@@ -407,11 +423,31 @@ pub fn subclass_as_unique_ptr(peer: &str, superclass: &str) -> (String, String) 
 #[cfg(test)]
 mod tests {
     use super::{
-        closure_holder, companion, concrete_type, concrete_type_hashed,
-        concrete_type_is_hashed_for_length, holder_companion, is_reserved_for_closures,
-        is_reserved_for_holder_companions, join_without_double_underscores, numbered_bridge_name,
-        subclass_as, subclass_as_unique_ptr, super_fn, CONCRETE_TYPE_NAME_CAP,
+        closure_holder, companion, companion_pattern, concrete_type, concrete_type_hashed,
+        concrete_type_is_hashed_for_length, holder_companion, is_companion,
+        is_reserved_for_closures, is_reserved_for_holder_companions,
+        join_without_double_underscores, numbered_bridge_name, subclass_as, subclass_as_unique_ptr,
+        super_fn, CONCRETE_TYPE_NAME_CAP,
     };
+
+    #[test]
+    fn companions_match_their_pattern() {
+        let roles = ["unshadowed", "nested"];
+        let pattern = regex::Regex::new(&format!("^{}$", companion_pattern(&roles)))
+            .expect("the pattern is a regular expression");
+        for (name, matches) in [
+            (companion("A", "unshadowed"), true),
+            (companion("A_", "nested"), true),
+            (format!("{}12", companion("A", "nested")), true),
+            (companion("A", "exposed"), false),
+            ("A_unshadowed".to_string(), false),
+            ("Aautocxx_nested".to_string(), true),
+            ("A_autocxx_nestedB".to_string(), false),
+        ] {
+            assert_eq!(is_companion(&name, &roles), matches, "{name}");
+            assert_eq!(pattern.is_match(&name), matches, "{name}");
+        }
+    }
 
     #[test]
     fn subclass_names_after_a_trailing_underscore_have_no_double_underscore() {

@@ -865,7 +865,7 @@ impl IncludeCppEngine {
             // So that a C++ item spelled as an unshadowing alias is among the
             // items the alias is numbered past.
             // A namespace is known of by what it holds.
-            for name in [conversion::UNSHADOWING_ALIAS_PATTERN.to_string()]
+            for name in [conversion::unshadowing_alias_pattern()]
                 .into_iter()
                 .chain(conversion::prelude_globals().map(regex::escape))
             {

@@ -400,7 +400,10 @@ impl<'a> RsCodeGenerator<'a> {
                 &inputs.parse_observations.exposed_types,
             )
             .with_namespace_spellings(inputs.parse_observations.namespace_spellings.clone())
-            .with_nested_abstract_aliases(&nested_abstract_classes(&all_apis)),
+            .with_nested_abstract_aliases(
+                &nested_abstract_classes(&all_apis),
+                inputs.nested_abstract_aliases,
+            ),
             config,
             header_name,
             names_duplicated_by_bindgen: &inputs.parse_observations.names_duplicated_by_bindgen,

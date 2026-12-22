@@ -16,12 +16,12 @@ use crate::{
     conversion::{
         api::Api,
         apivec::ApiVec,
-        name_index,
+        name_index::{Entry, Kind, NameIndex, Phase, Scope},
         type_helpers::{is_pointer, ptr_is_mut, unwrap_const, unwrap_reference, unwrap_volatile},
         AnalysisPhase, ConvertErrorFromCpp,
     },
     parse_callbacks::CppOriginalName,
-    types::{make_ident, Namespace, NamespaceSpellings, QualifiedName},
+    types::{Namespace, NamespaceSpellings, QualifiedName},
 };
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -29,24 +29,36 @@ use itertools::Itertools;
 use quote::ToTokens;
 use syn::Type;
 
-/// The alias of each of `shadowed`, the types C++ won't look up by name: the
-/// first form of `<type>_autocxx_unshadowed` no item of `apis` in the type's
-/// namespace has, nor a namespace there `is_declared_namespace` names, nor
-/// another alias. bindgen reports a C++ item of any such name. Each of
-/// `exposed` not among them is given `<type>_autocxx_exposed` likewise.
+/// The alias of each of `shadowed`, the types C++ won't look up by name, as
+/// `names` allocates it from `<type>_autocxx_unshadowed`, past every item of
+/// `apis` in the type's namespace and every namespace there
+/// `is_declared_namespace` names. bindgen reports a C++ item of any such name.
+/// Each of `exposed` not among them is given `<type>_autocxx_exposed`
+/// likewise.
 pub fn unshadowing_alias_names<P: AnalysisPhase>(
     apis: &ApiVec<P>,
+    names: &mut NameIndex,
     is_declared_namespace: impl Fn(&Namespace, &str) -> bool,
     shadowed: HashSet<QualifiedName>,
     exposed: &HashSet<QualifiedName>,
 ) -> HashMap<QualifiedName, String> {
-    let mut taken: HashSet<QualifiedName> = apis
-        .iter()
-        .flat_map(|api| {
-            let name = api.name();
-            namespaces_as_items(name.get_namespace()).chain(std::iter::once(name.clone()))
-        })
-        .collect();
+    names.forget_items();
+    names.note_items(apis.iter(), Phase::Aliases);
+    names.note_namespaces(apis.iter(), Phase::Aliases);
+    // An item of an alias's shape stays in the way of the aliases named after
+    // the parse, which may come after it is garbage collected.
+    let roles = AliasKind::ALL.map(AliasKind::role);
+    for api in apis.iter() {
+        let name = api.name();
+        let item = name.get_final_item();
+        if generated_names::is_companion(item, &roles) {
+            names.give(
+                &Scope::Aliases(name.get_namespace().clone()),
+                item,
+                Entry::from_cpp(Kind::Type, Phase::Aliases, item, Some(item)),
+            );
+        }
+    }
     let exposed: Vec<(QualifiedName, AliasKind)> = exposed
         .iter()
         .filter(|name| !shadowed.contains(*name))
@@ -59,29 +71,37 @@ pub fn unshadowing_alias_names<P: AnalysisPhase>(
         .map(|(name, kind)| {
             let ns = name.get_namespace();
             let stem = generated_names::companion(name.get_final_item(), kind.role());
-            let (alias, _) = name_index::first_free(&stem, 0, |candidate| {
-                taken.contains(&QualifiedName::new(ns, make_ident(candidate)))
-                    || is_declared_namespace(ns, candidate)
-            });
-            taken.insert(QualifiedName::new(ns, make_ident(&alias)));
+            let alias =
+                names.allocate_alias(ns, &stem, |candidate| is_declared_namespace(ns, candidate));
             (name, alias)
         })
         .collect()
 }
 
-/// Each namespace enclosing an item of `ns`, as an item of its own enclosing
-/// namespace.
-fn namespaces_as_items(ns: &Namespace) -> impl Iterator<Item = QualifiedName> + '_ {
-    ns.iter().scan(Namespace::new(), |outer, segment| {
-        let item = QualifiedName::new(outer, make_ident(segment));
-        *outer = outer.push(segment.to_string());
-        Some(item)
-    })
+/// The alias of each of `classes`, abstract classes nested in other classes
+/// which have no alias of another kind, as `names` allocates it from
+/// `<type>_autocxx_nested`. See [`CppNameMap::with_nested_abstract_aliases`].
+pub fn nested_abstract_alias_names<'c>(
+    classes: impl IntoIterator<Item = &'c QualifiedName>,
+    names: &mut NameIndex,
+) -> HashMap<QualifiedName, String> {
+    classes
+        .into_iter()
+        .map(|name| {
+            let stem =
+                generated_names::companion(name.get_final_item(), AliasKind::NestedAbstract.role());
+            let alias = names.allocate_alias(name.get_namespace(), &stem, |_| false);
+            (name.clone(), alias)
+        })
+        .collect()
 }
 
-/// A pattern matching every name [`unshadowing_alias_names`] gives, for
-/// bindgen's allowlist.
-pub const UNSHADOWING_ALIAS_PATTERN: &str = ".*autocxx_(underscored_)?(unshadowed|exposed)[0-9]*";
+/// A pattern matching every alias name of each [`AliasKind`], for bindgen's
+/// allowlist: bindgen reports a C++ item of such a name, which the alias is
+/// numbered past.
+pub fn unshadowing_alias_pattern() -> String {
+    generated_names::companion_pattern(&AliasKind::ALL.map(AliasKind::role))
+}
 
 /// A typedef we generate so that a type whose name is hidden by a same-named
 /// variable, function or enumerator can still be named where C++ takes a
@@ -299,23 +319,28 @@ impl CppNameMap {
 
     /// Name each of `classes`, abstract classes nested in other classes, by a
     /// typedef at namespace scope as well, the way [`UnshadowingAlias`] names
-    /// a hidden type. cxx names a type through `#[namespace]` and
+    /// a hidden type: the one `aliases` gives it, per
+    /// [`nested_abstract_alias_names`]. A class with none keeps its own name. cxx names a type through `#[namespace]` and
     /// `#[cxx_name]`, which cannot say that a scope is a class. The other way
     /// to declare a type to cxx, an alias of the bindgen type, lets cxx
     /// construct the type in its `UniquePtr` support, which C++ refuses for
     /// an abstract class.
-    pub(crate) fn with_nested_abstract_aliases(mut self, classes: &HashSet<QualifiedName>) -> Self {
+    pub(crate) fn with_nested_abstract_aliases(
+        mut self,
+        classes: &HashSet<QualifiedName>,
+        aliases: &HashMap<QualifiedName, String>,
+    ) -> Self {
         for name in classes {
             if self.unshadowing_aliases.contains_key(name) {
                 continue;
             }
+            let Some(alias) = aliases.get(name) else {
+                continue;
+            };
             let alias = UnshadowingAlias {
                 tag: None,
                 original: unaliased_cpp_name(&self.original_names, &self.namespace_spellings, name),
-                alias: generated_names::companion(
-                    name.get_final_item(),
-                    AliasKind::NestedAbstract.role(),
-                ),
+                alias: alias.clone(),
                 anonymous_namespaces: Vec::new(),
             };
             self.unshadowing_aliases.insert(name.clone(), alias);

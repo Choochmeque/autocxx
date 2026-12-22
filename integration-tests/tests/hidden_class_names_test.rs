@@ -315,3 +315,35 @@ fn test_class_beside_a_scoped_enumerator_of_its_name_is_not_hidden() {
         None,
     );
 }
+
+/// The typedef naming a hidden class is C++ alone: it takes no Rust name from
+/// a type which a using-directive brings into the class's namespace.
+#[test]
+fn test_alias_of_a_hidden_class_leaves_a_rust_name_of_its_spelling() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace ar_Source {
+            struct ar_A_autocxx_unshadowed { uint32_t value; };
+        }
+        using namespace ar_Source;
+        struct ar_A { uint32_t a; };
+        extern int ar_A;
+        inline uint32_t ar_read(const ar_A_autocxx_unshadowed& s) { return s.value; }
+    "};
+    run_test_ex(
+        "int ar_A = 0;",
+        hdr,
+        quote! {
+            let held: Option<cxx::UniquePtr<ffi::ar_A_autocxx_unshadowed>> = None;
+            assert!(held.is_none());
+        },
+        quote! {
+            generate!("ar_A")
+            generate!("ar_A_autocxx_unshadowed")
+            generate!("ar_read")
+        },
+        None,
+        None,
+        None,
+    );
+}

@@ -96,6 +96,9 @@ pub enum AliasKind {
 }
 
 impl AliasKind {
+    /// Every kind.
+    pub const ALL: [Self; 3] = [Self::Unshadowed, Self::Exposed, Self::NestedAbstract];
+
     /// The role the typedef's name carries.
     #[must_use]
     pub const fn role(self) -> &'static str {

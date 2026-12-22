@@ -33255,6 +33255,75 @@ fn test_abstract_nested_type() {
     run_test("", hdr, rs, &["take_A_B", "N::A_B"], &[]);
 }
 
+/// The alias of an abstract nested class is numbered past a type which
+/// already has its name.
+#[test]
+fn test_abstract_nested_type_alias_is_numbered_past_a_type_of_its_name() {
+    let hdr = indoc! {"
+        namespace N {
+            class A {
+            public:
+                A() {}
+                class B {
+                private:
+                    B() {}
+                public:
+                    virtual ~B() {}
+                    virtual void Foo() = 0;
+                };
+            };
+            struct A_B_autocxx_nested {
+                int value;
+            };
+        };
+        void take_A_B(const N::A::B&);
+        inline int nested_value(N::A_B_autocxx_nested n) { return n.value; }
+    "};
+    let rs = quote! {};
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "take_A_B",
+            "nested_value",
+            "N::A_B",
+            "N::A_B_autocxx_nested",
+        ],
+        &[],
+    );
+}
+
+/// The alias of an abstract nested class takes no Rust name from a type
+/// which a using-directive brings into its namespace under the alias's name.
+#[test]
+fn test_abstract_nested_type_alias_leaves_a_rust_name_of_its_spelling() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace an_Source {
+            struct an_O_an_I_autocxx_nested { uint32_t value; };
+        }
+        using namespace an_Source;
+        class an_O {
+        public:
+            an_O() {}
+            class an_I {
+            private:
+                an_I() {}
+            public:
+                virtual ~an_I() {}
+                virtual void Foo() = 0;
+            };
+        };
+        inline void an_take(const an_O::an_I&) {}
+    "};
+    let rs = quote! {
+        let held: Option<cxx::UniquePtr<ffi::an_O_an_I_autocxx_nested>> = None;
+        assert!(held.is_none());
+    };
+    run_test("", hdr, rs, &["an_take", "an_O_an_I_autocxx_nested"], &[]);
+}
+
 /// A class template nested in a class, abstract through its base, gets no
 /// alias at namespace scope: it names no type until it is given arguments.
 #[test]
