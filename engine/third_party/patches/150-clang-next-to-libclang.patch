@@ -1,0 +1,58 @@
+Look for clang next to the loaded libclang when detecting include paths
+
+Include path detection asks a `clang` executable for its search list
+and passes that list on as `-isystem` arguments. The executable is
+`CLANG_PATH` if set, else the first one found in `llvm-config --bindir`,
+in `xcodebuild -find clang` on macOS, or on `PATH`. Where none is found,
+nothing is added, and the parse depends on libclang locating its own
+builtin headers.
+
+That is not always enough. libclang on Windows on Arm (LLVM 22) works
+out a relative resource directory, `lib\clang\22`, which resolves
+against the working directory and is not found. A host-target parse
+still gets `<stdarg.h>` from the MSVC headers, but a parse for any
+other target, `--target=aarch64-unknown-linux-gnu` say, fails with
+`'stdarg.h' file not found`.
+
+The directory the loaded libclang came from is now searched first,
+after `CLANG_PATH`, which still wins. An LLVM installation on Windows
+keeps `clang.exe` and `libclang.dll` side by side in `bin`, so that
+`clang` is found, and it comes from the same installation as the
+libclang in use. Where the directory holds no `clang` executable, as in
+the `lib` directories of Linux and macOS installations, the search goes
+on as before.
+
+diff --git a/lib.rs b/lib.rs
+index 7342c76..d1d1bdc 100644
+--- a/lib.rs
++++ b/lib.rs
+@@ -626,6 +626,20 @@ fn ensure_libclang_is_loaded() {
+ #[cfg(not(feature = "runtime"))]
+ fn ensure_libclang_is_loaded() {}
+ 
++/// The directory the loaded libclang lives in, searched for a `clang`
++/// executable before the other places: an LLVM installation on Windows puts
++/// the two side by side.
++#[cfg(feature = "runtime")]
++fn libclang_directory() -> Option<PathBuf> {
++    let library = clang_sys::get_library()?;
++    library.path().parent().map(Path::to_path_buf)
++}
++
++#[cfg(not(feature = "runtime"))]
++fn libclang_directory() -> Option<PathBuf> {
++    None
++}
++
+ /// Error type for rust-bindgen.
+ #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+ #[non_exhaustive]
+@@ -849,7 +863,7 @@ impl Bindings {
+             );
+ 
+             let Some(clang) = clang_sys::support::Clang::find(
+-                None,
++                libclang_directory().as_deref(),
+                 &clang_args_for_clang_sys,
+             ) else {
+                 return;
