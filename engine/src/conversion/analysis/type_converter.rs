@@ -33,9 +33,9 @@ use crate::{
         std_containers::{is_std_string, StdContainer},
         std_kinds::StdKind,
         type_helpers::{
-            extract_pinned_mutable_reference_type, find_in_paths, is_pointer,
-            is_volatile_qualified, is_volatile_through_aliases, mentions_cpp_array,
-            mentions_float128, mentions_long_double, mentions_nullptr, mentions_volatile,
+            extract_pinned_mutable_reference_type, is_pointer, is_volatile_qualified,
+            is_volatile_through_aliases, mentions_cpp_array, mentions_float128,
+            mentions_long_double, mentions_nullptr, mentions_volatile,
             mentions_written_arguments_differ, nullptr_target, ptr_is_mut, strip_qualifier_markers,
             type_is_reference, unqualified_array_element_type, unwrap_bitfield, unwrap_const,
             unwrap_data_member_pointer, unwrap_float128, unwrap_function_pointer,
@@ -46,7 +46,7 @@ use crate::{
     },
     known_types::{known_types, CxxGenericType, TypeDatabase},
     parse_callbacks::ParseCallbackResults,
-    types::{is_va_list, make_ident, AnonymousNamespaces, Namespace, QualifiedName},
+    types::{is_va_list, make_ident, Namespace, QualifiedName},
     vendored_bindgen::callbacks::SpecialMemberKind,
 };
 use autocxx_parser::IncludeCppConfig;
@@ -484,7 +484,6 @@ pub struct TypeConverter<'a> {
     access: AccessGate<'a>,
     config: &'a IncludeCppConfig,
     original_name_map: CppNameMap,
-    anonymous_namespaces: AnonymousNamespaces,
     /// The names `concrete!` directives give the instantiations they name.
     concrete_names: &'a ConcreteNames,
     /// The identity of each concrete type made under a directive's name.
@@ -599,7 +598,6 @@ impl<'a> TypeConverter<'a> {
             config,
             original_name_map: CppNameMap::new_for_analysis(apis)
                 .with_namespace_spellings(parse_callback_results.namespace_spellings()),
-            anonymous_namespaces: parse_callback_results.anonymous_namespaces().clone(),
             concrete_names,
             directive_identities: HashMap::new(),
             root_items: names
@@ -1928,11 +1926,6 @@ impl<'a> TypeConverter<'a> {
                 ResolvedTypedef::Path(typ, tn) => (typ, tn),
                 ResolvedTypedef::Converted(annotated) => return Ok(*annotated),
             };
-        // Generated C++ naming this type would have to spell the namespace
-        // bindgen invented for it. Field data names nothing.
-        if !ctx.pointee_is_only_data() && self.anonymous_namespaces.declare(&tn) {
-            return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(tn));
-        }
         // A cxx smart pointer whose payload C++ qualified `const` -
         // `std::shared_ptr<const T>` - has no cxx spelling: `SharedPtr<T>`
         // drops the qualifier, and the C++ typecheck shim cxx then writes
@@ -2125,18 +2118,6 @@ impl<'a> TypeConverter<'a> {
                 // this a bit.
                 // Ignores the generic parameters.
                 let qn = QualifiedName::from_type_path(&typ);
-                // Ahead of the template's own refusals: an argument C++
-                // cannot name is the reason whatever else is wrong.
-                if let Some(anonymous) =
-                    self.anonymous_namespace_type_within(&Type::Path(typ.clone()))
-                {
-                    return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous));
-                }
-                // The instantiation is written out again in C++, where an alias
-                // declared in an anonymous namespace has no spelling either; what
-                // it names does, and is the same type. The path itself is no
-                // alias: `resolve_typedef_target` followed those above.
-                typ = self.look_through_anonymous_aliases_in_arguments(typ);
                 let map = TypeDatabase::is_identity_template(&qn);
                 // Completed from bindgen's specialization marker, every
                 // argument named: see `conversion::parse::specializations`.
@@ -2387,9 +2368,6 @@ impl<'a> TypeConverter<'a> {
                     let new_tn = QualifiedName::from_type_path(typ);
                     if encountered.contains(&new_tn) {
                         return Err(ConvertErrorFromCpp::InfinitelyRecursiveTypedef(tn.clone()));
-                    }
-                    if self.anonymous_namespaces.declare(&new_tn) {
-                        return Err(ConvertErrorFromCpp::TypedefToTypeInAnonymousNamespace);
                     }
                     encountered.insert(new_tn.clone());
                     tn = new_tn;
@@ -3120,79 +3098,6 @@ impl<'a> TypeConverter<'a> {
         }
     }
 
-    /// A type from an anonymous namespace named anywhere in `ty`, which C++
-    /// written from `ty` would have to spell. An alias declared in one is
-    /// looked through to what it names.
-    fn anonymous_namespace_type_within(&self, ty: &Type) -> Option<QualifiedName> {
-        let mut seen = HashSet::new();
-        self.anonymous_namespace_type_within_inner(ty, &mut seen)
-    }
-
-    /// `ty` with each alias declared in an anonymous namespace replaced by
-    /// what it names, wherever it is a template argument, a pointer or
-    /// reference target or an array element.
-    fn look_through_anonymous_aliases(&self, ty: Type) -> Type {
-        match ty {
-            Type::Path(typ) => {
-                let qn = QualifiedName::from_type_path(&typ);
-                if self.anonymous_namespaces.declare(&qn) {
-                    if let Some(target) = self.typedefs.get(&qn) {
-                        return self.look_through_anonymous_aliases(target.ty.clone());
-                    }
-                }
-                Type::Path(self.look_through_anonymous_aliases_in_arguments(typ))
-            }
-            Type::Ptr(mut ptr) => {
-                *ptr.elem = self.look_through_anonymous_aliases(*ptr.elem);
-                Type::Ptr(ptr)
-            }
-            Type::Reference(mut r) => {
-                *r.elem = self.look_through_anonymous_aliases(*r.elem);
-                Type::Reference(r)
-            }
-            Type::Array(mut arr) => {
-                *arr.elem = self.look_through_anonymous_aliases(*arr.elem);
-                Type::Array(arr)
-            }
-            ty => ty,
-        }
-    }
-
-    /// `typ` with [`Self::look_through_anonymous_aliases`] applied to each of
-    /// its template arguments.
-    fn look_through_anonymous_aliases_in_arguments(&self, mut typ: TypePath) -> TypePath {
-        for segment in &mut typ.path.segments {
-            if let PathArguments::AngleBracketed(args) = &mut segment.arguments {
-                for arg in &mut args.args {
-                    if let GenericArgument::Type(inner) = arg {
-                        *inner = self.look_through_anonymous_aliases(inner.clone());
-                    }
-                }
-            }
-        }
-        typ
-    }
-
-    fn anonymous_namespace_type_within_inner(
-        &self,
-        ty: &Type,
-        seen: &mut HashSet<QualifiedName>,
-    ) -> Option<QualifiedName> {
-        find_in_paths(ty, &mut |path| {
-            let qn = QualifiedName::from_type_path(path);
-            if !self.anonymous_namespaces.declare(&qn) {
-                return None;
-            }
-            match self.typedefs.get(&qn) {
-                Some(target) if seen.insert(qn.clone()) => {
-                    self.anonymous_namespace_type_within_inner(&target.ty, seen)
-                }
-                Some(_) => None,
-                None => Some(qn),
-            }
-        })
-    }
-
     fn get_templated_typename(
         &mut self,
         typ: &TypePath,
@@ -3213,9 +3118,6 @@ impl<'a> TypeConverter<'a> {
         // through this: the branch below which invents a concrete type for a
         // template cxx cannot spell, and `manufacture_holder`, whose
         // `std::shared_ptr<const T>` payload may be an array too.
-        if let Some(anonymous) = self.anonymous_namespace_type_within(rs_definition) {
-            return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous));
-        }
         if mentions_cpp_array(rs_definition) {
             return Err(ConvertErrorFromCpp::CppArrayInTemplateArgument(
                 rs_definition.to_token_stream().to_string(),

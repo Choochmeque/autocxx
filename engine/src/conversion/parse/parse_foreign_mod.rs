@@ -36,7 +36,7 @@ use crate::vendored_bindgen::callbacks::CppLinkage;
 use crate::ParseCallbackResults;
 use crate::{
     conversion::ConvertErrorFromCpp,
-    types::{AnonymousNamespaces, Namespace, QualifiedName},
+    types::{Namespace, QualifiedName},
 };
 use indexmap::set::IndexSet as HashSet;
 use std::collections::HashMap;
@@ -149,18 +149,6 @@ impl<'a> ParseForeignMod<'a> {
                 }
                 let doc_attrs = get_doc_attrs(&item.attrs);
                 let qn = QualifiedName::new(&self.ns, unsuffixed_name.clone().into());
-                // Turned down before anything moves it: an operator becomes a
-                // method of the class it takes, in the class's namespace.
-                if self
-                    .parse_callback_results
-                    .anonymous_namespaces()
-                    .contain(&self.ns)
-                {
-                    return Err(ConvertErrorWithContext(
-                        ConvertErrorFromCpp::FunctionInAnonymousNamespace(qn),
-                        Some(ErrorContext::new_for_item(unsuffixed_name.into())),
-                    ));
-                }
                 self.funcs_to_convert.push(FuncToConvert {
                     provenance: Provenance::Bindgen,
                     self_ty: None,
@@ -233,10 +221,6 @@ impl<'a> ParseForeignMod<'a> {
                         item.mutability,
                         syn::StaticMutability::Mut(_)
                     )),
-                    in_anonymous_namespace: self
-                        .parse_callback_results
-                        .anonymous_namespaces()
-                        .contain(&self.ns),
                     hidden_elsewhere: facts.map_or_else(
                         || {
                             self.parse_callback_results
@@ -247,13 +231,9 @@ impl<'a> ParseForeignMod<'a> {
                 };
                 let analyzed = match attributes.refusal() {
                     Some(refusal) => Err(ConvertErrorFromCpp::RefusedByAttribute(refusal)),
-                    None => analyze_static(
-                        linkage,
-                        static_facts,
-                        &item.ty,
-                        &item.ident.to_string(),
-                        self.parse_callback_results.anonymous_namespaces(),
-                    ),
+                    None => {
+                        analyze_static(linkage, static_facts, &item.ty, &item.ident.to_string())
+                    }
                 };
                 let (cpp_ty, reach) = match analyzed {
                     Ok(analyzed) => analyzed,
@@ -438,16 +418,10 @@ pub(super) fn analyze_static(
     facts: StaticFacts,
     ty: &Type,
     display: &str,
-    anonymous: &AnonymousNamespaces,
 ) -> Result<(Option<QualifiedName>, VariableReach), ConvertErrorFromCpp> {
-    refuse_unrepresentable_variable(ty, display, anonymous)?;
+    refuse_unrepresentable_variable(ty, display)?;
     if facts.hidden_elsewhere {
         return Err(ConvertErrorFromCpp::HiddenElsewhere);
-    }
-    if facts.in_anonymous_namespace {
-        return Err(ConvertErrorFromCpp::VariableInAnonymousNamespace(
-            display.to_string(),
-        ));
     }
     let internal = matches!(
         linkage,
@@ -482,9 +456,6 @@ pub(super) struct StaticFacts {
     pub(super) thread_local: bool,
     /// Whether C++ may write it: it is not `const`.
     pub(super) mutable: bool,
-    /// Whether it is declared in an anonymous namespace, which Rust has no
-    /// path to name.
-    pub(super) in_anonymous_namespace: bool,
     /// Whether its symbol has hidden visibility and the translation unit does
     /// not define it, so that only the binary which defines it can link to it.
     pub(super) hidden_elsewhere: bool,
@@ -571,7 +542,6 @@ pub(super) const fn variable_is_mutable(is_const: bool) -> bool {
 pub(super) fn refuse_unrepresentable_variable(
     ty: &Type,
     display: &str,
-    anonymous: &AnonymousNamespaces,
 ) -> Result<(), ConvertErrorFromCpp> {
     if mentions_long_double(ty) {
         return Err(ConvertErrorFromCpp::LongDouble);
@@ -596,17 +566,6 @@ pub(super) fn refuse_unrepresentable_variable(
     ) == Decision::Refuse(CvRefusal::VolatileVariable)
     {
         return Err(ConvertErrorFromCpp::VolatileVariable(display.to_string()));
-    }
-    // A function pointer variable whose signature names a type in an
-    // anonymous namespace has internal linkage for that reason, which is the
-    // one worth saying.
-    if matches!(strip_const_markers(ty), Type::Path(typ) if unwrap_function_pointer(typ).is_some())
-    {
-        if let Some(anonymous) = find_in_paths(ty, &mut |path| {
-            Some(QualifiedName::from_type_path(path)).filter(|name| anonymous.declare(name))
-        }) {
-            return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous));
-        }
     }
     Ok(())
 }

@@ -81,13 +81,6 @@ impl Namespace {
         self.0.join("::")
     }
 
-    /// Whether a segment of this is spelled like the module bindgen invents
-    /// for an anonymous namespace. For messages only: what is one is decided
-    /// by [`AnonymousNamespaces`].
-    pub(crate) fn is_within_anonymous_namespace(&self) -> bool {
-        self.iter().any(is_anonymous_namespace_segment)
-    }
-
     /// Whether `self` is `outer` or inside it.
     pub(crate) fn starts_with(&self, outer: &Self) -> bool {
         self.0.starts_with(&outer.0)
@@ -109,19 +102,6 @@ impl AnonymousNamespaces {
     pub(crate) fn is(&self, ns: &Namespace) -> bool {
         self.0.contains(ns)
     }
-
-    /// Whether `ns` is, or is inside, an anonymous namespace.
-    #[must_use]
-    pub(crate) fn contain(&self, ns: &Namespace) -> bool {
-        self.0.iter().any(|anonymous| ns.starts_with(anonymous))
-    }
-
-    /// Whether `name` is declared in an anonymous namespace, directly or
-    /// through namespaces nested in one.
-    #[must_use]
-    pub(crate) fn declare(&self, name: &QualifiedName) -> bool {
-        self.contain(name.get_namespace())
-    }
 }
 
 /// `spelling`, a name or pattern handed to bindgen, as a pattern which also
@@ -140,14 +120,6 @@ pub(crate) fn through_anonymous_namespaces(spelling: &str) -> String {
 /// the enclosing scope, which the hoist makes the only declaration of it.
 pub(crate) fn spelled_without_anonymous_namespaces(spelling: &str) -> String {
     spelling.replace("(anonymous namespace)::", "")
-}
-
-/// Whether a namespace segment is spelled like the module bindgen invents for
-/// an anonymous namespace: `_bindgen_mod_id_` and the item's decimal id.
-fn is_anonymous_namespace_segment(segment: &str) -> bool {
-    segment
-        .strip_prefix("_bindgen_mod_id_")
-        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
 impl Display for Namespace {
@@ -331,32 +303,6 @@ impl QualifiedName {
                 .chain(std::iter::once(self.1.as_str()))
                 .join("::"),
         }
-    }
-
-    /// Whether a segment of the namespace is spelled like the module bindgen
-    /// invents for an anonymous namespace. For messages only: what is one is
-    /// decided by [`AnonymousNamespaces`].
-    pub(crate) fn is_in_anonymous_namespace(&self) -> bool {
-        self.0.is_within_anonymous_namespace()
-    }
-
-    /// The C++ name for a message, with each anonymous namespace written the
-    /// way clang writes it: `foo::(anonymous namespace)::A`.
-    pub(crate) fn to_cpp_name_for_diagnostics(&self) -> String {
-        if !self.is_in_anonymous_namespace() {
-            return self.to_cpp_name();
-        }
-        self.0
-            .iter()
-            .map(|segment| {
-                if is_anonymous_namespace_segment(segment) {
-                    "(anonymous namespace)"
-                } else {
-                    segment
-                }
-            })
-            .chain(std::iter::once(self.1.as_str()))
-            .join("::")
     }
 
     /// Generates a type path prefixed with `output::`
@@ -807,44 +753,6 @@ mod tests {
                 .written(),
             "Plain"
         );
-    }
-
-    /// Anonymous namespaces at either end of a name and in its middle.
-    #[test]
-    fn anonymous_namespaces_are_recognised_and_spelled_as_clang_does() {
-        let cases = [
-            ("A", false, "A"),
-            ("outer::A", false, "outer::A"),
-            ("_bindgen_mod_id_4::A", true, "(anonymous namespace)::A"),
-            (
-                "outer::_bindgen_mod_id_4::A",
-                true,
-                "outer::(anonymous namespace)::A",
-            ),
-            (
-                "_bindgen_mod_id_4::inner::A",
-                true,
-                "(anonymous namespace)::inner::A",
-            ),
-            (
-                "_bindgen_mod_id_4::_bindgen_mod_id_5::A",
-                true,
-                "(anonymous namespace)::(anonymous namespace)::A",
-            ),
-            // Named namespaces which only look like bindgen's.
-            (
-                "library::_bindgen_mod_user::E",
-                false,
-                "library::_bindgen_mod_user::E",
-            ),
-            ("_bindgen_mod_id_::E", false, "_bindgen_mod_id_::E"),
-            ("_bindgen_mod_id_4x::E", false, "_bindgen_mod_id_4x::E"),
-        ];
-        for (name, anonymous, spelled) in cases {
-            let name = QualifiedName::new_from_cpp_name(name);
-            assert_eq!(name.is_in_anonymous_namespace(), anonymous, "{name}");
-            assert_eq!(name.to_cpp_name_for_diagnostics(), spelled);
-        }
     }
 
     #[test]

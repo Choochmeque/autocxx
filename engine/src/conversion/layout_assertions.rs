@@ -42,8 +42,6 @@ pub struct LayoutAssertion {
     pub(crate) align: usize,
     /// Whether the Rust half is to be written. See [`layout_assertions`].
     pub(crate) assert_rust: bool,
-    /// Whether the C++ half is to be written. See [`layout_assertions`].
-    pub(crate) assert_cpp: bool,
     /// For an enum, the underlying type the Rust type reads and writes values
     /// as, which C++'s `std::underlying_type` must match.
     pub(crate) enum_underlying: Option<EnumUnderlying>,
@@ -122,12 +120,6 @@ pub struct FieldPlacement {
 /// template is left out by `num_generics` as well as by the missing layout,
 /// because the Rust side of one is not a cxx type either.
 ///
-/// The C++ half is withheld from a type in an anonymous namespace, which C++
-/// has no spelling for: bindgen invents a name for the namespace
-/// (`_bindgen_mod_id_47`) and generated C++ using it does not compile. Every
-/// other place autocxx would name one is refused for the same reason - see
-/// `ConvertErrorFromCpp::MethodInAnonymousNamespace`.
-///
 /// The Rust half is withheld from an abstract class, whose Rust side is cxx's
 /// opaque stand-in. That is zero-sized on purpose: no Rust storage of the type
 /// ever holds the C++ object, and every route which would build one there is
@@ -137,9 +129,8 @@ pub struct FieldPlacement {
 /// assertion failing is the only thing between the short type and a C++
 /// constructor writing past the end of it.
 ///
-/// Every enum bindgen laid out gets both halves, bar the C++ one in an
-/// anonymous namespace, whichever shape its Rust type has: a value is copied
-/// between the two at the Rust type's width.
+/// Every enum bindgen laid out gets both halves, whichever shape its Rust
+/// type has: a value is copied between the two at the Rust type's width.
 ///
 /// The types autocxx hands bindgen a `replaces=` substitute for need no
 /// exception: `parse_bindgen` drops the substitute itself, and a class holding
@@ -168,7 +159,6 @@ pub fn layout_assertions(
                             pod @ PodAnalysis {
                                 kind,
                                 num_generics: 0,
-                                in_anonymous_namespace,
                                 ..
                             },
                         ..
@@ -180,7 +170,6 @@ pub fn layout_assertions(
                         size: layout.size,
                         align: layout.align,
                         assert_rust: !matches!(kind, TypeKind::Abstract),
-                        assert_cpp: !in_anonymous_namespace,
                         enum_underlying: None,
                         fields: if matches!(kind, TypeKind::Pod) {
                             field_placements(&name.name, details, parse_callback_results)
@@ -213,9 +202,6 @@ pub fn layout_assertions(
                         size: layout.size,
                         align: layout.align,
                         assert_rust: true,
-                        assert_cpp: !parse_callback_results
-                            .anonymous_namespaces()
-                            .declare(&name.name),
                         enum_underlying: Some(item.underlying),
                         fields: Vec::new(),
                         bases: Vec::new(),

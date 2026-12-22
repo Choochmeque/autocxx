@@ -813,9 +813,8 @@ pub fn mark_types_abstract(
                         .find(|class| abstract_classes.contains(*class))
                         .cloned();
                     if let Some(class) = copied_abstract {
-                        let err = ConvertErrorFromCpp::ComparisonOperandAbstract(
-                            class.to_cpp_name_for_diagnostics(),
-                        );
+                        let err =
+                            ConvertErrorFromCpp::ComparisonOperandAbstract(class.to_cpp_name());
                         analysis.ignore_reason = Err(ConvertErrorWithContext(
                             err,
                             Some(function_error_context(analysis)),

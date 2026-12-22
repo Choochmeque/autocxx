@@ -290,8 +290,8 @@ fn test_anonymous_namespace_methods_and_functions_bind() {
         private:
             int32_t n;
         };
-        int32_t twice_of(const Counter& c) { return c.twice(); }
-        int32_t destroyed_count() { return destroyed; }
+        inline int32_t twice_of(const Counter& c) { return c.twice(); }
+        inline int32_t destroyed_count() { return destroyed; }
         }
         }
     "};

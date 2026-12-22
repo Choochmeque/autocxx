@@ -804,7 +804,6 @@ pub(super) fn find_constructors_present(
                     unconverted_fields,
                     bitfields,
                     num_generics: 0usize,
-                    in_anonymous_namespace: false,
                     ..
                 },
             details,

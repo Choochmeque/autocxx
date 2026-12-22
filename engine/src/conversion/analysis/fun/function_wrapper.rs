@@ -1374,11 +1374,11 @@ pub enum CppVariable {
 
 impl CppVariable {
     /// The variable as a diagnostic names it.
-    pub fn to_cpp_name_for_diagnostics(&self) -> String {
+    pub fn to_cpp_name(&self) -> String {
         match self {
             Self::Namespaced(name) => name.to_cpp_name(),
             Self::Member { class, name } => {
-                format!("{}::{name}", class.to_cpp_name_for_diagnostics())
+                format!("{}::{name}", class.to_cpp_name())
             }
         }
     }
