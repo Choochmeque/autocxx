@@ -1034,9 +1034,18 @@ impl<'a> ParseBindgen<'a> {
             api_names.extend(api.name_info().keyword_cpp_spelling());
         }
         for generate_directive in self.config.must_generate_list() {
+            // A name a using-declaration makes visible is re-exported from
+            // what it names, once that is generated.
+            let reexported = || {
+                self.parse_callback_results
+                    .usings()
+                    .declared_targets(&generate_directive)
+                    .is_some_and(|targets| targets.iter().any(|target| api_names.contains(target)))
+            };
             if !api_names.contains(&generate_directive)
                 && !self.left_out_by_hoist.contains(&generate_directive)
                 && !names_an_overload(&generate_directive, &overloaded_stems)
+                && !reexported()
             {
                 return Err(match bindgen_spelling(&generate_directive) {
                     Some(spelling) => ConvertErrorFromCpp::DidNotGenerateAnythingUnderKeywordName(
@@ -1062,12 +1071,12 @@ impl<'a> ParseBindgen<'a> {
         };
         match self.parse_callback_results.usings().behind_name(&directive) {
             Some(UsingBehindName::Declaration(targets)) => {
-                let instead = if targets.is_empty() {
+                let named = if targets.is_empty() {
                     "the declaration it names".to_string()
                 } else {
                     quoted(&targets)
                 };
-                ConvertErrorFromCpp::DidNotGenerateUsingDeclared(directive, instead)
+                ConvertErrorFromCpp::DidNotGenerateUsingDeclared(directive, named)
             }
             Some(UsingBehindName::Enum(enumeration)) => {
                 ConvertErrorFromCpp::DidNotGenerateUsingEnumerator(directive, enumeration)
@@ -1247,7 +1256,7 @@ pub fn escaped_variable_spelling(directive: &str) -> Option<String> {
         .then(|| format!("{directive}_"))
 }
 
-fn bindgen_spelling(directive: &str) -> Option<String> {
+pub(crate) fn bindgen_spelling(directive: &str) -> Option<String> {
     let (namespaces, item) = directive.rsplit_once("::")?;
     let segments: Vec<String> = namespaces
         .split("::")

@@ -1,0 +1,229 @@
+Subject: Allowlist what a namespace-scope using-declaration names through the name it makes visible
+
+`namespace b { using a::T; }` makes `a::T` visible as `b::T`, and C++ code
+names it either way. bindgen's allowlist matches an item's own path only, so
+an allowlist naming `b::T` matches nothing: no item has that path, and `a::T`
+is generated only where something else needs it.
+
+`--allowlist-through-namespace-scope-using NAME` allowlists what each
+using-declaration written at namespace scope which makes `NAME` visible names.
+Before the allowlist is applied the translation unit is walked for them, and
+the qualified name of each declaration a using-declaration's
+`CXCursor_OverloadedDeclRef` child reports, which is where patch 109 reads
+them, is allowlisted whatever kind of item it is. A target is matched by its
+path for allowlisting, each name in it mangled as bindgen mangles a Rust
+keyword, and a function by its mangled name too: a `ParseCallbacks` may rename
+a function, and a function in an unnamed namespace has no path to match. So
+every function of an overload set a using-declaration names is allowlisted
+with it, and a using-declaration naming another one names the declaration that
+one names, as libclang reports it.
+
+A visible name leaves out unnamed and inline namespaces, as the qualified name
+of a declaration does. The walk enters namespaces and linkage specifications
+only: a using-declaration in a class or a function body makes no name visible
+at namespace scope.
+
+A name is matched exactly, not as a pattern: an allowlist pattern naming a
+whole namespace keeps generating what it did. With no such name given nothing
+changes.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -9136,6 +9136,73 @@ pub(crate) mod utils {
+         }
+     }
+ 
++    /// Each using-declaration written at namespace scope: the qualified name
++    /// it makes visible, which leaves out unnamed and inline namespaces as
++    /// the qualified name of a declaration does, the paths for allowlisting
++    /// of the declarations it names and the mangled names of the functions
++    /// among them, which is what a function item answers to once a callback
++    /// has renamed it. A declaration in an unnamed namespace has no such path
++    /// and is reached as a function only.
++    pub(crate) fn namespace_scope_using_targets(
++        ctx: &BindgenContext,
++    ) -> Vec<(String, Vec<String>, Vec<String>)> {
++        use clang_sys::*;
++
++        let tu = ctx.translation_unit().cursor();
++        let mut usings = Vec::new();
++        tu.visit(|cursor| {
++            match cursor.kind() {
++                // libclang older than 18 reports `extern "C"` as an
++                // unexposed declaration.
++                CXCursor_Namespace |
++                CXCursor_LinkageSpec |
++                CXCursor_UnexposedDecl => return CXChildVisit_Recurse,
++                CXCursor_UsingDeclaration => {}
++                _ => return CXChildVisit_Continue,
++            }
++            if let Some(namespaces) = cursor
++                .fallible_semantic_parent()
++                .and_then(|parent| enclosing_namespaces(parent, tu))
++            {
++                let visible = namespaces
++                    .iter()
++                    .filter(|namespace| !namespace.is_inline)
++                    .filter_map(|namespace| namespace.name.clone())
++                    .chain(std::iter::once(cursor.spelling()))
++                    .collect::<Vec<_>>()
++                    .join("::");
++                let manglings = cursor
++                    .collect_children()
++                    .iter()
++                    .filter(|child| child.kind() == CXCursor_OverloadedDeclRef)
++                    .flat_map(Cursor::overloaded_decls)
++                    .filter(|declaration| declaration.kind() == CXCursor_FunctionDecl)
++                    .filter_map(|declaration| {
++                        crate::ir::function::cursor_mangling(
++                            ctx,
++                            &declaration,
++                        )
++                    })
++                    .collect();
++                // Spelled as an item's path for allowlisting spells it: each
++                // name mangled the way bindgen makes it a Rust identifier.
++                let targets = using_declaration_targets(&cursor, tu)
++                    .iter()
++                    .map(|target| {
++                        target
++                            .split("::")
++                            .map(|segment| ctx.rust_mangle(segment))
++                            .collect::<Vec<_>>()
++                            .join("::")
++                    })
++                    .collect();
++                usings.push((visible, targets, manglings));
++            }
++            CXChildVisit_Continue
++        });
++        usings
++    }
++
+     /// The fully qualified names of the declarations the using-declaration
+     /// `using` introduces, as its `CXCursor_OverloadedDeclRef` child reports
+     /// them: asked on the declaration itself, libclang reports none.
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -3243,12 +3243,39 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         }
+     }
+ 
++    /// The qualified names of the declarations named by the using-declarations
++    /// at namespace scope which make visible a name
++    /// `--allowlist-through-namespace-scope-using` gives.
++    /// A function is named by its mangled name instead.
++    fn allowlisted_through_namespace_scope_using(
++        &self,
++    ) -> (HashSet<String>, HashSet<String>) {
++        let mut names = HashSet::default();
++        let mut manglings = HashSet::default();
++        let wanted = &self.options().allowlisted_through_namespace_scope_using;
++        if wanted.is_empty() {
++            return (names, manglings);
++        }
++        for (visible, targets, functions) in
++            crate::codegen::utils::namespace_scope_using_targets(self)
++        {
++            if wanted.contains(&visible) {
++                names.extend(targets);
++                manglings.extend(functions);
++            }
++        }
++        (names, manglings)
++    }
++
+     fn compute_allowlisted_and_codegen_items(&mut self) {
+         assert!(self.in_codegen_phase());
+         assert_eq!(self.current_module, self.root_module);
+         assert!(self.allowlisted.is_none());
+         let _t = self.timer("compute_allowlisted_and_codegen_items");
+ 
++        let (through_using, functions_through_using) =
++            self.allowlisted_through_namespace_scope_using();
++
+         let roots = {
+             let mut roots = self
+                 .items()
+@@ -3292,6 +3319,18 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+                     let name = item.path_for_allowlisting(self)[1..].join("::");
+                     debug!("allowlisted_items: testing {name:?}");
+ 
++                    let mangled = item
++                        .kind()
++                        .as_function()
++                        .and_then(|function| function.mangled_name());
++                    if through_using.contains(&name) ||
++                        mangled.is_some_and(|mangled| {
++                            functions_through_using.contains(mangled)
++                        })
++                    {
++                        return true;
++                    }
++
+                     if self.options().allowlisted_items.matches(&name) {
+                         return true;
+                     }
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -516,6 +516,10 @@ struct BindgenCommand {
+     /// `ParseCallbacks`.
+     #[arg(long)]
+     report_namespace_scope_using: bool,
++    /// Allowlist what each namespace-scope using-declaration which makes NAME
++    /// visible names.
++    #[arg(long, value_name = "NAME")]
++    allowlist_through_namespace_scope_using: Vec<String>,
+     /// Declare functions whose calling convention the configured Rust target
+     /// does not support, in an `extern` block naming that convention.
+     #[arg(long)]
+@@ -789,6 +793,7 @@ where
+         report_namespace_scope_overload_set_members,
+         report_standard_functor_specializations,
+         report_namespace_scope_using,
++        allowlist_through_namespace_scope_using,
+         emit_functions_with_unsupported_abi,
+         use_specific_virtual_function_receiver,
+         use_distinct_char16_t,
+@@ -1123,6 +1128,7 @@ where
+             report_namespace_scope_overload_set_members,
+             report_standard_functor_specializations,
+         report_namespace_scope_using,
++            allowlist_through_namespace_scope_using,
+             emit_functions_with_unsupported_abi,
+             use_specific_virtual_function_receiver,
+             use_distinct_char16_t,
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -537,6 +537,31 @@ options! {
+         as_args: "--report-namespace-scope-using",
+     },
+ 
++    /// Names which allowlist what the using-declarations written at namespace
++    /// scope that make them visible name: given `b::T` and
++    /// `namespace b { using a::T; }`, `a::T` is allowlisted.
++    allowlisted_through_namespace_scope_using: Vec<String> {
++        methods: {
++            /// Allowlist what each using-declaration written at namespace
++            /// scope which makes `name`, fully qualified, visible names.
++            pub fn allowlist_through_namespace_scope_using<T: Into<String>>(
++                mut self,
++                name: T,
++            ) -> Builder {
++                self.options
++                    .allowlisted_through_namespace_scope_using
++                    .push(name.into());
++                self
++            }
++        },
++        as_args: |names, args| {
++            for name in names {
++                args.push("--allowlist-through-namespace-scope-using".to_owned());
++                args.push(name.clone());
++            }
++        },
++    },
++
+     /// Declare a function or method whose calling convention Rust has no ABI
+     /// for, or the configured Rust target does not support, instead of
+     /// skipping it. Its `extern` block names the convention: Rust's name for

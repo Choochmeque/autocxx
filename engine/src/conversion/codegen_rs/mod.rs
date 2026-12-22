@@ -26,6 +26,7 @@ use crate::conversion::iterables::{
     ContainerLookup, ContainerMutation, ContainerNew, ContainerSize, IterableEntry, IterableOrigin,
     Iterables, KeyedShim, MutatorShims, PairAccessors,
 };
+use crate::conversion::name_index::Kind as NameKind;
 use crate::conversion::refusal::{stub_cpp_name_doc, stub_doc, Note};
 use crate::conversion::std_containers::{Mutator, Operand, Withheld};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
@@ -72,6 +73,7 @@ use super::{
         },
         pod::{describe_instantiation_bases, InstantiationBaseUses, PodAnalysis},
         tdef::{resolve_typedefs, typedef_targets},
+        using_reexports::{reexported_items, UsingReExport},
     },
     api::{
         bridge_alias_name, holder_companion_base, is_named_by_directive, map_cursor_name,
@@ -355,6 +357,8 @@ pub struct RsCodeGenerator<'a> {
     function_value_types: HashSet<QualifiedName>,
     /// See [`constructed_into_rust_storage`].
     constructed_into_rust_storage: HashSet<QualifiedName>,
+    /// See [`crate::conversion::RsCodegenInputs::using_reexports`].
+    using_reexports: &'a [UsingReExport],
 }
 
 impl<'a> RsCodeGenerator<'a> {
@@ -393,6 +397,7 @@ impl<'a> RsCodeGenerator<'a> {
             named_per_bridge,
             function_value_types: function_value_types(&all_apis).into_keys().collect(),
             constructed_into_rust_storage: constructed_into_rust_storage(&all_apis),
+            using_reexports: inputs.using_reexports,
         };
         c.rs_codegen(all_apis)
     }
@@ -427,48 +432,53 @@ impl<'a> RsCodeGenerator<'a> {
         let closures = closure_glue(&all_apis);
         let (stateless_closures, uses_function_pointers) = function_pointer_glue(&all_apis);
         let context_closures = context_closure_glue(&all_apis);
+        let reexported = reexported_items(&all_apis);
         // Now let's generate the Rust code.
-        let (rs_codegen_results_and_namespaces, additional_cpp_needs): (Vec<_>, Vec<_>) = all_apis
-            .into_iter()
-            .map(|api| {
-                let more_cpp_needed = api.needs_cpp_codegen();
-                let name = api.name().clone();
-                let mut gen = self.generate_rs_for_api(
-                    api,
-                    &methods_by_superclass,
-                    &peer_constructors,
-                    &non_pod_types,
-                    &concrete_typedefs,
-                    &types_with_no_rust_storage,
-                );
-                if let Some(assertion) = layout_assertions.get(&name) {
-                    if assertion.assert_rust {
-                        let cpp_name = self.original_name_map.cpp_name(&name).written();
-                        gen.output_mod_items
-                            .push(Self::generate_layout_assertion(&name, &cpp_name, assertion));
+        let (mut rs_codegen_results_and_namespaces, additional_cpp_needs): (Vec<_>, Vec<_>) =
+            all_apis
+                .into_iter()
+                .map(|api| {
+                    let more_cpp_needed = api.needs_cpp_codegen();
+                    let name = api.name().clone();
+                    let mut gen = self.generate_rs_for_api(
+                        api,
+                        &methods_by_superclass,
+                        &peer_constructors,
+                        &non_pod_types,
+                        &concrete_typedefs,
+                        &types_with_no_rust_storage,
+                    );
+                    if let Some(assertion) = layout_assertions.get(&name) {
+                        if assertion.assert_rust {
+                            let cpp_name = self.original_name_map.cpp_name(&name).written();
+                            gen.output_mod_items
+                                .push(Self::generate_layout_assertion(&name, &cpp_name, assertion));
+                        }
                     }
-                }
-                if let Some(entry) = self.iterables.for_range(&name) {
-                    self.generate_iterable(entry, &mut gen);
-                }
-                if let Some(new) = self.iterables.construction_of(&name) {
-                    self.generate_container_new(&name, new, &mut gen);
-                }
-                if let Some(size) = self.iterables.size_of(&name) {
-                    self.generate_container_size(&name, size, &mut gen);
-                }
-                if let Some(accessors) = self.iterables.accessors_of(&name) {
-                    self.generate_pair_accessors(&name, accessors, &mut gen);
-                }
-                if let Some(lookup) = self.iterables.lookup_of(&name) {
-                    self.generate_container_lookup(&name, lookup, &mut gen);
-                }
-                if let Some(mutation) = self.iterables.mutation_of(&name) {
-                    self.generate_container_mutation(&name, mutation, &mut gen);
-                }
-                ((name, gen), more_cpp_needed)
-            })
-            .unzip();
+                    if let Some(entry) = self.iterables.for_range(&name) {
+                        self.generate_iterable(entry, &mut gen);
+                    }
+                    if let Some(new) = self.iterables.construction_of(&name) {
+                        self.generate_container_new(&name, new, &mut gen);
+                    }
+                    if let Some(size) = self.iterables.size_of(&name) {
+                        self.generate_container_size(&name, size, &mut gen);
+                    }
+                    if let Some(accessors) = self.iterables.accessors_of(&name) {
+                        self.generate_pair_accessors(&name, accessors, &mut gen);
+                    }
+                    if let Some(lookup) = self.iterables.lookup_of(&name) {
+                        self.generate_container_lookup(&name, lookup, &mut gen);
+                    }
+                    if let Some(mutation) = self.iterables.mutation_of(&name) {
+                        self.generate_container_mutation(&name, mutation, &mut gen);
+                    }
+                    ((name, gen), more_cpp_needed)
+                })
+                .unzip();
+        let reexports =
+            self.generate_using_reexports(&reexported, &rs_codegen_results_and_namespaces);
+        rs_codegen_results_and_namespaces.extend(reexports);
         // First, the hierarchy of mods containing lots of 'use' statements
         // and other items which are the final API exposed as 'ffi'.
         let mut output_mod_items = Self::generate_final_output_namespace(
@@ -4833,6 +4843,48 @@ impl<'a> RsCodeGenerator<'a> {
         }
     }
 
+    /// A `pub use` for each re-export whose item is still generated and, for
+    /// a type, put something in the output.
+    fn generate_using_reexports(
+        &self,
+        reexported: &HashSet<QualifiedName>,
+        results: &[(QualifiedName, RsCodegenResult)],
+    ) -> Vec<(QualifiedName, RsCodegenResult)> {
+        let emitted: HashSet<&QualifiedName> = results
+            .iter()
+            .filter(|(_, result)| !result.output_mod_items.is_empty())
+            .map(|(name, _)| name)
+            .collect();
+        self.using_reexports
+            .iter()
+            .filter(|reexport| {
+                reexported.contains(&reexport.target)
+                    && (reexport.kind != NameKind::Type || emitted.contains(&reexport.target))
+            })
+            .map(|reexport| {
+                let segs = find_output_mod_root(&reexport.namespace)
+                    .chain(reexport.target.segment_iter().map(make_ident));
+                let name = make_ident(&reexport.name);
+                let doc = format!(
+                    "Re-exports `{}`, which a using-declaration in `{}` makes visible.",
+                    reexport.target,
+                    reexport.namespace.to_cpp_path()
+                );
+                let item = Item::Use(parse_quote! {
+                    #[doc = #doc]
+                    pub use #(#segs)::* as #name;
+                });
+                (
+                    QualifiedName::new(&reexport.namespace, name),
+                    RsCodegenResult {
+                        output_mod_items: vec![item],
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect()
+    }
+
     fn generate_bindgen_use_stmt(name: &QualifiedName) -> Item {
         let segs = find_output_mod_root(name.get_namespace()).chain(name.get_bindgen_path_idents());
         Item::Use(parse_quote! {
@@ -6532,6 +6584,7 @@ mod map_surface_tests {
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
+            using_reexports: &[],
         };
         let name = QualifiedName::new(&Namespace::new(), make_ident("IntMap"));
         let mut result = RsCodegenResult::default();
@@ -6690,6 +6743,7 @@ mod map_surface_tests {
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
+            using_reexports: &[],
         };
         let none = ExceptionClasses::default();
         let (bridge, items) = generator(&none).generate_exception_classes();
@@ -6796,6 +6850,7 @@ mod map_surface_tests {
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
+            using_reexports: &[],
         };
         let (_, items) = generator.generate_exception_classes();
         let items: Vec<String> = items

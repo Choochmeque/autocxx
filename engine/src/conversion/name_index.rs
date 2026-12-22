@@ -172,6 +172,8 @@ pub enum Phase {
     Allocators,
     Functions,
     Bridge,
+    /// Re-exports of what a namespace-scope using-declaration names.
+    ReExports,
 }
 
 /// What the index knows about one name in one scope.

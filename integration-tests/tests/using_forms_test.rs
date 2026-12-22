@@ -13,6 +13,7 @@ use crate::builder_modifiers::make_cpp20_adder;
 use crate::code_checkers::{make_checks, make_string_absence_finder, make_string_finder};
 use autocxx_integration_tests::{
     directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error,
+    run_test_expect_fail_with_error_ex,
 };
 use indoc::indoc;
 use quote::quote;
@@ -79,29 +80,27 @@ fn test_names_brought_in_by_namespace_scope_using_bind_in_signatures() {
 }
 
 /// `generate!` of an enumeration, a class template, a variable or a chained
-/// type a namespace-scope using-declaration brings in names the entity it
-/// refers to: for a chain, the end of it.
+/// type a namespace-scope using-declaration brings in re-exports the entity
+/// it refers to: for a chain, the end of it.
 #[test]
-fn test_generate_of_other_using_declared_names_names_their_targets() {
-    for (name, target) in [
-        ("uf_b::E", "'uf_a::E'"),
-        ("uf_b::TT", "'uf_a::TT'"),
-        ("uf_b::var", "'uf_a::var'"),
-        ("uf_c::T", "'uf_a::T'"),
-    ] {
-        run_test_expect_fail_with_error(
-            "",
-            NAMESPACE_USING_HDR,
-            quote! {},
-            &[name],
-            &[],
-            &format!(
-                "directive for '{name}' did not result in any code being generated: a \
-                 using-declaration brings that name into its namespace, and declares nothing \
-                 autocxx generates. Name what it refers to instead: {target}."
-            ),
-        );
-    }
+fn test_generate_of_other_using_declared_names_reexports_their_targets() {
+    run_test(
+        "uint32_t uf_a::var = 5;",
+        NAMESPACE_USING_HDR,
+        quote! {
+            let _: ffi::uf_a::E = ffi::uf_b::E::One;
+            fn same_template(t: &ffi::uf_a::TT<u32>) -> &ffi::uf_b::TT<u32> {
+                t
+            }
+            fn same_chained(t: &ffi::uf_a::T) -> &ffi::uf_c::T {
+                t
+            }
+            let _ = (same_template, same_chained);
+            assert_eq!(unsafe { ffi::uf_b::var }, 5);
+        },
+        &["uf_b::E", "uf_b::TT", "uf_b::var", "uf_c::T"],
+        &[],
+    );
 }
 
 const CLASS_USING_HDR: &str = indoc! {"
@@ -321,5 +320,215 @@ fn test_using_declaration_of_a_data_member_binds_its_accessors() {
             make_string_absence_finder(vec!["fn set_fixed".to_string()]),
         ])),
         None,
+    );
+}
+
+/// Every kind of item a namespace-scope using-declaration can name.
+const REEXPORT_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace ur_a {
+        struct T { uint32_t x; };
+        enum class E : uint32_t { One = 1 };
+        template <class X> struct TT { X x; };
+        extern uint32_t var;
+        inline uint32_t f() { return 1; }
+        inline uint32_t f(uint32_t x) { return x; }
+        typedef T Alias;
+        inline namespace v1 { struct I { uint32_t y; }; }
+        inline T make_t() { return T{7}; }
+        template <class X> X ft(X x) { return x; }
+    }
+    namespace ur_b {
+        using ur_a::T;
+        using ur_a::E;
+        using ur_a::TT;
+        using ur_a::var;
+        using ur_a::f;
+        using ur_a::Alias;
+        using ur_a::I;
+        using ur_a::ft;
+    }
+    namespace ur_c {
+        using ur_b::T;
+        using ur_b::f;
+    }
+    namespace ur_d {
+        inline uint32_t f(uint32_t a, uint32_t b) { return a + b; }
+        using ur_a::f;
+    }
+    namespace ur_h {
+        inline uint32_t f(uint32_t a, uint32_t b, uint32_t c) { return a + b + c; }
+    }
+    namespace ur_m {
+        using ur_a::f;
+        using ur_h::f;
+    }
+    namespace ur_p {
+        struct P { uint32_t x; };
+        template <class X> struct Abs { X x; virtual void v() = 0; virtual ~Abs() {} };
+        inline uint32_t type() { return 8; }
+    }
+    namespace type {
+        struct K { uint32_t k; };
+    }
+    namespace ur_k {
+        using ur_p::P;
+        using ur_p::Abs;
+        using ur_p::type;
+        using type::K;
+    }
+    namespace loop {
+        using ur_a::E;
+    }
+    namespace u8 {
+        using ur_a::T;
+    }
+"};
+
+/// `generate!` of a name a namespace-scope using-declaration makes visible
+/// generates what it names and re-exports it under that name: a type, an
+/// enumeration, a class template, a variable, each function of an overload
+/// set, a typedef, a type in an inline namespace and, through a chain of
+/// using-declarations, the end of it. Overloads the namespace declares itself
+/// keep their names and the re-exported ones are numbered after them.
+#[test]
+fn test_generate_of_a_using_declared_name_reexports_its_target() {
+    run_test(
+        "uint32_t ur_a::var = 3;",
+        REEXPORT_HDR,
+        quote! {
+            let t: cxx::UniquePtr<ffi::ur_b::T> = ffi::ur_a::make_t().within_unique_ptr();
+            let c: &ffi::ur_c::T = &t;
+            assert_eq!(c.x(), 7);
+            let _: ffi::ur_a::E = ffi::ur_b::E::One;
+            fn same_alias(a: &ffi::ur_a::Alias) -> &ffi::ur_b::Alias {
+                a
+            }
+            fn same_template(a: &ffi::ur_a::TT<u32>) -> &ffi::ur_b::TT<u32> {
+                a
+            }
+            fn same_inline(a: &ffi::ur_a::I) -> &ffi::ur_b::I {
+                a
+            }
+            let _ = (same_alias, same_template, same_inline);
+            assert_eq!(unsafe { ffi::ur_b::var }, 3);
+            assert_eq!(ffi::ur_b::f(), 1);
+            assert_eq!(ffi::ur_b::f1(5), 5);
+            assert_eq!(ffi::ur_c::f(), 1);
+            assert_eq!(ffi::ur_c::f1(6), 6);
+            assert_eq!(ffi::ur_d::f(2, 3), 5);
+            assert_eq!(ffi::ur_d::f1(), 1);
+            assert_eq!(ffi::ur_d::f2(4), 4);
+            assert_eq!(ffi::ur_m::f(), 1);
+            assert_eq!(ffi::ur_m::f1(2), 2);
+            assert_eq!(ffi::ur_m::f2(1, 2, 3), 6);
+        },
+        &[
+            "ur_a::make_t",
+            "ur_b::T",
+            "ur_b::E",
+            "ur_b::TT",
+            "ur_b::var",
+            "ur_b::f",
+            "ur_b::Alias",
+            "ur_b::I",
+            "ur_c::T",
+            "ur_c::f",
+            "ur_d::f",
+            "ur_m::f",
+        ],
+        &[],
+    );
+}
+
+/// A re-export under a name or from a namespace which is a Rust keyword, into
+/// a namespace which is one, of a POD type and of an abstract class template.
+#[test]
+fn test_generate_of_using_declared_names_reexports_pods_and_keyword_names() {
+    run_test_ex(
+        "",
+        REEXPORT_HDR,
+        quote! {
+            let p = ffi::ur_k::P { x: 4 };
+            assert_eq!(p.x, 4);
+            assert_eq!(ffi::ur_k::type_(), 8);
+            fn same_keyword_namespace(k: &ffi::type_::K) -> &ffi::ur_k::K {
+                k
+            }
+            fn same_primitive_namespace(t: &ffi::ur_a::T) -> &ffi::u8_::T {
+                t
+            }
+            let _ = (same_keyword_namespace, same_primitive_namespace);
+            let _: ffi::ur_a::E = ffi::loop_::E::One;
+        },
+        directives_from_lists(
+            &["ur_k::type", "ur_k::K", "ur_k::Abs", "loop::E", "u8::T"],
+            &["ur_k::P"],
+            None,
+        ),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "ur_p :: Abs as Abs".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// Where what a using-declaration names cannot be bound, as a function
+/// template cannot, the error says why.
+#[test]
+fn test_generate_of_a_using_declared_function_template_says_why_it_is_not_bound() {
+    run_test_expect_fail_with_error(
+        "",
+        REEXPORT_HDR,
+        quote! {},
+        &["ur_b::ft"],
+        &[],
+        "directive for 'ur_b::ft' did not result in any usable code being generated, because \
+         autocxx couldn't generate bindings for it: This is a function template.",
+    );
+}
+
+/// Where nothing at all is generated for what a using-declaration names, as
+/// where a `block!` directive names it, the error says which declaration that
+/// is.
+#[test]
+fn test_generate_of_a_using_declared_name_whose_target_is_blocked_names_it() {
+    run_test_expect_fail_with_error_ex(
+        "",
+        REEXPORT_HDR,
+        quote! {},
+        quote! {
+            generate!("ur_b::T")
+            block!("ur_a::T")
+        },
+        "directive for 'ur_b::T' did not result in any code being generated: a \
+         using-declaration brings that name into its namespace from 'ur_a::T', and nothing was \
+         generated for that.",
+    );
+}
+
+/// Where a using-enum-declaration brings in an enumerator before a
+/// using-declaration of it does, the error names the enumeration.
+#[test]
+fn test_generate_of_an_enumerator_brought_in_by_using_enum_first_names_the_enumeration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace ue_a {
+            enum class E : uint32_t { One };
+        }
+        namespace ue_b {
+            using enum ue_a::E;
+            using ue_a::E::One;
+        }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["ue_b::One"],
+        &[],
+        "'ue_b::One' is an enumerator a using-enum-declaration brings into its namespace from \
+         'ue_a::E'",
     );
 }

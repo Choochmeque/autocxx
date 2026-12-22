@@ -9,6 +9,7 @@
 //! `volatile` in the positions a plain parameter's rules do not reach, and the
 //! `using` forms autocxx binds nothing through.
 
+use crate::builder_modifiers::make_cpp20_adder;
 use crate::code_checkers::{make_checks, make_error_finder, make_string_finder};
 use autocxx_integration_tests::{
     directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error,
@@ -712,28 +713,28 @@ const NAMESPACE_USING_HDR: &str = indoc! {"
     }
 "};
 
-/// A name a namespace-scope using-declaration brings in has nothing generated
-/// under it, and the error names what to generate instead.
+/// A name a namespace-scope using-declaration brings in is re-exported from
+/// what it names: a type, a function and a type in an inline namespace.
 #[test]
-fn test_generate_of_a_using_declared_name_names_its_target() {
-    for (name, target) in [
-        ("b::T", "'a::T'"),
-        ("b::f", "'a::f'"),
-        ("b2::T2", "'a2::T2'"),
-    ] {
-        run_test_expect_fail_with_error(
-            "",
-            NAMESPACE_USING_HDR,
-            quote! {},
-            &[name],
-            &[],
-            &format!(
-                "directive for '{name}' did not result in any code being generated: a \
-                 using-declaration brings that name into its namespace, and declares nothing \
-                 autocxx generates. Name what it refers to instead: {target}."
-            ),
-        );
-    }
+fn test_generate_of_a_using_declared_name_reexports_its_target() {
+    run_test_ex(
+        "",
+        NAMESPACE_USING_HDR,
+        quote! {
+            assert_eq!(ffi::b::f(), 1);
+            fn same(t: &ffi::a::T) -> &ffi::b::T {
+                t
+            }
+            fn same_inline(t: &ffi::a2::T2) -> &ffi::b2::T2 {
+                t
+            }
+            let _ = (same, same_inline);
+        },
+        directives_from_lists(&["b::T", "b::f", "b2::T2"], &[], None),
+        make_cpp20_adder(),
+        None,
+        None,
+    );
 }
 
 /// A name a using-directive makes visible is named in the namespace the

@@ -178,6 +178,14 @@ impl NamespaceSpellings {
             .map(Vec::as_slice)
     }
 
+    /// The namespace C++ writes as `cpp_path` and no other way.
+    pub(crate) fn written_as(&self, cpp_path: &str) -> Option<Namespace> {
+        self.0
+            .iter()
+            .find(|(_, spellings)| spellings.as_slice() == [cpp_path])
+            .map(|(ns, _)| ns.clone())
+    }
+
     /// `ns` as C++ writes it: `a::loop` for bindgen's `a::loop_`. An
     /// [`Self::ambiguous`] one keeps bindgen's spelling; nothing is generated
     /// in it.
