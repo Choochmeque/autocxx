@@ -97,14 +97,16 @@ pull requests, which also combine both wrapper modes.
 cargo llvm-cov --workspace --lcov --output-path lcov.info --ignore-filename-regex '(^|[/\\])(third_party|vendored_bindgen)[/\\]'
 ```
 
-In CI the macOS, Windows and Address Sanitizer test jobs are each split into
-numbered shards, named like "Test Windows (msvc) (2/3)" or "Address Sanitizer
-(4/4)". Each shard runs its share of the integration suite, every third or
-fourth test in name order. Shard 1 also runs the rest of the workspace's tests
-and the doctests. A shard's log says how many of the suite's tests it took, in
-a line such as "shard 2/3: N of the M tests in --test integration_tests", and
-prints a line per test, so searching each shard's log for a test's name finds
-the shard that ran it. A failing shard lists its failed tests again at the end
+CI runs the integration suite on Linux on x86-64 and AArch64, macOS on
+AArch64, Windows on x86-64 with MSVC and with the GNU toolchain and Windows on
+AArch64 with MSVC. The test jobs of each platform and the Address Sanitizer job
+are split into numbered shards, named like "Test Windows arm64 (msvc) (2/3)" or
+"Address Sanitizer (4/6)". Each shard runs its share of the integration suite:
+of N shards, every Nth test in name order. Shard 1 also runs the rest of the
+workspace's tests and the doctests. A shard's log says how many of the suite's
+tests it took, in a line such as "shard 2/3: N of the M tests in --test
+integration_tests", and prints a line per test, so searching each shard's log
+for a test's name finds the shard that ran it. A failing shard lists its failed tests again at the end
 of its log, as error annotations and in the job summary.
 
 Two jobs hold autocxx to the oldest Rust it supports, the `rust-version` in the

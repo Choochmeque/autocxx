@@ -50,7 +50,9 @@ jobs:
 
   # Pull requests choose the heavy jobs with labels; every other job always
   # runs.
-  #   ci:nightly ci:beta ci:stable ci:macos ci:windows  those legs of `test`
+  #   ci:nightly ci:beta ci:stable ci:macos ci:windows  those legs of `test`;
+  #                     ci:stable includes Linux arm64, ci:windows includes
+  #                     Windows arm64 (msvc)
   #   ci:stable         also msrv-fixtures
   #   ci:libclang ci:examples ci:sanitizer ci:thread-sanitizer
   #                     test-libclang, examples, sanitizer, thread-sanitizer
@@ -106,7 +108,8 @@ jobs:
             --pull-request "$RUNNER_TEMP/pull-request.json"
 
   # The legs are in .github/ci/test-matrix.json; `group` there is the label
-  # that selects them.
+  # that selects them. `runner` names the arm64 runners, which have no
+  # -latest label.
   #
   # Windows (gnu): disabled upstream in 2022 for never-diagnosed failures
   # (google/autocxx#1134). Turned back on advisorily in 2026, which revealed
@@ -119,7 +122,7 @@ jobs:
     needs: [plan]
     if: needs.plan.outputs.test == 'true'
     name: Test ${{matrix.name || format('Rust {0}', matrix.rust)}}${{matrix.shards && format(' ({0}/{1})', matrix.shard, matrix.shards) || ''}}
-    runs-on: ${{matrix.os || 'ubuntu'}}-latest
+    runs-on: ${{ matrix.runner || format('{0}-latest', matrix.os || 'ubuntu') }}
 
     strategy:
       fail-fast: false
@@ -172,14 +175,16 @@ jobs:
           brew install creduce
           echo AUTOCXX_RUN_REDUCTION_TESTS=1 >> "$GITHUB_ENV"
       - name: Upgrade LLVM (Windows)
-        # MSVC 14.52's STL rejects clang older than 22; the runner image ships LLVM 20.
+        # MSVC 14.52's STL rejects clang older than 22; the x64 runner image
+        # ships LLVM 20. The arm64 image installs a native LLVM outside choco,
+        # whose package is x64 only and would replace it.
         if: matrix.os == 'windows'
         # choco exits 0 when its feed is unreachable, so check what is installed.
         shell: pwsh
         run: |
-          choco upgrade llvm -y --no-progress
+          if ($env:RUNNER_ARCH -ne 'ARM64') { choco upgrade llvm -y --no-progress }
           $major = [int]((clang --version | Select-String 'version (\d+)').Matches[0].Groups[1].Value)
-          if ($major -lt 22) { throw "clang is still $major after the upgrade; 22 or newer is needed" }
+          if ($major -lt 22) { throw "clang is $major; 22 or newer is needed" }
       - name: Set LIBCLANG_PATH (Windows)
         # Windows github action doesn't set the path for clang, so set it
         # See https://github.com/rust-lang/rust-bindgen/issues/1797

@@ -74,9 +74,10 @@ jq -e --arg groups "$leg_groups" '
           and (.rust | type) == "string" and (.rust | length) > 0
           # Values that jq and the workflow expressions would name differently.
           and ((has("name") | not) or ((.name | type) == "string" and (.name | length) > 0))
+          and ((has("runner") | not) or ((.runner | type) == "string" and (.runner | length) > 0))
           and (has("shards") == has("shard"))
           and ((has("shards") | not) or ([.shard, .shards] | all(type == "number" and . >= 1 and . == floor))))
-' "$matrix" > /dev/null 2>&1 || fail "$matrix is not a non-empty array of legs of known groups with usable names and shards"
+' "$matrix" > /dev/null 2>&1 || fail "$matrix is not a non-empty array of legs of known groups with usable names, runners and shards"
 
 # The labels that start with ci:, compared loosely so that a near miss counts
 # as an unknown label rather than as no label at all.
