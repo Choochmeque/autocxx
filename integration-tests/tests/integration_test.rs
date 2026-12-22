@@ -82096,10 +82096,10 @@ fn test_smart_pointer_named_by_concrete_and_typedef() {
     );
 }
 
-/// A payload whose C++ name is hidden by a function of the same name. autocxx
-/// emits an alias for such a type and names it by that alias everywhere in the
-/// generated C++, the accessor's return type included - which it can only do if
-/// the C++ name is spelled by the code generator rather than during analysis.
+/// A payload whose C++ name is hidden by a function of the same name. The
+/// generated C++ names such a type by its class-key wherever C++ takes a type,
+/// the accessor's return type included - which it can only do if the C++ name
+/// is spelled by the code generator rather than during analysis.
 ///
 /// Addresses the bug reported upstream as google/autocxx#670.
 #[test]
@@ -82137,10 +82137,10 @@ fn test_smart_pointer_payload_whose_name_is_shadowed() {
             smart_pointer!("MyPtr")
         },
         None,
-        // The alias, and not the hidden name, is what the accessor returns a
-        // pointer to.
+        // The class-key, and not the plain hidden name, is what the accessor
+        // returns a pointer to.
         Some(Box::new(CppMatcher::new(
-            &["Widget_autocxx_unshadowed* MyPtr"],
+            &["struct ::Widget* MyPtr"],
             &["inline ::Widget* MyPtr"],
         ))),
         None,

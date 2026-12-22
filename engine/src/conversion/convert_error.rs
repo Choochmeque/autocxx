@@ -36,6 +36,33 @@ pub enum ConvertError {
     Rust(LocatedConvertErrorFromRust),
 }
 
+/// What a type of the same name took a name away from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HiddenDeclaration {
+    Function,
+    /// A constant, or an enumerator of an anonymous enum.
+    Constant,
+}
+
+impl HiddenDeclaration {
+    /// What Rust would have done with it.
+    const fn used_by(self) -> &'static str {
+        match self {
+            Self::Function => "call",
+            Self::Constant => "read",
+        }
+    }
+}
+
+impl std::fmt::Display for HiddenDeclaration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Function => "function",
+            Self::Constant => "constant",
+        })
+    }
+}
+
 /// Errors that can occur during conversion which are detected from some C++
 /// source code. Currently, we do not gain span information from bindgen
 /// so these errors are presented without useful source code snippets.
@@ -879,8 +906,11 @@ pub enum ConvertErrorFromCpp {
     TemplateMemberWithDependentSignature,
     #[error("bindgen generated multiple different APIs (functions/types) with this name. autocxx doesn't know how to disambiguate them, so we won't generate bindings for any of them.")]
     DuplicateItemsFoundInParsing,
-    #[error("C++ declares a type of this name in the same scope, which hides this function. Only one of the two can keep the name in the bindings we generate, and it has to be the type, because other bindings may depend on it. Rename the function in C++ if you need to call it from Rust.{}", .numbered_from.as_deref().and_then(|stem| Because::Taken.why(stem)).map(|why| format!(" This note is numbered because {why}.")).unwrap_or_default())]
-    FunctionHiddenByType { numbered_from: Option<String> },
+    #[error("C++ declares a type of this name in the same scope, which hides this {hidden}. Only one of the two can keep the name in the bindings we generate, and it has to be the type, because other bindings may depend on it. Rename the {hidden} in C++ if you need to {} it from Rust.{}", .hidden.used_by(), .numbered_from.as_deref().and_then(|stem| Because::Taken.why(stem)).map(|why| format!(" This note is numbered because {why}.")).unwrap_or_default())]
+    HiddenByType {
+        hidden: HiddenDeclaration,
+        numbered_from: Option<String>,
+    },
     #[error(
         "bindgen generated a move or copy constructor with an unexpected number of parameters."
     )]

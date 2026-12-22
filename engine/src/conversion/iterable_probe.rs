@@ -27,6 +27,7 @@ use super::{
 use crate::conversion::analysis::cv_policy::{
     self, CvPosition, CvRefusal, CvShape, Decision, Object,
 };
+use crate::conversion::cpp_name::CppName;
 use crate::types::QualifiedName;
 use autocxx_parser::IncludeCppConfig;
 
@@ -98,18 +99,22 @@ impl ProbeNames {
     /// only: they are named in unevaluated operands alone.
     fn helpers(&self) -> Vec<String> {
         let detail = &self.detail;
+        let helper = |name: &str| CppName::global(detail).member(name).cpp();
+        let (adl_begin, adl_end) = (helper("adl_begin"), helper("adl_end"));
         vec![
             "#include <iterator>".to_string(),
             "#include <utility>".to_string(),
             format!("namespace {detail} {{"),
-            "using std::begin;".to_string(),
-            "using std::end;".to_string(),
+            format!("using {};", CppName::std("begin").cpp()),
+            format!("using {};", CppName::std("end").cpp()),
             "template <typename R> auto adl_begin(const R& r) -> decltype(begin(r));".to_string(),
             "template <typename R> auto adl_end(const R& r) -> decltype(end(r));".to_string(),
             "template <typename R> auto first(const R& r, int) -> decltype(r.begin());".to_string(),
-            format!("template <typename R> auto first(const R& r, long) -> decltype({detail}::adl_begin(r));"),
+            format!(
+                "template <typename R> auto first(const R& r, long) -> decltype({adl_begin}(r));"
+            ),
             "template <typename R> auto last(const R& r, int) -> decltype(r.end());".to_string(),
-            format!("template <typename R> auto last(const R& r, long) -> decltype({detail}::adl_end(r));"),
+            format!("template <typename R> auto last(const R& r, long) -> decltype({adl_end}(r));"),
             "}".to_string(),
         ]
     }
@@ -122,7 +127,9 @@ impl ProbeNames {
         if self.is_empty() {
             return String::new();
         }
-        let detail = &self.detail;
+        let helper = |name: &str| CppName::global(&self.detail).member(name).cpp();
+        let (first, last) = (helper("first"), helper("last"));
+        let declval = CppName::std("declval").cpp();
         let mut lines = self.helpers();
         for (index, request) in requests.iter().enumerate() {
             let range = self.range_alias(index);
@@ -131,9 +138,11 @@ impl ProbeNames {
                 .iter()
                 .find(|(name, _)| name == request)
                 .map_or(*request, |(_, text)| text.as_str());
+            // The request is the user's own C++, as `concrete!` text is.
             lines.push(format!("using {range} = {request};"));
+            let range = CppName::global(range).cpp();
             lines.push(format!(
-                "using {} = decltype((void){detail}::last(std::declval<const {range}&>(), 0), *std::declval<decltype({detail}::first(std::declval<const {range}&>(), 0))&>());",
+                "using {} = decltype((void){last}({declval}<const {range}&>(), 0), *{declval}<decltype({first}({declval}<const {range}&>(), 0))&>());",
                 self.item_alias(index)
             ));
         }

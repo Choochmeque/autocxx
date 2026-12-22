@@ -5198,7 +5198,7 @@ impl<'a> RsCodeGenerator<'a> {
             vec![self.original_name_map.namespace(ns)]
         };
         let mut cxx_name = None;
-        // If the type's own name is hidden by a variable of the same name, we
+        // If the type's own name is hidden by a declaration of the same name, we
         // generate a typedef for it in its own namespace, and that's the name
         // cxx has to use - see `UnshadowingAlias`. It lives at namespace scope
         // even for a type nested in a class, so the lie told below doesn't

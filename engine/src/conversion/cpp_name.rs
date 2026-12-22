@@ -16,12 +16,36 @@
 //!
 //! Text clang printed is not a [`CppName`]: it arrives as a
 //! [`ClangSpelling`] and is written as clang printed it.
+//!
+//! A class whose plain name a function, variable or enumerator of its own
+//! scope hides is still named by its class-key, `struct ::ns::A`, wherever
+//! C++ takes a type. Where it takes a class name and no class-key, it is
+//! named by the typedef autocxx declares for it, which is also the name cxx
+//! is told. A class reached through an anonymous namespace, or one a
+//! using-declaration exposes, is named by its typedef everywhere; see
+//! [`crate::conversion::codegen_cpp::type_to_cpp::UnshadowingAlias`].
+
+/// Where in generated C++ a class is named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamePosition {
+    /// Where C++ takes a type: the type of a declaration, a parameter or a
+    /// return, a cast's target, a template argument, `sizeof`, a placement
+    /// new with a parenthesized initializer. A hidden class is named by its
+    /// class-key here.
+    Type,
+    /// Where C++ takes a class name and no class-key: a functional cast
+    /// `A(x)`, a new-expression with a braced initializer (GCC rejects the
+    /// class-key there), a base-specifier, a mem-initializer, and before
+    /// `::`, and `offsetof`, where MSVC takes the class-key form for the
+    /// hiding declaration. A hidden class is named by its typedef here.
+    ClassName,
+}
 
 /// The text a name is rendered into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Render {
-    /// Generated C++: `::ns::A`.
-    Cpp,
+    /// Generated C++, from the global namespace: `::ns::A`.
+    Cpp(NamePosition),
     /// Text a person reads, or a key compared with other such text: no
     /// leading `::`.
     Written,
@@ -38,6 +62,32 @@ pub enum ScopeKind {
 struct Scope {
     kind: ScopeKind,
     name: String,
+    /// The typedef naming this class in generated C++, where its plain name
+    /// is hidden, with the scopes around it: it replaces every scope before
+    /// it.
+    alias: Option<String>,
+}
+
+impl Scope {
+    const fn new(kind: ScopeKind, name: String) -> Self {
+        Self {
+            kind,
+            name,
+            alias: None,
+        }
+    }
+}
+
+/// How generated C++ names a class whose plain name a declaration of its
+/// scope hides, or which it names by a typedef for another reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Hidden {
+    /// `struct`, `class`, `union` or `enum`, as C++ defined it. `None` where
+    /// generated C++ names the class by its typedef in every position.
+    tag: Option<&'static str>,
+    /// The typedef autocxx declares for it, in the class's namespace, with
+    /// that namespace and no leading `::`.
+    alias: String,
 }
 
 /// A C++ entity as C++ names it.
@@ -47,6 +97,7 @@ pub struct CppName {
     item: String,
     /// A fundamental type such as `unsigned long`, which no scope qualifies.
     builtin: bool,
+    hidden: Option<Hidden>,
 }
 
 /// The words fundamental C++ types are spelled with.
@@ -63,6 +114,7 @@ impl CppName {
             scopes: Vec::new(),
             item: item.to_string(),
             builtin: false,
+            hidden: None,
         }
     }
 
@@ -87,19 +139,18 @@ impl CppName {
                 scopes: Vec::new(),
                 item: text.to_string(),
                 builtin: true,
+                hidden: None,
             };
         }
         let (scopes, item) = split_scopes(text);
         Self {
             scopes: scopes
                 .into_iter()
-                .map(|name| Scope {
-                    kind,
-                    name: name.to_string(),
-                })
+                .map(|name| Scope::new(kind, name.to_string()))
                 .collect(),
             item: item.to_string(),
             builtin: false,
+            hidden: None,
         }
     }
 
@@ -115,22 +166,17 @@ impl CppName {
         let mut name = Self {
             scopes: scopes
                 .into_iter()
-                .map(|segment| Scope {
-                    kind: ScopeKind::Class,
-                    name: segment.to_string(),
-                })
+                .map(|segment| Scope::new(ScopeKind::Class, segment.to_string()))
                 .collect(),
             item: item.to_string(),
             builtin: false,
+            hidden: None,
         };
         let (mut outer, last) = split_scopes(namespace);
         outer.push(last);
         let outer: Vec<_> = outer
             .into_iter()
-            .map(|segment| Scope {
-                kind: ScopeKind::Namespace,
-                name: segment.to_string(),
-            })
+            .map(|segment| Scope::new(ScopeKind::Namespace, segment.to_string()))
             .collect();
         name.scopes.splice(0..0, outer);
         name
@@ -151,11 +197,13 @@ impl CppName {
         scopes.push(Scope {
             kind,
             name: self.item.clone(),
+            alias: self.hidden.as_ref().map(|hidden| hidden.alias.clone()),
         });
         Self {
             scopes,
             item: item.to_string(),
             builtin: false,
+            hidden: None,
         }
     }
 
@@ -168,19 +216,23 @@ impl CppName {
             .member(item)
     }
 
-    /// The name in generated C++, from the global namespace: `::ns::A`, so
-    /// that no declaration of the same name in a scope the text lands in can
-    /// take its place.
+    /// This class, which autocxx declares the typedef `alias`, a name such as
+    /// `ns::A_autocxx_unshadowed`, for: C++ defined it with the class-key
+    /// `tag`, or `None` where generated C++ names it by `alias` everywhere.
+    #[must_use]
+    pub fn hidden(mut self, tag: Option<&'static str>, alias: String) -> Self {
+        self.hidden = Some(Hidden { tag, alias });
+        self
+    }
+
+    /// The name in generated C++ where C++ takes a type; see [`Self::render`].
     #[must_use]
     pub fn cpp(&self) -> String {
-        if self.builtin {
-            return self.item.clone();
-        }
-        format!("::{}", self.written())
+        self.render(Render::Cpp(NamePosition::Type))
     }
 
     /// The name as a person writes it, in messages and directives: no
-    /// leading `::`.
+    /// leading `::`, and a hidden class by its own name.
     #[must_use]
     pub fn written(&self) -> String {
         let mut out = String::new();
@@ -209,6 +261,27 @@ impl CppName {
             .join("::")
     }
 
+    /// The scopes and name as generated C++ spells them, without the leading
+    /// `::`: a hidden class as a scope, and the name itself where `alias`,
+    /// by its typedef.
+    fn spelled(&self, alias: bool) -> String {
+        let mut out = String::new();
+        for scope in &self.scopes {
+            match &scope.alias {
+                Some(path) => out.clone_from(path),
+                None => out.push_str(&scope.name),
+            }
+            out.push_str("::");
+        }
+        match &self.hidden {
+            Some(hidden) if alias => hidden.alias.clone(),
+            _ => {
+                out.push_str(&self.item);
+                out
+            }
+        }
+    }
+
     /// The qualified name of a member being defined, `Peer::f`, for the
     /// declarator of an out-of-line definition: it directly follows the
     /// return type, which a leading `::` would extend (`::R ::Peer::f` is
@@ -219,19 +292,41 @@ impl CppName {
         self.written()
     }
 
-    /// The name `cxx::type_id!` takes. cxx drops a leading `::`, so none is
-    /// written.
+    /// The name `cxx::type_id!` takes, a hidden class by its typedef as cxx
+    /// is told it. cxx drops a leading `::`, so none is written.
     #[must_use]
     pub fn type_id(&self) -> String {
-        self.written()
+        self.spelled(true)
     }
 
-    /// The name rendered for `render`.
+    /// The name rendered for `render`. In generated C++ it is written from
+    /// the global namespace, `::ns::A`, so that no declaration of the same
+    /// name in a scope the text lands in can take its place; a hidden class
+    /// is `struct ::ns::A` in [`NamePosition::Type`] and its typedef
+    /// `::ns::A_autocxx_unshadowed` in [`NamePosition::ClassName`]. One with
+    /// no class-key is its typedef in both.
     #[must_use]
     pub fn render(&self, render: Render) -> String {
         match render {
-            Render::Cpp => self.cpp(),
             Render::Written => self.written(),
+            Render::Cpp(_) if self.builtin => self.item.clone(),
+            Render::Cpp(position) => {
+                let tag = self
+                    .hidden
+                    .as_ref()
+                    .filter(|_| position == NamePosition::Type)
+                    .and_then(|hidden| hidden.tag);
+                let by_alias = position == NamePosition::ClassName
+                    || self
+                        .hidden
+                        .as_ref()
+                        .is_some_and(|hidden| hidden.tag.is_none());
+                let spelled = self.spelled(by_alias);
+                match tag {
+                    Some(tag) => format!("{tag} ::{spelled}"),
+                    None => format!("::{spelled}"),
+                }
+            }
         }
     }
 }
@@ -286,7 +381,7 @@ impl ClangSpelling {
 
 #[cfg(test)]
 mod tests {
-    use super::{CppName, ScopeKind};
+    use super::{CppName, NamePosition, Render, ScopeKind};
 
     #[test]
     fn renders_each_form() {
@@ -347,5 +442,49 @@ mod tests {
             "std::pair<a::B, c::D>::first::x"
         );
         assert_eq!(name.cpp(), "::std::pair<a::B, c::D>::first");
+    }
+
+    #[test]
+    fn a_hidden_class_by_position() {
+        let name = CppName::in_namespace("ns", "A")
+            .hidden(Some("class"), "ns::A_autocxx_unshadowed".into());
+        assert_eq!(name.cpp(), "class ::ns::A");
+        assert_eq!(
+            name.render(Render::Cpp(NamePosition::ClassName)),
+            "::ns::A_autocxx_unshadowed"
+        );
+        assert_eq!(name.written(), "ns::A");
+        assert_eq!(name.type_id(), "ns::A_autocxx_unshadowed");
+        let member = name.member("f");
+        assert_eq!(member.cpp(), "::ns::A_autocxx_unshadowed::f");
+        assert_eq!(
+            member.render(Render::Cpp(NamePosition::ClassName)),
+            "::ns::A_autocxx_unshadowed::f"
+        );
+        assert_eq!(member.written(), "ns::A::f");
+        let nested = CppName::in_namespace("ns", "Outer::Inner")
+            .hidden(Some("struct"), "ns::Outer_Inner_autocxx_unshadowed".into());
+        assert_eq!(nested.cpp(), "struct ::ns::Outer::Inner");
+        assert_eq!(
+            nested.render(Render::Cpp(NamePosition::ClassName)),
+            "::ns::Outer_Inner_autocxx_unshadowed"
+        );
+        assert_eq!(
+            nested.member("f").cpp(),
+            "::ns::Outer_Inner_autocxx_unshadowed::f"
+        );
+    }
+
+    #[test]
+    fn an_untagged_class_by_its_typedef_everywhere() {
+        let name = CppName::in_namespace("n", "A").hidden(None, "n::A_autocxx_unshadowed".into());
+        assert_eq!(name.cpp(), "::n::A_autocxx_unshadowed");
+        assert_eq!(
+            name.render(Render::Cpp(NamePosition::ClassName)),
+            "::n::A_autocxx_unshadowed"
+        );
+        assert_eq!(name.type_id(), "n::A_autocxx_unshadowed");
+        assert_eq!(name.written(), "n::A");
+        assert_eq!(name.member("f").cpp(), "::n::A_autocxx_unshadowed::f");
     }
 }

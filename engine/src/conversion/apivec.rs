@@ -17,7 +17,11 @@ use crate::conversion::{generated_names, name_index};
 use indexmap::set::IndexSet as HashSet;
 
 use crate::{
-    conversion::{api::ApiName, convert_error::ErrorContext, ConvertErrorFromCpp},
+    conversion::{
+        api::ApiName,
+        convert_error::{ErrorContext, HiddenDeclaration},
+        ConvertErrorFromCpp,
+    },
     types::{make_ident, QualifiedName},
 };
 
@@ -25,8 +29,8 @@ use super::api::{AnalysisPhase, Api};
 use crate::conversion::convert_error::ErrorContextType;
 use crate::minisyn::Ident;
 
-/// What we append to a function's name to file the stub which records that a
-/// type took that name away from it.
+/// What we append to a function's or constant's name to file the stub which
+/// records that a type took that name away from it.
 const DISPLACED_ROLE: &str = "hidden";
 
 /// A type C++ can still name with an elaborated type specifier once something
@@ -42,29 +46,32 @@ const fn is_unshadowable_type<P: AnalysisPhase>(api: &Api<P>) -> bool {
     )
 }
 
-/// Whether this is one of the stubs we file for a function a type displaced.
-const fn is_displaced_function<P: AnalysisPhase>(api: &Api<P>) -> bool {
-    matches!(
-        api,
-        Api::IgnoredItem {
-            err: ConvertErrorFromCpp::FunctionHiddenByType { .. },
-            ..
-        }
-    )
+/// What `api` is, if it is a declaration which C++ lets hide a type of the
+/// same name and which bindgen reports under that name. A variable is one
+/// too, but [`Api::discard_duplicates`] already gives way for it.
+const fn hiding_declaration<P: AnalysisPhase>(api: &Api<P>) -> Option<HiddenDeclaration> {
+    match api {
+        Api::Function { .. } => Some(HiddenDeclaration::Function),
+        Api::Const { member: None, .. } => Some(HiddenDeclaration::Constant),
+        _ => None,
+    }
 }
 
-/// The name of the function such a stub stands for, which is the name it
-/// answers to however many times we have had to re-file it.
-fn displaced_function_name<P: AnalysisPhase>(stub: &Api<P>) -> Ident {
-    match stub {
-        Api::IgnoredItem {
-            note: Note::Stub(ctx),
-            ..
-        } => match ctx.get_type() {
-            ErrorContextType::SanitizedItem { lookup, .. } => lookup.clone(),
-            other => panic!("a displaced function's stub had context {other:?}"),
-        },
-        _ => panic!("not a displaced function's stub"),
+/// The name a stub we filed for a displaced declaration answers to, however
+/// many times we have had to re-file it, and what the declaration was;
+/// `None` if `api` is no such stub.
+fn displaced<P: AnalysisPhase>(api: &Api<P>) -> Option<(Ident, HiddenDeclaration)> {
+    let Api::IgnoredItem {
+        err: ConvertErrorFromCpp::HiddenByType { hidden, .. },
+        note: Note::Stub(ctx),
+        ..
+    } = api
+    else {
+        return None;
+    };
+    match ctx.get_type() {
+        ErrorContextType::SanitizedItem { lookup, .. } => Some((lookup.clone(), *hidden)),
+        _ => None,
     }
 }
 
@@ -103,18 +110,18 @@ impl<P: AnalysisPhase> ApiVec<P> {
             return;
         }
 
-        // The stub we file for a displaced function is documentation under a
+        // The stub we file for a displaced declaration is documentation under a
         // name we invented, so whenever anything else wants that name, the
         // stub is the one that moves. That covers a C++ item which happens to
         // be called `foo_autocxx_hidden` arriving after us, and a stub of ours
         // arriving somewhere its name is already taken.
-        if is_displaced_function(&api) {
-            self.refile_displaced_function(&api);
+        if let Some((lookup, hidden)) = displaced(&api) {
+            self.record_displaced(&QualifiedName::new(name.get_namespace(), lookup), hidden);
             return;
         }
-        if let Some(stub) = self.take_displaced_function(&name) {
+        if let Some((lookup, hidden)) = self.take_displaced(&name) {
             self.push(api);
-            self.refile_displaced_function(&stub);
+            self.record_displaced(&QualifiedName::new(name.get_namespace(), lookup), hidden);
             return;
         }
 
@@ -125,9 +132,9 @@ impl<P: AnalysisPhase> ApiVec<P> {
             return;
         }
 
-        // C++ lets a function hide a type of the same name declared in the
-        // same scope, just as a variable does, and `bindgen` reports both
-        // under that one name. Only one of them can keep it, and it has to be
+        // C++ lets a function, a constant or an enumerator hide a type of the
+        // same name declared in the same scope, just as a variable does, and
+        // `bindgen` reports both under that one name. Only one of them can keep it, and it has to be
         // the type, since any other API we generate may depend on it -
         // including, quite possibly, the function's own signature.
         //
@@ -140,15 +147,18 @@ impl<P: AnalysisPhase> ApiVec<P> {
         // ordering: whichever of the two turns up second, the type ends up
         // with the name.
         let incoming_hides_a_type =
-            matches!(api, Api::Function { .. }) && self.contains_unshadowable_type(&name);
-        let incoming_is_the_hidden_type =
-            is_unshadowable_type(&api) && self.contains_function(&name);
-        if incoming_hides_a_type || incoming_is_the_hidden_type {
-            if incoming_is_the_hidden_type {
+            hiding_declaration(&api).filter(|_| self.contains_unshadowable_type(&name));
+        let hidden_by_stored = if is_unshadowable_type(&api) {
+            self.stored_hiding_declaration(&name)
+        } else {
+            None
+        };
+        if let Some(hidden) = incoming_hides_a_type.or(hidden_by_stored) {
+            if hidden_by_stored.is_some() {
                 self.retain(|stored| stored.name() != &name);
                 self.insert(api);
             }
-            self.record_displaced_function(&name);
+            self.record_displaced(&name, hidden);
             return;
         }
 
@@ -173,18 +183,19 @@ impl<P: AnalysisPhase> ApiVec<P> {
         self.names.contains(name)
     }
 
-    /// Note that a function has lost its name to a type of the same name.
+    /// Note that a function or constant has lost its name to a type of the
+    /// same name.
     ///
-    /// The function is not silently forgotten: it stays on as an
+    /// The declaration is not silently forgotten: it stays on as an
     /// `IgnoredItem` saying what happened to it, so that the output mod
     /// carries a documented stub for it. That item has to be filed under a
     /// name of our own, because the one the user knows it by is now the
     /// type's, but it still answers to the original name when `generate!`
     /// directives are matched - which is why a directive naming it is
     /// satisfied by the type rather than being reported as a failure. Giving
-    /// the function a Rust name of its own would keep both, but that is a
+    /// the declaration a Rust name of its own would keep both, but that is a
     /// naming-policy decision rather than a fix for this clash.
-    fn record_displaced_function(&mut self, hidden: &QualifiedName) {
+    fn record_displaced(&mut self, hidden: &QualifiedName, declaration: HiddenDeclaration) {
         let lookup = hidden.get_final_ident();
         let stem = generated_names::companion(&lookup.to_string(), DISPLACED_ROLE);
         let filed_under = self.first_free_name(&QualifiedName::new(
@@ -193,35 +204,29 @@ impl<P: AnalysisPhase> ApiVec<P> {
         ));
         let numbered_from = (filed_under.get_final_item() != stem).then_some(stem);
         log::info!(
-            "Function {hidden} is hidden by a type of the same name; recording it as {filed_under}"
+            "{declaration} {hidden} is hidden by a type of the same name; recording it as {filed_under}"
         );
         let display = filed_under.get_final_ident();
         self.insert(Api::IgnoredItem {
             name: ApiName::new_from_qualified_name(filed_under),
-            err: ConvertErrorFromCpp::FunctionHiddenByType { numbered_from },
+            err: ConvertErrorFromCpp::HiddenByType {
+                hidden: declaration,
+                numbered_from,
+            },
             note: Note::Stub(ErrorContext::new_for_displaced_item(lookup, display)),
         });
     }
 
-    /// File a stub we have already made afresh, which gives it a name nothing
-    /// else has taken in the meantime.
-    fn refile_displaced_function(&mut self, stub: &Api<P>) {
-        self.record_displaced_function(&QualifiedName::new(
-            stub.name().get_namespace(),
-            displaced_function_name(stub),
-        ));
-    }
-
-    /// Remove the displaced-function stub filed under this name, if that is
-    /// what is there.
-    fn take_displaced_function(&mut self, name: &QualifiedName) -> Option<Api<P>> {
+    /// Remove the displaced-declaration stub filed under this name, if that
+    /// is what is there, and say what it stood for.
+    fn take_displaced(&mut self, name: &QualifiedName) -> Option<(Ident, HiddenDeclaration)> {
         let index = self
             .apis
             .iter()
-            .position(|api| api.name() == name && is_displaced_function(api))?;
+            .position(|api| api.name() == name && displaced(api).is_some())?;
         let stub = self.apis.remove(index);
         self.names.shift_remove(stub.name());
-        Some(stub)
+        displaced(&stub)
     }
 
     /// The first name in this family which nothing has claimed.
@@ -244,10 +249,13 @@ impl<P: AnalysisPhase> ApiVec<P> {
             .any(|api| api.name() == name && is_unshadowable_type(api))
     }
 
-    fn contains_function(&self, name: &QualifiedName) -> bool {
+    /// What we hold under this name, if it is a declaration which hides a
+    /// type of the same name.
+    fn stored_hiding_declaration(&self, name: &QualifiedName) -> Option<HiddenDeclaration> {
         self.apis
             .iter()
-            .any(|api| api.name() == name && matches!(api, Api::Function { .. }))
+            .filter(|api| api.name() == name)
+            .find_map(hiding_declaration)
     }
 
     pub(crate) fn new() -> Self {
@@ -324,12 +332,13 @@ impl<P: AnalysisPhase> FromIterator<Api<P>> for ApiVec<P> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_displaced_function, ApiVec};
+    use super::{displaced, ApiVec};
     use crate::conversion::api::{
         Api, ApiName, FuncToConvert, FunctionFacts, NullPhase, Provenance, StructDetails,
         VariableReach,
     };
     use crate::conversion::convert_error::ErrorContextType;
+    use crate::conversion::convert_error::HiddenDeclaration;
     use crate::conversion::refusal::{Note, Quiet};
 
     use crate::conversion::ConvertErrorFromCpp;
@@ -449,7 +458,8 @@ mod tests {
         );
         let Api::IgnoredItem {
             err:
-                ConvertErrorFromCpp::FunctionHiddenByType {
+                ConvertErrorFromCpp::HiddenByType {
+                    hidden: HiddenDeclaration::Function,
                     numbered_from: None,
                 },
             note: Note::Stub(ctx),
@@ -471,6 +481,43 @@ mod tests {
         ));
     }
 
+    /// An enumerator of an anonymous enum, or a constant, hides a type of the
+    /// same name - `struct bar {...}; enum { bar };` - and gives way to it as
+    /// a function does.
+    #[test]
+    fn constant_clashing_with_type_yields_to_it() {
+        for constant_first in [false, true] {
+            let mut apis = ApiVec::new();
+            let constant = Api::Const {
+                name: name("bar"),
+                const_item: parse_quote! { pub const bar: u32 = 0; },
+                written: false,
+                member: None,
+            };
+            if constant_first {
+                apis.push(constant);
+                apis.push(struct_api("bar"));
+            } else {
+                apis.push(struct_api("bar"));
+                apis.push(constant);
+            }
+            let survivors: Vec<_> = apis.iter().collect();
+            assert_eq!(survivors.len(), 2);
+            assert!(matches!(survivors[0], Api::Struct { .. }));
+            assert_eq!(survivors[1].name().to_cpp_name(), "bar_autocxx_hidden");
+            assert!(matches!(
+                survivors[1],
+                Api::IgnoredItem {
+                    err: ConvertErrorFromCpp::HiddenByType {
+                        hidden: HiddenDeclaration::Constant,
+                        numbered_from: None,
+                    },
+                    ..
+                }
+            ));
+        }
+    }
+
     /// The parse phase happens to offer the type first, but nothing relies on
     /// that, so the other order has to reach the same place.
     #[test]
@@ -485,7 +532,7 @@ mod tests {
             "the type should have taken the name, but we kept {:?}",
             survivors[0]
         );
-        assert!(is_displaced_function(survivors[1]));
+        assert!(displaced(survivors[1]).is_some());
         assert_eq!(survivors[1].name().to_cpp_name(), "foo_autocxx_hidden");
     }
 
@@ -503,7 +550,7 @@ mod tests {
         assert_eq!(survivors[0].name().to_cpp_name(), "foo_autocxx_hidden");
         assert!(matches!(survivors[0], Api::Struct { .. }));
         assert_eq!(survivors[1].name().to_cpp_name(), "foo");
-        assert!(is_displaced_function(survivors[2]));
+        assert!(displaced(survivors[2]).is_some());
         assert_eq!(survivors[2].name().to_cpp_name(), "foo_autocxx_hidden1");
     }
 
@@ -525,7 +572,7 @@ mod tests {
             "the real type should have the name it asked for, but we kept {:?}",
             survivors[1]
         );
-        assert!(is_displaced_function(survivors[2]));
+        assert!(displaced(survivors[2]).is_some());
         assert_eq!(survivors[2].name().to_cpp_name(), "foo_autocxx_hidden1");
     }
 

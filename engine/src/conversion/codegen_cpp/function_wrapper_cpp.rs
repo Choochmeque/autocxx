@@ -12,7 +12,7 @@ use crate::conversion::{
     analysis::fun::function_wrapper::{
         BridgePointer, ClosureGlue, PointerCppConversion, TypeConversionPolicy, WholeCppConversion,
     },
-    cpp_name::{CppName, Render},
+    cpp_name::{CppName, NamePosition, Render},
     ConvertErrorFromCpp,
 };
 
@@ -45,13 +45,13 @@ pub(super) fn closure_signature(
     cpp_name_map: &CppNameMap,
 ) -> Result<(String, Vec<String>), ConvertErrorFromCpp> {
     let ret = match &glue.ret {
-        Some(ty) => cpp_name_map.spell_type(ty, Render::Cpp)?,
+        Some(ty) => cpp_name_map.spell_type(ty, Render::Cpp(NamePosition::Type))?,
         None => "void".to_string(),
     };
     let params = glue
         .params
         .iter()
-        .map(|ty| cpp_name_map.spell_type(ty, Render::Cpp))
+        .map(|ty| cpp_name_map.spell_type(ty, Render::Cpp(NamePosition::Type)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((ret, params))
 }
@@ -122,7 +122,11 @@ impl TypeConversionPolicy {
                 };
                 Ok(format!(
                     "{}&&",
-                    cpp_name_map.spell_pointee(&reference.elem, !is_const, Render::Cpp)?
+                    cpp_name_map.spell_pointee(
+                        &reference.elem,
+                        !is_const,
+                        Render::Cpp(NamePosition::Type)
+                    )?
                 ))
             }
             _ => self.unwrapped_type_as_string(cpp_name_map),
@@ -182,7 +186,7 @@ impl TypeConversionPolicy {
         &self,
         cpp_name_map: &CppNameMap,
     ) -> Result<String, ConvertErrorFromCpp> {
-        cpp_name_map.spell_type(&self.cxxbridge_type(), Render::Cpp)
+        cpp_name_map.spell_type(&self.cxxbridge_type(), Render::Cpp(NamePosition::Type))
     }
 
     fn unique_ptr_wrapped_type(
@@ -289,7 +293,7 @@ impl TypeConversionPolicy {
                 ..
             } => Some(format!(
                 "static_cast<{}&&>(*{var_name})",
-                cpp_name_map.spell_pointee(ty, !is_const, Render::Cpp)?
+                cpp_name_map.spell_pointee(ty, !is_const, Render::Cpp(NamePosition::Type))?
             )),
             Self::Whole {
                 cpp: WholeCppConversion::FromPtrToValue,
@@ -521,7 +525,7 @@ fn reference_type(
         mutability: pointer.is_mut().then(Default::default),
         elem: Box::new(pointer.pointee().clone()),
     });
-    cpp_name_map.spell_type(&ty, Render::Cpp)
+    cpp_name_map.spell_type(&ty, Render::Cpp(NamePosition::Type))
 }
 
 /// The C++ rvalue reference which `pointer` stands for, for the two conversions
@@ -557,7 +561,7 @@ fn volatile_pointee_type(
     let const_string = if pointer.is_mut() { "" } else { " const" };
     Ok(format!(
         "{}{const_string} volatile{suffix}",
-        cpp_name_map.spell_type(pointer.pointee(), Render::Cpp)?,
+        cpp_name_map.spell_type(pointer.pointee(), Render::Cpp(NamePosition::Type))?,
     ))
 }
 
@@ -570,7 +574,11 @@ fn pointee_type(
 ) -> Result<String, ConvertErrorFromCpp> {
     Ok(format!(
         "{}{}",
-        cpp_name_map.spell_pointee(pointer.pointee(), pointer.is_mut(), Render::Cpp)?,
+        cpp_name_map.spell_pointee(
+            pointer.pointee(),
+            pointer.is_mut(),
+            Render::Cpp(NamePosition::Type)
+        )?,
         suffix
     ))
 }

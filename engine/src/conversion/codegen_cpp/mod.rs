@@ -45,7 +45,7 @@ use crate::conversion::analysis::fun::function_wrapper::{
 };
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
-use crate::conversion::cpp_name::{ClangSpelling, CppName, Render};
+use crate::conversion::cpp_name::{ClangSpelling, CppName, NamePosition, Render};
 use crate::conversion::internal_linkage::InternalLinkage;
 use crate::conversion::layout_assertions::LayoutAssertion;
 use crate::conversion::type_helpers::ptr_is_mut;
@@ -738,7 +738,7 @@ impl<'a> CppCodeGenerator<'a> {
     }
 
     /// Emit the typedefs which let us name types whose own names are hidden by
-    /// a variable of the same name. See
+    /// a variable, function or enumerator of the same name. See
     /// [`crate::conversion::codegen_cpp::type_to_cpp::UnshadowingAlias`].
     fn generate_unshadowing_aliases(&mut self) {
         if self.original_name_map.names_through_scopes() {
@@ -850,7 +850,7 @@ impl<'a> CppCodeGenerator<'a> {
         let slot = generated_names::EXCEPTION_SLOT;
         // From the global namespace: a class named like one of the helpers'
         // own locals would otherwise be hidden by it.
-        let global = |name: &QualifiedName| self.original_name_map.spell(name);
+        let global = |name: &QualifiedName| self.original_name_map.spell(name, NamePosition::Type);
         let mut assertions = Vec::new();
         let mut members = String::new();
         let mut captures = Vec::new();
@@ -1006,10 +1006,12 @@ impl<'a> CppCodeGenerator<'a> {
         ];
         let mut functions = Vec::new();
         for entry in self.iterables.iter() {
-            let range = self.original_name_map.spell(&entry.range);
+            let range = self
+                .original_name_map
+                .spell(&entry.range, NamePosition::ClassName);
             let item = self
                 .original_name_map
-                .spell_type(&entry.item, Render::Cpp)?;
+                .spell_type(&entry.item, Render::Cpp(NamePosition::Type))?;
             let cursor_decl = &entry.cursor;
             let cursor = CppName::global(cursor_decl).cpp();
             let (directive, resolved) = match &entry.origin {
@@ -1125,14 +1127,14 @@ impl<'a> CppCodeGenerator<'a> {
         let helpers = CppName::global(&helpers_decl).cpp();
         let mut lines = Vec::new();
         for (range, new) in self.iterables.constructions() {
-            let range = self.original_name_map.spell(range);
+            let range = self.original_name_map.spell(range, NamePosition::ClassName);
             let shim = &new.shim;
             lines.push(format!(
                 "inline ::std::unique_ptr<{range}> {shim}() noexcept {{ return ::std::unique_ptr<{range}>(new {range}()); }}"
             ));
         }
         for (range, size) in self.iterables.sizes() {
-            let range = self.original_name_map.spell(range);
+            let range = self.original_name_map.spell(range, NamePosition::ClassName);
             if let Some(len) = &size.len {
                 lines.push(format!(
                     "inline ::std::size_t {len}(const {range}& container) noexcept {{ return {helpers}::to_size_t(container.size()); }}"
@@ -1146,7 +1148,7 @@ impl<'a> CppCodeGenerator<'a> {
         }
         let mut string_keys = false;
         for (range, lookup) in self.iterables.lookups() {
-            let range = self.original_name_map.spell(range);
+            let range = self.original_name_map.spell(range, NamePosition::ClassName);
             let key = format!("const {range}::key_type& key");
             let mut shims = Vec::new();
             if let Some(contains) = &lookup.contains {
@@ -1187,7 +1189,7 @@ impl<'a> CppCodeGenerator<'a> {
             }
         }
         for (range, mutation) in self.iterables.mutations() {
-            let range = self.original_name_map.spell(range);
+            let range = self.original_name_map.spell(range, NamePosition::ClassName);
             let string = mutation
                 .operand
                 .as_ref()
@@ -1361,13 +1363,12 @@ impl<'a> CppCodeGenerator<'a> {
         let mut lines = Vec::new();
         for (pair, accessors) in self.iterables.accessors() {
             let pair_name = self.original_name_map.cpp_name(pair);
-            let pair = pair_name.cpp();
             let pair_written = pair_name.written();
             for (member, accessor) in accessors.iter() {
                 let member_type = self
                     .original_name_map
-                    .spell_type(&accessor.member, Render::Cpp)?;
-                let declared = format!("decltype({pair}::{member})");
+                    .spell_type(&accessor.member, Render::Cpp(NamePosition::Type))?;
+                let declared = format!("decltype({})", pair_name.member(member).cpp());
                 let directive = format!("autocxx: {member}() of {pair_written}");
                 lines.extend([
                     format!(
@@ -1444,7 +1445,7 @@ impl<'a> CppCodeGenerator<'a> {
                     let effective_cpp_definition = match (rs_definition, function_value) {
                         (Some(rs_definition), _) => Cow::Owned(
                             self.original_name_map
-                                .spell_type(rs_definition, Render::Cpp)?,
+                                .spell_type(rs_definition, Render::Cpp(NamePosition::Type))?,
                         ),
                         (None, Some(signature)) => Cow::Owned(self.std_function(signature)?),
                         (None, None) => Cow::Borrowed(cpp_definition),
@@ -1473,7 +1474,7 @@ impl<'a> CppCodeGenerator<'a> {
                         Some(HolderSurface::CustomPtr { payload_cpp, .. }) => {
                             let payload_cpp = self
                                 .original_name_map
-                                .spell_type(payload_cpp, Render::Cpp)?;
+                                .spell_type(payload_cpp, Render::Cpp(NamePosition::Type))?;
                             self.generate_custom_ptr_shims(api.name(), &payload_cpp);
                         }
                         Some(HolderSurface::ConstRef { .. }) => {
@@ -1762,7 +1763,7 @@ impl<'a> CppCodeGenerator<'a> {
 
     fn generate_array_element_witnesses(&mut self, apis: &ApiVec<FnPhase>) {
         for name in array_element_witnesses(apis) {
-            let cpp_name = self.original_name_map.spell(&name);
+            let cpp_name = self.original_name_map.spell(&name, NamePosition::Type);
             let witness = witness_name(self.config, &name);
             self.additional_functions.push(ExtraCpp {
                 declaration: Some(format!("inline void {witness}({cpp_name}) {{}}")),
@@ -1966,7 +1967,8 @@ impl<'a> CppCodeGenerator<'a> {
     /// clang with the compiler which builds the C++, which reads the header
     /// under its own options and ABI. A private member cannot be named here.
     fn field_offset_assertions(name: &CppName, assertion: &LayoutAssertion) -> String {
-        let cpp_name = name.cpp();
+        // MSVC resolves `offsetof(struct ::A, m)` to whatever hides `A`.
+        let cpp_name = name.render(Render::Cpp(NamePosition::ClassName));
         let written = name.written();
         let mut code = String::new();
         for field in assertion.fields.iter().filter(|field| field.is_public) {
@@ -2050,7 +2052,8 @@ impl<'a> CppCodeGenerator<'a> {
         position: &CheckedPosition,
         member_checks: &mut usize,
     ) -> Option<String> {
-        let expected = self.declared_type_to_cpp(&position.declared, Render::Cpp)?;
+        let expected =
+            self.declared_type_to_cpp(&position.declared, Render::Cpp(NamePosition::Type))?;
         let expected_written = self.declared_type_to_cpp(&position.declared, Render::Written)?;
         let (function, address) = match &check.target {
             SignatureCheckTarget::Function { ns, name } => {
@@ -2087,7 +2090,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let name = generated_names::member_signature_check(self.config, *member_checks);
                 let name_cpp = CppName::global(&name).cpp();
                 *member_checks += 1;
-                let class = self.original_name_map.spell(class);
+                let class = self.original_name_map.spell(class, NamePosition::Type);
                 let true_type = CppName::std("true_type").cpp();
                 let integral_constant = CppName::std("integral_constant").cpp();
                 format!(
@@ -2513,7 +2516,7 @@ impl<'a> CppCodeGenerator<'a> {
             ),
             CppFunctionBody::PlacementNew(ns, id) => {
                 let ty_id = QualifiedName::new(ns, id.clone());
-                let ty_id = self.original_name_map.spell(&ty_id);
+                let ty_id = self.original_name_map.spell(&ty_id, NamePosition::Type);
                 // `::new` (not plain `new`) so that we always get the global
                 // placement operator new from <new>. A class-specific
                 // `operator new` hides all the global forms, including the
@@ -2533,7 +2536,7 @@ impl<'a> CppCodeGenerator<'a> {
             CppFunctionBody::PlacementNewIf(ns, id, message) => {
                 let ty_id = self
                     .original_name_map
-                    .spell(&QualifiedName::new(ns, id.clone()));
+                    .spell(&QualifiedName::new(ns, id.clone()), NamePosition::Type);
                 need_placement_new = true;
                 need_construct_if = true;
                 // The argument exactly as the constructor is given it, so that
@@ -2612,7 +2615,7 @@ impl<'a> CppCodeGenerator<'a> {
                 };
                 typed_callee = Some(render_declaration(&TypedPointer {
                     calling_convention: cc,
-                    member_of: Some(&class.cpp()),
+                    member_of: Some(&class.render(Render::Cpp(NamePosition::ClassName))),
                     ret: &ret,
                     trailing_return: false,
                     params: &params,
@@ -3075,7 +3078,7 @@ impl<'a> CppCodeGenerator<'a> {
             // could offer a template of that name, which explicit template
             // arguments leave to compete.
             CppFunctionBody::AllocUninitialized(ty) => {
-                let namespaced_ty = self.original_name_map.spell(ty);
+                let namespaced_ty = self.original_name_map.spell(ty, NamePosition::Type);
                 (
                     format!("::autocxx_new_appropriately<{namespaced_ty}>();"),
                     String::new(),
@@ -3085,7 +3088,7 @@ impl<'a> CppCodeGenerator<'a> {
             CppFunctionBody::FreeUninitialized(ty) => (
                 format!(
                     "::autocxx_delete_appropriately<{}>(arg0);",
-                    self.original_name_map.spell(ty)
+                    self.original_name_map.spell(ty, NamePosition::Type)
                 ),
                 String::new(),
                 true,
@@ -3100,7 +3103,7 @@ impl<'a> CppCodeGenerator<'a> {
                     )
                 };
                 let expected = self
-                    .declared_type_to_cpp(declared, Render::Cpp)
+                    .declared_type_to_cpp(declared, Render::Cpp(NamePosition::Type))
                     .ok_or_else(unsupported)?;
                 let written = self
                     .declared_type_to_cpp(declared, Render::Written)
@@ -3178,7 +3181,7 @@ impl<'a> CppCodeGenerator<'a> {
                 Some(placement_param) => {
                     let tyname = self
                         .original_name_map
-                        .spell_type(&ret.cxxbridge_type(), Render::Cpp)?;
+                        .spell_type(&ret.cxxbridge_type(), Render::Cpp(NamePosition::Type))?;
                     // `::new` for the same reason as in `PlacementNew` above.
                     need_placement_new = true;
                     format!("::new (static_cast<void*>({placement_param})) {tyname}({call_itself})")
@@ -3222,7 +3225,8 @@ impl<'a> CppCodeGenerator<'a> {
                 } else {
                     format!(
                         "{}({field_assignments}), ",
-                        self.original_name_map.cpp_name(superclass_name).cpp()
+                        self.original_name_map
+                            .spell(superclass_name, NamePosition::ClassName)
                     )
                 };
                 format!(
@@ -3384,7 +3388,7 @@ impl<'a> CppCodeGenerator<'a> {
         let method = method.to_string_for_cpp_generation();
         let pointer = render_declaration(&TypedPointer {
             calling_convention: cc,
-            member_of: Some(&class.cpp()),
+            member_of: Some(&class.render(Render::Cpp(NamePosition::ClassName))),
             ret: &ret,
             trailing_return: returns_function_pointer(signature),
             params: &params,
@@ -3490,7 +3494,9 @@ impl<'a> CppCodeGenerator<'a> {
         inexact: fn(String) -> ConvertErrorFromCpp,
     ) -> Result<(String, String), ConvertErrorFromCpp> {
         let spell = |ty| {
-            let spelled = self.original_name_map.spell_declared(ty, Render::Cpp)?;
+            let spelled = self
+                .original_name_map
+                .spell_declared(ty, Render::Cpp(NamePosition::Type))?;
             // The names the engine builds are qualified already; a
             // specialization argument clang spelled is not.
             if !matches!(ty, DeclaredCppType::Plain(plain) if holds_clang_spelling(plain)) {
@@ -3537,7 +3543,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// which restores the nesting bindgen flattened.
     fn variable_name(&self, variable: &CppVariable) -> String {
         match variable {
-            CppVariable::Namespaced(name) => self.original_name_map.spell(name),
+            CppVariable::Namespaced(name) => self.original_name_map.spell(name, NamePosition::Type),
             CppVariable::Member { class, name } => {
                 self.original_name_map.cpp_name(class).member(name).cpp()
             }
@@ -4186,7 +4192,10 @@ impl<'a> CppCodeGenerator<'a> {
 
     /// The `std::function` of `signature`.
     fn std_function(&self, signature: &FunctionValueCpp) -> Result<String, ConvertErrorFromCpp> {
-        let spell = |ty| self.original_name_map.spell_declared(ty, Render::Cpp);
+        let spell = |ty| {
+            self.original_name_map
+                .spell_declared(ty, Render::Cpp(NamePosition::Type))
+        };
         let ret = signature
             .ret
             .as_ref()
@@ -4290,7 +4299,13 @@ impl<'a> CppCodeGenerator<'a> {
         ));
         method_decls.push(format!("{super_cpp}& {as_super_mut}() {{ return *this; }}"));
         if analysis.superclass_assignment_using {
-            method_decls.push(format!("using {super_cpp}::operator=;"));
+            method_decls.push(format!(
+                "using {};",
+                self.original_name_map
+                    .cpp_name(superclass)
+                    .member("operator=")
+                    .cpp()
+            ));
         }
         // The destructor C++ would declare implicitly has the default
         // convention, which an override of one declared with another may not.
@@ -4369,8 +4384,7 @@ impl<'a> CppCodeGenerator<'a> {
                 subclass.cpp(),
                 final_kw,
                 self.original_name_map
-                    .cpp_name(superclass)
-                    .cpp(),
+                    .spell(superclass, NamePosition::ClassName),
                 constructor_decls.join("\n"),
                 method_decls.join("\n"),
                 subclass.cpp_remove_ownership(),
