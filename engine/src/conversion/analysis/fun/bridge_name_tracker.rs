@@ -7,7 +7,7 @@
 // except according to those terms.
 
 use crate::conversion::generated_names;
-use crate::conversion::name_index::{Entry, Kind, NameIndex, Phase, Scope};
+use crate::conversion::name_index::{first_free_by, Entry, Kind, NameIndex, Phase, Scope};
 use crate::types::Namespace;
 use std::collections::HashMap;
 
@@ -15,6 +15,8 @@ use std::collections::HashMap;
 /// in the [`NameIndex`], in [`Scope::Bridge`], beside the bridge's types.
 #[derive(Default)]
 pub struct BridgeNameTracker {
+    /// Where the search for a prefix's next numbered form starts: each form
+    /// before it is given.
     next_cxx_bridge_name_for_prefix: HashMap<String, usize>,
 }
 
@@ -47,20 +49,14 @@ impl BridgeNameTracker {
         found_name: &str,
         ns: &Namespace,
     ) -> String {
-        let entry = || Entry::generated(Kind::Function, Phase::Functions);
+        let entry = Entry::generated(Kind::Function, Phase::Functions);
         let found_name = if found_name == "new" {
             "new_autocxx"
         } else {
             found_name
         };
-        let count = self
-            .next_cxx_bridge_name_for_prefix
-            .entry(found_name.to_string())
-            .or_default();
-        if *count == 0 && !names.is_given(&Scope::Bridge, found_name) {
+        if names.give(&Scope::Bridge, found_name, entry.clone()) {
             // Oh, good, we can use this function name as-is.
-            *count += 1;
-            names.give(&Scope::Bridge, found_name, entry());
             return found_name.to_string();
         }
         let type_name = type_name.map(std::string::ToString::to_string);
@@ -69,23 +65,23 @@ impl BridgeNameTracker {
                 .chain(type_name.iter().map(std::string::String::as_str))
                 .chain(std::iter::once(found_name)),
         );
-        let count = self
+        let first = self
             .next_cxx_bridge_name_for_prefix
-            .entry(prefix.clone())
-            .or_default();
-        if *count == 0 {
-            *count += 1;
-            if names.give(&Scope::Bridge, &prefix, entry()) {
-                return prefix;
-            }
-        }
-        loop {
-            let candidate = generated_names::numbered_bridge_name(&prefix, *count);
-            *count += 1;
-            if names.give(&Scope::Bridge, &candidate, entry()) {
-                return candidate;
-            }
-        }
+            .get(&prefix)
+            .copied()
+            .unwrap_or_default();
+        let (name, n) = first_free_by(
+            first,
+            |n| match n {
+                0 => prefix.clone(),
+                n => generated_names::numbered_bridge_name(&prefix, n),
+            },
+            |candidate| names.is_given(&Scope::Bridge, candidate),
+        );
+        self.next_cxx_bridge_name_for_prefix
+            .insert(prefix, n.saturating_add(1));
+        names.give(&Scope::Bridge, &name, entry);
+        name
     }
 }
 
