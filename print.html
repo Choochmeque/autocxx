@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-161c3a89.js";
+            window.path_to_searchindex_js = "searchindex-54c740fe.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -8468,6 +8468,15 @@ a line such as “shard 2/3: N of the M tests in –test integration_tests”, a
 prints a line per test, so searching each shard’s log for a test’s name finds
 the shard that ran it. A failing shard lists its failed tests again at the end
 of its log, as error annotations and in the job summary.</p>
+<p>Two jobs hold autocxx to the oldest Rust it supports, the <code>rust-version</code> in the
+top-level <code>Cargo.toml</code>. “MSRV” compiles every crate of the workspace with its
+tests on that toolchain. “MSRV generated code” builds and runs part of the
+integration suite on it, so that the Rust autocxx generates for its users is
+held to the same version: every subclass test, the fixtures compiled with
+<code>#![deny(warnings)]</code> and a few which cover the newest language features the
+generated code uses, once as usual and once with
+<code>AUTOCXX_FORCE_WRAPPER_GENERATION=1</code>. The filters it runs are listed in the job
+in <code>.github/workflows/ci.yml</code>.</p>
 <h2 id="reporting-bugs-1"><a class="header" href="#reporting-bugs-1">Reporting bugs</a></h2>
 <p>Moved to <a href="#reporting-bugs">its own document</a>.</p>
 <h2 id="how-to-contribute-to-this-manual"><a class="header" href="#how-to-contribute-to-this-manual">How to contribute to this manual</a></h2>
