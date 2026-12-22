@@ -9,7 +9,9 @@
 //! Why a declaration was not bound, and what the user is told about it.
 
 use super::api::ApiName;
-use super::convert_error::{ErrorContext, ErrorContextType};
+use super::convert_error::{ConvertErrorFromCpp, ErrorContext, ErrorContextType};
+use crate::parse_callbacks::CppOriginalName;
+use crate::types::QualifiedName;
 use autocxx_parser::{CALLBACK, DERIVE, ENUM_STYLE, MOVABLE, RETURNS_BORROW_FROM, SMART_POINTER};
 use std::fmt::Display;
 use syn::{ForeignItem, Ident, Item};
@@ -52,6 +54,101 @@ pub enum Quiet {
     /// one.
     #[error("another item under its name is already noted")]
     Duplicate,
+    /// A [`MemberNote`] about a member bindgen reported no C++ name for.
+    #[error("bindgen reported no C++ name for the member it is about")]
+    MemberWithoutCppName,
+    /// A [`MemberNote`] about a member whose C++ name makes no Rust
+    /// identifier.
+    #[error("the C++ name of the member it is about makes no Rust identifier")]
+    MemberNameNotAnIdentifier,
+    /// The members of a base's overload set left out of the classes deriving
+    /// from it, where bindgen reported no C++ name for the base.
+    #[error("bindgen reported no C++ name for the class declaring them")]
+    UnnamedBase,
+    /// A using-declaration naming members a `block_functions!` directive
+    /// withholds: their own notes say so.
+    #[error("a block_functions! directive withholds the members it names, which carry the note")]
+    BlockedMembers,
+    /// A data member which is not public: a class with one is no failure.
+    #[error("C++ lets no code outside its class and those derived from it name it")]
+    NonPublicDataMember,
+}
+
+/// Log that `subject` gets no note, and why. A refusal decided outside an
+/// `Api::IgnoredItem` goes without a note only through here.
+pub fn pass_over(subject: &impl Display, why: Quiet) {
+    log::info!("No note for {subject}: {why}");
+}
+
+/// A note on a class about a member C++ gives it which autocxx does not bind
+/// there: one a using-declaration brings in, or one the class inherits.
+#[derive(Clone, Debug)]
+pub struct MemberNote {
+    /// The class the note goes on.
+    pub class: QualifiedName,
+    /// What the note's stub is named after.
+    pub named: MemberNoteName,
+    /// Why the member is not bound on the class.
+    pub reason: ConvertErrorFromCpp,
+}
+
+/// What a [`MemberNote`]'s stub is named after.
+#[derive(Clone, Debug)]
+pub enum MemberNoteName {
+    /// The member's C++ name, where bindgen reported one. `ident` is the
+    /// identifier bindgen gave the member, which the stub is filed after.
+    Cpp {
+        ident: String,
+        cpp_name: Option<CppOriginalName>,
+    },
+    /// The Rust name the member's binding asks for, which the stub is filed
+    /// after too: a conversion operator's, which bindgen names alike.
+    Rust(String),
+}
+
+impl MemberNote {
+    /// The note on `class` about the member bindgen calls `ident` and C++
+    /// `cpp_name`.
+    #[must_use]
+    pub const fn on_member(
+        class: QualifiedName,
+        ident: String,
+        cpp_name: Option<CppOriginalName>,
+        reason: ConvertErrorFromCpp,
+    ) -> Self {
+        Self {
+            class,
+            named: MemberNoteName::Cpp { ident, cpp_name },
+            reason,
+        }
+    }
+
+    /// The note on `class` about the conversion operator whose binding asks
+    /// for `rust_name`.
+    #[must_use]
+    pub const fn on_conversion(
+        class: QualifiedName,
+        rust_name: String,
+        reason: ConvertErrorFromCpp,
+    ) -> Self {
+        Self {
+            class,
+            named: MemberNoteName::Rust(rust_name),
+            reason,
+        }
+    }
+
+    /// Log that this note is not filed, and why.
+    pub fn pass_over(&self, why: Quiet) {
+        let member = match &self.named {
+            MemberNoteName::Cpp { ident, .. } => ident,
+            MemberNoteName::Rust(rust_name) => rust_name,
+        };
+        pass_over(
+            &format_args!("{}::{member}, {}", self.class.to_cpp_name(), self.reason),
+            why,
+        );
+    }
 }
 
 /// The doc line of the stub standing in for a declaration which was not
@@ -151,8 +248,42 @@ pub fn foreign_item_ident(item: &ForeignItem) -> Option<&Ident> {
 
 #[cfg(test)]
 mod tests {
-    use super::{foreign_item_ident, item_ident};
+    use super::{foreign_item_ident, item_ident, MemberNote, MemberNoteName};
+    use crate::conversion::convert_error::ConvertErrorFromCpp;
+    use crate::parse_callbacks::CppOriginalName;
+    use crate::types::QualifiedName;
     use syn::{parse_quote, ForeignItem, Item};
+
+    /// A member's note is named after the member's C++ name, where there is
+    /// one; a conversion operator's after the Rust name its binding asks for.
+    #[test]
+    fn member_notes_say_what_they_are_named_after() {
+        let class = QualifiedName::new_from_cpp_name("ns::Derived");
+        let member = MemberNote::on_member(
+            class.clone(),
+            "get".to_string(),
+            Some(CppOriginalName::from_data_member_name("get")),
+            ConvertErrorFromCpp::InheritedMergedName {
+                base: "ns::Base".to_string(),
+            },
+        );
+        assert!(matches!(
+            &member.named,
+            MemberNoteName::Cpp { ident, cpp_name: Some(_) } if ident == "get"
+        ));
+        let conversion = MemberNote::on_conversion(
+            class,
+            "to_int".to_string(),
+            ConvertErrorFromCpp::InheritedConversionOperator {
+                base: "ns::Base".to_string(),
+                target: "int".to_string(),
+            },
+        );
+        assert!(matches!(
+            &conversion.named,
+            MemberNoteName::Rust(rust_name) if rust_name == "to_int"
+        ));
+    }
 
     /// An item of a kind autocxx does not expect is noted under its own
     /// name where it has one, and goes unnamed where it has none.

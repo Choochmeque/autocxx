@@ -32,7 +32,7 @@ use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::cpp_name::{ClangSpelling, CppName};
 use crate::conversion::generated_names;
-use crate::conversion::refusal::{Note, Quiet};
+use crate::conversion::refusal::{pass_over, MemberNote, MemberNoteName, Note, Quiet};
 use crate::conversion::std_kinds::StdKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use crate::vendored_bindgen::callbacks::{
@@ -1008,7 +1008,7 @@ enum Inheritance {
 #[derive(Default)]
 struct BesideOwnMembers {
     imports: Vec<(ApiName, Box<FuncToConvert>)>,
-    notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
+    notes: Vec<MemberNote>,
 }
 
 /// What the analysis is told about the build rather than the headers.
@@ -3470,12 +3470,11 @@ impl<'a> FnAnalyzer<'a> {
                         )
                     })
                     .collect();
-                if let (false, Some(original)) = (templates.is_empty(), name.cpp_name_if_present())
-                {
-                    beside_own_members.notes.push((
+                if !templates.is_empty() {
+                    beside_own_members.notes.push(MemberNote::on_member(
                         importer.clone(),
                         name.name.get_final_item().to_string(),
-                        original.clone(),
+                        name.cpp_name_if_present().cloned(),
                         ConvertErrorFromCpp::UsingDeclaredOverloadsLeftOut {
                             base: cpp_spellings
                                 .get(base)
@@ -3510,20 +3509,18 @@ impl<'a> FnAnalyzer<'a> {
                             }
                         }
                         Err(why) => {
-                            if let Some(cpp_name) = name.cpp_name_if_present() {
-                                beside_own_members.notes.push((
-                                    importer.clone(),
-                                    name.name.get_final_item().to_string(),
-                                    cpp_name.clone(),
-                                    ConvertErrorFromCpp::UsingDeclaredStaticLeftOut {
-                                        base: cpp_spellings
-                                            .get(base)
-                                            .cloned()
-                                            .unwrap_or_else(|| base.to_cpp_name()),
-                                        why: why.to_string(),
-                                    },
-                                ));
-                            }
+                            beside_own_members.notes.push(MemberNote::on_member(
+                                importer.clone(),
+                                name.name.get_final_item().to_string(),
+                                name.cpp_name_if_present().cloned(),
+                                ConvertErrorFromCpp::UsingDeclaredStaticLeftOut {
+                                    base: cpp_spellings
+                                        .get(base)
+                                        .cloned()
+                                        .unwrap_or_else(|| base.to_cpp_name()),
+                                    why: why.to_string(),
+                                },
+                            ));
                         }
                     }
                     continue;
@@ -3565,14 +3562,12 @@ impl<'a> FnAnalyzer<'a> {
                         base: spelling.clone(),
                     },
                 };
-                if let Some(cpp_name) = name.cpp_name_if_present() {
-                    beside_own_members.notes.push((
-                        importer.clone(),
-                        name.name.get_final_item().to_string(),
-                        cpp_name.clone(),
-                        declined,
-                    ));
-                }
+                beside_own_members.notes.push(MemberNote::on_member(
+                    importer.clone(),
+                    name.name.get_final_item().to_string(),
+                    name.cpp_name_if_present().cloned(),
+                    declined,
+                ));
             }
         }
 
@@ -3684,9 +3679,8 @@ impl<'a> FnAnalyzer<'a> {
                 let note = pending
                     .entry((importer.clone(), imported.name.clone()))
                     .or_insert_with(|| PendingFamilyNote {
-                        names: name.cpp_name_if_present().map(|original| {
-                            (name.name.get_final_item().to_string(), original.clone())
-                        }),
+                        ident: name.name.get_final_item().to_string(),
+                        cpp_name: name.cpp_name_if_present().cloned(),
                         base: base_spelling.clone(),
                         left_out: family.left_out.clone(),
                     });
@@ -3794,13 +3788,13 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
         for ((importer, _), note) in pending {
-            let (Some((ident, original)), false) = (note.names, note.left_out.is_empty()) else {
+            if note.left_out.is_empty() {
                 continue;
-            };
-            beside_own_members.notes.push((
+            }
+            beside_own_members.notes.push(MemberNote::on_member(
                 importer,
-                ident,
-                original,
+                note.ident,
+                note.cpp_name,
                 ConvertErrorFromCpp::UsingDeclaredOverloadsLeftOut {
                     base: note.base,
                     left_out: note.left_out.join("; "),
@@ -3961,7 +3955,7 @@ impl<'a> FnAnalyzer<'a> {
                 None,
             );
         }
-        self.add_declined_notes(&mut results, beside_own_members.notes);
+        self.file_member_notes(&mut results, beside_own_members.notes);
         results
     }
 
@@ -4151,13 +4145,10 @@ impl<'a> FnAnalyzer<'a> {
         let families = self.overload_families(&apis, &member_functions, &nameable_classes, false);
         let mut imports = Vec::new();
         let mut numbered_last = Vec::new();
-        // The deriving class, the base member's bindgen identifier, its C++
-        // name and why the family was declined - one entry per family which
-        // was not imported, for the note left in its place. The reason carries
-        // the base's C++ spelling, a nested base's bindgen identifier naming
-        // nothing in C++.
-        let mut declined_notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> =
-            Vec::new();
+        // One note per family which was not imported, left in its place on
+        // the deriving class. The reason carries the base's C++ spelling, a
+        // nested base's bindgen identifier naming nothing in C++.
+        let mut declined_notes: Vec<MemberNote> = Vec::new();
         let mut noted: HashSet<(QualifiedName, CppOriginalName)> = HashSet::new();
         // Each deriving class and a base it imports something from.
         let mut sources: HashSet<(QualifiedName, QualifiedName)> = HashSet::new();
@@ -4178,9 +4169,9 @@ impl<'a> FnAnalyzer<'a> {
                     MemberLookup::Found(found) if found == *base
                 )
         };
-        // The deriving class, the name the conversion operator has on the base
-        // and why it is not imported.
-        let mut conversion_notes: Vec<(QualifiedName, String, ConvertErrorFromCpp)> = Vec::new();
+        // For each conversion operator of a base not imported onto a deriving
+        // class.
+        let mut conversion_notes: Vec<MemberNote> = Vec::new();
         for api in apis.iter() {
             let Api::Function {
                 name,
@@ -4282,17 +4273,20 @@ impl<'a> FnAnalyzer<'a> {
                             ),
                             MemberLookup::Found(found) if found == *base
                         );
-                    if let (true, Some(original)) = (several, name.cpp_name_if_present()) {
-                        if noted.insert((derived.clone(), original.clone())) {
-                            declined_notes.push((
-                                derived.clone(),
-                                name.name.get_final_item().to_string(),
-                                original.clone(),
-                                ConvertErrorFromCpp::InheritedFromSeveralSubobjects {
-                                    base: base_cpp_spelling.clone(),
-                                },
-                            ));
-                        }
+                    let original = name.cpp_name_if_present();
+                    if several
+                        && original.is_none_or(|original| {
+                            noted.insert((derived.clone(), original.clone()))
+                        })
+                    {
+                        declined_notes.push(MemberNote::on_member(
+                            derived.clone(),
+                            name.name.get_final_item().to_string(),
+                            original.cloned(),
+                            ConvertErrorFromCpp::InheritedFromSeveralSubobjects {
+                                base: base_cpp_spelling.clone(),
+                            },
+                        ));
                     }
                     continue;
                 }
@@ -4300,7 +4294,7 @@ impl<'a> FnAnalyzer<'a> {
                 // so the counting and hiding above, which go by name, do not
                 // tell one from another.
                 if let Some(target) = fun.facts.conversion_target() {
-                    conversion_notes.push((
+                    conversion_notes.push(MemberNote::on_conversion(
                         derived.clone(),
                         rust_name.clone(),
                         ConvertErrorFromCpp::InheritedConversionOperator {
@@ -4313,17 +4307,18 @@ impl<'a> FnAnalyzer<'a> {
                 if merged {
                     // One note for the name, not one per member: the outer
                     // loop reaches this once for each member of the set.
-                    if let Some(cpp_name) = name.cpp_name_if_present() {
-                        if noted.insert((derived.clone(), cpp_name.clone())) {
-                            declined_notes.push((
-                                derived.clone(),
-                                name.name.get_final_item().to_string(),
-                                cpp_name.clone(),
-                                ConvertErrorFromCpp::InheritedMergedName {
-                                    base: base_cpp_spelling.clone(),
-                                },
-                            ));
-                        }
+                    let original = name.cpp_name_if_present();
+                    if original
+                        .is_none_or(|original| noted.insert((derived.clone(), original.clone())))
+                    {
+                        declined_notes.push(MemberNote::on_member(
+                            derived.clone(),
+                            name.name.get_final_item().to_string(),
+                            original.cloned(),
+                            ConvertErrorFromCpp::InheritedMergedName {
+                                base: base_cpp_spelling.clone(),
+                            },
+                        ));
                     }
                     continue;
                 }
@@ -4365,25 +4360,32 @@ impl<'a> FnAnalyzer<'a> {
         // than from what was imported, so a family nothing of which was
         // imported has one too.
         for ((base, cpp_name), family) in &families {
-            let (Some((ident, original)), Some(base_cpp_spelling)) =
-                (&family.note_name, nameable_classes.get(base))
-            else {
-                continue;
-            };
             if family.left_out.is_empty()
                 || merged_names.contains(&(base.clone(), cpp_name.clone()))
             {
                 continue;
             }
+            let Some(base_cpp_spelling) = nameable_classes.get(base) else {
+                pass_over(
+                    &format_args!("{}::{cpp_name}", base.to_cpp_name()),
+                    Quiet::UnnamedBase,
+                );
+                continue;
+            };
             for derived in importers
                 .iter()
                 .filter(|derived| inherits_name(derived, base, cpp_name))
             {
-                if noted.insert((derived.clone(), original.clone())) {
-                    declined_notes.push((
+                let (ident, original) = family.note_name.as_ref().map_or_else(
+                    || (cpp_name.clone(), None),
+                    |(ident, original)| (ident.clone(), Some(original)),
+                );
+                if original.is_none_or(|original| noted.insert((derived.clone(), original.clone())))
+                {
+                    declined_notes.push(MemberNote::on_member(
                         derived.clone(),
-                        ident.clone(),
-                        original.clone(),
+                        ident,
+                        original.cloned(),
                         ConvertErrorFromCpp::InheritedOverloadsLeftOut {
                             base: base_cpp_spelling.clone(),
                             left_out: family.left_out.join("; "),
@@ -4428,8 +4430,8 @@ impl<'a> FnAnalyzer<'a> {
                 None,
             );
         }
-        self.add_declined_notes(&mut results, declined_notes);
-        self.add_inherited_conversion_notes(&mut results, conversion_notes);
+        self.file_member_notes(&mut results, declined_notes);
+        self.file_member_notes(&mut results, conversion_notes);
         results
     }
 
@@ -4732,61 +4734,45 @@ impl<'a> FnAnalyzer<'a> {
         families
     }
 
-    /// One note on each deriving class for each conversion operator of a base
-    /// it was not given, under the name the operator's binding asks for.
-    fn add_inherited_conversion_notes(
-        &mut self,
-        results: &mut ApiVec<FnPrePhase1>,
-        notes: Vec<(QualifiedName, String, ConvertErrorFromCpp)>,
-    ) {
+    /// File each note on the class it is about, in place of the binding, or
+    /// say why it goes without one. Run after the imports, so that a name the
+    /// class did take is numbered before a note asks the same overload tracker
+    /// for one.
+    fn file_member_notes(&mut self, results: &mut ApiVec<FnPrePhase1>, notes: Vec<MemberNote>) {
         self.note_items(results);
-        for (derived, rust_name, err) in notes {
-            let stem = generated_names::member_item(derived.get_final_item(), &rust_name);
-            let item = self.allocate_note_item(derived.get_namespace(), &stem);
-            let (rust_name, _) = self.get_overload_name(
-                derived.get_namespace(),
-                derived.get_final_item(),
-                rust_name,
-                None,
-            );
-            let ctx = self.error_context_for_method(&derived, &rust_name);
-            results.push(Api::IgnoredItem {
-                name: ApiName::new_from_qualified_name(item),
-                err,
-                note: Note::Stub(ctx),
-            });
-        }
-    }
-
-    /// One note on each deriving class for each base member it was not given,
-    /// in place of the binding. Run after the imports, so that a name the
-    /// deriving class did take is numbered before a note asks the same
-    /// overload tracker for one.
-    fn add_declined_notes(
-        &mut self,
-        results: &mut ApiVec<FnPrePhase1>,
-        declined_notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
-    ) {
-        self.note_items(results);
-        for (derived, base_method_ident, cpp_name, err) in declined_notes {
-            let Some(rust_name) = note_rust_name(&cpp_name) else {
-                continue;
+        for note in notes {
+            let (stem_ident, rust_name, cpp_name) = match &note.named {
+                MemberNoteName::Rust(rust_name) => (rust_name.clone(), rust_name.clone(), None),
+                MemberNoteName::Cpp { cpp_name: None, .. } => {
+                    note.pass_over(Quiet::MemberWithoutCppName);
+                    continue;
+                }
+                MemberNoteName::Cpp {
+                    ident,
+                    cpp_name: Some(cpp_name),
+                } => {
+                    let Some(rust_name) = note_rust_name(cpp_name) else {
+                        note.pass_over(Quiet::MemberNameNotAnIdentifier);
+                        continue;
+                    };
+                    (ident.clone(), rust_name, Some(cpp_name.clone()))
+                }
             };
-            let stem =
-                generated_names::member_item(derived.get_final_item(), &base_method_ident.clone());
-            let item = self.allocate_note_item(derived.get_namespace(), &stem);
+            let MemberNote { class, reason, .. } = note;
+            let stem = generated_names::member_item(class.get_final_item(), &stem_ident);
+            let item = self.allocate_note_item(class.get_namespace(), &stem);
             // No declaration key: the note stands for a whole family of the
             // name, not any one declaration of it.
             let (rust_name, _) = self.get_overload_name(
-                derived.get_namespace(),
-                derived.get_final_item(),
+                class.get_namespace(),
+                class.get_final_item(),
                 rust_name,
                 None,
             );
-            let ctx = self.error_context_for_method(&derived, &rust_name);
+            let ctx = self.error_context_for_method(&class, &rust_name);
             results.push(Api::IgnoredItem {
-                name: ApiName::new_from_qualified_name_and_cpp_name(item, Some(cpp_name)),
-                err,
+                name: ApiName::new_from_qualified_name_and_cpp_name(item, cpp_name),
+                err: reason,
                 note: Note::Stub(ctx),
             });
         }
@@ -10338,7 +10324,7 @@ impl<'a> FnAnalyzer<'a> {
             *ordinal += 1;
             self.inherit_constructor(apis, &class, *ordinal, fun);
         }
-        self.add_declined_notes(apis, notes);
+        self.file_member_notes(apis, notes);
     }
 
     /// `classes`, each after the bases of it among them.
@@ -10374,7 +10360,7 @@ impl<'a> FnAnalyzer<'a> {
         class: &QualifiedName,
         items_found: &ItemsFound,
         facts: &ConstructorFacts<'f>,
-        notes: &mut Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
+        notes: &mut Vec<MemberNote>,
     ) -> Vec<&'f FuncToConvert> {
         // Each base's inheritable constructors, once for a base named twice.
         // An instantiation has no source scope, and is told apart by how it
@@ -11599,7 +11585,7 @@ fn unanswered_using_notes(
     apis: &ApiVec<FnPrePhase1>,
     usings: &UsingIndex,
     answered: &HashSet<(QualifiedName, String)>,
-) -> Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> {
+) -> Vec<MemberNote> {
     let spellings = cpp_spellings_of_classes(apis);
     let spelling = |class: &QualifiedName| {
         spellings
@@ -11693,10 +11679,10 @@ fn unanswered_using_notes(
                 .find(|import| import.name == using.name)
             {
                 if !import.target_is_public {
-                    notes.push((
+                    notes.push(MemberNote::on_member(
                         class.clone(),
                         using.name.clone(),
-                        CppOriginalName::from_data_member_name(&using.name),
+                        Some(CppOriginalName::from_data_member_name(&using.name)),
                         ConvertErrorFromCpp::UsingDeclaredNonPublicType { base },
                     ));
                     continue;
@@ -11767,7 +11753,13 @@ fn unanswered_using_notes(
                 classes.contains(&base) && usings.class_declares(base, &using.name)
             });
             let err = match members {
-                _ if blocked => continue,
+                _ if blocked => {
+                    pass_over(
+                        &format_args!("{}::{}", class.to_cpp_name(), using.name),
+                        Quiet::BlockedMembers,
+                    );
+                    continue;
+                }
                 _ if chained => ConvertErrorFromCpp::UsingDeclarationNotFollowed { base },
                 0 => ConvertErrorFromCpp::UsingDeclaredNonFunction { base },
                 _ => ConvertErrorFromCpp::UsingDeclarationNotFollowed { base },
@@ -11778,7 +11770,12 @@ fn unanswered_using_notes(
                     CppOriginalName::from_data_member_name(&using.name),
                 )
             });
-            notes.push((class.clone(), ident, cpp_name, err));
+            notes.push(MemberNote::on_member(
+                class.clone(),
+                ident,
+                Some(cpp_name),
+                err,
+            ));
         }
     }
     notes
@@ -11792,7 +11789,7 @@ fn enumerator_notes(
     class: &QualifiedName,
     usings: &UsingIndex,
     enumerations: &HashSet<&QualifiedName>,
-) -> Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> {
+) -> Vec<MemberNote> {
     let mut notes = Vec::new();
     let mut noted = HashSet::new();
     for import in usings.enumerators_of(class) {
@@ -11851,14 +11848,21 @@ fn enumerator_notes(
                 .and_then(|written| written.rsplit("::").next())
                 .map(ToString::to_string)
         }) else {
+            pass_over(
+                &format_args!(
+                    "a declaration in {} bringing in enumerators",
+                    class.to_cpp_name()
+                ),
+                Quiet::Unnamed,
+            );
             continue;
         };
         if noted.insert(ident.clone()) {
             let cpp_name = CppOriginalName::from_data_member_name(&ident);
-            notes.push((
+            notes.push(MemberNote::on_member(
                 class.clone(),
                 ident,
-                cpp_name,
+                Some(cpp_name),
                 ConvertErrorFromCpp::UsingDeclaredEnumeratorsLeftOut { why },
             ));
         }
@@ -12008,8 +12012,10 @@ enum FamilyRoute<'s> {
 /// What one importer's note says of an overload set its using-declaration
 /// brings in: see [`FnAnalyzer::add_using_declared_families`].
 struct PendingFamilyNote {
-    /// The bindgen identifier and C++ name of a member of the set.
-    names: Option<(String, CppOriginalName)>,
+    /// The bindgen identifier of a member of the set.
+    ident: String,
+    /// That member's C++ name, where bindgen reported it.
+    cpp_name: Option<CppOriginalName>,
     /// The base's C++ spelling.
     base: String,
     /// Each member left out, with why.
@@ -12592,7 +12598,7 @@ fn inheriting_constructors_note(
     using: &UsingDeclaration,
     spellings: &HashMap<&QualifiedName, String>,
     why: String,
-) -> (QualifiedName, String, CppOriginalName, ConvertErrorFromCpp) {
+) -> MemberNote {
     // A class template instantiation's constructors are named after the
     // template, and the header's spelling of it is the one there is.
     let (named, base) = match (&using.specialization, &using.written_scope) {
@@ -12615,10 +12621,10 @@ fn inheriting_constructors_note(
             )
         }
     };
-    (
+    MemberNote::on_member(
         class.clone(),
         named.to_string(),
-        CppOriginalName::from_data_member_name(named),
+        Some(CppOriginalName::from_data_member_name(named)),
         ConvertErrorFromCpp::InheritingConstructors { base, why },
     )
 }

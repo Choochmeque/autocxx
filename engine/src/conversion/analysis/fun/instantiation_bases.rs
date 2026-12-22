@@ -21,6 +21,7 @@
 //! compile rather than calling something else.
 
 use crate::conversion::cpp_name::ClangSpelling;
+use crate::conversion::refusal::MemberNote;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use syn::Type;
@@ -71,10 +72,10 @@ struct Instantiable<'a> {
 enum Member {
     /// With the Rust name of an operator, which is the instantiation's.
     Bind(ApiName, Box<FuncToConvert>, Option<String>),
-    /// The class, the member's identifier, its C++ name and why.
-    Withhold(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp),
-    /// A conversion operator: the class, the Rust name and why.
-    WithholdConversion(QualifiedName, String, ConvertErrorFromCpp),
+    /// The note on the class in its place.
+    Withhold(MemberNote),
+    /// The note on the class in place of a conversion operator.
+    WithholdConversion(MemberNote),
 }
 
 /// A base C++ shares between every path reaching it: a virtual one.
@@ -319,16 +320,12 @@ impl FnAnalyzer<'_> {
                         None,
                     );
                 }
-                Member::Withhold(derived, ident, cpp_name, err) => {
-                    notes.push((derived, ident, cpp_name, err));
-                }
-                Member::WithholdConversion(derived, rust_name, err) => {
-                    conversion_notes.push((derived, rust_name, err));
-                }
+                Member::Withhold(note) => notes.push(note),
+                Member::WithholdConversion(note) => conversion_notes.push(note),
             }
         }
-        self.add_declined_notes(&mut results, notes);
-        self.add_inherited_conversion_notes(&mut results, conversion_notes);
+        self.file_member_notes(&mut results, notes);
+        self.file_member_notes(&mut results, conversion_notes);
         let results = results
             .into_iter()
             .map(|api| match api {
@@ -713,8 +710,14 @@ impl FnAnalyzer<'_> {
             } else {
                 None
             };
-            let withhold =
-                |err| Member::Withhold(derived.clone(), ident.clone(), cpp_name.clone(), err);
+            let withhold = |err| {
+                Member::Withhold(MemberNote::on_member(
+                    derived.clone(),
+                    ident.clone(),
+                    Some(cpp_name.clone()),
+                    err,
+                ))
+            };
             let base_err = |reason| ConvertErrorFromCpp::InheritedFromInstantiationWithheld {
                 base: base.base.clone(),
                 reason,
@@ -733,14 +736,14 @@ impl FnAnalyzer<'_> {
                 Some(_),
             ) = (&member.operator, &member.signature)
             {
-                members.push(Member::WithholdConversion(
+                members.push(Member::WithholdConversion(MemberNote::on_conversion(
                     derived.clone(),
                     rust_name,
                     ConvertErrorFromCpp::InheritedConversionOperator {
                         base: base.base.clone(),
                         target: target.clone(),
                     },
-                ));
+                )));
                 continue;
             }
             let numbered_after_the_rest = inheritance
@@ -899,7 +902,7 @@ impl FnAnalyzer<'_> {
             notes.extend(class_template_using_notes(usings, &instantiables));
         }
         let mut results = apis;
-        self.add_declined_notes(&mut results, notes);
+        self.file_member_notes(&mut results, notes);
         results
     }
 
@@ -1072,7 +1075,7 @@ fn same_spelling(a: &str, b: &str) -> bool {
 fn class_template_using_notes(
     usings: &UsingIndex,
     instantiables: &[Instantiable<'_>],
-) -> Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> {
+) -> Vec<MemberNote> {
     let mut notes = Vec::new();
     for instantiable in instantiables {
         let Some(template) = &instantiable.template else {
@@ -1129,20 +1132,16 @@ fn class_template_using_notes(
 /// The note on `class` for a using-declaration bringing in `name`, under the
 /// name when it is an identifier and under `operator` when it names an
 /// operator or a conversion function.
-fn using_note(
-    class: &QualifiedName,
-    name: &str,
-    err: ConvertErrorFromCpp,
-) -> (QualifiedName, String, CppOriginalName, ConvertErrorFromCpp) {
+fn using_note(class: &QualifiedName, name: &str, err: ConvertErrorFromCpp) -> MemberNote {
     let ident = if name.chars().all(|c| c.is_alphanumeric() || c == '_') {
         name
     } else {
         "operator"
     };
-    (
+    MemberNote::on_member(
         class.clone(),
         ident.to_string(),
-        CppOriginalName::from_data_member_name(ident),
+        Some(CppOriginalName::from_data_member_name(ident)),
         err,
     )
 }
