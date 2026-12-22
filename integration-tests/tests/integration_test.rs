@@ -38364,12 +38364,8 @@ fn test_volatile_enum_member_keeps_copy_and_move() {
 /// qualifier. `volatile Inner*` is an ordinary pointer at something whose reads
 /// have to happen; copying the *pointer* copies an address.
 ///
-/// The pointer is private because a public one of this type earns a field
-/// accessor whose generated C++ drops the qualifier from the pointee - `inline
-/// Inner* ...(const Outer&) { return autocxx_gen_this.p; }`, which will not
-/// compile against a `volatile Inner* const` member. That is the accessor's
-/// own gate, not this rule; see the note where `field_accessors` answers for a
-/// pointer member.
+/// The accessors a public member of this type gets are
+/// `test_pointer_to_volatile_class_member_has_a_setter_and_no_getter`'s.
 #[test]
 fn test_pointer_to_volatile_class_member_keeps_copy_and_move() {
     let hdr = indoc! {"

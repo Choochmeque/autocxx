@@ -613,6 +613,74 @@ fn test_volatile_class_rvalue_method_beside_its_plain_overload_is_refused() {
     );
 }
 
+/// A public data member pointing to a `volatile` scalar is read back as an
+/// `autocxx::VolatilePtr`, as a function returning that pointer is, and set
+/// from one, as a function taking it is.
+#[test]
+fn test_pointer_to_volatile_scalar_member_is_a_volatile_handle() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Dev {
+            Dev() : reg(nullptr), plain(2) {}
+            volatile int32_t* reg;
+            uint32_t plain;
+        };
+    "};
+    let rs = quote! {
+        let mut dev = ffi::Dev::new().within_unique_ptr();
+        let reg: autocxx::VolatilePtr<i32> = dev.reg();
+        assert!(reg.is_null());
+        let mut value = 5i32;
+        unsafe { dev.pin_mut().set_reg(autocxx::VolatilePtr::new(&mut value)) };
+        assert_eq!(unsafe { dev.reg().read() }, 5);
+        unsafe { dev.reg().write(6) };
+        assert_eq!(value, 6);
+    };
+    run_test("", hdr, rs, &["Dev"], &[]);
+}
+
+/// A public data member pointing to a `volatile` class gets no getter, for
+/// the reason a function returning that pointer is refused, and keeps its
+/// setter, which hands C++ an address as a parameter of that type does.
+#[test]
+fn test_pointer_to_volatile_class_member_has_a_setter_and_no_getter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Inner { uint32_t a; };
+        struct Outer {
+            Outer() : p(nullptr), plain(2) {}
+            bool unset() const { return p == nullptr; }
+            bool points_to(const Inner* expected) const { return p == expected; }
+            volatile Inner* p;
+            uint32_t plain;
+        };
+    "};
+    let rs = quote! {
+        let mut outer = ffi::Outer::new().within_unique_ptr();
+        let mut inner = ffi::Inner::new().within_unique_ptr();
+        let inner_ptr: *mut ffi::Inner = unsafe { inner.pin_mut().get_unchecked_mut() };
+        unsafe { outer.pin_mut().set_p(inner_ptr) };
+        assert!(unsafe { outer.points_to(inner_ptr) });
+        unsafe { outer.pin_mut().set_p(std::ptr::null_mut()) };
+        assert!(outer.unset());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("Outer")
+            generate!("Inner")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "fn p (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "returns a pointer or reference to a `volatile` object of class type".to_string(),
+        ])])),
+        None,
+    );
+}
+
 /// Namespaces in which `using` brings in names declared in `a`.
 const NAMESPACE_USING_HDR: &str = indoc! {"
     #include <cstdint>
