@@ -107,6 +107,16 @@ prints a line per test, so searching each shard's log for a test's name finds
 the shard that ran it. A failing shard lists its failed tests again at the end
 of its log, as error annotations and in the job summary.
 
+Two jobs hold autocxx to the oldest Rust it supports, the `rust-version` in the
+top-level `Cargo.toml`. "MSRV" compiles every crate of the workspace with its
+tests on that toolchain. "MSRV generated code" builds and runs part of the
+integration suite on it, so that the Rust autocxx generates for its users is
+held to the same version: every subclass test, the fixtures compiled with
+`#![deny(warnings)]` and a few which cover the newest language features the
+generated code uses, once as usual and once with
+`AUTOCXX_FORCE_WRAPPER_GENERATION=1`. The filters it runs are listed in the job
+in `.github/workflows/ci.yml`.
+
 ## Reporting bugs
 
 Moved to [its own document](reporting_bugs.md).

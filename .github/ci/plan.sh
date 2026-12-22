@@ -18,7 +18,7 @@
 #
 #   all            true or false
 #   test, test-libclang, examples, sanitizer, thread-sanitizer,
-#   force-wrapper-generation, force-wrapper-generation-nightly
+#   force-wrapper-generation, force-wrapper-generation-nightly, msrv-fixtures
 #                  true or false: whether the job runs
 #   test-matrix    the selected legs as a JSON array; one placeholder leg
 #                  when none is selected, as `include` must not be empty
@@ -58,7 +58,7 @@ fail() {
 }
 
 leg_groups="nightly beta stable macos windows"
-jobs="test test-libclang examples sanitizer thread-sanitizer force-wrapper-generation force-wrapper-generation-nightly"
+jobs="test test-libclang examples sanitizer thread-sanitizer force-wrapper-generation force-wrapper-generation-nightly msrv-fixtures"
 known="ci:all ci:quick ci:nightly ci:beta ci:stable ci:macos ci:windows ci:libclang ci:examples ci:sanitizer ci:thread-sanitizer ci:forced-wrappers"
 
 nl='
@@ -138,7 +138,8 @@ else
     IFS=$nl
     for token in $tokens; do
         case $token in
-            nightly | beta | stable | macos | windows) selected_groups="$selected_groups $token" ;;
+            nightly | beta | macos | windows) selected_groups="$selected_groups $token" ;;
+            stable) selected_groups="$selected_groups stable" selected_jobs="$selected_jobs msrv-fixtures" ;;
             libclang) selected_jobs="$selected_jobs test-libclang" ;;
             examples) selected_jobs="$selected_jobs examples" ;;
             sanitizer) selected_jobs="$selected_jobs sanitizer" ;;
