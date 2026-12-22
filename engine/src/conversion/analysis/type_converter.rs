@@ -26,6 +26,7 @@ use crate::{
         concrete_probe::ConcreteNames,
         fatal_attr_besides_a_dropped_parameter,
         inner_type_traits::inner_types_required_of_params,
+        instantiation_index::{InstIndex, Registries},
         name_index::{Kind, NameIndex, Scope},
         parse::{
             cpp_name_parts, identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities,
@@ -488,6 +489,8 @@ pub struct TypeConverter<'a> {
     concrete_names: &'a ConcreteNames,
     /// The identity of each concrete type made under a directive's name.
     directive_identities: HashMap<QualifiedName, InstantiationIdentity>,
+    /// The facts the maps above hold about instantiations, one row each.
+    instantiations: InstIndex,
     /// The root items the name index held when this was made, which no
     /// concrete type made here may take.
     root_items: HashSet<String>,
@@ -600,6 +603,7 @@ impl<'a> TypeConverter<'a> {
                 .with_namespace_spellings(parse_callback_results.namespace_spellings()),
             concrete_names,
             directive_identities: HashMap::new(),
+            instantiations: InstIndex::of_apis(apis, canonical_template),
             root_items: names
                 .given(&Scope::Items(Namespace::new()))
                 .filter(|(_, entry)| entry.kind != Kind::Note)
@@ -614,6 +618,17 @@ impl<'a> TypeConverter<'a> {
             })
             .map(|(name, definition)| (name.clone(), me.identity(definition)))
             .collect();
+        let identities: Vec<_> = me
+            .instantiations
+            .written_definitions()
+            .filter(|(name, _)| {
+                name.get_namespace().is_empty() && concrete_names.is_chosen(name.get_final_item())
+            })
+            .map(|(name, definition)| (name.clone(), me.identity(definition)))
+            .collect();
+        for (name, identity) in identities {
+            me.instantiations.set_identity(&name, identity);
+        }
         // Last, because it reads the maps above.
         me.classes_we_may_not_destroy =
             me.find_classes_we_may_not_destroy(apis, parse_callback_results);
@@ -625,7 +640,25 @@ impl<'a> TypeConverter<'a> {
         for (name, definition) in pairs {
             me.note_pair(&definition, &name);
         }
+        me.check_instantiations();
         me
+    }
+
+    /// Asserts that the instantiation index holds what the maps beside it do.
+    fn check_instantiations(&self) {
+        debug_assert_eq!(
+            self.instantiations.disagreement(&Registries {
+                concrete_templates: &self.concrete_templates,
+                concrete_definitions: &self.concrete_definitions,
+                found_definitions: &self.found_definitions,
+                directive_identities: &self.directive_identities,
+                canonical_specializations: &self.canonical_specializations,
+                instantiations_on_incomplete_types: &self.instantiations_on_incomplete_types,
+                pair_identities: &self.pair_identities,
+            }),
+            None,
+            "the instantiation index disagrees with a map"
+        );
     }
 
     /// Files the concrete type `name`, made from `definition`, by its
@@ -633,6 +666,7 @@ impl<'a> TypeConverter<'a> {
     fn note_pair(&mut self, definition: &Type, name: &QualifiedName) {
         if is_pair(definition) {
             let identity = self.identity_of(definition, &mut HashSet::new());
+            self.instantiations.note_pair(identity.clone(), name);
             self.pair_identities
                 .entry(identity)
                 .or_insert_with(|| name.clone());
@@ -2983,7 +3017,9 @@ impl<'a> TypeConverter<'a> {
             return (made.clone(), None);
         }
         if let Some(name) = directive_name {
+            self.instantiations.bind_spelling(&cpp_definition, name);
             self.concrete_templates.insert(cpp_definition, name.clone());
+            self.check_instantiations();
             return (name.clone(), None);
         }
         let name = self.generated_concrete_name(
@@ -3002,8 +3038,11 @@ impl<'a> TypeConverter<'a> {
             provenance: ConcreteProvenance::Written,
             std_container: None,
         };
+        self.instantiations
+            .bind_spelling(&cpp_definition, api.name());
         self.concrete_templates
             .insert(cpp_definition, api.name().clone());
+        self.check_instantiations();
         (api.name().clone(), Some(api))
     }
 
@@ -3157,13 +3196,18 @@ impl<'a> TypeConverter<'a> {
             if let Some(found @ None) = self.found_definitions.get_mut(tn) {
                 *found = Some(rs_definition.clone());
             }
+            self.instantiations.find_definition(tn, rs_definition);
+            self.check_instantiations();
             Ok((tn.clone(), None))
         } else {
             // Another block's type, which this one declares and makes
             // nothing of.
             if let Some(imported) = self.import_for(rs_definition) {
+                self.instantiations
+                    .bind_spelling(&cpp_definition, &imported);
                 self.concrete_templates
                     .insert(cpp_definition, imported.clone());
+                self.check_instantiations();
                 return Ok((imported, None));
             }
             let directive_name = self.directive_name_for(rs_definition);
@@ -3179,12 +3223,16 @@ impl<'a> TypeConverter<'a> {
                     if self.identity_of_made(&made) != Some(identity) {
                         return Err(ConvertErrorFromCpp::ConcreteNameOfAnotherType(name.clone()));
                     }
+                    self.instantiations.bind_spelling(&cpp_definition, &made);
                     self.concrete_templates.insert(cpp_definition, made.clone());
+                    self.check_instantiations();
                     return Ok((made, None));
                 }
             }
             let synthetic_ident = match directive_name {
                 Some((name, identity)) => {
+                    self.instantiations
+                        .set_identity(&QualifiedName::new_from_cpp_name(&name), identity.clone());
                     self.directive_identities
                         .insert(QualifiedName::new_from_cpp_name(&name), identity);
                     name
@@ -3231,16 +3279,23 @@ impl<'a> TypeConverter<'a> {
                 std_container: None,
             };
             if provenance == ConcreteProvenance::CanonicalSpecialization {
+                self.instantiations
+                    .set_canonical(api.name(), canonical_template(typ, &cpp_definition));
                 self.canonical_specializations
                     .insert(api.name().clone(), canonical_template(typ, &cpp_definition));
             }
             if let Some(argument) = incomplete_argument {
+                self.instantiations
+                    .set_incomplete_argument(api.name(), argument.clone());
                 self.instantiations_on_incomplete_types
                     .insert(api.name().clone(), argument);
             }
             self.note_pair(rs_definition, api.name());
+            self.instantiations
+                .bind_spelling(&cpp_definition, api.name());
             self.concrete_templates
                 .insert(cpp_definition, api.name().clone());
+            self.check_instantiations();
             Ok((api.name().clone(), Some(api)))
         }
     }
@@ -3360,6 +3415,7 @@ impl<'a> TypeConverter<'a> {
             self.deferred_surfaces.len(),
             self.pair_identities.len(),
         );
+        let mark = self.instantiations.mark();
         let converted = self.convert_type(
             element,
             &Namespace::new(),
@@ -3373,6 +3429,8 @@ impl<'a> TypeConverter<'a> {
             self.instantiations_on_incomplete_types.truncate(interned.2);
             self.deferred_surfaces.truncate(interned.3);
             self.pair_identities.truncate(interned.4);
+            self.instantiations.rollback(mark);
+            self.check_instantiations();
         }
         converted
     }

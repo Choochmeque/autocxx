@@ -28,6 +28,7 @@ mod error_reporter;
 mod exception_classes;
 pub mod generated_names;
 mod inner_type_traits;
+mod instantiation_index;
 mod internal_linkage;
 pub mod iterable_probe;
 pub mod iterables;
