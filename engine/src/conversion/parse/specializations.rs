@@ -1085,7 +1085,11 @@ pub fn cpp_name_parts(argument: &Type) -> Option<(&Type, String)> {
                 ..
             }))),
             None,
-        ) => Some((ty, spelling.value())),
+        ) => {
+            let spelling = spelling.value();
+            crate::conversion::clang_type_text::observe(&spelling);
+            Some((ty, spelling))
+        }
         _ => None,
     }
 }

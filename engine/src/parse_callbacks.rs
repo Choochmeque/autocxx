@@ -3437,6 +3437,9 @@ impl ParseCallbacks for AutocxxParseCallbacks {
     }
 
     fn denote_base_class(&self, derived: DiscoveredItemId, base: BaseClassInfo<'_>) {
+        if let Some(spelling) = base.instantiation.as_ref().and_then(|i| i.spelling) {
+            crate::conversion::clang_type_text::observe(spelling);
+        }
         self.results
             .borrow_mut()
             .bases
@@ -3545,6 +3548,8 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         parent: DiscoveredItemId,
         function: ConversionFunctionInfo<'_>,
     ) {
+        crate::conversion::clang_type_text::observe(function.target_type);
+        crate::conversion::clang_type_text::observe(function.canonical_target_type);
         let mut results = self.results.borrow_mut();
         if let Some(id) = function.function {
             results.conversion_function_methods.insert(
