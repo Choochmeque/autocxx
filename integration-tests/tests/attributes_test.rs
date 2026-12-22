@@ -14,6 +14,7 @@
 //! fixtures build with warnings as errors.
 
 use crate::builder_modifiers::make_cpp17_adder;
+use crate::code_checkers::make_string_finder;
 use autocxx_integration_tests::{
     directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error_ex,
 };
@@ -201,6 +202,99 @@ fn test_inert_standard_attributes_bind() {
         directives_from_lists(&["is_maybe_unused", "is_fallthrough"], &[], None),
         make_cpp17_adder(),
         None,
+        None,
+    );
+}
+
+/// Attributes written by macros which the same header defines and then uses
+/// many times, as compiler and library headers do: each use is read as the
+/// attribute alone rather than with the header between the macro's definition
+/// and the use. Every function binds and works, and a deprecation message
+/// longer than the stretch first read for an attribute reaches Rust whole.
+#[test]
+fn test_attribute_macros_used_in_their_own_header() {
+    let long = format!("{}end", "sm long ".repeat(40));
+    let hdr = format!(
+        "{}{}{}",
+        indoc! {"
+            #include <cstdint>
+            #define SM_DISCARD [[nodiscard]]
+            #define SM_OLD [[deprecated(\"sm old\")]]
+        "},
+        format_args!("#define SM_LONG [[deprecated(\"{long}\")]]\n"),
+        indoc! {"
+            #if defined(__clang__)
+            #define SM_SCOPED [[clang::warn_unused_result]]
+            #elif defined(__GNUC__)
+            #define SM_SCOPED [[gnu::warn_unused_result]]
+            #else
+            #define SM_SCOPED [[nodiscard]]
+            #endif
+            // Between the definitions and their uses, as far apart as in any
+            // header which uses its own attribute macros: more than the first
+            // stretch read for an attribute.
+            inline uint32_t sm_plain_1(uint32_t a) { return a + 100; }
+            inline uint32_t sm_plain_2(uint32_t a) { return a + 200; }
+            inline uint32_t sm_plain_3(uint32_t a) { return a + 300; }
+            inline uint32_t sm_plain_4(uint32_t a) { return a + 400; }
+            inline uint32_t sm_plain_5(uint32_t a) { return a + 500; }
+            SM_DISCARD inline uint32_t sm_discard_1(uint32_t a) { return a + 1; }
+            SM_DISCARD inline uint32_t sm_discard_2(uint32_t a) { return a + 2; }
+            SM_DISCARD inline uint32_t sm_discard_3(uint32_t a) { return a + 3; }
+            SM_SCOPED inline uint32_t sm_scoped_1(uint32_t a) { return a + 4; }
+            SM_SCOPED inline uint32_t sm_scoped_2(uint32_t a) { return a + 5; }
+            SM_OLD inline uint32_t sm_old_1(uint32_t a) { return a + 6; }
+            SM_OLD inline uint32_t sm_old_2(uint32_t a) { return a + 7; }
+            SM_LONG inline uint32_t sm_long_1(uint32_t a) { return a + 8; }
+            SM_LONG inline uint32_t sm_long_2(uint32_t a) { return a + 9; }
+            struct sm_S {
+                SM_DISCARD uint32_t get() const { return v; }
+                SM_OLD uint32_t old() const { return v + 1; }
+                uint32_t v;
+            };
+        "}
+    );
+    let rs = quote! {
+        #[allow(deprecated)]
+        fn calls_them() {
+            assert_eq!(ffi::sm_plain_1(0), 100);
+            assert_eq!(ffi::sm_discard_1(0), 1);
+            assert_eq!(ffi::sm_discard_2(0), 2);
+            assert_eq!(ffi::sm_discard_3(0), 3);
+            assert_eq!(ffi::sm_scoped_1(0), 4);
+            assert_eq!(ffi::sm_scoped_2(0), 5);
+            assert_eq!(ffi::sm_old_1(0), 6);
+            assert_eq!(ffi::sm_old_2(0), 7);
+            assert_eq!(ffi::sm_long_1(0), 8);
+            assert_eq!(ffi::sm_long_2(0), 9);
+            let s = ffi::sm_S { v: 10 };
+            assert_eq!(s.get(), 10);
+            assert_eq!(s.old(), 11);
+        }
+        calls_them();
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "sm_plain_1",
+                "sm_discard_1",
+                "sm_discard_2",
+                "sm_discard_3",
+                "sm_scoped_1",
+                "sm_scoped_2",
+                "sm_old_1",
+                "sm_old_2",
+                "sm_long_1",
+                "sm_long_2",
+            ],
+            &["sm_S"],
+            None,
+        ),
+        make_cpp17_adder(),
+        Some(make_string_finder(vec!["sm old".to_string(), long])),
         None,
     );
 }

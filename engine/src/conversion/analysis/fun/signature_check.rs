@@ -252,47 +252,6 @@ const fn is_operator(fun: &FuncToConvert) -> bool {
         || fun.facts.is_call_operator()
 }
 
-/// The attributes, by the name bindgen reads off them, a function or its
-/// parameters may carry and still be checked: each was compiled, in every
-/// spelling it has, into the C++ the check is, with clang and GCC at
-/// `-Wall -Wextra -Werror`, and the ones only Windows has with clang for its
-/// MSVC and MinGW targets, without a diagnostic. Any other may break the
-/// build - clang refuses `&f` for a `pass_object_size` parameter or an
-/// `enable_if`, naming a `deprecated` function warns - and an empty name, or a
-/// macro's, says nothing about what the attribute is.
-const ATTRIBUTES_THE_CHECK_COMPILES_BESIDE: &[&str] = &[
-    "always_inline",
-    "cold",
-    "const",
-    "dllexport",
-    "dllimport",
-    "final",
-    "flatten",
-    "format",
-    "hot",
-    "malloc",
-    "maybe_unused",
-    "nodiscard",
-    "noinline",
-    "nonnull",
-    "noreturn",
-    "nothrow",
-    "override",
-    "pure",
-    "returns_nonnull",
-    "unused",
-    "used",
-    "visibility",
-    "warn_unused_result",
-];
-
-/// Whether an attribute is one of [`ATTRIBUTES_THE_CHECK_COMPILES_BESIDE`],
-/// in either of the spellings GCC accepts for its own, `x` and `__x__`.
-fn leaves_the_address_alone(attribute: &str) -> bool {
-    let attribute = attribute.trim_start_matches("__").trim_end_matches("__");
-    ATTRIBUTES_THE_CHECK_COMPILES_BESIDE.contains(&attribute)
-}
-
 impl FnAnalyzer<'_> {
     /// The check for a function autocxx bound, or `None` where no position
     /// names a specialization or the function cannot be named unambiguously.
@@ -325,7 +284,7 @@ impl FnAnalyzer<'_> {
         // A function C++ declared, as C++ declared it. Taking the address of a
         // deprecated one warns, which a `-Werror` build cannot have.
         if !matches!(fun.provenance, Provenance::Bindgen)
-            || fun.facts.deprecation.is_some()
+            || fun.facts.attributes.is_deprecated()
             || fun.synthetic_cpp.is_some()
             || fun.synthesized_this_type.is_some()
             || fun.add_to_trait.is_some()
@@ -411,10 +370,7 @@ impl FnAnalyzer<'_> {
             && !self
                 .consteval_declarations
                 .contains(&(DeclarationScope::Namespace(ns.clone()), name.to_string()))
-            && found
-                .attributes
-                .iter()
-                .all(|attribute| leaves_the_address_alone(attribute))
+            && found.attributes.address_may_be_taken()
     }
 
     /// Whether C++ lets every member function `class` declares under `name`
@@ -431,13 +387,7 @@ impl FnAnalyzer<'_> {
             && self
                 .parse_callback_results
                 .member_address_facts(class, name)
-                .is_none_or(|facts| {
-                    !facts.has_consteval
-                        && facts
-                            .attributes
-                            .iter()
-                            .all(|attribute| leaves_the_address_alone(attribute))
-                })
+                .is_none_or(|facts| !facts.has_consteval && facts.attributes.address_may_be_taken())
     }
 
     /// Whether `class`, or any class it derives from, has a member function
@@ -476,10 +426,7 @@ impl FnAnalyzer<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        declared_type, is_plain_name, leaves_the_address_alone,
-        ATTRIBUTES_THE_CHECK_COMPILES_BESIDE,
-    };
+    use super::{declared_type, is_plain_name};
     use crate::conversion::analysis::type_converter::{Annotated, TypeKind};
     use crate::types::QualifiedName;
     use syn::{parse_quote, Type};
@@ -576,52 +523,6 @@ mod tests {
             true
         )
         .is_none());
-    }
-
-    #[test]
-    fn attributes_which_may_restrict_the_address_are_not_checked() {
-        assert_eq!(
-            ATTRIBUTES_THE_CHECK_COMPILES_BESIDE,
-            [
-                "always_inline",
-                "cold",
-                "const",
-                "dllexport",
-                "dllimport",
-                "final",
-                "flatten",
-                "format",
-                "hot",
-                "malloc",
-                "maybe_unused",
-                "nodiscard",
-                "noinline",
-                "nonnull",
-                "noreturn",
-                "nothrow",
-                "override",
-                "pure",
-                "returns_nonnull",
-                "unused",
-                "used",
-                "visibility",
-                "warn_unused_result",
-            ]
-        );
-        for harmless in ["warn_unused_result", "__visibility__", "nonnull"] {
-            assert!(leaves_the_address_alone(harmless), "{harmless}");
-        }
-        for restricting in [
-            "pass_object_size",
-            "enable_if",
-            "deprecated",
-            "warn_unused",
-            "",
-            "OBJECT_SIZE",
-            "overloadable",
-        ] {
-            assert!(!leaves_the_address_alone(restricting), "{restricting}");
-        }
     }
 
     #[test]

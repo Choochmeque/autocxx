@@ -1,0 +1,458 @@
+Subject: Drop the deprecation report and attribute name lists `denote_attributes` replaced
+
+`denote_deprecation`, `TemplateMemberFunctionInfo::deprecation` and the
+`attributes` name lists of `NamespaceScopeOverloadSetMemberInfo` and
+`MemberOverloadSetMemberInfo` each carried a piece of what
+`denote_attributes` and the reports' `facts` now carry whole: the
+availability with its message, and every attribute with its scope,
+arguments and target rather than its name alone. Keeping both would leave
+two readings of one declaration free to disagree - the name lists, for one,
+read nothing of an attribute a macro wrote, which `facts` reads.
+
+Removes `Deprecation`, `Cursor::deprecation` and `Function`'s copy of it,
+and the token reader the name lists used.
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -4,8 +4,7 @@ pub use crate::ir::analysis::DeriveTrait;
+ pub use crate::ir::comp::{ClassKey, MethodKind, SpecialMemberKind};
+ pub use crate::ir::derive::CanDerive as ImplementsTrait;
+ pub use crate::ir::function::{
+-    Deprecation, ExceptionSpecification, ExceptionSpecifications, RefQualifier,
+-    Visibility,
++    ExceptionSpecification, ExceptionSpecifications, RefQualifier, Visibility,
+ };
+ pub use crate::ir::enum_ty::{EnumVariantCustomBehavior, EnumVariantValue};
+ pub use crate::ir::int::IntKind;
+@@ -437,28 +436,6 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
+-    /// Report that C++ marked a function or method deprecated, along with the
+-    /// message the attribute was written with.
+-    ///
+-    /// `[[deprecated]]`, `__attribute__((deprecated))` and
+-    /// `__declspec(deprecated)` all arrive here. The marker is encoded in no
+-    /// mangled name and in no part of the generated Rust, so a consumer which
+-    /// emits code of its own - Rust wanting `#[deprecated]`, or C++ which has
+-    /// to name the function and would draw `-Wdeprecated-declarations` for it
+-    /// - has no other way to learn of it.
+-    ///
+-    /// Reported for functions and methods, and for the marker each carries
+-    /// itself. A deprecated type or variable is not reported at all, and a
+-    /// function is not reported for a deprecation it inherits from an
+-    /// enclosing declaration - a deprecated namespace or class - because
+-    /// libclang answers for the declaration alone.
+-    fn denote_deprecation(
+-        &self,
+-        _id: DiscoveredItemId,
+-        _deprecation: &Deprecation,
+-    ) {
+-    }
+-
+     /// Report what C++ wrote on a declaration: whether it is deprecated or
+     /// unavailable, and the attributes on it and on its parameters.
+     ///
+@@ -1708,11 +1685,6 @@ pub struct TemplateMemberFunctionInfo<'a> {
+     /// member.
+     pub explicitness: Option<Explicitness>,
+ 
+-    /// What C++ marked the member `[[deprecated]]` with, where it did, as
+-    /// [`ParseCallbacks::denote_deprecation`] reports for one bindgen did
+-    /// generate.
+-    pub deprecation: Option<&'a Deprecation>,
+-
+     /// What C++ wrote on the member, as [`ParseCallbacks::denote_attributes`]
+     /// reports for one bindgen did generate.
+     pub attributes: Option<&'a AttributeFacts>,
+@@ -2272,24 +2244,6 @@ pub struct NamespaceScopeOverloadSetMemberInfo<'a> {
+     /// What kind of declaration it is.
+     pub kind: OverloadSetMemberKind,
+ 
+-    /// The names of the attributes written on the declaration and on its
+-    /// parameters, across every declaration of it in this namespace: the
+-    /// identifier the attribute is spelled with, without a scope - `nodiscard`
+-    /// for `[[nodiscard]]`, `cold` for `[[gnu::cold]]`, `pass_object_size` for
+-    /// `__attribute__((pass_object_size(0)))`. Some attributes decide what may
+-    /// be done with a function's name - clang will not take the address of
+-    /// one with a `pass_object_size` parameter or a non-tautological
+-    /// `enable_if` - and libclang exposes most attributes as
+-    /// `CXCursor_UnexposedAttr` and nothing more, so the spelling is what
+-    /// there is to go on. An attribute libclang does expose is named by its
+-    /// cursor kind - `visibility`, `dllimport`, `dllexport`,
+-    /// `warn_unused_result`, `warn_unused`, `pure`, `const` - however it is
+-    /// written. Any other is named by its spelling, and has an empty name
+-    /// where it has none in the source to read: an implicit attribute, or one
+-    /// a macro wrote, whose extent libclang does not give as its own text.
+-    /// Always empty for a using-declaration.
+-    pub attributes: &'a [String],
+-
+     /// What C++ wrote on the declaration, gathered over its redeclarations,
+     /// as [`ParseCallbacks::denote_attributes`] reports it. Empty for a
+     /// using-declaration.
+@@ -2309,10 +2263,6 @@ pub struct MemberOverloadSetMemberInfo<'a> {
+     /// The name, as C++ spells it.
+     pub name: &'a str,
+ 
+-    /// The names of the attributes on the declaration and on its parameters,
+-    /// as [`NamespaceScopeOverloadSetMemberInfo::attributes`] gives them.
+-    pub attributes: &'a [String],
+-
+     /// What C++ wrote on the declaration, as
+     /// [`ParseCallbacks::denote_attributes`] reports it.
+     pub facts: &'a AttributeFacts,
+--- a/clang.rs
++++ b/clang.rs
+@@ -8,7 +8,6 @@ use crate::callbacks::{
+     AttributeFacts, AttributeTarget, Availability, CppAttribute,
+ };
+ use crate::ir::context::BindgenContext;
+-use crate::ir::function::Deprecation;
+ use clang_sys::*;
+ use std::cmp;
+ 
+@@ -1369,58 +1368,6 @@ impl Cursor {
+         availability == CXAvailability_NotAvailable
+     }
+ 
+-    /// The deprecation C++ marked this cursor's referent with, if it marked it
+-    /// at all.
+-    ///
+-    /// `clang_getCursorAvailability` answers whether anything deprecated the
+-    /// declaration - `[[deprecated]]`, `__attribute__((deprecated))` and
+-    /// `__declspec(deprecated)` all come back as `CXAvailability_Deprecated` -
+-    /// but it drops the message. `clang_getCursorPlatformAvailability` is what
+-    /// carries that, and is asked here for no platform entries at all: a plain
+-    /// deprecation names no platform, and entries would only have to be freed
+-    /// again.
+-    ///
+-    /// It answers for this declaration and no other. A member of a class or a
+-    /// namespace which is itself `[[deprecated]]` reports as available here,
+-    /// even though naming it is what draws the warning, so an enclosing
+-    /// deprecation has to be looked for on the enclosing declaration.
+-    pub(crate) fn deprecation(&self) -> Option<Deprecation> {
+-        if unsafe { clang_getCursorAvailability(self.x) } !=
+-            CXAvailability_Deprecated
+-        {
+-            return None;
+-        }
+-        // clang writes all four out-parameters before it looks at anything, so
+-        // an empty `CXString` here is only ever replaced, and disposing of one
+-        // clang did not write is a no-op.
+-        let mut always_deprecated = 0;
+-        let mut always_unavailable = 0;
+-        let mut deprecated_message = CXString {
+-            data: ptr::null(),
+-            private_flags: 0,
+-        };
+-        let mut unavailable_message = CXString {
+-            data: ptr::null(),
+-            private_flags: 0,
+-        };
+-        unsafe {
+-            clang_getCursorPlatformAvailability(
+-                self.x,
+-                &mut always_deprecated,
+-                &mut deprecated_message,
+-                &mut always_unavailable,
+-                &mut unavailable_message,
+-                ptr::null_mut(),
+-                0,
+-            );
+-            clang_disposeString(unavailable_message);
+-        }
+-        let message = cxstring_into_string(deprecated_message);
+-        Some(Deprecation::new(
+-            (!message.is_empty()).then_some(message),
+-        ))
+-    }
+-
+     /// What C++ wrote on this declaration alone: its availability and the
+     /// attributes on it and, for a function, on its parameters.
+     ///
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -7520,11 +7520,6 @@ impl CodeGenerator for Function {
+                 cb.denote_explicit(discovered_id, Explicitness::Defaulted);
+             });
+         }
+-        if let Some(deprecation) = self.deprecation() {
+-            ctx.options().for_each_callback(|cb| {
+-                cb.denote_deprecation(discovered_id, deprecation);
+-            });
+-        }
+         if self.explicit_object() {
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_explicit_object_member(discovered_id);
+@@ -9335,8 +9330,7 @@ pub(crate) mod utils {
+ 
+         let tu = ctx.translation_unit().cursor();
+         let mut seen = crate::HashMap::default();
+-        let mut members: Vec<(_, _, _, Vec<String>, bool, AttributeFacts)> =
+-            Vec::new();
++        let mut members: Vec<(_, _, _, bool, AttributeFacts)> = Vec::new();
+         tu.visit(|cursor| {
+             let kind = match cursor.kind() {
+                 CXCursor_FunctionDecl => OverloadSetMemberKind::Function,
+@@ -9363,13 +9357,11 @@ pub(crate) mod utils {
+                     namespaces,
+                     cursor.spelling(),
+                     kind,
+-                    vec![],
+                     false,
+                     AttributeFacts::default(),
+                 ));
+                 return CXChildVisit_Continue;
+             }
+-            let attributes = attribute_names(&cursor);
+             let facts = ctx.attribute_facts(&cursor).unwrap_or_default();
+             let consteval = is_consteval(&cursor);
+             // A redeclaration or an out-of-line definition is the same member
+@@ -9380,11 +9372,10 @@ pub(crate) mod utils {
+             let usr = cursor.usr();
+             if let Some(usr) = &usr {
+                 if let Some(&index) = seen.get(&(namespaces.clone(), usr.clone())) {
+-                    let member: &mut (_, _, _, Vec<String>, bool, AttributeFacts) =
++                    let member: &mut (_, _, _, bool, AttributeFacts) =
+                         &mut members[index];
+-                    member.3.extend(attributes);
+-                    member.4 |= consteval;
+-                    member.5.merge(&facts);
++                    member.3 |= consteval;
++                    member.4.merge(&facts);
+                     return CXChildVisit_Continue;
+                 }
+             }
+@@ -9395,21 +9386,18 @@ pub(crate) mod utils {
+                 namespaces,
+                 cursor.spelling(),
+                 kind,
+-                attributes,
+                 consteval,
+                 facts,
+             ));
+             CXChildVisit_Continue
+         });
+-        for (namespaces, name, kind, attributes, is_consteval, facts) in &members
+-        {
++        for (namespaces, name, kind, is_consteval, facts) in &members {
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_namespace_scope_overload_set_member(
+                     NamespaceScopeOverloadSetMemberInfo {
+                         namespaces,
+                         name,
+                         kind: *kind,
+-                        attributes,
+                         facts,
+                         is_consteval: *is_consteval,
+                     },
+@@ -9426,15 +9414,12 @@ pub(crate) mod utils {
+         parent: DiscoveredItemId,
+         comp: &CompInfo,
+     ) {
+-        for (name, attributes, is_consteval, facts) in
+-            comp.member_overload_set_members()
+-        {
++        for (name, is_consteval, facts) in comp.member_overload_set_members() {
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_member_overload_set_member(
+                     parent,
+                     crate::callbacks::MemberOverloadSetMemberInfo {
+                         name,
+-                        attributes,
+                         facts,
+                         is_consteval: *is_consteval,
+                     },
+@@ -9457,65 +9442,6 @@ pub(crate) mod utils {
+             })
+     }
+ 
+-    /// The names of the attributes on `function` and on its parameters. See
+-    /// `NamespaceScopeOverloadSetMemberInfo::attributes`.
+-    pub(crate) fn attribute_names(function: &Cursor) -> Vec<String> {
+-        use clang_sys::*;
+-
+-        let mut names = Vec::new();
+-        function.visit(|child| {
+-            if unsafe { clang_isAttribute(child.kind()) } != 0 {
+-                names.push(attribute_name(&child));
+-            } else if child.kind() == CXCursor_ParmDecl {
+-                child.visit(|attribute| {
+-                    if unsafe { clang_isAttribute(attribute.kind()) } != 0 {
+-                        names.push(attribute_name(&attribute));
+-                    }
+-                    CXChildVisit_Continue
+-                });
+-            }
+-            CXChildVisit_Continue
+-        });
+-        names
+-    }
+-
+-    /// The name of an attribute: the one its cursor kind stands for, where
+-    /// libclang exposes the kind, and otherwise the identifier it is spelled
+-    /// with, the last one before its arguments, which drops a scope such as
+-    /// `gnu::`. Empty where nothing is written, and where a macro wrote it:
+-    /// the extent libclang gives such an attribute is not its own text.
+-    fn attribute_name(attribute: &Cursor) -> String {
+-        use clang_sys::*;
+-
+-        let exposed = match attribute.kind() {
+-            CXCursor_VisibilityAttr => "visibility",
+-            CXCursor_DLLImport => "dllimport",
+-            CXCursor_DLLExport => "dllexport",
+-            CXCursor_WarnUnusedResultAttr => "warn_unused_result",
+-            CXCursor_WarnUnusedAttr => "warn_unused",
+-            CXCursor_PureAttr => "pure",
+-            CXCursor_ConstAttr => "const",
+-            _ => "",
+-        };
+-        if !exposed.is_empty() {
+-            return exposed.to_string();
+-        }
+-        if attribute.is_from_macro_expansion() {
+-            return String::new();
+-        }
+-        let tokens = attribute.tokens();
+-        let mut name = String::new();
+-        for token in tokens.iter() {
+-            if token.spelling() == b"(" {
+-                break;
+-            }
+-            if matches!(token.kind, CXToken_Identifier | CXToken_Keyword) {
+-                name = String::from_utf8_lossy(token.spelling()).into_owned();
+-            }
+-        }
+-        name
+-    }
+-
+     /// The namespaces `scope` is, outermost first, or `None` where it is not
+     /// a namespace. A linkage specification is a scope to libclang and none
+     /// to name lookup, so it is passed through.
+@@ -10109,7 +10035,6 @@ pub(crate) mod utils {
+                 } else {
+                     None
+                 },
+-                deprecation: function.deprecation(),
+                 attributes: ctx.item_attribute_facts(method.signature().into()),
+                 ref_qualifier: function.ref_qualifier(),
+                 explicit_object: function.explicit_object(),
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1643,11 +1643,10 @@ pub(crate) struct CompInfo {
+     /// parsed from a `CXCursor_FunctionTemplate`.
+     member_function_templates: Vec<MemberFunctionTemplate>,
+ 
+-    /// The name of each member function this class declares, with the
+-    /// attributes on it and its parameters and whether it is `consteval`,
+-    /// kept for
++    /// The name of each member function this class declares, with whether it
++    /// is `consteval` and what C++ wrote on it and its parameters, kept for
+     /// `--report-namespace-scope-overload-set-members`.
+-    member_overload_set_members: Vec<(String, Vec<String>, bool, AttributeFacts)>,
++    member_overload_set_members: Vec<(String, bool, AttributeFacts)>,
+ 
+     /// What C++ wrote on each data member which has anything written on it,
+     /// by the member's name.
+@@ -2164,7 +2163,7 @@ impl CompInfo {
+     /// on each, in declaration order.
+     pub(crate) fn member_overload_set_members(
+         &self,
+-    ) -> &[(String, Vec<String>, bool, AttributeFacts)] {
++    ) -> &[(String, bool, AttributeFacts)] {
+         &self.member_overload_set_members
+     }
+ 
+@@ -2670,7 +2669,6 @@ impl CompInfo {
+                     {
+                         ci.member_overload_set_members.push((
+                             cur.spelling(),
+-                            crate::codegen::utils::attribute_names(&cur),
+                             crate::codegen::utils::is_consteval(&cur),
+                             ctx.attribute_facts(&cur).unwrap_or_default(),
+                         ));
+@@ -2949,7 +2947,6 @@ impl CompInfo {
+                     {
+                         ci.member_overload_set_members.push((
+                             cur.spelling(),
+-                            crate::codegen::utils::attribute_names(&cur),
+                             crate::codegen::utils::is_consteval(&cur),
+                             ctx.attribute_facts(&cur).unwrap_or_default(),
+                         ));
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -795,29 +795,6 @@ impl AutocxxFuncInfo {
+     }
+ }
+ 
+-/// A deprecation marker on a C++ declaration, and what it was written with.
+-///
+-/// A struct rather than the message alone so that the other things a
+-/// deprecation can carry - a replacement, a version, the platforms an
+-/// availability attribute names - have somewhere to go later.
+-#[derive(Debug, Clone, PartialEq, Eq)]
+-pub struct Deprecation {
+-    message: Option<String>,
+-}
+-
+-impl Deprecation {
+-    pub(crate) fn new(message: Option<String>) -> Self {
+-        Self { message }
+-    }
+-
+-    /// The message the attribute was written with, if it was written with one:
+-    /// `[[deprecated("use bar instead")]]` has one and `[[deprecated]]` does
+-    /// not.
+-    pub fn message(&self) -> Option<&str> {
+-        self.message.as_deref()
+-    }
+-}
+-
+ /// C++ visibility.
+ #[derive(Debug, Clone, Copy)]
+ pub enum Visibility {
+@@ -865,9 +842,6 @@ pub(crate) struct Function {
+     /// The linkage of the function.
+     linkage: Linkage,
+ 
+-    /// The deprecation C++ marked the function with, if it marked it at all.
+-    deprecation: Option<Deprecation>,
+-
+     /// Extra C++ facts autocxx needs.
+     autocxx: AutocxxFuncInfo,
+ }
+@@ -881,7 +855,6 @@ impl Function {
+         signature: TypeId,
+         kind: FunctionKind,
+         linkage: Linkage,
+-        deprecation: Option<Deprecation>,
+         autocxx: AutocxxFuncInfo,
+     ) -> Self {
+         Function {
+@@ -891,7 +864,6 @@ impl Function {
+             signature,
+             kind,
+             linkage,
+-            deprecation,
+             autocxx,
+         }
+     }
+@@ -926,11 +898,6 @@ impl Function {
+         self.linkage
+     }
+ 
+-    /// The deprecation C++ marked this function with, if any.
+-    pub(crate) fn deprecation(&self) -> Option<&Deprecation> {
+-        self.deprecation.as_ref()
+-    }
+-
+     /// Get this function's C++ special member kind.
+     pub fn special_member(&self) -> Option<SpecialMemberKind> {
+         self.autocxx.special_member()
+@@ -1959,7 +1926,6 @@ impl ClangSubItemParser for Function {
+             sig,
+             kind,
+             linkage,
+-            cursor.deprecation(),
+             autocxx_info,
+         );
+ 

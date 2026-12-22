@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::attributes::Availability;
 use indexmap::set::IndexSet as HashSet;
 use std::borrow::Cow;
 
@@ -142,12 +143,13 @@ pub(super) fn gen_function(
         }
         doc_attrs.extend(minisynize_vec(unbounded_reference_return_doc(unbounded)));
     }
-    let deprecation = fun.facts.deprecation.as_ref().map(|deprecation| {
-        deprecation.message().map_or_else(
-            || parse_quote! { #[deprecated] },
-            |note| parse_quote! { #[deprecated(note = #note)] },
-        )
-    });
+    let deprecation = match fun.facts.attributes.availability() {
+        Availability::Deprecated {
+            message: Some(note),
+        } => Some(parse_quote! { #[deprecated(note = #note)] }),
+        Availability::Deprecated { message: None } => Some(parse_quote! { #[deprecated] }),
+        Availability::Available | Availability::Unavailable { .. } => None,
+    };
 
     let mut cpp_name_attr = Vec::new();
     let mut impl_entry = None;

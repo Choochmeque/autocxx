@@ -9,7 +9,7 @@
 use crate::conversion::calling_convention::CallingConvention;
 use crate::cpp_operators::CppOperator;
 use crate::vendored_bindgen::callbacks::{
-    CppLinkage, Deprecation, ExceptionSpecification, Explicitness, MethodKind as CppMethodKind,
+    CppLinkage, ExceptionSpecification, Explicitness, MethodKind as CppMethodKind,
     SpecialMemberKind, StandardFunctor, TypeLayout, Virtualness,
 };
 
@@ -2088,8 +2088,8 @@ pub struct FunctionFacts {
     pub(crate) method_kind: Option<CppMethodKind>,
     /// =delete or =default
     pub(crate) is_deleted: Option<Explicitness>,
-    /// What C++ marked this function `[[deprecated]]` with, where it did.
-    pub(crate) deprecation: Option<Deprecation>,
+    /// What C++ wrote on this function: its availability and attributes.
+    pub(crate) attributes: crate::attributes::AttributeFacts,
     /// How a member function takes the object it is called on.
     pub(crate) object: ObjectParameter,
     /// The exception specification C++ declared this function with;
@@ -2127,7 +2127,7 @@ impl Default for FunctionFacts {
             special_member: None,
             method_kind: None,
             is_deleted: None,
-            deprecation: None,
+            attributes: crate::attributes::AttributeFacts::default(),
             object: ObjectParameter::default(),
             exception_specification: ExceptionSpecification::None,
             is_consteval: false,

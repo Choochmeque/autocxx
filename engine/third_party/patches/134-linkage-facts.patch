@@ -17,7 +17,7 @@ data member of a class template. The generated code is unchanged.
 
 --- a/callbacks.rs
 +++ b/callbacks.rs
-@@ -9,7 +9,7 @@
+@@ -8,7 +8,7 @@
  };
  pub use crate::ir::enum_ty::{EnumVariantCustomBehavior, EnumVariantValue};
  pub use crate::ir::int::IntKind;
@@ -26,14 +26,13 @@ data member of a class template. The generated code is unchanged.
  pub use cexpr::token::Kind as TokenKind;
  pub use cexpr::token::Token;
  use std::fmt;
-@@ -756,21 +756,24 @@
+@@ -786,21 +786,24 @@
      ) {
      }
  
 -    /// Report the linkage of a variable bindgen declares as an `extern`
 -    /// static.
-+    /// Report the linkage and storage of a function or a variable.
-     ///
+-    ///
 -    /// bindgen declares a variable the same way whatever its linkage, but only
 -    /// one with external linkage has a symbol to link against: a `static`
 -    /// variable, a non-`extern` `const` one at namespace scope or one in an
@@ -46,6 +45,8 @@ data member of a class template. The generated code is unchanged.
 -        _linkage: VariableLinkage,
 -    ) {
 -    }
++    /// Report the linkage and storage of a function or a variable.
++    ///
 +    /// bindgen declares a function or a variable the same way whatever its
 +    /// linkage, but only one with external linkage has a symbol to link
 +    /// against: a `static` one, a non-`extern` `const` variable at namespace
@@ -65,7 +66,7 @@ data member of a class template. The generated code is unchanged.
  
      /// Report that a variable is a static data member of a class.
      ///
-@@ -806,22 +809,6 @@
+@@ -836,22 +839,6 @@
      ) {
      }
  
@@ -88,11 +89,10 @@ data member of a class template. The generated code is unchanged.
      /// Report a function template or variable template declared at namespace
      /// scope outside a system header.
      ///
-@@ -2235,4 +2222,14 @@
-     Function,
+@@ -2487,3 +2474,13 @@
      /// A variable template.
      Variable,
-+}
+ }
 +
 +/// What [`ParseCallbacks::denote_linkage`] reports.
 +#[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,10 +102,10 @@ data member of a class template. The generated code is unchanged.
 +    /// Whether it is a variable with thread storage duration: C++ declared it
 +    /// `thread_local`.
 +    pub is_thread_local: bool,
- }
++}
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -893,10 +893,14 @@
+@@ -894,10 +894,14 @@
                  cb.denote_static_data_member(id, member);
              });
          }
@@ -122,7 +122,7 @@ data member of a class template. The generated code is unchanged.
              });
          }
  
-@@ -1048,12 +1052,6 @@
+@@ -1050,12 +1054,6 @@
                      cb.denote_initialized_variable(id);
                  });
              }
@@ -135,7 +135,7 @@ data member of a class template. The generated code is unchanged.
  
              let symbol: &str = self.link_name().unwrap_or_else(|| {
                  let link_name =
-@@ -7251,6 +7249,14 @@
+@@ -7321,6 +7319,14 @@
          debug_assert!(item.is_enabled_for_codegen(ctx));
  
          let is_internal = matches!(self.linkage(), Linkage::Internal);
@@ -150,7 +150,7 @@ data member of a class template. The generated code is unchanged.
  
          let signature_item = ctx.resolve_item(self.signature());
          let signature = signature_item.kind().expect_type().canonical_type(ctx);
-@@ -9887,8 +9893,14 @@
+@@ -9920,8 +9926,14 @@
              };
              ctx.options().for_each_callback(|cb| {
                  cb.denote_template_static_data_member(parent, member);
@@ -177,7 +177,7 @@ data member of a class template. The generated code is unchanged.
  use crate::callbacks::{
      ComparisonOperator, ItemInfo, ItemKind, MemberOperator,
      OverloadedOperator,
-@@ -865,6 +866,10 @@
+@@ -842,6 +843,10 @@
      /// The linkage of the function.
      linkage: Linkage,
  
@@ -185,26 +185,26 @@ data member of a class template. The generated code is unchanged.
 +    /// there is a symbol to call.
 +    cpp_linkage: CppLinkage,
 +
-     /// The deprecation C++ marked the function with, if it marked it at all.
-     deprecation: Option<Deprecation>,
- 
-@@ -881,6 +886,7 @@
+     /// Extra C++ facts autocxx needs.
+     autocxx: AutocxxFuncInfo,
+ }
+@@ -855,6 +860,7 @@
          signature: TypeId,
          kind: FunctionKind,
          linkage: Linkage,
 +        cpp_linkage: CppLinkage,
-         deprecation: Option<Deprecation>,
          autocxx: AutocxxFuncInfo,
      ) -> Self {
-@@ -891,6 +897,7 @@
+         Function {
+@@ -864,6 +870,7 @@
              signature,
              kind,
              linkage,
 +            cpp_linkage,
-             deprecation,
              autocxx,
          }
-@@ -926,6 +933,11 @@
+     }
+@@ -898,6 +905,11 @@
          self.linkage
      }
  
@@ -213,17 +213,17 @@ data member of a class template. The generated code is unchanged.
 +        self.cpp_linkage
 +    }
 +
-     /// The deprecation C++ marked this function with, if any.
-     pub(crate) fn deprecation(&self) -> Option<&Deprecation> {
-         self.deprecation.as_ref()
-@@ -1858,6 +1870,7 @@
+     /// Get this function's C++ special member kind.
+     pub fn special_member(&self) -> Option<SpecialMemberKind> {
+         self.autocxx.special_member()
+@@ -1926,6 +1938,7 @@
              sig,
              kind,
              linkage,
 +            CppLinkage::of(&cursor),
-             cursor.deprecation(),
              autocxx_info,
          );
+ 
 --- a/ir/var.rs
 +++ b/ir/var.rs
 @@ -30,24 +30,37 @@

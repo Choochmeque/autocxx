@@ -2384,7 +2384,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                     explicit_kind,
                     fun.facts.is_deleted,
                     fun.facts.cpp_vis,
-                    fun.facts.deprecation.is_some(),
+                    fun.facts.attributes.is_deprecated(),
                 );
             }),
             Api::Function {
@@ -2450,7 +2450,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                     explicit_kind,
                     fun.facts.is_deleted,
                     fun.facts.cpp_vis,
-                    fun.facts.deprecation.is_some(),
+                    fun.facts.attributes.is_deprecated(),
                 );
             }),
             _ => (),
