@@ -1,0 +1,410 @@
+Subject: Report a class-scope using-declaration naming a specialization
+
+A using-declaration may name its base as a class template specialization:
+
+    template <class T> struct Base { void foo(); };
+    struct Derived : Base<uint32_t> { using Base<uint32_t>::foo; };
+
+`UsingDeclarationInfo::source_scope` is read off the last
+`CXCursor_TypeRef` written before the name. For `Base<uint32_t>::` that is
+the template argument's, so the declaration was reported as naming a member
+of `unsigned int`. Through the injected class name, `using Base::foo;`, it
+was the specialization's canonical spelling, which names no class a
+consumer knows.
+
+The declaration now reports what its nested-name-specifier is:
+
+- `written_scope`: its tokens as written, `Base<uint32_t>`, those of its
+  own declarator where one declaration lists several;
+- `names_specialization`: whether its last component names a class
+  template specialization, written with arguments or through the injected
+  class name or a typedef;
+- `specialization`: that specialization spelled as
+  `BaseInstantiation::spelling` spells a base, where the class has one base
+  specializing the template written, or one alone whose arguments hold
+  every type the written arguments refer to. In a class template, whose
+  bases depend on its parameters, there is none.
+
+`source_scope` is `None` for a specialization.
+
+A using-declaration naming an enumerator of an enumeration declared in a
+specialization reports no enumeration through
+`denote_enumerators_through_using`, and the enumeration is not traced from
+the class: bindgen generates no member of a specialization, so the item it
+made for that enumeration named nothing C++ declares.
+
+The new fields are additive on a `#[non_exhaustive]` struct.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1474,6 +1474,25 @@ pub struct UsingDeclarationInfo<'a> {
+     /// scope to look it up in.
+     pub source_scope: Option<&'a str>,
+ 
++    /// The nested-name-specifier as written, without its last `::`:
++    /// `Base<uint32_t>` for `using Base<uint32_t>::foo;`. `None` where the
++    /// declaration's tokens do not show one, as where a macro expands to it.
++    pub written_scope: Option<&'a str>,
++
++    /// Whether the nested-name-specifier names a class template
++    /// specialization: `using Base<uint32_t>::foo;`, or `using Base::foo;`
++    /// through the injected class name or a typedef of one. `source_scope`
++    /// is `None` for one: its spelling would be the canonical type, which a
++    /// consumer cannot look a class up by.
++    pub names_specialization: bool,
++
++    /// That specialization, spelled as
++    /// [`BaseInstantiation::spelling`] spells a base, so that a consumer can
++    /// tell which base it is. `None` where that spelling is not known, or
++    /// where no single base specializes the template written, as in a class
++    /// template whose bases depend on its parameters.
++    pub specialization: Option<&'a str>,
++
+     /// The access the *declaration* was written with, which is the access the
+     /// name has in the derived class. It is what makes `using Base::foo;` in a
+     /// `public:` section the way C++ widens a `protected` member, so it is not
+--- a/clang.rs
++++ b/clang.rs
+@@ -1627,6 +1627,17 @@ pub(crate) struct ClangToken {
+ }
+ 
+ impl ClangToken {
++    /// The byte offset in its file at which the token starts.
++    pub(crate) fn offset(&self) -> usize {
++        SourceLocation {
++            // SAFETY: the extent was handed out by libclang for a token of
++            // the translation unit, which outlives every token bindgen holds.
++            x: unsafe { clang_getRangeStart(self.extent) },
++        }
++        .location()
++        .3
++    }
++
+     /// Get the token spelling, without being converted to utf-8.
+     pub(crate) fn spelling(&self) -> &[u8] {
+         let c_str = unsafe { CStr::from_ptr(clang_getCString(self.spelling)) };
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -8972,6 +8972,9 @@ pub(crate) mod utils {
+                     UsingDeclarationInfo {
+                         name: using.name(),
+                         source_scope: using.source_scope(),
++                        written_scope: using.written_scope(),
++                        names_specialization: using.names_specialization(),
++                        specialization: using.specialization(),
+                         visibility: using.visibility(),
+                     },
+                 );
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -121,6 +121,13 @@ pub enum SpecialMemberKind {
+ pub(crate) struct UsingDeclaration {
+     name: String,
+     source_scope: Option<String>,
++    /// The nested-name-specifier as written, without its last `::`.
++    written_scope: Option<String>,
++    /// Whether the nested-name-specifier names a class template
++    /// specialization.
++    names_specialization: bool,
++    /// That specialization as [`specialization_spelling`] spells it.
++    specialization: Option<String>,
+     visibility: Visibility,
+     /// The USRs of the member types the declaration makes nameable through
+     /// the class where code outside their own class could not name them.
+@@ -167,6 +174,220 @@ fn nameable_from_outside(cursor: &clang::Cursor) -> Option<bool> {
+     }
+ }
+ 
++/// The index of the last `wanted` token outside every bracket. A `<` or `>`
++/// within parentheses or square brackets is an operator, and so are the
++/// tokens naming one after `operator`.
++fn last_outside_brackets(
++    tokens: &[(String, usize, bool)],
++    wanted: &str,
++) -> Option<usize> {
++    let spelling = |index: usize| tokens.get(index).map(|token| token.0.as_str());
++    let mut open: Vec<&str> = Vec::new();
++    let mut found = None;
++    let mut index = 0;
++    while let Some(here) = spelling(index) {
++        let mut next = index + 1;
++        match here {
++            "operator" => {
++                // `operator()`, `operator new[]`: the brackets close in the
++                // name.
++                next += match (spelling(next), spelling(next + 1)) {
++                    (Some("(" | "["), _) => 2,
++                    (Some("new" | "delete"), Some("[")) => 3,
++                    (Some(_), _) => 1,
++                    (None, _) => 0,
++                };
++            }
++            "(" | "[" => open.push(here),
++            ")" | "]" => {
++                while open.pop().is_some_and(|opened| opened == "<") {}
++            }
++            "<" if !matches!(open.last(), Some(&("(" | "["))) => {
++                open.push(here)
++            }
++            ">" if open.last() == Some(&"<") => {
++                open.pop();
++            }
++            ">>" => {
++                for _ in 0..2 {
++                    if open.last() == Some(&"<") {
++                        open.pop();
++                    }
++                }
++            }
++            _ if here == wanted && open.is_empty() => found = Some(index),
++            _ => {}
++        }
++        index = next;
++    }
++    found
++}
++
++/// The nested-name-specifier of a using-declaration, as written.
++struct WrittenQualifier {
++    /// Its tokens, without the last `::`.
++    text: String,
++    /// The byte offset of its last component, which names the class.
++    last_component: usize,
++    /// The byte offset of the `::` which ends it.
++    end: usize,
++}
++
++impl WrittenQualifier {
++    /// The qualifier of the using-declaration `cursor`, whose name starts at
++    /// `name_offset`. `None` where the tokens end in no `::` before the name,
++    /// as in a declaration a macro expands to.
++    fn of(cursor: &clang::Cursor, name_offset: usize) -> Option<Self> {
++        let all: Vec<(String, usize, bool)> = cursor
++            .tokens()
++            .iter()
++            .map(|token| {
++                (
++                    String::from_utf8_lossy(token.spelling()).into_owned(),
++                    token.offset(),
++                    matches!(
++                        token.kind,
++                        clang_sys::CXToken_Identifier |
++                            clang_sys::CXToken_Keyword |
++                            clang_sys::CXToken_Literal
++                    ),
++                )
++            })
++            .take_while(|(_, offset, _)| *offset < name_offset)
++            .collect();
++        // A declaration of several declarators, `using A::f, B::g;`, spans
++        // from `using` for each: its own starts after the last top-level
++        // comma.
++        let start = last_outside_brackets(&all, ",").map_or(0, |comma| comma + 1);
++        let tokens: Vec<_> = all
++            .get(start..)?
++            .iter()
++            .skip_while(|(spelling, ..)| {
++                spelling == "using" || spelling == "typename"
++            })
++            .collect();
++        let (last, qualifier) = tokens.split_last()?;
++        if last.0 != "::" {
++            return None;
++        }
++        let qualifier: Vec<_> = qualifier.iter().copied().cloned().collect();
++        let component =
++            last_outside_brackets(&qualifier, "::").map_or(0, |colons| colons + 1);
++        let last_component = qualifier.get(component)?.1;
++        let mut text = String::new();
++        let mut word_before = false;
++        for (spelling, _, word) in &qualifier {
++            if *word && word_before {
++                text.push(' ');
++            }
++            text.push_str(spelling);
++            word_before = *word;
++        }
++        Some(Self {
++            text,
++            last_component,
++            end: last.1,
++        })
++    }
++}
++
++/// Whether the qualifier of the using-declaration `cursor` names a class
++/// template specialization, and which: `Some(Some(spelling))` as
++/// [`specialization_spelling`] spells it, `Some(None)` where that is not
++/// known, and `None` where it names no specialization.
++///
++/// A component written with arguments, `Base<int>`, is a reference to the
++/// template, and the specialization is the base of the class which
++/// specializes it. One specialization among the bases is that one, or the
++/// one alone whose arguments hold every type the written arguments refer to,
++/// as where the class derives from two specializations of the template. In
++/// a class template the bases depend on its parameters, and there is none.
++fn named_specialization(
++    cursor: &clang::Cursor,
++    qualifier: &WrittenQualifier,
++) -> Option<Option<String>> {
++    let mut component = None;
++    // The types the written arguments of the component refer to.
++    let mut argument_types: Vec<clang::Type> = vec![];
++    cursor.visit(|child| {
++        let offset = child.location().location().3;
++        if component.is_some() {
++            if offset >= qualifier.end {
++                return clang_sys::CXChildVisit_Break;
++            }
++            if child.kind() == clang_sys::CXCursor_TypeRef {
++                argument_types.push(child.cur_type().canonical_type());
++            }
++        } else if matches!(
++            child.kind(),
++            clang_sys::CXCursor_TypeRef | clang_sys::CXCursor_TemplateRef
++        ) && offset == qualifier.last_component
++        {
++            component = Some(child);
++        }
++        clang_sys::CXChildVisit_Continue
++    });
++    let component = component?;
++    if component.kind() == clang_sys::CXCursor_TypeRef {
++        let ty = component.cur_type().canonical_type();
++        return ty
++            .declaration()
++            .is_template_specialization()
++            .then(|| specialization_spelling(&ty));
++    }
++    let template = component.referenced()?.canonical();
++    let mut found: Vec<clang::Type> = vec![];
++    let mut pending = vec![cursor.semantic_parent()];
++    let mut seen: Vec<clang::Cursor> = vec![];
++    while let Some(class) = pending.pop() {
++        for base in class
++            .collect_children()
++            .iter()
++            .filter(|child| child.kind() == clang_sys::CXCursor_CXXBaseSpecifier)
++        {
++            let ty = base.cur_type().canonical_type();
++            let declaration = ty.declaration();
++            if primary_template(&declaration)
++                .is_some_and(|primary| primary.canonical() == template) &&
++                !found.contains(&ty)
++            {
++                found.push(ty);
++            }
++            let definition = declaration.definition().unwrap_or(declaration);
++            if !seen.contains(&definition) {
++                seen.push(definition);
++                pending.push(definition);
++            }
++        }
++    }
++    if found.len() > 1 && !argument_types.is_empty() {
++        found.retain(|ty| {
++            let arguments: Vec<clang::Type> = ty
++                .template_args()
++                .map(|arguments| {
++                    arguments.map(|argument| argument.canonical_type()).collect()
++                })
++                .unwrap_or_default();
++            argument_types.iter().all(|written| arguments.contains(written))
++        });
++    }
++    Some(match found.as_slice() {
++        [ty] => specialization_spelling(ty),
++        _ => None,
++    })
++}
++
++/// The primary template the class `declaration` specializes, also where a
++/// partial specialization supplied its definition.
++fn primary_template(declaration: &clang::Cursor) -> Option<clang::Cursor> {
++    let mut template = declaration.specialized()?;
++    while template.kind() == clang_sys::CXCursor_ClassTemplatePartialSpecialization
++    {
++        template = template.specialized()?;
++    }
++    Some(template)
++}
++
+ impl UsingDeclaration {
+     /// Read one off a `CXCursor_UsingDeclaration`.
+     ///
+@@ -178,6 +399,10 @@ impl UsingDeclaration {
+     /// the name of a conversion function, `operator T`, holds one of its own
+     /// for `T`. A base named through an alias is spelled as the class the
+     /// alias names.
++    ///
++    /// A class template specialization, `using Base<int>::foo;`, has no
++    /// such spelling: its arguments hold references of their own. It is
++    /// reported as a specialization instead, and has no source scope.
+     fn from_cursor(cursor: &clang::Cursor) -> Self {
+         let name_offset = cursor.location().location().3;
+         let mut source_scope = None;
+@@ -190,6 +415,13 @@ impl UsingDeclaration {
+             }
+             clang_sys::CXChildVisit_Continue
+         });
++        let qualifier = WrittenQualifier::of(cursor, name_offset);
++        let named = qualifier
++            .as_ref()
++            .and_then(|qualifier| named_specialization(cursor, qualifier));
++        if named.is_some() {
++            source_scope = None;
++        }
+         let visibility = Visibility::from(cursor.access_specifier());
+         let exposed_types = if matches!(visibility, Visibility::Public) &&
+             nameable_from_outside(&cursor.semantic_parent()) == Some(true)
+@@ -201,6 +433,9 @@ impl UsingDeclaration {
+         Self {
+             name: cursor.spelling(),
+             source_scope,
++            written_scope: qualifier.map(|qualifier| qualifier.text),
++            names_specialization: named.is_some(),
++            specialization: named.flatten(),
+             visibility,
+             exposed_types,
+         }
+@@ -251,6 +486,23 @@ impl UsingDeclaration {
+         self.source_scope.as_deref()
+     }
+ 
++    /// The nested-name-specifier as written, without its last `::`.
++    pub(crate) fn written_scope(&self) -> Option<&str> {
++        self.written_scope.as_deref()
++    }
++
++    /// Whether the nested-name-specifier names a class template
++    /// specialization.
++    pub(crate) fn names_specialization(&self) -> bool {
++        self.names_specialization
++    }
++
++    /// The specialization the nested-name-specifier names, spelled as a base
++    /// class specialization is.
++    pub(crate) fn specialization(&self) -> Option<&str> {
++        self.specialization.as_deref()
++    }
++
+     /// The access the declaration gives the name in the derived class, which
+     /// is the declaration's own and not the member's.
+     pub(crate) fn visibility(&self) -> Visibility {
+@@ -292,10 +544,12 @@ impl EnumeratorsThroughUsing {
+                 declaration.kind() == clang_sys::CXCursor_EnumConstantDecl
+             })
+             .map(|enumerator| Self {
+-                enumeration: Some(enumeration_type(
+-                    &enumerator.semantic_parent(),
+-                    ctx,
+-                )),
++                // The enumeration of a specialization is a member of a class
++                // bindgen does not generate.
++                enumeration: (!enumerator
++                    .semantic_parent()
++                    .is_in_class_template_specialization())
++                .then(|| enumeration_type(&enumerator.semantic_parent(), ctx)),
+                 enumerator: Some(enumerator.spelling()),
+                 enumerators: vec![enumerator.spelling()],
+                 written: None,
