@@ -7,7 +7,7 @@
 // except according to those terms.
 
 use crate::conversion::calling_convention::CallingConvention;
-use crate::conversion::refusal::Note;
+use crate::conversion::refusal::{Note, Quiet};
 use crate::vendored_bindgen::callbacks::{
     Explicitness, InstantiationKind, MethodKind as CppMethodKind, OverriddenTemplateMember,
     Virtualness,
@@ -958,8 +958,8 @@ pub fn mark_types_abstract(
 
     // We also need to remove any constructors belonging to these
     // abstract types.
-    apis.retain(|api| {
-        !matches!(&api,
+    apis.remove_quietly(|api| {
+        matches!(&api,
             Api::Function {
                 analysis:
                     FnAnalysis {
@@ -970,6 +970,7 @@ pub fn mark_types_abstract(
                     ..
             } if abstract_classes.contains(self_ty)
         )
+        .then_some(Quiet::AbstractConstructor)
     });
 
     // Finally, if there are any types which are nested inside other types,
