@@ -2146,3 +2146,283 @@ fn test_no_unique_address_member_is_refused_in_a_pod() {
         "Type nu_Pod could not be POD because its member `e` is `[[no_unique_address]]`",
     );
 }
+
+const LIFETIME_HDR: &str = indoc! {"
+    #include <cstdint>
+    #if defined(__clang__)
+    #define LB [[clang::lifetimebound]]
+    #else
+    #define LB
+    #endif
+    #define LB_ALIAS LB
+    #define LB_NOT noexcept(sizeof(\"lifetimebound\") > 0)
+    #define LB_LATER
+    #if defined(__clang__) && __has_cpp_attribute(clang::lifetime_capture_by)
+    #define LB_CAPTURE(x) [[clang::lifetime_capture_by(x)]]
+    constexpr uint32_t lb_capture_seen = 1;
+    #else
+    #define LB_CAPTURE(x)
+    constexpr uint32_t lb_capture_seen = 0;
+    #endif
+    class lb_Cls {
+    public:
+        lb_Cls() : v(7) {}
+        const uint32_t& pick(const uint32_t& a LB, const uint32_t& b) const {
+            (void)b;
+            return a;
+        }
+        const uint32_t& choose(const uint32_t& a) const LB {
+            (void)a;
+            return v;
+        }
+        const uint32_t& nested(const uint32_t& a) const LB_ALIAS {
+            (void)a;
+            return v;
+        }
+        const uint32_t& ternary(const uint32_t& a) const noexcept(true ? true : false) LB {
+            (void)a;
+            return v;
+        }
+        const uint32_t& not_marked(const uint32_t& a) const LB_NOT {
+            return a;
+        }
+        const uint32_t& later(const uint32_t& a) const LB_LATER {
+            return a;
+        }
+    #if defined(__clang__)
+        const uint32_t& spelled(const uint32_t& a) const [[clang::lifetimebound]] {
+            (void)a;
+            return v;
+        }
+        const uint32_t& in_using(const uint32_t& a) const [[using clang: lifetimebound]] {
+            (void)a;
+            return v;
+        }
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored \"-Wunknown-attributes\"
+        const uint32_t& vendor(const uint32_t& a) const [[vendor::lifetimebound]] {
+            return a;
+        }
+        const uint32_t& late_scope(const uint32_t& a) const [[using lb_late: lifetimebound]] {
+            return a;
+        }
+    #pragma clang diagnostic pop
+    #else
+        const uint32_t& spelled(const uint32_t& a) const {
+            (void)a;
+            return v;
+        }
+        const uint32_t& in_using(const uint32_t& a) const {
+            (void)a;
+            return v;
+        }
+        const uint32_t& vendor(const uint32_t& a) const {
+            return a;
+        }
+        const uint32_t& late_scope(const uint32_t& a) const {
+            return a;
+        }
+    #endif
+        uint32_t v;
+    };
+    #undef LB_LATER
+    #define LB_LATER LB
+    #define lb_late clang
+    inline const uint32_t& lb_pick(const uint32_t& a LB, const uint32_t& b) {
+        (void)b;
+        return a;
+    }
+    inline const uint32_t& lb_either(const uint32_t& a LB, const uint32_t& b LB, bool first) {
+        return first ? a : b;
+    }
+    class lb_Keeper {
+    public:
+        lb_Keeper() : p(nullptr) {}
+        void keep(const uint32_t& x LB_CAPTURE(this)) { p = &x; }
+        uint32_t read() const { return *p; }
+    private:
+        const uint32_t* p;
+    };
+"};
+
+fn lifetime_directives() -> proc_macro2::TokenStream {
+    directives_from_lists(
+        &[
+            "lb_Cls",
+            "lb_pick",
+            "lb_either",
+            "lb_Keeper",
+            "lb_capture_seen",
+        ],
+        &[],
+        None,
+    )
+}
+
+/// `[[clang::lifetimebound]]` says which references a returned one borrows
+/// from, where several are passed: a parameter, `this` or both of two, spelled
+/// out, in a `using clang:` list or through macros. The result outlives every
+/// other argument.
+#[test]
+fn test_lifetimebound_says_what_a_reference_borrows_from() {
+    let rs = quote! {
+        let c = ffi::lb_Cls::new().within_unique_ptr();
+        let a = 1u32;
+        let picked = {
+            let b = 2u32;
+            ffi::lb_pick(&a, &b)
+        };
+        assert_eq!(*picked, 1);
+        let b = 2u32;
+        assert_eq!(*ffi::lb_either(&a, &b, false), 2);
+        let member = {
+            let b = 2u32;
+            c.pick(&a, &b)
+        };
+        assert_eq!(*member, 1);
+        let chosen = {
+            let a = 3u32;
+            c.choose(&a)
+        };
+        assert_eq!(*chosen, 7);
+        let spelled = {
+            let a = 3u32;
+            c.spelled(&a)
+        };
+        assert_eq!(*spelled, 7);
+        let nested = {
+            let a = 3u32;
+            c.nested(&a)
+        };
+        assert_eq!(*nested, 7);
+        let ternary = {
+            let a = 3u32;
+            c.ternary(&a)
+        };
+        assert_eq!(*ternary, 7);
+        let in_using = {
+            let a = 3u32;
+            c.in_using(&a)
+        };
+        assert_eq!(*in_using, 7);
+    };
+    // `lifetimebound` in a string, another vendor's, from a macro defined
+    // again after the method or under a scope a later macro names says
+    // nothing.
+    run_test_ex(
+        "",
+        LIFETIME_HDR,
+        rs,
+        lifetime_directives(),
+        make_cpp17_adder(),
+        Some(make_string_finder(
+            ["not_marked", "vendor", "later", "late_scope"]
+                .iter()
+                .map(|method| {
+                    format!(
+                        "lb_Cls::{method} has a reference return value, but >1 input reference parameters"
+                    )
+                })
+                .collect(),
+        )),
+        None,
+    );
+}
+
+/// The returned reference borrows from nothing but what C++ marks: holding
+/// it past the marked argument does not compile.
+#[test]
+fn test_lifetimebound_result_does_not_outlive_its_source() {
+    let rs = quote! {
+        let b = 2u32;
+        let picked = {
+            let a = 1u32;
+            ffi::lb_pick(&a, &b)
+        };
+        assert_eq!(*picked, 1);
+    };
+    let err = do_run_test(
+        "",
+        LIFETIME_HDR,
+        rs,
+        lifetime_directives(),
+        make_cpp17_adder(),
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("a reference borrowed from `a` cannot outlive it");
+    let reported = format!("{err:?}");
+    assert!(reported.contains("error[E0597]"), "{reported}");
+}
+
+/// Under libclang which knows `[[clang::lifetime_capture_by]]` the function
+/// is `unsafe`, saying what its caller promises; with an older one C++ wrote
+/// nothing and the function binds as it always did.
+struct CaptureChecker;
+
+impl autocxx_integration_tests::CodeCheckerFns for CaptureChecker {
+    fn check_rust(&self, rs: syn::File) -> Result<(), autocxx_integration_tests::TestError> {
+        use quote::ToTokens;
+        let generated = rs.to_token_stream().to_string();
+        // The constant the header defines as libclang evaluates it.
+        let seen = generated
+            .split("lb_capture_seen :")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .is_some_and(|definition| definition.trim_end().ends_with("= 1"));
+        let marked = generated.contains("unsafe fn keep")
+            && generated.contains("keeps a reference to an argument");
+        if seen == marked {
+            Ok(())
+        } else {
+            Err(autocxx_integration_tests::TestError::RsCodeExaminationFail(
+                format!("lifetime_capture_by seen: {seen}, keep marked unsafe: {marked}"),
+            ))
+        }
+    }
+}
+
+#[test]
+fn test_lifetime_capture_by_makes_the_function_unsafe() {
+    let rs = quote! {
+        let mut k = ffi::lb_Keeper::new().within_unique_ptr();
+        let x = 5u32;
+        unsafe { k.pin_mut().keep(&x) };
+        assert_eq!(k.read(), 5);
+    };
+    run_test_ex(
+        "",
+        LIFETIME_HDR,
+        rs,
+        lifetime_directives(),
+        make_cpp17_adder(),
+        Some(Box::new(CaptureChecker)),
+        None,
+    );
+}
+
+/// Clang's nullability qualifiers leave a pointer a raw pointer, which Rust
+/// lets be null whatever C++ promises, as `nonnull` does.
+#[test]
+fn test_nullability_qualifiers_leave_pointers_raw() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #if defined(__clang__)
+        #define NN_NONNULL _Nonnull
+        #define NN_NULLABLE _Nullable
+        #else
+        #define NN_NONNULL
+        #define NN_NULLABLE
+        #endif
+        inline uint32_t nn_read(const uint32_t* NN_NONNULL p) { return *p; }
+        inline const uint32_t* NN_NULLABLE nn_maybe(const uint32_t* NN_NULLABLE p) { return p; }
+    "};
+    let rs = quote! {
+        let value = 6u32;
+        assert_eq!(unsafe { ffi::nn_read(&value) }, 6);
+        assert!(unsafe { ffi::nn_maybe(std::ptr::null()) }.is_null());
+    };
+    run_test("", hdr, rs, &["nn_read", "nn_maybe"], &[]);
+}

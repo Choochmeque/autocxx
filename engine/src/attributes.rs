@@ -15,10 +15,11 @@
 
 use crate::types::QualifiedName;
 use crate::vendored_bindgen::callbacks;
+use autocxx_parser::BorrowSource;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use syn::parse_quote;
-use Action::{Carry, Ignore, Layout, Refuse, Wrapper};
+use Action::{Borrow, Carry, Ignore, Layout, Refuse, Unsafe, Wrapper};
 
 /// Whether C++ lets a declaration be named.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -45,6 +46,8 @@ pub enum AttributeTarget {
     Declaration,
     /// The parameter at this index, `this` not counted.
     Parameter(usize),
+    /// The object a member function is called on.
+    Receiver,
 }
 
 /// One attribute written on a declaration.
@@ -185,6 +188,11 @@ pub enum Action {
     /// A class with a member carrying it binds opaque, with C++'s size and
     /// alignment, and is refused as POD.
     Layout,
+    /// A reference the function returns borrows from what carries it, where
+    /// it is passed more than one it could borrow from.
+    Borrow,
+    /// The function is `unsafe`, with a note saying what its caller promises.
+    Unsafe,
 }
 
 /// One row of [`POLICY`].
@@ -245,6 +253,12 @@ pub const POLICY: &[Rule] = &[
     row("format", Ignore, true),
     row("hot", Ignore, true),
     row("internal_linkage", Ignore, false),
+    // The function keeps a reference to an argument past the call, which no
+    // Rust signature says: it is `unsafe`, with a note.
+    row("lifetime_capture_by", Unsafe, false),
+    // Says which parameters, or the receiver, a returned reference borrows
+    // from where it could borrow from several.
+    row("lifetimebound", Borrow, false),
     row("malloc", Ignore, true),
     row("maybe_unused", Ignore, true),
     row("no_sanitize", Ignore, false),
@@ -341,6 +355,7 @@ impl From<&callbacks::AttributeFacts> for AttributeFacts {
                     callbacks::AttributeTarget::Parameter(index) => {
                         AttributeTarget::Parameter(index)
                     }
+                    callbacks::AttributeTarget::Receiver => AttributeTarget::Receiver,
                     _ => AttributeTarget::Declaration,
                 },
                 message: attribute.string_argument(0),
@@ -505,6 +520,30 @@ impl AttributeFacts {
         self.attributes
             .iter()
             .all(|attribute| leaves_the_address_alone(&attribute.name))
+    }
+
+    /// What C++ marks as what a returned reference borrows from: parameters
+    /// by position, and the receiver.
+    #[must_use]
+    pub fn borrow_sources(&self) -> Vec<BorrowSource> {
+        self.attributes
+            .iter()
+            .filter(|attribute| rule(&attribute.name).action == Borrow)
+            .filter_map(|attribute| match attribute.target {
+                AttributeTarget::Parameter(index) => Some(BorrowSource::Position(index)),
+                AttributeTarget::Receiver => Some(BorrowSource::Receiver),
+                AttributeTarget::Declaration => None,
+            })
+            .collect()
+    }
+
+    /// Whether C++ says the function keeps a reference to an argument past
+    /// the call, which no Rust signature can say.
+    #[must_use]
+    pub fn captures_argument(&self) -> bool {
+        self.attributes
+            .iter()
+            .any(|attribute| rule(&attribute.name).action == Unsafe)
     }
 
     /// Whether C++ may overlap the data member with others, which no Rust
