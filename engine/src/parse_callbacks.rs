@@ -11,10 +11,10 @@ use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 use crate::attributes::{AttributeFacts, MacroReplacements};
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::using_index::{
-    FoundThroughUsing, NamespaceScopeUsing, UsingDeclaration, UsingIndex,
+    ClassMembers, FoundThroughUsing, NamespaceScopeUsing, UsingDeclaration, UsingIndex,
 };
 use crate::conversion::{
-    ConversionTarget, CppRefQualifier, FunctionFacts, ObjectParameter, SpecialName,
+    ApiName, ConversionTarget, CppRefQualifier, FunctionFacts, ObjectParameter, SpecialName,
 };
 use crate::cpp_operators::CppOperator;
 use crate::types::{
@@ -1208,6 +1208,7 @@ impl UnindexedParseCallbackResults {
             })
             .collect();
 
+        let class_members = self.class_members();
         let usings = UsingIndex::new(
             self.using_declarations
                 .iter()
@@ -1224,7 +1225,8 @@ impl UnindexedParseCallbackResults {
                 .collect(),
             self.namespace_scope_usings.clone(),
             self.found_through_usings.clone(),
-        );
+        )
+        .with_member_types(&class_members);
 
         let template_member_functions = self
             .template_member_functions
@@ -1416,6 +1418,67 @@ impl UnindexedParseCallbackResults {
             },
             through,
         })
+    }
+
+    /// The classes and member types bindgen generated, for lookup of the
+    /// member type a class-scope using-declaration names.
+    fn class_members(&self) -> ClassMembers {
+        let mut classes = HashMap::new();
+        let mut own_public: HashMap<QualifiedName, bool> = HashMap::new();
+        // Each nested type with the C++ name of the class enclosing it and
+        // its own name.
+        let mut nested = Vec::new();
+        for (id, reported) in &self.names {
+            if reported.kind != NameKind::Type {
+                continue;
+            }
+            let Some(name) = self.qualified_name(*id) else {
+                continue;
+            };
+            let name = ApiName::new_from_qualified_name_and_cpp_name(
+                name,
+                self.original_names.get(id).cloned(),
+            );
+            for spelling in name.cpp_spellings() {
+                classes.insert(spelling, name.name.clone());
+            }
+            own_public.insert(name.name.clone(), !self.visibility.contains_key(id));
+            if let Some((enclosing, member)) = name
+                .nested_cpp_spelling()
+                .as_deref()
+                .and_then(|spelling| spelling.rsplit_once("::"))
+            {
+                nested.push((name.name.clone(), enclosing.to_string(), member.to_string()));
+            }
+        }
+        let enclosing: HashMap<&QualifiedName, &QualifiedName> = nested
+            .iter()
+            .filter_map(|(name, enclosing, _)| Some((name, classes.get(enclosing)?)))
+            .collect();
+        // Public, and so is every class enclosing it.
+        let reachable = |name: &QualifiedName| {
+            let mut here = name;
+            for _ in 0..=enclosing.len() {
+                if own_public.get(here) == Some(&false) {
+                    return false;
+                }
+                match enclosing.get(here) {
+                    Some(outer) => here = outer,
+                    None => return true,
+                }
+            }
+            false
+        };
+        let types = nested
+            .iter()
+            .filter_map(|(name, enclosing, member)| {
+                Some((
+                    (classes.get(enclosing)?.clone(), member.clone()),
+                    (name.clone(), reachable(name)),
+                ))
+            })
+            .collect();
+        ClassMembers { classes, types }
     }
 
     /// The name autocxx knows an item by, from the name and the namespace

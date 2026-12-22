@@ -4882,9 +4882,20 @@ impl<'a> RsCodeGenerator<'a> {
                         })
                     }
                     None => {
-                        let doc = format!(
-                            "Re-exports `{}`, which a `using` in `{namespace}` makes visible.",
-                            reexport.target
+                        let doc = reexport.member.as_ref().map_or_else(
+                            || {
+                                format!(
+                                    "Re-exports `{}`, which a `using` in `{namespace}` makes \
+                                     visible.",
+                                    reexport.target
+                                )
+                            },
+                            |member| {
+                                format!(
+                                    "Re-exports `{}`, which a `using` brings in as `{member}`.",
+                                    reexport.target
+                                )
+                            },
                         );
                         Item::Use(parse_quote! {
                             #[doc = #doc]

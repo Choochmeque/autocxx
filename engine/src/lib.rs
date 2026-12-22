@@ -1123,7 +1123,9 @@ impl IncludeCppEngine {
         let parse_callback_results = parse_callback_results.index(
             cpp_standard::exception_specifications_are_part_of_the_type(parse_cplusplus),
         );
-        let reached_through_using = self
+        // Asked of the directives alone, not of an earlier conversion's list.
+        self.config.set_reached_through_using(Vec::new());
+        let mut reached_through_using: Vec<String> = self
             .config
             .must_generate_list()
             .filter_map(|directive| {
@@ -1133,6 +1135,31 @@ impl IncludeCppEngine {
             })
             .flatten()
             .collect();
+        // A class is wanted where a directive names it or a `using` reaches
+        // it, a member type re-exported on a wanted class included: repeated
+        // until nothing more is reached.
+        loop {
+            let member_types: Vec<String> = parse_callback_results
+                .usings()
+                .member_types_reached(|class| {
+                    conversion::ApiName::new_from_qualified_name_and_cpp_name(
+                        class.clone(),
+                        parse_callback_results.get_original_name(class),
+                    )
+                    .cpp_spellings()
+                    .any(|spelling| {
+                        self.config.is_on_allowlist(&spelling)
+                            || reached_through_using.contains(&spelling)
+                    })
+                })
+                .into_iter()
+                .filter(|reached| !reached_through_using.contains(reached))
+                .collect();
+            if member_types.is_empty() {
+                break;
+            }
+            reached_through_using.extend(member_types);
+        }
         self.config.set_reached_through_using(reached_through_using);
 
         // Source code contents just used for diagnostics - if we don't have it,

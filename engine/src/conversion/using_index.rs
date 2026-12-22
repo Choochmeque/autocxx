@@ -105,6 +105,43 @@ pub struct MemberImport {
     pub through: Vec<QualifiedName>,
 }
 
+/// A member type a `using Base::T;` written in a class brings into it.
+#[derive(Debug, Clone)]
+pub struct MemberTypeImport {
+    /// The name the declaration introduces.
+    pub name: String,
+    /// The type bindgen generated for the member type it names, found through
+    /// the using-declarations of that name the bases write in turn.
+    pub target: QualifiedName,
+    /// The access the declaration gives the name in the class.
+    pub visibility: Visibility,
+    /// Whether the member type is public where it is declared.
+    pub target_is_public: bool,
+}
+
+/// What lookup of a class's member types knows of the classes bindgen
+/// generated.
+#[derive(Debug, Default)]
+pub struct ClassMembers {
+    /// Each class by the C++ names it answers to, as C++ spells them and as
+    /// bindgen does.
+    pub classes: HashMap<String, QualifiedName>,
+    /// Each member type by its class and its own name, with whether code
+    /// outside the class may name it: it and every class enclosing it are
+    /// public.
+    pub types: HashMap<(QualifiedName, String), (QualifiedName, bool)>,
+}
+
+impl ClassMembers {
+    /// The class C++ names `cpp_name`.
+    fn class(&self, cpp_name: &str) -> Option<&QualifiedName> {
+        self.classes.get(cpp_name).or_else(|| {
+            super::parse::bindgen_spelling(cpp_name)
+                .and_then(|spelling| self.classes.get(&spelling))
+        })
+    }
+}
+
 /// The `using` declarations and directives of one translation unit.
 #[derive(Debug, Default)]
 pub struct UsingIndex {
@@ -116,11 +153,13 @@ pub struct UsingIndex {
     in_namespaces: Vec<NamespaceScopeUsing>,
     /// By the fully qualified name looked up.
     found: HashMap<String, FoundThroughUsing>,
+    /// By the class which writes the using-declarations.
+    member_types: HashMap<QualifiedName, Vec<MemberTypeImport>>,
 }
 
 impl UsingIndex {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         in_classes: HashMap<QualifiedName, Vec<UsingDeclaration>>,
         class_names: HashMap<QualifiedName, String>,
         in_namespaces: Vec<NamespaceScopeUsing>,
@@ -131,7 +170,94 @@ impl UsingIndex {
             class_names,
             in_namespaces,
             found,
+            member_types: HashMap::new(),
         }
+    }
+
+    /// Resolve which class-scope using-declarations name a member type.
+    #[must_use]
+    pub fn with_member_types(mut self, classes: &ClassMembers) -> Self {
+        let mut member_types: HashMap<QualifiedName, Vec<MemberTypeImport>> = HashMap::new();
+        for (class, usings) in &self.in_classes {
+            for using in usings {
+                if self.introduces(class, using) == Introduces::Constructors {
+                    continue;
+                }
+                let found = using
+                    .source_scope
+                    .as_ref()
+                    .and_then(|scope| classes.class(&scope.to_cpp_name()))
+                    .and_then(|base| self.member_type(classes, base, &using.name));
+                if let Some((target, target_is_public)) = found {
+                    member_types
+                        .entry(class.clone())
+                        .or_default()
+                        .push(MemberTypeImport {
+                            name: using.name.clone(),
+                            target,
+                            visibility: using.visibility,
+                            target_is_public,
+                        });
+                }
+            }
+        }
+        self.member_types = member_types;
+        self
+    }
+
+    /// The member type `name` of `class`: declared there, or taken by the
+    /// class's one using-declaration of the name, followed on. `None` where
+    /// it is neither: a member type the class only inherits is left to C++,
+    /// whose lookup through bases autocxx does not repeat.
+    fn member_type(
+        &self,
+        classes: &ClassMembers,
+        class: &QualifiedName,
+        name: &str,
+    ) -> Option<(QualifiedName, bool)> {
+        let mut here = class;
+        for _ in 0..=self.in_classes.len() {
+            if let Some(member) = classes.types.get(&(here.clone(), name.to_string())) {
+                return Some(member.clone());
+            }
+            let written: Vec<&UsingDeclaration> = self
+                .in_class(here)
+                .iter()
+                .filter(|written| written.name == name)
+                .collect();
+            let [using] = written.as_slice() else {
+                return None;
+            };
+            here = using
+                .source_scope
+                .as_ref()
+                .and_then(|scope| classes.class(&scope.to_cpp_name()))?;
+        }
+        None
+    }
+
+    /// The member types the using-declarations written in `class` bring in.
+    #[must_use]
+    pub fn member_types_of(&self, class: &QualifiedName) -> &[MemberTypeImport] {
+        self.member_types
+            .get(class)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// The types to generate because a public using-declaration in a class
+    /// `wanted` accepts brings them in as public member types, by the name
+    /// bindgen generated each under.
+    pub fn member_types_reached(&self, wanted: impl Fn(&QualifiedName) -> bool) -> Vec<String> {
+        self.member_types
+            .iter()
+            .filter(|(class, _)| wanted(class))
+            .flat_map(|(_, imports)| imports)
+            .filter(|import| {
+                import.target_is_public && matches!(import.visibility, Visibility::Public)
+            })
+            .map(|import| import.target.to_cpp_name())
+            .collect()
     }
 
     /// The using-declarations written in `class`, in declaration order.
@@ -331,8 +457,8 @@ mod tests {
     use indexmap::map::IndexMap as HashMap;
 
     use super::{
-        FoundThroughUsing, Introduces, NamespaceScopeUsing, UsingBehindName, UsingDeclaration,
-        UsingIndex,
+        ClassMembers, FoundThroughUsing, Introduces, NamespaceScopeUsing, UsingBehindName,
+        UsingDeclaration, UsingIndex,
     };
     use crate::types::QualifiedName;
     use crate::vendored_bindgen::callbacks::{NamespaceScopeUsingKind, Visibility};
@@ -440,6 +566,67 @@ mod tests {
         let usings = index(&[("X", vec![using("f", "Y")]), ("Y", vec![using("f", "X")])]);
         let classes = [class("X"), class("Y")];
         assert!(usings.member_imports(&classes, |_, _| true).is_empty());
+    }
+
+    #[test]
+    fn test_member_types_follow_chains_and_leave_out_merges_and_inherited_ones() {
+        let usings = index(&[
+            (
+                "C",
+                vec![
+                    using("T", "B"),
+                    using("C", "B"),
+                    using("U", "B"),
+                    using("V", "B"),
+                    using("W", "B"),
+                ],
+            ),
+            ("B", vec![using("T", "A"), using("U", "A"), using("U", "X")]),
+        ]);
+        let members = ClassMembers {
+            classes: ["A", "B", "X"]
+                .iter()
+                .map(|name| ((*name).to_string(), class(name)))
+                .collect(),
+            types: [
+                (("A", "T"), "A_T", true),
+                (("A", "U"), "A_U", true),
+                (("B", "C"), "B_C", true),
+                (("B", "V"), "B_V", false),
+                (("A", "W"), "A_W", true),
+            ]
+            .iter()
+            .map(|((owner, member), target, public)| {
+                (
+                    (class(owner), (*member).to_string()),
+                    (class(target), *public),
+                )
+            })
+            .collect(),
+        };
+        let usings = usings.with_member_types(&members);
+        let imports: Vec<(&str, &QualifiedName, bool)> = usings
+            .member_types_of(&class("C"))
+            .iter()
+            .map(|import| {
+                (
+                    import.name.as_str(),
+                    &import.target,
+                    import.target_is_public,
+                )
+            })
+            .collect();
+        assert_eq!(
+            imports,
+            vec![("T", &class("A_T"), true), ("V", &class("B_V"), false)]
+        );
+        assert_eq!(
+            usings.member_types_reached(|importer| *importer == class("C")),
+            vec!["A_T".to_string()]
+        );
+        assert!(usings
+            .member_types_reached(|importer| *importer == class("D"))
+            .is_empty());
     }
 
     #[test]

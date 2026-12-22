@@ -42,7 +42,7 @@ pub use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::{ClassKey, Visibility as CppVisibility};
 use access::AccessGate;
 use analysis::fun::{BuildFacts, CallbackFacts, FnAnalyzer, Naming, OverrideInheritedGrant};
-pub use api::{ConversionTarget, FunctionFacts, ObjectParameter, SpecialName};
+pub use api::{ApiName, ConversionTarget, FunctionFacts, ObjectParameter, SpecialName};
 use autocxx_parser::{
     name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, CALLBACK, ENUM_STYLE,
     SMART_POINTER,
@@ -99,8 +99,7 @@ use self::{
         vector_elements::refuse_vectors_of_unsupported_elements,
     },
     api::{
-        AnalysisPhase, Api, ApiName, EnumUnderlying, HolderSurface, NestedCppNames, NullPhase,
-        SubclassName,
+        AnalysisPhase, Api, EnumUnderlying, HolderSurface, NestedCppNames, NullPhase, SubclassName,
     },
     apivec::ApiVec,
     codegen_rs::{RsCodeGenerator, CXX_OWN_VECTOR_ELEMENTS},

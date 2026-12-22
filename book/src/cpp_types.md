@@ -1393,9 +1393,23 @@ declares itself, a member of `Base` is bound only where it is public and no
 own `foo` may hide it. What is left out is listed, with why, in one note on the
 class.
 
+A public using-declaration of a member type, `using Base::value_type;`, makes
+the type a member of the class, and `autocxx` re-exports it under the name it
+gives the class's own member types:
+
+```rust,ignore
+let v: ffi::Derived_value_type = 4; // the same type as ffi::Base_value_type
+```
+
+This works for a typedef, a nested class and an enumeration `Base` declares,
+through a chain of using-declarations and for a class in a namespace or nested
+in another. The member type is generated wherever the class is, whether or not
+`Base` is. One C++ keeps protected or private is not re-exported. Neither is
+one `Base` only inherits. A note says so for each.
+
 A public using-declaration which binds nothing on the class leaves a note in its
 place, a method named after what it names: one naming a static member, a data
-member, a member type or a member function template.
+member or a member function template.
 
 `using Base::Base;` gives the class the constructors it inherits, as C++ does:
 each public constructor of `Base` taking arguments other than its copy and move
