@@ -58,15 +58,6 @@ pub struct InstIndex {
     by_pair_identity: IndexMap<String, QualifiedName>,
 }
 
-/// The maps which hold the same facts as an [`InstIndex`], for
-/// [`InstIndex::disagreement`].
-pub struct Registries<'a> {
-    pub concrete_templates: &'a IndexMap<String, QualifiedName>,
-    pub concrete_definitions: &'a IndexMap<QualifiedName, Type>,
-    pub canonical_specializations: &'a IndexMap<QualifiedName, CanonicalTemplate>,
-    pub instantiations_on_incomplete_types: &'a IndexMap<QualifiedName, QualifiedName>,
-}
-
 impl InstIndex {
     /// The concrete types in `apis`, which an earlier phase made.
     /// `canonical_template` names the template of a completed specialization
@@ -87,7 +78,7 @@ impl InstIndex {
             else {
                 continue;
             };
-            index.bind_spelling(cpp_definition, api.name());
+            index.bind_spelling(cpp_definition.as_str(), api.name());
             let row = index.row_for(api.name());
             if let Some(argument) = incomplete_argument {
                 row.incomplete_argument = Some(argument.clone());
@@ -114,9 +105,9 @@ impl InstIndex {
     }
 
     /// Files `spelling` as a C++ name of `made`.
-    pub fn bind_spelling(&mut self, spelling: &str, made: &QualifiedName) {
+    pub fn bind_spelling(&mut self, spelling: impl Into<String>, made: &QualifiedName) {
         self.row_for(made);
-        self.by_spelling.insert(spelling.to_string(), made.clone());
+        self.by_spelling.insert(spelling.into(), made.clone());
     }
 
     /// Files `made` as the `std::pair` of `identity`, unless one is already.
@@ -234,87 +225,14 @@ impl InstIndex {
         self.by_spelling.truncate(mark.spellings);
         self.by_pair_identity.truncate(mark.pair_identities);
     }
-
-    /// The first map on which this and `maps` differ, if any.
-    ///
-    /// A map keyed by concrete type holds exactly the rows which carry its
-    /// fact.
-    #[must_use]
-    pub fn disagreement(&self, maps: &Registries<'_>) -> Option<&'static str> {
-        if !self.by_spelling.iter().eq(maps.concrete_templates.iter()) {
-            return Some("concrete_templates");
-        }
-        if maps
-            .concrete_templates
-            .values()
-            .any(|made| !self.rows.contains_key(made))
-        {
-            return Some("rows");
-        }
-        if self.column_differs(maps.concrete_definitions, |row| {
-            row.written_definition.as_ref()
-        }) {
-            return Some("concrete_definitions");
-        }
-        if self.column_differs(maps.canonical_specializations, |row| row.canonical.as_ref()) {
-            return Some("canonical_specializations");
-        }
-        self.column_differs(maps.instantiations_on_incomplete_types, |row| {
-            row.incomplete_argument.as_ref()
-        })
-        .then_some("instantiations_on_incomplete_types")
-    }
-
-    /// The first map on which the entry of `made`, just written, differs
-    /// from `maps`, if any. A write touches one row and adds a spelling only
-    /// at the end, so this sees whatever it can have changed.
-    #[must_use]
-    pub fn entry_disagreement(
-        &self,
-        made: &QualifiedName,
-        maps: &Registries<'_>,
-    ) -> Option<&'static str> {
-        if self.by_spelling.len() != maps.concrete_templates.len()
-            || self.by_spelling.last() != maps.concrete_templates.last()
-        {
-            return Some("concrete_templates");
-        }
-        let Some(row) = self.rows.get(made) else {
-            return Some("rows");
-        };
-        if row.written_definition.as_ref() != maps.concrete_definitions.get(made) {
-            return Some("concrete_definitions");
-        }
-        if row.canonical.as_ref() != maps.canonical_specializations.get(made) {
-            return Some("canonical_specializations");
-        }
-        (row.incomplete_argument.as_ref() != maps.instantiations_on_incomplete_types.get(made))
-            .then_some("instantiations_on_incomplete_types")
-    }
-
-    fn column_differs<T: PartialEq>(
-        &self,
-        map: &IndexMap<QualifiedName, T>,
-        column: impl Fn(&InstRow) -> Option<&T>,
-    ) -> bool {
-        self.rows
-            .values()
-            .filter(|row| column(row).is_some())
-            .count()
-            != map.len()
-            || map
-                .iter()
-                .any(|(made, fact)| self.rows.get(made).and_then(&column) != Some(fact))
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{InstIndex, Registries};
+    use super::InstIndex;
     use crate::conversion::api::{CanonicalTemplate, MapContainer};
     use crate::conversion::parse::{identity_of, IdentityFacts, WrittenIdentities};
     use crate::types::QualifiedName;
-    use indexmap::map::IndexMap;
     use syn::{parse_quote, Type};
 
     struct NoAliases(WrittenIdentities);
@@ -423,76 +341,6 @@ mod tests {
             Some(name("Incomplete"))
         );
         assert_eq!(index.row_for(&gone).canonical, None);
-    }
-
-    #[test]
-    fn disagreement_names_the_map_which_differs() {
-        let made = name("Map_int");
-        let mut index = InstIndex::default();
-        index.bind_spelling("std::map<int, int>", &made);
-        index.set_canonical(&made, CanonicalTemplate::Map(MapContainer::Ordered));
-        let concrete_templates: IndexMap<_, _> =
-            [("std::map<int, int>".to_string(), made.clone())].into();
-        let canonical: IndexMap<_, _> =
-            [(made, CanonicalTemplate::Map(MapContainer::Ordered))].into();
-        let none_canonical = IndexMap::new();
-        let (types, names) = (IndexMap::new(), IndexMap::new());
-        let maps = |canonical_specializations| Registries {
-            concrete_templates: &concrete_templates,
-            concrete_definitions: &types,
-            canonical_specializations,
-            instantiations_on_incomplete_types: &names,
-        };
-        assert_eq!(index.disagreement(&maps(&canonical)), None);
-        assert_eq!(
-            index.disagreement(&maps(&none_canonical)),
-            Some("canonical_specializations")
-        );
-        index.bind_spelling("std::map<long, long>", &name("Map_long"));
-        assert_eq!(
-            index.disagreement(&maps(&canonical)),
-            Some("concrete_templates")
-        );
-    }
-
-    #[test]
-    fn entry_disagreement_sees_the_entry_just_written() {
-        let made = name("Map_int");
-        let mut index = InstIndex::default();
-        index.bind_spelling("std::map<int, int>", &made);
-        let concrete_templates: IndexMap<_, _> =
-            [("std::map<int, int>".to_string(), made.clone())].into();
-        let (types, names) = (IndexMap::new(), IndexMap::new());
-        let canonical: IndexMap<_, _> =
-            [(made.clone(), CanonicalTemplate::Map(MapContainer::Ordered))].into();
-        let none_canonical = IndexMap::new();
-        let maps = |concrete_templates, canonical_specializations| Registries {
-            concrete_templates,
-            concrete_definitions: &types,
-            canonical_specializations,
-            instantiations_on_incomplete_types: &names,
-        };
-        assert_eq!(
-            index.entry_disagreement(&made, &maps(&concrete_templates, &none_canonical)),
-            None
-        );
-        assert_eq!(
-            index.entry_disagreement(&made, &maps(&concrete_templates, &canonical)),
-            Some("canonical_specializations")
-        );
-        assert_eq!(
-            index.entry_disagreement(&name("Other"), &maps(&concrete_templates, &none_canonical)),
-            Some("rows")
-        );
-        let longer: IndexMap<_, _> = [
-            ("std::map<int, int>".to_string(), made.clone()),
-            ("std::map<long, long>".to_string(), made.clone()),
-        ]
-        .into();
-        assert_eq!(
-            index.entry_disagreement(&made, &maps(&longer, &none_canonical)),
-            Some("concrete_templates")
-        );
     }
 
     #[test]
