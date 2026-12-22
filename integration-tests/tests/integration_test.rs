@@ -5094,7 +5094,7 @@ fn test_map_identity_alias_factory_binds() {
             assert_eq!(settings.len(), 1);
             assert_eq!(ffi::config::count_settings(&settings), 1);
         },
-        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>"],
+        &["typedef ::std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>"],
         Vec::new,
     );
 }
@@ -5130,7 +5130,7 @@ fn test_map_identity_alias_by_const_reference_binds_as_the_specialization() {
             let settings: &ffi::config::Settings = &plain;
             assert_eq!(ffi::config::count_settings(settings), 12);
         },
-        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int,"],
+        &["typedef ::std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int,"],
         || {
             vec![
                 make_string_finder(vec![
@@ -5162,10 +5162,10 @@ fn test_map_identity_const_reference_binds() {
 }
 
 /// `MAP_INT_INT` written as a typedef line.
-const MAP_INT_INT_TYPEDEF: &str = "typedef std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>> std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
+const MAP_INT_INT_TYPEDEF: &str = "typedef ::std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>> std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
 
 /// `MAP_INT_INT_TRANSPARENT` written as a typedef line.
-const MAP_INT_INT_TRANSPARENT_TYPEDEF: &str = "typedef std::map<int, int, std::less<void>, std::allocator<std::pair<const int, int>>> std_map_int_int_std_less_void_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
+const MAP_INT_INT_TRANSPARENT_TYPEDEF: &str = "typedef ::std::map<int, int, std::less<void>, std::allocator<std::pair<const int, int>>> std_map_int_int_std_less_void_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
 
 /// A `std::map<int, int>&` parameter, written through.
 #[test]
@@ -5257,7 +5257,7 @@ fn test_map_identity_custom_comparator_binds() {
         &quote! {
             assert_eq!(ffi::first_value(&ffi::make()), autocxx::c_int(20));
         },
-        &["typedef std::map<int, int, ByDesc, std::allocator<std::pair<const int, int>>>"],
+        &["typedef ::std::map<int, int, ByDesc, std::allocator<std::pair<const int, int>>>"],
         Vec::new,
     );
 }
@@ -5343,7 +5343,7 @@ fn test_map_with_an_allocator_class_withholds_insertion_and_erase() {
             let keys: Vec<i32> = m.iter().map(|(key, _)| key.0).collect();
             assert_eq!(keys, vec![1, 2]);
         },
-        &["typedef std::map<int, int, std::less<int>, PairAlloc> "],
+        &["typedef ::std::map<int, int, std::less<int>, PairAlloc> "],
         pair_alloc_stubs,
     );
 }
@@ -5380,7 +5380,7 @@ fn test_unordered_map_with_an_allocator_class_withholds_insertion_and_erase() {
             let sum: i32 = m.iter().map(|(_, value)| value.0).sum();
             assert_eq!(sum, 31);
         },
-        &["typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, PairAlloc> "],
+        &["typedef ::std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, PairAlloc> "],
         pair_alloc_stubs,
     );
 }
@@ -5537,7 +5537,7 @@ fn test_map_identity_custom_allocator_template_binds() {
             let keys: Vec<i32> = m.iter().map(|(key, _)| key.0).collect();
             assert_eq!(keys, vec![1, 2]);
         },
-        &["typedef std::map<int, int, std::less<int>, CountingAlloc<std::pair<const int, int>>> "],
+        &["typedef ::std::map<int, int, std::less<int>, CountingAlloc<std::pair<const int, int>>> "],
         counting_alloc_stubs,
     );
 }
@@ -5573,7 +5573,7 @@ fn test_map_identity_nested_vector_value_binds() {
 }
 
 /// `std::map<int, std::vector<bool>>` written as a typedef line.
-const MAP_INT_VECTOR_BOOL_TYPEDEF: &str = "typedef std::map<int, std::vector<bool, std::allocator<bool>>, std::less<int>, std::allocator<std::pair<const int, std::vector<bool, std::allocator<bool>>>>> std_map_int_std_vector_bool_std_allocator_bool_std_less_int_std_allocator_std_pair_const_int_std_vector_bool_std_allocator_bool_AutocxxConcrete;";
+const MAP_INT_VECTOR_BOOL_TYPEDEF: &str = "typedef ::std::map<int, std::vector<bool, std::allocator<bool>>, std::less<int>, std::allocator<std::pair<const int, std::vector<bool, std::allocator<bool>>>>> std_map_int_std_vector_bool_std_allocator_bool_std_less_int_std_allocator_std_pair_const_int_std_vector_bool_std_allocator_bool_AutocxxConcrete;";
 
 /// A `get` and an `iter` stub, each giving the reason starting `reason`.
 fn get_and_iter_withheld(reason: &'static str) -> Vec<autocxx_integration_tests::CodeChecker> {
@@ -5680,7 +5680,7 @@ fn test_map_identity_pointer_key_binds_when_instantiated() {
         &quote! {
             assert_eq!(ffi::count(&ffi::make()), 6);
         },
-        &["typedef std::map<int*, int, std::less<int*>, std::allocator<std::pair<int* const, int>>> std_map_int_ptr_int_std_less_int_ptr_std_allocator_std_pair_int_ptr_const_int_AutocxxConcretePtr;"],
+        &["typedef ::std::map<int*, int, std::less<int*>, std::allocator<std::pair<int* const, int>>> std_map_int_ptr_int_std_less_int_ptr_std_allocator_std_pair_int_ptr_const_int_AutocxxConcretePtr;"],
         || get_and_iter_withheld("the key type `int*` is a pointer"),
     );
 }
@@ -5707,7 +5707,7 @@ fn test_map_identity_enum_class_key_binds() {
         &quote! {
             assert_eq!(ffi::green(&ffi::make()), autocxx::c_int(7));
         },
-        &["typedef std::map<Colour, int, std::less<Colour>, std::allocator<std::pair<const Colour, int>>>"],
+        &["typedef ::std::map<Colour, int, std::less<Colour>, std::allocator<std::pair<const Colour, int>>>"],
         Vec::new,
     );
 }
@@ -5741,7 +5741,7 @@ fn test_map_identity_move_only_value_binds() {
         &quote! {
             assert_eq!(ffi::id_of_three(&ffi::make()), 9);
         },
-        &["typedef std::map<int, Token, std::less<int>, std::allocator<std::pair<const int, Token>>>"],
+        &["typedef ::std::map<int, Token, std::less<int>, std::allocator<std::pair<const int, Token>>>"],
         Vec::new,
     );
 }
@@ -5794,7 +5794,7 @@ fn test_map_identity_alias_template_binds() {
         &quote! {
             assert_eq!(ffi::via_alias_template(&ffi::make_str()), 2);
         },
-        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int,"],
+        &["typedef ::std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int,"],
         Vec::new,
     );
 }
@@ -5871,7 +5871,7 @@ fn test_map_identity_map_as_a_map_value_binds() {
 
 /// `std::map<int, std::map<int, int>>` written as a typedef line: the inner
 /// map spelled by its whole specialization.
-const MAP_INT_MAP_INT_INT_TYPEDEF: &str = "typedef std::map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::less<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>> std_map_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_std_less_int_std_allocator_std_pair_const_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
+const MAP_INT_MAP_INT_INT_TYPEDEF: &str = "typedef ::std::map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::less<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>> std_map_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_std_less_int_std_allocator_std_pair_const_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
 
 /// A `std::map` as a `std::unordered_map`'s mapped type, keyed by `std::string`:
 /// `get_str`, `get`, `index_mut` and `iter` hand out the inner map, whose
@@ -5929,7 +5929,7 @@ fn test_unordered_map_of_maps_binds() {
             assert_eq!(r.len(), 1);
             assert!(ffi::Registry::new().is_empty());
         },
-        &["typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<int, Pod, std::less<int>, std::allocator<std::pair<const int, Pod>>>, std::hash<"],
+        &["typedef ::std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<int, Pod, std::less<int>, std::allocator<std::pair<const int, Pod>>>, std::hash<"],
         || vec![Box::new(MapStubWithheld("try_insert", "the mapped type `std::map<int, Pod, std::less<int>, std::allocator<std::pair<const int, Pod>>>` is a map"))],
     );
 }
@@ -5989,10 +5989,10 @@ fn test_map_identity_maps_three_deep_bind() {
         },
         &[
             MAP_INT_INT_TYPEDEF,
-            "typedef std::unordered_map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>> ",
-            "typedef std::map<int, std::unordered_map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>>, std::less<int>, ",
+            "typedef ::std::unordered_map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>> ",
+            "typedef ::std::map<int, std::unordered_map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>>, std::less<int>, ",
         ],
-        || vec![Box::new(CppLineCount(&["typedef std::"], 3))],
+        || vec![Box::new(CppLineCount(&["typedef ::std::"], 3))],
     );
 }
 
@@ -6059,9 +6059,9 @@ fn test_map_identity_inner_maps_unify_and_stay_distinct() {
             MAP_INT_INT_TYPEDEF,
             MAP_INT_INT_TRANSPARENT_TYPEDEF,
             MAP_INT_MAP_INT_INT_TYPEDEF,
-            "typedef std::map<int, std::map<int, int, std::less<void>, std::allocator<std::pair<const int, int>>>, std::less<int>, ",
+            "typedef ::std::map<int, std::map<int, int, std::less<void>, std::allocator<std::pair<const int, int>>>, std::less<int>, ",
         ],
-        || vec![Box::new(CppLineCount(&["typedef std::"], 4))],
+        || vec![Box::new(CppLineCount(&["typedef ::std::"], 4))],
     );
 }
 
@@ -6117,9 +6117,9 @@ fn test_map_identity_inner_map_over_a_member_class_reaches_its_function_beside_f
             assert_eq!(ffi::pick_ns(&ffi::make_ns()), 3);
         },
         &[
-            "typedef std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>",
-            "typedef std::map<int, std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>, std::less<int>, ",
-            "typedef std::map<int, std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>, std::less<int>, ",
+            "typedef ::std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>",
+            "typedef ::std::map<int, std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>, std::less<int>, ",
+            "typedef ::std::map<int, std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>, std::less<int>, ",
         ],
         || {
             vec![Box::new(CppMatcher::new(
@@ -6236,14 +6236,14 @@ fn test_map_identity_long_specializations_are_named_by_hash() {
                 Box::new(IdentifierLengths(2048, 2)),
                 Box::new(CppLineCount(
                     &[
-                        "typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<",
+                        "typedef ::std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<",
                         "> AutocxxConcrete_",
                     ],
                     1,
                 )),
                 Box::new(CppLineCount(
                     &[
-                        "typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char",
+                        "typedef ::std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char",
                         "> std_map_std_basic_string_char_std_char_traits_char_std_allocator_char_std_map_std_basic_string_char_",
                     ],
                     1,
@@ -6374,7 +6374,7 @@ fn nested_signature_check(
 ) -> autocxx_integration_tests::CodeChecker {
     Box::new(CppLineCountOf(
         vec![
-            "static_assert(autocxx_signature_0x".to_string(),
+            "static_assert(::autocxx_signature_0x".to_string(),
             position,
             format!("(static_cast<decltype(&::{function})>(nullptr))"),
         ],
@@ -6414,15 +6414,18 @@ fn test_map_signature_check_of_maps_of_maps() {
         || {
             let outer = "std_map_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_std_less_int_std_allocator_std_pair_const_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete";
             vec![
-                nested_signature_check(format!("::return_is<std::unique_ptr<{outer}>>("), "make"),
-                nested_signature_check(format!("::param_is<0, const {outer}&>("), "count"),
-                nested_signature_check(format!("::return_is<{outer}>("), "copy"),
                 nested_signature_check(
-                    "::param_is<0, const AutocxxConcrete_".to_string(),
+                    format!("::return_is<::std::unique_ptr<::{outer}>>("),
+                    "make",
+                ),
+                nested_signature_check(format!("::param_is<0, const ::{outer}&>("), "count"),
+                nested_signature_check(format!("::return_is<::{outer}>("), "copy"),
+                nested_signature_check(
+                    "::param_is<0, const ::AutocxxConcrete_".to_string(),
                     "count_deep",
                 ),
                 nested_signature_check(
-                    "::return_is<std::unique_ptr<AutocxxConcrete_".to_string(),
+                    "::return_is<::std::unique_ptr<::AutocxxConcrete_".to_string(),
                     "make_deep",
                 ),
             ]
@@ -6610,7 +6613,7 @@ fn test_map_identity_vector_of_maps_value_binds() {
             assert_eq!(m.len(), 1);
             assert_eq!(ffi::count(&m), 14);
         },
-        &["typedef std::map<int, std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>, std::less<int>, "],
+        &["typedef ::std::map<int, std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>, std::less<int>, "],
         || get_and_iter_withheld("the mapped type `std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>` is a container"),
     );
 }
@@ -6758,7 +6761,7 @@ fn test_map_identity_alias_of_a_map_over_a_refused_inner_map_is_opaque() {
                 "# [cxx_name = \"Wrapped\"] type Wrapped ;".to_string(),
                 "(m : & Wrapped) -> u32".to_string(),
             ]),
-            Box::new(CppMatcher::new(&[], &["typedef std::map<int, std::map<"])),
+            Box::new(CppMatcher::new(&[], &["typedef ::std::map<int, std::map<"])),
         ])),
         None,
     );
@@ -6804,17 +6807,17 @@ fn test_map_identity_map_of_maps_by_value_return_binds() {
                     "() -> UniquePtr < std_unordered_map_int_std_map_int_int".to_string(),
                 ]),
                 Box::new(CppLineCount(
-                    &[">(new std_map_int_std_map_", "(::nested()))"],
+                    &[">(new ::std_map_int_std_map_", "(::nested()))"],
                     1,
                 )),
                 Box::new(CppLineCount(
                     &[
-                        ">(new std_unordered_map_int_std_map_",
+                        ">(new ::std_unordered_map_int_std_map_",
                         "(::unordered_nested()))",
                     ],
                     1,
                 )),
-                Box::new(CppMatcher::new(&[], &["std::make_unique<std_"])),
+                Box::new(CppMatcher::new(&[], &["std::make_unique<::std_"])),
             ]
         },
     );
@@ -6865,12 +6868,12 @@ fn test_map_identity_map_of_maps_by_value_return_under_throws() {
             "-> Result < UniquePtr < std_unordered_map_int_std_map_int_int".to_string(),
         ]));
         checks.push(Box::new(CppLineCount(
-            &[">(new std_map_int_std_map_", "(::build(arg0)))"],
+            &[">(new ::std_map_int_std_map_", "(::build(arg0)))"],
             1,
         )));
         checks.push(Box::new(CppLineCount(
             &[
-                ">(new std_unordered_map_int_std_map_",
+                ">(new ::std_unordered_map_int_std_map_",
                 "(::build_unordered(arg0)))",
             ],
             1,
@@ -7278,9 +7281,9 @@ fn test_map_identity_arguments_named_by_other_routes() {
             assert_eq!(ffi::externc(&ffi::make_c()), 4);
         },
         &[
-            "typedef std::map<int, lib::V, std::less<int>, std::allocator<std::pair<const int, lib::V>>>",
-            "typedef std::map<int, Unnamed, std::less<int>, std::allocator<std::pair<const int, Unnamed>>>",
-            "typedef std::map<int, CStruct, std::less<int>, std::allocator<std::pair<const int, CStruct>>>",
+            "typedef ::std::map<int, lib::V, std::less<int>, std::allocator<std::pair<const int, lib::V>>>",
+            "typedef ::std::map<int, Unnamed, std::less<int>, std::allocator<std::pair<const int, Unnamed>>>",
+            "typedef ::std::map<int, CStruct, std::less<int>, std::allocator<std::pair<const int, CStruct>>>",
         ],
         Vec::new,
     );
@@ -7307,8 +7310,8 @@ fn test_map_identity_arguments_named_by_other_routes() {
             assert_eq!(ffi::anon_node(&ffi::make_anon_node()), 2);
         },
         &[
-            "typedef std::map<int, Anon, std::less<int>, std::allocator<std::pair<const int, Anon>>>",
-            "typedef std::map<int, Anon::Node, std::less<int>, std::allocator<std::pair<const int, Anon::Node>>>",
+            "typedef ::std::map<int, Anon, std::less<int>, std::allocator<std::pair<const int, Anon>>>",
+            "typedef ::std::map<int, Anon::Node, std::less<int>, std::allocator<std::pair<const int, Anon::Node>>>",
         ],
         Vec::new,
     );
@@ -7342,7 +7345,7 @@ fn test_map_identity_nested_class_value_and_global_decoy_each_bind() {
         &quote! {
             assert_eq!(ffi::nested(&ffi::make_nested()), autocxx::c_int(1));
         },
-        &["typedef std::map<int, Outer::Inner, std::less<int>, std::allocator<std::pair<const int, Outer::Inner>>>"],
+        &["typedef ::std::map<int, Outer::Inner, std::less<int>, std::allocator<std::pair<const int, Outer::Inner>>>"],
         || vec![Box::new(CppMatcher::new(&[], &["std::map<int, Outer_Inner"]))],
     );
     run_map_test(
@@ -7351,7 +7354,7 @@ fn test_map_identity_nested_class_value_and_global_decoy_each_bind() {
         &quote! {
             assert_eq!(ffi::flat(&ffi::make_flat()), autocxx::c_int(2));
         },
-        &["typedef std::map<int, Outer_Inner, std::less<int>, std::allocator<std::pair<const int, Outer_Inner>>>"],
+        &["typedef ::std::map<int, Outer_Inner, std::less<int>, std::allocator<std::pair<const int, Outer_Inner>>>"],
         || vec![Box::new(CppMatcher::new(&[], &["Outer::Inner"]))],
     );
 }
@@ -7394,8 +7397,8 @@ fn test_map_identity_member_class_value_reaches_its_function_beside_flattened_de
             assert_eq!(ffi::pick_ns(&n), 3);
         },
         &[
-            "typedef std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>",
-            "typedef std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>",
+            "typedef ::std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>",
+            "typedef ::std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>",
         ],
         || {
             vec![Box::new(CppMatcher::new(
@@ -7431,8 +7434,8 @@ fn test_map_identity_member_class_value_beside_a_generated_flattened_decoy_stays
             assert_eq!(ffi::flat(&ffi::make_flat()), 2);
         },
         &[
-            "typedef std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>",
-            "typedef std::map<int, Outer_Value, std::less<int>, std::allocator<std::pair<const int, Outer_Value>>>",
+            "typedef ::std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>",
+            "typedef ::std::map<int, Outer_Value, std::less<int>, std::allocator<std::pair<const int, Outer_Value>>>",
         ],
         Vec::new,
     );
@@ -7466,8 +7469,8 @@ fn test_map_identity_member_classes_of_one_name_stay_apart_and_alias_alike() {
             assert_eq!(ffi::which1(&ffi::make_b()), 2);
         },
         &[
-            "typedef std::map<int, A::Value, std::less<int>, std::allocator<std::pair<const int, A::Value>>>",
-            "typedef std::map<int, B::Value, std::less<int>, std::allocator<std::pair<const int, B::Value>>>",
+            "typedef ::std::map<int, A::Value, std::less<int>, std::allocator<std::pair<const int, A::Value>>>",
+            "typedef ::std::map<int, B::Value, std::less<int>, std::allocator<std::pair<const int, B::Value>>>",
         ],
         Vec::new,
     );
@@ -7564,7 +7567,7 @@ fn test_map_lookup_member_class_value() {
         || {
             vec![
                 Box::new(CppMatcher::new(
-                    &["typedef std::map<int, mb::Outer::Pt, std::less<int>, std::allocator<std::pair<const int, mb::Outer::Pt>>>"],
+                    &["typedef ::std::map<int, mb::Outer::Pt, std::less<int>, std::allocator<std::pair<const int, mb::Outer::Pt>>>"],
                     &[],
                 )) as autocxx_integration_tests::CodeChecker,
             ]
@@ -7795,8 +7798,8 @@ fn test_unordered_map_member_enum_key_and_deep_member_class_value() {
         || {
             vec![Box::new(CppMatcher::new(
                 &[
-                    "typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, ns::A::B::C,",
-                    "typedef std::unordered_map<ns::A::B::Kind, int, std::hash<ns::A::B::Kind>, std::equal_to<ns::A::B::Kind>,",
+                    "typedef ::std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, ns::A::B::C,",
+                    "typedef ::std::unordered_map<ns::A::B::Kind, int, std::hash<ns::A::B::Kind>, std::equal_to<ns::A::B::Kind>,",
                 ],
                 &[],
             )) as autocxx_integration_tests::CodeChecker]
@@ -7897,9 +7900,9 @@ fn test_map_identity_class_value_beside_a_same_named_member_of_an_unnamed_class_
             assert_eq!(ffi::count_member(&ffi::make_member()), 3);
         },
         &[
-            "typedef std::map<int, Value, std::less<int>, std::allocator<std::pair<const int, Value>>>",
-            "typedef std::map<int, Plain, std::less<int>, std::allocator<std::pair<const int, Plain>>>",
-            "typedef std::map<int, Outer::V, std::less<int>, std::allocator<std::pair<const int, Outer::V>>>",
+            "typedef ::std::map<int, Value, std::less<int>, std::allocator<std::pair<const int, Value>>>",
+            "typedef ::std::map<int, Plain, std::less<int>, std::allocator<std::pair<const int, Plain>>>",
+            "typedef ::std::map<int, Outer::V, std::less<int>, std::allocator<std::pair<const int, Outer::V>>>",
         ],
         Vec::new,
     );
@@ -7924,7 +7927,7 @@ fn test_map_lookup_blocked_member_class_value_is_withheld() {
         None,
         Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
     ] {
-        let mut checks = map_checks(&["typedef std::map<int, Outer::Blocked, std::less<int>, std::allocator<std::pair<const int, Outer::Blocked>>>"]);
+        let mut checks = map_checks(&["typedef ::std::map<int, Outer::Blocked, std::less<int>, std::allocator<std::pair<const int, Outer::Blocked>>>"]);
         checks.push(Box::new(MapStubWithheld(
             "get",
             "the mapped type `Outer::Blocked` has no autocxx binding",
@@ -8021,10 +8024,10 @@ fn test_map_identity_same_named_classes_in_two_namespaces_stay_apart() {
             assert_eq!(ffi::g1(&ffi::make_ab()), c_int(4));
         },
         &[
-            "typedef std::map<int, a::Q,",
-            "typedef std::map<int, b::Q,",
-            "typedef std::map<int, A::B_C,",
-            "typedef std::map<int, A_B::C,",
+            "typedef ::std::map<int, a::Q,",
+            "typedef ::std::map<int, b::Q,",
+            "typedef ::std::map<int, A::B_C,",
+            "typedef ::std::map<int, A_B::C,",
         ],
         Vec::new,
     );
@@ -8050,7 +8053,7 @@ fn test_map_identity_class_value_beside_a_function_template_reaches_the_function
         &quote! {
             assert_eq!(ffi::pick(&ffi::make_foo()), autocxx::c_int(1));
         },
-        &["typedef std::map<int, Foo, std::less<int>, std::allocator<std::pair<const int, Foo>>>"],
+        &["typedef ::std::map<int, Foo, std::less<int>, std::allocator<std::pair<const int, Foo>>>"],
         Vec::new,
     );
 }
@@ -8193,7 +8196,7 @@ fn test_map_identity_does_not_renumber_a_clashing_concrete_name() {
         directives_from_lists(&["count", "first", "second"], &[], None),
         None,
         Some(Box::new(CppMatcher::new(
-            &["typedef A<B_C> AutocxxConcrete1;"],
+            &["typedef ::A<::B_C> AutocxxConcrete1;"],
             &[],
         ))),
         None,
@@ -8273,14 +8276,14 @@ fn test_map_identity_by_value_return_binds() {
             cxx::let_cxx_string!(key = "a");
             assert_eq!(m.get(&key).unwrap().to_str().unwrap(), "b");
         },
-        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>,"],
+        &["typedef ::std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>,"],
         || {
             vec![
                 make_string_finder(vec![
                     "() -> UniquePtr < std_map_std_basic_string_char".to_string(),
                 ]),
-                Box::new(CppLineCount(&["std::unique_ptr<std_map_", ">(new std_map_", "(::settings()))"], 1)),
-                Box::new(CppMatcher::new(&[], &["std::make_unique<std_map_"])),
+                Box::new(CppLineCount(&["::std::unique_ptr<::std_map_", ">(new ::std_map_", "(::settings()))"], 1)),
+                Box::new(CppMatcher::new(&[], &["std::make_unique<::std_map_"])),
             ]
         },
     );
@@ -8344,10 +8347,10 @@ fn test_map_identity_by_value_return_from_function_and_method_is_usable() {
                     format!("pub fn snapshot (self : & output :: Holder) -> cxx :: UniquePtr < output :: {MAP_INT_INT} >"),
                     format!("pub fn take (self : :: core :: pin :: Pin < & mut output :: Holder >) -> cxx :: UniquePtr < output :: {MAP_INT_INT} >"),
                 ]),
-                Box::new(CppLineCount(&[">(new std_map_", "(::make_pairs()))"], 1)),
-                Box::new(CppLineCount(&[">(new std_map_", "snapshot()))"], 1)),
-                Box::new(CppLineCount(&[">(new std_map_", "take()))"], 1)),
-                Box::new(CppMatcher::new(&[], &["std::make_unique<std_map_"])),
+                Box::new(CppLineCount(&[">(new ::std_map_", "(::make_pairs()))"], 1)),
+                Box::new(CppLineCount(&[">(new ::std_map_", "snapshot()))"], 1)),
+                Box::new(CppLineCount(&[">(new ::std_map_", "take()))"], 1)),
+                Box::new(CppMatcher::new(&[], &["std::make_unique<::std_map_"])),
             ]
         },
     );
@@ -8407,7 +8410,7 @@ fn test_map_identity_by_value_return_destroys_each_value_once() {
             assert_eq!(ffi::copied_count(), 0);
             assert_eq!(ffi::moved_count(), 0);
         },
-        &["typedef std::map<int, Counted, std::less<int>, std::allocator<std::pair<const int, Counted>>>"],
+        &["typedef ::std::map<int, Counted, std::less<int>, std::allocator<std::pair<const int, Counted>>>"],
         Vec::new,
     );
 }
@@ -8463,12 +8466,12 @@ fn test_map_identity_by_value_return_under_throws() {
         None,
         Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
     ] {
-        let mut checks = map_checks(&["typedef std::map<int, Tracked, std::less<int>, std::allocator<std::pair<const int, Tracked>>>"]);
+        let mut checks = map_checks(&["typedef ::std::map<int, Tracked, std::less<int>, std::allocator<std::pair<const int, Tracked>>>"]);
         checks.push(make_string_finder(vec![
             "-> Result < UniquePtr < std_map_int_Tracked".to_string(),
         ]));
         checks.push(Box::new(CppLineCount(
-            &[">(new std_map_int_Tracked", "(::build(arg0)))"],
+            &[">(new ::std_map_int_Tracked", "(::build(arg0)))"],
             1,
         )));
         run_test_ex(
@@ -8555,11 +8558,11 @@ fn test_map_identity_by_value_return_leaves_other_unique_ptr_returns_alone() {
         || {
             vec![
                 Box::new(CppLineCount(
-                    &["return std::make_unique<std::string>(::name());"],
+                    &["return ::std::make_unique<::std::string>(::name());"],
                     1,
                 )),
                 Box::new(CppLineCount(&["std::make_unique<", "(::boxed());"], 1)),
-                Box::new(CppLineCount(&[">(new std_map_", "(::pairs()))"], 1)),
+                Box::new(CppLineCount(&[">(new ::std_map_", "(::pairs()))"], 1)),
                 Box::new(CppLineCount(&["(new ", "name()"], 0)),
                 Box::new(CppLineCount(&["(new ", "boxed()"], 0)),
             ]
@@ -8611,12 +8614,12 @@ fn test_map_identity_maps_of_undestroyable_types_bind_by_reference() {
             assert_eq!(ffi::plain(), autocxx::c_int(7));
         },
         &[
-            "typedef std::map<int, Deleted, std::less<int>, std::allocator<std::pair<const int, Deleted>>>",
-            "typedef std::map<int, Private, std::less<int>, std::allocator<std::pair<const int, Private>>>",
-            "typedef std::map<int, Protected, std::less<int>, std::allocator<std::pair<const int, Protected>>>",
-            "typedef std::map<int, Holds, std::less<int>, std::allocator<std::pair<const int, Holds>>>",
-            "typedef std::map<Key, int, ByKey, std::allocator<std::pair<const Key, int>>>",
-            "typedef std::map<int, Deleted, ByDesc, std::allocator<std::pair<const int, Deleted>>>",
+            "typedef ::std::map<int, Deleted, std::less<int>, std::allocator<std::pair<const int, Deleted>>>",
+            "typedef ::std::map<int, Private, std::less<int>, std::allocator<std::pair<const int, Private>>>",
+            "typedef ::std::map<int, Protected, std::less<int>, std::allocator<std::pair<const int, Protected>>>",
+            "typedef ::std::map<int, Holds, std::less<int>, std::allocator<std::pair<const int, Holds>>>",
+            "typedef ::std::map<Key, int, ByKey, std::allocator<std::pair<const Key, int>>>",
+            "typedef ::std::map<int, Deleted, ByDesc, std::allocator<std::pair<const int, Deleted>>>",
         ],
         || {
             vec![make_string_finder(
@@ -8668,7 +8671,7 @@ fn test_map_identity_map_in_a_unique_ptr_destroys_its_values() {
             }
             assert_eq!(ffi::drops().0, before.0 + 2);
         },
-        &["typedef std::map<int, Counted, std::less<int>, std::allocator<std::pair<const int, Counted>>>"],
+        &["typedef ::std::map<int, Counted, std::less<int>, std::allocator<std::pair<const int, Counted>>>"],
         Vec::new,
     );
 }
@@ -9733,7 +9736,7 @@ fn test_map_identity_beside_global_template_named_map_binds() {
         },
         &[
             MAP_INT_INT_TYPEDEF,
-            "typedef map<uint32_t> map_uint32_t_AutocxxConcrete;",
+            "typedef ::map<::uint32_t> map_uint32_t_AutocxxConcrete;",
         ],
         Vec::new,
     );
@@ -9770,8 +9773,8 @@ fn test_map_identity_dropped_parameter_in_template_argument_keeps_specialization
         directives_from_lists(&["h_int", "h_long", "w_int", "w_long"], &[], None),
         None,
         Some(make_checks(vec![
-            Box::new(CppLineCount(&["typedef W<int, E<int>> "], 1)),
-            Box::new(CppLineCount(&["typedef W<int, E<long>> "], 1)),
+            Box::new(CppLineCount(&["typedef ::W<int, E<int>> "], 1)),
+            Box::new(CppLineCount(&["typedef ::W<int, E<long>> "], 1)),
         ])),
         None,
     );
@@ -9869,8 +9872,8 @@ fn run_kept_comparator_test(builder_modifier: Option<BuilderModifier>) {
         builder_modifier,
         Some(Box::new(CppMatcher::new(
             &[
-                "typedef M<int, int, ByAsc> M_int_int_ByAsc_AutocxxConcrete;",
-                "typedef M<int, int, ByDesc> M_int_int_ByDesc_AutocxxConcrete;",
+                "typedef ::M<int, int, ::ByAsc> M_int_int_ByAsc_AutocxxConcrete;",
+                "typedef ::M<int, int, ::ByDesc> M_int_int_ByDesc_AutocxxConcrete;",
             ],
             &[],
         ))),
@@ -12571,7 +12574,7 @@ fn test_map_iter_settings_alias() {
                 .collect();
             assert_eq!(items, vec![("threads".to_string(), 2), ("workers".to_string(), 4)]);
         },
-        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>"],
+        &["typedef ::std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>"],
         Vec::new,
     );
 }
@@ -12889,17 +12892,17 @@ const MAP_INT_INT: &str =
 const MAP_ITER_LINES: &[&[&str]] = &[
     &[
         "struct std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_cursor_0x",
-        " { std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::const_iterator current; std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::const_iterator end; };",
+        " { ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::const_iterator current; ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::const_iterator end; };",
     ],
     &[
-        "inline ::std::unique_ptr<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_cursor_0x",
+        "inline ::std::unique_ptr<::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_cursor_0x",
         "> std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_iter_0x",
-        "(const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self) { return ::std::unique_ptr<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_cursor_0x",
+        "(const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self) { return ::std::unique_ptr<::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_cursor_0x",
         "{self.begin(), self.end()}); }",
     ],
     &[
         "inline bool std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_next_0x",
-        "& cursor, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type*& key, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::mapped_type*& value) { if (cursor.current == cursor.end) { return false; } key = ::std::addressof(cursor.current->first); value = ::std::addressof(cursor.current->second); ++cursor.current; return true; }",
+        "& cursor, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type*& key, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::mapped_type*& value) { if (cursor.current == cursor.end) { return false; } key = ::std::addressof(cursor.current->first); value = ::std::addressof(cursor.current->second); ++cursor.current; return true; }",
     ],
 ];
 
@@ -13115,8 +13118,8 @@ fn test_map_iter_holders_whose_names_flatten_alike() {
             assert_eq!(ab, vec![(2, autocxx::c_int(20))]);
         },
         &[
-            "typedef std::map<int, A::B_C,",
-            "typedef std::map<int, A_B::C,",
+            "typedef ::std::map<int, A::B_C,",
+            "typedef ::std::map<int, A_B::C,",
         ],
         || {
             vec![
@@ -13522,7 +13525,7 @@ fn test_map_get_str_settings_alias() {
             assert_eq!(settings.get_str("workers"), Some(&autocxx::c_int(4)));
             assert_eq!(settings.get_str("threads"), None);
         },
-        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>"],
+        &["typedef ::std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>"],
         Vec::new,
     );
 }
@@ -14940,9 +14943,9 @@ fn test_map_index_mut_helper_is_one_find() {
             let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
                 Box::new(CppLineCount(
                     &[
-                        "inline std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::mapped_type* ",
+                        "inline ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::mapped_type* ",
                         "_autocxx_index_mut_0x",
-                        "(std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type& key) { const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }",
+                        "(::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type& key) { const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }",
                     ],
                     1,
                 )),
@@ -15483,7 +15486,7 @@ fn test_map_insert_helper_text() {
                 Box::new(CppLineCount(
                     &[
                         "inline bool std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_try_insert_0x",
-                        "(std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type& key, std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::mapped_type value) { const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true; }",
+                        "(::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type& key, ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::mapped_type value) { const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true; }",
                     ],
                     1,
                 )),
@@ -15497,16 +15500,16 @@ fn test_map_insert_helper_text() {
                 Box::new(CppLineCount(
                     &[
                         "inline bool std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_erase_0x",
-                        "(std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type& key) { return self.erase(key) != 0; }",
+                        "(::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type& key) { return self.erase(key) != 0; }",
                     ],
                     1,
                 )),
                 Box::new(CppLineCount(
-                    &["_autocxx_try_insert_0x", "const std_map_int_std_basic_string", "::mapped_type& value) {"],
+                    &["_autocxx_try_insert_0x", "const ::std_map_int_std_basic_string", "::mapped_type& value) {"],
                     1,
                 )),
                 Box::new(CppLineCount(
-                    &["_autocxx_insert_or_assign_0x", "const std_map_int_std_basic_string", "::mapped_type& value) {"],
+                    &["_autocxx_insert_or_assign_0x", "const ::std_map_int_std_basic_string", "::mapped_type& value) {"],
                     1,
                 )),
                 Box::new(CppLineCount(&["inline bool ", "_autocxx_try_insert_0x"], 2)),
@@ -15874,13 +15877,13 @@ fn test_map_insert_movable_classes() {
             // The functions taking or returning a map keep their signature
             // checks; the helpers autocxx writes have none.
             checks.push(Box::new(CppLineCount(
-                &["static_assert(autocxx_signature_0x"],
+                &["static_assert(::autocxx_signature_0x"],
                 8,
             )));
             checks.push(Box::new(CppLineCount(
                 &[
-                    "static_assert(autocxx_signature_0x",
-                    "::param_is<0, const std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete&>(static_cast<decltype(&::mv::label_at)>(nullptr))",
+                    "static_assert(::autocxx_signature_0x",
+                    "::param_is<0, const ::std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete&>(static_cast<decltype(&::mv::label_at)>(nullptr))",
                 ],
                 1,
             )));
@@ -15895,7 +15898,7 @@ fn test_map_insert_movable_classes() {
             checks.push(Box::new(CppLineCount(
                 &[
                     "inline bool std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete_autocxx_try_insert_0x",
-                    "(std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete& self, const std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::key_type& key, std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::mapped_type* autocxx_value) { ::std::unique_ptr<std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::mapped_type> value(autocxx_value); const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
+                    "(::std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete& self, const ::std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::key_type& key, ::std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::mapped_type* autocxx_value) { ::std::unique_ptr<::std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::mapped_type> value(autocxx_value); const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
                 ],
                 1,
             )));
@@ -16640,10 +16643,10 @@ fn test_map_insert_movable_class_under_a_null_string_key_destroys_the_value() {
 const UMAP: &str = "std_unordered_map_";
 
 /// `std::unordered_map<int, int>` written as a typedef line.
-const UMAP_INT_INT_TYPEDEF: &str = "typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
+const UMAP_INT_INT_TYPEDEF: &str = "typedef ::std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
 
 /// `std::unordered_map<std::string, int>` written as a typedef line.
-const UMAP_STRING_INT_TYPEDEF: &str = "typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::hash<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::equal_to<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>> std_unordered_map_std_basic_string_char_std_char_traits_char_std_allocator_char_int_std_hash_std_basic_string_char_std_char_traits_char_std_allocator_char_std_equal_to_std_basic_string_char_std_char_traits_char_std_allocator_char_std_allocator_std_pair_const_std_basic_string_char_std_char_traits_char_std_allocator_char_int_AutocxxConcrete;";
+const UMAP_STRING_INT_TYPEDEF: &str = "typedef ::std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::hash<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::equal_to<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>> std_unordered_map_std_basic_string_char_std_char_traits_char_std_allocator_char_int_std_hash_std_basic_string_char_std_char_traits_char_std_allocator_char_std_equal_to_std_basic_string_char_std_char_traits_char_std_allocator_char_std_allocator_std_pair_const_std_basic_string_char_std_char_traits_char_std_allocator_char_int_AutocxxConcrete;";
 
 /// [`run_map_test_with_cxx`] for `std::unordered_map`.
 fn run_unordered_map_test(
@@ -16818,7 +16821,7 @@ fn test_unordered_map_identity_user_hasher_binds() {
             items.sort();
             assert_eq!(items, vec![(1, 2), (3, 4)]);
         },
-        &["typedef std::unordered_map<int, int, ByTens, std::equal_to<int>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_ByTens_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;"],
+        &["typedef ::std::unordered_map<int, int, ByTens, std::equal_to<int>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_ByTens_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;"],
         || vec![Box::new(MapStubWithheld("get", "the hasher `ByTens` is not std::hash<Key>"))],
     );
 }
@@ -16843,7 +16846,7 @@ fn assert_unordered_map_refused(hdr: &str, generate: &[&str], refused: &str) {
 
 /// `std::unordered_map<int, int>` with the transparent key equality
 /// `std::equal_to<>` written as a typedef line.
-const UMAP_TRANSPARENT_INT_INT_TYPEDEF: &str = "typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<void>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_std_hash_int_std_equal_to_void_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
+const UMAP_TRANSPARENT_INT_INT_TYPEDEF: &str = "typedef ::std::unordered_map<int, int, std::hash<int>, std::equal_to<void>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_std_hash_int_std_equal_to_void_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
 
 /// The reason a map under the transparent key equality gives on its stubs.
 const UMAP_TRANSPARENT_EQUALITY: &str = "the key equality is the transparent std::equal_to<void>; the methods taking a key are generated only for the default std::equal_to<Key>";
@@ -16953,7 +16956,7 @@ fn test_unordered_map_identity_custom_allocator_template_binds() {
             let sum: i32 = m.iter().map(|(_, value)| value.0).sum();
             assert_eq!(sum, 30);
         },
-        &["typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, CountingAlloc<std::pair<const int, int>>> "],
+        &["typedef ::std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, CountingAlloc<std::pair<const int, int>>> "],
         counting_alloc_stubs,
     );
 }
@@ -16991,12 +16994,12 @@ const TEMPLATE_FUNCTORS: &str = indoc! {"
 
 /// The typedef of each map [`test_map_with_template_functors_binds`] binds.
 const TEMPLATE_FUNCTOR_TYPEDEFS: &[&str] = &[
-    "typedef std::map<int, int, Desc<int>, std::allocator<std::pair<const int, int>>> ",
-    "typedef std::map<int, int, ns::Desc<int>, std::allocator<std::pair<const int, int>>> ",
-    "typedef std::map<int, int, Reverse<std::less<int>>, std::allocator<std::pair<const int, int>>> ",
-    "typedef std::map<int, int, Reverse<Desc<int>>, std::allocator<std::pair<const int, int>>> ",
-    "typedef std::unordered_map<int, int, MyHash<int>, Same<int>, std::allocator<std::pair<const int, int>>> ",
-    "typedef std::unordered_map<int, int, Salted<std::hash<int>>, std::equal_to<int>, std::allocator<std::pair<const int, int>>> ",
+    "typedef ::std::map<int, int, Desc<int>, std::allocator<std::pair<const int, int>>> ",
+    "typedef ::std::map<int, int, ns::Desc<int>, std::allocator<std::pair<const int, int>>> ",
+    "typedef ::std::map<int, int, Reverse<std::less<int>>, std::allocator<std::pair<const int, int>>> ",
+    "typedef ::std::map<int, int, Reverse<Desc<int>>, std::allocator<std::pair<const int, int>>> ",
+    "typedef ::std::unordered_map<int, int, MyHash<int>, Same<int>, std::allocator<std::pair<const int, int>>> ",
+    "typedef ::std::unordered_map<int, int, Salted<std::hash<int>>, std::equal_to<int>, std::allocator<std::pair<const int, int>>> ",
 ];
 
 /// Maps whose comparator, hasher or key equality is a specialization of a
@@ -17185,7 +17188,7 @@ fn test_unordered_map_identity_pointer_key_binds() {
         &quote! {
             assert_eq!(ffi::count(&ffi::make()), 6);
         },
-        &["typedef std::unordered_map<int*, int, std::hash<int*>, std::equal_to<int*>, std::allocator<std::pair<int* const, int>>> std_unordered_map_int_ptr_int_std_hash_int_ptr_std_equal_to_int_ptr_std_allocator_std_pair_int_ptr_const_int_AutocxxConcretePtr;"],
+        &["typedef ::std::unordered_map<int*, int, std::hash<int*>, std::equal_to<int*>, std::allocator<std::pair<int* const, int>>> std_unordered_map_int_ptr_int_std_hash_int_ptr_std_equal_to_int_ptr_std_allocator_std_pair_int_ptr_const_int_AutocxxConcretePtr;"],
         || get_and_iter_withheld("the key type `int*` is a pointer"),
     );
 }
@@ -18425,14 +18428,14 @@ fn test_unordered_map_identity_by_value_return_binds() {
             assert_eq!(m.len(), 1);
             assert_eq!(m.get_str("a").unwrap().to_str().unwrap(), "b");
         },
-        &["typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>,"],
+        &["typedef ::std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>,"],
         || {
             vec![
                 make_string_finder(vec![
                     "() -> UniquePtr < std_unordered_map_std_basic_string_char".to_string(),
                 ]),
-                Box::new(CppLineCount(&["std::unique_ptr<std_unordered_map_", ">(new std_unordered_map_", "(::settings()))"], 1)),
-                Box::new(CppMatcher::new(&[], &["std::make_unique<std_unordered_map_"])),
+                Box::new(CppLineCount(&["::std::unique_ptr<::std_unordered_map_", ">(new ::std_unordered_map_", "(::settings()))"], 1)),
+                Box::new(CppMatcher::new(&[], &["std::make_unique<::std_unordered_map_"])),
             ]
         },
     );
@@ -18491,17 +18494,17 @@ fn test_unordered_map_identity_by_value_return_from_function_and_method_is_usabl
         || {
             vec![
                 Box::new(CppLineCount(
-                    &[">(new std_unordered_map_", "(::make_pairs()))"],
+                    &[">(new ::std_unordered_map_", "(::make_pairs()))"],
                     1,
                 )),
                 Box::new(CppLineCount(
-                    &[">(new std_unordered_map_", "snapshot()))"],
+                    &[">(new ::std_unordered_map_", "snapshot()))"],
                     1,
                 )),
-                Box::new(CppLineCount(&[">(new std_unordered_map_", "take()))"], 1)),
+                Box::new(CppLineCount(&[">(new ::std_unordered_map_", "take()))"], 1)),
                 Box::new(CppMatcher::new(
                     &[],
-                    &["std::make_unique<std_unordered_map_"],
+                    &["std::make_unique<::std_unordered_map_"],
                 )),
             ]
         },
@@ -18563,7 +18566,7 @@ fn test_unordered_map_identity_by_value_return_destroys_each_value_once() {
             assert_eq!(ffi::copied_count(), 0);
             assert_eq!(ffi::moved_count(), 0);
         },
-        &["typedef std::unordered_map<int, Counted, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, Counted>>>"],
+        &["typedef ::std::unordered_map<int, Counted, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, Counted>>>"],
         Vec::new,
     );
 }
@@ -19143,13 +19146,13 @@ fn map_new_checks(case: &MapNewCase, holder: &str) -> Vec<autocxx_integration_te
         ]),
         Box::new(CppLineCountOf(
             vec![
-                format!("inline ::std::unique_ptr<{holder}> {holder}_autocxx_new_0x"),
-                format!("() {{ return ::std::unique_ptr<{holder}>(new {holder}()); }}"),
+                format!("inline ::std::unique_ptr<::{holder}> {holder}_autocxx_new_0x"),
+                format!("() {{ return ::std::unique_ptr<::{holder}>(new ::{holder}()); }}"),
             ],
             1,
         )),
         Box::new(CppLineCountOf(
-            vec![format!("typedef {holder} {holder}_autocxx_bridged_0x")],
+            vec![format!("typedef ::{holder} {holder}_autocxx_bridged_0x")],
             1,
         )),
     ]
@@ -19323,7 +19326,7 @@ fn check_map_new_user_functor_is_a_stub(case: &'static MapNewCase) {
             Box::new(MapStubWithheld("new", case.user_reason)),
             Box::new(CppLineCountOf(vec![format!("{user}_autocxx_new_0x")], 0)),
             Box::new(CppLineCountOf(
-                vec![format!("typedef {user} {user}_autocxx_bridged_0x")],
+                vec![format!("typedef ::{user} {user}_autocxx_bridged_0x")],
                 1,
             )),
             make_string_finder(vec![format!("# [cxx_name = \"{user}_autocxx_bridged_0x")]),
@@ -20185,7 +20188,7 @@ fn check_map_unique_ptr_two_bridges_link(case: &'static MapNewCase) {
                 count: 4,
             }),
             Box::new(CppLineCountOf(
-                vec![format!("typedef {0} {0}_autocxx_bridged_0x", case.user)],
+                vec![format!("typedef ::{0} {0}_autocxx_bridged_0x", case.user)],
                 2,
             )),
             Box::new(CppLineCountOf(
@@ -20389,13 +20392,13 @@ fn test_map_signature_check_free_functions() {
         &[MAP_INT_INT_TYPEDEF],
         || {
             vec![
-                free_signature_check(&["static_assert(autocxx_signature_0x", "::return_is<std::unique_ptr<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&::shelf::make)>(nullptr))"]),
-                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::copy)>(nullptr))"]),
-                free_signature_check(&["static_assert(autocxx_signature_0x", "::return_is<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&::shelf::copy)>(nullptr))"]),
-                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::count)>(nullptr))"]),
-                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::count_alias)>(nullptr))"]),
-                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::fill)>(nullptr))"]),
-                Box::new(CppLineCount(&["static_assert(autocxx_signature_0x"], 6)),
+                free_signature_check(&["static_assert(::autocxx_signature_0x", "::return_is<::std::unique_ptr<::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&::shelf::make)>(nullptr))"]),
+                free_signature_check(&["static_assert(::autocxx_signature_0x", "::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::copy)>(nullptr))"]),
+                free_signature_check(&["static_assert(::autocxx_signature_0x", "::return_is<::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&::shelf::copy)>(nullptr))"]),
+                free_signature_check(&["static_assert(::autocxx_signature_0x", "::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::count)>(nullptr))"]),
+                free_signature_check(&["static_assert(::autocxx_signature_0x", "::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::count_alias)>(nullptr))"]),
+                free_signature_check(&["static_assert(::autocxx_signature_0x", "::param_is<0, ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::fill)>(nullptr))"]),
+                Box::new(CppLineCount(&["static_assert(::autocxx_signature_0x"], 6)),
                 Box::new(CppLineCount(&["struct autocxx_signature_0x"], 1)),
             ]
         },
@@ -20438,18 +20441,18 @@ fn test_map_signature_check_methods() {
         || {
             vec![
                 Box::new(CppLineCount(&["::single(&C::count))",
-                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::count)>(nullptr))"], 1)),
+                    "::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::count)>(nullptr))"], 1)),
                 Box::new(CppLineCount(&["::single(&C::fill))",
-                    "::param_is<0, std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::fill)>(nullptr))"], 1)),
+                    "::param_is<0, ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::fill)>(nullptr))"], 1)),
                 Box::new(CppLineCount(&["::single(&C::make))",
-                    "::return_is<std::unique_ptr<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&C::make)>(nullptr))"], 1)),
+                    "::return_is<::std::unique_ptr<::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&C::make)>(nullptr))"], 1)),
                 Box::new(CppLineCount(&["::single(&C::copy))",
-                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::copy)>(nullptr))"], 1)),
+                    "::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::copy)>(nullptr))"], 1)),
                 Box::new(CppLineCount(&["::single(&C::copy))",
-                    "::return_is<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&C::copy)>(nullptr))"], 1)),
+                    "::return_is<::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&C::copy)>(nullptr))"], 1)),
                 Box::new(CppLineCount(&["::single(&C::measure))",
-                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::measure)>(nullptr))"], 1)),
-                Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::Shelf>::value"], 6)),
+                    "::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::measure)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["static_assert(::autocxx_signature_check", "<::Shelf>::value"], 6)),
             ]
         },
     );
@@ -20485,15 +20488,15 @@ fn test_map_signature_check_of_member_classes() {
         },
         &[
             MAP_INT_INT_TYPEDEF,
-            "typedef std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>",
+            "typedef ::std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>",
         ],
         || {
             vec![
-                free_signature_check(&["::param_is<0, const std_map_int_ns_Outer_Value", "AutocxxConcrete&>(static_cast<decltype(&::ns::count_values)>(nullptr))"]),
-                free_signature_check(&["::param_is<0, std_map_int_ns_Outer_Value", "AutocxxConcrete&>(static_cast<decltype(&::ns::put)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, const ::std_map_int_ns_Outer_Value", "AutocxxConcrete&>(static_cast<decltype(&::ns::count_values)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, ::std_map_int_ns_Outer_Value", "AutocxxConcrete&>(static_cast<decltype(&::ns::put)>(nullptr))"]),
                 Box::new(CppLineCount(&["::single(&C::count))",
-                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::count)>(nullptr))"], 1)),
-                Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::ns::Outer::Inner>::value"], 1)),
+                    "::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::count)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["static_assert(::autocxx_signature_check", "<::ns::Outer::Inner>::value"], 1)),
             ]
         },
     );
@@ -20530,11 +20533,11 @@ fn test_unordered_map_signature_check_free_function_and_method() {
         &[UMAP_INT_INT_TYPEDEF],
         || {
             vec![
-                free_signature_check(&["static_assert(autocxx_signature_0x", "::return_is<std::unique_ptr<std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&::make)>(nullptr))"]),
-                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
+                free_signature_check(&["static_assert(::autocxx_signature_0x", "::return_is<::std::unique_ptr<::std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&::make)>(nullptr))"]),
+                free_signature_check(&["static_assert(::autocxx_signature_0x", "::param_is<0, const ::std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
                 Box::new(CppLineCount(&["::single(&C::fill))",
-                    "::param_is<0, std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::fill)>(nullptr))"], 1)),
-                Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::Tally>::value"], 1)),
+                    "::param_is<0, ::std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::fill)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["static_assert(::autocxx_signature_check", "<::Tally>::value"], 1)),
             ]
         },
     );
@@ -20562,7 +20565,7 @@ fn test_map_signature_check_only_positions_naming_a_map() {
         &[MAP_INT_INT_TYPEDEF],
         || {
             vec![
-                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
                 no_signature_check(&["param_is<1,", "decltype(&::plain)"]),
             ]
         },
@@ -20600,7 +20603,7 @@ fn test_map_signature_check_beside_templates_of_other_scopes() {
         },
         &[MAP_INT_INT_TYPEDEF],
         || {
-            vec![free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::pick)>(nullptr))"])]
+            vec![free_signature_check(&["static_assert(::autocxx_signature_0x", "::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::pick)>(nullptr))"])]
         },
     );
 }
@@ -20793,7 +20796,7 @@ fn test_map_signature_check_of_a_function_redeclared_in_a_reopened_namespace() {
         &[MAP_INT_INT_TYPEDEF],
         || {
             vec![free_signature_check(&[
-                "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::api::solo)>(nullptr))",
+                "::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::api::solo)>(nullptr))",
             ])]
         },
     );
@@ -20880,11 +20883,11 @@ fn test_map_signature_check_of_attributed_functions() {
         || {
             vec![
                 no_signature_check(&["decltype(&::make_sized)", "decltype(&::count_old)"]),
-                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
-                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count_tagged)>(nullptr))"]),
-                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count_exported)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count_tagged)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, const ::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count_exported)>(nullptr))"]),
                 Box::new(CppLineCount(&["::single(&C::make))",
-                    "::return_is<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&C::make)>(nullptr))"], 1)),
+                    "::return_is<::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&C::make)>(nullptr))"], 1)),
             ]
         },
     );
@@ -21019,8 +21022,8 @@ fn test_map_signature_check_fails_the_build_on_a_mismatch() {
     let reported = format!("{err:?}");
     assert!(matches!(err, TestError::CppBuild(_)), "{reported}");
     for expected in [
-        "autocxx bound parameter 0 of ::count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
-        "autocxx bound parameter 0 of ::Shelf::count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
+        "autocxx bound parameter 0 of count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
+        "autocxx bound parameter 0 of Shelf::count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
     ] {
         assert!(reported.contains(expected), "wanted {expected:?} in {reported}");
     }
@@ -48040,8 +48043,8 @@ fn test_shared_ptr_const_payload_is_const() {
         None,
         Some(make_checks(vec![
             Box::new(CppMatcher::new(
-                &["typedef std::shared_ptr<const int>"],
-                &["typedef std::shared_ptr<int>"],
+                &["typedef ::std::shared_ptr<const int>"],
+                &["typedef ::std::shared_ptr<int>"],
             )),
             make_rust_code_finder(vec![quote! {
                 pub fn get (& self) -> * const autocxx :: c_int
@@ -48110,9 +48113,9 @@ fn test_shared_ptr_const_payload_through_an_alias() {
             // specialization and is the same C++ type either way.
             Box::new(CppMatcher::new(
                 &[
-                    "typedef std::shared_ptr<fx_CI>",
-                    "typedef std::shared_ptr<fx_CU>",
-                    "typedef std::shared_ptr<fx_CI2>",
+                    "typedef ::std::shared_ptr<::fx_CI>",
+                    "typedef ::std::shared_ptr<::fx_CU>",
+                    "typedef ::std::shared_ptr<::fx_CI2>",
                 ],
                 &[],
             )),
@@ -48269,8 +48272,8 @@ fn test_unique_ptr_const_accessors() {
         None,
         Some(make_checks(vec![
             Box::new(CppMatcher::new(
-                &["typedef std::unique_ptr<const fx_Owned>"],
-                &["typedef std::unique_ptr<fx_Owned>"],
+                &["typedef ::std::unique_ptr<const ::fx_Owned>"],
+                &["typedef ::std::unique_ptr<::fx_Owned>"],
             )),
             make_rust_code_finder(vec![quote! {
                 pub fn get (& self) -> * const output :: fx_Owned
@@ -48381,7 +48384,7 @@ fn test_weak_ptr_const_through_a_container_alias() {
         directives_from_lists(&["fx_watch_alias"], &[], None),
         None,
         Some(make_checks(vec![Box::new(CppMatcher::new(
-            &["typedef std::shared_ptr<fx_CI>"],
+            &["typedef ::std::shared_ptr<::fx_CI>"],
             &["cxx::shared_ptr"],
         ))])),
         None,
@@ -48446,8 +48449,8 @@ fn test_shared_ptr_const_pointer_payload() {
         directives_from_lists(&["fx_hold_ptr"], &[], None),
         None,
         Some(Box::new(CppMatcher::new(
-            &["typedef std::shared_ptr<int* const>"],
-            &["typedef std::shared_ptr<const int*>"],
+            &["typedef ::std::shared_ptr<int* const>"],
+            &["typedef ::std::shared_ptr<const int*>"],
         ))),
         None,
     );
@@ -48498,8 +48501,8 @@ fn test_shared_ptr_const_class_payload() {
         None,
         Some(make_checks(vec![
             Box::new(CppMatcher::new(
-                &["typedef std::shared_ptr<const fx_Held>"],
-                &["typedef std::shared_ptr<fx_Held>"],
+                &["typedef ::std::shared_ptr<const ::fx_Held>"],
+                &["typedef ::std::shared_ptr<::fx_Held>"],
             )),
             make_rust_code_finder(vec![quote! {
                 pub fn get (& self) -> * const output :: fx_Held
@@ -48895,8 +48898,8 @@ fn test_vector_of_const_pointers() {
         None,
         Some(make_checks(vec![
             Box::new(CppMatcher::new(
-                &["typedef std::vector<const fx_Goat*>"],
-                &["typedef std::vector<fx_Goat*>"],
+                &["typedef ::std::vector<const ::fx_Goat*>"],
+                &["typedef ::std::vector<::fx_Goat*>"],
             )),
             make_rust_code_finder(vec![quote! {
                 pub fn get (& self , pos : :: core :: primitive :: usize) -> :: core :: option :: Option < * const output :: fx_Goat >
@@ -49090,7 +49093,7 @@ fn test_vector_of_pointers_lowers_to_an_opaque_holder() {
         directives_from_lists(&["fx_herd"], &["fx_Goat"], None),
         None,
         Some(make_checks(vec![
-            Box::new(CppMatcher::new(&["typedef std::vector<fx_Goat*>"], &[])),
+            Box::new(CppMatcher::new(&["typedef ::std::vector<::fx_Goat*>"], &[])),
             make_rust_code_finder(vec![
                 quote! {
                     pub fn len (& self) -> :: core :: primitive :: usize
@@ -50637,7 +50640,7 @@ fn test_alias_template_reordering_over_a_partial_specialization_binds() {
             builder_modifier,
             Some(make_checks(vec![
                 make_string_absence_finder(vec![WRITTEN_ARGUMENTS_REFUSAL.to_string()]),
-                Box::new(CppLineCount(&["typedef W<P<X, Y>> "], 1)),
+                Box::new(CppLineCount(&["typedef ::W<::P<::X, ::Y>> "], 1)),
                 Box::new(CppLineCount(&[MAP_INT_VECTOR_BOOL_TYPEDEF], 1)),
             ])),
             None,
@@ -50707,7 +50710,7 @@ fn test_alias_template_reordering_std_map_arguments_still_binds() {
         &quote! {
             assert_eq!(ffi::size_of(&ffi::make_map()), 42);
         },
-        &["typedef std::map<int, X, std::less<int>, std::allocator<std::pair<const int, X>>>"],
+        &["typedef ::std::map<int, X, std::less<int>, std::allocator<std::pair<const int, X>>>"],
         Vec::new,
     );
 }
@@ -56390,8 +56393,8 @@ fn test_no_rvo_move() {
         quote! { generate!("A") },
         None,
         Some(Box::new(CppMatcher::new(
-            &["return A::create();"],
-            &["return std::move(A::create());"],
+            &["return ::A::create();"],
+            &["return ::std::move(::A::create());"],
         ))),
         None,
     );
@@ -64568,7 +64571,7 @@ fn test_pure_virtual_destructor_makes_class_abstract() {
         None,
         Some(Box::new(CppMatcher::new(
             &["PureDtorOnly"],
-            &["new (autocxx_gen_this) PureDtorOnly"],
+            &["new (static_cast<void*>(autocxx_gen_this)) ::PureDtorOnly"],
         ))),
         None,
     );
@@ -64714,7 +64717,7 @@ fn test_subclass_of_class_with_virtual_destructor_gets_unique_ptr_conversion() {
         },
         None,
         Some(Box::new(CppMatcher::new(
-            &["class MyObserverCpp : public Observer"],
+            &["class MyObserverCpp : public ::Observer"],
             &["class MyObserverCpp final"],
         ))),
         Some(quote! {
@@ -65213,7 +65216,7 @@ fn test_defaulted_copy_constructor_which_is_deleted() {
         Some(make_checks_without_building(vec![Box::new(
             CppMatcher::new(
                 // The default constructor is fine and stays...
-                &["::new (static_cast<void*>(autocxx_gen_this)) DefaultedButDeletedCopy()"],
+                &["::new (static_cast<void*>(autocxx_gen_this)) ::DefaultedButDeletedCopy()"],
                 // ...whereas the copy constructor C++ deleted must not be called.
                 &["::new (static_cast<void*>(autocxx_gen_this)) DefaultedButDeletedCopy(arg1)"],
             ),
@@ -65285,7 +65288,7 @@ fn test_defaulted_default_constructor_which_is_deleted() {
         Some(make_checks_without_building(vec![
             Box::new(CppMatcher::new(
                 &[],
-                &["::new (static_cast<void*>(autocxx_gen_this)) DefaultedButDeletedDefault()"],
+                &["::new (static_cast<void*>(autocxx_gen_this)) ::DefaultedButDeletedDefault()"],
             )),
             // `new()` is a name the user would have reached for, so it leaves
             // a documented stub rather than vanishing.
@@ -65326,7 +65329,7 @@ fn test_defaulted_destructor_which_is_deleted() {
                 &[],
                 &[
                     "::autocxx_destroyer::destroy(",
-                    "new_appropriately<DefaultedButDeletedDtor>()",
+                    "new_appropriately<::DefaultedButDeletedDtor>()",
                 ],
             )),
             make_string_finder(vec![
@@ -69417,8 +69420,8 @@ fn test_unique_ptr_of_const_record_round_trips() {
         directives_from_lists(&["fx_Owned", "fx_make_owned", "fx_read_owned"], &[], None),
         None,
         Some(make_checks(vec![Box::new(CppMatcher::new(
-            &["typedef std::unique_ptr<const fx_Owned>"],
-            &["typedef std::unique_ptr<fx_Owned>"],
+            &["typedef ::std::unique_ptr<const ::fx_Owned>"],
+            &["typedef ::std::unique_ptr<::fx_Owned>"],
         ))])),
         None,
     );
@@ -71476,7 +71479,7 @@ fn test_pod_whose_empty_base_has_a_destructor_says_why() {
         None,
         Some(make_checks_without_building(vec![Box::new(
             CppMatcher::new(
-                &["::rust::IsRelocatable<fx_DerivedPod>::value"],
+                &["::rust::IsRelocatable<::fx_DerivedPod>::value"],
                 &["autocxx generated no destructor call for fx_DerivedPod"],
             ),
         )])),
@@ -74382,8 +74385,8 @@ fn test_function_pointer_into_function_value_may_throw() {
             // Throwing through a pointer called as `noexcept` is undefined,
             // and need not fail where it can be seen, so the cast is read.
             Some(Box::new(CppMatcher::new(
-                &["make_unique<Value>(reinterpret_cast<int (*)(int)>(arg0))"],
-                &["make_unique<Value>(reinterpret_cast<int (*)(int) noexcept"],
+                &["make_unique<::Value>(reinterpret_cast<int (*)(int)>(arg0))"],
+                &["make_unique<::Value>(reinterpret_cast<int (*)(int) noexcept"],
             ))),
             None,
         );
@@ -82138,7 +82141,7 @@ fn test_smart_pointer_payload_whose_name_is_shadowed() {
         // pointer to.
         Some(Box::new(CppMatcher::new(
             &["Widget_autocxx_unshadowed* MyPtr"],
-            &["inline Widget* MyPtr"],
+            &["inline ::Widget* MyPtr"],
         ))),
         None,
     );
@@ -83630,8 +83633,11 @@ fn test_generated_types_assert_their_layout() {
                 .collect::<String>();
             for ty in TYPES {
                 for what in ["sizeof", "alignof"] {
-                    if !asserts_a_number(&text, &format!("static_assert({what}({ty}) == "), ", \"")
-                    {
+                    if !asserts_a_number(
+                        &text,
+                        &format!("static_assert({what}(::{ty}) == "),
+                        ", \"",
+                    ) {
                         return Err(TestError::CppCodeExaminationFail);
                     }
                 }
@@ -83725,7 +83731,7 @@ fn test_abstract_type_asserts_its_layout_in_cpp_only() {
             for what in ["sizeof", "alignof"] {
                 if !asserts_a_number(
                     &text,
-                    &format!("static_assert({what}(fx_Abstract) == "),
+                    &format!("static_assert({what}(::fx_Abstract) == "),
                     ", \"",
                 ) {
                     return Err(TestError::CppCodeExaminationFail);
@@ -91371,8 +91377,8 @@ fn test_instantiation_hidden_parameter_and_nesting() {
         None,
         Some(Box::new(CppMatcher::new(
             &[
-                "typedef Tagged<Item, TagA> ",
-                "typedef Range<std::set<Item, std::less<Item>, std::allocator<Item>>> ",
+                "typedef ::Tagged<Item, TagA>",
+                "typedef ::Range<std::set<Item, std::less<Item>, std::allocator<Item>>>",
             ],
             &[],
         ))),
@@ -91417,7 +91423,7 @@ fn test_instantiation_spellings_are_one_type() {
         ),
         None,
         Some(Box::new(CppLineCount(
-            &["typedef std::set<Item, std::less<Item>, std::allocator<Item>> "],
+            &["typedef ::std::set<Item, std::less<Item>, std::allocator<Item>> "],
             1,
         ))),
         None,
@@ -91628,7 +91634,7 @@ fn test_instantiation_reference_return_is_checked() {
         None,
         Some(Box::new(CppMatcher::new(
             &[
-                "{ static_assert(std::is_same<decltype(autocxx_gen_this.set()), const std_set_Item_",
+                "{ static_assert(::std::is_same<decltype(autocxx_gen_this.set()), const ::std_set_Item_",
                 "\"autocxx bound the return of set as const std_set_Item_",
             ],
             &[],
@@ -92210,8 +92216,8 @@ fn test_instantiation_returned_by_value_is_owned() {
         ),
         None,
         Some(Box::new(CppMatcher::new(
-            &["return std::unique_ptr<std_list_Item_std_allocator_Item_AutocxxConcrete>(new std_list_Item_std_allocator_Item_AutocxxConcrete(::make_list()))"],
-            &["make_unique<std_list_Item"],
+            &["return ::std::unique_ptr<::std_list_Item_std_allocator_Item_AutocxxConcrete>(new ::std_list_Item_std_allocator_Item_AutocxxConcrete(::make_list()))"],
+            &["make_unique<::std_list_Item"],
         ))),
         None,
     );
@@ -104095,10 +104101,10 @@ fn test_instantiation_typedef_with_bare_argument() {
             },
             builder_modifier,
             Some(make_checks(vec![
-                Box::new(CppLineCount(&["typedef sp::Stream<"], 1)),
-                Box::new(CppLineCount(&["typedef sp::Wrap<"], 1)),
+                Box::new(CppLineCount(&["typedef ::sp::Stream<"], 1)),
+                Box::new(CppLineCount(&["typedef ::sp::Wrap<"], 1)),
                 Box::new(CppLineCount(
-                    &["typedef sp::Stream<char, sp::Traits<char>> "],
+                    &["typedef ::sp::Stream<char, sp::Traits<char>> "],
                     1,
                 )),
             ])),

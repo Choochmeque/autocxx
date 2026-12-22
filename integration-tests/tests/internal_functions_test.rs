@@ -35,7 +35,7 @@ fn test_static_function() {
         quote! { generate!("add") },
         None,
         Some(Box::new(CppMatcher::new(
-            &["static inline int32_t add_autocxx_wrapper"],
+            &["static inline ::int32_t add_autocxx_wrapper"],
             &[],
         ))),
         None,

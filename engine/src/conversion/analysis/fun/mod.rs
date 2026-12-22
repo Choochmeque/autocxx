@@ -30,7 +30,7 @@ pub use signature_check::{
 use crate::conversion::access::{AccessGate, Reach};
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::concrete_probe::ConcreteNames;
-use crate::conversion::cpp_name::{ClangSpelling, CppName, Legacy};
+use crate::conversion::cpp_name::{ClangSpelling, CppName};
 use crate::conversion::generated_names;
 use crate::conversion::refusal::{Note, Quiet};
 use crate::conversion::std_kinds::StdKind;
@@ -49,9 +49,9 @@ use crate::{
         },
         api::{
             is_this, ApiName, CanonicalTemplate, CastMutability, ConversionTarget, FuncToConvert,
-            FunctionFacts, ImportedDefinition, NestedCppNames, NullPhase, ObjectParameter,
-            Provenance, SpecialName, SubclassName, TraitImplSignature, TraitSynthesis, TypedefKind,
-            UnsafetyNeeded,
+            FunctionFacts, FunctionValueCpp, ImportedDefinition, NestedCppNames, NullPhase,
+            ObjectParameter, Provenance, SpecialName, SubclassName, TraitImplSignature,
+            TraitSynthesis, TypedefKind, UnsafetyNeeded,
         },
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
@@ -747,6 +747,8 @@ struct ConvertedSignature {
     ret: Option<crate::minisyn::Type>,
     /// `std::function<R(Args...)>`, where C++ can spell every type.
     cpp: Option<String>,
+    /// The same signature's types, from which generated C++ spells it.
+    declared: Option<FunctionValueCpp>,
     deps: HashSet<QualifiedName>,
     /// The same for every spelling of one signature in Rust.
     key: String,
@@ -8484,6 +8486,7 @@ impl<'a> FnAnalyzer<'a> {
             deps,
             key,
             identity: _,
+            declared: _,
         } = self.convert_signature(
             &function_type.signature,
             ns,
@@ -8902,6 +8905,8 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut deps = HashSet::new();
         let mut spellings = Vec::new();
+        let mut declared_params = Vec::new();
+        let mut declared_ret = None;
         let mut converted_params = Vec::new();
         for (index, param) in params.iter().enumerate() {
             // Its markers are resolved only where the bindgen mod uses them.
@@ -8969,6 +8974,7 @@ impl<'a> FnAnalyzer<'a> {
                 )));
             }
             spellings.push(self.type_converter.parameter_spelling(&annotated));
+            declared_params.push(TypeConverter::declared_cpp_type(&annotated));
             deps.extend(annotated.types_encountered.iter().cloned());
             converted_params.push((*annotated.ty).clone().into());
         }
@@ -8994,6 +9000,7 @@ impl<'a> FnAnalyzer<'a> {
                     return Err(refuse("it returns an unsupported type".to_string()));
                 }
                 spellings.push(self.type_converter.parameter_spelling(&annotated));
+                declared_ret = Some(TypeConverter::declared_cpp_type(&annotated));
                 deps.extend(annotated.types_encountered.iter().cloned());
                 Some((*annotated.ty).clone().into())
             }
@@ -9011,14 +9018,25 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 format!(
                     "{}<{ret_spelling}({})>",
-                    CppName::std("function").cpp(Legacy::Bare),
+                    CppName::std("function").written(),
                     spellings.join(", ")
                 )
+            });
+        let declared = declared_params
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .and_then(|params| match declared_ret {
+                None => Some(FunctionValueCpp { params, ret: None }),
+                Some(ret) => ret.map(|ret| FunctionValueCpp {
+                    params,
+                    ret: Some(ret),
+                }),
             });
         Ok(ConvertedSignature {
             params: converted_params,
             ret: converted_ret,
             cpp,
+            declared,
             deps,
             key,
             identity,
@@ -9078,7 +9096,12 @@ impl<'a> FnAnalyzer<'a> {
             .function_type_directives
             .get(&converted.identity)
             .cloned();
-        let (name, api) = self.type_converter.function_type(cpp, directive.as_ref());
+        let declared = converted
+            .declared
+            .ok_or_else(|| refuse("autocxx cannot spell one of its types in C++".to_string()))?;
+        let (name, api) = self
+            .type_converter
+            .function_type(cpp, declared, directive.as_ref());
         if let Some(api) = api {
             self.extra_apis.push(api);
         }

@@ -64,6 +64,7 @@ pub fn decorate_types_with_constructor_deps(apis: ApiVec<FnPrePhase3>) -> ApiVec
                 incomplete_argument,
                 provenance,
                 std_container,
+                function_value,
                 ..
             } => {
                 let constructor_and_allocator_deps = constructors_and_allocators_by_type
@@ -73,6 +74,7 @@ pub fn decorate_types_with_constructor_deps(apis: ApiVec<FnPrePhase3>) -> ApiVec
                     name,
                     rs_definition,
                     cpp_definition,
+                    function_value,
                     holder_surface,
                     constructor_and_allocator_deps,
                     incomplete_argument,

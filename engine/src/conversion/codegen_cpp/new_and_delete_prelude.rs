@@ -161,19 +161,19 @@ pub(super) static NEW_AND_DELETE_PRELUDE: &str = indoc! {"
     struct autocxx_has_plain_new : ::std::false_type {};
     template <typename T>
     struct autocxx_has_plain_new<
-        T, typename autocxx_void<decltype(T::operator new(sizeof(T)))>::type>
+        T, typename ::autocxx_void<decltype(T::operator new(sizeof(T)))>::type>
         : ::std::true_type {};
     template <typename T, typename = void>
     struct autocxx_has_plain_delete : ::std::false_type {};
     template <typename T>
     struct autocxx_has_plain_delete<
-        T, typename autocxx_void<decltype(T::operator delete(
+        T, typename ::autocxx_void<decltype(T::operator delete(
                static_cast<T *>(nullptr)))>::type> : ::std::true_type {};
     template <typename T, typename = void>
     struct autocxx_has_sized_delete : ::std::false_type {};
     template <typename T>
     struct autocxx_has_sized_delete<
-        T, typename autocxx_void<decltype(static_cast<void (*)(
+        T, typename ::autocxx_void<decltype(static_cast<void (*)(
                void *, ::std::size_t)>(&T::operator delete))>::type>
         : ::std::true_type {};
 
@@ -182,21 +182,21 @@ pub(super) static NEW_AND_DELETE_PRELUDE: &str = indoc! {"
     struct autocxx_has_aligned_new : ::std::false_type {};
     template <typename T>
     struct autocxx_has_aligned_new<
-        T, typename autocxx_void<decltype(T::operator new(
+        T, typename ::autocxx_void<decltype(T::operator new(
                sizeof(T), ::std::align_val_t(alignof(T))))>::type>
         : ::std::true_type {};
     template <typename T, typename = void>
     struct autocxx_has_aligned_delete : ::std::false_type {};
     template <typename T>
     struct autocxx_has_aligned_delete<
-        T, typename autocxx_void<decltype(static_cast<void (*)(
+        T, typename ::autocxx_void<decltype(static_cast<void (*)(
                void *, ::std::align_val_t)>(&T::operator delete))>::type>
         : ::std::true_type {};
     template <typename T, typename = void>
     struct autocxx_has_sized_aligned_delete : ::std::false_type {};
     template <typename T>
     struct autocxx_has_sized_aligned_delete<
-        T, typename autocxx_void<decltype(static_cast<void (*)(
+        T, typename ::autocxx_void<decltype(static_cast<void (*)(
                void *, ::std::size_t, ::std::align_val_t)>(
                &T::operator delete))>::type> : ::std::true_type {};
     #else
@@ -217,43 +217,43 @@ pub(super) static NEW_AND_DELETE_PRELUDE: &str = indoc! {"
     template <typename T>
     struct autocxx_deletes_alignment_aware
         : ::std::integral_constant<
-              bool, (autocxx_has_aligned_delete<T>::value ||
-                     autocxx_has_sized_aligned_delete<T>::value) &&
-                        (autocxx_over_aligned<T>::value ||
-                         !(autocxx_has_plain_delete<T>::value ||
-                           autocxx_has_sized_delete<T>::value))> {};
+              bool, (::autocxx_has_aligned_delete<T>::value ||
+                     ::autocxx_has_sized_aligned_delete<T>::value) &&
+                        (::autocxx_over_aligned<T>::value ||
+                         !(::autocxx_has_plain_delete<T>::value ||
+                           ::autocxx_has_sized_delete<T>::value))> {};
 
     // Class scope then takes the one without a `std::size_t`.
     template <typename T>
     struct autocxx_deletes_via_class_aligned
         : ::std::integral_constant<bool,
-                                   autocxx_deletes_alignment_aware<T>::value &&
-                                       autocxx_has_aligned_delete<T>::value> {
+                                   ::autocxx_deletes_alignment_aware<T>::value &&
+                                       ::autocxx_has_aligned_delete<T>::value> {
     };
     template <typename T>
     struct autocxx_deletes_via_class_sized_aligned
         : ::std::integral_constant<
-              bool, autocxx_deletes_alignment_aware<T>::value &&
-                        !autocxx_has_aligned_delete<T>::value &&
-                        autocxx_has_sized_aligned_delete<T>::value> {};
+              bool, ::autocxx_deletes_alignment_aware<T>::value &&
+                        !::autocxx_has_aligned_delete<T>::value &&
+                        ::autocxx_has_sized_aligned_delete<T>::value> {};
     template <typename T>
     struct autocxx_deletes_via_class_plain
         : ::std::integral_constant<
-              bool, !autocxx_deletes_alignment_aware<T>::value &&
-                        autocxx_has_plain_delete<T>::value> {};
+              bool, !::autocxx_deletes_alignment_aware<T>::value &&
+                        ::autocxx_has_plain_delete<T>::value> {};
     template <typename T>
     struct autocxx_deletes_via_class_sized
         : ::std::integral_constant<
-              bool, !autocxx_deletes_alignment_aware<T>::value &&
-                        !autocxx_has_plain_delete<T>::value &&
-                        autocxx_has_sized_delete<T>::value> {};
+              bool, !::autocxx_deletes_alignment_aware<T>::value &&
+                        !::autocxx_has_plain_delete<T>::value &&
+                        ::autocxx_has_sized_delete<T>::value> {};
     template <typename T>
     struct autocxx_deletes_globally
         : ::std::integral_constant<
-              bool, !autocxx_deletes_via_class_aligned<T>::value &&
-                        !autocxx_deletes_via_class_sized_aligned<T>::value &&
-                        !autocxx_deletes_via_class_plain<T>::value &&
-                        !autocxx_deletes_via_class_sized<T>::value> {};
+              bool, !::autocxx_deletes_via_class_aligned<T>::value &&
+                        !::autocxx_deletes_via_class_sized_aligned<T>::value &&
+                        !::autocxx_deletes_via_class_plain<T>::value &&
+                        !::autocxx_deletes_via_class_sized<T>::value> {};
 
     // Which allocation function a new-expression would call. It passes an
     // alignment for an over-aligned type and removes it again if nothing
@@ -265,25 +265,25 @@ pub(super) static NEW_AND_DELETE_PRELUDE: &str = indoc! {"
     template <typename T>
     struct autocxx_news_via_class_aligned
         : ::std::integral_constant<bool,
-                                   autocxx_over_aligned<T>::value &&
-                                       autocxx_has_aligned_new<T>::value &&
-                                       !autocxx_deletes_globally<T>::value> {};
+                                   ::autocxx_over_aligned<T>::value &&
+                                       ::autocxx_has_aligned_new<T>::value &&
+                                       !::autocxx_deletes_globally<T>::value> {};
     template <typename T>
     struct autocxx_news_via_class_plain
         : ::std::integral_constant<
-              bool, autocxx_has_plain_new<T>::value &&
-                        !autocxx_news_via_class_aligned<T>::value> {};
+              bool, ::autocxx_has_plain_new<T>::value &&
+                        !::autocxx_news_via_class_aligned<T>::value> {};
     template <typename T>
     struct autocxx_news_globally
         : ::std::integral_constant<
-              bool, !autocxx_has_plain_new<T>::value &&
-                        !autocxx_news_via_class_aligned<T>::value> {};
+              bool, !::autocxx_has_plain_new<T>::value &&
+                        !::autocxx_news_via_class_aligned<T>::value> {};
     // Whether allocation goes to the global aligned form, which is the only
     // case in which deallocation may go to the global aligned form too.
     template <typename T>
     struct autocxx_uses_aligned_global
-        : ::std::integral_constant<bool, autocxx_over_aligned<T>::value &&
-                                             autocxx_news_globally<T>::value> {};
+        : ::std::integral_constant<bool, ::autocxx_over_aligned<T>::value &&
+                                             ::autocxx_news_globally<T>::value> {};
 
     #if defined(__cpp_aligned_new)
     // The global halves, whose alignment follows the allocation's.
@@ -315,14 +315,14 @@ pub(super) static NEW_AND_DELETE_PRELUDE: &str = indoc! {"
     // called is then certainly the function the selection read.
     #if defined(__cpp_aligned_new)
     template <typename T>
-    typename ::std::enable_if<autocxx_deletes_via_class_aligned<T>::value>::type
+    typename ::std::enable_if<::autocxx_deletes_via_class_aligned<T>::value>::type
     autocxx_delete_imp(T *ptr) {
       static_cast<void (*)(void *, ::std::align_val_t)>(&T::operator delete)(
           ptr, ::std::align_val_t(alignof(T)));
     }
     template <typename T>
     typename ::std::enable_if<
-        autocxx_deletes_via_class_sized_aligned<T>::value>::type
+        ::autocxx_deletes_via_class_sized_aligned<T>::value>::type
     autocxx_delete_imp(T *ptr) {
       static_cast<void (*)(void *, ::std::size_t, ::std::align_val_t)>(
           &T::operator delete)(ptr, sizeof(T),
@@ -330,21 +330,21 @@ pub(super) static NEW_AND_DELETE_PRELUDE: &str = indoc! {"
     }
     #endif
     template <typename T>
-    typename ::std::enable_if<autocxx_deletes_via_class_plain<T>::value>::type
+    typename ::std::enable_if<::autocxx_deletes_via_class_plain<T>::value>::type
     autocxx_delete_imp(T *ptr) {
       T::operator delete(ptr);
     }
     template <typename T>
-    typename ::std::enable_if<autocxx_deletes_via_class_sized<T>::value>::type
+    typename ::std::enable_if<::autocxx_deletes_via_class_sized<T>::value>::type
     autocxx_delete_imp(T *ptr) {
       static_cast<void (*)(void *, ::std::size_t)>(&T::operator delete)(
           ptr, sizeof(T));
     }
     template <typename T>
-    typename ::std::enable_if<autocxx_deletes_globally<T>::value>::type
+    typename ::std::enable_if<::autocxx_deletes_globally<T>::value>::type
     autocxx_delete_imp(T *ptr) {
     #if defined(__cpp_aligned_new)
-      ::autocxx_delete_globally(ptr, typename autocxx_uses_aligned_global<T>::type{});
+      ::autocxx_delete_globally(ptr, typename ::autocxx_uses_aligned_global<T>::type{});
     #else
       ::operator delete(ptr);
     #endif
@@ -356,9 +356,9 @@ pub(super) static NEW_AND_DELETE_PRELUDE: &str = indoc! {"
       // function of the class's own is being handed a block it may free with
       // the plain `::operator delete` - which C++ permits the class to be
       // wrong about, but which this will not do behind its author's back.
-      static_assert(!(autocxx_uses_aligned_global<T>::value &&
-                      (autocxx_deletes_via_class_plain<T>::value ||
-                       autocxx_deletes_via_class_sized<T>::value)),
+      static_assert(!(::autocxx_uses_aligned_global<T>::value &&
+                      (::autocxx_deletes_via_class_plain<T>::value ||
+                       ::autocxx_deletes_via_class_sized<T>::value)),
                     \"this type needs an over-aligned allocation, and its \"
                     \"class declares an operator delete which would be asked \"
                     \"to free one without an operator new to match - give the \"
@@ -369,31 +369,31 @@ pub(super) static NEW_AND_DELETE_PRELUDE: &str = indoc! {"
 
     #if defined(__cpp_aligned_new)
     template <typename T>
-    typename ::std::enable_if<autocxx_news_via_class_aligned<T>::value,
+    typename ::std::enable_if<::autocxx_news_via_class_aligned<T>::value,
                               void *>::type
     autocxx_new_imp(::std::size_t count) {
       return T::operator new(count, ::std::align_val_t(alignof(T)));
     }
     #endif
     template <typename T>
-    typename ::std::enable_if<autocxx_news_via_class_plain<T>::value, void *>::type
+    typename ::std::enable_if<::autocxx_news_via_class_plain<T>::value, void *>::type
     autocxx_new_imp(::std::size_t count) {
       return T::operator new(count);
     }
     template <typename T>
-    typename ::std::enable_if<autocxx_news_globally<T>::value, void *>::type
+    typename ::std::enable_if<::autocxx_news_globally<T>::value, void *>::type
     autocxx_new_imp(::std::size_t count) {
     #if defined(__cpp_aligned_new)
       // Reached with an aligned operator new only where the type is not
       // over-aligned, so a new-expression passes no alignment - and clang and
       // gcc both find nothing to call for one.
-      static_assert(!autocxx_has_aligned_new<T>::value,
+      static_assert(!::autocxx_has_aligned_new<T>::value,
                     \"this class declares an operator new taking an alignment \"
                     \"and none taking a size alone, and autocxx cannot tell \"
                     \"which operator delete would match it - give the class an \"
                     \"operator new(std::size_t)\");
       return ::autocxx_new_globally<T>(
-          count, typename autocxx_uses_aligned_global<T>::type{});
+          count, typename ::autocxx_uses_aligned_global<T>::type{});
     #else
       // Before C++17 there is no aligned `::operator new` to reach for, and
       // no way to invent one: whatever this returned would later be freed by
@@ -401,7 +401,7 @@ pub(super) static NEW_AND_DELETE_PRELUDE: &str = indoc! {"
       // allocation function of its own is answered above and never arrives
       // here.
       static_assert(
-          !autocxx_over_aligned<T>::value,
+          !::autocxx_over_aligned<T>::value,
           \"this type wants more alignment than operator new gives, and only \"
           \"C++17's aligned new can provide it - compile as C++17 or later, or \"
           \"give the class an operator new(std::size_t) of its own\");

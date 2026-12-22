@@ -249,6 +249,7 @@ impl<'a> ParseBindgen<'a> {
                     Api::ConcreteType {
                         name,
                         cpp_definition: cpp_definition.clone(),
+                        function_value: None,
                         rs_definition: None,
                         holder_surface: None,
                         constructor_and_allocator_deps: Vec::new(),

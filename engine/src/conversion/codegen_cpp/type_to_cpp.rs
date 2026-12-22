@@ -8,9 +8,7 @@
 
 use super::scope_prelude::SCOPE;
 use crate::conversion::analysis::fun::function_wrapper::DeclaredCppType;
-use crate::conversion::cpp_name::{
-    split_scopes, ClangSpelling, CppName, Legacy, Render, ScopeKind,
-};
+use crate::conversion::cpp_name::{split_scopes, ClangSpelling, CppName, Render, ScopeKind};
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
@@ -427,8 +425,8 @@ impl CppNameMap {
     }
 
     /// [`Self::cpp_name`] rendered for generated C++.
-    pub(crate) fn spell(&self, qual_name: &QualifiedName, legacy: Legacy) -> String {
-        self.cpp_name(qual_name).cpp(legacy)
+    pub(crate) fn spell(&self, qual_name: &QualifiedName) -> String {
+        self.cpp_name(qual_name).cpp()
     }
 
     /// Convert a type to its C++ spelling.
@@ -694,6 +692,26 @@ fn respell_namespace(
     }
 }
 
+/// Whether `ty` names a specialization argument by the spelling clang gave
+/// it.
+pub fn holds_clang_spelling(ty: &Type) -> bool {
+    match ty {
+        Type::Path(typ) => {
+            cpp_name_of(typ).is_some()
+                || typ.path.segments.iter().any(|segment| {
+                    matches!(&segment.arguments, syn::PathArguments::AngleBracketed(args)
+                    if args.args.iter().any(|arg| {
+                        matches!(arg, syn::GenericArgument::Type(arg) if holds_clang_spelling(arg))
+                    }))
+                })
+        }
+        Type::Reference(typr) => holds_clang_spelling(&typr.elem),
+        Type::Ptr(typp) => holds_clang_spelling(&typp.elem),
+        Type::Array(arr) => holds_clang_spelling(&arr.elem),
+        _ => false,
+    }
+}
+
 /// The type of a specialization's argument, if `typ` is its
 /// `__bindgen_marker_CppName<T, "spelling">`.
 fn cpp_name_type(typ: &syn::TypePath) -> Option<&Type> {
@@ -732,7 +750,7 @@ fn cpp_name_of(typ: &syn::TypePath) -> Option<ClangSpelling> {
 #[cfg(test)]
 mod tests {
     use super::{CppNameMap, UnshadowingAlias};
-    use crate::conversion::cpp_name::{CppName, Legacy, Render};
+    use crate::conversion::cpp_name::{CppName, Render};
     use crate::parse_callbacks::CppOriginalName;
     use crate::types::{make_ident, Namespace, NamespaceSpellings, QualifiedName};
     use indexmap::map::IndexMap as HashMap;
@@ -745,7 +763,7 @@ mod tests {
             exposed: indexmap::IndexSet::new(),
             namespace_spellings: NamespaceSpellings::default(),
         };
-        map.spell_type(ty, Render::Cpp(Legacy::Bare))
+        map.spell_type(ty, Render::Cpp)
             .expect("a type C++ can spell")
     }
 
@@ -790,7 +808,7 @@ mod tests {
             namespace_spellings: NamespaceSpellings::default(),
         }
         .aim_aliases();
-        let spelled = |item: &str| map.cpp_name(&name(item)).cpp(Legacy::Qualified);
+        let spelled = |item: &str| map.cpp_name(&name(item)).cpp();
         assert_eq!(spelled("D_T"), "::n::D_T_autocxx_exposed");
         assert_eq!(spelled("D_T_Deep"), "::n::D_T_Deep_autocxx_exposed");
         assert_eq!(
@@ -800,7 +818,7 @@ mod tests {
         assert_eq!(spelled("D_TT"), "::n::D::TT");
         let emitted: Vec<(String, String)> = map
             .unshadowing_aliases()
-            .map(|(_, alias)| (alias.alias.clone(), alias.original.cpp(Legacy::Qualified)))
+            .map(|(_, alias)| (alias.alias.clone(), alias.original.cpp()))
             .collect();
         assert_eq!(
             emitted,
@@ -850,7 +868,7 @@ mod tests {
             namespace_spellings: NamespaceSpellings::default(),
         }
         .aim_aliases();
-        let spelled = |item: &str| map.cpp_name(&name(item)).cpp(Legacy::Qualified);
+        let spelled = |item: &str| map.cpp_name(&name(item)).cpp();
         assert_eq!(spelled("D_T"), "::n::D::T");
         assert_eq!(
             spelled("D_In_X_Y_v"),
@@ -858,7 +876,7 @@ mod tests {
         );
         let emitted: Vec<String> = map
             .unshadowing_aliases()
-            .map(|(_, alias)| alias.original.cpp(Legacy::Qualified))
+            .map(|(_, alias)| alias.original.cpp())
             .collect();
         assert_eq!(emitted, vec!["::autocxx_scope<::n::D::In>::type::X"]);
         assert_eq!(
@@ -870,52 +888,52 @@ mod tests {
 
     #[test]
     fn const_goes_before_a_pointee_which_is_not_a_pointer() {
-        assert_eq!(spell(&parse_quote! { *const Foo }), "const Foo*");
-        assert_eq!(spell(&parse_quote! { *mut Foo }), "Foo*");
-        assert_eq!(spell(&parse_quote! { &Foo }), "const Foo&");
-        assert_eq!(spell(&parse_quote! { &mut Foo }), "Foo&");
-        assert_eq!(spell(&parse_quote! { *mut *const Foo }), "const Foo**");
+        assert_eq!(spell(&parse_quote! { *const Foo }), "const ::Foo*");
+        assert_eq!(spell(&parse_quote! { *mut Foo }), "::Foo*");
+        assert_eq!(spell(&parse_quote! { &Foo }), "const ::Foo&");
+        assert_eq!(spell(&parse_quote! { &mut Foo }), "::Foo&");
+        assert_eq!(spell(&parse_quote! { *mut *const Foo }), "const ::Foo**");
     }
 
     #[test]
     fn const_goes_after_a_pointee_which_is_a_pointer() {
-        assert_eq!(spell(&parse_quote! { *const *mut Foo }), "Foo* const*");
+        assert_eq!(spell(&parse_quote! { *const *mut Foo }), "::Foo* const*");
         assert_eq!(
             spell(&parse_quote! { *const *const Foo }),
-            "const Foo* const*"
+            "const ::Foo* const*"
         );
         assert_eq!(
             spell(&parse_quote! { *const *const *mut Foo }),
-            "Foo* const* const*"
+            "::Foo* const* const*"
         );
         assert_eq!(
             spell(&parse_quote! { *mut *const *mut Foo }),
-            "Foo* const**"
+            "::Foo* const**"
         );
-        assert_eq!(spell(&parse_quote! { &*mut Foo }), "Foo* const&");
-        assert_eq!(spell(&parse_quote! { &*const Foo }), "const Foo* const&");
-        assert_eq!(spell(&parse_quote! { &mut *const Foo }), "const Foo*&");
+        assert_eq!(spell(&parse_quote! { &*mut Foo }), "::Foo* const&");
+        assert_eq!(spell(&parse_quote! { &*const Foo }), "const ::Foo* const&");
+        assert_eq!(spell(&parse_quote! { &mut *const Foo }), "const ::Foo*&");
     }
 
     #[test]
     fn const_marker_on_a_pointee_is_said_once() {
         assert_eq!(
             spell(&parse_quote! { *const __bindgen_marker_Const<Foo> }),
-            "const Foo*"
+            "const ::Foo*"
         );
         assert_eq!(
             spell(&parse_quote! { *const __bindgen_marker_Const<*mut Foo> }),
-            "Foo* const*"
+            "::Foo* const*"
         );
         assert_eq!(
             spell(&parse_quote! { &__bindgen_marker_Const<*mut Foo> }),
-            "Foo* const&"
+            "::Foo* const&"
         );
         assert_eq!(
             spell(&parse_quote! {
                 *const __bindgen_marker_Const<*const __bindgen_marker_Const<*mut Foo>>
             }),
-            "Foo* const* const*"
+            "::Foo* const* const*"
         );
     }
 
@@ -923,19 +941,19 @@ mod tests {
     fn qualifiers_on_a_volatile_pointer_stay_on_the_pointer() {
         assert_eq!(
             spell(&parse_quote! { *const __bindgen_marker_Volatile<*mut Foo> }),
-            "Foo* volatile const*"
+            "::Foo* volatile const*"
         );
         assert_eq!(
             spell(&parse_quote! {
                 __bindgen_marker_Const<__bindgen_marker_Volatile<*mut Foo>>
             }),
-            "Foo* volatile const"
+            "::Foo* volatile const"
         );
         assert_eq!(
             spell(&parse_quote! {
                 __bindgen_marker_Const<__bindgen_marker_Volatile<Foo>>
             }),
-            "const volatile Foo"
+            "const volatile ::Foo"
         );
     }
 }

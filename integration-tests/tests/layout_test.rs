@@ -233,10 +233,10 @@ fn test_layout_cpp_offsets_are_asserted() {
         None,
         Some(Box::new(CppMatcher::new(
             &[
-                "static_assert(offsetof(lt_Mixed, c) == 0,",
-                "static_assert(offsetof(lt_Mixed, q) == 4,",
+                "static_assert(offsetof(::lt_Mixed, c) == 0,",
+                "static_assert(offsetof(::lt_Mixed, q) == 4,",
             ],
-            &["offsetof(lt_Mixed, p)"],
+            &["offsetof(::lt_Mixed, p)"],
         ))),
         None,
     );
@@ -260,7 +260,7 @@ fn test_layout_deprecated_member_is_asserted() {
         directives_from_lists(&["lt_make"], &["lt_S"], None),
         None,
         Some(Box::new(CppMatcher::new(
-            &["static_assert(offsetof(lt_S, x) == 0,"],
+            &["static_assert(offsetof(::lt_S, x) == 0,"],
             &[],
         ))),
         None,
@@ -451,7 +451,7 @@ fn test_layout_base_with_private_members_is_placed() {
             make_rust_code_finder(vec![quote! {
                 ::core::mem::offset_of!(lt_D, _base)
             }]),
-            Box::new(CppMatcher::new(&[], &["offsetof(lt_D, i)"])),
+            Box::new(CppMatcher::new(&[], &["offsetof(::lt_D, i)"])),
         ])),
         None,
     );
@@ -679,11 +679,11 @@ fn test_layout_bitfields_are_placed_and_asserted() {
             ]),
             Box::new(CppMatcher::new(
                 &[
-                    "static_assert(sizeof(decltype(lt_Bits::b)) == 4 && (static_cast<",
-                    "decltype(lt_Bits::a)>>::type::type>::type>(0)) == false,",
-                    "decltype(lt_Bits::b)>>::type::type>::type>(0)) == true,",
+                    "static_assert(sizeof(decltype(::lt_Bits::b)) == 4 && (static_cast<",
+                    "decltype(::lt_Bits::a)>>::type::type>::type>(0)) == false,",
+                    "decltype(::lt_Bits::b)>>::type::type>::type>(0)) == true,",
                 ],
-                &["decltype(lt_Bits::h)"],
+                &["decltype(::lt_Bits::h)"],
             )),
         ])),
         None,
@@ -740,8 +740,8 @@ fn test_layout_full_width_signed_enum_bitfield_reads_as_cpp_does() {
         directives_from_lists(&["lt_make", "lt_E"], &["lt_S"], None),
         None,
         Some(Box::new(CppMatcher::new(
-            &["static_assert(sizeof(decltype(lt_S::m)) == 1, \"autocxx reads bitfield m of lt_S as a 1-byte value. "],
-            &["::std::is_enum<decltype(lt_S::m)>::value"],
+            &["static_assert(sizeof(decltype(::lt_S::m)) == 1, \"autocxx reads bitfield m of lt_S as a 1-byte value."],
+            &["::std::is_enum<decltype(::lt_S::m)>::value"],
         ))),
         None,
     );
@@ -790,7 +790,7 @@ fn test_layout_deprecated_bitfield_is_asserted() {
         directives_from_lists(&["lt_make"], &["lt_S"], None),
         None,
         Some(Box::new(CppMatcher::new(
-            &["static_assert(sizeof(decltype(lt_S::x)) == 4"],
+            &["static_assert(sizeof(decltype(::lt_S::x)) == 4"],
             &[],
         ))),
         None,
@@ -818,7 +818,7 @@ fn test_layout_wchar_bitfield_reads_as_cpp_does() {
         directives_from_lists(&["lt_make", "lt_read"], &["lt_W"], None),
         None,
         Some(Box::new(CppMatcher::new(
-            &["static_assert(sizeof(decltype(lt_W::w)) == "],
+            &["static_assert(sizeof(decltype(::lt_W::w)) =="],
             &[],
         ))),
         None,

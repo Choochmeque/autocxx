@@ -230,7 +230,7 @@ fn test_using_declared_overload_set_omits_defaulted_arguments_on_the_importer() 
         directives_from_lists(&["uo_DD"], &[], None),
         None,
         Some(Box::new(CppMatcher::new(
-            &["static_cast<const uo_DD&>("],
+            &["static_cast<const ::uo_DD&>("],
             &[],
         ))),
         None,

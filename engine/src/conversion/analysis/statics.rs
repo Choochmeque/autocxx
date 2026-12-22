@@ -684,6 +684,7 @@ fn holder_for(
         name: ApiName::new_from_qualified_name(name.clone()),
         rs_definition: Some(Box::new(rs_definition)),
         cpp_definition,
+        function_value: None,
         holder_surface: Some(HolderSurface::ConstRef {
             payload: Box::new(syn::Type::Path(payload).into()),
             deps: std::iter::once(cpp_ty.clone()).collect(),

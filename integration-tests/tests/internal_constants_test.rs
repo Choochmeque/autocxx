@@ -84,7 +84,7 @@ fn test_computed_scalar_constants_are_read_by_getters() {
         ),
         None,
         Some(Box::new(CppMatcher::new(
-            &["static inline int32_t STATIC_COMPUTED_autocxx_wrapper"],
+            &["static inline ::int32_t STATIC_COMPUTED_autocxx_wrapper"],
             &[],
         ))),
         None,
