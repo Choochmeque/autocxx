@@ -31,6 +31,7 @@ use crate::{
             tdef::{resolve_typedefs, typedef_targets},
         },
         api::{ApiName, FuncToConvert, TypeKind},
+        class_graph::{BaseNaming, ClassGraph, Reach},
         convert_error::{ConvertErrorWithContext, ErrorContextType},
         error_reporter::convert_apis,
         type_helpers::find_in_paths,
@@ -279,17 +280,16 @@ fn unread_bases(
 /// `std::shared_ptr` keeps the deleter of the object it was made for.
 fn derived_from_or_owned(
     apis: &ApiVec<FnPrePhase3>,
+    graph: &ClassGraph,
     typedef_targets: &HashMap<QualifiedName, QualifiedName>,
 ) -> HashSet<QualifiedName> {
     let mut found = HashSet::new();
     for api in apis.iter() {
         match api {
-            Api::Struct { analysis, .. } => found.extend(
-                analysis
-                    .pod
-                    .castable_bases
-                    .iter()
-                    .map(|base| resolve_typedefs(typedef_targets, base)),
+            Api::Struct { name, .. } => found.extend(
+                graph
+                    .castable_bases(&name.name, BaseNaming::Resolved)
+                    .cloned(),
             ),
             Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => {
                 let params = analysis.params.iter().filter_map(|param| match &param.0 {
@@ -345,19 +345,8 @@ struct ResolvedBases<'a> {
 }
 
 impl<'a> ResolvedBases<'a> {
-    fn new(
-        api: &'a Api<FnPrePhase3>,
-        typedef_targets: &HashMap<QualifiedName, QualifiedName>,
-    ) -> Self {
-        let bases = match api {
-            Api::Struct { analysis, .. } => analysis
-                .pod
-                .bases
-                .iter()
-                .map(|base| resolve_typedefs(typedef_targets, base))
-                .collect(),
-            _ => Vec::new(),
-        };
+    fn new(api: &'a Api<FnPrePhase3>, graph: &ClassGraph) -> Self {
+        let bases = graph.bases(api.name(), BaseNaming::Resolved).cloned();
         let deps = api.field_and_base_deps().cloned().chain(bases).collect();
         Self { api, deps }
     }
@@ -383,9 +372,9 @@ impl HasFieldsAndBases for ResolvedBases<'_> {
 /// declares one of its own, and however many classes down the chain the
 /// `virtual` was written.
 ///
-/// Run to a fixed point over the APIs in the order they come in, which may
-/// put a class before its bases. Hierarchies are shallow, and the loop
-/// stops the first time a pass adds nothing.
+/// The unread bases run to a fixed point over the APIs in the order they
+/// come in, which may put a class before its bases. Hierarchies are shallow,
+/// and the loop stops the first time a pass adds nothing.
 ///
 /// A class template instantiation among the bases which is instantiated
 /// from the primary template has the members bindgen reports for the
@@ -400,16 +389,16 @@ impl HasFieldsAndBases for ResolvedBases<'_> {
 fn polymorphic_classes(
     apis: &ApiVec<FnPrePhase3>,
     parse_callback_results: &ParseCallbackResults,
-    typedef_targets: &HashMap<QualifiedName, QualifiedName>,
+    graph: &ClassGraph,
     mut polymorphic: HashSet<QualifiedName>,
     virtual_destructors: &mut HashSet<QualifiedName>,
 ) -> (HashSet<QualifiedName>, HashMap<QualifiedName, Vec<String>>) {
     let mut destructor_unread: HashMap<QualifiedName, Vec<String>> = HashMap::new();
     for api in apis.iter() {
-        let Api::Struct { name, analysis, .. } = api else {
+        let Api::Struct { name, .. } = api else {
             continue;
         };
-        if !analysis.pod.has_unnamed_base {
+        if !graph.has_unnamed_base(&name.name) {
             continue;
         }
         for template in parse_callback_results
@@ -436,39 +425,36 @@ fn polymorphic_classes(
             destructor_unread.insert(name.name.clone(), unread);
         }
     }
+    for found in [&mut *virtual_destructors, &mut polymorphic] {
+        let derived: Vec<QualifiedName> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::Struct { name, .. }
+                    if !found.contains(&name.name)
+                        && graph.reaches(&name.name, BaseNaming::Resolved, |base| {
+                            found.contains(base)
+                        }) == Reach::Reached =>
+                {
+                    Some(name.name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        found.extend(derived);
+    }
     loop {
         let mut found_more = false;
         for api in apis.iter() {
-            if let Api::Struct {
-                name,
-                analysis:
-                    PodAndConstructorAnalysis {
-                        pod: PodAnalysis { bases, .. },
-                        ..
-                    },
-                ..
-            } = api
-            {
-                for found in [&mut *virtual_destructors, &mut polymorphic] {
-                    if !found.contains(&name.name)
-                        && bases
-                            .iter()
-                            .any(|base| found.contains(&resolve_typedefs(typedef_targets, base)))
-                    {
-                        found.insert(name.name.clone());
-                        found_more = true;
-                    }
-                }
-                if !destructor_unread.contains_key(&name.name) {
-                    let unread = bases.iter().find_map(|base| {
-                        destructor_unread
-                            .get(&resolve_typedefs(typedef_targets, base))
-                            .cloned()
-                    });
-                    if let Some(unread) = unread {
-                        destructor_unread.insert(name.name.clone(), unread);
-                        found_more = true;
-                    }
+            let Api::Struct { name, .. } = api else {
+                continue;
+            };
+            if !destructor_unread.contains_key(&name.name) {
+                let unread = graph
+                    .bases(&name.name, BaseNaming::Resolved)
+                    .find_map(|base| destructor_unread.get(base).cloned());
+                if let Some(unread) = unread {
+                    destructor_unread.insert(name.name.clone(), unread);
+                    found_more = true;
                 }
             }
         }
@@ -553,6 +539,7 @@ pub fn mark_types_abstract(
         }
     }
     let typedef_targets = typedef_targets(&apis);
+    let graph = ClassGraph::of(&apis);
     let mut class_states: HashMap<QualifiedName, ClassAbstractState> = HashMap::new();
     let mut abstract_classes = HashSet::new();
     let mut pure_virtual_destructors: HashSet<QualifiedName> = HashSet::new();
@@ -645,11 +632,11 @@ pub fn mark_types_abstract(
     let (polymorphic, destructor_unread) = polymorphic_classes(
         &apis,
         parse_callback_results,
-        &typedef_targets,
+        &graph,
         declares_virtuals,
         &mut virtual_destructors,
     );
-    let derived_from_or_owned = derived_from_or_owned(&apis, &typedef_targets);
+    let derived_from_or_owned = derived_from_or_owned(&apis, &graph, &typedef_targets);
 
     // A `TypeKind::Opaque` class is left out, and so never becomes abstract
     // however many pure virtuals bindgen reported for it. That is what
@@ -659,7 +646,7 @@ pub fn mark_types_abstract(
     // therefore escapes.
     let resolved: Vec<_> = apis
         .iter()
-        .map(|api| ResolvedBases::new(api, &typedef_targets))
+        .map(|api| ResolvedBases::new(api, &graph))
         .collect();
     for api in fields_and_bases_first(resolved.iter()).map(|resolved| resolved.api) {
         if let Api::Struct {
@@ -667,9 +654,6 @@ pub fn mark_types_abstract(
                 PodAndConstructorAnalysis {
                     pod:
                         PodAnalysis {
-                            bases,
-                            virtual_bases,
-                            has_unnamed_base,
                             kind: TypeKind::Pod | TypeKind::NonPod,
                             ..
                         },
@@ -681,7 +665,7 @@ pub fn mark_types_abstract(
         {
             // resolve virtuals for a class: start with new pure virtuals in this class
             let mut self_cs = class_states.get(&name.name).cloned().unwrap_or_default();
-            if *has_unnamed_base {
+            if graph.has_unnamed_base(&name.name) {
                 self_cs
                     .unread_bases
                     .extend(unread_bases(parse_callback_results, &name.name));
@@ -696,13 +680,11 @@ pub fn mark_types_abstract(
             }
 
             // then add pure virtuals of bases
-            for base in bases {
-                // Whether the inheritance is virtual is recorded against the
-                // name the base was reported under; which class's pure virtuals
-                // those are is a question for the class that name resolves to.
-                let inherited_virtually = virtual_bases.contains(base);
-                let base = resolve_typedefs(&typedef_targets, base);
-                if let Some(base_cs) = class_states.get(&base) {
+            for base in graph.base_edges(&name.name) {
+                // Which class's pure virtuals these are is a question for the
+                // class the reported name resolves to.
+                let inherited_virtually = base.is_virtual();
+                if let Some(base_cs) = class_states.get(base.name(BaseNaming::Resolved)) {
                     // A base's own unsettled pure virtuals reach us through a
                     // shared subobject exactly when we inherit that base
                     // virtually. Ones it already held as shared stay shared,

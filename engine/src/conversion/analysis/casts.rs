@@ -15,7 +15,7 @@ use crate::{
     conversion::{
         api::{Api, ApiName, CastMutability, FunctionFacts, Provenance, TraitSynthesis},
         apivec::ApiVec,
-        class_graph::ClassGraph,
+        class_graph::{BaseNaming, ClassGraph},
         name_index::{Entry, Kind, NameIndex, Phase},
     },
     types::QualifiedName,
@@ -42,7 +42,7 @@ pub fn add_casts(apis: ApiVec<PodPhase>, names: &mut NameIndex) -> ApiVec<PodPha
     let mut results = ApiVec::new();
     for api in apis.into_iter() {
         if let Api::Struct { ref name, .. } = api {
-            for base in graph.castable_bases(&name.name) {
+            for base in graph.castable_bases(&name.name, BaseNaming::Reported) {
                 for mutable in cast_types() {
                     results.push(create_cast(&name.name, base, mutable, names));
                 }

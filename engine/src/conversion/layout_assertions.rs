@@ -20,7 +20,7 @@ use crate::conversion::{
     },
     api::{Api, EnumUnderlying, StructDetails, TypeKind},
     apivec::ApiVec,
-    class_graph::ClassGraph,
+    class_graph::{BaseNaming, ClassGraph},
 };
 use crate::parse_callbacks::ParseCallbackResults;
 use crate::types::QualifiedName;
@@ -292,7 +292,7 @@ fn base_placements(
             break;
         };
         let base = QualifiedName::from_type_path(typ);
-        if !graph.has_base(name, &base)
+        if !graph.has_base(name, &base, BaseNaming::Reported)
             || own_members
                 .iter()
                 .any(|member| member.name.as_deref() == Some(rust_name.as_str()))

@@ -48,7 +48,7 @@ use autocxx_parser::{
     name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, CALLBACK, ENUM_STYLE,
     SMART_POINTER,
 };
-use class_graph::ClassGraph;
+use class_graph::{BaseNaming, ClassGraph};
 pub(crate) use codegen_cpp::prelude_globals;
 pub(crate) use codegen_cpp::type_to_cpp::{
     nested_abstract_alias_names, unshadowing_alias_names, unshadowing_alias_pattern,
@@ -1040,7 +1040,7 @@ fn classes_overlapping_members(
                             .pod
                             .field_definition_deps
                             .iter()
-                            .chain(graph.bases(&name.name))
+                            .chain(graph.bases(&name.name, BaseNaming::Reported))
                             .any(|held| overlapping.contains(held)) =>
                 {
                     Some(name.name.clone())
