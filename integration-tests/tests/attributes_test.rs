@@ -2016,3 +2016,133 @@ fn test_hidden_function_defined_elsewhere_is_refused() {
         );
     }
 }
+
+const NO_UNIQUE_ADDRESS_HDR: &str = indoc! {"
+    #include <cstdint>
+    #if defined(_MSC_VER)
+    #define NU_OVERLAP [[msvc::no_unique_address]]
+    #else
+    #define NU_OVERLAP [[no_unique_address]]
+    #endif
+    struct nu_Empty {};
+    struct nu_Pod {
+        NU_OVERLAP nu_Empty e;
+        uint32_t x;
+    };
+    inline nu_Pod nu_pod() { return nu_Pod{{}, 9}; }
+    class nu_Cls {
+    public:
+        nu_Cls() : x(8) {}
+        uint32_t get() const { return x; }
+        NU_OVERLAP nu_Empty e;
+        uint32_t x;
+        ~nu_Cls() {}
+    };
+    struct nu_Head {
+        nu_Head() : i(1), c(2) {}
+        uint32_t i;
+        uint8_t c;
+    };
+    class nu_Tail {
+    public:
+        nu_Tail() : d(3) {}
+        uint8_t get() const { return d; }
+        NU_OVERLAP nu_Head h;
+        uint8_t d;
+    };
+    class nu_Outer : public nu_Tail {
+    public:
+        uint32_t inner() const { return held.get(); }
+        nu_Cls held;
+    };
+    inline uint32_t nu_cls_size() { return sizeof(nu_Cls); }
+    inline uint32_t nu_outer_size() { return sizeof(nu_Outer); }
+    inline uint32_t nu_tail_size() { return sizeof(nu_Tail); }
+    inline uint32_t nu_tail_align() { return alignof(nu_Tail); }
+"};
+
+fn no_unique_address_directives() -> proc_macro2::TokenStream {
+    directives_from_lists(
+        &[
+            "nu_Pod",
+            "nu_pod",
+            "nu_Cls",
+            "nu_Tail",
+            "nu_cls_size",
+            "nu_tail_size",
+            "nu_tail_align",
+            "nu_Outer",
+            "nu_outer_size",
+        ],
+        &[],
+        None,
+    )
+}
+
+/// A class with a `[[no_unique_address]]` member binds opaque with the size
+/// and alignment C++ gives it, an empty member taking no room and another's
+/// tail padding holding the next member; so does one holding such a class as
+/// a member or a base.
+#[test]
+fn test_no_unique_address_members_keep_the_cpp_layout() {
+    let rs = quote! {
+        let c = ffi::nu_Cls::new().within_unique_ptr();
+        assert_eq!(c.get(), 8);
+        assert_eq!(std::mem::size_of::<ffi::nu_Cls>(), ffi::nu_cls_size() as usize);
+        assert_eq!(std::mem::align_of::<ffi::nu_Cls>(), 4);
+        let t = ffi::nu_Tail::new().within_unique_ptr();
+        assert_eq!(t.get(), 3);
+        assert_eq!(std::mem::size_of::<ffi::nu_Tail>(), ffi::nu_tail_size() as usize);
+        assert_eq!(std::mem::align_of::<ffi::nu_Tail>(), ffi::nu_tail_align() as usize);
+        let o = ffi::nu_Outer::new().within_unique_ptr();
+        assert_eq!(o.inner(), 8);
+        assert_eq!(std::mem::size_of::<ffi::nu_Outer>(), ffi::nu_outer_size() as usize);
+        moveit! { let m = ffi::nu_Cls::new(); }
+        assert_eq!(m.get(), 8);
+        let p = ffi::nu_pod().within_unique_ptr();
+        assert_eq!(p.x(), 9);
+    };
+    run_test_ex(
+        "",
+        NO_UNIQUE_ADDRESS_HDR,
+        rs,
+        no_unique_address_directives(),
+        make_cpp20_adder(),
+        None,
+        None,
+    );
+}
+
+/// A class holding such classes keeps C++'s layout where nothing else names
+/// them.
+#[test]
+fn test_no_unique_address_holder_alone_keeps_the_cpp_layout() {
+    let rs = quote! {
+        let o = ffi::nu_Outer::new().within_unique_ptr();
+        assert_eq!(o.inner(), 8);
+        assert_eq!(std::mem::size_of::<ffi::nu_Outer>(), ffi::nu_outer_size() as usize);
+    };
+    run_test_ex(
+        "",
+        NO_UNIQUE_ADDRESS_HDR,
+        rs,
+        quote! { generate!("nu_Outer") generate!("nu_outer_size") },
+        make_cpp20_adder(),
+        None,
+        None,
+    );
+}
+
+/// The same member in a struct asked for as POD is refused with a note: no
+/// Rust field can sit where C++ may place it.
+#[test]
+fn test_no_unique_address_member_is_refused_in_a_pod() {
+    run_test_expect_fail_with_error_modified(
+        "",
+        NO_UNIQUE_ADDRESS_HDR,
+        quote! {},
+        quote! { generate_pod!("nu_Pod") generate!("nu_pod") },
+        make_cpp20_adder(),
+        "Type nu_Pod could not be POD because its member `e` is `[[no_unique_address]]`",
+    );
+}

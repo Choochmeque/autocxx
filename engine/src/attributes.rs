@@ -18,7 +18,7 @@ use crate::vendored_bindgen::callbacks;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use syn::parse_quote;
-use Action::{Carry, Ignore, Refuse, Wrapper};
+use Action::{Carry, Ignore, Layout, Refuse, Wrapper};
 
 /// Whether C++ lets a declaration be named.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -182,6 +182,9 @@ pub enum Action {
     /// A function carrying it is called through a C++ wrapper, which names
     /// it, rather than through its address.
     Wrapper,
+    /// A class with a member carrying it binds opaque, with C++'s size and
+    /// alignment, and is refused as POD.
+    Layout,
 }
 
 /// One row of [`POLICY`].
@@ -245,6 +248,10 @@ pub const POLICY: &[Rule] = &[
     row("malloc", Ignore, true),
     row("maybe_unused", Ignore, true),
     row("no_sanitize", Ignore, false),
+    // C++ may overlap the member with others, at an offset no Rust field can
+    // have: `[[msvc::no_unique_address]]` too, which the MSVC ABI honours
+    // where it ignores the standard spelling.
+    row("no_unique_address", Layout, false),
     row("nodebug", Ignore, false),
     // `#[must_use]` with C++'s message on the binding of a function, a
     // method, a constructor's recipe beside what the recipe says, a class or
@@ -499,6 +506,15 @@ impl AttributeFacts {
             .iter()
             .all(|attribute| leaves_the_address_alone(&attribute.name))
     }
+
+    /// Whether C++ may overlap the data member with others, which no Rust
+    /// field can be.
+    #[must_use]
+    pub fn overlaps(&self) -> bool {
+        self.attributes
+            .iter()
+            .any(|attribute| rule(&attribute.name).action == Layout)
+    }
 }
 
 /// The attributes each declaration other than a function carries in Rust, by
@@ -512,6 +528,9 @@ pub struct CarriedAttributes {
     members: HashMap<QualifiedName, HashMap<String, syn::Attribute>>,
     /// The deprecated bitfields of each class, by what their accessors read.
     bitfields: HashMap<QualifiedName, Vec<DeprecatedBitfield>>,
+    /// C++'s layout of each non-POD class with a member C++ may overlap with
+    /// others, or holding such a class, which bindgen's struct cannot have.
+    storage: HashMap<QualifiedName, callbacks::TypeLayout>,
 }
 
 impl CarriedAttributes {
@@ -568,6 +587,19 @@ impl CarriedAttributes {
     #[must_use]
     pub fn bitfields(&self, owner: &QualifiedName) -> &[DeprecatedBitfield] {
         self.bitfields.get(owner).map_or(&[], Vec::as_slice)
+    }
+
+    /// Record that the non-POD class bound as `name` has a member C++ may
+    /// overlap with others, and the layout C++ gives it.
+    pub fn add_overlapping(&mut self, name: &QualifiedName, layout: callbacks::TypeLayout) {
+        self.storage.insert(name.clone(), layout);
+    }
+
+    /// The layout of the opaque storage of the class bound as `name`, where
+    /// bindgen's struct cannot give it.
+    #[must_use]
+    pub fn storage(&self, name: &QualifiedName) -> Option<callbacks::TypeLayout> {
+        self.storage.get(name).copied()
     }
 
     /// The `#[deprecated]` of the declaration bound as `name`.

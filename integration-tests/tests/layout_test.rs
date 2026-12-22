@@ -119,9 +119,10 @@ fn test_layout_empty_class() {
     );
 }
 
-/// An empty `[[no_unique_address]]` member takes no room in C++ and a byte in
-/// the generated struct, which moves it off the offset C++ gives it while
-/// the class's size and alignment still agree. The build stops there.
+/// An empty `[[no_unique_address]]` member takes no room in C++ and would
+/// take a byte in the generated struct, which would move it off the offset
+/// C++ gives it while the class's size and alignment still agree. Asking for
+/// the class as POD is refused, naming the member.
 // The MSVC ABI ignores `[[no_unique_address]]`: the member keeps its byte.
 #[cfg(not(target_env = "msvc"))]
 #[test]
@@ -140,7 +141,7 @@ fn test_layout_no_unique_address_fails_the_build() {
         },
         &["lt_make"],
         &["lt_S"],
-        "the Rust type autocxx generated for `lt_S` puts its field for `e` at byte 4 and the C++ type puts the member at byte 0",
+        "Type lt_S could not be POD because its member `e` is `[[no_unique_address]]`",
     );
 }
 
@@ -544,8 +545,8 @@ fn test_layout_microsoft_empty_bases_are_asserted() {
 }
 
 /// An empty `[[no_unique_address]]` member may share an address with the
-/// base before it, where the generated struct gives it a byte past the base.
-/// The member's assertion stops the build.
+/// base before it, where the generated struct would give it a byte past the
+/// base. Asking for the class as POD is refused, naming the member.
 // The MSVC ABI ignores `[[no_unique_address]]`: the member keeps its byte.
 #[cfg(not(target_env = "msvc"))]
 #[test]
@@ -565,7 +566,7 @@ fn test_layout_no_unique_address_after_a_base_fails_the_build() {
         },
         &["lt_make"],
         &["lt_D", "lt_B"],
-        "the Rust type autocxx generated for `lt_D` puts its field for `e` at byte 4 and the C++ type puts the member at byte 0",
+        "Type lt_D could not be POD because its member `e` is `[[no_unique_address]]`",
     );
 }
 

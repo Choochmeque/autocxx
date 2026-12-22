@@ -534,6 +534,10 @@ impl<'a> BridgeConverter<'a> {
                 let pending_iterables =
                     iterables::settle_native(iterable_discoveries, &analyzed_apis, unsafe_policy);
                 callback_late_refusals.extend(late_refusals(&analyzed_apis));
+                // Before garbage collection, which may drop the class whose
+                // member makes one holding it overlap.
+                let overlapping =
+                    classes_overlapping_members(&analyzed_apis, parse_callback_results);
                 // We now garbage collect the ones we don't need...
                 let mut analyzed_apis = filter_apis_by_following_edges_from_allowlist(
                     analyzed_apis,
@@ -667,7 +671,8 @@ impl<'a> BridgeConverter<'a> {
                     },
                 )
                 .map_err(ConvertError::Cpp)?;
-                let carried = find_carried_attributes(&analyzed_apis, parse_callback_results);
+                let carried =
+                    find_carried_attributes(&analyzed_apis, parse_callback_results, &overlapping);
                 let rs = RsCodeGenerator::generate_rs_code(
                     analyzed_apis,
                     unsafe_policy,
@@ -776,16 +781,20 @@ pub struct RsCodegenInputs<'a> {
 
 /// What each declaration bound in `apis` other than a function, which
 /// carries its own, carries in Rust, and the `#[deprecated]` of each member
-/// and enumerator it declares.
+/// and enumerator it declares. `overlapping` is what
+/// [`classes_overlapping_members`] found.
 fn find_carried_attributes(
     apis: &ApiVec<FnPhase>,
     parse_callback_results: &ParseCallbackResults,
+    overlapping: &HashSet<QualifiedName>,
 ) -> CarriedAttributes {
     let mut carried = CarriedAttributes::default();
     for api in apis.iter() {
         let name = api.name();
         match api {
-            Api::Struct { .. } => {
+            Api::Struct {
+                details, analysis, ..
+            } => {
                 carried.add_type(name, &parse_callback_results.type_attributes(name));
                 for (member, facts) in parse_callback_results.data_member_attributes(name) {
                     carried.add_member(name, member, facts);
@@ -803,6 +812,13 @@ fn find_carried_attributes(
                             facts,
                         );
                     }
+                }
+                let non_pod = !matches!(analysis.pod.kind, api::TypeKind::Pod);
+                if let Some(layout) = details
+                    .layout
+                    .filter(|_| non_pod && overlapping.contains(name))
+                {
+                    carried.add_overlapping(name, layout);
                 }
             }
             Api::Enum { .. } => {
@@ -830,6 +846,48 @@ fn find_carried_attributes(
         }
     }
     carried
+}
+
+/// The classes in `apis` with a member C++ may overlap with others, and those
+/// holding one of them by value or as a base: bindgen's struct for each is
+/// laid out as if nothing overlapped.
+fn classes_overlapping_members(
+    apis: &ApiVec<FnPhase>,
+    parse_callback_results: &ParseCallbackResults,
+) -> HashSet<QualifiedName> {
+    let mut overlapping: HashSet<QualifiedName> = apis
+        .iter()
+        .map(Api::name)
+        .filter(|name| {
+            parse_callback_results
+                .data_member_attributes(name)
+                .any(|(_, facts)| facts.overlaps())
+        })
+        .cloned()
+        .collect();
+    loop {
+        let holders: Vec<QualifiedName> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::Struct { name, analysis, .. }
+                    if !overlapping.contains(&name.name)
+                        && analysis
+                            .pod
+                            .field_definition_deps
+                            .iter()
+                            .chain(&analysis.pod.bases)
+                            .any(|held| overlapping.contains(held)) =>
+                {
+                    Some(name.name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if holders.is_empty() {
+            return overlapping;
+        }
+        overlapping.extend(holders);
+    }
 }
 
 /// The C++ name of each item in `apis` which C++ resolves from the global

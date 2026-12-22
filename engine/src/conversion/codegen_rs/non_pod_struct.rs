@@ -12,6 +12,8 @@ use crate::types::{make_ident, Namespace, QualifiedName};
 
 use super::find_output_mod_root;
 use crate::conversion::inner_type_traits::inner_type_trait_named;
+use crate::vendored_bindgen::callbacks::TypeLayout;
+use proc_macro2::Literal;
 use quote::quote;
 
 /// Make an opaque wrapper around a bindgen type.
@@ -93,10 +95,15 @@ use quote::quote;
 // have overlapping references and thus can't have aliasing UB. We can't
 // do that because we want C++ types to be representable on the Rust stack,
 // and thus we need to tell Rust their real size and alignment.
+///
+/// `storage` is C++'s layout where bindgen's struct cannot have it: a class
+/// with a `[[no_unique_address]]` member, which C++ may place over others.
+/// The contents are then bytes of that size, aligned as C++ aligns the class.
 pub(super) fn generate_opaque_type(
     name: &QualifiedName,
     bindgen_generics: &Generics,
     doc_attrs: &[Attribute],
+    storage: Option<TypeLayout>,
 ) -> Item {
     let segs = find_output_mod_root(name.get_namespace()).chain(name.get_bindgen_path_idents());
     let final_name = name.get_final_ident().0;
@@ -134,11 +141,26 @@ pub(super) fn generate_opaque_type(
         quote! { < #(#arguments),* > }
     };
     let declaration = quote! { #params #where_clause };
+    let bindgen_type = quote! { #(#segs)::* #arguments };
+    let (repr, contents, bindgen_marker) = match storage {
+        None => (quote! { transparent }, bindgen_type, quote! {}),
+        Some(layout) => {
+            let size = Literal::usize_unsuffixed(layout.size);
+            let align = Literal::usize_unsuffixed(layout.align);
+            (
+                quote! { C, align(#align) },
+                quote! { [u8; #size] },
+                // Keeps bindgen's parameters used.
+                quote! { _bindgen: ::core::marker::PhantomData<#bindgen_type>, },
+            )
+        }
+    };
     Item::Struct(parse_quote! {
-        #[repr(transparent)]
+        #[repr(#repr)]
         #(#doc_attrs)*
         pub struct #final_name #declaration {
-            _hidden_contents: ::core::cell::UnsafeCell<::core::mem::MaybeUninit<#(#segs)::* #arguments>>,
+            _hidden_contents: ::core::cell::UnsafeCell<::core::mem::MaybeUninit<#contents>>,
+            #bindgen_marker
             // Zero-sized, so `repr(transparent)` still applies to the field
             // above; its only job is to make this type !Unpin. See note (2).
             _pinned: ::core::marker::PhantomData<::core::marker::PhantomPinned>,
@@ -296,7 +318,7 @@ mod tests {
 
     fn wrapper(item: ItemStruct, ns: &Namespace) -> String {
         let name = QualifiedName::new(ns, make_ident("Thing"));
-        let wrapper = generate_opaque_type(&name, &generics_of(item), &[]);
+        let wrapper = generate_opaque_type(&name, &generics_of(item), &[], None);
         quote! { #wrapper }.to_string()
     }
 

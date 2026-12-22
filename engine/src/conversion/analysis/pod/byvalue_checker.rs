@@ -98,6 +98,8 @@ pub struct ByValueChecker {
     /// to a plain `u32`. The report reads the member's type through its
     /// aliases, so it is what says the qualifier is there.
     volatile_members: HashSet<QualifiedName>,
+    /// A member C++ may overlap with others, of each class which has one.
+    overlapping_members: HashMap<QualifiedName, String>,
     /// Structs bindgen wrote generic. A field or base holding a specialization
     /// names the template alone, whose type parameters nothing here binds.
     class_templates: HashSet<QualifiedName>,
@@ -130,6 +132,7 @@ impl ByValueChecker {
             has_bases: HashSet::new(),
             volatile_bitfields: HashSet::new(),
             volatile_members: HashSet::new(),
+            overlapping_members: HashMap::new(),
             class_templates: HashSet::new(),
             alignments: HashMap::new(),
             member_fields: HashMap::new(),
@@ -202,6 +205,16 @@ impl ByValueChecker {
         };
         byvalue_checker.volatile_bitfields = with_volatile_member(true);
         byvalue_checker.volatile_members = with_volatile_member(false);
+        byvalue_checker.overlapping_members = apis
+            .iter()
+            .map(Api::name)
+            .filter_map(|name| {
+                let (member, _) = parse_callback_results
+                    .data_member_attributes(name)
+                    .find(|(_, facts)| facts.overlaps())?;
+                Some((name.clone(), member.to_owned()))
+            })
+            .collect();
         for blocklisted in config.get_blocklist() {
             let tn = QualifiedName::new_from_cpp_name(blocklisted);
             let safety = PodState::UnsafeToBePod(format!("type {tn} is on the blocklist"));
@@ -420,6 +433,12 @@ impl ByValueChecker {
             // A member whose `volatile` the walk below may not find on the
             // field: see `volatile_members`.
             volatile_member_problem(&tyname)
+        } else if let Some(member) = self.overlapping_members.get(&tyname) {
+            PodState::UnsafeToBePod(format!(
+                "Type {shown} could not be POD because its member `{member}` is \
+                 `[[no_unique_address]]`: C++ may place it over other members, where no \
+                 Rust field can be. Without the POD request it binds as a non-POD type."
+            ))
         } else {
             PodState::SafeToBePod
         };
