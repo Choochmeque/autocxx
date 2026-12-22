@@ -1859,6 +1859,27 @@ impl ParseCallbackResults {
         self.internal_types.contains(name)
     }
 
+    /// The anonymous namespaces enclosing the type bindgen generated as
+    /// `name`, outermost first, each as the number of named namespaces of
+    /// `name`'s namespace around it. None for a type bindgen did not report.
+    #[must_use]
+    pub(crate) fn anonymous_namespaces_enclosing(&self, name: &QualifiedName) -> Vec<usize> {
+        let results = &self.results;
+        let Some(mods) = self.type_id(name).and_then(|id| results.enclosing_mods(id)) else {
+            return Vec::new();
+        };
+        let mut named = 0;
+        let mut anonymous = Vec::new();
+        for module in mods {
+            if results.anonymous_mods.contains(&module) {
+                anonymous.push(named);
+            } else {
+                named += 1;
+            }
+        }
+        anonymous
+    }
+
     /// Whether a header declares a type `name`, by the name the enclosing
     /// scope gives it, in an anonymous namespace, whether or not bindgen
     /// generated it, and C++ finds it by that name: a named scope's own type
@@ -3737,6 +3758,52 @@ mod tests {
         assert!(!results.declares_type_in_anonymous_namespace(&token));
         assert!(results.has_internal_linkage(&only));
         assert!(results.declares_type_in_anonymous_namespace(&only));
+    }
+
+    /// Each anonymous namespace around a type is placed by the named
+    /// namespaces outside it.
+    #[test]
+    fn anonymous_namespaces_enclosing_a_type_are_placed_among_the_named_ones() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let reporter = Reporter(AutocxxParseCallbacks::new(None, results.clone()));
+        let root = DiscoveredItemId::new(0);
+        reporter.0.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        let global = reporter.module(10, "_bindgen_mod_id_10", 0, true);
+        let n = reporter.module(11, "n", 0, false);
+        let in_n = reporter.module(12, "_bindgen_mod_id_12", 11, true);
+        let twice = reporter.module(13, "_bindgen_mod_id_13", 12, true);
+        let m = reporter.module(14, "m", 12, false);
+        reporter.class(1, "Plain", n, ClassKey::Struct);
+        reporter.class(2, "G", global, ClassKey::Struct);
+        reporter.class(3, "A", in_n, ClassKey::Struct);
+        reporter.class(4, "B", twice, ClassKey::Struct);
+        reporter.class(5, "C", m, ClassKey::Struct);
+        drop(reporter);
+        let results = Rc::try_unwrap(results)
+            .expect("the callbacks are dropped")
+            .into_inner()
+            .index(true);
+        for (name, expected) in [
+            ("n::Plain", vec![]),
+            ("G", vec![0]),
+            ("n::A", vec![1]),
+            ("n::B", vec![1, 1]),
+            ("n::m::C", vec![1]),
+            ("n::Unreported", vec![]),
+        ] {
+            assert_eq!(
+                results.anonymous_namespaces_enclosing(&QualifiedName::new_from_cpp_name(name)),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     /// Only an operator whose two parameters are both the enum replaces its

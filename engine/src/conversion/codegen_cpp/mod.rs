@@ -634,6 +634,7 @@ impl<'a> CppCodeGenerator<'a> {
                 inputs.shadowed_classes,
             )
             .with_namespace_spellings(inputs.namespace_spellings.clone())
+            .with_anonymous_namespaces(inputs.shadowed_in_anonymous_namespaces)
             .with_discarded_names(inputs.parsed_cpp_names),
             config,
             cpp_codegen_options,
@@ -700,22 +701,39 @@ impl<'a> CppCodeGenerator<'a> {
             .map(|(name, alias)| {
                 // Name the target from the global namespace, so that the
                 // typedef can't pick up a different type of the same name
-                // nested inside the namespace we're about to reopen.
-                let typedef = format!(
-                    "typedef {} {} {};",
-                    alias.tag,
-                    alias.original.cpp(Legacy::Qualified),
-                    alias.alias
-                );
+                // nested inside the namespace we're about to reopen. Inside
+                // the anonymous namespace declaring it, the unqualified name
+                // finds that scope's own type first.
+                let target = if alias.anonymous_namespaces.is_empty() {
+                    alias.original.cpp(Legacy::Qualified)
+                } else {
+                    alias.original.in_its_namespace()
+                };
+                let typedef = format!("typedef {} {target} {};", alias.tag, alias.alias);
                 // Emit the typedef in the type's own namespace, so that only
-                // the final segment of its C++ name changes. Wrap innermost
-                // segment first, or a::b would come out as
-                // `namespace b { namespace a { ... } }`.
+                // the final segment of its C++ name changes.
                 let ns = self.original_name_map.namespace(name.get_namespace());
-                ns.rsplit("::")
-                    .filter(|s| !s.is_empty())
-                    .fold(typedef, |inner, segment| {
-                        format!("namespace {segment} {{ {inner} }}")
+                // Each scope opened, outermost first: `None` for an
+                // anonymous namespace.
+                let mut scopes: Vec<Option<&str>> = Vec::new();
+                let named = ns.split("::").filter(|s| !s.is_empty());
+                for (outside, segment) in named.map(Some).chain(std::iter::once(None)).enumerate() {
+                    let anonymous = alias
+                        .anonymous_namespaces
+                        .iter()
+                        .filter(|at| **at == outside)
+                        .count();
+                    scopes.extend(std::iter::repeat_n(None, anonymous));
+                    scopes.extend(segment.map(Some));
+                }
+                // Wrap innermost scope first, or a::b would come out as
+                // `namespace b { namespace a { ... } }`.
+                scopes
+                    .into_iter()
+                    .rev()
+                    .fold(typedef, |inner, segment| match segment {
+                        Some(segment) => format!("namespace {segment} {{ {inner} }}"),
+                        None => format!("namespace {{ {inner} }}"),
                     })
             })
             .join("\n");

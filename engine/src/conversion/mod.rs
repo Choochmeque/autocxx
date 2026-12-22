@@ -394,9 +394,20 @@ impl<'a> BridgeConverter<'a> {
                     })
                     .cloned()
                     .collect();
+                let shadowed_in_anonymous_namespaces = shadowed_types
+                    .keys()
+                    .map(|name| {
+                        (
+                            name.clone(),
+                            parse_callback_results.anonymous_namespaces_enclosing(name),
+                        )
+                    })
+                    .filter(|(_, anonymous)| !anonymous.is_empty())
+                    .collect();
                 let parse_observations = ParseObservations {
                     shadowed_types,
                     shadowed_classes,
+                    shadowed_in_anonymous_namespaces,
                     names_duplicated_by_bindgen,
                     namespace_spellings: parse_callback_results.namespace_spellings(),
                     newtype_enums,
@@ -730,6 +741,8 @@ impl<'a> BridgeConverter<'a> {
                     &CppCodegenInputs {
                         shadowed_types: &parse_observations.shadowed_types,
                         shadowed_classes: &parse_observations.shadowed_classes,
+                        shadowed_in_anonymous_namespaces: &parse_observations
+                            .shadowed_in_anonymous_namespaces,
                         wchar_t_size: self.wchar_t_size,
                         parse_cplusplus: self.parse_cplusplus,
                         layout_rules: self.layout_rules,
@@ -791,6 +804,10 @@ pub struct ParseObservations {
     /// Those of [`Self::shadowed_types`] which C++ defined with the class-key
     /// `class`, which the elaborated type specifier naming one has to repeat.
     pub(crate) shadowed_classes: HashSet<QualifiedName>,
+    /// The anonymous namespaces enclosing those of [`Self::shadowed_types`]
+    /// an anonymous namespace declares, per
+    /// [`ParseCallbackResults::anonymous_namespaces_enclosing`].
+    pub(crate) shadowed_in_anonymous_namespaces: HashMap<QualifiedName, Vec<usize>>,
     /// The names bindgen defined more than once, per
     /// [`find_names_duplicated_by_bindgen`].
     pub(crate) names_duplicated_by_bindgen: HashSet<QualifiedName>,
@@ -815,6 +832,8 @@ pub struct CppCodegenInputs<'a> {
     pub(crate) shadowed_types: &'a HashMap<QualifiedName, String>,
     /// See [`ParseObservations::shadowed_classes`].
     pub(crate) shadowed_classes: &'a HashSet<QualifiedName>,
+    /// See [`ParseObservations::shadowed_in_anonymous_namespaces`].
+    pub(crate) shadowed_in_anonymous_namespaces: &'a HashMap<QualifiedName, Vec<usize>>,
     /// The width of `wchar_t` the bindings were generated for.
     pub(crate) wchar_t_size: u32,
     /// `__cplusplus` as clang had it while parsing. See [`crate::cpp_standard`].
