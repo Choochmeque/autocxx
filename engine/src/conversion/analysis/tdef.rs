@@ -321,6 +321,7 @@ fn get_replacement_typedef(
         )),
         Ok(mut final_type) => {
             let target_unwritten_volatile = final_type.volatile_lost_to_an_alias();
+            let target_is_const = final_type.is_const();
             converted_type.ty = Box::new(final_type.ty.clone());
             extra_apis.append(&mut final_type.extra_apis);
             Ok(Api::Typedef {
@@ -330,7 +331,7 @@ fn get_replacement_typedef(
                 analysis: TypedefAnalysis {
                     kind: TypedefKind::Type(Box::new(converted_type.into())),
                     target_kind: final_type.kind,
-                    target_is_const: final_type.is_const,
+                    target_is_const,
                     target_is_std_array: final_type.is_std_array,
                     target_unwritten_volatile,
                     deps: final_type.types_encountered,

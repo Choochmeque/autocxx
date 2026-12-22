@@ -7867,8 +7867,8 @@ impl<'a> FnAnalyzer<'a> {
                     self.type_converter.is_canonical_specialization(name)
                 });
                 let exposes_raw_pointer = annotated_type.exposes_raw_pointer_to_cpp();
-                let has_buried_volatile =
-                    annotated_type.unwritten_volatile == type_converter::UnwrittenVolatile::Deeper;
+                let has_buried_volatile = annotated_type.unwritten_volatile()
+                    == type_converter::UnwrittenVolatile::Deeper;
                 // A subclass's reference to a smart pointer the method takes by
                 // rvalue reference is not the pointer the type converter made
                 // of the `&&`.
@@ -8578,10 +8578,10 @@ impl<'a> FnAnalyzer<'a> {
     /// rule, any but a function pointer's pointer to a `volatile` class or
     /// enum.
     fn closure_loses_volatile(annotated: &Annotated<Box<Type>>, function_pointer: bool) -> bool {
-        if annotated.unwritten_volatile != type_converter::UnwrittenVolatile::Nowhere {
+        if annotated.unwritten_volatile() != type_converter::UnwrittenVolatile::Nowhere {
             return true;
         }
-        if !annotated.has_volatile_pointee {
+        if !annotated.has_volatile_pointee() {
             return false;
         }
         let carried = function_pointer
@@ -8949,7 +8949,7 @@ impl<'a> FnAnalyzer<'a> {
         // ordinary pointer or reference and lose the qualifier with no trace.
         // The type converter recorded this, since it is the last place the
         // marker exists.
-        if annotated_type.has_volatile_pointee {
+        if annotated_type.has_volatile_pointee() {
             if let Some(policy) = Self::volatile_pointee_policy(ty, false) {
                 // An rvalue reference is turned down rather than handled.
                 // Conversion has already made it the same pointer a `T&`
@@ -9065,7 +9065,7 @@ impl<'a> FnAnalyzer<'a> {
                 if is_move_constructor {
                     TypeConversionPolicy::pointer(
                         pointer,
-                        if annotated_type.has_volatile_pointee {
+                        if annotated_type.has_volatile_pointee() {
                             PointerCppConversion::FromPtrToVolatileMove
                         } else {
                             PointerCppConversion::FromPtrToMove
@@ -9259,15 +9259,16 @@ impl<'a> FnAnalyzer<'a> {
                 // type converter says so, for the same reason as the one
                 // above: conversion peels the marker and no Rust pointer type
                 // carries it on.
-                let pointee_was_volatile = annotated_type.has_volatile_pointee;
+                let pointee_was_volatile = annotated_type.has_volatile_pointee();
                 // One deeper than that has no wrapper to cast it away, and
                 // C++ will not drop the qualifier by itself.
-                if annotated_type.unwritten_volatile == type_converter::UnwrittenVolatile::Deeper {
+                if annotated_type.unwritten_volatile() == type_converter::UnwrittenVolatile::Deeper
+                {
                     return Err(ConvertErrorFromCpp::BuriedVolatile);
                 }
                 let pointee_was_volatile_rvalue_reference =
                     pointee_was_volatile && returns_rvalue_reference;
-                let was_const = annotated_type.is_const;
+                let was_const = annotated_type.is_const();
                 let declared_cpp = TypeConverter::declared_cpp_type(&annotated_type);
                 let declared = signature_check::declared_type(&annotated_type, |name| {
                     self.type_converter.is_canonical_specialization(name)

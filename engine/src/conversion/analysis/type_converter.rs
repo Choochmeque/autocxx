@@ -63,6 +63,7 @@ use syn::{
     GenericArgument, PathArguments, PathSegment, Type, TypePath, TypePtr,
 };
 
+use super::cv_type::{CvType, Level};
 use super::tdef::TypedefAnalysis;
 
 /// Certain kinds of type may require special handling by callers.
@@ -137,23 +138,14 @@ pub struct Annotated<T> {
     pub(crate) types_encountered: HashSet<QualifiedName>,
     pub(crate) extra_apis: ApiVec<NullPhase>,
     pub(crate) kind: TypeKind,
-    /// Whether C++ qualified this type `const` in its own right - `const int
-    /// m`, `T* const p`, `const int f()`. Kept beside the type because Rust
-    /// has no way to spell it: `ty` is what the qualifier was applied to.
-    /// Constness of a *pointee* is not this; that is in `ty` already, as
-    /// `*const T`.
-    pub(crate) is_const: bool,
-    /// Whether C++ qualified what this points or refers to `volatile` -
-    /// `volatile T*`, `volatile T&`. Kept beside the type for the same reason
-    /// `is_const` is, and more so: `*const T` carries a pointee's constness,
-    /// and there is no Rust pointer type which carries the other qualifier, so
-    /// conversion is where the fact would otherwise be lost for good.
-    pub(crate) has_volatile_pointee: bool,
-    /// Any `volatile` C++ wrote inside this type which `has_volatile_pointee`
-    /// does not report.
-    pub(crate) unwritten_volatile: UnwrittenVolatile,
+    /// The `const` and `volatile` C++ wrote at each level of this type. Kept
+    /// beside the type because Rust has no way to spell either on a value, and
+    /// none at all for `volatile`: conversion is where they would otherwise be
+    /// lost for good. Read through [`Self::is_const`],
+    /// [`Self::has_volatile_pointee`] and [`Self::unwritten_volatile`].
+    pub(crate) cv: CvType,
     /// Whether this type is the array a C++ `std::array<T, N>` was lowered to.
-    /// Kept beside the type for the reason [`Self::is_const`] is: `ty` is the
+    /// Kept beside the type for the reason [`Self::cv`] is: `ty` is the
     /// bare `[T; N]`, and bindgen writes the C array `T[N]` as that too, so the
     /// type no longer says which of the two C++ wrote. What reads it is
     /// [`TypeConverter::convert_lvalue_reference`], a reference being where the
@@ -179,28 +171,43 @@ impl<T> Annotated<T> {
             types_encountered,
             extra_apis,
             kind,
-            is_const: false,
-            has_volatile_pointee: false,
-            unwritten_volatile: UnwrittenVolatile::Nowhere,
+            cv: CvType::value(),
             is_std_array: false,
         }
     }
 
-    /// Records that C++ qualified this type's pointee `volatile`. See
+    /// Whether C++ qualified this type `const` in its own right - `const int
+    /// m`, `T* const p`, `const int f()`; for an lvalue reference, whether its
+    /// referent is. Constness of a pointer's *pointee* is not this; that is in
+    /// `ty` already, as `*const T`.
+    pub(crate) fn is_const(&self) -> bool {
+        self.cv.is_const()
+    }
+
+    /// Whether C++ qualified what this points or refers to `volatile` -
+    /// `volatile T*`, `volatile T&`. There is no Rust pointer type which
+    /// carries the qualifier.
+    pub(crate) fn has_volatile_pointee(&self) -> bool {
+        self.cv.has_volatile_pointee()
+    }
+
+    /// Any `volatile` C++ wrote inside this type which
+    /// [`Self::has_volatile_pointee`] does not report.
+    pub(crate) fn unwritten_volatile(&self) -> UnwrittenVolatile {
+        self.cv.unwritten_volatile()
+    }
+
+    /// Records whether C++ qualified this type's pointee `volatile`. See
     /// [`Self::has_volatile_pointee`].
-    const fn marked_volatile_pointee_if(mut self, has_volatile_pointee: bool) -> Self {
-        self.has_volatile_pointee = has_volatile_pointee;
+    fn marked_volatile_pointee_if(mut self, has_volatile_pointee: bool) -> Self {
+        self.cv = self.cv.with_volatile_pointee(has_volatile_pointee);
         self
     }
 
     /// Every `volatile` this type points at which its converted form does not
     /// show, for a typedef to remember on behalf of its uses.
-    pub(crate) const fn volatile_lost_to_an_alias(&self) -> UnwrittenVolatile {
-        if self.has_volatile_pointee {
-            UnwrittenVolatile::Pointee
-        } else {
-            self.unwritten_volatile
-        }
+    pub(crate) fn volatile_lost_to_an_alias(&self) -> UnwrittenVolatile {
+        self.cv.volatile_lost_to_an_alias()
     }
 
     /// Puts back the `volatile` a typedef remembered for this, its target:
@@ -211,23 +218,27 @@ impl<T> Annotated<T> {
     /// never in place of it. That conversion sees through aliases the
     /// typedef's own analysis could not, so the two may each know of a
     /// `volatile` the other does not.
-    const fn with_volatile_lost_to_an_alias(mut self, lost: UnwrittenVolatile) -> Self {
-        match lost {
-            UnwrittenVolatile::Nowhere => {}
-            UnwrittenVolatile::Pointee => self.has_volatile_pointee = true,
-            UnwrittenVolatile::Deeper => self.unwritten_volatile = UnwrittenVolatile::Deeper,
-        }
+    fn with_volatile_lost_to_an_alias(mut self, lost: UnwrittenVolatile) -> Self {
+        self.cv = self.cv.with_volatile_lost_to_an_alias(lost);
         self
     }
 
     /// Records that C++ qualified this `const`. See [`Self::is_const`].
-    const fn marked_const(mut self) -> Self {
-        self.is_const = true;
+    fn marked_const(mut self) -> Self {
+        self.cv = self.cv.marked_const();
+        self
+    }
+
+    /// Records that C++ qualified this `volatile` in its own right. Nothing
+    /// reads it at this level: a by-value `volatile` is spent, and every
+    /// position where it is not asks bindgen's marker.
+    fn marked_volatile(mut self) -> Self {
+        self.cv = self.cv.marked_volatile();
         self
     }
 
     /// [`Self::marked_const`], for a constness which is only sometimes there.
-    const fn marked_const_if(self, is_const: bool) -> Self {
+    fn marked_const_if(self, is_const: bool) -> Self {
         if is_const {
             self.marked_const()
         } else {
@@ -252,7 +263,7 @@ impl<T> Annotated<T> {
     }
 
     /// Applies what a typedef's target carried for it. See [`TargetFacts`].
-    const fn marked_from(self, facts: TargetFacts) -> Self {
+    fn marked_from(self, facts: TargetFacts) -> Self {
         self.marked_const_if(facts.is_const)
             .marked_std_array_if(facts.is_std_array)
     }
@@ -263,12 +274,10 @@ impl<T> Annotated<T> {
             types_encountered: self.types_encountered,
             extra_apis: self.extra_apis,
             kind: self.kind,
-            is_const: self.is_const,
             // Carried over, because the one use of this which does not merely
-            // re-box - the lvalue reference below - overwrites it with the
-            // answer for the type it built.
-            has_volatile_pointee: self.has_volatile_pointee,
-            unwritten_volatile: self.unwritten_volatile,
+            // re-box - the lvalue reference below - replaces it with the
+            // reference's own.
+            cv: self.cv,
             is_std_array: self.is_std_array,
         }
     }
@@ -308,7 +317,7 @@ impl Annotated<Box<Type>> {
             (TypeKind::RValueReference, Type::Ptr(ptr)) => Some(ptr.elem.as_ref()),
             _ => None,
         };
-        self.has_volatile_pointee || matches!(referent, Some(Type::Ptr(_)))
+        self.has_volatile_pointee() || matches!(referent, Some(Type::Ptr(_)))
     }
 }
 
@@ -1005,7 +1014,7 @@ impl<'a> TypeConverter<'a> {
             // `read_volatile`/`write_volatile`, since Rust has no volatile
             // pointer type for the marker to become. That work slots in at
             // `convert_ptr`.
-            self.convert_type(ty.clone(), ns, ctx)
+            Ok(self.convert_type(ty.clone(), ns, ctx)?.marked_volatile())
         } else if let Some(ty) = unwrap_has_opaque(&typ) {
             // bindgen could not name the C++ type here, so it substituted a
             // blob of bytes of the right size and alignment. As field data
@@ -1205,6 +1214,7 @@ impl<'a> TypeConverter<'a> {
                 // accepts. See google/autocxx#1363.
                 if is_rvalue_reference {
                     annotated.kind = TypeKind::RValueReference;
+                    annotated.cv.set_level(Level::RvalueReference);
                 }
                 return Ok(ResolvedTypedef::Converted(Box::new(
                     annotated.marked_const_if(target.is_const),
@@ -1325,7 +1335,8 @@ impl<'a> TypeConverter<'a> {
             return Err(ConvertErrorFromCpp::MutableReferenceToRustStr);
         }
         Self::check_array_referent(&referent, ctx)?;
-        let unwritten_volatile = Self::bury_volatile(&referent, mutable, ctx)?;
+        Self::bury_volatile(&referent, mutable, ctx)?;
+        let referent_cv = referent.cv.clone();
         let mut outer = referent.map(|referent| {
             if mutable {
                 Type::Path(parse_quote! {
@@ -1342,8 +1353,7 @@ impl<'a> TypeConverter<'a> {
         } else {
             TypeKind::Reference
         };
-        outer.has_volatile_pointee = false;
-        outer.unwritten_volatile = unwritten_volatile;
+        outer.cv = CvType::indirection(Level::LvalueReference, referent_cv, false);
         // A reference to a `std::array` is not itself one.
         outer.is_std_array = false;
         Ok(outer)
@@ -1380,12 +1390,15 @@ impl<'a> TypeConverter<'a> {
         // `check_array_referent`.
         Self::check_array_referent(&innerty, ctx)?;
         r.elem = innerty.ty;
-        Ok(Annotated::new(
+        let mut annotated = Annotated::new(
             Type::Reference(r),
             innerty.types_encountered,
             innerty.extra_apis,
             TypeKind::Reference,
-        ))
+        );
+        // Converted already, so no marker is left to say what qualified it.
+        annotated.cv = CvType::indirection(Level::LvalueReference, CvType::value(), false);
+        Ok(annotated)
     }
 
     /// The array arm of [`Self::convert_type`]. Not inlined, for the reason
@@ -1407,15 +1420,15 @@ impl<'a> TypeConverter<'a> {
         // array rather than a marker. So the fact has to come up from
         // the element here, or a multidimensional const array looks
         // assignable.
-        let is_const = innerty.is_const;
         arr.elem = Box::new(innerty.ty);
-        Ok(Annotated::new(
+        let mut annotated = Annotated::new(
             Type::Array(arr),
             innerty.types_encountered,
             innerty.extra_apis,
             TypeKind::Regular,
-        )
-        .marked_const_if(is_const))
+        );
+        annotated.cv = CvType::array(innerty.cv);
+        Ok(annotated)
     }
 
     /// The `T&` case of [`Self::convert_type_path`].
@@ -1541,7 +1554,7 @@ impl<'a> TypeConverter<'a> {
         let pointee_is_volatile = is_volatile_qualified(&ptr.elem);
         let innerty = self.convert_boxed_type(ptr.elem.clone(), ns, &ctx.behind_reference())?;
         Self::ensure_rvalue_referent_is_valid(&innerty.ty, ctx)?;
-        let unwritten_volatile = Self::bury_volatile(&innerty, ptr_is_mut(&ptr.mutability), ctx)?;
+        Self::bury_volatile(&innerty, ptr_is_mut(&ptr.mutability), ctx)?;
         let mut ptr = ptr.clone();
         ptr.elem = innerty.ty;
         let mut annotated = Annotated::new(
@@ -1549,9 +1562,8 @@ impl<'a> TypeConverter<'a> {
             innerty.types_encountered,
             innerty.extra_apis,
             TypeKind::RValueReference,
-        )
-        .marked_volatile_pointee_if(pointee_is_volatile);
-        annotated.unwritten_volatile = unwritten_volatile;
+        );
+        annotated.cv = CvType::indirection(Level::RvalueReference, innerty.cv, pointee_is_volatile);
         Ok(annotated)
     }
 
@@ -1781,8 +1793,8 @@ impl<'a> TypeConverter<'a> {
     /// conversion knows beside it. `None` where that no longer says: a
     /// `volatile` Rust has no spelling for, or a subclass holder.
     pub(crate) fn declared_cpp_type(annotated: &Annotated<Box<Type>>) -> Option<DeclaredCppType> {
-        if annotated.has_volatile_pointee
-            || annotated.unwritten_volatile != UnwrittenVolatile::Nowhere
+        if annotated.has_volatile_pointee()
+            || annotated.unwritten_volatile() != UnwrittenVolatile::Nowhere
         {
             return None;
         }
@@ -2474,16 +2486,15 @@ impl<'a> TypeConverter<'a> {
         let pointee_is_volatile = is_volatile_qualified(&ptr.elem);
         let mutable = ptr_is_mut(&ptr.mutability);
         let innerty = self.convert_boxed_type(ptr.elem, ns, &ctx.behind_reference())?;
-        let unwritten_volatile = Self::bury_volatile(&innerty, mutable, ctx)?;
+        Self::bury_volatile(&innerty, mutable, ctx)?;
         ptr.elem = innerty.ty;
         let mut annotated = Annotated::new(
             Type::Ptr(ptr),
             innerty.types_encountered,
             innerty.extra_apis,
             TypeKind::Pointer,
-        )
-        .marked_volatile_pointee_if(pointee_is_volatile);
-        annotated.unwritten_volatile = unwritten_volatile;
+        );
+        annotated.cv = CvType::indirection(Level::Pointer, innerty.cv, pointee_is_volatile);
         Ok(annotated)
     }
 
@@ -2533,9 +2544,8 @@ impl<'a> TypeConverter<'a> {
         Ok(())
     }
 
-    /// Whether the pointer or reference being built over `pointee` has a
-    /// `volatile` somewhere beneath its own pointee, and whether C++ will
-    /// still take it.
+    /// Refuses a pointer or reference being built over `pointee` which has a
+    /// `volatile` somewhere beneath its own pointee that C++ will not take.
     ///
     /// The bridge cannot spell `volatile`, so the wrapper is declared without
     /// it and C++ has to convert what it is handed to what the function
@@ -2552,12 +2562,11 @@ impl<'a> TypeConverter<'a> {
         pointee: &Annotated<T>,
         mutable: bool,
         ctx: &TypeConversionContext,
-    ) -> Result<UnwrittenVolatile, ConvertErrorFromCpp> {
+    ) -> Result<(), ConvertErrorFromCpp> {
         if pointee.volatile_lost_to_an_alias() == UnwrittenVolatile::Nowhere {
-            return Ok(UnwrittenVolatile::Nowhere);
+            return Ok(());
         }
-        Self::ensure_buried_volatile_converts(mutable, ctx)?;
-        Ok(UnwrittenVolatile::Deeper)
+        Self::ensure_buried_volatile_converts(mutable, ctx)
     }
 
     const fn ensure_buried_volatile_converts(
@@ -4306,8 +4315,154 @@ fn is_pair(definition: &Type) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::enclosing_scopes;
+    use super::{enclosing_scopes, Annotated, TypeConversionContext, TypeConverter};
+    use crate::conversion::analysis::cv_type::{CvType, Level};
+    use crate::conversion::analysis::type_converter::UnwrittenVolatile;
+    use crate::conversion::api::NullPhase;
+    use crate::conversion::apivec::ApiVec;
+    use crate::conversion::concrete_probe::ConcreteNames;
+    use crate::conversion::name_index::NameIndex;
+    use crate::conversion::ConvertErrorFromCpp;
+    use crate::parse_callbacks::UnindexedParseCallbackResults;
     use crate::types::{Namespace, QualifiedName};
+    use autocxx_parser::IncludeCppConfig;
+    use syn::{parse_quote, Type};
+
+    /// `ty`, as bindgen writes it, converted where a parameter's type is.
+    fn try_converted(ty: Type) -> Result<Annotated<Type>, ConvertErrorFromCpp> {
+        let config = IncludeCppConfig::default();
+        let apis: ApiVec<NullPhase> = ApiVec::new();
+        let results = UnindexedParseCallbackResults::default().index(true);
+        let concrete_names = ConcreteNames::default();
+        let names = NameIndex::default();
+        let mut converter = TypeConverter::new(&config, &apis, &results, &concrete_names, &names);
+        converter.convert_type(ty, &Namespace::new(), &TypeConversionContext::OuterType)
+    }
+
+    fn converted(ty: Type) -> Annotated<Type> {
+        try_converted(ty).expect("the type converts")
+    }
+
+    /// The tree for a pointer or reference to `inner`.
+    fn indirect(level: Level, inner: CvType, pointee_is_volatile: bool) -> CvType {
+        CvType::indirection(level, inner, pointee_is_volatile)
+    }
+
+    #[test]
+    fn a_qualified_value_is_its_own_level() {
+        let ty: Type = parse_quote! { __bindgen_marker_Const<__bindgen_marker_Volatile<u32>> };
+        let annotated = converted(ty);
+        assert_eq!(
+            annotated.cv,
+            CvType::value().marked_volatile().marked_const()
+        );
+        assert!(annotated.is_const());
+        assert!(!annotated.has_volatile_pointee());
+        assert_eq!(annotated.unwritten_volatile(), UnwrittenVolatile::Nowhere);
+    }
+
+    #[test]
+    fn a_pointer_carries_its_pointee_level() {
+        let ty: Type =
+            parse_quote! { *const __bindgen_marker_Const<__bindgen_marker_Volatile<u32>> };
+        let annotated = converted(ty);
+        let pointee = CvType::value().marked_volatile().marked_const();
+        assert_eq!(annotated.cv, indirect(Level::Pointer, pointee, true));
+        assert!(!annotated.is_const());
+        assert!(annotated.has_volatile_pointee());
+        assert_eq!(annotated.unwritten_volatile(), UnwrittenVolatile::Nowhere);
+    }
+
+    #[test]
+    fn a_const_pointer_is_const_at_its_own_level() {
+        let ty: Type = parse_quote! { __bindgen_marker_Const<*mut u32> };
+        let annotated = converted(ty);
+        assert_eq!(
+            annotated.cv,
+            indirect(Level::Pointer, CvType::value(), false).marked_const()
+        );
+        assert!(annotated.is_const());
+        assert!(!annotated.has_volatile_pointee());
+    }
+
+    #[test]
+    fn a_volatile_beneath_a_const_pointer_is_buried() {
+        let ty: Type = parse_quote! {
+            *const __bindgen_marker_Const<*mut __bindgen_marker_Volatile<u32>>
+        };
+        let annotated = converted(ty);
+        let inner =
+            indirect(Level::Pointer, CvType::value().marked_volatile(), true).marked_const();
+        assert_eq!(annotated.cv, indirect(Level::Pointer, inner, false));
+        assert!(!annotated.has_volatile_pointee());
+        assert_eq!(annotated.unwritten_volatile(), UnwrittenVolatile::Deeper);
+    }
+
+    #[test]
+    fn a_volatile_beneath_a_mutable_pointer_is_refused() {
+        let ty: Type = parse_quote! { *mut *mut __bindgen_marker_Volatile<u32> };
+        assert!(matches!(
+            try_converted(ty),
+            Err(ConvertErrorFromCpp::BuriedVolatile)
+        ));
+    }
+
+    #[test]
+    fn an_lvalue_reference_is_const_where_its_referent_is() {
+        let ty: Type = parse_quote! {
+            __bindgen_marker_Reference<*const __bindgen_marker_Const<__bindgen_marker_Volatile<u32>>>
+        };
+        let annotated = converted(ty);
+        let referent = CvType::value().marked_volatile().marked_const();
+        assert_eq!(
+            annotated.cv,
+            indirect(Level::LvalueReference, referent, true)
+        );
+        assert!(annotated.is_const());
+        assert!(annotated.has_volatile_pointee());
+    }
+
+    #[test]
+    fn an_rvalue_reference_is_not_const_where_its_referent_is() {
+        let ty: Type = parse_quote! {
+            __bindgen_marker_RValueReference<*const __bindgen_marker_Const<u32>>
+        };
+        let annotated = converted(ty);
+        let referent = CvType::value().marked_const();
+        assert_eq!(
+            annotated.cv,
+            indirect(Level::RvalueReference, referent, false)
+        );
+        assert!(!annotated.is_const());
+        assert!(!annotated.has_volatile_pointee());
+    }
+
+    #[test]
+    fn an_array_is_const_where_its_element_is() {
+        let ty: Type = parse_quote! { [__bindgen_marker_Volatile<__bindgen_marker_Const<u32>>; 2] };
+        let annotated = converted(ty);
+        let element = CvType::value().marked_const().marked_volatile();
+        assert_eq!(annotated.cv, CvType::array(element));
+        assert!(annotated.is_const());
+        assert!(!annotated.has_volatile_pointee());
+        assert_eq!(annotated.unwritten_volatile(), UnwrittenVolatile::Nowhere);
+    }
+
+    #[test]
+    fn a_volatile_an_alias_hid_is_added_back() {
+        let pointer = indirect(Level::Pointer, CvType::value(), false);
+        let pointee = pointer
+            .clone()
+            .with_volatile_lost_to_an_alias(UnwrittenVolatile::Pointee);
+        assert!(pointee.has_volatile_pointee());
+        assert_eq!(
+            pointee.volatile_lost_to_an_alias(),
+            UnwrittenVolatile::Pointee
+        );
+        let deeper = pointer.with_volatile_lost_to_an_alias(UnwrittenVolatile::Deeper);
+        assert!(!deeper.has_volatile_pointee());
+        assert_eq!(deeper.unwritten_volatile(), UnwrittenVolatile::Deeper);
+    }
 
     fn scopes(ns: &str, cpp_name: &str) -> Vec<String> {
         let ns = if ns.is_empty() {

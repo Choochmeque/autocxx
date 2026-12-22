@@ -94,10 +94,10 @@ pub(super) fn declared_type(
     // converted type carries too. For a value or a pointer it is a qualifier
     // the converted type has dropped.
     let qualifier_dropped =
-        annotated.is_const && matches!(annotated.kind, TypeKind::Regular | TypeKind::Pointer);
+        annotated.is_const() && matches!(annotated.kind, TypeKind::Regular | TypeKind::Pointer);
     if qualifier_dropped
-        || annotated.has_volatile_pointee
-        || annotated.unwritten_volatile != UnwrittenVolatile::Nowhere
+        || annotated.has_volatile_pointee()
+        || annotated.unwritten_volatile() != UnwrittenVolatile::Nowhere
         || annotated.is_std_array
     {
         return None;
@@ -427,6 +427,7 @@ impl FnAnalyzer<'_> {
 #[cfg(test)]
 mod tests {
     use super::{declared_type, is_plain_name};
+    use crate::conversion::analysis::cv_type::CvType;
     use crate::conversion::analysis::type_converter::{Annotated, TypeKind};
     use crate::types::QualifiedName;
     use syn::{parse_quote, Type};
@@ -437,7 +438,9 @@ mod tests {
 
     fn declared_qualified(ty: Type, kind: TypeKind, is_const: bool) -> Option<Type> {
         let mut annotated = Annotated::for_test(Box::new(ty), kind);
-        annotated.is_const = is_const;
+        if is_const {
+            annotated.cv = CvType::value().marked_const();
+        }
         declared_type(&annotated, |name: &QualifiedName| {
             name.get_final_item() == "Map_AutocxxConcrete"
         })
