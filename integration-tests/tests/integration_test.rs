@@ -105205,3 +105205,38 @@ fn test_exception_class_registered_in_two_blocks_is_refused() {
         "{msg}"
     );
 }
+
+/// A name a namespace-scope `using` makes visible is re-exported once,
+/// however many directives name it.
+#[test]
+fn test_name_listed_twice_reexported_once_through_using() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace dcu_a {
+        struct Gadget {
+            int32_t v;
+        };
+        inline int32_t gadget_value(const Gadget& g) { return g.v; }
+        }
+        namespace dcu_b {
+        using dcu_a::Gadget;
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let g = ffi::dcu_b::Gadget { v: 4 };
+            assert_eq!(ffi::dcu_a::gadget_value(&g), 4);
+        },
+        quote! {
+            generate_pod!("dcu_a::Gadget")
+            generate!("dcu_a::gadget_value")
+            generate!("dcu_b::Gadget")
+            generate!("dcu_b::Gadget")
+        },
+        None,
+        Some(make_string_absence_finder(vec!["Gadget1".to_string()])),
+        None,
+    );
+}
