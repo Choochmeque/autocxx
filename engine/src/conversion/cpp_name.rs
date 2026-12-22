@@ -379,6 +379,14 @@ impl CppName {
         out
     }
 
+    /// Its scopes' names, outermost first, then its own.
+    pub fn segments(&self) -> impl Iterator<Item = &str> {
+        self.scopes
+            .iter()
+            .map(|scope| scope.name.as_str())
+            .chain(std::iter::once(self.item.as_str()))
+    }
+
     /// The name as written inside its innermost namespace: `Outer::Inner`
     /// for `ns::Outer::Inner`. An unestablished scope counts as a class.
     #[must_use]
