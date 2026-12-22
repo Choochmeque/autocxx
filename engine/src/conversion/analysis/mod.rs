@@ -13,6 +13,7 @@ pub mod bridge_type_names;
 pub mod casts;
 pub mod constructor_deps;
 pub mod ctypes;
+pub mod cv_policy;
 pub mod cv_type;
 pub mod deps;
 mod depth_first;

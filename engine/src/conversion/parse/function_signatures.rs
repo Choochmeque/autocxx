@@ -34,6 +34,9 @@ use syn::{
 
 use itertools::Itertools;
 
+use crate::conversion::analysis::cv_policy::{
+    self, CvPosition, CvRefusal, CvShape, Decision, Object,
+};
 use crate::conversion::std_kinds::StdKind;
 use crate::{
     conversion::{
@@ -1236,12 +1239,36 @@ fn uncarried_volatile(ty: &Type, pointer: bool) -> bool {
     if !mentions_volatile(ty) {
         return false;
     }
-    let Type::Ptr(ptr) = ty else { return true };
-    let pointee = generic_argument(&ptr.elem, "__bindgen_marker_Const").unwrap_or(&ptr.elem);
-    let Some(object) = generic_argument(pointee, "__bindgen_marker_Volatile") else {
-        return true;
+    let decision = match ty {
+        Type::Ptr(ptr) => {
+            let pointee =
+                generic_argument(&ptr.elem, "__bindgen_marker_Const").unwrap_or(&ptr.elem);
+            match generic_argument(pointee, "__bindgen_marker_Volatile") {
+                Some(object) if !mentions_volatile(object) => cv_policy::decide(
+                    CvPosition::ClosurePointee {
+                        function_pointer: pointer,
+                    },
+                    CvShape::volatile(closure_object(object)),
+                ),
+                _ => cv_policy::decide(
+                    CvPosition::ClosureBuriedPointee,
+                    CvShape::volatile(Object::Any),
+                ),
+            }
+        }
+        _ => cv_policy::decide(CvPosition::ClosureValue, CvShape::volatile(Object::Any)),
     };
-    !pointer || mentions_volatile(object) || !matches!(classify(object), Classified::ClassByValue)
+    decision == Decision::Refuse(CvRefusal::VolatileInClosure)
+}
+
+/// What a closure's pointee is to the qualifier policy.
+fn closure_object(ty: &Type) -> Object {
+    match classify(ty) {
+        Classified::Supported(SignatureTypeKind::Scalar) => Object::Scalar,
+        Classified::Supported(SignatureTypeKind::Pointer) => Object::Pointer,
+        Classified::ClassByValue => Object::Class,
+        _ => Object::Any,
+    }
 }
 
 /// What a parameter or return type is, for a closure.

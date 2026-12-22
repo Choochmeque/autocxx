@@ -6,6 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::analysis::cv_policy::{
+    self, CvPosition, CvRefusal, CvShape, Decision, Object, RustForm,
+};
 use crate::conversion::api::{
     ApiName, DeclaredAssignmentOperator, NullPhase, Provenance, VariableReach,
 };
@@ -219,7 +222,11 @@ impl<'a> ParseForeignMod<'a> {
                 );
                 let static_facts = StaticFacts {
                     thread_local,
-                    mutable: matches!(item.mutability, syn::StaticMutability::Mut(_)),
+                    // bindgen writes a `static mut` for any but a `const` one.
+                    mutable: variable_is_mutable(!matches!(
+                        item.mutability,
+                        syn::StaticMutability::Mut(_)
+                    )),
                     in_anonymous_namespace: self.ns.is_within_anonymous_namespace(),
                     hidden_elsewhere: facts.map_or_else(
                         || {
@@ -534,6 +541,17 @@ fn reachable_type(ty: &Type, display: &str) -> Result<Option<QualifiedName>, Con
     }
 }
 
+/// Whether Rust may write a variable, from whether C++ declared it `const`.
+pub(super) const fn variable_is_mutable(is_const: bool) -> bool {
+    !matches!(
+        cv_policy::decide(
+            CvPosition::Variable,
+            CvShape::new(is_const, false, Object::Any)
+        ),
+        Decision::Bind(RustForm::ReadOnly)
+    )
+}
+
 /// The refusals of a variable whose type nothing could bind, however the
 /// variable is reached.
 pub(super) fn refuse_unrepresentable_variable(
@@ -557,7 +575,11 @@ pub(super) fn refuse_unrepresentable_variable(
     // `const volatile` is the case which matters most, and the check looks
     // through the `const` marker to find it. bindgen has already emitted the
     // declaration, so a refusal here is what stops autocxx re-exporting it.
-    if is_volatile_qualified(ty) {
+    if cv_policy::decide(
+        CvPosition::Variable,
+        CvShape::new(false, is_volatile_qualified(ty), Object::Any),
+    ) == Decision::Refuse(CvRefusal::VolatileVariable)
+    {
         return Err(ConvertErrorFromCpp::VolatileVariable(display.to_string()));
     }
     // A function pointer variable whose signature names a type in an

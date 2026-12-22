@@ -18,6 +18,7 @@
 //! reference made to an already converted referent, has only the levels and
 //! qualifiers that conversion recorded: the rest of its markers are gone.
 
+use super::cv_policy::{self, CvPosition, CvShape, Decision, Object, RustForm};
 use super::type_converter::UnwrittenVolatile;
 
 /// The qualifiers on one level of a type.
@@ -98,9 +99,13 @@ impl CvType {
         }
     }
 
-    /// An array of `element`, `const` where its element is.
+    /// An array of `element`, `const` where the table says its element's
+    /// `const` qualifies it.
     pub fn array(element: Self) -> Self {
-        let is_const = element.is_const();
+        let is_const = cv_policy::decide(
+            CvPosition::ArrayElement,
+            CvShape::new(element.is_const(), false, Object::Any),
+        ) == Decision::Bind(RustForm::QualifiesArray);
         Self {
             level: Level::Array,
             cv: Cv {

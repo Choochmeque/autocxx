@@ -24,6 +24,9 @@ use super::{
     std_kinds::StdKind,
     ConvertErrorFromCpp,
 };
+use crate::conversion::analysis::cv_policy::{
+    self, CvPosition, CvRefusal, CvShape, Decision, Object,
+};
 use crate::types::QualifiedName;
 use autocxx_parser::IncludeCppConfig;
 
@@ -623,7 +626,15 @@ fn resolve_item(
         }
         _ => return Err(not_lvalue()),
     };
-    if analysis.target_unwritten_volatile != UnwrittenVolatile::Nowhere {
+    if cv_policy::decide(
+        CvPosition::IterableElement,
+        CvShape::new(
+            false,
+            analysis.target_unwritten_volatile != UnwrittenVolatile::Nowhere,
+            Object::Any,
+        ),
+    ) == Decision::Refuse(CvRefusal::IterableElementVolatile)
+    {
         return Err(ConvertErrorFromCpp::IterableElementVolatile(
             request.to_string(),
         ));

@@ -32,13 +32,14 @@ use crate::conversion::{
     parse::cpp_name_parts,
     std_containers::{is_std_string, is_void, std_arguments, template_arguments, C_INTEGERS},
     std_kinds::StdKind,
-    type_helpers::unwrap_const,
+    type_helpers::{is_volatile_qualified, unwrap_const},
     ConvertErrorFromCpp,
 };
 use crate::parse_callbacks::{FunctorSpecialization, ParseCallbackResults};
 use crate::types::QualifiedName;
 use crate::vendored_bindgen::callbacks::{ComparisonOperator, StandardFunctor};
 
+use super::cv_policy::{self, CvPosition, CvRefusal, CvShape, Decision, Object, Template};
 use super::fun::{FnPhase, PodAndDepAnalysis};
 
 /// A key or mapped type `get` and `iter` are generated over, before
@@ -170,7 +171,18 @@ pub fn lookup_arguments(
     };
     // Only the kinds the match below accepts reach `index_mut`: a
     // cv-qualified mapped type is a `__bindgen_marker_Const` or
-    // `__bindgen_marker_Volatile`, so `Kind::Other`, and refused there.
+    // `__bindgen_marker_Volatile`, which the table refuses here as the
+    // `Kind::Other` it would be below.
+    let mapped = CvShape::new(
+        matches!(value, Type::Path(typ) if unwrap_const(typ).is_some()),
+        is_volatile_qualified(value),
+        Object::Any,
+    );
+    if cv_policy::decide(CvPosition::TemplateArgument(Template::MapMapped), mapped)
+        == Decision::Refuse(CvRefusal::QualifiedMappedType)
+    {
+        return Err(MapLookupRefusal::OtherValue(value_cpp));
+    }
     let value_mut = match kind(value, &value_cpp) {
         Kind::Integral | Kind::Float => MutableValue::Plain,
         _ => MutableValue::Pinned,

@@ -63,6 +63,9 @@ use syn::{
     GenericArgument, PathArguments, PathSegment, Type, TypePath, TypePtr,
 };
 
+use super::cv_policy::{
+    self, CvPosition, CvRefusal, CvShape, Decision, Object, RustForm, Template,
+};
 use super::cv_type::{CvType, Level};
 use super::tdef::TypedefAnalysis;
 
@@ -1959,7 +1962,13 @@ impl<'a> TypeConverter<'a> {
         // no volatile type to hand it as. Asked here, before the branches
         // below convert the arguments and peel the marker off.
         let generic_behavior = known_types().cxx_generic_behavior(&tn);
-        if generic_behavior != CxxGenericType::Not && self.mentions_volatile_argument(&typ) {
+        let template = cxx_template(generic_behavior);
+        if generic_behavior != CxxGenericType::Not
+            && cv_policy::decide(
+                CvPosition::TemplateArgument(template),
+                CvShape::new(false, self.mentions_volatile_argument(&typ), Object::Any),
+            ) == Decision::Refuse(CvRefusal::VolatileTemplateArgument)
+        {
             return Err(ConvertErrorFromCpp::VolatileTemplateArgument);
         }
         // A container's whole purpose is to give Rust something to reach the
@@ -2002,11 +2011,11 @@ impl<'a> TypeConverter<'a> {
         }
         let payload_is_const = generic_behavior != CxxGenericType::Not
             && self.generic_args_are_const_qualified(&typ)?;
-        if matches!(
-            generic_behavior,
-            CxxGenericType::CppUniquePtr | CxxGenericType::CppSharedPtr
-        ) && payload_is_const
-        {
+        let payload_cell = cv_policy::decide(
+            CvPosition::TemplateArgument(template),
+            CvShape::new(payload_is_const, false, Object::Any),
+        );
+        if payload_cell == Decision::Bind(RustForm::Holder) {
             let mut extra_apis = ApiVec::new();
             let surface = self.const_smart_pointer_surface(&tn, &typ, ns, &mut extra_apis)?;
             return self.lower_to_holder(&typ, surface, deps, extra_apis, target.is_const);
@@ -2189,7 +2198,15 @@ impl<'a> TypeConverter<'a> {
                 // all. That compiles and is the wrong type. `std::array` is
                 // turned down for this in bindgen, before autocxx sees it; this
                 // covers every other template.
-                if mentions_volatile(&Type::Path(typ.clone())) {
+                if cv_policy::decide(
+                    CvPosition::TemplateArgument(Template::User),
+                    CvShape::new(
+                        false,
+                        mentions_volatile(&Type::Path(typ.clone())),
+                        Object::Any,
+                    ),
+                ) == Decision::Refuse(CvRefusal::VolatileTemplateArgument)
+                {
                     return Err(ConvertErrorFromCpp::VolatileTemplateArgument);
                 }
                 // A class template a `smart_pointer!` directive named becomes
@@ -2258,7 +2275,7 @@ impl<'a> TypeConverter<'a> {
                     // rather than declare a container of a mutable payload and
                     // leave the C++ compiler to complain about a
                     // specialization nobody wrote.
-                    if payload_is_const {
+                    if payload_cell == Decision::Refuse(CvRefusal::ConstCxxContainerPayload) {
                         return Err(ConvertErrorFromCpp::ConstCxxContainerPayload(tn.clone()));
                     }
                     // The payload names as bindgen wrote them, read before
@@ -2573,7 +2590,17 @@ impl<'a> TypeConverter<'a> {
         mutable: bool,
         ctx: &TypeConversionContext,
     ) -> Result<(), ConvertErrorFromCpp> {
-        if mutable && !ctx.pointee_is_only_data() {
+        let position = if ctx.pointee_is_only_data() {
+            CvPosition::DataBuriedPointee
+        } else {
+            CvPosition::BuriedPointee {
+                mutable_above: mutable,
+            }
+        };
+        if matches!(
+            cv_policy::decide(position, CvShape::volatile(Object::Any)),
+            Decision::Refuse(CvRefusal::BuriedVolatile)
+        ) {
             return Err(ConvertErrorFromCpp::BuriedVolatile);
         }
         Ok(())
@@ -4311,6 +4338,16 @@ pub enum MemberQualification {
 fn is_pair(definition: &Type) -> bool {
     matches!(definition, Type::Path(typ) if typ.qself.is_none()
         && StdKind::of_cpp_name(&QualifiedName::from_type_path(typ)) == Some(StdKind::Container(StdContainer::Pair)))
+}
+
+/// Which kind of template the policy sees in a template cxx spells.
+const fn cxx_template(generic: CxxGenericType) -> Template {
+    match generic {
+        CxxGenericType::CppUniquePtr | CxxGenericType::CppSharedPtr => Template::SmartPointer,
+        CxxGenericType::Not | CxxGenericType::CppVector | CxxGenericType::Rust => {
+            Template::CxxContainer
+        }
+    }
 }
 
 #[cfg(test)]

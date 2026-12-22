@@ -28,10 +28,11 @@ use syn::Type;
 use super::{
     conversion_names,
     function_wrapper::{CppFunctionBody, CppFunctionKind},
-    ideal_rust_name, instantiated_template, signature_check, template_member_cpp_name,
-    template_member_function, FnAnalysis, FnAnalyzer, FnKind, FnPrePhase1, ReceiverMutability,
-    TypeConversionSophistication,
+    ideal_rust_name, instantiated_template, receiver_cell, signature_check,
+    template_member_cpp_name, template_member_function, FnAnalysis, FnAnalyzer, FnKind,
+    FnPrePhase1, ReceiverMutability, TypeConversionSophistication,
 };
+use crate::conversion::analysis::cv_policy::{Decision, RustForm};
 use crate::{
     conversion::{
         analysis::pod::{
@@ -705,7 +706,9 @@ impl FnAnalyzer<'_> {
                                 base: base.concrete.clone(),
                                 base_cpp_spelling: ClangSpelling::new(base.base.clone()),
                                 method,
-                                receiver_mutability: if member.is_const {
+                                receiver_mutability: if receiver_cell(member.is_const, false)
+                                    == Decision::Bind(RustForm::SharedReceiver)
+                                {
                                     ReceiverMutability::Const
                                 } else {
                                     ReceiverMutability::Mutable

@@ -7,6 +7,7 @@
 // except according to those terms.
 
 use super::is_base_field_name;
+use crate::conversion::analysis::cv_policy::{self, CvPosition, CvShape, Decision, Object};
 use crate::conversion::apivec::ApiVec;
 use crate::{conversion::ConvertErrorFromCpp, known_types::known_types};
 use crate::{
@@ -422,14 +423,20 @@ impl ByValueChecker {
         // below only ever replaces this with a problem of its own.
         let mut field_safety_problem = if tyname.is_in_anonymous_namespace() {
             anonymous_namespace_problem(&tyname)
-        } else if self.volatile_bitfields.contains(&tyname) {
+        } else if refused_by_volatile(
+            CvPosition::PodBitfield,
+            self.volatile_bitfields.contains(&tyname),
+        ) {
             PodState::UnsafeToBePod(format!(
                 "Type {shown} could not be POD because it has a `volatile` bitfield. Rust \
                  has no volatile type, only volatile reads and writes, so the accessors \
                  would read and write the bits as if the qualifier were not there. Add a \
                  C++ accessor which performs the volatile access, and bind that."
             ))
-        } else if self.volatile_members.contains(&tyname) {
+        } else if refused_by_volatile(
+            CvPosition::PodMember,
+            self.volatile_members.contains(&tyname),
+        ) {
             // A member whose `volatile` the walk below may not find on the
             // field: see `volatile_members`.
             volatile_member_problem(&tyname)
@@ -460,7 +467,11 @@ impl ByValueChecker {
                 // the accessor analysis, which gives one of scalar type a
                 // by-value getter performing the volatile read in C++ and
                 // refuses the rest by name.
-                None if ty_id.get_final_item() == "__bindgen_marker_Volatile" => {
+                None if refused_by_volatile(
+                    CvPosition::PodMember,
+                    ty_id.get_final_item() == "__bindgen_marker_Volatile",
+                ) =>
+                {
                     field_safety_problem = volatile_member_problem(&tyname);
                     break;
                 }
@@ -1017,6 +1028,15 @@ fn volatile_member_problem(tyname: &QualifiedName) -> PodState {
          there. Add a C++ accessor which performs the volatile access, and \
          bind that."
     ))
+}
+
+/// Whether the table refuses a class Rust would hold by value for a member
+/// in `position` which is `volatile`.
+const fn refused_by_volatile(position: CvPosition, is_volatile: bool) -> bool {
+    matches!(
+        cv_policy::decide(position, CvShape::new(false, is_volatile, Object::Any)),
+        Decision::Refuse(_)
+    )
 }
 
 #[cfg(test)]

@@ -30,7 +30,9 @@ use crate::{
 };
 
 use super::function_signatures::contains_marker;
-use super::parse_foreign_mod::{analyze_static, refuse_unrepresentable_variable, StaticFacts};
+use super::parse_foreign_mod::{
+    analyze_static, refuse_unrepresentable_variable, variable_is_mutable, StaticFacts,
+};
 use crate::conversion::analysis::field_accessors::{
     has_member, setter_name_clash, withheld_setter_text,
 };
@@ -86,7 +88,7 @@ pub fn static_member_api(
         cpp_name: facts.cpp_name.clone(),
         generated: generated.clone(),
         ty: Box::new(ty.clone().into()),
-        mutable: !facts.is_const,
+        mutable: variable_is_mutable(facts.is_const),
         withheld_setter,
         rust_name: member_rust_name(&facts.class, &facts.cpp_name, results),
         specializable: false,
@@ -112,7 +114,12 @@ pub fn static_member_api(
         });
     }
     Some(
-        match member_type(ty, facts.is_thread_local, !facts.is_const, &display) {
+        match member_type(
+            ty,
+            facts.is_thread_local,
+            variable_is_mutable(facts.is_const),
+            &display,
+        ) {
             Ok((cpp_ty, reach)) => UnanalyzedApi::Static {
                 name,
                 cpp_ty,
@@ -285,7 +292,12 @@ fn instantiation_static_member<P: AnalysisPhase>(
         .and_then(|ty| {
             Ok((
                 ty,
-                member_type(ty, member.is_thread_local, !member.is_const, &display)?,
+                member_type(
+                    ty,
+                    member.is_thread_local,
+                    variable_is_mutable(member.is_const),
+                    &display,
+                )?,
             ))
         });
     match result {
@@ -299,7 +311,7 @@ fn instantiation_static_member<P: AnalysisPhase>(
                 cpp_name: member.cpp_name.clone(),
                 generated,
                 ty: Box::new(ty.clone().into()),
-                mutable: !member.is_const,
+                mutable: variable_is_mutable(member.is_const),
                 // The template's members are the instantiation's.
                 withheld_setter: setter_name_clash(
                     template,
