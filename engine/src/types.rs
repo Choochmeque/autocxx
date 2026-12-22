@@ -236,19 +236,25 @@ impl<'a> IntoIterator for &'a Namespace {
 pub struct QualifiedName(Namespace, String);
 
 impl QualifiedName {
-    /// From a `TypePath` which starts with 'root'
+    /// Whether `typ` names a Rust type, such as `u8` or
+    /// `std::os::raw::c_ulong`, rather than a C++ one under `root` or
+    /// `output`.
+    pub(crate) fn is_rust_path(typ: &TypePath) -> bool {
+        typ.path
+            .segments
+            .first()
+            .is_some_and(|first| first.ident != "root" && first.ident != "output")
+    }
+
+    /// From a `TypePath`: a C++ type prefixed with `root` or `output`, such
+    /// as `std::string` or something the user has defined, or a Rust type
+    /// such as `std::os::raw::c_ulong`, which keeps every segment.
     pub(crate) fn from_type_path(typ: &TypePath) -> Self {
         let mut seg_iter = typ.path.segments.iter().peekable();
-        let first_seg = seg_iter.next().unwrap().ident.clone();
-        if first_seg == "root" || first_seg == "output" {
-            // This is a C++ type prefixed with a namespace,
-            // e.g. std::string or something the user has defined.
-            Self::from_segments(seg_iter) // all but 'root'
-        } else {
-            // This is actually a Rust type e.g.
-            // std::os::raw::c_ulong. Start iterating from the beginning again.
-            Self::from_segments(typ.path.segments.iter().peekable())
+        if !Self::is_rust_path(typ) {
+            seg_iter.next();
         }
+        Self::from_segments(seg_iter)
     }
 
     fn from_segments<'a, T: Iterator<Item = &'a PathSegment>>(mut seg_iter: Peekable<T>) -> Self {

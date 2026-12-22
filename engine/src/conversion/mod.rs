@@ -24,6 +24,7 @@ mod cpp_name;
 mod cpp_type;
 mod derives;
 mod doc_attr;
+mod entity;
 mod error_reporter;
 mod exception_classes;
 pub mod generated_names;

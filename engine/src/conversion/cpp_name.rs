@@ -26,6 +26,9 @@
 //! using-declaration exposes, is named by its typedef everywhere; see
 //! [`crate::conversion::codegen_cpp::type_to_cpp::UnshadowingAlias`].
 
+use super::cpp_type::Builtin;
+use super::entity::{EntityId, EntityKind, Segment};
+
 /// Where in generated C++ a class is named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NamePosition {
@@ -65,24 +68,25 @@ pub enum ScopeKind {
     Unestablished,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Scope {
-    kind: ScopeKind,
-    name: String,
-    /// The typedef naming this class in generated C++, where its plain name
-    /// is hidden, with the scopes around it: it replaces every scope before
-    /// it.
-    alias: Option<String>,
-}
+/// The name of every anonymous namespace, as clang writes it.
+pub const ANONYMOUS_NAMESPACE: &str = "(anonymous namespace)";
 
-impl Scope {
-    const fn new(kind: ScopeKind, name: String) -> Self {
-        Self {
-            kind,
-            name,
-            alias: None,
-        }
-    }
+/// How generated C++ writes one scope of a name other than by its own name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Respelling {
+    /// In no rendering: an anonymous namespace C++ finds what it declares
+    /// through, by the scope enclosing it.
+    Omitted,
+    /// In generated C++ only, the typedef naming this hidden class, with the
+    /// scopes around it: it replaces every scope before it.
+    Alias(String),
+    /// In every rendering, the typedef naming this exposed class in its
+    /// namespace: it replaces the classes of that namespace up to this one.
+    Exposed(String),
+    /// In every rendering, a text naming this scope from the global
+    /// namespace, `autocxx_scope<::ns::A>::type`: it replaces every scope
+    /// before it.
+    Through(String),
 }
 
 /// Why generated C++ names a class by a typedef autocxx declares for it, in
@@ -174,13 +178,16 @@ impl Hidden {
     }
 }
 
-/// A C++ entity as C++ names it.
+/// A C++ entity as C++ names it: its [`EntityId`] and how generated C++
+/// writes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CppName {
-    scopes: Vec<Scope>,
-    item: String,
-    /// A fundamental type such as `unsigned long`, which no scope qualifies.
-    builtin: bool,
+    id: EntityId,
+    /// Per scope of `id`, in order.
+    respelled: Vec<Option<Respelling>>,
+    /// A fundamental type such as `unsigned long` as written, which no scope
+    /// qualifies.
+    builtin: Option<String>,
     hidden: Option<Hidden>,
 }
 
@@ -191,15 +198,21 @@ const FUNDAMENTAL_WORDS: &[&str] = &[
 ];
 
 impl CppName {
+    /// The name of `id`, written by its own scopes and name.
+    #[must_use]
+    pub fn of(id: EntityId) -> Self {
+        Self {
+            respelled: vec![None; id.scopes().len()],
+            builtin: (id.kind() == EntityKind::Fundamental).then(|| id.name().to_string()),
+            id,
+            hidden: None,
+        }
+    }
+
     /// `item` declared at global scope.
     #[must_use]
     pub fn global(item: &str) -> Self {
-        Self {
-            scopes: Vec::new(),
-            item: item.to_string(),
-            builtin: false,
-            hidden: None,
-        }
+        Self::in_scopes(ScopeKind::Namespace, Vec::<&str>::new(), item)
     }
 
     /// A member of the standard library: `std::item`.
@@ -219,23 +232,18 @@ impl CppName {
     #[must_use]
     pub fn from_text(text: &str, kind: ScopeKind) -> Self {
         if is_fundamental(text) {
+            let name = Builtin::named(text).map_or(text, |builtin| builtin.spelling());
             return Self {
-                scopes: Vec::new(),
-                item: text.to_string(),
-                builtin: true,
-                hidden: None,
+                builtin: Some(text.to_string()),
+                ..Self::of(EntityId::new(
+                    Vec::new(),
+                    name.to_string(),
+                    EntityKind::Fundamental,
+                ))
             };
         }
         let (scopes, item) = split_scopes(text);
-        Self {
-            scopes: scopes
-                .into_iter()
-                .map(|name| Scope::new(kind, name.to_string()))
-                .collect(),
-            item: item.to_string(),
-            builtin: false,
-            hidden: None,
-        }
+        Self::in_scopes(kind, scopes, item)
     }
 
     /// `item` inside `scopes`, outermost first, each a scope of `kind` kept
@@ -256,15 +264,14 @@ impl CppName {
         scopes: impl IntoIterator<Item = (ScopeKind, S)>,
         item: &str,
     ) -> Self {
-        Self {
-            scopes: scopes
+        Self::of(EntityId::new(
+            scopes
                 .into_iter()
-                .map(|(kind, name)| Scope::new(kind, name.as_ref().to_string()))
+                .map(|(kind, name)| Segment::new(kind, name.as_ref().to_string()))
                 .collect(),
-            item: item.to_string(),
-            builtin: false,
-            hidden: None,
-        }
+            item.to_string(),
+            EntityKind::Named,
+        ))
     }
 
     /// The name whose segments are `segments`, outermost first, each kept as
@@ -295,24 +302,52 @@ impl CppName {
         if namespace.is_empty() {
             return Self::from_text(rest, ScopeKind::Class);
         }
-        let (scopes, item) = split_scopes(rest);
-        let mut name = Self {
-            scopes: scopes
-                .into_iter()
-                .map(|segment| Scope::new(ScopeKind::Class, segment.to_string()))
-                .collect(),
-            item: item.to_string(),
-            builtin: false,
-            hidden: None,
-        };
         let (mut outer, last) = split_scopes(namespace);
         outer.push(last);
-        let outer: Vec<_> = outer
+        let (classes, item) = split_scopes(rest);
+        let scopes = outer
             .into_iter()
-            .map(|segment| Scope::new(ScopeKind::Namespace, segment.to_string()))
+            .map(|segment| Segment::new(ScopeKind::Namespace, segment.to_string()))
+            .chain(
+                classes
+                    .into_iter()
+                    .map(|segment| Segment::new(ScopeKind::Class, segment.to_string())),
+            )
             .collect();
-        name.scopes.splice(0..0, outer);
-        name
+        Self::of(EntityId::new(scopes, item.to_string(), EntityKind::Named))
+    }
+
+    /// The entity this names.
+    #[must_use]
+    pub const fn id(&self) -> &EntityId {
+        &self.id
+    }
+
+    /// This name, of the Rust primitive which C++ writes this way.
+    #[must_use]
+    pub fn of_rust_builtin(mut self) -> Self {
+        self.id = self.id.with_kind(EntityKind::RustBuiltin);
+        self
+    }
+
+    /// This name inside the anonymous namespaces `anonymous`, each given as
+    /// the number of the name's scopes outside it, outermost first.
+    #[must_use]
+    pub fn in_anonymous_namespaces(mut self, anonymous: &[usize]) -> Self {
+        let mut scopes = self.id.scopes().to_vec();
+        for (inserted, &outside) in anonymous.iter().enumerate() {
+            let at = (outside + inserted).min(scopes.len());
+            scopes.insert(
+                at,
+                Segment::new(
+                    ScopeKind::AnonymousNamespace,
+                    ANONYMOUS_NAMESPACE.to_string(),
+                ),
+            );
+            self.respelled.insert(at, Some(Respelling::Omitted));
+        }
+        self.id = EntityId::new(scopes, self.id.name().to_string(), self.id.kind());
+        self
     }
 
     /// `item`, a member of this class.
@@ -328,16 +363,16 @@ impl CppName {
     }
 
     fn nest(&self, item: &str, kind: ScopeKind) -> Self {
-        let mut scopes = self.scopes.clone();
-        scopes.push(Scope {
-            kind,
-            name: self.item.clone(),
-            alias: self.hidden.as_ref().map(|hidden| hidden.alias.clone()),
-        });
+        let mut respelled = self.respelled.clone();
+        respelled.push(
+            self.hidden
+                .as_ref()
+                .map(|hidden| Respelling::Alias(hidden.alias.clone())),
+        );
         Self {
-            scopes,
-            item: item.to_string(),
-            builtin: false,
+            id: self.id.nest(item, kind),
+            respelled,
+            builtin: None,
             hidden: None,
         }
     }
@@ -346,9 +381,48 @@ impl CppName {
     /// rather than along this name.
     #[must_use]
     pub fn member_through(&self, template: &str, item: &str) -> Self {
-        Self::global(&format!("{template}<{}>", self.cpp()))
-            .member("type")
-            .member(item)
+        let through = format!("{template}<{}>::type", self.cpp());
+        let mut name = self.member(item);
+        if let Some(last) = name.respelled.last_mut() {
+            *last = Some(Respelling::Through(through));
+        }
+        name
+    }
+
+    /// This name with each of its scopes from the one at `from` on named
+    /// through `{template}<scope>::type`, as [`Self::member_through`] names
+    /// a member.
+    #[must_use]
+    pub fn scopes_through(mut self, from: usize, template: &str) -> Self {
+        for at in from..self.respelled.len() {
+            let scopes = self.id.scopes();
+            let (Some(outer), Some(scope), Some(respelled)) =
+                (scopes.get(..at), scopes.get(at), self.respelled.get(..at))
+            else {
+                break;
+            };
+            let prefix = Self {
+                id: EntityId::new(outer.to_vec(), scope.name.clone(), EntityKind::Named),
+                respelled: respelled.to_vec(),
+                builtin: None,
+                hidden: None,
+            };
+            let through = format!("{template}<{}>::type", prefix.cpp());
+            if let Some(scope) = self.respelled.get_mut(at) {
+                *scope = Some(Respelling::Through(through));
+            }
+        }
+        self
+    }
+
+    /// This name with the class among its scopes at `at` written as `alias`,
+    /// a typedef in the class's namespace, in every rendering.
+    #[must_use]
+    pub fn scope_exposed_as(mut self, at: usize, alias: &str) -> Self {
+        if let Some(scope) = self.respelled.get_mut(at) {
+            *scope = Some(Respelling::Exposed(alias.to_string()));
+        }
+        self
     }
 
     /// This class, which autocxx declares the typedef `alias`, a name such as
@@ -370,61 +444,80 @@ impl CppName {
     /// leading `::`, and a hidden class by its own name.
     #[must_use]
     pub fn written(&self) -> String {
-        let mut out = String::new();
-        for scope in &self.scopes {
-            out.push_str(&scope.name);
-            out.push_str("::");
-        }
-        out.push_str(&self.item);
+        let mut out = self.scopes_spelled(Render::Written, false);
+        out.push_str(self.item());
         out
     }
 
-    /// Its scopes' names, outermost first, then its own.
+    /// Its scopes' names, outermost first, then its own as written.
     pub fn segments(&self) -> impl Iterator<Item = &str> {
-        self.scopes
+        self.id
+            .scopes()
             .iter()
             .map(|scope| scope.name.as_str())
-            .chain(std::iter::once(self.item.as_str()))
+            .chain(std::iter::once(self.item()))
     }
 
     /// The name as written inside its innermost namespace: `Outer::Inner`
     /// for `ns::Outer::Inner`. An unestablished scope counts as a class.
     #[must_use]
     pub fn in_its_namespace(&self) -> String {
-        let classes = self
-            .scopes
-            .iter()
-            .rposition(|scope| {
-                matches!(
-                    scope.kind,
-                    ScopeKind::Namespace | ScopeKind::AnonymousNamespace
-                )
-            })
-            .map_or(&self.scopes[..], |last| &self.scopes[last + 1..]);
-        classes
-            .iter()
-            .map(|scope| scope.name.as_str())
-            .chain(std::iter::once(self.item.as_str()))
-            .collect::<Vec<_>>()
-            .join("::")
+        let mut out = self.scopes_spelled(Render::Written, true);
+        out.push_str(self.item());
+        out
+    }
+
+    /// The name's last segment as written: a fundamental type as spelled.
+    fn item(&self) -> &str {
+        self.builtin.as_deref().unwrap_or_else(|| self.id.name())
+    }
+
+    /// The scopes, each followed by `::`, as `render` writes them: a hidden
+    /// class's alias only in generated C++. Where `in_namespace`, only those
+    /// inside the innermost namespace.
+    fn scopes_spelled(&self, render: Render, in_namespace: bool) -> String {
+        let mut out = String::new();
+        let mut classes_from = 0;
+        for (scope, respelled) in self.id.scopes().iter().zip(&self.respelled) {
+            match respelled {
+                Some(Respelling::Omitted) => continue,
+                Some(Respelling::Alias(path)) if render != Render::Written => {
+                    out.clone_from(path);
+                    classes_from = 0;
+                }
+                Some(Respelling::Through(path)) => {
+                    out.clone_from(path);
+                    classes_from = 0;
+                }
+                Some(Respelling::Exposed(alias)) => {
+                    out.truncate(classes_from);
+                    out.push_str(alias);
+                }
+                Some(Respelling::Alias(_)) | None => out.push_str(&scope.name),
+            }
+            out.push_str("::");
+            if matches!(
+                scope.kind,
+                ScopeKind::Namespace | ScopeKind::AnonymousNamespace
+            ) {
+                if in_namespace {
+                    out.clear();
+                }
+                classes_from = out.len();
+            }
+        }
+        out
     }
 
     /// The scopes and name as generated C++ spells them, without the leading
     /// `::`: a hidden class as a scope, and the name itself where `alias`,
     /// by its typedef.
     fn spelled(&self, alias: bool) -> String {
-        let mut out = String::new();
-        for scope in &self.scopes {
-            match &scope.alias {
-                Some(path) => out.clone_from(path),
-                None => out.push_str(&scope.name),
-            }
-            out.push_str("::");
-        }
         match &self.hidden {
             Some(hidden) if alias => hidden.alias.clone(),
             _ => {
-                out.push_str(&self.item);
+                let mut out = self.scopes_spelled(Render::Cpp(NamePosition::Type), false);
+                out.push_str(self.item());
                 out
             }
         }
@@ -438,16 +531,22 @@ impl CppName {
             .hidden
             .as_ref()
             .is_some_and(|hidden| hidden.spelling(position) == Spelling::Alias);
-        let written = self
-            .scopes
-            .iter()
-            .rposition(|scope| scope.alias.is_some())
-            .map_or(&self.scopes[..], |aliased| &self.scopes[aliased + 1..]);
-        !self.builtin
+        let scopes = self.id.scopes().iter().zip(&self.respelled);
+        let written = scopes
+            .clone()
+            .rposition(|(_, respelled)| {
+                matches!(
+                    respelled,
+                    Some(Respelling::Alias(_) | Respelling::Through(_))
+                )
+            })
+            .map_or(0, |replaced| replaced + 1);
+        self.builtin.is_none()
             && !by_alias
-            && written
-                .iter()
-                .any(|scope| scope.kind == ScopeKind::AnonymousNamespace)
+            && scopes.skip(written).any(|(scope, respelled)| {
+                scope.kind == ScopeKind::AnonymousNamespace
+                    && !matches!(respelled, Some(Respelling::Omitted))
+            })
     }
 
     /// The qualified name of a member being defined, `Peer::f`, for the
@@ -475,10 +574,10 @@ impl CppName {
     /// no class-key is its typedef in both.
     #[must_use]
     pub fn render(&self, render: Render) -> String {
-        match render {
-            Render::Written => self.written(),
-            Render::Cpp(_) if self.builtin => self.item.clone(),
-            Render::Cpp(position) => {
+        match (render, &self.builtin) {
+            (Render::Written, _) => self.written(),
+            (Render::Cpp(_), Some(spelling)) => spelling.clone(),
+            (Render::Cpp(position), None) => {
                 let spelling = self
                     .hidden
                     .as_ref()
