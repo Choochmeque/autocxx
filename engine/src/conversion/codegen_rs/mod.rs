@@ -26,7 +26,7 @@ use crate::conversion::iterables::{
     ContainerLookup, ContainerMutation, ContainerNew, ContainerSize, IterableEntry, IterableOrigin,
     Iterables, KeyedShim, MutatorShims, PairAccessors,
 };
-use crate::conversion::refusal::{stub_doc, Note};
+use crate::conversion::refusal::{stub_cpp_name_doc, stub_doc, Note};
 use crate::conversion::std_containers::{Mutator, Operand, Withheld};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
@@ -86,7 +86,7 @@ use super::{
     doc_attr::get_doc_attrs,
 };
 use super::{
-    api::{Provenance, RustSubclassFnDetails, SuperclassMethod, TraitImplSignature},
+    api::{ApiName, Provenance, RustSubclassFnDetails, SuperclassMethod, TraitImplSignature},
     apivec::ApiVec,
     codegen_cpp::type_to_cpp::CppNameMap,
 };
@@ -2277,10 +2277,10 @@ impl<'a> RsCodeGenerator<'a> {
                 self.generate_extern_cpp_type(&name, &rust_path, stored_in_rust)
             }
             Api::IgnoredItem {
+                name,
                 err,
                 note: Note::Stub(ctx),
-                ..
-            } => Self::generate_error_entry(&err, ctx),
+            } => Self::generate_error_entry(&name, &err, ctx),
             Api::IgnoredItem {
                 name,
                 err,
@@ -4796,7 +4796,11 @@ impl<'a> RsCodeGenerator<'a> {
     /// Generates something in the output mod that will carry a docstring
     /// explaining why a given type or function couldn't have bindings
     /// generated.
-    fn generate_error_entry(err: &ConvertErrorFromCpp, ctx: ErrorContext) -> RsCodegenResult {
+    fn generate_error_entry(
+        name: &ApiName,
+        err: &ConvertErrorFromCpp,
+        ctx: ErrorContext,
+    ) -> RsCodegenResult {
         let ctx = ctx.into_type();
         if !ctx.is_declarable() {
             // No name Rust would let us hang the docstring on - see
@@ -4804,11 +4808,13 @@ impl<'a> RsCodeGenerator<'a> {
             return RsCodegenResult::default();
         }
         let err = stub_doc(err);
+        let cpp_name = stub_cpp_name_doc(name, &ctx).into_iter();
         let (impl_entry, output_mod_items) = match ctx {
             ErrorContextType::Item(id) | ErrorContextType::SanitizedItem { display: id, .. } => (
                 None,
                 vec![parse_quote! {
                     #[doc = #err]
+                    #(#[doc = #cpp_name])*
                     pub struct #id;
                 }],
             ),
