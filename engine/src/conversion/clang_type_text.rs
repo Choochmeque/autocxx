@@ -32,8 +32,8 @@ use super::analysis::cv_type::Cv;
 use super::calling_convention::CallingConvention;
 use super::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
 use super::cpp_type::{
-    read_character_literal, Builtin, CppType, ExceptionSpec, FunctionType, NamedType, Style,
-    TemplateArg, Unestablished, Unnameable, UnnameableReason, OPERATORS,
+    read_character_literal, Builtin, CppType, ExceptionSpec, FunctionType, GeneratedStyle,
+    NamedType, Style, TemplateArg, Unestablished, Unnameable, UnnameableReason, OPERATORS,
 };
 use super::parse::CppRefQualifier;
 
@@ -987,12 +987,45 @@ impl CppType {
     }
 }
 
+/// A style a text may be in: one of text clang or bindgen printed, or one
+/// of generated C++.
+#[derive(Clone, Copy, Debug)]
+enum Printer {
+    Text(Style),
+    Generated(GeneratedStyle),
+}
+
+impl Printer {
+    /// The type written in this style, where it can be.
+    fn write(self, ty: &CppType) -> Option<String> {
+        match self {
+            Self::Text(style) => Some(ty.render(style)),
+            Self::Generated(style) => ty.try_render(style).ok(),
+        }
+    }
+}
+
+impl From<Style> for Printer {
+    fn from(style: Style) -> Self {
+        Self::Text(style)
+    }
+}
+
+impl From<GeneratedStyle> for Printer {
+    fn from(style: GeneratedStyle) -> Self {
+        Self::Generated(style)
+    }
+}
+
 /// The styles a text clang or bindgen printed may be in, by name.
-const STYLES: [(&str, Style); 4] = [
-    ("clang", Style::CLANG),
-    ("marker", Style::MARKER),
-    ("global", Style::GLOBAL_CLANG),
-    ("generated", Style::generated(NamePosition::Type)),
+const STYLES: [(&str, Printer); 4] = [
+    ("clang", Printer::Text(Style::CLANG)),
+    ("marker", Printer::Text(Style::MARKER)),
+    ("global", Printer::Generated(GeneratedStyle::GLOBAL_CLANG)),
+    (
+        "generated",
+        Printer::Generated(GeneratedStyle::generated(NamePosition::Type)),
+    ),
 ];
 
 /// How `text` reads: `ok <style>` where that style writes its structure
@@ -1003,7 +1036,7 @@ pub fn verdict(text: &str) -> String {
     match CppType::parse_clang(text) {
         Ok(ty) => STYLES
             .iter()
-            .find(|(_, style)| ty.try_render(*style).is_ok_and(|written| written == text))
+            .find(|(_, printer)| printer.write(&ty).as_deref() == Some(text))
             .map_or_else(
                 || format!("differs {}", ty.render(Style::CLANG)),
                 |(name, _)| {
@@ -1053,7 +1086,9 @@ fn append(path: &Path, site: &str, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{append, verdict, CppType, Style, MAX_DEPTH, STYLES, TOO_DEEP};
+    use super::{
+        append, verdict, CppType, GeneratedStyle, Printer, Style, MAX_DEPTH, STYLES, TOO_DEEP,
+    };
     use crate::conversion::analysis::cv_type::Cv;
     use crate::conversion::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
     use crate::conversion::cpp_type::{
@@ -1061,11 +1096,12 @@ mod tests {
     };
 
     /// Each text is read and written back in `style`.
-    fn round_trips(style: Style, texts: &[&str]) {
+    fn round_trips(style: impl Into<Printer>, texts: &[&str]) {
+        let printer = style.into();
         for text in texts {
             let ty = CppType::parse_clang(text)
                 .unwrap_or_else(|err| panic!("`{text}` is not read: {err}"));
-            assert_eq!(ty.try_render(style).as_deref(), Ok(*text), "{ty:?}");
+            assert_eq!(printer.write(&ty).as_deref(), Some(*text), "{ty:?}");
         }
     }
 
@@ -1258,7 +1294,7 @@ mod tests {
         );
         assert_eq!(ty, CppType::named(plain(expected)).pointer());
         assert_eq!(
-            ty.try_render(Style::generated(NamePosition::Type)),
+            ty.try_render(GeneratedStyle::generated(NamePosition::Type)),
             Err(Unwritable::AnonymousNamespace(
                 "n::(anonymous namespace)::S".into()
             ))
@@ -1317,7 +1353,7 @@ mod tests {
             ],
         );
         round_trips(
-            Style::GLOBAL_CLANG,
+            GeneratedStyle::GLOBAL_CLANG,
             &[
                 "const ::ns::Unit &",
                 "::ns::Point<2>",
@@ -1326,7 +1362,7 @@ mod tests {
             ],
         );
         round_trips(
-            Style::generated(NamePosition::Type),
+            GeneratedStyle::generated(NamePosition::Type),
             &["const ::Foo* const*", "::Foo* volatile const*"],
         );
     }

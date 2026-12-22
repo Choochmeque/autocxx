@@ -9,8 +9,10 @@
 //! A C++ type as a structure: what each level of it is, the names in it and
 //! their template arguments.
 //!
-//! A [`CppType`] is spelled by [`CppType::render`] in a [`Style`], one for
-//! each way C++ types are written today. Every name in it is a [`CppName`],
+//! A [`CppType`] is spelled by [`CppType::render`] in a [`Style`] of text
+//! clang or bindgen printed, and into generated C++ by
+//! [`CppType::try_render`] in a [`GeneratedStyle`], which refuses what C++
+//! cannot name there. Every name in it is a [`CppName`],
 //! written by that type's renderers, and the qualifiers of each level are a
 //! [`Cv`].
 //!
@@ -348,7 +350,7 @@ pub struct NamedType {
 }
 
 impl NamedType {
-    fn write(&self, out: &mut String, style: Style) {
+    fn write(&self, out: &mut String, style: Writing) {
         if let Some(key) = self.class_key {
             out.push_str(key);
             out.push(' ');
@@ -414,9 +416,9 @@ pub enum Unestablished {
 }
 
 impl TemplateArg {
-    fn write(&self, out: &mut String, style: Style) {
+    fn write(&self, out: &mut String, style: Writing) {
         match self {
-            Self::Type(ty) => out.push_str(&ty.render(style)),
+            Self::Type(ty) => out.push_str(&ty.declare("", style)),
             Self::Integral { value, ty } => out.push_str(&integral(*value, ty, style)),
             Self::NullPtr => out.push_str("nullptr"),
             Self::Declaration { name, address } => {
@@ -438,7 +440,7 @@ impl TemplateArg {
 /// An integral template argument: in clang's text as clang prints one, by a
 /// literal of its type where C++ has one, otherwise cast to its type; in
 /// generated C++ by text C++ reads back as that value of that type.
-fn integral(value: i128, ty: &CppType, style: Style) -> String {
+fn integral(value: i128, ty: &CppType, style: Writing) -> String {
     match style.names {
         Render::Cpp(_) => {
             cpp_integral(value, ty, style).unwrap_or_else(|| clang_integral(value, ty, style))
@@ -447,7 +449,7 @@ fn integral(value: i128, ty: &CppType, style: Style) -> String {
     }
 }
 
-fn clang_integral(value: i128, ty: &CppType, style: Style) -> String {
+fn clang_integral(value: i128, ty: &CppType, style: Writing) -> String {
     if let CppType::Builtin { builtin, .. } = ty {
         if *builtin == Builtin::Bool {
             return bool_literal(value).to_string();
@@ -459,11 +461,11 @@ fn clang_integral(value: i128, ty: &CppType, style: Style) -> String {
             return format!("{value}{suffix}");
         }
     }
-    format!("({}){value}", ty.render(style))
+    format!("({}){value}", ty.declare("", style))
 }
 
 /// `None` for a value no 64-bit literal holds.
-fn cpp_integral(value: i128, ty: &CppType, style: Style) -> Option<String> {
+fn cpp_integral(value: i128, ty: &CppType, style: Writing) -> Option<String> {
     if let CppType::Builtin { builtin, .. } = ty {
         if *builtin == Builtin::Bool {
             return Some(bool_literal(value).to_string());
@@ -478,7 +480,7 @@ fn cpp_integral(value: i128, ty: &CppType, style: Style) -> Option<String> {
         }
     }
     let literal = integer_literal(value, "").or_else(|| integer_literal(value, "ULL"))?;
-    Some(format!("({}){literal}", ty.render(style)))
+    Some(format!("({}){literal}", ty.declare("", style)))
 }
 
 const fn bool_literal(value: i128) -> &'static str {
@@ -507,9 +509,12 @@ pub struct FunctionType {
 impl FunctionType {
     /// What follows the declarator: the parameters and what is said after
     /// them.
-    fn suffix(&self, style: Style) -> String {
+    fn suffix(&self, style: Writing) -> String {
         let mut out = String::from("(");
-        let params = self.params.iter().map(|param| param.render(style.nested()));
+        let params = self
+            .params
+            .iter()
+            .map(|param| param.declare("", style.nested()));
         out.push_str(&params.collect::<Vec<_>>().join(", "));
         if self.variadic {
             out.push_str(if self.params.is_empty() {
@@ -627,34 +632,44 @@ pub enum Layout {
     Compact,
 }
 
-/// A way of writing a type.
+/// A way of writing a type as text clang or bindgen printed it, never as
+/// generated C++: [`CppType::render`] writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Style {
     pub layout: Layout,
-    /// How the names in it are written.
-    pub names: Render,
 }
 
 impl Style {
     /// clang's own spelling: `const ns::A *`.
     pub const CLANG: Self = Self {
         layout: Layout::Clang,
-        names: Render::Written,
     };
 
     /// The spelling bindgen's specialization marker gives an argument:
     /// `const ns::A*`.
     pub const MARKER: Self = Self {
         layout: Layout::Compact,
-        names: Render::Written,
     };
+}
 
+/// A way of writing a type into generated C++, every name from the global
+/// namespace: only [`CppType::try_render`] writes it, refusing what C++
+/// cannot name there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GeneratedStyle {
+    pub layout: Layout,
+    /// Where the outermost name stands.
+    pub position: NamePosition,
+}
+
+impl GeneratedStyle {
     /// clang's spelling with every name written from the global namespace:
-    /// `const ::ns::A &`. A space keeps a `<` off the `::` after it, which
-    /// would otherwise begin the digraph `<:` before C++11.
+    /// `const ::ns::A &`, as a conversion function's name is written. A
+    /// space keeps a `<` off the `::` after it, which would otherwise begin
+    /// the digraph `<:` before C++11.
     pub const GLOBAL_CLANG: Self = Self {
         layout: Layout::Clang,
-        names: Render::Cpp(NamePosition::Type),
+        position: NamePosition::Type,
     };
 
     /// Generated C++: `const ::ns::A*`.
@@ -662,31 +677,55 @@ impl Style {
     pub const fn generated(position: NamePosition) -> Self {
         Self {
             layout: Layout::Compact,
-            names: Render::Cpp(position),
+            position,
         }
     }
+}
 
-    /// The style of a type inside this one: a template argument, a
+/// How the writers write a type: either kind of style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Writing {
+    layout: Layout,
+    names: Render,
+}
+
+impl From<Style> for Writing {
+    fn from(style: Style) -> Self {
+        Self {
+            layout: style.layout,
+            names: Render::Written,
+        }
+    }
+}
+
+impl From<GeneratedStyle> for Writing {
+    fn from(style: GeneratedStyle) -> Self {
+        Self {
+            layout: style.layout,
+            names: Render::Cpp(style.position),
+        }
+    }
+}
+
+impl Writing {
+    /// The writing of a type inside this one: a template argument, a
     /// parameter, a return type, which C++ takes as a type.
     const fn nested(self) -> Self {
-        match self.names {
-            Render::Cpp(_) => Self::generated_in(self.layout, NamePosition::Type),
-            Render::Written => self,
-        }
+        self.at(NamePosition::Type)
     }
 
-    /// The style of a class named before `::`.
+    /// The writing of a class named before `::`.
     const fn scope(self) -> Self {
-        match self.names {
-            Render::Cpp(_) => Self::generated_in(self.layout, NamePosition::ClassName),
-            Render::Written => self,
-        }
+        self.at(NamePosition::ClassName)
     }
 
-    const fn generated_in(layout: Layout, position: NamePosition) -> Self {
-        Self {
-            layout,
-            names: Render::Cpp(position),
+    const fn at(self, position: NamePosition) -> Self {
+        match self.names {
+            Render::Cpp(_) => Self {
+                layout: self.layout,
+                names: Render::Cpp(position),
+            },
+            Render::Written => self,
         }
     }
 }
@@ -773,25 +812,20 @@ impl CppType {
         }
     }
 
-    /// The type written in `style`. In a style of generated C++, what
-    /// [`Self::try_render`] refuses is written as clang's text, which no
-    /// compiler reads as the same type.
+    /// The type written in `style`, as clang or bindgen would print it.
     #[must_use]
     pub fn render(&self, style: Style) -> String {
-        self.declare("", style)
+        self.declare("", style.into())
     }
 
-    /// The type written in `style`, which in a style of generated C++ names
-    /// it as the same type wherever it lands.
+    /// The type written into generated C++ in `style`, naming it as the same
+    /// type wherever it lands.
     ///
     /// # Errors
     ///
-    /// [`Unwritable`] in a style of generated C++ for the first part of it
-    /// C++ cannot write there.
-    pub fn try_render(&self, style: Style) -> Result<String, Unwritable> {
-        if style.names == Render::Written {
-            return Ok(self.render(style));
-        }
+    /// [`Unwritable`] for the first part of it C++ cannot write there.
+    pub fn try_render(&self, style: GeneratedStyle) -> Result<String, Unwritable> {
+        let style = Writing::from(style);
         let mut unwritable = None;
         self.any_part(style, &mut |part| {
             unwritable = match part {
@@ -810,14 +844,14 @@ impl CppType {
             };
             unwritable.is_some()
         });
-        unwritable.map_or_else(|| Ok(self.render(style)), Err)
+        unwritable.map_or_else(|| Ok(self.declare("", style)), Err)
     }
 
     /// Whether anything in it is written as clang printed it rather than
     /// from its structure.
     #[must_use]
     pub fn holds_opaque_text(&self) -> bool {
-        self.any_part(Style::CLANG, &mut |part| {
+        self.any_part(Style::CLANG.into(), &mut |part| {
             matches!(
                 part,
                 Part::Unnameable(_) | Part::Argument(TemplateArg::Opaque(_))
@@ -827,7 +861,7 @@ impl CppType {
 
     /// Whether `found` holds for a part of it, each visited as `style`
     /// writes it.
-    fn any_part(&self, style: Style, found: &mut dyn FnMut(Part<'_>) -> bool) -> bool {
+    fn any_part(&self, style: Writing, found: &mut dyn FnMut(Part<'_>) -> bool) -> bool {
         match self {
             Self::Builtin { .. } => false,
             Self::Named { name, .. } => name.any_part(style, found),
@@ -851,7 +885,7 @@ impl CppType {
 
     /// This type around `declarator`, the part of an abstract declarator
     /// the levels above it wrote: C++ writes a type inside out.
-    fn declare(&self, declarator: &str, style: Style) -> String {
+    fn declare(&self, declarator: &str, style: Writing) -> String {
         match self {
             Self::Builtin { cv, builtin } => {
                 with_base(&prefixed(*cv, builtin.spelling()), declarator, style)
@@ -907,7 +941,7 @@ impl CppType {
 }
 
 impl NamedType {
-    fn any_part(&self, style: Style, found: &mut dyn FnMut(Part<'_>) -> bool) -> bool {
+    fn any_part(&self, style: Writing, found: &mut dyn FnMut(Part<'_>) -> bool) -> bool {
         let name = match &self.member_of {
             Some(outer) => {
                 outer.any_part(style.scope(), found)
@@ -924,7 +958,7 @@ impl NamedType {
 }
 
 impl TemplateArg {
-    fn any_part(&self, style: Style, found: &mut dyn FnMut(Part<'_>) -> bool) -> bool {
+    fn any_part(&self, style: Writing, found: &mut dyn FnMut(Part<'_>) -> bool) -> bool {
         match self {
             Self::Type(ty) | Self::Integral { ty, .. } => ty.any_part(style, found),
             Self::Declaration { name, .. } => found(Part::Name(name, style.names)),
@@ -961,7 +995,7 @@ fn cv_words(cv: Cv, layout: Layout) -> String {
 }
 
 /// A named or fundamental type, `base`, before `declarator`.
-fn with_base(base: &str, declarator: &str, style: Style) -> String {
+fn with_base(base: &str, declarator: &str, style: Writing) -> String {
     let joined = declarator.is_empty()
         || declarator.starts_with('[')
         || (style.layout == Layout::Compact && declarator.starts_with(['*', '&']));
@@ -981,7 +1015,7 @@ fn indirection(
     declarator: &str,
     target: &CppType,
     grouped: bool,
-    style: Style,
+    style: Writing,
 ) -> String {
     let mut out = operator.to_string();
     let words = cv_words(cv, style.layout);
@@ -1008,7 +1042,7 @@ fn indirection(
 
 /// `<args>`. In generated C++ a space follows an operator's name ending in
 /// `>`, which the `>` after it would otherwise extend: `&C::operator> >`.
-fn write_arguments(out: &mut String, args: &[TemplateArg], style: Style) {
+fn write_arguments(out: &mut String, args: &[TemplateArg], style: Writing) {
     let mut list = String::new();
     for (index, arg) in args.iter().enumerate() {
         if index > 0 {
@@ -1048,8 +1082,8 @@ fn names_operator_ending_in_angle(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Builtin, CppType, ExceptionSpec, FunctionType, NamedType, Style, TemplateArg,
-        Unestablished, Unnameable, UnnameableReason, Unwritable,
+        Builtin, CppType, ExceptionSpec, FunctionType, GeneratedStyle, NamedType, Style,
+        TemplateArg, Unestablished, Unnameable, UnnameableReason, Unwritable,
     };
     use crate::conversion::analysis::cv_type::Cv;
     use crate::conversion::calling_convention::CallingConvention;
@@ -1112,8 +1146,8 @@ mod tests {
         CppType::builtin(Builtin::Int)
     }
 
-    fn generated() -> Style {
-        Style::generated(NamePosition::Type)
+    const fn generated() -> GeneratedStyle {
+        GeneratedStyle::generated(NamePosition::Type)
     }
 
     fn function(ret: CppType, params: Vec<CppType>) -> CppType {
@@ -1124,7 +1158,7 @@ mod tests {
     fn assert_styles(ty: &CppType, clang: &str, marker: &str, generated_cpp: &str) {
         assert_eq!(ty.render(Style::CLANG), clang);
         assert_eq!(ty.render(Style::MARKER), marker);
-        assert_eq!(ty.render(generated()), generated_cpp);
+        assert_eq!(ty.try_render(generated()).as_deref(), Ok(generated_cpp));
     }
 
     #[test]
@@ -1132,7 +1166,9 @@ mod tests {
         for builtin in Builtin::ALL {
             assert_eq!(Builtin::from_spelling(builtin.spelling()), Some(builtin));
             assert_eq!(
-                CppType::builtin(builtin).render(generated()),
+                CppType::builtin(builtin)
+                    .try_render(generated())
+                    .expect("generated C++"),
                 builtin.spelling()
             );
         }
@@ -1146,13 +1182,23 @@ mod tests {
     #[test]
     fn names_take_the_style_of_their_text() {
         assert_styles(&named("ns::A"), "ns::A", "ns::A", "::ns::A");
-        assert_eq!(named("ns::A").render(Style::GLOBAL_CLANG), "::ns::A");
+        assert_eq!(
+            named("ns::A")
+                .try_render(GeneratedStyle::GLOBAL_CLANG)
+                .expect("generated C++"),
+            "::ns::A"
+        );
         let hidden = CppType::named(plain(
             name("ns::A").hidden(Some("struct"), "ns::A_autocxx_unshadowed".into()),
         ));
-        assert_eq!(hidden.render(generated()), "struct ::ns::A");
         assert_eq!(
-            hidden.render(Style::generated(NamePosition::ClassName)),
+            hidden.try_render(generated()).expect("generated C++"),
+            "struct ::ns::A"
+        );
+        assert_eq!(
+            hidden
+                .try_render(GeneratedStyle::generated(NamePosition::ClassName))
+                .expect("generated C++"),
             "::ns::A_autocxx_unshadowed"
         );
         assert_eq!(hidden.render(Style::CLANG), "ns::A");
@@ -1168,14 +1214,19 @@ mod tests {
     fn qualifiers_follow_the_speller() {
         let foo = named("Foo");
         assert_eq!(
-            foo.clone().qualified(CONST).pointer().render(generated()),
+            foo.clone()
+                .qualified(CONST)
+                .pointer()
+                .try_render(generated())
+                .expect("generated C++"),
             "const ::Foo*"
         );
         assert_eq!(
             foo.clone()
                 .qualified(CONST)
                 .lvalue_reference()
-                .render(generated()),
+                .try_render(generated())
+                .expect("generated C++"),
             "const ::Foo&"
         );
         assert_eq!(
@@ -1183,7 +1234,8 @@ mod tests {
                 .qualified(CONST)
                 .pointer()
                 .pointer()
-                .render(generated()),
+                .try_render(generated())
+                .expect("generated C++"),
             "const ::Foo**"
         );
         assert_eq!(
@@ -1191,7 +1243,8 @@ mod tests {
                 .pointer()
                 .qualified(CONST)
                 .pointer()
-                .render(generated()),
+                .try_render(generated())
+                .expect("generated C++"),
             "::Foo* const*"
         );
         assert_eq!(
@@ -1200,7 +1253,8 @@ mod tests {
                 .pointer()
                 .qualified(CONST)
                 .pointer()
-                .render(generated()),
+                .try_render(generated())
+                .expect("generated C++"),
             "const ::Foo* const*"
         );
         assert_eq!(
@@ -1209,7 +1263,8 @@ mod tests {
                 .pointer()
                 .qualified(CONST)
                 .lvalue_reference()
-                .render(generated()),
+                .try_render(generated())
+                .expect("generated C++"),
             "const ::Foo* const&"
         );
         assert_eq!(
@@ -1219,7 +1274,8 @@ mod tests {
                 .pointer()
                 .qualified(CONST)
                 .pointer()
-                .render(generated()),
+                .try_render(generated())
+                .expect("generated C++"),
             "::Foo* const* const*"
         );
         assert_eq!(
@@ -1227,18 +1283,22 @@ mod tests {
                 .pointer()
                 .qualified(CONST_VOLATILE)
                 .pointer()
-                .render(generated()),
+                .try_render(generated())
+                .expect("generated C++"),
             "::Foo* volatile const*"
         );
         assert_eq!(
             foo.clone()
                 .pointer()
                 .qualified(CONST_VOLATILE)
-                .render(generated()),
+                .try_render(generated())
+                .expect("generated C++"),
             "::Foo* volatile const"
         );
         assert_eq!(
-            foo.qualified(CONST_VOLATILE).render(generated()),
+            foo.qualified(CONST_VOLATILE)
+                .try_render(generated())
+                .expect("generated C++"),
             "const volatile ::Foo"
         );
     }
@@ -1286,7 +1346,8 @@ mod tests {
         assert_eq!(
             a.qualified(CONST)
                 .lvalue_reference()
-                .render(Style::GLOBAL_CLANG),
+                .try_render(GeneratedStyle::GLOBAL_CLANG)
+                .expect("generated C++"),
             "const ::ns::A &"
         );
     }
@@ -1341,7 +1402,10 @@ mod tests {
             f.clone().lvalue_reference().render(Style::CLANG),
             "int (&)(const ns::A &)"
         );
-        assert_eq!(f.pointer().render(generated()), "int (*)(const ::ns::A&)");
+        assert_eq!(
+            f.pointer().try_render(generated()).expect("generated C++"),
+            "int (*)(const ::ns::A&)"
+        );
         let returns_pointer = function(
             function(CppType::builtin(Builtin::Void), vec![]).pointer(),
             vec![int()],
@@ -1399,7 +1463,7 @@ mod tests {
             "int (ns::C::*)(int) const && noexcept"
         );
         assert_eq!(
-            member.render(generated()),
+            member.try_render(generated()).expect("generated C++"),
             "int (::ns::C::*)(int) const && noexcept"
         );
         let data = CppType::MemberPointer {
@@ -1457,7 +1521,7 @@ mod tests {
             "ns::T<const ns::A *, 3UL, -1, true, 'a', (short)2, (ns::E)1, nullptr, &ns::v, 1 + 1>"
         );
         assert_eq!(
-            ty.render(generated()),
+            ty.try_render(generated()).expect("generated C++"),
             "::ns::T<const ::ns::A*, 3UL, -1, true, 'a', (short)2, (::ns::E)1, nullptr, \
              &::ns::v, 1 + 1>"
         );
@@ -1474,7 +1538,12 @@ mod tests {
             "ns::A<ns::B<int>>",
             "::ns::A<::ns::B<int>>",
         );
-        assert_eq!(outer.render(Style::GLOBAL_CLANG), "::ns::A< ::ns::B<int>>");
+        assert_eq!(
+            outer
+                .try_render(GeneratedStyle::GLOBAL_CLANG)
+                .expect("generated C++"),
+            "::ns::A< ::ns::B<int>>"
+        );
         let pair = NamedType {
             args: Some(vec![
                 TemplateArg::Type(named("a::B")),
@@ -1514,10 +1583,6 @@ mod tests {
             pointer.try_render(generated()),
             Err(Unwritable::Unnameable(UnnameableReason::Lambda))
         );
-        assert_eq!(
-            pointer.try_render(Style::CLANG).as_deref(),
-            Ok("const (lambda at a.h:3:5) *")
-        );
     }
 
     fn argument(arg: TemplateArg) -> CppType {
@@ -1539,12 +1604,24 @@ mod tests {
             pointee: Box::new(named("R")),
         };
         assert_styles(&data, "R C::*", "R C::*", "::R (::C::*)");
-        assert_eq!(data.render(Style::GLOBAL_CLANG), "::R (::C::*)");
         assert_eq!(
-            data.clone().qualified(CONST).render(generated()),
+            data.try_render(GeneratedStyle::GLOBAL_CLANG)
+                .expect("generated C++"),
+            "::R (::C::*)"
+        );
+        assert_eq!(
+            data.clone()
+                .qualified(CONST)
+                .try_render(generated())
+                .expect("generated C++"),
             "::R (::C::* const)"
         );
-        assert_eq!(data.pointer().render(generated()), "::R (::C::**)");
+        assert_eq!(
+            data.pointer()
+                .try_render(generated())
+                .expect("generated C++"),
+            "::R (::C::**)"
+        );
     }
 
     #[test]
@@ -1585,7 +1662,10 @@ mod tests {
         ] {
             let ty = integral(value, builtin);
             assert_eq!(ty.render(Style::CLANG), clang);
-            assert_eq!(ty.render(generated()), generated_cpp);
+            assert_eq!(
+                ty.try_render(generated()).expect("generated C++"),
+                generated_cpp
+            );
         }
     }
 
@@ -1682,8 +1762,53 @@ mod tests {
                 address: true,
             });
             assert_eq!(ty.render(Style::CLANG), clang);
-            assert_eq!(ty.render(generated()), generated_cpp);
+            assert_eq!(
+                ty.try_render(generated()).expect("generated C++"),
+                generated_cpp
+            );
         }
+    }
+
+    /// Every style of generated C++ refuses each part C++ cannot name.
+    #[test]
+    fn generated_styles_refuse_what_cpp_cannot_name() {
+        let through_anonymous = CppType::named(plain(CppName::in_scopes_of(
+            [(ScopeKind::AnonymousNamespace, "(anonymous namespace)")],
+            "X",
+        )));
+        let lambda = CppType::Unnameable(Unnameable {
+            cv: Cv::default(),
+            reason: UnnameableReason::Lambda,
+            spelling: ClangSpelling::new("(lambda at a.h:3:5)".into()),
+        });
+        let too_wide = integral(i128::MAX, Builtin::Int128);
+        for style in [
+            GeneratedStyle::GLOBAL_CLANG,
+            GeneratedStyle::generated(NamePosition::Type),
+            GeneratedStyle::generated(NamePosition::ClassName),
+        ] {
+            for (ty, unwritable) in [
+                (
+                    &through_anonymous,
+                    Unwritable::AnonymousNamespace("(anonymous namespace)::X".into()),
+                ),
+                (&lambda, Unwritable::Unnameable(UnnameableReason::Lambda)),
+                (&too_wide, Unwritable::Value(i128::MAX)),
+            ] {
+                let nested = specialization("ns::Box", vec![TemplateArg::Type(ty.clone())]);
+                assert_eq!(
+                    nested.pointer().try_render(style),
+                    Err(unwritable.clone()),
+                    "{style:?}"
+                );
+                assert_eq!(ty.try_render(style), Err(unwritable), "{style:?}");
+            }
+        }
+        assert_eq!(
+            through_anonymous.render(Style::CLANG),
+            "(anonymous namespace)::X"
+        );
+        assert_eq!(lambda.render(Style::MARKER), "(lambda at a.h:3:5)");
     }
 
     #[test]
@@ -1705,7 +1830,7 @@ mod tests {
                 "n::(anonymous namespace)::S".into()
             ))
         );
-        assert!(plain_s.try_render(Style::GLOBAL_CLANG).is_err());
+        assert!(plain_s.try_render(GeneratedStyle::GLOBAL_CLANG).is_err());
         let in_argument = specialization("ns::Box", vec![TemplateArg::Type(plain_s)]);
         assert!(in_argument.try_render(generated()).is_err());
         let aliased = anonymous().hidden(None, "n::S_autocxx_unshadowed".into());
@@ -1722,7 +1847,7 @@ mod tests {
         ));
         assert!(keyed.try_render(generated()).is_err());
         assert_eq!(
-            keyed.try_render(Style::generated(NamePosition::ClassName)),
+            keyed.try_render(GeneratedStyle::generated(NamePosition::ClassName)),
             Ok("::n::S_autocxx_unshadowed".into())
         );
     }
