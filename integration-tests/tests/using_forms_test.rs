@@ -235,3 +235,91 @@ fn test_using_declarations_in_a_class_template_import_nothing_into_an_instantiat
         None,
     );
 }
+
+/// Bases whose public data members classes bring in by using-declarations.
+const DATA_MEMBER_USING_HDR: &str = indoc! {"
+    #include <cstdint>
+    struct ud_Base {
+        uint32_t data = 4;
+        const uint32_t fixed = 5;
+    };
+    struct ud_Public : public ud_Base {
+        using ud_Base::data;
+        using ud_Base::fixed;
+    };
+    struct ud_FromPrivate : private ud_Base {
+    public:
+        using ud_Base::data;
+    };
+    struct ud_Narrowed : public ud_Base {
+    protected:
+        using ud_Base::data;
+    };
+    struct ud_OwnSetter : public ud_Base {
+        using ud_Base::data;
+        uint32_t set_data(uint32_t a, uint32_t b) const { return a + b; }
+    };
+    struct ud_Between : public ud_Base {
+        using ud_Base::data;
+        uint32_t set_data(uint32_t a, uint32_t b) const { return a * b; }
+    };
+    struct ud_Chained : public ud_Between {
+        using ud_Between::data;
+    };
+"};
+
+/// A using-declaration of a public data member of a generated base gives the
+/// class the base's accessors, which read and write the member through it:
+/// a getter alone for a `const` member, both through a private base the
+/// declaration re-exports from, protected notes for both where the
+/// declaration narrows access, numbered names beside an own member function
+/// of the setter's name and both again through a class between with such a
+/// function.
+#[test]
+fn test_using_declaration_of_a_data_member_binds_its_accessors() {
+    run_test_ex(
+        "",
+        DATA_MEMBER_USING_HDR,
+        quote! {
+            let mut d = ffi::ud_Public::new().within_unique_ptr();
+            assert_eq!(d.data(), 4);
+            assert_eq!(d.fixed(), 5);
+            d.pin_mut().set_data(9);
+            assert_eq!(d.data(), 9);
+            let mut p = ffi::ud_FromPrivate::new().within_unique_ptr();
+            assert_eq!(p.data(), 4);
+            p.pin_mut().set_data(7);
+            assert_eq!(p.data(), 7);
+            let mut o = ffi::ud_OwnSetter::new().within_unique_ptr();
+            assert_eq!(o.set_data(2, 3), 5);
+            o.pin_mut().set_data1(6);
+            assert_eq!(o.data(), 6);
+            let mut c = ffi::ud_Chained::new().within_unique_ptr();
+            c.pin_mut().set_data(8);
+            assert_eq!(c.data(), 8);
+        },
+        directives_from_lists(
+            &[
+                "ud_Base",
+                "ud_Public",
+                "ud_FromPrivate",
+                "ud_Narrowed",
+                "ud_OwnSetter",
+                "ud_Between",
+                "ud_Chained",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "fn data (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "fn set_data (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "This method is protected".to_string(),
+            ]),
+            make_string_absence_finder(vec!["fn set_fixed".to_string()]),
+        ])),
+        None,
+    );
+}

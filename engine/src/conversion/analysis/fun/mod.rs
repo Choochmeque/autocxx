@@ -3246,10 +3246,10 @@ impl<'a> FnAnalyzer<'a> {
     /// non-template member, so it hides nothing, and the shim passes the base
     /// member's own parameter types, so the non-template wins any tie.
     ///
-    /// Only member *functions* are imported. A using-declaration may also name
-    /// a static member, whose call needs no receiver and so needs a shim of a
-    /// different shape, or a data member, which is not a function at all;
-    /// neither is bound, exactly as before. A chain - `C` writing
+    /// Member functions are imported, and so are the accessors autocxx gave a
+    /// data member of the base, which read and write it on the importer. A
+    /// static member, whose call needs no receiver and so needs a shim of a
+    /// different shape, is not. A chain - `C` writing
     /// `using B::foo;` where `B` writes `using A::foo;` - imports `A`'s member
     /// into `C` directly, as bindgen reports no member of `B` for it; see
     /// [`UsingIndex::member_imports`].
@@ -3356,7 +3356,10 @@ impl<'a> FnAnalyzer<'a> {
                 continue;
             }
             let cpp_name = signature_check::member_key(name, fun);
-            if members_named.get(&(base.clone(), cpp_name.clone())) != Some(&1) {
+            // An accessor stands for a data member, which no member function
+            // shares a name with: no overload set and no hiding by name apply.
+            let accessor = accessed_member(fun).is_some();
+            if !accessor && members_named.get(&(base.clone(), cpp_name.clone())) != Some(&1) {
                 continue;
             }
             for imported in self
@@ -3364,19 +3367,33 @@ impl<'a> FnAnalyzer<'a> {
                 .get(base)
                 .into_iter()
                 .flatten()
-                .filter(|imported| using_declaration_names(&imported.name, name, fun))
+                .filter(|imported| using_declaration_reaches(&imported.name, name, fun))
             {
                 let importer = &imported.importer;
                 // A class between which declares a member of the name merges it
                 // into what it passes on, and that set is no single member.
-                if imported
-                    .through
-                    .iter()
-                    .any(|class| declared.contains_key(&(class.clone(), cpp_name.clone())))
+                if !accessor
+                    && imported
+                        .through
+                        .iter()
+                        .any(|class| declared.contains_key(&(class.clone(), cpp_name.clone())))
                 {
                     continue;
                 }
                 answered.insert((importer.clone(), imported.name.clone()));
+                // An accessor reads or writes the member on the importer itself,
+                // which names it through the declaration; a clash of Rust names
+                // is numbered like any other.
+                if accessor {
+                    imports.push(import_member_into(
+                        importer,
+                        imported.visibility,
+                        name,
+                        fun,
+                        None,
+                    ));
+                    continue;
+                }
                 let Some(own) = declared.get(&(importer.clone(), cpp_name.clone())) else {
                     let import = import_member_into(importer, imported.visibility, name, fun, None);
                     self.using_declared_bases
@@ -10956,6 +10973,10 @@ fn import_member_into(
     // member of the importer either.
     fun.facts.virtualness = None;
     fun.facts.special_member = None;
+    // A data member's accessor reads or writes it on the importer as it is.
+    if accessed_member(&fun).is_some() {
+        return (name, Box::new(fun));
+    }
     // A postfix operator is called with the `int` its parameters no longer
     // list, and one withheld stays withheld.
     if let Some((CppFunctionBody::OperatorCall { call, .. }, _)) = &mut fun.synthetic_cpp {
@@ -11150,6 +11171,26 @@ impl OperatorNames {
             stem,
             Entry::generated(Kind::Method, Phase::Functions),
         )
+    }
+}
+
+/// Whether a using-declaration naming `declared` brings in this member of the
+/// base: a member function it names, or an accessor of a data member it names.
+fn using_declaration_reaches(declared: &str, name: &ApiName, fun: &FuncToConvert) -> bool {
+    accessed_member(fun).map_or_else(
+        || using_declaration_names(declared, name, fun),
+        |member| member == declared,
+    )
+}
+
+/// The data member an accessor autocxx synthesized reads or writes, by its C++
+/// name; `None` for any other function.
+fn accessed_member(fun: &FuncToConvert) -> Option<&str> {
+    match &fun.synthetic_cpp {
+        Some((CppFunctionBody::FieldRead(member) | CppFunctionBody::FieldWrite(member), _)) => {
+            Some(member)
+        }
+        _ => None,
     }
 }
 
