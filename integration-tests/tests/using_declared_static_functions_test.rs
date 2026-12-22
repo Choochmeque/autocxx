@@ -384,9 +384,9 @@ fn test_using_declared_static_member_function_templates_are_listed() {
 }
 
 /// A using-declaration naming a static member of a class template's
-/// instantiation keeps the note it had.
+/// instantiation no `instantiable!` directive names leaves a note saying so.
 #[test]
-fn test_using_declared_static_member_function_of_a_class_template_base_keeps_its_note() {
+fn test_using_declared_static_member_function_of_a_class_template_base_says_why() {
     let hdr = indoc! {"
         #include <cstdint>
         template <typename T> struct us_CT {
@@ -407,7 +407,11 @@ fn test_using_declared_static_member_function_of_a_class_template_base_keeps_its
         None,
         Some(make_string_finder(vec![
             "fn make (_uhoh".to_string(),
-            "which is no member function autocxx binds on this class".to_string(),
+            "This class's `using us_CT<uint32_t>::make;` names a member of us_CT<uint32_t>, \
+             a class template instantiation, and autocxx binds nothing for it on this class: \
+             autocxx binds the members of an instantiation on a class deriving from it only \
+             where an `instantiable!` directive names the instantiation"
+                .to_string(),
         ])),
         None,
     );

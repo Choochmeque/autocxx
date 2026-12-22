@@ -3271,6 +3271,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .push(UsingDeclaration {
                 name: using.name.to_string(),
                 source_scope: using.source_scope.map(QualifiedName::new_from_cpp_name),
+                written_scope: using.written_scope.map(ToString::to_string),
+                specialization: using
+                    .names_specialization
+                    .then(|| using.specialization.map(ToString::to_string)),
                 visibility: using.visibility,
             });
     }

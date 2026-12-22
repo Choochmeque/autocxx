@@ -1458,7 +1458,8 @@ leaves a note.
 
 A public using-declaration which binds nothing on the class leaves a note in its
 place, a method named after what it names: one naming a member function
-template, a bitfield or a member of a class template's instantiation.
+template or a bitfield, say. One naming a member of a class template's
+instantiation is described with [instantiation bases](#instantiation-bases-and-using-declarations).
 
 `using Base::Base;` gives the class the constructors it inherits, as C++ does:
 each public constructor of `Base` taking arguments other than its copy and move
@@ -1562,6 +1563,31 @@ understanding the base. The generated type's documentation says so and names
 the base where it can. Write the constructor out (`B() {}`) or make one through
 a C++ factory function. Reach an inherited member through a C++ function which
 takes the class.
+
+### Instantiation bases and using-declarations
+
+With the directive, a using-declaration in `B` naming the instantiation, as
+`using S<A>::f;`, `using S::f;` through the injected class name or
+`using SA::f;` through a typedef, changes nothing where it is public: `B` gets
+`f` as it inherits it. One in a protected or private section gives `f` that access on
+`B`, so `B` gets a note in its place, and a using-declaration of `f` naming
+another base hides it. As in C++ lookup the class nearest `B` which declares
+`f` decides, so a public using-declaration in `B` makes callable what a base
+of `B` narrowed or hid.
+
+Whatever else such a declaration names gets a note on `B` which spells the
+instantiation as the header writes it and says why nothing is bound: a data
+member, a member type, an enumerator or a member `S` keeps protected, a member
+of an instantiation no `instantiable!` directive names and one reached over a
+private or a virtual base. `using S<A>::S;` inherits no constructor, and says so.
+
+The using-declarations a class template writes itself bind nothing on its
+instantiations, whether they name a parameter, as `using T::f;` in
+`template <class T> struct D : T`, a class, as `using Base::f;`, or an
+instantiation which depends on a parameter, as `using S<T>::f;`. bindgen
+reports nothing of what one names once the template is instantiated. Each
+instantiation an `instantiable!` directive names gets a note for each of them,
+a using-enum-declaration and inherited constructors included.
 
 ## Abstract types
 

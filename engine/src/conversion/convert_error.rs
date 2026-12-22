@@ -752,6 +752,20 @@ pub enum ConvertErrorFromCpp {
         /// Why they are not bound.
         why: String,
     },
+    #[error("This class's {declaration} names a member of {base}, a class template instantiation, and autocxx binds nothing for it on this class: {why}. Use it through a C++ function of your own instead.")]
+    UsingDeclaredInstantiationMember {
+        /// The declaration as the header writes it.
+        declaration: String,
+        /// The instantiation as the header writes it.
+        base: String,
+        /// Why nothing is bound.
+        why: String,
+    },
+    #[error("This instantiation's class template writes {declaration}, which brings nothing autocxx binds into the instantiation: autocxx binds on an instantiation only the member functions its class template declares itself, and bindgen reports nothing of what a using-declaration in a class template names once it is instantiated. Use the member through a C++ function of your own instead.")]
+    UsingInClassTemplate {
+        /// The declaration as the header writes it.
+        declaration: String,
+    },
     #[error("This class's using-declaration names a member of {base} which is no member function autocxx binds on this class: a data member, a member type or a member function template, or a member of a base autocxx did not generate. Use it through {base} instead.")]
     UsingDeclaredNonFunction {
         /// The base's C++ spelling.
@@ -1003,6 +1017,8 @@ pub enum InstantiationMemberWithheld {
     DependentSignature,
     #[error("this class declares a member of the same name, which hides it in C++.")]
     Hidden,
+    #[error("a using-declaration in a protected or private section of this class, or of a class it derives from on the way, gives it that access, so code outside cannot call it on this class.")]
+    NotPublicThroughUsing,
     #[error("another method of this class already has its name. Bind a C++ function of your own which takes this class and calls the member.")]
     NameTaken,
     #[error("it is not bound on the instantiation itself. A class deriving from the instantiation gets only the members the instantiation has.")]
