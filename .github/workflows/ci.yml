@@ -51,6 +51,7 @@ jobs:
   # Pull requests choose the heavy jobs with labels; every other job always
   # runs.
   #   ci:nightly ci:beta ci:stable ci:macos ci:windows  those legs of `test`
+  #   ci:stable         also msrv-fixtures
   #   ci:libclang ci:examples ci:sanitizer ci:thread-sanitizer
   #                     test-libclang, examples, sanitizer, thread-sanitizer
   #   ci:forced-wrappers
@@ -78,6 +79,7 @@ jobs:
       thread-sanitizer: ${{ steps.plan.outputs.thread-sanitizer }}
       force-wrapper-generation: ${{ steps.plan.outputs.force-wrapper-generation }}
       force-wrapper-generation-nightly: ${{ steps.plan.outputs.force-wrapper-generation-nightly }}
+      msrv-fixtures: ${{ steps.plan.outputs.msrv-fixtures }}
       test-matrix: ${{ steps.plan.outputs.test-matrix }}
       test-legs: ${{ steps.plan.outputs.test-legs }}
       required-legs: ${{ steps.plan.outputs.required-legs }}
@@ -260,8 +262,9 @@ jobs:
 
   # Every other job runs on nightly, beta or stable, so nothing checks that we
   # still build on the version `rust-version` in Cargo.toml promises. Compile
-  # only - running the suite here would double the cost of CI to tell us
-  # something the `test` job already knows.
+  # only - running the whole suite here would double the cost of CI to tell
+  # us something the `test` job already knows; msrv-fixtures runs the part of
+  # it that compiles generated code.
   msrv:
     name: MSRV
     runs-on: ubuntu-latest
@@ -281,6 +284,73 @@ jobs:
       # `--locked` so that this tests the dependency versions we ship, rather
       # than whatever the resolver picks on the day.
       - run: cargo check --workspace --all-targets --locked
+
+  # `msrv` compiles the workspace, but not the code the engine generates for
+  # users, which only the integration fixtures compile. This runs a subset of
+  # them on the same toolchain, in both wrapper modes: every subclass test,
+  # the fixtures held to `deny(warnings)`, which turn a lint name 1.88 does not
+  # know into an error, and one fixture each for the newest constructs the
+  # generator emits - an inline `const` block in a generic function (1.79),
+  # `offset_of!` in layout assertions (1.77) and the bitfield accessors the
+  # engine rewrites. A filter matches any test whose path contains it.
+  msrv-fixtures:
+    name: MSRV generated code
+    needs: [plan]
+    if: needs.plan.outputs.msrv-fixtures == 'true'
+    runs-on: ubuntu-latest
+    env:
+      FILTERS: >-
+        subclass
+        warning_free
+        test_generated_imports_survive_deny_unused_imports
+        test_generated_code_is_free_of_improper_ctypes
+        test_enum_typedef_named_only_by_dropped_constants_leaves_no_unused_import
+        test_enum_typedef_of_a_generated_class_stays_nameable
+        test_function_pointer_and_std_function_take_one_closure
+        test_layout_cpp_offsets_are_asserted
+        test_bitfield_accessors_do_not_transmute_unnecessarily
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      # rustfmt as in the `sanitizer` job.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          # Keep in step with `rust-version` in the top-level Cargo.toml.
+          toolchain: "1.88"
+          components: rustfmt
+      # Not `msrv`'s cache: that one holds `cargo check` output.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { shared-key: msrv-fixtures }
+      - name: Check the toolchain is 1.88
+        run: |
+          rustc --version
+          rustc --version | grep -q -e '^rustc 1\.88\.' || { echo "::error::rustc is not 1.88"; exit 1; }
+      # A filter that matches nothing passes too, so a renamed test would
+      # drop out of the subset unnoticed.
+      - name: Every filter selects a test
+        shell: bash
+        run: |
+          for filter in $FILTERS; do
+            list=$(cargo test --locked -p autocxx-integration-tests --test integration_tests -- --list "$filter")
+            count=$(printf '%s\n' "$list" | grep -c ': test$') ||
+              { echo "::error::No test matches $filter"; exit 1; }
+            echo "$filter: $count tests"
+          done
+      # Word splitting of FILTERS is what passes each filter on.
+      - name: Generated code
+        shell: bash
+        run: |
+          # shellcheck disable=SC2086
+          cargo test --locked -p autocxx-integration-tests --test integration_tests -- $FILTERS
+      - name: Generated code, generating all possible shims
+        shell: bash
+        env:
+          AUTOCXX_FORCE_WRAPPER_GENERATION: 1
+        run: |
+          # shellcheck disable=SC2086
+          cargo test --locked -p autocxx-integration-tests --test integration_tests -- $FILTERS
 
   # Run the integration suite under pinned libclang versions rather
   # than whatever the runner ships. libclang 22 changed
@@ -805,6 +875,7 @@ jobs:
       - plan
       - test
       - msrv
+      - msrv-fixtures
       - test-libclang
       - examples
       - sanitizer

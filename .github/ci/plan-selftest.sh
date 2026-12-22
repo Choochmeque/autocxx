@@ -15,7 +15,7 @@ real=$here/../workflows/ci.yml
 matrix=$here/test-matrix.json
 work=$(mktemp -d "${TMPDIR:-/tmp}/plan-selftest.XXXXXX") || exit 1
 
-selectable="test test-libclang examples sanitizer thread-sanitizer force-wrapper-generation force-wrapper-generation-nightly"
+selectable="test test-libclang examples sanitizer thread-sanitizer force-wrapper-generation force-wrapper-generation-nightly msrv-fixtures"
 leg_groups="nightly beta stable macos windows"
 
 failures=0
@@ -65,7 +65,7 @@ legs() {
 }
 
 common() {
-    check "$1: twelve outputs" "$(grep -c . "$work/out")" 12
+    check "$1: thirteen outputs" "$(grep -c . "$work/out")" 13
     check "$1: test-legs counts required-legs" "$(out required-legs | jq length)" "$(out test-legs)"
     check "$1: a summary" "$(grep -c -x '### Plan' "$work/summary")" 1
     check "$1: no line starts a workflow command" "$(grep -c '^::' "$work/say")" 0
@@ -187,7 +187,7 @@ status=$?
 expect "ci:quick" "" ""
 plan_pr ci:quick ci:stable
 status=$?
-expect "ci:quick with ci:stable" stable ""
+expect "ci:quick with ci:stable" stable "msrv-fixtures"
 check "ci:stable: four legs" "$(out test-legs)" 4
 check "ci:stable: says what the labels chose" \
     "$(grep -c -F -x 'Runs what the labels choose: ["ci:quick","ci:stable"].' "$work/say")" 1
@@ -195,7 +195,10 @@ check "ci:stable: says what the labels chose" \
 for group in $leg_groups; do
     plan_pr "ci:$group"
     status=$?
-    expect "ci:$group" "$group" ""
+    case $group in
+        stable) expect "ci:$group" "$group" "msrv-fixtures" ;;
+        *) expect "ci:$group" "$group" "" ;;
+    esac
 done
 check "ci:windows: six legs" "$(out test-legs)" 6
 for pair in libclang:test-libclang examples:examples sanitizer:sanitizer thread-sanitizer:thread-sanitizer; do
@@ -219,7 +222,7 @@ expect "both sanitizers" "" "sanitizer thread-sanitizer"
 plan_pr ci:stable "has space" 'quote"s' "it's" '$(touch pwned)' '`touch pwned`' 'a;b|c&d' \
     '::error::boom' '%0A::warning::x' '<b>bold</b>' 'ci-not-a-ci-label'
 status=$?
-expect "odd label names" stable ""
+expect "odd label names" stable "msrv-fixtures"
 check "odd label names: none reach the outputs" "$(grep -c -e pwned -e quote -e boom "$work/out")" 0
 # shellcheck disable=SC2016 # Literal, as a label is.
 plan_pr '$(touch pwned)' 'ci:$(touch pwned)' '::error::boom' 'ci:`touch pwned`'
@@ -279,9 +282,9 @@ for job in $selectable; do
         "$(block "$job" | grep -c -x -F "    if: needs.plan.outputs.$job == 'true'")" 1
 done
 check "ci.yml: only those jobs need the plan, besides the gate" \
-    "$(grep -c -x '    needs: \[plan\]' "$real")" 7
+    "$(grep -c -x '    needs: \[plan\]' "$real")" 8
 check "ci.yml: only those jobs run on the plan's word" \
-    "$(grep -c 'if: .*needs\.plan\.outputs' "$real")" 7
+    "$(grep -c 'if: .*needs\.plan\.outputs' "$real")" 8
 for key in all $selectable test-matrix test-legs required-legs may-skip; do
     check "ci.yml: the plan job passes $key on" \
         "$(block plan | grep -c -x -F "      $key: \${{ steps.plan.outputs.$key }}")" 1
