@@ -67006,7 +67006,7 @@ fn test_closure_panics_abort() {
 /// `std::function` binds the others; that one is reached through the base,
 /// since autocxx cannot spell its parameter for a typed member pointer. Its
 /// doc comment on the base spells the parameter as C++ declares it. A
-/// conversion operator to a `std::function` stays refused.
+/// conversion operator to a `std::function` is bound on the base only.
 #[test]
 fn test_closure_inherited_overloads_docs_and_conversion_operators() {
     let hdr = indoc! {"
@@ -67041,7 +67041,7 @@ fn test_closure_inherited_overloads_docs_and_conversion_operators() {
             [
                 "C++: overload `on(std::function<int32_t()>) const`",
                 "`on(std::function<int32_t()>) const`: autocxx cannot write the C++ type of its parameter 1 exactly",
-                "C++ declares a conversion operator to std::function",
+                "declares a conversion operator to std::function<void ()>, which autocxx binds on pr::Base and not on a class deriving from it",
             ]
             .map(std::string::ToString::to_string)
             .to_vec(),

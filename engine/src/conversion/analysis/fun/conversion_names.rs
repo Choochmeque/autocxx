@@ -27,10 +27,10 @@ use indexmap::map::IndexMap as HashMap;
 
 use crate::conversion::analysis::cv_type::Cv;
 use crate::conversion::cpp_type::{
-    clang_qualifiers, CppType, ExceptionSpec, FunctionType, NamedType, Style, TemplateArg,
-    Unestablished,
+    clang_qualifiers, CppType, ExceptionSpec, FunctionType, GeneratedStyle, NamedType, Style,
+    TemplateArg, Unestablished, Unwritable,
 };
-use crate::conversion::parse::CppRefQualifier;
+use crate::conversion::parse::{uncarried_part, CppRefQualifier, UNCARRIED_REASON};
 use crate::conversion::{generated_names, ConversionTarget};
 
 use autocxx_parser::{cpp_tokens, CppToken as Token, Literals};
@@ -342,19 +342,55 @@ pub fn read_target(spelling: &str) -> Option<CppType> {
         .filter(|ty| ty.render(Style::CLANG) == spelling)
 }
 
-/// The canonical target type `ty`, clang's `spelling`, as generated C++
-/// writes it after `operator`: see [`globally_qualified`].
-pub fn operator_spelling(ty: Option<&CppType>, spelling: &str) -> Option<String> {
-    ty.map_or_else(
-        || globally_qualified(spelling),
-        |ty| globally_qualified(&ty.render(Style::CLANG)),
-    )
+/// Why generated C++ cannot write a conversion function's target type
+/// after `operator`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotAfterOperator {
+    /// clang spelled it in a form the model does not read back.
+    Unread,
+    Unwritable(Unwritable),
+    /// It has this part, which the conversion function's Rust return type
+    /// cannot carry: see [`uncarried_part`].
+    Uncarried(String),
 }
 
-/// [`operator_spelling`] of a canonical target type clang spelled
-/// `spelling`.
+impl std::fmt::Display for NotAfterOperator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unread => f.write_str("clang spells it in a form autocxx does not read"),
+            Self::Unwritable(unwritable) => write!(f, "{unwritable}"),
+            Self::Uncarried(part) => write!(f, "it has `{part}`, {UNCARRIED_REASON}"),
+        }
+    }
+}
+
+/// The canonical target type `ty` as generated C++ writes it after
+/// `operator`, every name in it from the global namespace
+/// ([`GeneratedStyle::GLOBAL_CLANG`]): C++ looks the names in it up in the
+/// receiver's class first, so a member of that class could otherwise stand
+/// in for one.
+///
+/// # Errors
+///
+/// [`NotAfterOperator`] where `ty` is `None`, a target the model did not
+/// read, where generated C++ cannot write it there, or where the Rust
+/// return type cannot carry a part of it.
+pub fn operator_spelling(ty: Option<&CppType>) -> Result<String, NotAfterOperator> {
+    let ty = ty.ok_or(NotAfterOperator::Unread)?;
+    let spelled = ty
+        .try_render(GeneratedStyle::GLOBAL_CLANG)
+        .map_err(NotAfterOperator::Unwritable)?;
+    if let Some(part) = uncarried_part(ty) {
+        return Err(NotAfterOperator::Uncarried(part.render(Style::CLANG)));
+    }
+    Ok(spelled)
+}
+
+/// A canonical target type clang spelled `spelling` as generated C++ writes
+/// it after `operator`, where it can: see [`operator_spelling`].
+#[must_use]
 pub fn operator_spelling_of(spelling: &str) -> Option<String> {
-    operator_spelling(read_target(spelling).as_ref(), spelling)
+    operator_spelling(read_target(spelling).as_ref()).ok()
 }
 
 /// The pieces of a conversion function's target type as clang spelled it.
@@ -480,10 +516,11 @@ pub fn conversion_function_names(target: &ConversionTarget) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        compact, conversion_names, full_name, globally_qualified, operator_spelling,
-        operator_spelling_of, read_target, short_name, text_pieces, to_name, tokenize, type_pieces,
-        Token,
+        compact, conversion_names, full_name, globally_qualified, operator_spelling_of, short_name,
+        text_pieces, to_name, tokenize, type_pieces, Token,
     };
+    use super::{operator_spelling, read_target, NotAfterOperator};
+    use crate::conversion::cpp_type::Unwritable;
     use crate::conversion::cpp_type::{CppType, GeneratedStyle, Style};
     use crate::conversion::ConversionTarget;
 
@@ -635,22 +672,253 @@ mod tests {
         assert_eq!(unread, [""]);
     }
 
-    /// The spelling after `operator` made from a target read once is the
-    /// one its text gave.
+    /// Where the spelling after `operator` made from the structure differs
+    /// from the one the text gave, each with the old and the new spelling.
     #[test]
-    fn operator_spellings_of_read_targets_are_those_of_their_text() {
-        for text in corpus().chain(HARD_CASES.iter().copied()) {
-            assert_eq!(
-                operator_spelling(read_target(text).as_ref(), text),
-                globally_qualified(text),
-                "{text}"
-            );
-            assert_eq!(
-                operator_spelling_of(text),
-                globally_qualified(text),
-                "{text}"
-            );
-        }
+    fn operator_spellings_which_changed() {
+        let clang_texts = include_str!("../../clang_type_corpus.txt")
+            .lines()
+            .filter_map(|line| line.strip_prefix("clang\t"));
+        let changed: Vec<(&str, Option<String>, Option<String>)> = clang_texts
+            .chain(HARD_CASES.iter().copied())
+            .filter_map(|text| {
+                let old = globally_qualified(text);
+                let new = operator_spelling_of(text);
+                (old != new).then_some((text, old, new))
+            })
+            .collect();
+        let expected: Vec<(&str, Option<&str>, Option<&str>)> = vec![
+            ("char **", Some("char * *"), Some("char **")),
+            (
+                "const char **",
+                Some("const char * *"),
+                Some("const char **"),
+            ),
+            (
+                "std::allocator<std::pair<const int, struct A>>",
+                Some("::std::allocator< ::std::pair<const int, ::struct ::A>>"),
+                Some("::std::allocator< ::std::pair<const int, struct ::A>>"),
+            ),
+            (
+                "std::allocator<std::pair<const int, struct Kept>>",
+                Some("::std::allocator< ::std::pair<const int, ::struct ::Kept>>"),
+                Some("::std::allocator< ::std::pair<const int, struct ::Kept>>"),
+            ),
+            (
+                "std::allocator<std::pair<const int, struct o4::V>>",
+                Some("::std::allocator< ::std::pair<const int, ::struct ::o4::V>>"),
+                Some("::std::allocator< ::std::pair<const int, struct ::o4::V>>"),
+            ),
+            (
+                "std::allocator<std::pair<const int, struct outer::B>>",
+                Some("::std::allocator< ::std::pair<const int, ::struct ::outer::B>>"),
+                Some("::std::allocator< ::std::pair<const int, struct ::outer::B>>"),
+            ),
+            (
+                "std::function<void ()>",
+                None,
+                Some("::std::function<void ()>"),
+            ),
+            (
+                "std::integral_constant<bool, -1>",
+                None,
+                Some("::std::integral_constant<bool, -1>"),
+            ),
+            (
+                "std::pair<const int, struct A>",
+                Some("::std::pair<const int, ::struct ::A>"),
+                Some("::std::pair<const int, struct ::A>"),
+            ),
+            (
+                "std::pair<const int, struct Kept>",
+                Some("::std::pair<const int, ::struct ::Kept>"),
+                Some("::std::pair<const int, struct ::Kept>"),
+            ),
+            (
+                "std::pair<const int, struct o4::V>",
+                Some("::std::pair<const int, ::struct ::o4::V>"),
+                Some("::std::pair<const int, struct ::o4::V>"),
+            ),
+            (
+                "std::pair<const int, struct outer::B>",
+                Some("::std::pair<const int, ::struct ::outer::B>"),
+                Some("::std::pair<const int, struct ::outer::B>"),
+            ),
+            ("struct A", Some("::struct ::A"), Some("struct ::A")),
+            (
+                "struct Kept",
+                Some("::struct ::Kept"),
+                Some("struct ::Kept"),
+            ),
+            (
+                "struct o4::V",
+                Some("::struct ::o4::V"),
+                Some("struct ::o4::V"),
+            ),
+            (
+                "struct outer::B",
+                Some("::struct ::outer::B"),
+                Some("struct ::outer::B"),
+            ),
+            (
+                "unsigned int *const",
+                Some("unsigned int * const"),
+                Some("unsigned int *const"),
+            ),
+            (
+                "int *__restrict *",
+                Some("int * __restrict *"),
+                Some("int *__restrict *"),
+            ),
+            (
+                "int **__restrict *",
+                Some("int * * __restrict *"),
+                Some("int **__restrict *"),
+            ),
+            (
+                "int *__restrict &",
+                Some("int * __restrict &"),
+                Some("int *__restrict &"),
+            ),
+            (
+                "int *__restrict &&",
+                Some("int * __restrict &&"),
+                Some("int *__restrict &&"),
+            ),
+            (
+                "int *const volatile __restrict *",
+                Some("int * const volatile __restrict *"),
+                Some("int *const volatile __restrict *"),
+            ),
+            (
+                "int *const __restrict",
+                Some("int * const __restrict"),
+                Some("int *const __restrict"),
+            ),
+            (
+                "int *volatile __restrict",
+                Some("int * volatile __restrict"),
+                Some("int *volatile __restrict"),
+            ),
+            ("int S::*__restrict", Some("int ::S:: * __restrict"), None),
+            (
+                "W<int *__restrict *>",
+                Some("::W<int * __restrict *>"),
+                Some("::W<int *__restrict *>"),
+            ),
+            (
+                "std::function<void (int *__restrict **)>",
+                None,
+                Some("::std::function<void (int *__restrict **)>"),
+            ),
+            (
+                "std::function<void (int **__restrict *)>",
+                None,
+                Some("::std::function<void (int **__restrict *)>"),
+            ),
+            ("_Complex float", Some("::_Complex float"), None),
+            ("_Complex double", Some("::_Complex double"), None),
+            ("_Complex long double", Some("::_Complex long double"), None),
+            ("_Complex int", Some("::_Complex int"), None),
+            (
+                "const _Complex double *",
+                Some("const ::_Complex double *"),
+                None,
+            ),
+            (
+                "volatile _Complex float *const",
+                Some("volatile ::_Complex float * const"),
+                None,
+            ),
+            (
+                "_Complex float *const",
+                Some("::_Complex float * const"),
+                None,
+            ),
+            ("W<_Complex double>", Some("::W< ::_Complex double>"), None),
+            (
+                "const char *const",
+                Some("const char * const"),
+                Some("const char *const"),
+            ),
+            (
+                "const char *const *",
+                Some("const char * const *"),
+                Some("const char *const *"),
+            ),
+            (
+                "volatile int *volatile *const",
+                Some("volatile int * volatile * const"),
+                Some("volatile int *volatile *const"),
+            ),
+            ("int **", Some("int * *"), Some("int **")),
+            ("int *&", Some("int * &"), Some("int *&")),
+            ("int *&&", Some("int * &&"), Some("int *&&")),
+            (
+                "struct ns::Hidden",
+                Some("::struct ::ns::Hidden"),
+                Some("struct ::ns::Hidden"),
+            ),
+            (
+                "struct Hidden *",
+                Some("::struct ::Hidden *"),
+                Some("struct ::Hidden *"),
+            ),
+            (
+                "class Hidden &",
+                Some("::class ::Hidden &"),
+                Some("class ::Hidden &"),
+            ),
+            ("ns::Box<-1>", None, Some("::ns::Box<-1>")),
+            ("ns::Box<'a'>", None, Some("::ns::Box<'a'>")),
+            ("ns::Box<(ns::E)1>", None, Some("::ns::Box<(::ns::E)1>")),
+            (
+                "ns::Box<nullptr>",
+                Some("::ns::Box< ::nullptr>"),
+                Some("::ns::Box<nullptr>"),
+            ),
+            (
+                "ns::Box<&ns::v>",
+                Some("::ns::Box<& ::ns::v>"),
+                Some("::ns::Box<&::ns::v>"),
+            ),
+            (
+                "std::function<void (int)>",
+                None,
+                Some("::std::function<void (int)>"),
+            ),
+            (
+                "int ns::C::*",
+                Some("int ::ns::C:: *"),
+                Some("int ::ns::C::*"),
+            ),
+            (
+                "const ns::A ns::C::*&",
+                Some("const ::ns::A ::ns::C:: * &"),
+                Some("::ns::A const ::ns::C::*&"),
+            ),
+            (
+                "int *__restrict",
+                Some("int * __restrict"),
+                Some("int *__restrict"),
+            ),
+            (
+                "ns::Box<ns::A, 3, 'b'>",
+                None,
+                Some("::ns::Box< ::ns::A, 3, 'b'>"),
+            ),
+            ("ns::Box<L'a'>", None, Some("::ns::Box<L'a'>")),
+            (
+                "ns::Box<(signed char)'a'>",
+                None,
+                Some("::ns::Box<(signed char)'a'>"),
+            ),
+        ];
+        let expected: Vec<(&str, Option<String>, Option<String>)> = expected
+            .into_iter()
+            .map(|(text, old, new)| (text, old.map(str::to_string), new.map(str::to_string)))
+            .collect();
+        assert_eq!(changed, expected);
     }
 
     #[test]
@@ -664,10 +932,87 @@ mod tests {
         );
         let unread = ConversionTarget::new("P".to_string(), "__vector float".to_string());
         assert!(unread.canonical_type.is_none());
+        assert_eq!(unread.operator_spelling(), Err(NotAfterOperator::Unread));
+    }
+
+    /// Why a target cannot follow `operator`, for each reason.
+    #[test]
+    fn targets_which_cannot_follow_operator() {
+        let reason = |text: &str| operator_spelling(read_target(text).as_ref()).err();
+        assert_eq!(reason("__vector float"), Some(NotAfterOperator::Unread));
         assert_eq!(
-            unread.operator_spelling().as_deref(),
-            Some("::__vector float")
+            reason("const _Atomic(int *) *"),
+            Some(NotAfterOperator::Uncarried(
+                "const _Atomic(int *)".to_string()
+            ))
         );
+        assert_eq!(
+            reason("__attribute__((address_space(1))) int *"),
+            Some(NotAfterOperator::Uncarried(
+                "__attribute__((address_space(1))) int".to_string()
+            ))
+        );
+        assert_eq!(reason("int *__restrict"), None);
+        for text in [
+            "int (*)(int)",
+            "int (&)[3]",
+            "int (ns::C::*)() const",
+            "ns::A ns::C::*",
+            "ns::Box<1> ns::C::*",
+        ] {
+            assert_eq!(
+                reason(text),
+                Some(NotAfterOperator::Unwritable(Unwritable::NeedsParentheses)),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            reason("ns::Box<'\\xff'>"),
+            Some(NotAfterOperator::Unwritable(Unwritable::UnestablishedType(
+                "'\\xff'".to_string()
+            )))
+        );
+        assert_eq!(
+            reason("ns::Box<sizeof(int) + 1>"),
+            Some(NotAfterOperator::Unwritable(Unwritable::Opaque(
+                "sizeof(int) + 1".to_string()
+            )))
+        );
+        assert!(matches!(
+            reason("type-parameter-0-0 &"),
+            Some(NotAfterOperator::Unwritable(Unwritable::Unnameable(_)))
+        ));
+        assert!(matches!(
+            reason("(anonymous namespace)::Unit &"),
+            Some(NotAfterOperator::Unwritable(
+                Unwritable::AnonymousNamespace(_)
+            ))
+        ));
+        assert_eq!(reason("const ns::Unit &"), None);
+    }
+
+    /// What generated C++ writes after `operator` where clang's text puts
+    /// a declarator in parentheses or a value the target's text does not
+    /// type.
+    #[test]
+    fn targets_written_after_operator() {
+        for (text, written) in [
+            ("int ns::C::*", "int ::ns::C::*"),
+            ("const int ns::C::*", "const int ::ns::C::*"),
+            ("ns::R *ns::C::*", "::ns::R *::ns::C::*"),
+            ("const ns::R ns::C::*", "::ns::R const ::ns::C::*"),
+            ("int ns::C::*const &", "int ::ns::C::*const &"),
+            (
+                "ns::Box<-9223372036854775808>",
+                "::ns::Box<(-9223372036854775807 - 1)>",
+            ),
+        ] {
+            assert_eq!(
+                operator_spelling(read_target(text).as_ref()).as_deref(),
+                Ok(written),
+                "{text}"
+            );
+        }
     }
 
     #[test]

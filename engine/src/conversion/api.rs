@@ -2238,10 +2238,18 @@ impl ConversionTarget {
         }
     }
 
-    /// The target as generated C++ writes it after `operator`; `None` where
-    /// it cannot be written there.
-    pub(crate) fn operator_spelling(&self) -> Option<String> {
-        conversion_names::operator_spelling(self.canonical_type.as_ref(), &self.canonical)
+    /// The canonical type as generated C++ writes it after `operator`: see
+    /// [`conversion_names::operator_spelling`].
+    pub(crate) fn operator_spelling(&self) -> Result<String, conversion_names::NotAfterOperator> {
+        conversion_names::operator_spelling(self.canonical_type.as_ref())
+    }
+
+    /// The canonical type, where generated C++ can write it after
+    /// `operator`.
+    pub(crate) fn operator_type(&self) -> Option<&CppType> {
+        self.operator_spelling()
+            .ok()
+            .and(self.canonical_type.as_ref())
     }
 }
 

@@ -6344,10 +6344,11 @@ impl<'a> FnAnalyzer<'a> {
                         set_ignore_reason(ConvertErrorFromCpp::VolatileMemberFunction);
                     }
                     if let Some(target) = fun.facts.conversion_target() {
-                        if target.operator_spelling().is_none() {
-                            set_ignore_reason(ConvertErrorFromCpp::ConversionTargetNotSpellable(
-                                target.canonical.clone(),
-                            ));
+                        if let Err(reason) = target.operator_spelling() {
+                            set_ignore_reason(ConvertErrorFromCpp::ConversionTargetNotSpellable {
+                                target: target.canonical.clone(),
+                                reason: reason.to_string(),
+                            });
                         }
                     }
                     if self.is_generic_type(impl_for) {
@@ -7234,7 +7235,7 @@ impl<'a> FnAnalyzer<'a> {
             let conversion_call = fun.facts.conversion_target().and_then(|target| {
                 Some((
                     CppFunctionBody::ConversionFunctionCall {
-                        target: ClangSpelling::new(target.operator_spelling()?),
+                        target: target.operator_type()?.clone(),
                     },
                     CppFunctionKind::Method,
                 ))
@@ -12154,7 +12155,7 @@ fn import_member_into(
     } else if let Some(target) = fun
         .facts
         .conversion_target()
-        .and_then(ConversionTarget::operator_spelling)
+        .and_then(|target| target.operator_spelling().ok())
     {
         CppEffectiveName::of_conversion_function(&target)
     } else {

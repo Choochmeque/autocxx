@@ -46,6 +46,7 @@ use crate::conversion::analysis::fun::function_wrapper::{
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::cpp_name::{ClangSpelling, CppName, NamePosition, Render};
+use crate::conversion::cpp_type::{GeneratedStyle, Style};
 use crate::conversion::internal_linkage::InternalLinkage;
 use crate::conversion::layout_assertions::LayoutAssertion;
 use crate::conversion::type_helpers::ptr_is_mut;
@@ -2883,7 +2884,17 @@ impl<'a> CppCodeGenerator<'a> {
             CppFunctionBody::ConversionFunctionCall { target } => {
                 let receiver = receiver.expect("a conversion function call with no receiver");
                 (
-                    format!("({receiver}).operator {}()", target.as_str()),
+                    format!(
+                        "({receiver}).operator {}()",
+                        target
+                            .try_render(GeneratedStyle::GLOBAL_CLANG)
+                            .map_err(|reason| {
+                                ConvertErrorFromCpp::ConversionTargetNotSpellable {
+                                    target: target.render(Style::CLANG),
+                                    reason: reason.to_string(),
+                                }
+                            })?
+                    ),
                     String::new(),
                     false,
                 )

@@ -10,7 +10,9 @@
 //! the operator.
 
 use crate::builder_modifiers::{make_bindgen_only_clang_arg_adder, make_cpp20_adder};
-use crate::code_checkers::{make_checks, make_string_absence_finder, make_string_finder};
+use crate::code_checkers::{
+    make_checks, make_string_absence_finder, make_string_finder, CppMatcher,
+};
 use autocxx_integration_tests::{
     directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_error_ex,
 };
@@ -1964,6 +1966,109 @@ fn test_operators_of_a_class_template_with_a_value_parameter() {
         },
         None,
         None,
+        None,
+    );
+}
+
+/// A conversion operator to a type with a function type among its template
+/// arguments is bound and called, as is one to a qualified pointer level,
+/// and the generated C++ names each target from the global namespace as
+/// clang spells it.
+#[test]
+fn test_conversion_operators_to_a_function_value_and_a_qualified_pointer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        class Holder {
+        public:
+            Holder() : text(\"x\"), texts(&text) {}
+            operator std::function<int32_t(int32_t)>() const {
+                return [](int32_t v) { return v + 1; };
+            }
+            operator const char *const *() const { return texts; }
+        private:
+            const char *text;
+            const char *const *texts;
+        };
+    "};
+    let rs = quote! {
+        let h = ffi::Holder::new().within_unique_ptr();
+        let f = h.to_function();
+        assert!(matches!(f.call(4), Ok(5)));
+        assert!(!h.to_char().is_null());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("Holder")
+        },
+        None,
+        Some(Box::new(CppMatcher::new(
+            &[
+                "operator ::std::function<int (int)>()",
+                "operator const char *const *()",
+            ],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// No conversion operator autocxx refuses reaches generated C++ in a form
+/// which does not compile. A specialization over a value, the least
+/// `long long` or `'\xff'` over an `unsigned char`, is a type bindgen does
+/// not describe; Rust has no type for a pointer to a member function or a
+/// pointer to a data member. Each note says so.
+#[test]
+fn test_conversion_operators_rust_cannot_name_are_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <long long N> class Box {
+        public:
+            Box() {}
+        };
+        template <unsigned char N> class Byte {
+        public:
+            Byte() {}
+        };
+        struct C {
+            int32_t i;
+            int32_t f() const { return i; }
+        };
+        typedef int32_t (C::*Getter)() const;
+        class Holder {
+        public:
+            Holder() {}
+            operator Box<(-9223372036854775807LL - 1)>() const { return {}; }
+            operator Byte<255>() const { return {}; }
+            operator Getter() const { return &C::f; }
+            operator int32_t C::*() const { return &C::i; }
+            int32_t kept() const { return 1; }
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Holder::new().within_unique_ptr().kept(), 1);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("Holder")
+        },
+        None,
+        Some(make_string_finder(
+            [
+                "C++ declares a conversion operator to Box<(-9223372036854775807LL - 1)> here, which autocxx cannot bind: bindgen could not name this C++ type",
+                "C++ declares a conversion operator to Byte<255> here, which autocxx cannot bind: bindgen could not name this C++ type",
+                "C++ declares a conversion operator to Getter here, which autocxx cannot bind: This parameter or return is a pointer to member function (int32_t (C::*)() const)",
+                "C++ declares a conversion operator to int32_t C::* here, which autocxx cannot bind: This signature or variable mentions a pointer to data member",
+            ]
+            .map(std::string::ToString::to_string)
+            .to_vec(),
+        )),
         None,
     );
 }
