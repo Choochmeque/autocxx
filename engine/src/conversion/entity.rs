@@ -172,26 +172,45 @@ fn holds_argument_text(name: &str) -> bool {
     name.contains('<') && !is_operator_name(name)
 }
 
+/// What one derivation from the facts about an entity gives, which [`check`]
+/// compares with what another gives.
+pub trait Derived {
+    /// The entity it is of.
+    fn entity(&self) -> &EntityId;
+
+    /// `same` where `self` and `legacy` agree, otherwise what differs.
+    fn verdict(&self, legacy: &Self) -> String;
+}
+
+impl Derived for CppName {
+    fn entity(&self) -> &EntityId {
+        self.id()
+    }
+
+    fn verdict(&self, legacy: &Self) -> String {
+        verdict(self, legacy)
+    }
+}
+
 /// Where [`AUTOCXX_ENTITY_NAMES`] names a file, appends one line for
-/// `derived`, a name built from structured facts, and `legacy`, the one the
-/// same facts give through text: the caller's location, `same` or the first
-/// rendering which differs with both texts and the entity. `unestablished`
-/// precedes the verdict of an entity which is not
-/// [`EntityId::is_established`]. Nothing is done otherwise. The variable is
-/// read once, at the first name.
+/// `derived`, built from structured facts, and `legacy`, what the same facts
+/// give through text: the caller's location, its [`Derived::verdict`] and
+/// the entity. `unestablished` precedes the verdict of an entity which is
+/// not [`EntityId::is_established`]. Nothing is done otherwise. The variable
+/// is read once, at the first derivation.
 ///
 /// # Panics
 ///
 /// Panics if the file cannot be opened or written, as the other diagnostic
 /// files the engine writes on request do.
 #[track_caller]
-pub fn check(derived: &CppName, legacy: impl FnOnce() -> CppName) {
+pub fn check<T: Derived>(derived: &T, legacy: impl FnOnce() -> T) {
     static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     let path = PATH.get_or_init(|| std::env::var_os(AUTOCXX_ENTITY_NAMES).map(PathBuf::from));
     if let Some(path) = path {
         let site = std::panic::Location::caller().to_string();
-        let entity = derived.id();
-        let verdict = verdict(derived, &legacy());
+        let entity = derived.entity();
+        let verdict = derived.verdict(&legacy());
         let verdict = if entity.is_established() {
             verdict
         } else {
@@ -207,14 +226,27 @@ pub fn check(derived: &CppName, legacy: impl FnOnce() -> CppName) {
     }
 }
 
-/// One way a name is rendered.
-type Rendering = fn(&CppName) -> String;
+/// One way a derivation is rendered.
+pub type Rendering<T> = fn(&T) -> String;
+
+/// `same` where each of `renderings` of `derived` and `legacy` agrees,
+/// otherwise the first which differs and both texts.
+#[must_use]
+pub fn first_difference<T>(derived: &T, legacy: &T, renderings: &[(&str, Rendering<T>)]) -> String {
+    renderings
+        .iter()
+        .find_map(|(what, render)| {
+            let (new, old) = (render(derived), render(legacy));
+            (new != old).then(|| format!("differs {what} {old} | {new}"))
+        })
+        .unwrap_or_else(|| "same".to_string())
+}
 
 /// `same` where every rendering of the two names agrees, otherwise which
 /// one differs and both texts.
 #[must_use]
 pub fn verdict(derived: &CppName, legacy: &CppName) -> String {
-    let renderings: [(&str, Rendering); 5] = [
+    let renderings: [(&str, Rendering<CppName>); 5] = [
         ("type", |name| name.render(Render::Cpp(NamePosition::Type))),
         ("class", |name| {
             name.render(Render::Cpp(NamePosition::ClassName))
@@ -223,13 +255,7 @@ pub fn verdict(derived: &CppName, legacy: &CppName) -> String {
         ("type_id", CppName::type_id),
         ("in_namespace", CppName::in_its_namespace),
     ];
-    renderings
-        .iter()
-        .find_map(|(what, render)| {
-            let (new, old) = (render(derived), render(legacy));
-            (new != old).then(|| format!("differs {what} {old} | {new}"))
-        })
-        .unwrap_or_else(|| "same".to_string())
+    first_difference(derived, legacy, &renderings)
 }
 
 #[cfg(test)]

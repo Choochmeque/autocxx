@@ -449,13 +449,25 @@ impl CppName {
         out
     }
 
-    /// Its scopes' names, outermost first, then its own as written.
+    /// The names of all its scopes, outermost first, an anonymous namespace
+    /// [`Self::scope_names`] omits included, then its own as written.
     pub fn segments(&self) -> impl Iterator<Item = &str> {
         self.id
             .scopes()
             .iter()
             .map(|scope| scope.name.as_str())
             .chain(std::iter::once(self.item()))
+    }
+
+    /// The scopes a name of this entity writes, outermost first, each by
+    /// its own name.
+    pub fn scope_names(&self) -> impl Iterator<Item = &str> {
+        self.id
+            .scopes()
+            .iter()
+            .zip(&self.respelled)
+            .filter(|(_, respelled)| !matches!(respelled, Some(Respelling::Omitted)))
+            .map(|(scope, _)| scope.name.as_str())
     }
 
     /// The name as written inside its innermost namespace: `Outer::Inner`

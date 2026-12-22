@@ -11,7 +11,7 @@ use crate::conversion::analysis::fun::function_wrapper::DeclaredCppType;
 use crate::conversion::cpp_name::{
     split_scopes, AliasKind, ClangSpelling, CppName, NamePosition, Render, ScopeKind,
 };
-use crate::conversion::entity;
+use crate::conversion::entity::{self, EntityId};
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
@@ -177,6 +177,36 @@ pub struct UnshadowingAlias {
     /// finds no class by a qualified elaborated name through a
     /// using-directive where a value of the named scope hides it.
     pub(crate) anonymous_namespaces: Vec<usize>,
+}
+
+/// What a `cxx::bridge` tells cxx of a type: the `#[namespace]` and
+/// `#[cxx_name]` it declares the type by, and the name `cxx::type_id!` takes
+/// for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CxxDecl {
+    /// The entity declared.
+    entity: EntityId,
+    /// Empty for the global namespace. cxx names no class, so a class
+    /// enclosing the type is a namespace here.
+    pub namespace: String,
+    /// `None` where cxx is told the Rust name.
+    pub cxx_name: Option<String>,
+    pub type_id: String,
+}
+
+impl entity::Derived for CxxDecl {
+    fn entity(&self) -> &EntityId {
+        &self.entity
+    }
+
+    fn verdict(&self, legacy: &Self) -> String {
+        let renderings: [(&str, entity::Rendering<Self>); 3] = [
+            ("namespace", |decl| decl.namespace.clone()),
+            ("cxx_name", |decl| decl.cxx_name.clone().unwrap_or_default()),
+            ("type_id", |decl| decl.type_id.clone()),
+        ];
+        entity::first_difference(self, legacy, &renderings)
+    }
 }
 
 /// Map from `QualifiedName` to original C++ name. Original C++ name does not
@@ -605,6 +635,59 @@ impl CppNameMap {
             name.of_rust_builtin()
         } else {
             name
+        }
+    }
+
+    /// What cxx is told of `qual_name`, a type: a hidden one by its typedef
+    /// in its namespace, one C++ names inside classes by the innermost
+    /// segment of that name in a namespace of every scope around it, any
+    /// other by its own name in its namespace.
+    #[track_caller]
+    pub(crate) fn cxx_decl(&self, qual_name: &QualifiedName) -> CxxDecl {
+        let name = self.derived_name(qual_name);
+        let entity = name.id();
+        let namespace = self.namespace(qual_name.get_namespace());
+        let (namespace, cxx_name) = match self.unshadowing_alias(qual_name) {
+            Some(alias) => (namespace, Some(alias.to_string())),
+            None if self.original_names.contains_key(qual_name) => (
+                CppName::written_path(name.scope_names()),
+                Some(entity.name().to_string()),
+            ),
+            None => (namespace, None),
+        };
+        let decl = CxxDecl {
+            entity: entity.clone(),
+            namespace,
+            cxx_name,
+            type_id: name.type_id(),
+        };
+        entity::check(&decl, || self.legacy_cxx_decl(qual_name));
+        decl
+    }
+
+    /// What [`Self::cxx_decl`] gives, spelled from the text of the C++
+    /// names.
+    fn legacy_cxx_decl(&self, qual_name: &QualifiedName) -> CxxDecl {
+        let ns = qual_name.get_namespace();
+        let mut ns_components: Vec<_> = if ns.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.namespace(ns)]
+        };
+        let mut cxx_name = None;
+        if let Some(alias) = self.unshadowing_alias(qual_name) {
+            cxx_name = Some(alias.to_string());
+        } else if let Some(cpp_name) = self.get(qual_name) {
+            let cpp_name = cpp_name.to_qualified_name();
+            cxx_name = Some(cpp_name.get_final_item().to_string());
+            ns_components.extend(cpp_name.ns_segment_iter().map(ToString::to_string));
+        }
+        let name = self.legacy_cpp_name(qual_name);
+        CxxDecl {
+            entity: name.id().clone(),
+            namespace: CppName::written_path(&ns_components),
+            cxx_name,
+            type_id: name.type_id(),
         }
     }
 
@@ -1407,5 +1490,153 @@ mod identity_tests {
         let fundamental = CppName::from_text("unsigned long", ScopeKind::Namespace);
         assert_eq!(fundamental.id().kind(), EntityKind::Fundamental);
         assert_eq!(fundamental.of_rust_builtin().cpp(), "unsigned long");
+    }
+}
+
+/// What [`CppNameMap::cxx_decl`] tells cxx of each kind of type, as the text
+/// of the C++ names told it.
+#[cfg(test)]
+mod cxx_decl_tests {
+    use super::{CppNameMap, CxxDecl, UnshadowingAlias};
+    use crate::conversion::cpp_name::CppName;
+    use crate::conversion::entity::Derived;
+    use crate::parse_callbacks::CppOriginalName;
+    use crate::types::{make_ident, Namespace, NamespaceSpellings, QualifiedName};
+    use indexmap::IndexSet as HashSet;
+
+    fn in_ns(ns: &str, item: &str) -> QualifiedName {
+        QualifiedName::new(&Namespace::new().push(ns.to_string()), make_ident(item))
+    }
+
+    fn map(
+        original_names: &[(&QualifiedName, &str)],
+        aliases: Vec<(QualifiedName, UnshadowingAlias)>,
+        exposed: &[&QualifiedName],
+    ) -> CppNameMap {
+        let mut spellings = NamespaceSpellings::default();
+        spellings.insert(
+            Namespace::new().push("loop_".to_string()),
+            "loop".to_string(),
+        );
+        CppNameMap {
+            original_names: original_names
+                .iter()
+                .map(|(name, cpp)| ((*name).clone(), CppOriginalName::from_reported(cpp)))
+                .collect(),
+            unshadowing_aliases: aliases.into_iter().collect(),
+            exposed: exposed
+                .iter()
+                .map(|name| (*name).clone())
+                .collect::<HashSet<_>>(),
+            namespace_spellings: spellings,
+        }
+        .aim_aliases()
+    }
+
+    /// The declaration, which the text-built one agrees with.
+    fn decl(map: &CppNameMap, name: &QualifiedName) -> (String, Option<String>, String) {
+        let decl: CxxDecl = map.cxx_decl(name);
+        assert_eq!(decl.verdict(&map.legacy_cxx_decl(name)), "same");
+        (decl.namespace, decl.cxx_name, decl.type_id)
+    }
+
+    fn texts(
+        namespace: &str,
+        cxx_name: Option<&str>,
+        type_id: &str,
+    ) -> (String, Option<String>, String) {
+        (
+            namespace.to_string(),
+            cxx_name.map(ToString::to_string),
+            type_id.to_string(),
+        )
+    }
+
+    #[test]
+    fn a_type_of_a_namespace_is_its_own_name_there() {
+        let a = in_ns("loop_", "A");
+        let map = map(&[], Vec::new(), &[]);
+        assert_eq!(decl(&map, &a), texts("loop", None, "loop::A"));
+    }
+
+    #[test]
+    fn a_nested_class_is_declared_in_a_namespace_of_its_class() {
+        let inner = in_ns("a", "Outer_Inner");
+        let map = map(&[(&inner, "Outer::Inner")], Vec::new(), &[]);
+        assert_eq!(
+            decl(&map, &inner),
+            texts("a::Outer", Some("Inner"), "a::Outer::Inner")
+        );
+    }
+
+    #[test]
+    fn a_hidden_class_is_declared_by_its_typedef() {
+        let a = in_ns("ns", "A");
+        let alias = UnshadowingAlias {
+            tag: Some("struct"),
+            original: CppName::in_namespace("ns", "A"),
+            alias: "A_autocxx_unshadowed".to_string(),
+            anonymous_namespaces: Vec::new(),
+        };
+        let map = map(&[(&a, "A")], vec![(a.clone(), alias)], &[]);
+        assert_eq!(
+            decl(&map, &a),
+            texts(
+                "ns",
+                Some("A_autocxx_unshadowed"),
+                "ns::A_autocxx_unshadowed"
+            )
+        );
+    }
+
+    /// A C++ name holding a specialization's arguments as text is split at
+    /// the `::` outside them, where the text-built declaration split it at
+    /// every `::`. No such name reaches a declaration from bindgen's report,
+    /// which names each enclosing class without arguments, so the two are
+    /// compared and the difference is reported, on an entity which is no
+    /// identity.
+    #[test]
+    fn argument_text_in_a_cpp_name_is_compared_and_reported() {
+        let v = in_ns("n", "V_a_B");
+        let map = map(&[(&v, "V<a::B>")], Vec::new(), &[]);
+        let decl = map.cxx_decl(&v);
+        assert_eq!(
+            (decl.namespace.as_str(), decl.cxx_name.as_deref()),
+            ("n", Some("V<a::B>"))
+        );
+        let legacy = map.legacy_cxx_decl(&v);
+        assert_eq!(
+            (legacy.namespace.as_str(), legacy.cxx_name.as_deref()),
+            ("n::V<a", Some("B>"))
+        );
+        assert_eq!(decl.verdict(&legacy), "differs namespace n::V<a | n");
+        assert!(!decl.entity().is_established());
+    }
+
+    /// A type inside an exposed one is declared by its scopes, and its
+    /// `type_id!` names it through the typedef of the type enclosing it.
+    #[test]
+    fn an_exposed_type_is_declared_by_its_scopes() {
+        let t = in_ns("n", "D_T");
+        let deep = in_ns("n", "D_T_Deep");
+        let alias = UnshadowingAlias {
+            tag: None,
+            original: CppName::in_namespace("n", "D::T"),
+            alias: "D_T_autocxx_exposed".to_string(),
+            anonymous_namespaces: Vec::new(),
+        };
+        let map = map(
+            &[(&t, "D::T"), (&deep, "D::T::Deep")],
+            vec![(t.clone(), alias)],
+            &[&t, &deep],
+        );
+        assert_eq!(
+            decl(&map, &deep),
+            texts("n::D::T", Some("Deep"), "n::D_T_autocxx_exposed::Deep")
+        );
+        assert_eq!(
+            decl(&map, &t),
+            texts("n", Some("D_T_autocxx_exposed"), "n::D_T_autocxx_exposed")
+        );
     }
 }

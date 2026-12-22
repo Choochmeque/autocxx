@@ -5231,7 +5231,7 @@ impl<'a> RsCodeGenerator<'a> {
     }
 
     fn generate_extern_type_impl(&self, type_kind: TypeKind, tyname: &QualifiedName) -> Vec<Item> {
-        let tynamestring = self.original_name_map.cpp_name(tyname).type_id();
+        let tynamestring = self.original_name_map.cxx_decl(tyname).type_id;
         let ty_ident = tyname.get_final_ident();
         let kind_item = match type_kind {
             TypeKind::Pod => "Trivial",
@@ -5267,32 +5267,9 @@ impl<'a> RsCodeGenerator<'a> {
         let ns = name.get_namespace();
         let rust_id = name.get_final_ident();
         let id = self.bridge_type_names.get(name);
-        // The following lines actually Tell A Lie.
-        // If we have a nested class, B::C, within namespace A,
-        // we actually have to tell cxx that we have nested class C
-        // within namespace A.
-        let mut ns_components: Vec<_> = if ns.is_empty() {
-            Vec::new()
-        } else {
-            vec![self.original_name_map.namespace(ns)]
-        };
-        let mut cxx_name = None;
-        // If the type's own name is hidden by a declaration of the same name, we
-        // generate a typedef for it in its own namespace, and that's the name
-        // cxx has to use - see `UnshadowingAlias`. It lives at namespace scope
-        // even for a type nested in a class, so the lie told below doesn't
-        // apply and the namespace is left as it is.
-        if let Some(alias) = self.original_name_map.unshadowing_alias(name) {
-            cxx_name = Some(alias.to_string());
-        } else if let Some(cpp_name) = self.original_name_map.get(name) {
-            let cpp_name = cpp_name.to_qualified_name();
-            cxx_name = Some(cpp_name.get_final_item().to_string());
-            ns_components.extend(
-                cpp_name
-                    .ns_segment_iter()
-                    .map(std::string::ToString::to_string),
-            );
-        } else if id != rust_id {
+        let decl = self.original_name_map.cxx_decl(name);
+        let mut cxx_name = decl.cxx_name;
+        if cxx_name.is_none() && id != rust_id {
             // We had to rename the type to keep the bridge mod's flat
             // namespace unambiguous, so tell cxx what it's really called.
             cxx_name = Some(rust_id.to_string());
@@ -5301,10 +5278,10 @@ impl<'a> RsCodeGenerator<'a> {
             cxx_name = cxx_name_override;
         }
 
-        let mut for_extern_c_ts = if ns_components.is_empty() {
+        let mut for_extern_c_ts = if decl.namespace.is_empty() {
             TokenStream::new()
         } else {
-            let ns_string = CppName::written_path(&ns_components);
+            let ns_string = decl.namespace;
             quote! {
                 #[namespace = #ns_string]
             }
