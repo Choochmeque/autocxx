@@ -36,7 +36,7 @@ use crate::vendored_bindgen::callbacks::{
     StaticDataMemberInfo, TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
     UngeneratedOverloadedOperator, UsingDeclarationInfo, Visibility,
 };
-use crate::vendored_bindgen::callbacks::{CppLinkage, LinkageFacts};
+use crate::vendored_bindgen::callbacks::{CppLinkage, CppTypeFacts, LinkageFacts};
 use crate::vendored_bindgen::callbacks::{
     IntKind, ItemInfo, ItemKind, NamespaceTemplateKind, ParseCallbacks, SourceLocation, Token,
     TokenKind,
@@ -2932,6 +2932,14 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_hidden_class_name(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().hidden_class_names.insert(id);
+    }
+
+    fn denote_specialization_argument(
+        &self,
+        spelling: &str,
+        facts: &mut dyn FnMut() -> Option<CppTypeFacts>,
+    ) {
+        crate::conversion::clang_type_text::observe_marker_argument(spelling, facts);
     }
 
     fn denote_declared_names(&self, id: DiscoveredItemId, names: &[DeclaredName]) {
