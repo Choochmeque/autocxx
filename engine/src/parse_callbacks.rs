@@ -10,7 +10,9 @@ use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 
 use crate::attributes::{AttributeFacts, MacroReplacements};
 use crate::conversion::calling_convention::CallingConvention;
-use crate::conversion::using_index::{NamespaceScopeUsing, UsingDeclaration, UsingIndex};
+use crate::conversion::using_index::{
+    FoundThroughUsing, NamespaceScopeUsing, UsingDeclaration, UsingIndex,
+};
 use crate::conversion::{
     ConversionTarget, CppRefQualifier, FunctionFacts, ObjectParameter, SpecialName,
 };
@@ -25,9 +27,9 @@ use crate::vendored_bindgen::callbacks::{
     ComparisonOperator, ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo,
     DeclaredName, DeclaredNameKind, DiscoveredItem, DiscoveredItemId, EnumRepresentation,
     EnumVariantValue, ExceptionSpecification, ExceptionSpecifications, Explicitness,
-    InstantiationKind, MemberFunctionTemplateInfo, MemberOperator, MemberOverloadSetMemberInfo,
-    MethodKind, NamespaceScopeOverloadSetMemberInfo, NamespaceScopeUsingInfo,
-    OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction,
+    FoundThroughNamespaceScopeUsingInfo, InstantiationKind, MemberFunctionTemplateInfo,
+    MemberOperator, MemberOverloadSetMemberInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
+    NamespaceScopeUsingInfo, OverloadSetMemberKind, OverloadedOperator, OverloadedOperatorFunction,
     OverriddenTemplateMember, RefQualifier, SpecialMemberKind, SpecializedArgument,
     StandardFunctor, StandardFunctorSpecializationInfo, StaticDataMemberInfo,
     TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
@@ -973,6 +975,7 @@ pub struct UnindexedParseCallbackResults {
     /// outermost first, and the name.
     namespace_scope_names: HashMap<(Vec<String>, String), NamespaceScopeName>,
     namespace_scope_usings: Vec<NamespaceScopeUsing>,
+    found_through_usings: HashMap<String, FoundThroughUsing>,
 }
 
 impl UnindexedParseCallbackResults {
@@ -1213,6 +1216,7 @@ impl UnindexedParseCallbackResults {
                 })
                 .collect(),
             self.namespace_scope_usings.clone(),
+            self.found_through_usings.clone(),
         );
 
         let template_member_functions = self
@@ -3055,6 +3059,20 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 names: using.names.to_vec(),
                 targets: using.targets.to_vec(),
             });
+    }
+
+    fn denote_found_through_namespace_scope_using(
+        &self,
+        found: FoundThroughNamespaceScopeUsingInfo<'_>,
+    ) {
+        self.results.borrow_mut().found_through_usings.insert(
+            found.name.to_string(),
+            FoundThroughUsing {
+                declarations: found.declarations.to_vec(),
+                enumerators: found.enumerators.to_vec(),
+                ambiguous: found.ambiguous,
+            },
+        );
     }
 
     fn denote_using_declaration(&self, parent: DiscoveredItemId, using: UsingDeclarationInfo<'_>) {

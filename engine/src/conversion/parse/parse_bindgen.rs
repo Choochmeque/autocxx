@@ -1034,12 +1034,12 @@ impl<'a> ParseBindgen<'a> {
             api_names.extend(api.name_info().keyword_cpp_spelling());
         }
         for generate_directive in self.config.must_generate_list() {
-            // A name a using-declaration makes visible is re-exported from
-            // what it names, once that is generated.
+            // A name a namespace-scope `using` makes visible is re-exported
+            // from what lookup finds through it, once that is generated.
             let reexported = || {
                 self.parse_callback_results
                     .usings()
-                    .declared_targets(&generate_directive)
+                    .generated_through_using(&generate_directive)
                     .is_some_and(|targets| targets.iter().any(|target| api_names.contains(target)))
             };
             if !api_names.contains(&generate_directive)

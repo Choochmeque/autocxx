@@ -1126,7 +1126,11 @@ impl IncludeCppEngine {
         let reached_through_using = self
             .config
             .must_generate_list()
-            .filter_map(|directive| parse_callback_results.usings().declared_targets(&directive))
+            .filter_map(|directive| {
+                parse_callback_results
+                    .usings()
+                    .generated_through_using(&directive)
+            })
             .flatten()
             .collect();
         self.config.set_reached_through_using(reached_through_using);

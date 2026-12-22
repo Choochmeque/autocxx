@@ -12,7 +12,8 @@
 //! Class scope: `using Base::foo;` and `using Base::Base;`, by the class which
 //! wrote them. Namespace scope: using-declarations, using-directives and
 //! using-enum-declarations, by the namespace they are written in. Aliases are
-//! not here: bindgen generates them as typedefs.
+//! not here: bindgen generates them as typedefs. And what qualified lookup of
+//! each name a `generate!` directive gives finds through those.
 
 use indexmap::map::IndexMap as HashMap;
 
@@ -75,6 +76,20 @@ pub struct NamespaceScopeUsing {
     pub targets: Vec<String>,
 }
 
+/// What qualified lookup of a name finds through a namespace-scope `using`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FoundThroughUsing {
+    /// The fully qualified C++ name of each declaration found other than an
+    /// enumerator of a named enumeration.
+    pub declarations: Vec<String>,
+    /// Each enumerator of a named enumeration found: the enumeration's fully
+    /// qualified C++ name and the enumerator's own name.
+    pub enumerators: Vec<(String, String)>,
+    /// Whether that is more than one entity, not all of them functions, which
+    /// C++ does not let the name be used for.
+    pub ambiguous: bool,
+}
+
 /// Why nothing was generated under a name a `generate!` directive gave: a
 /// `using` brings the name into its namespace from elsewhere.
 pub enum UsingBehindName {
@@ -108,6 +123,8 @@ pub struct UsingIndex {
     /// By the class which wrote them, each in declaration order.
     in_classes: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     in_namespaces: Vec<NamespaceScopeUsing>,
+    /// By the fully qualified name looked up.
+    found: HashMap<String, FoundThroughUsing>,
 }
 
 impl UsingIndex {
@@ -115,10 +132,12 @@ impl UsingIndex {
     pub const fn new(
         in_classes: HashMap<QualifiedName, Vec<UsingDeclaration>>,
         in_namespaces: Vec<NamespaceScopeUsing>,
+        found: HashMap<String, FoundThroughUsing>,
     ) -> Self {
         Self {
             in_classes,
             in_namespaces,
+            found,
         }
     }
 
@@ -182,23 +201,31 @@ impl UsingIndex {
             .or_else(|| (!directives.is_empty()).then_some(UsingBehindName::Directive(directives)))
     }
 
-    /// What the using-declarations at namespace scope making `cpp_name`
-    /// visible name, where one does: each as C++ spells it and, where a
-    /// namespace in it is a Rust keyword, as bindgen does.
+    /// What qualified lookup of `cpp_name`, a name a `generate!` directive
+    /// gives, finds through a namespace-scope `using`, where it finds
+    /// anything.
     #[must_use]
-    pub fn declared_targets(&self, cpp_name: &str) -> Option<Vec<String>> {
-        match self.behind_name(cpp_name) {
-            Some(UsingBehindName::Declaration(targets)) => Some(
-                targets
-                    .iter()
-                    .flat_map(|target| {
-                        std::iter::once(target.clone())
-                            .chain(super::parse::bindgen_spelling(target))
-                    })
-                    .collect(),
-            ),
-            _ => None,
-        }
+    pub fn found_through_using(&self, cpp_name: &str) -> Option<&FoundThroughUsing> {
+        self.found.get(cpp_name)
+    }
+
+    /// The items generating what [`Self::found_through_using`] finds for
+    /// `cpp_name` are generated under, an enumerator's being its
+    /// enumeration: each as C++ spells it and, where a namespace in it is a
+    /// Rust keyword, as bindgen does.
+    #[must_use]
+    pub fn generated_through_using(&self, cpp_name: &str) -> Option<Vec<String>> {
+        let found = self.found_through_using(cpp_name)?;
+        Some(
+            found
+                .declarations
+                .iter()
+                .chain(found.enumerators.iter().map(|(enumeration, _)| enumeration))
+                .flat_map(|target| {
+                    std::iter::once(target.clone()).chain(super::parse::bindgen_spelling(target))
+                })
+                .collect(),
+        )
     }
 
     /// Every member import written in `classes` whose effect is certain, by
@@ -292,7 +319,10 @@ impl UsingIndex {
 mod tests {
     use indexmap::map::IndexMap as HashMap;
 
-    use super::{Introduces, NamespaceScopeUsing, UsingBehindName, UsingDeclaration, UsingIndex};
+    use super::{
+        FoundThroughUsing, Introduces, NamespaceScopeUsing, UsingBehindName, UsingDeclaration,
+        UsingIndex,
+    };
     use crate::types::QualifiedName;
     use crate::vendored_bindgen::callbacks::{NamespaceScopeUsingKind, Visibility};
 
@@ -315,6 +345,7 @@ mod tests {
                 .map(|(name, usings)| (class(name), usings.clone()))
                 .collect(),
             Vec::new(),
+            HashMap::new(),
         )
     }
 
@@ -398,6 +429,7 @@ mod tests {
                     targets: vec!["a::T".to_string()],
                 },
             ],
+            HashMap::new(),
         );
         assert!(matches!(
             usings.behind_name("b::T"),
@@ -408,10 +440,28 @@ mod tests {
             Some(UsingBehindName::Directive(targets)) if targets == ["c"]
         ));
         assert!(usings.behind_name("a::T").is_none());
-        assert_eq!(
-            usings.declared_targets("b::T"),
-            Some(vec!["a::T".to_string()])
+    }
+
+    #[test]
+    fn test_generated_through_using_names_enumerations_and_bindgen_spellings() {
+        let found = FoundThroughUsing {
+            declarations: vec!["type::T".to_string()],
+            enumerators: vec![("a::E".to_string(), "One".to_string())],
+            ambiguous: false,
+        };
+        let usings = UsingIndex::new(
+            HashMap::new(),
+            Vec::new(),
+            [("d::T".to_string(), found)].into_iter().collect(),
         );
-        assert_eq!(usings.declared_targets("b::U"), None);
+        assert_eq!(
+            usings.generated_through_using("d::T"),
+            Some(vec![
+                "type::T".to_string(),
+                "type_::T".to_string(),
+                "a::E".to_string()
+            ])
+        );
+        assert_eq!(usings.generated_through_using("d::U"), None);
     }
 }

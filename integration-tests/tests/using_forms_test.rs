@@ -508,10 +508,10 @@ fn test_generate_of_a_using_declared_name_whose_target_is_blocked_names_it() {
     );
 }
 
-/// Where a using-enum-declaration brings in an enumerator before a
-/// using-declaration of it does, the error names the enumeration.
+/// An enumerator both a using-enum-declaration and a using-declaration bring
+/// in is one constant.
 #[test]
-fn test_generate_of_an_enumerator_brought_in_by_using_enum_first_names_the_enumeration() {
+fn test_generate_of_an_enumerator_brought_in_twice_is_one_constant() {
     let hdr = indoc! {"
         #include <cstdint>
         namespace ue_a {
@@ -522,13 +522,405 @@ fn test_generate_of_an_enumerator_brought_in_by_using_enum_first_names_the_enume
             using ue_a::E::One;
         }
     "};
-    run_test_expect_fail_with_error(
+    run_test_ex(
         "",
         hdr,
-        quote! {},
-        &["ue_b::One"],
-        &[],
-        "'ue_b::One' is an enumerator a using-enum-declaration brings into its namespace from \
-         'ue_a::E'",
+        quote! {
+            assert!(ffi::ue_b::One == ffi::ue_a::E::One);
+        },
+        directives_from_lists(&["ue_b::One"], &[], None),
+        make_cpp20_adder(),
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "One1".to_string()
+        ])])),
+        None,
     );
+}
+
+/// Namespaces whose using-directives and using-enum-declarations make names
+/// of others visible.
+const LOOKUP_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <memory>
+    namespace ul_a {
+        struct T {
+            uint32_t get() const { return 7; }
+        };
+        inline std::unique_ptr<T> make_t() { return std::make_unique<T>(); }
+        struct P { uint32_t x; };
+        inline uint32_t f() { return 1; }
+        inline uint32_t g(uint32_t v) { return v; }
+        enum class EC : uint32_t { One, Two };
+        extern uint32_t var;
+    }
+    namespace ul_b {
+        inline uint32_t g(uint32_t v, uint32_t w) { return v + w; }
+    }
+    namespace ul_d {
+        using namespace ul_a;
+    }
+    namespace ul_x {
+        using namespace ul_d;
+    }
+    namespace ul_own {
+        struct T {
+            uint32_t get() const { return 9; }
+        };
+        inline std::unique_ptr<T> make_t() { return std::make_unique<T>(); }
+        using namespace ul_a;
+    }
+    namespace ul_q {
+        using namespace ul_own;
+    }
+    namespace ul_m {
+        using namespace ul_a;
+        using namespace ul_b;
+    }
+    namespace ul_e {
+        using enum ul_a::EC;
+    }
+    namespace ul_ed {
+        using namespace ul_e;
+    }
+    namespace ul_c2 {}
+    namespace ul_c1 {
+        using namespace ul_c2;
+    }
+    namespace ul_c2 {
+        using namespace ul_c1;
+        using namespace ul_a;
+    }
+    namespace ul_amb {
+        using namespace ul_a;
+        using namespace ul_own;
+    }
+    namespace type {
+        struct K { uint32_t z; };
+    }
+    namespace ul_kw {
+        using namespace type;
+    }
+    namespace ul_in {
+        inline namespace v1 {
+            struct V { uint32_t x; };
+        }
+    }
+    namespace ul_inv {
+        using namespace ul_in::v1;
+    }
+    namespace ul_an {
+        namespace {
+            inline uint32_t h(uint32_t v) { return v; }
+        }
+        inline uint32_t h() { return 2; }
+    }
+    namespace ul_and {
+        using namespace ul_an;
+    }
+    namespace ul_ub {
+        inline uint32_t Five() { return 5; }
+    }
+    namespace ul_ua {
+        enum UE : uint32_t { Five = 1 };
+        using namespace ul_ub;
+    }
+    namespace ul_ud {
+        using namespace ul_ua;
+    }
+    namespace ul_ns {
+        namespace T {}
+        using namespace ul_a;
+    }
+    namespace ul_tb {
+        using T = ul_a::T;
+    }
+    namespace ul_te {
+        using namespace ul_a;
+        using namespace ul_tb;
+    }
+    namespace ul_fa {
+        inline uint32_t k() { return 1; }
+    }
+    namespace ul_fb {
+        struct k { uint32_t z; };
+    }
+    namespace ul_fk {
+        using namespace ul_fa;
+        using namespace ul_fb;
+    }
+    namespace ul_r {
+        enum class Tone : uint32_t { Low = 1, Deep = 1 };
+        enum class KE : uint32_t { type_ = 3 };
+        enum class KW : uint32_t { type = 4 };
+    }
+    namespace ul_re {
+        using enum ul_r::Tone;
+    }
+    namespace ul_k1 {
+        using enum ul_r::KE;
+    }
+    namespace ul_k2 {
+        using enum ul_r::KW;
+    }
+    namespace ul_h {
+        struct X { uint32_t x; };
+        inline uint32_t X() { return 6; }
+    }
+    namespace ul_hd {
+        using namespace ul_h;
+    }
+    namespace ul_na {
+        namespace W {}
+    }
+    namespace ul_nb {
+        struct W { uint32_t w; };
+    }
+    namespace ul_nd {
+        using namespace ul_na;
+        using namespace ul_nb;
+    }
+    namespace ul_cb {
+        using T = const ul_a::T;
+    }
+    namespace ul_cd {
+        using namespace ul_a;
+        using namespace ul_cb;
+    }
+    namespace ul_iv {
+        inline namespace v2 {
+            using namespace ul_ub;
+        }
+    }
+    namespace ul_ue {
+        using ul_a::EC;
+        using enum EC;
+    }
+    namespace ul_ue2 {
+        using namespace ul_a;
+        using enum EC;
+    }
+"};
+
+/// `generate!` of a name a using-directive makes visible re-exports what
+/// qualified lookup finds: a type, a function, a variable and a POD type in
+/// the nominated namespace, on through a chain of directives and around a
+/// cycle of them, an enumerator a using-enum-declaration there makes visible
+/// and a type in a namespace named after a Rust keyword. Lookup stops at a
+/// namespace which declares the name itself.
+#[test]
+fn test_generate_through_using_directives_reexports_what_lookup_finds() {
+    run_test_ex(
+        "uint32_t ul_a::var = 3;",
+        LOOKUP_HDR,
+        quote! {
+            let t: cxx::UniquePtr<ffi::ul_d::T> = ffi::ul_a::make_t();
+            let x: &ffi::ul_x::T = &t;
+            assert_eq!(x.get(), 7);
+            let own: cxx::UniquePtr<ffi::ul_q::T> = ffi::ul_own::make_t();
+            assert_eq!(own.get(), 9);
+            assert_eq!(ffi::ul_d::f(), 1);
+            assert_eq!(ffi::ul_c1::f(), 1);
+            assert_eq!(unsafe { ffi::ul_d::var }, 3);
+            let p = ffi::ul_d::P { x: 4 };
+            assert_eq!(p.x, 4);
+            assert!(ffi::ul_ed::Two == ffi::ul_a::EC::Two);
+            fn same_keyword_namespace(k: &ffi::type_::K) -> &ffi::ul_kw::K {
+                k
+            }
+            let _ = same_keyword_namespace;
+        },
+        directives_from_lists(
+            &[
+                "ul_a::make_t",
+                "ul_own::make_t",
+                "ul_d::T",
+                "ul_x::T",
+                "ul_q::T",
+                "ul_d::f",
+                "ul_c1::f",
+                "ul_d::var",
+                "ul_ed::Two",
+                "ul_kw::K",
+            ],
+            &["ul_d::P"],
+            None,
+        ),
+        make_cpp20_adder(),
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "as T1".to_string()
+        ])])),
+        None,
+    );
+}
+
+/// The functions two namespaces a using-directive nominates declare under one
+/// name are one overload set, numbered in the order the directives are
+/// written.
+#[test]
+fn test_generate_through_using_directives_merges_overloads() {
+    run_test_ex(
+        "",
+        LOOKUP_HDR,
+        quote! {
+            assert_eq!(ffi::ul_m::g(5), 5);
+            assert_eq!(ffi::ul_m::g1(2, 3), 5);
+        },
+        directives_from_lists(&["ul_m::g"], &[], None),
+        make_cpp20_adder(),
+        None,
+        None,
+    );
+}
+
+/// A name two namespaces a using-directive nominates each declare a type of
+/// is one C++ does not let be used, and `generate!` of it says so.
+#[test]
+fn test_generate_through_using_directives_of_an_ambiguous_name_names_each() {
+    run_test_expect_fail_with_error_ex(
+        "",
+        LOOKUP_HDR,
+        quote! {},
+        quote! {
+            generate!("ul_amb::T")
+        },
+        "The 'generate' or 'generate_pod' directive for 'ul_amb::T' finds 'ul_a::T' and \
+         'ul_own::T' through the using-directives in its namespace, which C++ does not let that \
+         name be used for.",
+    );
+}
+
+/// Lookup follows C++ through namespaces: into an inline namespace a
+/// using-directive nominates, not past what a namespace declares itself into
+/// its unnamed namespace, and not past an unscoped enumeration's enumerator
+/// or a nested namespace of the name. A type and a typedef of it found in two
+/// namespaces are one type.
+#[test]
+fn test_generate_through_using_directives_follows_namespace_lookup() {
+    run_test_ex(
+        "",
+        LOOKUP_HDR,
+        quote! {
+            let v = ffi::ul_inv::V { x: 1 };
+            assert_eq!(v.x, 1);
+            assert_eq!(ffi::ul_and::h(), 2);
+            assert!(ffi::ul_ud::Five == ffi::ul_ua::UE::Five);
+            fn same(t: &ffi::ul_a::T) -> &ffi::ul_te::T {
+                t
+            }
+            let _ = same;
+        },
+        directives_from_lists(
+            &["ul_and::h", "ul_ud::Five", "ul_te::T"],
+            &["ul_inv::V"],
+            None,
+        ),
+        make_cpp20_adder(),
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "as h1".to_string(),
+            "as Five1".to_string(),
+            "as T1".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A namespace declaring the name stops lookup, so nothing is found.
+#[test]
+fn test_generate_through_using_directives_stops_at_a_namespace_of_the_name() {
+    run_test_expect_fail_with_error_ex(
+        "",
+        LOOKUP_HDR,
+        quote! {},
+        quote! {
+            generate!("ul_ns::T")
+        },
+        "The 'generate' or 'generate_pod' directive for 'ul_ns::T' did not result in any code \
+         being generated: lookup of that name in its namespace",
+    );
+}
+
+/// A function and a type found in two namespaces are ambiguous whether or not
+/// the type is generated.
+#[test]
+fn test_generate_through_using_directives_of_a_function_and_a_blocked_type_is_ambiguous() {
+    run_test_expect_fail_with_error_ex(
+        "",
+        LOOKUP_HDR,
+        quote! {},
+        quote! {
+            generate!("ul_fk::k")
+            block!("ul_fb::k")
+        },
+        "finds 'ul_fa::k' and 'ul_fb::k' through the using-directives in its namespace",
+    );
+}
+
+/// An enumerator a using-enum-declaration brings in is a constant whichever
+/// form bindgen gives it: an associated constant of a Rust enum for one which
+/// repeats a value, and a name ending in an underscore of its own or the
+/// escape of a keyword.
+#[test]
+fn test_generate_of_enumerators_brought_in_by_using_enum_of_every_form() {
+    run_test_ex(
+        "",
+        LOOKUP_HDR,
+        quote! {
+            assert!(ffi::ul_re::Deep == ffi::ul_r::Tone::Deep);
+            assert!(ffi::ul_k1::type_ == ffi::ul_r::KE::type_);
+            assert!(ffi::ul_k2::type_ == ffi::ul_r::KW::type_);
+        },
+        directives_from_lists(
+            &["ul_re::Deep", "ul_k1::type_", "ul_k2::type"],
+            &[],
+            Some(quote! { enum_style!(RustifiedEnum, "ul_r::Tone") }),
+        ),
+        make_cpp20_adder(),
+        None,
+        None,
+    );
+}
+
+/// In one namespace a function hides a class of its name, and lookup names
+/// a namespace written with its inline namespaces as well as without. A
+/// using-enum-declaration names an enumeration a using-declaration or a
+/// using-directive makes visible.
+#[test]
+fn test_generate_through_usings_follows_hiding_inline_names_and_using_enum_lookup() {
+    run_test_ex(
+        "",
+        LOOKUP_HDR,
+        quote! {
+            assert_eq!(ffi::ul_hd::X(), 6);
+            assert_eq!(ffi::ul_iv::v2::Five(), 5);
+            assert!(ffi::ul_ue::Two == ffi::ul_a::EC::Two);
+            assert!(ffi::ul_ue2::One == ffi::ul_a::EC::One);
+        },
+        directives_from_lists(
+            &["ul_hd::X", "ul_iv::v2::Five", "ul_ue::Two", "ul_ue2::One"],
+            &[],
+            None,
+        ),
+        make_cpp20_adder(),
+        None,
+        None,
+    );
+}
+
+/// A namespace and a type, or a type and a typedef of it with a qualifier,
+/// found in two namespaces are ambiguous.
+#[test]
+fn test_generate_through_using_directives_of_a_namespace_or_a_qualified_typedef_is_ambiguous() {
+    for (name, found) in [
+        ("ul_nd::W", "'ul_na::W' and 'ul_nb::W'"),
+        ("ul_cd::T", "'ul_a::T' and 'ul_cb::T'"),
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            LOOKUP_HDR,
+            quote! {},
+            &[name],
+            &[],
+            &format!("finds {found} through the using-directives in its namespace"),
+        );
+    }
 }

@@ -78,11 +78,18 @@ fn main() {
 )
 ```
 
-A name a `using` brings into a namespace from elsewhere has nothing generated
-under it: `using a::T;` in `namespace b`, `using namespace a;` there or
-`using enum a::E;`. Name the item where it is declared instead, as
-`generate!("a::T")`. A directive naming `b::T` fails with an error which says
-which item that is, or which enumeration an enumerator comes from.
+A name a `using` brings into a namespace from elsewhere can be named there
+too. Given `using a::T;` in `namespace b`, or `using namespace a;` there,
+`generate!("b::T")` generates `a::T` and re-exports it as `ffi::b::T`. What
+is found is what C++ finds for `b::T`: a name `b` declares itself comes
+first, and a using-directive is followed on through the directives of the
+namespace it nominates. Functions found in several namespaces are one
+overload set, numbered as overloads are. A type found in two namespaces is
+one C++ does not let `b::T` name, and the directive fails with an error
+naming both. An enumerator `using enum a::E;` brings in is a constant of the
+enumeration's type, `ffi::b::One`, equal to `ffi::a::E::One`. Where nothing
+could be generated for what the name finds, the error says which item that
+is.
 
 ## Anonymous namespaces
 

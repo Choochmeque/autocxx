@@ -579,7 +579,8 @@ impl<'a> BridgeConverter<'a> {
                     &parse_observations.namespace_spellings,
                     &analyzed_apis,
                     &mut names,
-                );
+                )
+                .map_err(ConvertError::Cpp)?;
                 Self::dump_names("checking names", &names);
                 // Nothing reads the index after this.
                 drop(names);
@@ -1236,9 +1237,10 @@ fn confirm_all_generate_directives_still_obeyed(
         }
     }
     for generate_directive in config.must_generate_list() {
-        // A name a using-declaration makes visible stands for what it names.
+        // A name a namespace-scope `using` makes visible stands for what
+        // lookup finds through it.
         let targets = usings
-            .declared_targets(&generate_directive)
+            .generated_through_using(&generate_directive)
             .unwrap_or_default();
         if !generated.contains(&generate_directive)
             && !targets.iter().any(|target| generated.contains(target))
