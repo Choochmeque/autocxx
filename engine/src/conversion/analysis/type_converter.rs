@@ -464,14 +464,6 @@ pub struct TypeConverter<'a> {
     /// The accessor surfaces of holders which already existed when a
     /// conversion worked one out. See [`Self::take_deferred_surfaces`].
     deferred_surfaces: HashMap<QualifiedName, HolderSurface>,
-    /// Each concrete type a `concrete!` directive registered, which carries
-    /// no definition of its own, mapped to the definition of the first
-    /// conversion which reached it, if one has. See
-    /// [`Self::definition_found_for`].
-    found_definitions: HashMap<QualifiedName, Option<Type>>,
-    /// Every `std::pair` concrete type, by [`Self::identity_of`] its
-    /// definition: the first made for each C++ type.
-    pair_identities: HashMap<String, QualifiedName>,
     /// Every concrete type made for a completed specialization - one named by
     /// all of its arguments, see `conversion::parse::specializations` - none
     /// of which may be passed by value, with the template.
@@ -487,9 +479,10 @@ pub struct TypeConverter<'a> {
     original_name_map: CppNameMap,
     /// The names `concrete!` directives give the instantiations they name.
     concrete_names: &'a ConcreteNames,
-    /// The identity of each concrete type made under a directive's name.
-    directive_identities: HashMap<QualifiedName, InstantiationIdentity>,
-    /// The facts the maps above hold about instantiations, one row each.
+    /// What is known about each instantiation, one row each: what the maps
+    /// above hold, and alone the definition a conversion found for a
+    /// `concrete!` type, the identity of each type made under a directive's
+    /// name and the first `std::pair` made for each C++ type.
     instantiations: InstIndex,
     /// The root items the name index held when this was made, which no
     /// concrete type made here may take.
@@ -567,17 +560,6 @@ impl<'a> TypeConverter<'a> {
             dropping_templates: Self::find_dropping_templates(apis, parse_callback_results),
             access: AccessGate::new(parse_callback_results),
             deferred_surfaces: HashMap::new(),
-            found_definitions: apis
-                .iter()
-                .filter_map(|api| match api {
-                    Api::ConcreteType {
-                        rs_definition: None,
-                        ..
-                    } => Some((api.name().clone(), None)),
-                    _ => None,
-                })
-                .collect(),
-            pair_identities: HashMap::new(),
             canonical_specializations: apis
                 .iter()
                 .filter_map(|api| match api {
@@ -602,7 +584,6 @@ impl<'a> TypeConverter<'a> {
             original_name_map: CppNameMap::new_for_analysis(apis)
                 .with_namespace_spellings(parse_callback_results.namespace_spellings()),
             concrete_names,
-            directive_identities: HashMap::new(),
             instantiations: InstIndex::of_apis(apis, canonical_template),
             root_items: names
                 .given(&Scope::Items(Namespace::new()))
@@ -610,14 +591,6 @@ impl<'a> TypeConverter<'a> {
                 .map(|(name, _)| name.to_string())
                 .collect(),
         };
-        me.directive_identities = me
-            .concrete_definitions
-            .iter()
-            .filter(|(name, _)| {
-                name.get_namespace().is_empty() && concrete_names.is_chosen(name.get_final_item())
-            })
-            .map(|(name, definition)| (name.clone(), me.identity(definition)))
-            .collect();
         let identities: Vec<_> = me
             .instantiations
             .written_definitions()
@@ -650,11 +623,8 @@ impl<'a> TypeConverter<'a> {
             self.instantiations.disagreement(&Registries {
                 concrete_templates: &self.concrete_templates,
                 concrete_definitions: &self.concrete_definitions,
-                found_definitions: &self.found_definitions,
-                directive_identities: &self.directive_identities,
                 canonical_specializations: &self.canonical_specializations,
                 instantiations_on_incomplete_types: &self.instantiations_on_incomplete_types,
-                pair_identities: &self.pair_identities,
             }),
             None,
             "the instantiation index disagrees with a map"
@@ -666,18 +636,15 @@ impl<'a> TypeConverter<'a> {
     fn note_pair(&mut self, definition: &Type, name: &QualifiedName) {
         if is_pair(definition) {
             let identity = self.identity_of(definition, &mut HashSet::new());
-            self.instantiations.note_pair(identity.clone(), name);
-            self.pair_identities
-                .entry(identity)
-                .or_insert_with(|| name.clone());
+            self.instantiations.note_pair(identity, name);
         }
     }
 
     /// The `std::pair` concrete type already made for the C++ type
     /// `definition` names, however that spelled its arguments.
     pub(crate) fn pair_made_for(&self, definition: &Type) -> Option<QualifiedName> {
-        self.pair_identities
-            .get(&self.identity_of(definition, &mut HashSet::new()))
+        self.instantiations
+            .pair_made_for(&self.identity_of(definition, &mut HashSet::new()))
             .cloned()
     }
 
@@ -3095,7 +3062,7 @@ impl<'a> TypeConverter<'a> {
             .into_iter()
             .find(|(name, definition)| {
                 directive.as_ref() == Some(*name)
-                    || self.directive_identities.get(*name) == Some(&identity)
+                    || self.instantiations.identity(name) == Some(&identity)
                     || definition.is_some_and(|definition| self.identity(definition) == identity)
             })
             .map(|(name, _)| name.clone())
@@ -3104,14 +3071,14 @@ impl<'a> TypeConverter<'a> {
     /// The identity of the concrete type `made`, from what it was made from:
     /// here, or in an earlier phase.
     fn identity_of_made(&self, made: &QualifiedName) -> Option<&InstantiationIdentity> {
-        self.directive_identities.get(made)
+        self.instantiations.identity(made)
     }
 
     /// What a conversion reaching the concrete type `name`, which a
     /// `concrete!` directive registered from its C++ spelling alone, found it
     /// to be built from: `None` where none has reached it.
     pub(crate) fn definition_found_for(&self, name: &QualifiedName) -> Option<Type> {
-        self.found_definitions.get(name).cloned().flatten()
+        self.instantiations.found_definition(name).cloned()
     }
 
     /// What a pair's member, the template argument `argument` as bindgen
@@ -3193,9 +3160,6 @@ impl<'a> TypeConverter<'a> {
             .spell_type(rs_definition, Render::Written)?;
         let e = self.concrete_templates.get(&cpp_definition);
         if let Some(tn) = e {
-            if let Some(found @ None) = self.found_definitions.get_mut(tn) {
-                *found = Some(rs_definition.clone());
-            }
             self.instantiations.find_definition(tn, rs_definition);
             self.check_instantiations();
             Ok((tn.clone(), None))
@@ -3232,9 +3196,7 @@ impl<'a> TypeConverter<'a> {
             let synthetic_ident = match directive_name {
                 Some((name, identity)) => {
                     self.instantiations
-                        .set_identity(&QualifiedName::new_from_cpp_name(&name), identity.clone());
-                    self.directive_identities
-                        .insert(QualifiedName::new_from_cpp_name(&name), identity);
+                        .set_identity(&QualifiedName::new_from_cpp_name(&name), identity);
                     name
                 }
                 None => self.generated_concrete_name(&cpp_definition, provenance, count),
@@ -3413,7 +3375,6 @@ impl<'a> TypeConverter<'a> {
             self.canonical_specializations.len(),
             self.instantiations_on_incomplete_types.len(),
             self.deferred_surfaces.len(),
-            self.pair_identities.len(),
         );
         let mark = self.instantiations.mark();
         let converted = self.convert_type(
@@ -3428,7 +3389,6 @@ impl<'a> TypeConverter<'a> {
             self.canonical_specializations.truncate(interned.1);
             self.instantiations_on_incomplete_types.truncate(interned.2);
             self.deferred_surfaces.truncate(interned.3);
-            self.pair_identities.truncate(interned.4);
             self.instantiations.rollback(mark);
             self.check_instantiations();
         }

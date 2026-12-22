@@ -63,11 +63,8 @@ pub struct InstIndex {
 pub struct Registries<'a> {
     pub concrete_templates: &'a IndexMap<String, QualifiedName>,
     pub concrete_definitions: &'a IndexMap<QualifiedName, Type>,
-    pub found_definitions: &'a IndexMap<QualifiedName, Option<Type>>,
-    pub directive_identities: &'a IndexMap<QualifiedName, InstantiationIdentity>,
     pub canonical_specializations: &'a IndexMap<QualifiedName, CanonicalTemplate>,
     pub instantiations_on_incomplete_types: &'a IndexMap<QualifiedName, QualifiedName>,
-    pub pair_identities: &'a IndexMap<String, QualifiedName>,
 }
 
 impl InstIndex {
@@ -154,6 +151,28 @@ impl InstIndex {
         }
     }
 
+    /// The `std::pair` first made for `identity`.
+    #[must_use]
+    pub fn pair_made_for(&self, identity: &str) -> Option<&QualifiedName> {
+        self.by_pair_identity.get(identity)
+    }
+
+    /// The definition a conversion found for `made`, a type a `concrete!`
+    /// directive registered from its spelling alone.
+    #[must_use]
+    pub fn found_definition(&self, made: &QualifiedName) -> Option<&Type> {
+        self.rows
+            .get(made)
+            .and_then(|row| row.found_definition.as_ref())
+            .and_then(Option::as_ref)
+    }
+
+    /// The identity of `made`, where it was made under a directive's name.
+    #[must_use]
+    pub fn identity(&self, made: &QualifiedName) -> Option<&InstantiationIdentity> {
+        self.rows.get(made).and_then(|row| row.identity.as_ref())
+    }
+
     /// Each concrete type with what an earlier phase made it from.
     pub fn written_definitions(&self) -> impl Iterator<Item = (&QualifiedName, &Type)> {
         self.rows.iter().filter_map(|(made, row)| {
@@ -184,20 +203,15 @@ impl InstIndex {
     /// The first map on which this and `maps` differ, if any.
     ///
     /// A map keyed by concrete type holds exactly the rows which carry its
-    /// fact, except `directive_identities`, which keeps the entry of a type
-    /// [`Self::rollback`] forgot.
+    /// fact.
     #[must_use]
     pub fn disagreement(&self, maps: &Registries<'_>) -> Option<&'static str> {
         if !self.by_spelling.iter().eq(maps.concrete_templates.iter()) {
             return Some("concrete_templates");
         }
-        if !self.by_pair_identity.iter().eq(maps.pair_identities.iter()) {
-            return Some("pair_identities");
-        }
         if maps
             .concrete_templates
             .values()
-            .chain(maps.pair_identities.values())
             .any(|made| !self.rows.contains_key(made))
         {
             return Some("rows");
@@ -207,24 +221,13 @@ impl InstIndex {
         }) {
             return Some("concrete_definitions");
         }
-        if self.column_differs(maps.found_definitions, |row| row.found_definition.as_ref()) {
-            return Some("found_definitions");
-        }
         if self.column_differs(maps.canonical_specializations, |row| row.canonical.as_ref()) {
             return Some("canonical_specializations");
         }
-        if self.column_differs(maps.instantiations_on_incomplete_types, |row| {
+        self.column_differs(maps.instantiations_on_incomplete_types, |row| {
             row.incomplete_argument.as_ref()
-        }) {
-            return Some("instantiations_on_incomplete_types");
-        }
-        self.rows
-            .iter()
-            .any(|(made, row)| {
-                maps.directive_identities.get(made) != row.identity.as_ref()
-                    && (row.identity.is_some() || maps.directive_identities.contains_key(made))
-            })
-            .then_some("directive_identities")
+        })
+        .then_some("instantiations_on_incomplete_types")
     }
 
     fn column_differs<T: PartialEq>(
@@ -347,38 +350,35 @@ mod tests {
         let canonical: IndexMap<_, _> =
             [(made, CanonicalTemplate::Map(MapContainer::Ordered))].into();
         let none_canonical = IndexMap::new();
-        let stale: Type = parse_quote! { root::Stale<i32> };
-        let stale_identity: IndexMap<_, _> = [(
-            name("Stale"),
-            identity_of(&stale, &NoAliases(WrittenIdentities::default())),
-        )]
-        .into();
-        let no_identity = IndexMap::new();
-        let (types, found, names, pairs) = (
-            IndexMap::new(),
-            IndexMap::new(),
-            IndexMap::new(),
-            IndexMap::new(),
-        );
-        let maps = |canonical_specializations, directive_identities| Registries {
+        let (types, names) = (IndexMap::new(), IndexMap::new());
+        let maps = |canonical_specializations| Registries {
             concrete_templates: &concrete_templates,
             concrete_definitions: &types,
-            found_definitions: &found,
-            directive_identities,
             canonical_specializations,
             instantiations_on_incomplete_types: &names,
-            pair_identities: &pairs,
         };
-        assert_eq!(index.disagreement(&maps(&canonical, &no_identity)), None);
+        assert_eq!(index.disagreement(&maps(&canonical)), None);
         assert_eq!(
-            index.disagreement(&maps(&none_canonical, &no_identity)),
+            index.disagreement(&maps(&none_canonical)),
             Some("canonical_specializations")
         );
-        assert_eq!(index.disagreement(&maps(&canonical, &stale_identity)), None);
-        index.set_identity(&name("Stale"), stale_identity[0].clone());
+        index.bind_spelling("std::map<long, long>", &name("Map_long"));
         assert_eq!(
-            index.disagreement(&maps(&canonical, &no_identity)),
-            Some("directive_identities")
+            index.disagreement(&maps(&canonical)),
+            Some("concrete_templates")
         );
+    }
+
+    #[test]
+    fn an_identity_goes_with_its_row() {
+        let mut index = InstIndex::default();
+        let made = name("Chosen");
+        let definition: Type = parse_quote! { root::Foo<i32> };
+        let identity = identity_of(&definition, &NoAliases(WrittenIdentities::default()));
+        let mark = index.mark();
+        index.set_identity(&made, identity.clone());
+        assert_eq!(index.identity(&made), Some(&identity));
+        index.rollback(mark);
+        assert_eq!(index.identity(&made), None);
     }
 }
