@@ -43,7 +43,7 @@ use crate::{
         apivec::ApiVec,
         convert_error::InstantiationMemberWithheld,
         generated_names,
-        name_index::{self, Scope},
+        name_index::{LocalNames, Scope},
         std_kinds::is_within_std,
         using_index::{Introduces, UsingDeclaration, UsingIndex},
         ConvertErrorFromCpp, CppOriginalName,
@@ -652,27 +652,20 @@ impl FnAnalyzer<'_> {
             .unwrap_or_else(|| {
                 instantiation_member_idents(&base.concrete, template_members, |_| false)
             });
-        let mut idents: HashSet<String> = HashSet::new();
-        for (member, concrete_ident) in template_members.iter().zip(concrete_idents) {
-            let Some(concrete_ident) = concrete_ident else {
+        let items = Scope::Items(derived.get_namespace().clone());
+        let idents = inherited_member_idents(
+            derived,
+            &base.concrete,
+            template_members,
+            &concrete_idents,
+            |candidate| self.names.is_given(&items, candidate),
+        );
+        for ((member, concrete_ident), ident) in
+            template_members.iter().zip(concrete_idents).zip(idents)
+        {
+            let (Some(concrete_ident), Some(ident)) = (concrete_ident, ident) else {
                 continue;
             };
-            if matches!(member.explicitness, Some(Explicitness::Deleted)) {
-                continue;
-            }
-            // Only has to be unique and an identifier: the Rust name comes
-            // from the C++ name.
-            let stem = format!(
-                "{}_{}_{}",
-                derived.get_final_item(),
-                base.concrete.get_final_item(),
-                member.name
-            );
-            let items = Scope::Items(derived.get_namespace().clone());
-            let (ident, _) = name_index::first_free(&stem, 0, |candidate| {
-                idents.contains(candidate) || self.names.is_given(&items, candidate)
-            });
-            idents.insert(ident.clone());
             let cpp_name = CppOriginalName::from_template_member_function_name(&member.name);
             // An operator is named as it is on the instantiation, where the
             // ordinary members of its class template have kept their names.
@@ -1041,7 +1034,7 @@ pub(super) fn instantiation_member_idents(
     members: &[TemplateMemberFunction],
     taken: impl Fn(&str) -> bool,
 ) -> Vec<Option<String>> {
-    let mut idents: HashSet<String> = HashSet::new();
+    let mut idents = LocalNames::default();
     members
         .iter()
         .map(|member| {
@@ -1049,11 +1042,42 @@ pub(super) fn instantiation_member_idents(
                 return None;
             }
             let stem = generated_names::member_item(concrete.get_final_item(), &member.name);
-            let (ident, _) = name_index::first_free(&stem, 0, |candidate| {
-                idents.contains(candidate) || taken(candidate)
-            });
-            idents.insert(ident.clone());
-            Some(ident)
+            Some(idents.allocate_avoiding(&stem, &taken))
+        })
+        .collect()
+}
+
+/// The identifier each member of `members` a class `derived` inherits from
+/// the instantiation `concrete` is filed under, by position: the first form
+/// of `<derived>_<concrete>_<member>` neither another member nor `given`
+/// holds. `None` for one with no identifier on the instantiation, by
+/// position in `concrete_idents`, and for a deleted one.
+fn inherited_member_idents(
+    derived: &QualifiedName,
+    concrete: &QualifiedName,
+    members: &[TemplateMemberFunction],
+    concrete_idents: &[Option<String>],
+    given: impl Fn(&str) -> bool,
+) -> Vec<Option<String>> {
+    let mut idents = LocalNames::default();
+    members
+        .iter()
+        .zip(concrete_idents)
+        .map(|(member, concrete_ident)| {
+            if concrete_ident.is_none()
+                || matches!(member.explicitness, Some(Explicitness::Deleted))
+            {
+                return None;
+            }
+            // Only has to be unique and an identifier: the Rust name comes
+            // from the C++ name.
+            let stem = format!(
+                "{}_{}_{}",
+                derived.get_final_item(),
+                concrete.get_final_item(),
+                member.name
+            );
+            Some(idents.allocate_avoiding(&stem, &given))
         })
         .collect()
 }
@@ -1633,5 +1657,110 @@ mod spelling_tests {
                 "{a} {b}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::{inherited_member_idents, instantiation_member_idents};
+    use crate::{
+        attributes::AttributeFacts,
+        conversion::calling_convention::CallingConvention,
+        parse_callbacks::TemplateMemberFunction,
+        types::QualifiedName,
+        vendored_bindgen::callbacks::{Explicitness, MethodKind, RefQualifier, Visibility},
+    };
+
+    fn member(name: &str, visibility: Visibility) -> TemplateMemberFunction {
+        TemplateMemberFunction {
+            name: name.to_owned(),
+            operator: None,
+            kind: MethodKind::Normal,
+            is_const: true,
+            visibility,
+            special_member: None,
+            explicitness: None,
+            attributes: AttributeFacts::default(),
+            ref_qualifier: RefQualifier::None,
+            explicit_object: false,
+            is_consteval: false,
+            is_volatile: false,
+            signature: None,
+            defaulted_parameters: 0,
+            parameter_names: Vec::new(),
+            usr: None,
+            calling_convention: CallingConvention::default(),
+        }
+    }
+
+    /// A member a class inherits numbers from the stem on, past what the
+    /// class's namespace holds and the members before it; one deleted or
+    /// with no identifier on the instantiation takes nothing.
+    #[test]
+    fn inherited_members_are_numbered_past_what_is_given() {
+        let mut deleted = member("get", Visibility::Public);
+        deleted.explicitness = Some(Explicitness::Deleted);
+        let members = [
+            member("get", Visibility::Public),
+            member("get", Visibility::Public),
+            deleted,
+            member("get", Visibility::Public),
+            member("get", Visibility::Public),
+            member("set", Visibility::Public),
+        ];
+        let some = |ident: &str| Some(ident.to_owned());
+        let idents = inherited_member_idents(
+            &QualifiedName::new_from_cpp_name("ns::B"),
+            &QualifiedName::new_from_cpp_name("ns::SA"),
+            &members,
+            &[
+                some("SA_get"),
+                some("SA_get1"),
+                some("SA_get2"),
+                None,
+                some("SA_get3"),
+                some("SA_set"),
+            ],
+            |name| matches!(name, "B_SA_get" | "B_SA_get2"),
+        );
+        assert_eq!(
+            idents,
+            [
+                some("B_SA_get1"),
+                some("B_SA_get3"),
+                None,
+                None,
+                some("B_SA_get4"),
+                some("B_SA_set"),
+            ]
+        );
+    }
+
+    /// An overload set numbers from the stem on, past what the caller holds
+    /// and what the members before took; one not bound takes nothing.
+    #[test]
+    fn instantiation_members_are_numbered_past_what_is_taken() {
+        let members = [
+            member("get", Visibility::Public),
+            member("get", Visibility::Public),
+            member("get", Visibility::Private),
+            member("get", Visibility::Public),
+            member("set", Visibility::Public),
+        ];
+        let idents = instantiation_member_idents(
+            &QualifiedName::new_from_cpp_name("IbSA"),
+            &members,
+            |name| matches!(name, "IbSA_get" | "IbSA_get2"),
+        );
+        assert_eq!(
+            idents,
+            [
+                Some("IbSA_get1".to_owned()),
+                Some("IbSA_get3".to_owned()),
+                None,
+                Some("IbSA_get4".to_owned()),
+                Some("IbSA_set".to_owned()),
+            ]
+        );
     }
 }

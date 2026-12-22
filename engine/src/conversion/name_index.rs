@@ -602,6 +602,16 @@ impl LocalNames {
         name
     }
 
+    /// Give `stem` or its first numbered form which is free and which `taken`,
+    /// the names of other scopes it must not meet, does not hold.
+    pub fn allocate_avoiding(&mut self, stem: &str, taken: impl Fn(&str) -> bool) -> String {
+        let (name, _) = first_free(stem, 0, |candidate| {
+            self.taken.contains(candidate) || taken(candidate)
+        });
+        self.taken.insert(name.clone());
+        name
+    }
+
     /// Give the first of `candidate(first)`, `candidate(first + 1)` and so on
     /// which is free.
     pub fn allocate_by(&mut self, first: usize, candidate: impl Fn(usize) -> String) -> String {
