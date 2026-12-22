@@ -19,6 +19,7 @@ use syn::{
     token::{Comma, Unsafe},
 };
 
+use crate::conversion::name_index::first_free_by;
 use crate::conversion::{CppName, ScopeKind};
 use crate::types::{make_ident, Namespace, QualifiedName};
 use crate::{
@@ -2514,18 +2515,14 @@ impl SubclassName {
     pub(crate) fn get_cpp_super_fn_name(
         superclass_namespace: &Namespace,
         id: &str,
-        mut is_taken: impl FnMut(&str) -> bool,
+        is_taken: impl Fn(&str) -> bool,
     ) -> QualifiedName {
-        let mut marks = String::new();
-        let mut candidate;
-        loop {
-            marks.push_str("_autocxx");
-            candidate = generated_names::super_fn(id, &marks);
-            if !is_taken(&candidate) {
-                break;
-            }
-        }
-        QualifiedName::new(superclass_namespace, make_ident(candidate))
+        let (name, _) = first_free_by(
+            1,
+            |marks| generated_names::super_fn_marked(id, marks),
+            is_taken,
+        );
+        QualifiedName::new(superclass_namespace, make_ident(name))
     }
     pub(crate) fn get_methods_trait_name(superclass_name: &QualifiedName) -> QualifiedName {
         Self::with_qualified_name_suffix(superclass_name, "methods")

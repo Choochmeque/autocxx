@@ -406,6 +406,11 @@ pub fn super_fn(method: &str, marks: &str) -> String {
     }
 }
 
+/// The `marks`th candidate for [`super_fn`]: `marks` `_autocxx` marks.
+pub fn super_fn_marked(method: &str, marks: usize) -> String {
+    super_fn(method, &"_autocxx".repeat(marks))
+}
+
 /// The peer's upcast to `superclass`, `As_<superclass>[_mut]`, joined
 /// without a `__`. A peer has one superclass, so the joins cannot meet.
 pub fn subclass_as(superclass: &str, suffix: &str) -> String {

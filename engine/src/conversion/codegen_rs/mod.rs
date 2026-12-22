@@ -26,7 +26,7 @@ use crate::conversion::iterables::{
     ContainerLookup, ContainerMutation, ContainerNew, ContainerSize, IterableEntry, IterableOrigin,
     Iterables, KeyedShim, MutatorShims, PairAccessors,
 };
-use crate::conversion::name_index::Kind as NameKind;
+use crate::conversion::name_index::{Kind as NameKind, LocalNames};
 use crate::conversion::refusal::{stub_cpp_name_doc, stub_doc, Note};
 use crate::conversion::std_containers::{Mutator, Operand, Withheld};
 use crate::conversion::{CppName, ScopeKind};
@@ -115,24 +115,18 @@ struct TraitImplBlockDetails {
 /// forwards to. But a superclass may perfectly well have a method called
 /// `foo_super` of its own, and then the `_methods` trait - which inherits from
 /// `_supers` - would carry two items of that name and neither could be called.
-/// So keep marking the name with `autocxx` until it's free of the superclass's
-/// own methods and of the names we've already handed out.
-///
-/// Both places which generate these names work from the same list of methods
-/// for a superclass, so they agree on the answer.
+/// So the name is marked with `autocxx` until it's free of the superclass's
+/// own methods and of the names already handed out. Named once per
+/// superclass, in [`SuperclassTraitContents::super_names`].
 fn super_fn_names(methods: &[SuperclassMethod]) -> Vec<Ident> {
-    let mut taken: HashSet<String> = methods.iter().map(|m| m.name.to_string()).collect();
+    let mut members = LocalNames::past(methods.iter().map(|m| m.name.to_string()));
     methods
         .iter()
         .map(|m| {
-            let mut marks = String::new();
-            let mut candidate = generated_names::super_fn(&m.name.to_string(), &marks);
-            while taken.contains(&candidate) {
-                marks.push_str("_autocxx");
-                candidate = generated_names::super_fn(&m.name.to_string(), &marks);
-            }
-            taken.insert(candidate.clone());
-            make_ident(candidate).0
+            let method = m.name.to_string();
+            let name =
+                members.allocate_by(0, |marks| generated_names::super_fn_marked(&method, marks));
+            make_ident(name).0
         })
         .collect()
 }
@@ -172,6 +166,16 @@ struct SuperclassTraitContents {
     /// The Rust names of the virtual methods no Rust subclass may override,
     /// each with why.
     not_overridable: Vec<(String, String)>,
+    /// The name of each of `methods`' item in the `_supers` trait, in the
+    /// same order: see [`super_fn_names`].
+    super_names: Vec<Ident>,
+}
+
+impl SuperclassTraitContents {
+    /// Each method, with the name of its item in the `_supers` trait.
+    fn methods_with_super_names(&self) -> impl Iterator<Item = (&SuperclassMethod, &Ident)> {
+        self.methods.iter().zip(&self.super_names)
+    }
 }
 
 /// The Rust names of the methods which codegen will really emit, grouped by
@@ -1663,6 +1667,7 @@ impl<'a> RsCodeGenerator<'a> {
                     && emitted
                         .is_some_and(|emitted| emitted.contains(method.name.to_string().as_str()))
             });
+            contents.super_names = super_fn_names(&contents.methods);
         }
         results
     }
@@ -2298,7 +2303,7 @@ impl<'a> RsCodeGenerator<'a> {
                 superclass,
                 analysis,
             } => {
-                let methods = associated_methods.get(&superclass).map(|c| &c.methods);
+                let contents = associated_methods.get(&superclass);
                 // A subclass with no synthesized constructor at all - nothing
                 // reached `decide_peer_constructors` for it - has no generated
                 // impl either.
@@ -2306,7 +2311,7 @@ impl<'a> RsCodeGenerator<'a> {
                     .get(&name.0.name)
                     .copied()
                     .unwrap_or(PeerConstructorImpl::LeftToAuthor);
-                self.generate_subclass(&name, &superclass, &analysis, methods, peer_constructor)
+                self.generate_subclass(&name, &superclass, &analysis, contents, peer_constructor)
             }
             Api::ExternCppType {
                 details: ExternCppType { rust_path, opaque },
@@ -2340,7 +2345,7 @@ impl<'a> RsCodeGenerator<'a> {
         sub: &SubclassName,
         superclass: &QualifiedName,
         analysis: &SubclassAnalysis,
-        methods: Option<&Vec<SuperclassMethod>>,
+        contents: Option<&SuperclassTraitContents>,
         peer_constructor: PeerConstructorImpl,
     ) -> RsCodegenResult {
         let super_name = superclass.get_final_item();
@@ -2429,11 +2434,10 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             });
         }
-        if let Some(methods) = methods {
+        if let Some(contents) = contents {
             let supers = SubclassName::supers_trait_name(superclass, sync).to_type_path();
-            let methods_impls: Vec<ImplItem> = methods
-                .iter()
-                .zip(super_fn_names(methods))
+            let methods_impls: Vec<ImplItem> = contents
+                .methods_with_super_names()
                 .filter(|(m, _)| m.has_super_helper)
                 .map(|(m, trait_super_method_name)| {
                     let peer_super_method_name =
@@ -4448,7 +4452,7 @@ impl<'a> RsCodeGenerator<'a> {
                 Self::implement_superclass_traits_for_superclass(
                     name,
                     output_mod_items,
-                    &contents.methods,
+                    contents,
                     has_supers_trait,
                     unsafe_policy,
                     None,
@@ -4463,7 +4467,7 @@ impl<'a> RsCodeGenerator<'a> {
                     Self::implement_superclass_traits_for_superclass(
                         name,
                         output_mod_items,
-                        &contents.methods,
+                        contents,
                         has_supers_trait,
                         unsafe_policy,
                         Some(storage),
@@ -4481,11 +4485,9 @@ impl<'a> RsCodeGenerator<'a> {
         contents: &SuperclassTraitContents,
         sync: bool,
     ) -> bool {
-        let methods = &contents.methods;
         let supers_name = SubclassName::supers_trait_name(name, sync).get_final_ident();
-        let (supers, mains): (Vec<_>, Vec<_>) = methods
-            .iter()
-            .zip(super_fn_names(methods))
+        let (supers, mains): (Vec<_>, Vec<_>) = contents
+            .methods_with_super_names()
             .map(|(method, super_id)| {
                 let id = &method.name;
                 let (params, param_names, ret_type) =
@@ -4687,16 +4689,15 @@ impl<'a> RsCodeGenerator<'a> {
     fn implement_superclass_traits_for_superclass(
         name: &QualifiedName,
         output_mod_items: &mut Vec<Item>,
-        methods: &[SuperclassMethod],
+        contents: &SuperclassTraitContents,
         has_supers_trait: bool,
         unsafe_policy: &UnsafePolicy,
         storage: Option<SuperclassStorage>,
     ) {
         let ty = name.get_final_ident();
         let sync = storage.is_some();
-        let (supers, mains): (Vec<_>, Vec<_>) = methods
-            .iter()
-            .zip(super_fn_names(methods))
+        let (supers, mains): (Vec<_>, Vec<_>) = contents
+            .methods_with_super_names()
             .map(|(method, super_id)| {
                 let id = &method.name;
                 let (params, param_names, ret_type) =

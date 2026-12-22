@@ -1645,6 +1645,8 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// The names of a peer's upcasts to `superclass`: see [`PeerUpcasts`].
+    /// Not recorded: peers are separate classes, so one peer's upcast cannot
+    /// meet another's.
     fn peer_upcasts(&self, superclass: &QualifiedName) -> PeerUpcasts {
         let free = |stem: String| {
             name_index::first_free(&stem, 0, |candidate| {
