@@ -41,6 +41,7 @@ mod using_declared_enumerators_test;
 mod using_declared_members_test;
 mod using_declared_static_functions_test;
 mod using_forms_test;
+mod using_in_class_templates_test;
 mod using_overload_sets_test;
 mod vector_element_test;
 mod virtual_test;

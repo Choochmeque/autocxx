@@ -394,10 +394,9 @@ fn test_inheriting_constructors_in_namespaces_nested_classes_and_from_templates(
         Some(make_checks(vec![
             make_string_finder(vec![
                 "fn ic_TB (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-                "This class inherits ic_TB<unsigned int>'s constructors through a \
-                 using-declaration, and autocxx binds none of them: autocxx knows no \
-                 constructors of ic_TB<unsigned int>: it binds none of a class template \
-                 instantiation's"
+                "This class inherits ic_TB's constructors through a using-declaration, and \
+                 autocxx binds none of them: autocxx knows no constructors of ic_TB: it binds \
+                 none of a class template instantiation's"
                     .to_string(),
             ]),
             make_string_absence_finder(vec!["ic_FromT_synthetic_inherited_ctor".to_string()]),

@@ -193,9 +193,9 @@ fn test_class_scope_using_enum_binds_its_enumerators_on_the_class() {
 }
 
 /// The using-declarations a class template writes import nothing into an
-/// instantiation of it, which keeps its own members.
+/// instantiation of it, which keeps its own members and gets a note for each.
 #[test]
-fn test_using_declarations_in_a_class_template_import_nothing_into_an_instantiation() {
+fn test_using_declarations_in_a_class_template_leave_notes_on_an_instantiation() {
     let hdr = indoc! {"
         #include <cstdint>
         struct uf_DBase {
@@ -224,13 +224,17 @@ fn test_using_declarations_in_a_class_template_import_nothing_into_an_instantiat
         Some(make_checks(vec![
             make_string_finder(vec![
                 "fn mine (self : & output :: uf_Dep_uf_DBase_AutocxxConcrete".to_string(),
+                "This instantiation's class template writes `using B::get;`, which brings \
+                 nothing autocxx binds into the instantiation"
+                    .to_string(),
+                "This instantiation's class template writes `using B::two;`, which brings \
+                 nothing autocxx binds into the instantiation"
+                    .to_string(),
             ]),
             make_string_absence_finder(vec![
                 "fn get (self : & output :: uf_Dep_uf_DBase_AutocxxConcrete".to_string(),
                 "fn two (self : & output :: uf_Dep_uf_DBase_AutocxxConcrete".to_string(),
                 "fn two1 (self : & output :: uf_Dep_uf_DBase_AutocxxConcrete".to_string(),
-                "fn get (_uhoh".to_string(),
-                "fn two (_uhoh".to_string(),
             ]),
         ])),
         None,
