@@ -74,7 +74,11 @@ jobs:
           pr=$(gh pr list --base main --head "$BRANCH" --state open --json number,isCrossRepository \
             --jq '[.[] | select(.isCrossRepository | not)] | .[0].number // empty')
           if [ -z "$pr" ]; then
-            gh pr create --base main --head "$BRANCH" --title "Update Cargo.lock" --body-file "$RUNNER_TEMP/body.md"
+            # Labelled like dependabot's updates. The checks below are started
+            # by dispatch and run everything whatever the labels say; ci:all
+            # says the same of a run started from the pull request itself.
+            gh pr create --base main --head "$BRANCH" --title "Update Cargo.lock" --body-file "$RUNNER_TEMP/body.md" \
+              --label dependencies --label ci:all
           else
             gh pr edit "$pr" --body-file "$RUNNER_TEMP/body.md"
           fi
