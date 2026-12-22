@@ -67,11 +67,10 @@ const UNSHADOWING_ROLE: &str = "unshadowed";
 ///
 /// The alias does change the `type_id!` string, which is how `cxx` decides that
 /// two bridges are talking about the same C++ type. A hand-written
-/// `cxx::bridge` sharing one of these types would have to name the alias too.
-/// That only affects types which previously produced C++ that didn't compile at
-/// all, and a mismatch is a compile error rather than anything worse. Types
-/// brought in with `extern_cpp_type!` take their identity from the other bridge
-/// and so are deliberately left alone here.
+/// `cxx::bridge` sharing one of these types would have to name the alias too,
+/// and so would another `include_cpp!` block importing it with
+/// `extern_cpp_type!`, which spells it by its own name. A mismatch is a compile
+/// error rather than anything worse.
 pub struct UnshadowingAlias {
     /// `struct`, `class`, `union` or `enum`: the class-key C++ defined the type
     /// with. `struct` and `class` are interchangeable here, but the other one
