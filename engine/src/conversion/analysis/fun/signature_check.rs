@@ -404,9 +404,8 @@ impl FnAnalyzer<'_> {
                 .any(|t| t.name == name)
                 || self
                     .parse_callback_results
-                    .using_declarations(&class)
-                    .iter()
-                    .any(|using| using.name == name)
+                    .usings()
+                    .class_declares(&class, name)
             {
                 return true;
             }

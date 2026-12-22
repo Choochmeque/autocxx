@@ -13,10 +13,11 @@ use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
-use super::{look_up_member, Ancestry, FnPrePhase1, ImportedMember, MemberLookup};
+use super::{look_up_member, Ancestry, FnPrePhase1, MemberLookup};
 use crate::conversion::api::Api;
 use crate::conversion::apivec::ApiVec;
 use crate::conversion::convert_error::ConvertErrorFromCpp;
+use crate::conversion::using_index::{MemberImport, UsingIndex};
 use crate::types::QualifiedName;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 
@@ -61,7 +62,8 @@ impl InheritedLookup {
         ancestry: HashMap<QualifiedName, Ancestry>,
         declared: (HashMap<QualifiedName, HashSet<String>>, HashSet<String>),
         apis: &ApiVec<FnPrePhase1>,
-        imports_by_base: &HashMap<QualifiedName, Vec<ImportedMember>>,
+        written: &UsingIndex,
+        imports_by_base: &HashMap<QualifiedName, Vec<MemberImport>>,
     ) -> Self {
         let own_functions: HashSet<_> = apis
             .iter()
@@ -82,10 +84,10 @@ impl InheritedLookup {
             .collect();
         let mut usings = HashMap::new();
         for api in apis.iter() {
-            let Api::Struct { name, analysis, .. } = api else {
+            let Api::Struct { name, .. } = api else {
                 continue;
             };
-            for using in &analysis.using_declarations {
+            for using in written.in_class(&name.name) {
                 let key = (name.name.clone(), using.name.clone());
                 // The base an import came from is the end of any chain of
                 // using-declarations, not the class this one names; a class

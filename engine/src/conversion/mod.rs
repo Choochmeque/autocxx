@@ -35,6 +35,7 @@ mod refusal;
 mod std_containers;
 pub(crate) mod std_kinds;
 mod type_helpers;
+pub mod using_index;
 mod utilities;
 
 pub use super::parse_callbacks::CppOriginalName;

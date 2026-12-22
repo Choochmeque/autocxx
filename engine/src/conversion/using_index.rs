@@ -1,0 +1,378 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! Every `using` the headers write which bindgen reports, built once after
+//! parsing and asked by each pass which needs to know what one brings in.
+//!
+//! Class scope: `using Base::foo;` and `using Base::Base;`, by the class which
+//! wrote them. Namespace scope: using-declarations, using-directives and
+//! using-enum-declarations, by the namespace they are written in. Aliases are
+//! not here: bindgen generates them as typedefs.
+
+use indexmap::map::IndexMap as HashMap;
+
+use crate::types::QualifiedName;
+use crate::vendored_bindgen::callbacks::{NamespaceScopeUsingKind, Visibility};
+
+/// A `using Base::foo;` written in a class, as bindgen reported it.
+///
+/// C++ requires the name to be a member of a base class, so the base is the
+/// place to look the signature up - which is what has to happen, because
+/// libclang reports a proper subset of the declarations such a using-
+/// declaration introduces and bindgen therefore reports none of them.
+#[derive(Debug, Clone)]
+pub struct UsingDeclaration {
+    /// The name the declaration introduces into the class. For an inherited
+    /// constructor - `using Base::Base;` - clang names the declaration after
+    /// the derived class, so this is the derived class's own name.
+    pub name: String,
+    /// The base class the name is taken from, where bindgen could say.
+    pub source_scope: Option<QualifiedName>,
+    /// The access the declaration gives the name in the class which wrote it.
+    /// It is the declaration's own, not the member's: `using Base::foo;` in a
+    /// `public:` section is how C++ widens a `protected` member.
+    pub visibility: Visibility,
+}
+
+/// What a class-scope using-declaration brings into the class which wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Introduces<'a> {
+    /// `using Base::Base;`: the base's constructors.
+    Constructors,
+    /// The base's members of this name.
+    Members(&'a str),
+}
+
+impl UsingDeclaration {
+    /// What this declaration, written in `class`, brings into it.
+    #[must_use]
+    pub fn introduces(&self, class: &QualifiedName) -> Introduces<'_> {
+        if self.name == class.get_final_item() {
+            Introduces::Constructors
+        } else {
+            Introduces::Members(&self.name)
+        }
+    }
+}
+
+/// A `using` written at namespace scope, which brings names of another scope
+/// into a namespace without declaring anything bindgen generates.
+#[derive(Debug, Clone)]
+pub struct NamespaceScopeUsing {
+    /// The named namespaces it is written in, outermost first, inline ones
+    /// left out as lookup leaves them.
+    pub namespace: Vec<String>,
+    pub kind: NamespaceScopeUsingKind,
+    /// The names it brings in: its own for a using-declaration, and the
+    /// enumerators for a using-enum-declaration.
+    pub names: Vec<String>,
+    /// The qualified C++ names of what it names.
+    pub targets: Vec<String>,
+}
+
+/// Why nothing was generated under a name a `generate!` directive gave: a
+/// `using` brings the name into its namespace from elsewhere.
+pub enum UsingBehindName {
+    /// `using a::T;` brought in the name; the targets are what it names.
+    Declaration(Vec<String>),
+    /// `using enum a::E;` brought in the enumerator; the target is `a::E`.
+    Enum(String),
+    /// `using namespace a;` may have; each target is a nominated namespace.
+    Directive(Vec<String>),
+}
+
+/// One `using Base::foo;` whose member can be imported: the class which wrote
+/// it and the name it imported.
+pub struct MemberImport {
+    pub importer: QualifiedName,
+    pub name: String,
+    /// The access the using-declaration gives the name, which is the access
+    /// the imported member has on the importer and need not be the access it
+    /// has on the base: widening a `protected` member is one of the things a
+    /// using-declaration is for.
+    pub visibility: Visibility,
+    /// The classes between, each taking the name by a using-declaration of
+    /// its own, where the declaration names one of them rather than the base
+    /// declaring the members.
+    pub through: Vec<QualifiedName>,
+}
+
+/// The `using` declarations and directives of one translation unit.
+#[derive(Debug, Default)]
+pub struct UsingIndex {
+    /// By the class which wrote them, each in declaration order.
+    in_classes: HashMap<QualifiedName, Vec<UsingDeclaration>>,
+    in_namespaces: Vec<NamespaceScopeUsing>,
+}
+
+impl UsingIndex {
+    #[must_use]
+    pub const fn new(
+        in_classes: HashMap<QualifiedName, Vec<UsingDeclaration>>,
+        in_namespaces: Vec<NamespaceScopeUsing>,
+    ) -> Self {
+        Self {
+            in_classes,
+            in_namespaces,
+        }
+    }
+
+    /// The using-declarations written in `class`, in declaration order.
+    /// Empty for a class with none, and for one bindgen wrote no members of.
+    #[must_use]
+    pub fn in_class(&self, class: &QualifiedName) -> &[UsingDeclaration] {
+        self.in_classes
+            .get(class)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Whether `class` writes a using-declaration of `name`.
+    #[must_use]
+    pub fn class_declares(&self, class: &QualifiedName, name: &str) -> bool {
+        self.in_class(class).iter().any(|using| using.name == name)
+    }
+
+    /// The `using` at namespace scope which brings `cpp_name` into its
+    /// namespace, where one does: a using-declaration or using-enum-declaration
+    /// naming it, and otherwise the using-directives written in the namespace.
+    #[must_use]
+    pub fn behind_name(&self, cpp_name: &str) -> Option<UsingBehindName> {
+        let mut segments: Vec<String> = cpp_name.split("::").map(str::to_string).collect();
+        let name = segments.pop()?;
+        let mut directives = Vec::new();
+        for using in self
+            .in_namespaces
+            .iter()
+            .filter(|using| using.namespace == segments)
+        {
+            match using.kind {
+                NamespaceScopeUsingKind::Declaration if using.names.contains(&name) => {
+                    return Some(UsingBehindName::Declaration(using.targets.clone()));
+                }
+                NamespaceScopeUsingKind::Enum if using.names.contains(&name) => {
+                    return using.targets.first().cloned().map(UsingBehindName::Enum);
+                }
+                NamespaceScopeUsingKind::Directive => {
+                    directives.extend(using.targets.iter().cloned());
+                }
+                _ => {}
+            }
+        }
+        (!directives.is_empty()).then_some(UsingBehindName::Directive(directives))
+    }
+
+    /// Every member import written in `classes` whose effect is certain, by
+    /// the base class declaring the members.
+    ///
+    /// Being sure of it means knowing which member `d.foo(args)` would call in
+    /// the C++ shim, and that is only knowable when nothing else contributes a
+    /// `foo` to the derived class's lookup. Every declaration which leaves
+    /// that open is dropped:
+    ///
+    /// - A name the class writes more than one using-declaration for, which is
+    ///   the C++ idiom for merging two bases' overloads into one set.
+    /// - A name whose declaration names a base `reached_once` does not find
+    ///   exactly once among the class's bases: one autocxx cannot identify,
+    ///   bindgen spelling the base as C++ writes it and autocxx flattening a
+    ///   nested class's name, or one reached twice, which C++ lets a
+    ///   using-declaration name but rejects the conversion to at the call.
+    /// - A name the base itself writes a using-declaration for is followed on
+    ///   to the class that one names, on the same terms, and so on: `C`
+    ///   writing `using B::foo;` over `B` writing `using A::foo;` imports
+    ///   `A::foo` into `C`. Whether `B` merges a `foo` of its own into the set
+    ///   is left to the caller, see [`MemberImport::through`], as is whether
+    ///   the importer declares a `foo` of its own.
+    ///
+    /// Inherited constructors are not member imports and are left out.
+    pub fn member_imports<'a>(
+        &self,
+        classes: impl IntoIterator<Item = &'a QualifiedName>,
+        reached_once: impl Fn(&QualifiedName, &QualifiedName) -> bool,
+    ) -> HashMap<QualifiedName, Vec<MemberImport>> {
+        // Grouped by the name each introduces, and by the class which wrote
+        // it, before any is judged: a declaration this cannot use still puts
+        // its base's members in the derived class's lookup, so it has to be
+        // able to veto the others.
+        let mut declarations: HashMap<(&QualifiedName, &str), Vec<&UsingDeclaration>> =
+            HashMap::new();
+        for class in classes {
+            for using in self.in_class(class) {
+                if let Introduces::Members(name) = using.introduces(class) {
+                    declarations.entry((class, name)).or_default().push(using);
+                }
+            }
+        }
+        // The class a using-declaration of `name` written in `importer` leads
+        // to, following those the classes it names write in turn, and the
+        // classes passed through.
+        let source =
+            |importer: &QualifiedName, name: &str| -> Option<(QualifiedName, Vec<QualifiedName>)> {
+                let mut class = importer;
+                let mut through = Vec::new();
+                while let Some(written) = declarations.get(&(class, name)) {
+                    let [using] = written.as_slice() else {
+                        return None;
+                    };
+                    let next = using
+                        .source_scope
+                        .as_ref()
+                        .filter(|base| reached_once(class, base))?;
+                    if next == importer || through.contains(next) {
+                        return None;
+                    }
+                    if class != importer {
+                        through.push(class.clone());
+                    }
+                    class = next;
+                }
+                Some((class.clone(), through))
+            };
+        let mut by_base: HashMap<QualifiedName, Vec<MemberImport>> = HashMap::new();
+        for ((importer, name), written) in &declarations {
+            let [using] = written.as_slice() else {
+                continue;
+            };
+            let Some((base, through)) =
+                source(importer, name).filter(|(base, _)| reached_once(importer, base))
+            else {
+                continue;
+            };
+            by_base.entry(base).or_default().push(MemberImport {
+                importer: (*importer).clone(),
+                name: (*name).to_string(),
+                visibility: using.visibility,
+                through,
+            });
+        }
+        by_base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use indexmap::map::IndexMap as HashMap;
+
+    use super::{Introduces, NamespaceScopeUsing, UsingBehindName, UsingDeclaration, UsingIndex};
+    use crate::types::QualifiedName;
+    use crate::vendored_bindgen::callbacks::{NamespaceScopeUsingKind, Visibility};
+
+    fn class(name: &str) -> QualifiedName {
+        QualifiedName::new_from_cpp_name(name)
+    }
+
+    fn using(name: &str, base: &str) -> UsingDeclaration {
+        UsingDeclaration {
+            name: name.to_string(),
+            source_scope: Some(class(base)),
+            visibility: Visibility::Public,
+        }
+    }
+
+    fn index(in_classes: &[(&str, Vec<UsingDeclaration>)]) -> UsingIndex {
+        UsingIndex::new(
+            in_classes
+                .iter()
+                .map(|(name, usings)| (class(name), usings.clone()))
+                .collect(),
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn test_a_using_declaration_named_after_its_class_introduces_constructors() {
+        let derived = class("ns::Derived");
+        assert_eq!(
+            using("Derived", "ns::Base").introduces(&derived),
+            Introduces::Constructors
+        );
+        assert_eq!(
+            using("get", "ns::Base").introduces(&derived),
+            Introduces::Members("get")
+        );
+    }
+
+    #[test]
+    fn test_class_declares_only_what_the_class_writes() {
+        let usings = index(&[("D", vec![using("get", "B")])]);
+        assert!(usings.class_declares(&class("D"), "get"));
+        assert!(!usings.class_declares(&class("D"), "set"));
+        assert!(!usings.class_declares(&class("B"), "get"));
+        assert!(usings.in_class(&class("B")).is_empty());
+    }
+
+    #[test]
+    fn test_member_imports_follow_a_chain_to_the_declaring_base() {
+        let usings = index(&[
+            ("C", vec![using("get", "B")]),
+            ("B", vec![using("get", "A")]),
+            ("A", Vec::new()),
+        ]);
+        let classes = [class("C"), class("B"), class("A")];
+        let imports = usings.member_imports(&classes, |_, _| true);
+        let from_a = imports
+            .get(&class("A"))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        assert_eq!(from_a.len(), 2);
+        let into_c = from_a.iter().find(|import| import.importer == class("C"));
+        assert_eq!(
+            into_c.map(|import| import.through.clone()),
+            Some(vec![class("B")])
+        );
+    }
+
+    #[test]
+    fn test_member_imports_drop_merged_unreached_and_constructor_declarations() {
+        let usings = index(&[
+            ("M", vec![using("get", "A"), using("get", "B")]),
+            ("U", vec![using("get", "A")]),
+            ("K", vec![using("K", "A")]),
+        ]);
+        let classes = [class("M"), class("U"), class("K")];
+        let imports = usings.member_imports(&classes, |derived, _| *derived != class("U"));
+        assert!(imports.is_empty());
+    }
+
+    #[test]
+    fn test_member_imports_stop_at_a_cycle() {
+        let usings = index(&[("X", vec![using("f", "Y")]), ("Y", vec![using("f", "X")])]);
+        let classes = [class("X"), class("Y")];
+        assert!(usings.member_imports(&classes, |_, _| true).is_empty());
+    }
+
+    #[test]
+    fn test_behind_name_prefers_a_declaration_to_a_directive() {
+        let usings = UsingIndex::new(
+            HashMap::new(),
+            vec![
+                NamespaceScopeUsing {
+                    namespace: vec!["b".to_string()],
+                    kind: NamespaceScopeUsingKind::Directive,
+                    names: Vec::new(),
+                    targets: vec!["c".to_string()],
+                },
+                NamespaceScopeUsing {
+                    namespace: vec!["b".to_string()],
+                    kind: NamespaceScopeUsingKind::Declaration,
+                    names: vec!["T".to_string()],
+                    targets: vec!["a::T".to_string()],
+                },
+            ],
+        );
+        assert!(matches!(
+            usings.behind_name("b::T"),
+            Some(UsingBehindName::Declaration(targets)) if targets == ["a::T"]
+        ));
+        assert!(matches!(
+            usings.behind_name("b::U"),
+            Some(UsingBehindName::Directive(targets)) if targets == ["c"]
+        ));
+        assert!(usings.behind_name("a::T").is_none());
+    }
+}

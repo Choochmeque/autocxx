@@ -23,11 +23,11 @@ use crate::{
         convert_error::LocatedConvertErrorFromRust,
         name_index::{Because, NameIndex, Scope},
         type_helpers::type_is_reference,
+        using_index::UsingBehindName,
         utilities::generate_utilities,
         ConvertError, ConvertErrorFromCpp, CppOriginalName,
     },
     known_types, minisyn,
-    parse_callbacks::UsingBehindName,
     types::{make_ident, strip_bindgen_original_suffix_from_ident, Namespace, QualifiedName},
     vendored_bindgen::callbacks::{EnumCharacterType, EnumRepresentation, NamespaceTemplateKind},
     ParseCallbackResults,
@@ -1060,7 +1060,7 @@ impl<'a> ParseBindgen<'a> {
                 .collect::<Vec<_>>()
                 .join(" or ")
         };
-        match self.parse_callback_results.using_behind_name(&directive) {
+        match self.parse_callback_results.usings().behind_name(&directive) {
             Some(UsingBehindName::Declaration(targets)) => {
                 let instead = if targets.is_empty() {
                     "the declaration it names".to_string()
