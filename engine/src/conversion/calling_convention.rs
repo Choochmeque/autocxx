@@ -232,6 +232,27 @@ impl CallingConvention {
         matches!(self, Self::Default)
     }
 
+    /// The attribute clang writes after a function type of this convention:
+    /// `None` for the default. One with no spelling of its own is written by
+    /// bindgen's name for it.
+    pub fn clang_attribute(&self) -> Option<String> {
+        match self {
+            Self::Default => None,
+            Self::Other(name) => Some(self.spelling().map_or_else(
+                || format!("__attribute__(({name}))"),
+                |spelling| spelling.clang.to_string(),
+            )),
+        }
+    }
+
+    /// The convention whose attribute clang writes as `attribute`.
+    pub fn from_clang_attribute(attribute: &str) -> Option<Self> {
+        SPELLINGS
+            .iter()
+            .find(|spelling| spelling.clang == attribute)
+            .map(|spelling| Self::Other(spelling.name.to_string()))
+    }
+
     fn spelling(&self) -> Option<&'static Spelling> {
         match self {
             Self::Default => None,
