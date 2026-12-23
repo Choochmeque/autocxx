@@ -420,7 +420,7 @@ where
         &self,
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
-        Box::new(self.1(config).iter().map(|val| {
+        Box::new(self.1(config).as_written().map(|val| {
             quote! {
                 #val
             }
@@ -451,7 +451,7 @@ impl Directive for ExceptionDirective {
         &self,
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
-        Box::new(config.exception_classes.0.iter().map(|val| {
+        Box::new(config.exception_classes.0.as_written().map(|val| {
             quote! {
                 #val
             }
@@ -482,7 +482,7 @@ impl Directive for IterableDirective {
         &self,
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
-        Box::new(config.iterables.0.iter().map(|val| {
+        Box::new(config.iterables.0.as_written().map(|val| {
             quote! {
                 #val
             }
@@ -563,7 +563,7 @@ impl Directive for Throws {
         &self,
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
-        Box::new(config.throws_list.iter().map(|val| {
+        Box::new(config.throws_list.as_written().map(|val| {
             quote! {
                 #val
             }

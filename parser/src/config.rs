@@ -340,6 +340,13 @@ impl Hash for DirectiveList {
     }
 }
 
+/// Each name once, where `names` first holds it: a name written twice is one
+/// request.
+fn first_of_each<'a>(names: impl Iterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
+    let mut seen = std::collections::HashSet::new();
+    names.filter(move |name| seen.insert(*name))
+}
+
 impl DirectiveList {
     pub(crate) fn push(&mut self, request: String) {
         self.0.push(DirectiveRequest {
@@ -348,12 +355,19 @@ impl DirectiveList {
         });
     }
 
-    /// Every request, without recording anything.
+    /// Every request, without recording anything: each name once, however
+    /// many requests name it.
     ///
     /// For callers which hand the whole list somewhere rather than ask it
     /// about a name - `bindgen`, a reproduction case - since handing a request
     /// on is not evidence that anything answered to it.
     pub fn iter(&self) -> impl Iterator<Item = &str> {
+        first_of_each(self.as_written())
+    }
+
+    /// Every request in the order written, repeats included: for a list kept
+    /// beside another by position, and for a reproduction case.
+    pub(crate) fn as_written(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(|request| request.text.as_str())
     }
 
@@ -469,25 +483,81 @@ impl Hash for OverrideInheritedList {
     }
 }
 
-/// The `returns_borrow_from!` requests, as function name and borrowed-from
-/// parameter.
+/// Name-matching requests which each carry something alongside the name,
+/// held together so that a payload is only ever reached through its own
+/// request.
 ///
-/// The names are held in a [`DirectiveList`] rather than beside the sources,
-/// so that a `returns_borrow_from!` naming no function autocxx met is reported
-/// by the same machinery as every other name-matching directive; the sources
-/// sit alongside it, one per name, at the same index.
-#[derive(Debug, Default)]
-pub struct BorrowSourceList {
-    functions: DirectiveList,
-    sources: Vec<BorrowSource>,
+/// The names are a [`DirectiveList`], so that a request naming nothing
+/// autocxx met is reported by the same machinery as every other name-matching
+/// directive.
+#[derive(Debug)]
+struct PairedRequests<P> {
+    names: DirectiveList,
+    payloads: Vec<P>,
 }
 
-impl Hash for BorrowSourceList {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.functions.hash(state);
-        self.sources.hash(state);
+impl<P> Default for PairedRequests<P> {
+    fn default() -> Self {
+        Self {
+            names: DirectiveList::default(),
+            payloads: Vec::new(),
+        }
     }
 }
+
+impl<P: Hash> Hash for PairedRequests<P> {
+    /// The names, then the payloads: the bytes the two lists fed the hasher
+    /// when they were held apart.
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.names.hash(state);
+        self.payloads.hash(state);
+    }
+}
+
+impl<P: PartialEq + Clone> PairedRequests<P> {
+    /// Record a request, or return the payload of an earlier one naming the
+    /// same function which `payload` contradicts.
+    fn push(&mut self, name: String, payload: P) -> Result<(), P> {
+        if let Some(previous) = self
+            .iter()
+            .find(|(earlier, _)| *earlier == name)
+            .map(|(_, earlier)| earlier.clone())
+        {
+            if previous != payload {
+                return Err(previous);
+            }
+        }
+        self.names.push(name);
+        self.payloads.push(payload);
+        Ok(())
+    }
+}
+
+impl<P> PairedRequests<P> {
+    /// Every request in the order written, repeats included.
+    fn iter(&self) -> impl Iterator<Item = (&str, &P)> {
+        self.names.as_written().zip(self.payloads.iter())
+    }
+
+    /// The requests which match `is_match`, by position, with their
+    /// payloads, recording each as matched.
+    fn matching(&self, is_match: impl FnMut(&str) -> bool) -> Vec<(usize, &P)> {
+        self.names
+            .matching_indices(is_match)
+            .into_iter()
+            .filter_map(|index| self.payloads.get(index).map(|payload| (index, payload)))
+            .collect()
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.payloads.is_empty()
+    }
+}
+
+/// The `returns_borrow_from!` requests, as function name and borrowed-from
+/// parameter.
+#[derive(Debug, Default, Hash)]
+pub struct BorrowSourceList(PairedRequests<BorrowSource>);
 
 /// What the `returns_borrow_from!` directives say about one function.
 #[derive(Debug, PartialEq, Eq)]
@@ -515,19 +585,7 @@ impl BorrowSourceList {
         function: String,
         source: BorrowSource,
     ) -> Result<(), BorrowSource> {
-        if let Some(previous) = self
-            .functions
-            .iter()
-            .position(|request| request == function)
-            .map(|index| self.sources[index].clone())
-        {
-            if previous != source {
-                return Err(previous);
-            }
-        }
-        self.functions.push(function);
-        self.sources.push(source);
-        Ok(())
+        self.0.push(function, source)
     }
 
     /// The parameter the reference returned by `cpp_name` borrows from.
@@ -537,10 +595,10 @@ impl BorrowSourceList {
     /// asks about every one of them and each records its own match.
     fn borrow_source(&self, cpp_name: &str) -> BorrowSourceMatch {
         let hits = self
-            .functions
-            .matching_indices(|request| function_name_matches_directive(cpp_name, request));
+            .0
+            .matching(|request| function_name_matches_directive(cpp_name, request));
         let mut found: Option<&BorrowSource> = None;
-        for source in hits.into_iter().map(|index| &self.sources[index]) {
+        for (_, source) in hits {
             match found {
                 None => found = Some(source),
                 Some(first) if first != source => {
@@ -554,31 +612,33 @@ impl BorrowSourceList {
         })
     }
 
+    /// The names, for the machinery reporting a request which matched
+    /// nothing.
+    const fn functions(&self) -> &DirectiveList {
+        &self.0.names
+    }
+
     /// Every request, as written. For a caller which hands the whole list
     /// somewhere - a reproduction case - rather than asking it about a name;
     /// see [`DirectiveList::iter`].
     #[cfg(feature = "reproduction_case")]
     pub fn iter(&self) -> impl Iterator<Item = (&str, &BorrowSource)> {
-        self.functions.iter().zip(self.sources.iter())
+        self.0.iter()
     }
 }
 
 /// The `callback!` requests, as function name and what the directive says
 /// of it, held as `returns_borrow_from!` requests are.
 #[derive(Debug, Default)]
-pub struct CallbackList {
-    functions: DirectiveList,
-    requests: Vec<CallbackRequest>,
-}
+pub struct CallbackList(PairedRequests<CallbackRequest>);
 
 impl Hash for CallbackList {
     /// Nothing for an empty list, so that a block without the directive keeps
     /// the hash it had before the directive existed.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        if !self.requests.is_empty() {
+        if !self.0.is_empty() {
             CALLBACK.hash(state);
-            self.functions.hash(state);
-            self.requests.hash(state);
+            self.0.hash(state);
         }
     }
 }
@@ -605,46 +665,37 @@ impl CallbackList {
         function: String,
         request: CallbackRequest,
     ) -> Result<(), CallbackRequest> {
-        if let Some(previous) = self
-            .functions
-            .iter()
-            .position(|written| written == function)
-            .map(|index| self.requests[index].clone())
-        {
-            if previous != request {
-                return Err(previous);
-            }
-        }
-        self.functions.push(function);
-        self.requests.push(request);
-        Ok(())
+        self.0.push(function, request)
     }
 
     fn request(&self, cpp_name: &str) -> CallbackMatch {
         let hits = self
-            .functions
-            .matching_indices(|request| function_name_matches_directive(cpp_name, request));
-        let Some(&first) = hits.first() else {
+            .0
+            .matching(|request| function_name_matches_directive(cpp_name, request));
+        let Some(&(first, first_request)) = hits.first() else {
             return CallbackMatch::None;
         };
-        if let Some(&other) = hits
-            .iter()
-            .find(|index| self.requests[**index] != self.requests[first])
-        {
+        if let Some(&(other, _)) = hits.iter().find(|(_, request)| *request != first_request) {
             return CallbackMatch::Conflict(first, other);
         }
-        CallbackMatch::One(hits, self.requests[first].clone())
+        CallbackMatch::One(
+            hits.iter().map(|&(index, _)| index).collect(),
+            first_request.clone(),
+        )
     }
 
     /// The function name of the request at `index`, as written.
     #[must_use]
     pub fn function(&self, index: usize) -> &str {
-        self.functions.iter().nth(index).unwrap_or_default()
+        self.0
+            .iter()
+            .nth(index)
+            .map_or("", |(function, _)| function)
     }
 
     /// Every request, as written.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &CallbackRequest)> {
-        self.functions.iter().zip(self.requests.iter())
+        self.0.iter()
     }
 }
 
@@ -930,14 +981,16 @@ impl IncludeCppConfig {
     pub fn must_generate_list(&self) -> Box<dyn Iterator<Item = String> + '_> {
         if let Allowlist::Specific(items) = &self.allowlist {
             Box::new(
-                items
-                    .iter()
-                    .filter_map(|i| match i {
-                        AllowlistEntry::Item(i) => Some(i.as_str()),
-                        AllowlistEntry::Namespace(_) => None,
-                    })
-                    .chain(self.pod_requests.iter())
-                    .map(ToString::to_string),
+                first_of_each(
+                    items
+                        .iter()
+                        .filter_map(|i| match i {
+                            AllowlistEntry::Item(i) => Some(i.as_str()),
+                            AllowlistEntry::Namespace(_) => None,
+                        })
+                        .chain(self.pod_requests.iter()),
+                )
+                .map(ToString::to_string),
             )
         } else {
             Box::new(self.pod_requests.iter().map(ToString::to_string))
@@ -1464,7 +1517,7 @@ impl IncludeCppConfig {
             ("block_constructors", constructor_blocklist),
             (BLOCK_FUNCTIONS, function_blocklist),
             ("instantiable", instantiable),
-            (RETURNS_BORROW_FROM, &returns_borrow_from.functions),
+            (RETURNS_BORROW_FROM, returns_borrow_from.functions()),
             (MOVABLE, &movable.0),
         ]
     }
@@ -1554,6 +1607,61 @@ mod parse_tests {
         IncludeCppConfig,
     };
     use syn::parse_quote;
+
+    /// A request repeated is paired with its own payload, not with that of
+    /// the request at its position among the names taken once.
+    #[test]
+    fn test_repeated_requests_keep_their_payloads() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            callback!("f", scope = call)
+            callback!("f", scope = call)
+            callback!("g", scope = once)
+            callback!("g", scope = once)
+            returns_borrow_from!("A::f", "self")
+            returns_borrow_from!("A::f", "self")
+            returns_borrow_from!("A::g", "#0")
+            returns_borrow_from!("A::g", "#0")
+        };
+        assert!(matches!(
+            config.callback_request("g"),
+            CallbackMatch::One(indices, _) if indices == [2, 3]
+        ));
+        assert_eq!(
+            config.borrow_source("A::g"),
+            BorrowSourceMatch::One(BorrowSource::Position(0))
+        );
+    }
+
+    /// A name listed twice is handed on once, and both requests are
+    /// confirmed by what matches it.
+    #[test]
+    fn test_name_listed_twice_is_requested_once() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate!("ns::A")
+            generate!("ns::A")
+            generate_pod!("ns::P")
+            pod!("ns::P")
+            block!("ns::B")
+            block!("ns::B")
+            iterable!("ns::R")
+            iterable!("ns::R")
+        };
+        let must: Vec<String> = config.must_generate_list().collect();
+        assert_eq!(must, ["ns::A", "ns::P"]);
+        assert_eq!(config.get_blocklist().collect::<Vec<_>>(), ["ns::B"]);
+        assert_eq!(config.iterable_requests().count(), 1);
+        assert!(config.is_on_blocklist("ns::B"));
+        let unmatched: Vec<String> = config
+            .unmatched_directives()
+            .into_iter()
+            .map(|u| format!("{}!({})", u.directive, u.request))
+            .collect();
+        assert!(
+            !unmatched.iter().any(|u| u.starts_with("block!")),
+            "{unmatched:?}"
+        );
+    }
 
     #[test]
     fn test_enum_style() {
