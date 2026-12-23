@@ -1,0 +1,83 @@
+# Copyright 2026 Vladimir Pankratov
+#
+# Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+# https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+# <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+# option. This file may not be copied, modified, or distributed
+# except according to those terms.
+
+# Builds the autocxx-clang extractor against an installed LLVM 21 or 22:
+#
+#   cmake -S clang/extractor -B <build dir> -DCMAKE_BUILD_TYPE=Release \
+#         -DCMAKE_PREFIX_PATH=<LLVM prefix>
+#   cmake --build <build dir>
+
+cmake_minimum_required(VERSION 3.20)
+# C as well: LLVM's CMake package runs C checks.
+project(autocxx_clang C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(AUTOCXX_CLANG_WERROR "Treat compiler warnings as errors" OFF)
+
+find_package(LLVM REQUIRED CONFIG)
+find_package(Clang REQUIRED CONFIG)
+if(LLVM_VERSION_MAJOR LESS 21 OR LLVM_VERSION_MAJOR GREATER 22)
+  message(FATAL_ERROR "autocxx-clang supports LLVM 21 and 22, found ${LLVM_PACKAGE_VERSION} at ${LLVM_DIR}")
+endif()
+message(STATUS "LLVM ${LLVM_PACKAGE_VERSION} from ${LLVM_DIR}")
+
+# The workspace version, so that the tool reports the release it belongs to.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../../Cargo.toml" WORKSPACE_VERSION REGEX "^version = \"[^\"]+\"" LIMIT_COUNT 1)
+if(NOT WORKSPACE_VERSION MATCHES "\"([^\"]+)\"")
+  message(FATAL_ERROR "no workspace version in ${CMAKE_CURRENT_SOURCE_DIR}/../../Cargo.toml")
+endif()
+set(AUTOCXX_CLANG_VERSION "${CMAKE_MATCH_1}")
+
+# Builtin headers of the same LLVM, used when none sit beside the executable.
+set(DEFAULT_RESOURCE_DIR "${LLVM_LIBRARY_DIR}/clang/${LLVM_VERSION_MAJOR}")
+
+add_executable(autocxx-clang
+  src/main.cpp
+  src/request.cpp
+  src/extract.cpp)
+target_include_directories(autocxx-clang SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
+separate_arguments(LLVM_DEFINITIONS_LIST NATIVE_COMMAND ${LLVM_DEFINITIONS})
+target_compile_definitions(autocxx-clang PRIVATE
+  ${LLVM_DEFINITIONS_LIST}
+  AUTOCXX_CLANG_VERSION="${AUTOCXX_CLANG_VERSION}"
+  AUTOCXX_CLANG_DEFAULT_RESOURCE_DIR="${DEFAULT_RESOURCE_DIR}")
+
+if(MSVC)
+  # The official Windows libraries are built by clang-cl; a cl-built tool
+  # crashes on the first standard library header.
+  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "build the extractor with clang-cl on Windows")
+  endif()
+  # LLVM's static release libraries: static runtime, no RTTI, no exceptions.
+  set_property(TARGET autocxx-clang PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+  target_compile_options(autocxx-clang PRIVATE /W4 /GR- /EHs-c-)
+  # The stack clang.exe itself gets; deep templates need it.
+  target_link_options(autocxx-clang PRIVATE /STACK:10000000)
+  if(AUTOCXX_CLANG_WERROR)
+    target_compile_options(autocxx-clang PRIVATE /WX)
+  endif()
+else()
+  target_compile_options(autocxx-clang PRIVATE -Wall -Wextra -fno-rtti -fno-exceptions)
+  if(AUTOCXX_CLANG_WERROR)
+    target_compile_options(autocxx-clang PRIVATE -Werror)
+  endif()
+endif()
+
+# The two shared libraries when the installation has them, the component
+# libraries otherwise; never a mix, which would load LLVM twice.
+if(TARGET clang-cpp AND TARGET LLVM)
+  target_link_libraries(autocxx-clang PRIVATE clang-cpp LLVM)
+else()
+  # Their interface brings the LLVM libraries they need.
+  target_link_libraries(autocxx-clang PRIVATE
+    clangTooling clangFrontend clangDriver clangSerialization clangParse clangSema
+    clangAnalysis clangEdit clangAST clangIndex clangLex clangBasic)
+endif()

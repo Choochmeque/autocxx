@@ -1,0 +1,339 @@
+---
+source: clang/tests/acceptance.rs
+expression: graph.dump()
+---
+status ok
+target x86_64-unknown-linux-gnu pointer=64 long=64 wchar=32 long_double=128 char_signed=yes abi=itanium cplusplus=201703
+selector Node matched [#0]
+file f0 <working_dir>/graph.hpp disk
+dependencies paths [f0]
+
+decl #0 record `Node`
+  name Node
+  usr c:@S@Node
+  at <working_dir>/graph.hpp:19:8
+  parent - access=none implicit=no invalid=no
+  because selected; type_use from #0; type_use from #5
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=40 align=8 data_size=40
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=yes aggregate=yes final=no passed_in_registers=yes
+  implicit members declared
+  field next t1 `Node *` public offset_bits=0 mutable=no
+  field fwd t3 `Fwd *` public offset_bits=64 mutable=no
+  field later t5 `Later *` public offset_bits=128 mutable=no
+  field pair t6 `Pair` public offset_bits=192 mutable=no
+  method #4
+  method #5
+  method #6
+  method #7
+  method #8
+  method #9
+
+decl #1 record `Fwd`
+  name Fwd
+  usr c:@S@Fwd
+  at <working_dir>/graph.hpp:11:8
+  parent - access=none implicit=no invalid=no
+  because type_use from #0
+  struct complete=no redecls=1 detail=full required=declaration completion=not_needed
+  traits abstract=unresolved polymorphic=unresolved trivially_copyable=unresolved standard_layout=unresolved aggregate=unresolved final=unresolved passed_in_registers=unresolved
+
+decl #2 record `Later`
+  name Later
+  usr c:@S@Later
+  at <working_dir>/graph.hpp:25:8
+  parent - access=none implicit=no invalid=no
+  because type_use from #0; type_use from #11
+  struct complete=yes redecls=2 detail=full required=declaration completion=not_needed
+  layout size=4 align=4 data_size=4
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=yes aggregate=yes final=no passed_in_registers=yes
+  implicit members declared
+  field v t7 `int` public offset_bits=0 mutable=no
+  method #10
+  method #11
+  method #12
+  method #13
+  method #14
+  method #15
+
+decl #3 record `Pair`
+  name Pair
+  usr c:@S@Pair
+  at <working_dir>/graph.hpp:15:8
+  parent - access=none implicit=no invalid=no
+  because by_value from #0; type_use from #0; type_use from #20
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=16 align=8 data_size=16
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=yes aggregate=yes final=no passed_in_registers=yes
+  implicit members declared
+  field a t9 `U1` public offset_bits=0 mutable=no
+  field b t10 `U2` public offset_bits=64 mutable=no
+  method #18
+  method #19
+  method #20
+  method #21
+  method #22
+  method #23
+
+decl #4 function `Node::Node`
+  name Node::Node
+  usr c:@S@Node@F@Node#
+  at <working_dir>/graph.hpp:19:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s0 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #5 function `Node::Node`
+  name Node::Node
+  usr c:@S@Node@F@Node#&1$@S@Node#
+  at <working_dir>/graph.hpp:19:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s0 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  param _ t13 `const Node &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #6 function `Node::operator=`
+  name Node::operator=
+  usr c:@S@Node@F@operator=#&1$@S@Node#
+  at <working_dir>/graph.hpp:19:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  method overload_set=s1 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t14 `Node &`
+  param _ t13 `const Node &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #7 function `Node::Node`
+  name Node::Node
+  usr c:@S@Node@F@Node#&&$@S@Node#
+  at <working_dir>/graph.hpp:19:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s0 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  param _ t15 `Node &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #8 function `Node::operator=`
+  name Node::operator=
+  usr c:@S@Node@F@operator=#&&$@S@Node#
+  at <working_dir>/graph.hpp:19:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  method overload_set=s1 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t14 `Node &`
+  param _ t15 `Node &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #9 function `Node::~Node`
+  name Node::~Node
+  usr c:@S@Node@F@~Node#
+  at <working_dir>/graph.hpp:19:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  destructor overload_set=s2 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #10 function `Later::Later`
+  name Later::Later
+  usr c:@S@Later@F@Later#
+  at <working_dir>/graph.hpp:25:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  constructor overload_set=s3 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #11 function `Later::Later`
+  name Later::Later
+  usr c:@S@Later@F@Later#&1$@S@Later#
+  at <working_dir>/graph.hpp:25:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  constructor overload_set=s3 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  param _ t17 `const Later &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #12 function `Later::operator=`
+  name Later::operator=
+  usr c:@S@Later@F@operator=#&1$@S@Later#
+  at <working_dir>/graph.hpp:25:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  method overload_set=s4 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t18 `Later &`
+  param _ t17 `const Later &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #13 function `Later::Later`
+  name Later::Later
+  usr c:@S@Later@F@Later#&&$@S@Later#
+  at <working_dir>/graph.hpp:25:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  constructor overload_set=s3 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  param _ t19 `Later &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #14 function `Later::operator=`
+  name Later::operator=
+  usr c:@S@Later@F@operator=#&&$@S@Later#
+  at <working_dir>/graph.hpp:25:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  method overload_set=s4 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t18 `Later &`
+  param _ t19 `Later &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #15 function `Later::~Later`
+  name Later::~Later
+  usr c:@S@Later@F@~Later#
+  at <working_dir>/graph.hpp:25:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  destructor overload_set=s5 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #16 alias `U1`
+  name U1
+  usr c:@U1
+  at <working_dir>/graph.hpp:13:7
+  parent - access=none implicit=no invalid=no
+  because alias_use from #3
+  using target=t8 canonical=t8
+
+decl #17 alias `U2`
+  name U2
+  usr c:graph.hpp@T@U2
+  at <working_dir>/graph.hpp:14:23
+  parent - access=none implicit=no invalid=no
+  because alias_use from #3
+  typedef target=t8 canonical=t8
+
+decl #18 function `Pair::Pair`
+  name Pair::Pair
+  usr c:@S@Pair@F@Pair#
+  at <working_dir>/graph.hpp:15:8
+  parent #3 access=public implicit=yes invalid=no
+  because member from #3
+  constructor overload_set=s6 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #19 function `Pair::~Pair`
+  name Pair::~Pair
+  usr c:@S@Pair@F@~Pair#
+  at <working_dir>/graph.hpp:15:8
+  parent #3 access=public implicit=yes invalid=no
+  because member from #3
+  destructor overload_set=s7 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #20 function `Pair::Pair`
+  name Pair::Pair
+  usr c:@S@Pair@F@Pair#&1$@S@Pair#
+  at <working_dir>/graph.hpp:15:8
+  parent #3 access=public implicit=yes invalid=no
+  because member from #3
+  constructor overload_set=s6 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  param _ t21 `const Pair &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #21 function `Pair::Pair`
+  name Pair::Pair
+  usr c:@S@Pair@F@Pair#&&$@S@Pair#
+  at <working_dir>/graph.hpp:15:8
+  parent #3 access=public implicit=yes invalid=no
+  because member from #3
+  constructor overload_set=s6 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t11 `void`
+  param _ t22 `Pair &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #22 function `Pair::operator=`
+  name Pair::operator=
+  usr c:@S@Pair@F@operator=#&1$@S@Pair#
+  at <working_dir>/graph.hpp:15:8
+  parent #3 access=public implicit=yes invalid=no
+  because member from #3
+  method overload_set=s8 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t23 `Pair &`
+  param _ t21 `const Pair &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #23 function `Pair::operator=`
+  name Pair::operator=
+  usr c:@S@Pair@F@operator=#&&$@S@Pair#
+  at <working_dir>/graph.hpp:15:8
+  parent #3 access=public implicit=yes invalid=no
+  because member from #3
+  method overload_set=s8 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t23 `Pair &`
+  param _ t22 `Pair &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+type t0 named #0; `Node`
+type t1 pointer to t0; `Node *`
+type t2 named #1; `Fwd`
+type t3 pointer to t2; `Fwd *`
+type t4 named #2; `Later`
+type t5 pointer to t4; `Later *`
+type t6 named #3; `Pair`
+type t7 builtin int 32 bits; `int`
+type t8 builtin unsigned_long 64 bits; `unsigned long`
+type t9 named #16; canonical t8; `U1`
+type t10 named #17; canonical t8; `U2`
+type t11 builtin void; `void`
+type t12 const named #0; `const Node`
+type t13 lvalue reference to t12; `const Node &`
+type t14 lvalue reference to t0; `Node &`
+type t15 rvalue reference to t0; `Node &&`
+type t16 const named #2; `const Later`
+type t17 lvalue reference to t16; `const Later &`
+type t18 lvalue reference to t4; `Later &`
+type t19 rvalue reference to t4; `Later &&`
+type t20 const named #3; `const Pair`
+type t21 lvalue reference to t20; `const Pair &`
+type t22 rvalue reference to t6; `Pair &&`
+type t23 lvalue reference to t6; `Pair &`
+
+overload set s0 Node in #0 [#4, #5, #7]
+overload set s1 operator= in #0 [#6, #8]
+overload set s2 ~Node in #0 [#9]
+overload set s3 Later in #2 [#10, #11, #13]
+overload set s4 operator= in #2 [#12, #14]
+overload set s5 ~Later in #2 [#15]
+overload set s6 Pair in #3 [#18, #20, #21]
+overload set s7 ~Pair in #3 [#19]
+overload set s8 operator= in #3 [#22, #23]
+invalid decls []
+sema forced_implicit_members=3 resolved_exception_specs=12 completed_specializations=0 passes=2

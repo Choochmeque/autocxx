@@ -1,0 +1,148 @@
+---
+source: clang/tests/acceptance.rs
+expression: brief.dump()
+---
+status ok
+target x86_64-unknown-linux-gnu pointer=64 long=64 wchar=32 long_double=128 char_signed=yes abi=itanium cplusplus=201703
+selector A matched [#0]
+selector Id matched [#1]
+file f0 <working_dir>/brief.hpp disk
+dependencies paths [f0]
+
+decl #0 record `A`
+  name A
+  usr c:@S@A
+  at <working_dir>/brief.hpp:13:8
+  parent - access=none implicit=no invalid=no
+  because selected; type_use from #5; type_use from #6
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=1 align=1 data_size=1
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=yes aggregate=yes final=no passed_in_registers=yes
+  implicit members declared
+  method #2
+  method #3
+  method #4
+  method #5
+  method #6
+  method #7
+  method #8
+  method #9
+
+decl #1 alias `Id`
+  name Id
+  usr c:@Id
+  at <working_dir>/brief.hpp:11:7
+  parent - access=none implicit=no invalid=no
+  because selected; alias_use from #2
+  using target=t0 canonical=t0
+
+decl #2 function `A::f`
+  name A::f
+  usr c:@S@A@F@f#I#1&
+  at <working_dir>/brief.hpp:14:8
+  parent #0 access=public implicit=no invalid=no
+  because member from #0
+  method overload_set=s0 variadic=no deleted=no defaulted=no explicitly_defaulted=no constexpr=no consteval=no inline=no template_pattern=no
+  returns t1 `Id`
+  param x t2 `int` default=yes
+  exception evaluated noexcept=yes spec=noexcept
+  method const=yes volatile=no ref=lvalue static=no virtual=no pure=no trivial=no explicit=no special=- overrides=[]
+
+decl #3 function `A::f`
+  name A::f
+  usr c:@S@A@F@f#I#&&
+  at <working_dir>/brief.hpp:15:8
+  parent #0 access=public implicit=no invalid=no
+  because member from #0
+  method overload_set=s0 variadic=no deleted=yes defaulted=no explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t1 `Id`
+  param _ t2 `int` default=no
+  exception evaluated noexcept=no spec=none
+  method const=no volatile=no ref=rvalue static=no virtual=no pure=no trivial=no explicit=no special=- overrides=[]
+
+decl #4 function `A::A`
+  name A::A
+  usr c:@S@A@F@A#
+  at <working_dir>/brief.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s1 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t3 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #5 function `A::A`
+  name A::A
+  usr c:@S@A@F@A#&1$@S@A#
+  at <working_dir>/brief.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s1 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t3 `void`
+  param _ t5 `const A &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #6 function `A::operator=`
+  name A::operator=
+  usr c:@S@A@F@operator=#&1$@S@A#
+  at <working_dir>/brief.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  method overload_set=s2 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t7 `A &`
+  param _ t5 `const A &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #7 function `A::A`
+  name A::A
+  usr c:@S@A@F@A#&&$@S@A#
+  at <working_dir>/brief.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s1 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t3 `void`
+  param _ t8 `A &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #8 function `A::operator=`
+  name A::operator=
+  usr c:@S@A@F@operator=#&&$@S@A#
+  at <working_dir>/brief.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  method overload_set=s2 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t7 `A &`
+  param _ t8 `A &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #9 function `A::~A`
+  name A::~A
+  usr c:@S@A@F@~A#
+  at <working_dir>/brief.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  destructor overload_set=s3 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t3 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+type t0 builtin unsigned_int 32 bits; `unsigned int`
+type t1 named #1; canonical t0; `Id`
+type t2 builtin int 32 bits; `int`
+type t3 builtin void; `void`
+type t4 const named #0; `const A`
+type t5 lvalue reference to t4; `const A &`
+type t6 named #0; `A`
+type t7 lvalue reference to t6; `A &`
+type t8 rvalue reference to t6; `A &&`
+
+overload set s0 f in #0 [#2, #3]
+overload set s1 A in #0 [#4, #5, #7]
+overload set s2 operator= in #0 [#6, #8]
+overload set s3 ~A in #0 [#9]
+invalid decls []
+sema forced_implicit_members=1 resolved_exception_specs=6 completed_specializations=0 passes=2

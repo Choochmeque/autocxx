@@ -34,8 +34,13 @@ insta = { version = "1.49", default-features = false }
 libtest-mimic = "0.8.2"
 tempfile = { workspace = true }
 
-# The process tests use libtest-mimic: they run their own binary as a fake
-# extractor.
+# Both use libtest-mimic: the process tests run their own binary as a fake
+# extractor, and the acceptance tests report themselves ignored at run time
+# when no extractor is configured.
 [[test]]
 name = "process"
+harness = false
+
+[[test]]
+name = "acceptance"
 harness = false
