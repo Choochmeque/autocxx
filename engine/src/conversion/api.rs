@@ -2352,10 +2352,11 @@ impl ApiName {
     }
 }
 
-/// The spelling C++ uses for each nested type, so that a directive naming one
-/// that way can be matched against the flattened name we know it by.
+/// The item a directive's spelling names. A nested type answers to the
+/// spelling C++ uses as well as to the flattened name we know it by, and any
+/// spelling may start with `::`.
 ///
-/// Only nested types appear here: everything else answers to
+/// Only nested types are held here: everything else answers to
 /// [`QualifiedName::to_cpp_name`] alone, which is what
 /// [`Self::is_on_allowlist`] falls back on.
 pub struct NestedCppNames<'a> {
@@ -2403,16 +2404,32 @@ impl<'a> NestedCppNames<'a> {
             .any(|spelling| self.config.is_on_allowlist(&spelling))
     }
 
+    /// Whether `spelling`, as a directive writes it, names this item.
+    pub(crate) fn answers_to(&self, name: &QualifiedName, spelling: &str) -> bool {
+        let written = Self::as_written(spelling);
+        self.spellings(name).any(|own| own == written)
+    }
+
     /// The type a directive's `spelling` names: the nested type C++ spells
     /// that way, or else whatever the spelling reads as.
     pub(crate) fn name_for_spelling(&self, spelling: &str) -> QualifiedName {
-        // As the parse phase reads it, which drops a leading `::`.
-        let read = QualifiedName::new_from_cpp_name(spelling);
-        let normalized = read.to_cpp_name();
+        self.nested_name_for_spelling(spelling)
+            .cloned()
+            .unwrap_or_else(|| QualifiedName::new_from_cpp_name(spelling))
+    }
+
+    /// The nested type C++ spells as `spelling`, if any.
+    pub(crate) fn nested_name_for_spelling(&self, spelling: &str) -> Option<&QualifiedName> {
+        let normalized = QualifiedName::new_from_cpp_name(spelling).to_cpp_name();
         self.spellings
             .iter()
             .find(|(_, nested)| **nested == normalized)
-            .map_or(read, |(name, _)| name.clone())
+            .map(|(name, _)| name)
+    }
+
+    /// `spelling` as [`Self::spellings`] writes names: without a leading `::`.
+    fn as_written(spelling: &str) -> String {
+        CppName::from_text(spelling, ScopeKind::Namespace).written()
     }
 }
 

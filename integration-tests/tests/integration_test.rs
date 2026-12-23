@@ -71826,6 +71826,43 @@ fn test_extern_cpp_type_nested_flattened_spelling() {
     do_run_test_manual("", NESTED_EXTERN_TYPE_HDR, rs, None, None).unwrap();
 }
 
+/// The C++ spelling of a nested type with a leading `::` names it too.
+#[test]
+fn test_extern_cpp_type_nested_with_leading_colons() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        pub mod base {
+            autocxx::include_cpp! {
+                #hexathorpe include "input.h"
+                name!(ffi_base)
+                safety!(unsafe_ffi)
+                generate!("fx_ns::fx_outer")
+                generate!("fx_ns::fx_outer::fx_inner")
+            }
+            pub use ffi_base::*;
+        }
+        pub mod dependent {
+            autocxx::include_cpp! {
+                #hexathorpe include "input.h"
+                name!(ffi_dep)
+                safety!(unsafe_ffi)
+                generate!("fx_ns::fx_take")
+                extern_cpp_type!("::fx_ns::fx_outer::fx_inner", crate::base::fx_ns::fx_outer_fx_inner)
+                pod!("fx_ns::fx_outer::fx_inner")
+            }
+            pub use ffi_dep::*;
+        }
+        fn main() {
+            assert_eq!(
+                crate::dependent::fx_ns::fx_take(crate::base::fx_ns::fx_outer_fx_inner::B),
+                7
+            );
+        }
+    };
+    do_run_test_manual("", NESTED_EXTERN_TYPE_HDR, rs, None, None)
+        .expect("a leading `::` names the nested type");
+}
+
 /// `generate!` naming a nested type the way C++ spells it, rather than by the
 /// `Outer_Inner` bindgen flattened it to. See google/autocxx#1422.
 #[test]

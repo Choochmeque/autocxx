@@ -71,11 +71,7 @@ impl ExceptionClasses {
                     let named: Vec<&Api<FnPhase>> = apis
                         .iter()
                         .filter(|api| !matches!(api, Api::Function { .. }))
-                        .filter(|api| {
-                            nested_cpp_names
-                                .spellings(api.name())
-                                .any(|spelling| spelling == request)
-                        })
+                        .filter(|api| nested_cpp_names.answers_to(api.name(), request))
                         .collect();
                     let found = named
                         .iter()
