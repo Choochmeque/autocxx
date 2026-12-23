@@ -33,8 +33,9 @@ use super::analysis::cv_type::Cv;
 use super::calling_convention::CallingConvention;
 use super::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
 use super::cpp_type::{
-    read_character_literal, Builtin, CppType, ExceptionSpec, FunctionType, GeneratedStyle,
-    NamedType, Style, TemplateArg, Unestablished, Unnameable, UnnameableReason, OPERATORS,
+    read_character_literal, Builtin, CppType, ExceptionSpec, Extension, FunctionType,
+    GeneratedStyle, NamedType, Style, TemplateArg, Unestablished, Unnameable, UnnameableReason,
+    OPERATORS,
 };
 use super::parse::CppRefQualifier;
 
@@ -277,6 +278,7 @@ const RESERVED_WORDS: &[&str] = &[
     "volatile",
     "__restrict",
     "restrict",
+    "_Complex",
     "typename",
     "template",
     "auto",
@@ -392,6 +394,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let complex = class_key.is_none() && self.eat_word("_Complex");
         let mut words = Vec::new();
         while let Some(token) = self.peek() {
             if class_key.is_some() || token.kind != Kind::Word {
@@ -428,6 +431,15 @@ impl<'a> Parser<'a> {
                 return self.fail("a fundamental type clang spells otherwise");
             };
             CppType::builtin(builtin)
+        };
+        let ty = match (complex, ty) {
+            (false, ty) => ty,
+            (true, of @ CppType::Builtin { .. }) => CppType::Extension {
+                cv: Cv::default(),
+                kind: Extension::Complex,
+                of: Box::new(of),
+            },
+            (true, _) => return self.fail("a complex type of no fundamental type"),
         };
         let cv = self.cv(cv)?;
         Ok(ty.qualified(cv))
@@ -1096,7 +1108,8 @@ mod tests {
     use crate::conversion::analysis::cv_type::Cv;
     use crate::conversion::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
     use crate::conversion::cpp_type::{
-        Builtin, NamedType, TemplateArg, Unestablished, Unnameable, UnnameableReason, Unwritable,
+        Builtin, Extension, NamedType, TemplateArg, Unestablished, Unnameable, UnnameableReason,
+        Unwritable,
     };
 
     /// Each text is read and written back in `style`.
@@ -1468,6 +1481,28 @@ mod tests {
                 is_restrict: true,
                 ..Cv::default()
             })
+        );
+    }
+
+    #[test]
+    fn complex_types_are_of_fundamental_types() {
+        let CppType::Pointer { pointee, .. } = read("const _Complex double *") else {
+            panic!("a pointer");
+        };
+        assert_eq!(
+            *pointee,
+            CppType::Extension {
+                cv: Cv {
+                    is_const: true,
+                    ..Cv::default()
+                },
+                kind: Extension::Complex,
+                of: Box::new(CppType::builtin(Builtin::Double)),
+            }
+        );
+        assert_eq!(
+            CppType::parse_clang("_Complex ns::A").map_err(|err| err.reason),
+            Err("a complex type of no fundamental type")
         );
     }
 

@@ -914,3 +914,13 @@ clang	const __restrict IP *
 clang	W<int *__restrict *>
 clang	std::function<void (int *__restrict **)>
 clang	std::function<void (int **__restrict *)>
+clang	_Complex float
+clang	_Complex double
+clang	_Complex long double
+clang	_Complex int
+clang	const _Complex double *
+clang	volatile _Complex float *const
+clang	_Complex float *const
+clang	W<_Complex double>
+clang	void (*)(_Complex double *, _Complex long double, _Complex float)
+clang	void (*)(_Complex unsigned char *, _Complex long long *, _Complex int)

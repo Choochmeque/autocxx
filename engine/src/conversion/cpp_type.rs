@@ -61,6 +61,19 @@ pub enum CppType {
         pointee: Box<Self>,
     },
     Unnameable(Unnameable),
+    /// A type one of clang's extensions to C++ builds from `of`.
+    Extension {
+        cv: Cv,
+        kind: Extension,
+        of: Box<Self>,
+    },
+}
+
+/// What a [`CppType::Extension`] makes of the type it is built from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Extension {
+    /// `_Complex float`, of a fundamental type.
+    Complex,
 }
 
 /// A fundamental type.
@@ -880,6 +893,11 @@ impl CppType {
                 cv: add(unnameable.cv),
                 ..unnameable
             }),
+            Self::Extension { cv: own, kind, of } => Self::Extension {
+                cv: add(own),
+                kind,
+                of,
+            },
             other @ (Self::LvalueReference(_) | Self::RvalueReference(_) | Self::Function(_)) => {
                 other
             }
@@ -947,7 +965,10 @@ impl CppType {
     /// name, which would run into the class's `::`.
     fn needs_parentheses(&self) -> bool {
         match self {
-            Self::Builtin { .. } | Self::Named { .. } | Self::Unnameable(_) => false,
+            Self::Builtin { .. }
+            | Self::Named { .. }
+            | Self::Unnameable(_)
+            | Self::Extension { .. } => false,
             Self::Pointer { pointee, .. }
             | Self::LvalueReference(pointee)
             | Self::RvalueReference(pointee) => pointee.needs_parentheses(),
@@ -982,6 +1003,7 @@ impl CppType {
                     || pointee.any_part(style, found)
             }
             Self::Unnameable(unnameable) => found(Part::Unnameable(unnameable.reason)),
+            Self::Extension { of, .. } => of.any_part(style.nested(), found),
         }
     }
 
@@ -1047,6 +1069,13 @@ impl CppType {
                 declarator,
                 style,
             ),
+            Self::Extension { cv, kind, of } => {
+                let of = of.declare("", style.nested());
+                let base = match kind {
+                    Extension::Complex => format!("_Complex {of}"),
+                };
+                with_base(&prefixed(*cv, &base), declarator, style)
+            }
         }
     }
 
@@ -1199,7 +1228,7 @@ fn names_operator_ending_in_angle(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Builtin, CppType, ExceptionSpec, FunctionType, GeneratedStyle, NamedType, Style,
+        Builtin, CppType, ExceptionSpec, Extension, FunctionType, GeneratedStyle, NamedType, Style,
         TemplateArg, Unestablished, Unnameable, UnnameableReason, Unwritable,
     };
     use crate::conversion::analysis::cv_type::Cv;
@@ -1336,6 +1365,27 @@ mod tests {
         assert_eq!(
             member.pointer().try_render(generated()),
             Err(Unwritable::RestrictedMemberPointer)
+        );
+    }
+
+    #[test]
+    fn complex_types_are_written_as_clang_writes_them() {
+        let complex = |builtin| CppType::Extension {
+            cv: Cv::default(),
+            kind: Extension::Complex,
+            of: Box::new(CppType::builtin(builtin)),
+        };
+        assert_styles(
+            &complex(Builtin::Double).qualified(CONST).pointer(),
+            "const _Complex double *",
+            "const _Complex double*",
+            "const _Complex double*",
+        );
+        assert_styles(
+            &complex(Builtin::LongDouble),
+            "_Complex long double",
+            "_Complex long double",
+            "_Complex long double",
         );
     }
 
