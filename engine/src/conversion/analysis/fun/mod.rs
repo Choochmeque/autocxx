@@ -19,6 +19,7 @@ mod overloaded_operators;
 pub use overload_ambiguity::AmbiguousSuperCall;
 mod overload_tracker;
 mod override_inherited;
+mod parity_inherited;
 pub use override_inherited::Grant as OverrideInheritedGrant;
 mod signature_check;
 mod std_container_elements;
@@ -1234,6 +1235,9 @@ impl<'a> FnAnalyzer<'a> {
         // compile.
         let results = me.add_inherited_virtual_overrides(results);
         let results = attach_deferred_holder_surfaces(&mut me.type_converter, results);
+        if crate::conversion::parity_enabled() {
+            me.observe_parity_inherited(&results);
+        }
         let (results, beside_own_members) = me.add_using_declaration_imports(results);
         let results = me.add_inherited_member_imports(results);
         let results = me.add_template_instantiation_members(results);

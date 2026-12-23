@@ -18,7 +18,7 @@ use crate::code_checkers::{
 };
 use autocxx_integration_tests::{
     directives_from_lists, do_run_test, do_run_test_manual, make_msvc_warning_scope, run_test,
-    run_test_ex, run_test_expect_fail_with_error,
+    run_test_ex, run_test_expect_fail_with_error, ExpectFailure,
 };
 use indoc::indoc;
 use proc_macro2::{Literal, Span};
@@ -285,7 +285,7 @@ fn test_layout_cpp_offset_disagreement_fails_the_build() {
         };
         inline lt_S lt_make() { lt_S d; d.x = 1; d.y = 2; return d; }
     "};
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         hdr,
         quote! {
@@ -298,7 +298,9 @@ fn test_layout_cpp_offset_disagreement_fails_the_build() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("the C++ compiler puts x at 0, clang at 4");
+    .expect_failure("the C++ compiler puts x at 0, clang at 4") else {
+        return;
+    };
     let reported = format!("{err:?}");
     assert!(
         reported.contains("autocxx placed x of lt_S at byte 4"),
@@ -1000,7 +1002,7 @@ fn test_layout_packing_given_to_clang_alone_fails_the_build() {
         struct lt_S { int32_t a; int32_t b; };
         inline lt_S lt_make() { lt_S d{}; return d; }
     "};
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         hdr,
         quote! {
@@ -1013,7 +1015,9 @@ fn test_layout_packing_given_to_clang_alone_fails_the_build() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("the rules check should have stopped the build");
+    .expect_failure("the rules check should have stopped the build") else {
+        return;
+    };
     let reported = format!("{err:?}");
     assert!(
         reported.contains("clang put a long long after a char at byte 1;"),
@@ -1043,7 +1047,7 @@ fn test_layout_ms_bitfields_given_to_clang_alone_fails_the_build() {
         struct lt_S { int32_t a; int32_t b; };
         inline lt_S lt_make() { lt_S d{}; return d; }
     "};
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         hdr,
         quote! {
@@ -1056,7 +1060,9 @@ fn test_layout_ms_bitfields_given_to_clang_alone_fails_the_build() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("the rules check should have stopped the build");
+    .expect_failure("the rules check should have stopped the build") else {
+        return;
+    };
     let reported = format!("{err:?}");
     let expected = format!(
         "clang laid out bitfields of different types in {} bytes;",

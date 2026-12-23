@@ -17,7 +17,7 @@ use crate::builder_modifiers::{make_cpp17_adder, make_cpp20_adder};
 use crate::code_checkers::make_string_finder;
 use autocxx_integration_tests::{
     directives_from_lists, do_run_test, run_test, run_test_ex, run_test_expect_fail_with_error_ex,
-    run_test_expect_fail_with_error_modified,
+    run_test_expect_fail_with_error_modified, ExpectFailure,
 };
 use indoc::indoc;
 use quote::quote;
@@ -795,7 +795,7 @@ fn test_deprecated_declarations_warn_their_rust_users() {
         }
         names_them();
     };
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         DEPRECATED_CXX,
         DEPRECATED_HDR,
         rs,
@@ -806,7 +806,9 @@ fn test_deprecated_declarations_warn_their_rust_users() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("naming a deprecated declaration should be an error under deny(deprecated)");
+    .expect_failure("naming a deprecated declaration should be an error under deny(deprecated)") else {
+        return;
+    };
     let reported = format!("{err:?}");
     // Nothing but the lint fails the build.
     assert!(!reported.contains("error[E"), "{reported}");
@@ -1044,7 +1046,7 @@ fn test_deprecated_declarations_bound_through_autocxx_warn() {
         }
         names_them();
     };
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         cxx,
         DEPRECATED_SHAPES_HDR,
         rs,
@@ -1055,7 +1057,9 @@ fn test_deprecated_declarations_bound_through_autocxx_warn() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("naming a deprecated declaration should be an error under deny(deprecated)");
+    .expect_failure("naming a deprecated declaration should be an error under deny(deprecated)") else {
+        return;
+    };
     let reported = format!("{err:?}");
     // Nothing but the lint fails the build.
     assert!(!reported.contains("error[E"), "{reported}");
@@ -1137,7 +1141,7 @@ fn test_deprecated_variables_reached_through_accessors_warn() {
         }
         names_them();
     };
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         DEPRECATED_REACHED_CXX,
         DEPRECATED_REACHED_HDR,
         rs,
@@ -1152,7 +1156,9 @@ fn test_deprecated_variables_reached_through_accessors_warn() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("calling a deprecated accessor should be an error under deny(deprecated)");
+    .expect_failure("calling a deprecated accessor should be an error under deny(deprecated)") else {
+        return;
+    };
     let reported = format!("{err:?}");
     assert!(!reported.contains("error[E"), "{reported}");
     for expected in [
@@ -1206,7 +1212,7 @@ fn test_deprecated_keyword_variable_beside_its_escape() {
         [[deprecated(\"old keyword variable\")]] extern int32_t type;
         extern int32_t type_;
     "};
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         cxx,
         hdr,
         quote! {
@@ -1227,7 +1233,9 @@ fn test_deprecated_keyword_variable_beside_its_escape() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("naming the deprecated variable should be an error under deny(deprecated)");
+    .expect_failure("naming the deprecated variable should be an error under deny(deprecated)") else {
+        return;
+    };
     let reported = format!("{err:?}");
     assert!(!reported.contains("error[E"), "{reported}");
     assert!(
@@ -1471,7 +1479,7 @@ fn test_noreturn_override_which_returns_aborts() {
         };
         [[noreturn]] inline void nr_quit(const nr_Obs& o) { o.quit(); std::_Exit(3); }
     "};
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         hdr,
         quote! {
@@ -1497,7 +1505,9 @@ fn test_noreturn_override_which_returns_aborts() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("an override of a noreturn function which returns should abort");
+    .expect_failure("an override of a noreturn function which returns should abort") else {
+        return;
+    };
     let reported = format!("{err:?}");
     assert!(reported.contains("failed at runtime"), "{reported}");
     assert!(reported.contains("before quit"), "{reported}");
@@ -1812,7 +1822,7 @@ fn test_nodiscard_results_must_be_used() {
         }
         drops_them();
     };
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         NODISCARD_HDR,
         rs,
@@ -1823,7 +1833,9 @@ fn test_nodiscard_results_must_be_used() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("dropping a nodiscard result should be an error under deny(unused_must_use)");
+    .expect_failure("dropping a nodiscard result should be an error under deny(unused_must_use)") else {
+        return;
+    };
     let reported = format!("{err:?}");
     // Nothing but the lint fails the build.
     assert!(!reported.contains("error[E"), "{reported}");
@@ -2341,7 +2353,7 @@ fn test_lifetimebound_result_does_not_outlive_its_source() {
         };
         assert_eq!(*picked, 1);
     };
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         LIFETIME_HDR,
         rs,
@@ -2352,7 +2364,9 @@ fn test_lifetimebound_result_does_not_outlive_its_source() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("a reference borrowed from `a` cannot outlive it");
+    .expect_failure("a reference borrowed from `a` cannot outlive it") else {
+        return;
+    };
     let reported = format!("{err:?}");
     assert!(reported.contains("error[E0597]"), "{reported}");
 }

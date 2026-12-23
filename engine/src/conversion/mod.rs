@@ -69,8 +69,10 @@ use itertools::Itertools;
 use name_index::NameIndex;
 pub(crate) use parity_facts::{
     begin_unit as begin_parity_unit, enabled as parity_enabled,
-    observe_include as observe_parity_include, observe_input as observe_parity_input,
-    observe_special_members as observe_parity_special_members, Input as ParityInput,
+    observe_include as observe_parity_include, observe_inherited as observe_parity_inherited,
+    observe_input as observe_parity_input,
+    observe_special_members as observe_parity_special_members, InheritedRow as ParityInheritedRow,
+    Input as ParityInput,
 };
 pub use parse::escaped_variable_spelling;
 pub use parse::CppRefQualifier;

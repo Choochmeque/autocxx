@@ -60,7 +60,7 @@ impl Ty {
     /// Without the qualifiers of the outermost level, which are no part of a
     /// function's type when they are on a parameter.
     #[must_use]
-    pub fn unqualified(mut self) -> Self {
+    pub const fn unqualified(mut self) -> Self {
         self.is_const = false;
         self.is_volatile = false;
         self
@@ -346,8 +346,7 @@ fn spelled_type(tokens: &[String], at: &mut usize, widths: Widths) -> Option<Ty>
         match t.as_str() {
             "const" => is_const = true,
             "volatile" => is_volatile = true,
-            "struct" | "class" | "union" | "enum" => {}
-            "::" => {}
+            "struct" | "class" | "union" | "enum" | "::" => {}
             w if named.is_none() && cpp_builtin(&[w], widths).is_some() => words.push(w),
             w if named.is_none()
                 && words.is_empty()
@@ -524,7 +523,10 @@ mod tests {
         assert_eq!(read("fx_T<int>"), "fx_T<i32>");
         assert_eq!(read("ic_TB<unsigned int>"), "ic_TB<u32>");
         assert_eq!(read("lt_P<int *>"), "lt_P<*(i32)>");
-        assert_eq!(read("ns::A<const char &, 3>::B<long>"), "ns::A<&(const char), ?3>::B<i64>");
+        assert_eq!(
+            read("ns::A<const char &, 3>::B<long>"),
+            "ns::A<&(const char), ?3>::B<i64>"
+        );
         assert_eq!(read("x<y"), "?x<y");
     }
 

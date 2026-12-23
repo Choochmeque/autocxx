@@ -42,15 +42,18 @@ fn real_main() -> Result<(), String> {
         .and_then(|j| j.to_str().and_then(|j| j.parse().ok()))
         .unwrap_or(4);
     let out = PathBuf::from(out);
-    let text = std::fs::read_to_string(&records).map_err(|e| format!("{records:?}: {e}"))?;
+    let records = PathBuf::from(records);
+    let text =
+        std::fs::read_to_string(&records).map_err(|e| format!("{}: {e}", records.display()))?;
     let units = records::read(&text)?;
     let clang = Clang::new(Executable::locate(None).map_err(|e| e.to_string())?);
     let chunk = units.len().div_ceil(jobs.max(1)).max(1);
     let results: Vec<(Tally, Vec<(String, String)>)> = std::thread::scope(|s| {
-        let handles: Vec<_> = units
-            .chunks(chunk)
-            .map(|part| s.spawn(|| run_part(&clang, part)))
-            .collect();
+        // Every thread starts before the first is joined.
+        let mut handles = Vec::new();
+        for part in units.chunks(chunk) {
+            handles.push(s.spawn(|| run_part(&clang, part)));
+        }
         handles
             .into_iter()
             .map(|h| {
@@ -73,21 +76,18 @@ fn real_main() -> Result<(), String> {
             .or_default() += 1;
     }
     let summary = summary(&tally, &outcome_counts).map_err(|e| e.to_string())?;
-    let findings: String = tally
-        .findings
-        .iter()
-        .filter(|f| f.verdict != Verdict::Same)
-        .map(|f| {
-            let text = json!({
-                "entity": f.entity, "fact": f.fact, "engine": f.engine, "clang": f.clang,
-            });
-            format!("{}\t{}\t{text}\n", f.unit, f.verdict.name())
-        })
-        .collect();
-    let units: String = outcomes
-        .iter()
-        .map(|(u, o)| format!("{u}\t{}\n", o.replace(['\n', '\t'], " ")))
-        .collect();
+    let mut findings = String::new();
+    for f in tally.findings.iter().filter(|f| f.verdict != Verdict::Same) {
+        let text = json!({
+            "entity": f.entity, "fact": f.fact, "engine": f.engine, "clang": f.clang,
+        });
+        writeln!(findings, "{}\t{}\t{text}", f.unit, f.verdict.name())
+            .map_err(|e| e.to_string())?;
+    }
+    let mut units = String::new();
+    for (u, o) in &outcomes {
+        writeln!(units, "{u}\t{}", o.replace(['\n', '\t'], " ")).map_err(|e| e.to_string())?;
+    }
     for (name, body) in [
         ("summary.tsv", summary),
         ("findings.tsv", findings),
@@ -125,6 +125,7 @@ fn run_part(clang: &Clang, units: &[Unit]) -> (Tally, Vec<(String, String)>) {
                 Outcome::Compared => "compared".to_string(),
                 Outcome::NothingSelected => "nothing_selected".to_string(),
                 Outcome::EngineReadNothing => "engine_read_nothing".to_string(),
+                Outcome::UnstableState => "unstable_state".to_string(),
                 Outcome::Failed(e) => format!("failed: {e}"),
             };
             (unit.id.clone(), outcome)

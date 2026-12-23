@@ -1078,7 +1078,7 @@ pub fn run_test_expect_fail(
         "unsafe_ffi",
         None,
     )
-    .expect_err("Unexpected success");
+    .expect_failure("Unexpected success");
 }
 
 /// As [`run_test_expect_fail`], but also insists on *why* it failed, so that a
@@ -1116,7 +1116,7 @@ pub fn run_test_expect_fail_with_errors(
     generate_pods: &[&str],
     expected: &[&str],
 ) {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         cxx_code,
         header_code,
         rust_code,
@@ -1127,7 +1127,9 @@ pub fn run_test_expect_fail_with_errors(
         "unsafe_ffi",
         None,
     )
-    .expect_err("Unexpected success");
+    .expect_failure("Unexpected success") else {
+        return;
+    };
     assert_error_mentions(&err, expected);
 }
 
@@ -1167,7 +1169,7 @@ pub fn run_test_expect_fail_with_errors_ex(
     extra_rust: Option<TokenStream>,
     expected: &[&str],
 ) {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         cxx_code,
         header_code,
         rust_code,
@@ -1178,7 +1180,9 @@ pub fn run_test_expect_fail_with_errors_ex(
         "unsafe_ffi",
         None,
     )
-    .expect_err("Unexpected success");
+    .expect_failure("Unexpected success") else {
+        return;
+    };
     assert_error_mentions(&err, expected);
 }
 
@@ -1193,7 +1197,7 @@ pub fn run_test_expect_fail_with_error_modified(
     builder_modifier: Option<BuilderModifier>,
     expected: &str,
 ) {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         cxx_code,
         header_code,
         rust_code,
@@ -1204,7 +1208,9 @@ pub fn run_test_expect_fail_with_error_modified(
         "unsafe_ffi",
         None,
     )
-    .expect_err("Unexpected success");
+    .expect_failure("Unexpected success") else {
+        return;
+    };
     assert_error_mentions(&err, &[expected]);
 }
 
@@ -1506,9 +1512,35 @@ fn build_and_run_fixture(
     Ok(())
 }
 
+/// What a fixture expecting a failure does with its result.
+pub trait ExpectFailure {
+    /// The error; `None`, with a line saying the expectation was not checked,
+    /// where `AUTOCXX_TEST_ENGINE_ONLY` stopped the fixture after generation,
+    /// before the build or run whose failure it expects.
+    ///
+    /// # Panics
+    ///
+    /// With `unexpected` where the fixture succeeded otherwise.
+    fn expect_failure(self, unexpected: &str) -> Option<TestError>;
+}
+
+impl ExpectFailure for Result<(), TestError> {
+    fn expect_failure(self, unexpected: &str) -> Option<TestError> {
+        match self {
+            Err(e) => Some(e),
+            Ok(()) if engine_only() => {
+                println!("not checked in engine-only mode: {unexpected}");
+                None
+            }
+            Ok(()) => panic!("{unexpected}"),
+        }
+    }
+}
+
 /// Whether `AUTOCXX_TEST_ENGINE_ONLY` asks a fixture to stop once the engine
 /// has generated its code: nothing is checked, compiled or run.
-fn engine_only() -> bool {
+#[must_use]
+pub fn engine_only() -> bool {
     std::env::var_os("AUTOCXX_TEST_ENGINE_ONLY").is_some()
 }
 

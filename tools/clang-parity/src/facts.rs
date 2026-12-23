@@ -17,8 +17,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use autocxx_clang::model::{
-    Access, Builtin, Decl, Entity as IrEntity, ExceptionSpecKind, Function, FunctionRole, Record,
-    RefQualifier, Shape as IrShape, SpecialMember, Tag, TemplateArg, TypeId,
+    Access, Builtin, Decl, Entity as IrEntity, ExceptionSpecKind, Function, FunctionRole,
+    InheritancePath, InheritedMember, InheritedState, MemberRef, NamedType, Record, RefQualifier,
+    Shape as IrShape, SpecialMember, Tag, TemplateArg, TypeId,
 };
 use autocxx_clang::TranslationUnit;
 use serde_json::Value;
@@ -80,6 +81,11 @@ pub const ABSENT_BY_DESIGN: &[(&str, Side, &str)] = &[
         "record.bitfield",
         Side::Engine,
         "bindgen packs bitfields into storage units and the engine keeps the units",
+    ),
+    (
+        "inherited.entity",
+        Side::Engine,
+        "for a class with a base bindgen could not name, a template specialization, the engine's lookup answers no name",
     ),
     (
         "special.volatile_copy_constructor",
@@ -147,6 +153,14 @@ pub struct Context {
     /// of the function's type (C++17 on), which is when the engine resolves
     /// `noexcept(expr)` to the answer.
     pub exception_in_type: bool,
+    /// Each specialization the extractor holds with trailing default
+    /// arguments, as written in full, to how it is written shortest: a
+    /// producer may spell either.
+    pub shortest: HashMap<String, Ty>,
+    /// Namespaces and classes of system headers nothing selected: what the
+    /// engine reads of them is outside the selection, as it is for the
+    /// extractor.
+    pub system_scopes: HashSet<String>,
 }
 
 impl Context {
@@ -168,6 +182,8 @@ impl Context {
             inline_namespaces,
             aliases: HashMap::new(),
             exception_in_type: exception_in_type(args),
+            shortest: HashMap::new(),
+            system_scopes: HashSet::new(),
         };
         let aliases = tu
             .decls()
@@ -181,7 +197,82 @@ impl Context {
             })
             .collect();
         cx.aliases = aliases;
+        let shortest = tu
+            .types()
+            .iter()
+            .filter_map(|t| {
+                let IrShape::Named(n) = &t.shape else {
+                    return None;
+                };
+                if n.defaults == 0 {
+                    return None;
+                }
+                let name = cx.name(&tu.decl(n.decl)?.qualified_name);
+                let mut args = template_args(tu, &cx, n, 0);
+                let full = Ty::new(Shape::Named {
+                    name: name.clone(),
+                    args: args.clone(),
+                })
+                .to_string();
+                args.truncate(args.len().saturating_sub(n.defaults));
+                Some((full, Ty::new(Shape::Named { name, args })))
+            })
+            .collect();
+        cx.shortest = shortest;
+        let selected: HashSet<String> = tu
+            .decls()
+            .iter()
+            .filter(|d| d.included_for(autocxx_clang::model::Reason::Selected))
+            .map(|d| cx.name(&d.qualified_name))
+            .collect();
+        let mut system_scopes: HashSet<String> = tu
+            .decls()
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.entity,
+                    IrEntity::Namespace(_)
+                        | IrEntity::Record(_)
+                        | IrEntity::ClassTemplate(_)
+                        | IrEntity::Alias(_)
+                ) && in_system_header(tu, d)
+            })
+            .map(|d| cx.name(&d.qualified_name))
+            .filter(|n| !selected.contains(n))
+            .collect();
+        // The namespaces of declarations which are no system header's are
+        // kept: a user header may open `std` to specialize something in it,
+        // and what it declares there is matched by name all the same.
+        system_scopes.retain(|n| !n.is_empty());
+        cx.system_scopes = system_scopes;
         cx
+    }
+
+    /// Whether the engine's `name` lies in a system header's scope nothing
+    /// selected.
+    #[must_use]
+    pub fn outside_selection(&self, name: &str) -> bool {
+        let name = name.split('(').next().unwrap_or(name);
+        // Namespaces C++ reserves for the implementation, where the extractor
+        // has no row when nothing selected uses them.
+        let top = name.split("::").next().unwrap_or(name);
+        let reserved = top == "std"
+            || top.starts_with("__")
+            || (top.starts_with('_') && top.chars().nth(1).is_some_and(char::is_uppercase));
+        if reserved {
+            return true;
+        }
+        let mut prefix = String::new();
+        for part in name.split("::") {
+            if !prefix.is_empty() {
+                prefix.push_str("::");
+            }
+            prefix.push_str(part);
+            if self.system_scopes.contains(&prefix) {
+                return true;
+            }
+        }
+        false
     }
 
     /// A qualified name without its inline and anonymous namespaces and its
@@ -228,7 +319,10 @@ impl Context {
             let name = self.name(&name);
             match self.aliases.get(&name) {
                 Some(target) if args.is_empty() => target.clone(),
-                _ => Ty::new(Shape::Named { name, args }),
+                _ => {
+                    let t = Ty::new(Shape::Named { name, args });
+                    self.shortest.get(&t.to_string()).cloned().unwrap_or(t)
+                }
             }
         })
     }
@@ -252,34 +346,16 @@ pub fn exception_in_type(args: &[String]) -> bool {
         .rev()
         .find_map(|a| a.strip_prefix("-std="))
         .is_none_or(|std| {
-            let version = std
-                .trim_start_matches("gnu++")
-                .trim_start_matches("c++");
+            let version = std.trim_start_matches("gnu++").trim_start_matches("c++");
             !matches!(version, "98" | "03" | "0x" | "11" | "1y" | "14")
         })
 }
 
-/// Templates the engine names by their first argument alone, as cxx's
-/// `UniquePtr<T>`, `SharedPtr<T>`, `WeakPtr<T>` and `CxxVector<T>` do, with
-/// the standard default of the argument that follows.
-const FIRST_ARGUMENT_TEMPLATES: &[(&str, &str)] = &[
-    ("std::unique_ptr", "std::default_delete"),
-    ("std::vector", "std::allocator"),
-];
-
-/// A named type as the engine names it: a template the engine names by its
-/// first argument loses the default argument that follows it, and a
-/// `std::array` is the array it holds.
-fn as_engine_names(name: String, mut args: Vec<Ty>) -> Shape {
+/// A named type as the engine names it: a `std::array` is the array it
+/// holds.
+fn as_engine_names(name: String, args: Vec<Ty>) -> Shape {
     if let [first, second] = args.as_slice() {
-        let default_follows = FIRST_ARGUMENT_TEMPLATES.iter().any(|(t, d)| {
-            *t == name
-                && matches!(&second.shape, Shape::Named { name: n, args: a }
-                    if n == d && a.as_slice() == std::slice::from_ref(first))
-        });
-        if default_follows {
-            args.truncate(1);
-        } else if name == "std::array" {
+        if name == "std::array" {
             if let Shape::Opaque(n) = &second.shape {
                 if let Ok(n) = n.parse() {
                     return Shape::Array(Box::new(first.clone()), Some(n));
@@ -288,6 +364,19 @@ fn as_engine_names(name: String, mut args: Vec<Ty>) -> Shape {
         }
     }
     Shape::Named { name, args }
+}
+
+/// The template arguments of `n`, every one.
+fn template_args(tu: &TranslationUnit, cx: &Context, n: &NamedType, depth: usize) -> Vec<Ty> {
+    n.args
+        .iter()
+        .flatten()
+        .map(|a| match a {
+            TemplateArg::Type(id) => ir_type_at(tu, cx, *id, depth + 1),
+            TemplateArg::Integral { value, .. } => Ty::new(Shape::Opaque(value.to_string())),
+            other => Ty::new(Shape::Opaque(format!("{other:?}"))),
+        })
+        .collect()
 }
 
 fn builtin_name(b: Builtin, bits: Option<u64>) -> String {
@@ -350,18 +439,9 @@ fn ir_type_at(tu: &TranslationUnit, cx: &Context, id: TypeId, depth: usize) -> T
             let name = tu
                 .decl(n.decl)
                 .map_or_else(|| t.spelling.clone(), |d| cx.name(&d.qualified_name));
-            let args = n
-                .args
-                .iter()
-                .flatten()
-                .map(|a| match a {
-                    TemplateArg::Type(id) => ir_type_at(tu, cx, *id, depth + 1),
-                    TemplateArg::Integral { value, .. } => {
-                        Ty::new(Shape::Opaque(value.to_string()))
-                    }
-                    other => Ty::new(Shape::Opaque(format!("{other:?}"))),
-                })
-                .collect();
+            let mut args = template_args(tu, cx, n, depth);
+            // The shortest spelling, which both producers can write.
+            args.truncate(args.len().saturating_sub(n.defaults));
             as_engine_names(name, args)
         }
         IrShape::Pointer(p) => Shape::Pointer(sub(*p)),
@@ -495,6 +575,16 @@ fn yes(a: autocxx_clang::model::Answer) -> String {
         .map_or_else(|| "unresolved".into(), |b| b.to_string())
 }
 
+/// A class template or one of its specializations, whose special members the
+/// engine does not analyse.
+const fn templated(d: &Decl) -> bool {
+    match &d.entity {
+        IrEntity::Record(r) => r.template.is_some(),
+        IrEntity::ClassTemplate(_) => true,
+        _ => false,
+    }
+}
+
 /// A declaration's file is a system header.
 fn in_system_header(tu: &TranslationUnit, d: &Decl) -> bool {
     d.location
@@ -514,6 +604,9 @@ pub fn clang_facts(tu: &TranslationUnit, cx: &Context) -> Facts {
         let out_of_scope =
             in_system_header(tu, d) && !d.included_for(autocxx_clang::model::Reason::Selected);
         let name = cx.name(&d.qualified_name);
+        if scaffolding(&name) {
+            continue;
+        }
         let mut e = Entity {
             out_of_scope,
             ..Entity::default()
@@ -526,7 +619,9 @@ pub fn clang_facts(tu: &TranslationUnit, cx: &Context) -> Facts {
                 if r.template.is_some() || d.implicit.is_yes() {
                     continue;
                 }
-                if r.detail == autocxx_clang::model::Detail::Full {
+                // Where Clang declared every implicit member, a slot no
+                // declaration fills is one the class does not have.
+                if r.special_members.is_some() {
                     let entry = specials.entry(format!("special {name}")).or_default();
                     entry.out_of_scope = out_of_scope;
                     for slot in SPECIAL_SLOTS {
@@ -537,59 +632,39 @@ pub fn clang_facts(tu: &TranslationUnit, cx: &Context) -> Facts {
                     }
                 }
                 record_facts(tu, cx, r, &mut e);
+                for (member, inherited) in inherited_facts(tu, cx, r) {
+                    out.insert(
+                        format!("inherited {name}::{member}"),
+                        Entity {
+                            out_of_scope,
+                            facts: inherited,
+                            ..Entity::default()
+                        },
+                    );
+                }
                 format!("record {name}")
             }
             IrEntity::Enum(en) => {
-                e.facts.insert("kind".into(), "enum".into());
-                e.facts.insert("enum.scoped".into(), yes(en.scoped));
-                if let Some(u) = en.underlying {
-                    e.facts
-                        .insert("enum.underlying".into(), ir_type(tu, cx, u).to_string());
-                }
-                let values: Vec<String> = en
-                    .enumerators
-                    .iter()
-                    .map(|v| format!("{}={}", v.name, v.value))
-                    .collect();
-                e.facts.insert("enum.enumerators".into(), values.join(" "));
+                enum_facts(tu, cx, en, &mut e);
                 format!("enum {name}")
             }
             IrEntity::Function(f) => {
                 if f.template_pattern.is_yes() || f.template_args.is_some() {
                     continue;
                 }
+                note_special_member(tu, cx, d, f, out_of_scope, &mut specials);
                 if d.implicit.is_yes() {
-                    if let (Some(m), Some(parent)) = (&f.method, d.parent.and_then(|p| tu.decl(p)))
-                    {
-                        if let Some(s) = m.special {
-                            let class = cx.name(&parent.qualified_name);
-                            let entry = specials.entry(format!("special {class}")).or_default();
-                            entry.out_of_scope = out_of_scope;
-                            entry
-                                .facts
-                                .insert(special_slot(tu, cx, s, f), implicit_state(f));
-                        }
-                    }
                     continue;
                 }
                 let (key, loose) = function_facts(tu, cx, d, f, &name, &mut e);
-                if let (Some(m), Some(parent)) = (&f.method, d.parent.and_then(|p| tu.decl(p))) {
-                    if let Some(s) = m.special {
-                        let class = cx.name(&parent.qualified_name);
-                        let entry = specials.entry(format!("special {class}")).or_default();
-                        entry.out_of_scope = out_of_scope;
-                        let state = if f.deleted.is_yes() {
-                            "not_present".to_string()
-                        } else {
-                            access(d.access).to_string()
-                        };
-                        entry.facts.insert(special_slot(tu, cx, s, f), state);
-                        if s == SpecialMember::Destructor {
-                            entry
-                                .facts
-                                .insert("special.destructor_trivial".into(), yes(m.trivial));
-                        }
-                    }
+                // The engine holds `operator=` only as the class's slot.
+                if f.method.as_ref().is_some_and(|m| {
+                    matches!(
+                        m.special,
+                        Some(SpecialMember::CopyAssignment | SpecialMember::MoveAssignment)
+                    )
+                }) {
+                    continue;
                 }
                 e.loose_key = Some(loose);
                 key
@@ -597,6 +672,11 @@ pub fn clang_facts(tu: &TranslationUnit, cx: &Context) -> Facts {
             IrEntity::Alias(_) => {
                 e.facts.insert("kind".into(), "typedef".into());
                 format!("typedef {name}")
+            }
+            // bindgen reports a class template as a record of no layout.
+            IrEntity::ClassTemplate(_) => {
+                e.facts.insert("kind".into(), "record".into());
+                format!("record {name}")
             }
             _ => continue,
         };
@@ -614,13 +694,58 @@ pub fn clang_facts(tu: &TranslationUnit, cx: &Context) -> Facts {
     out
 }
 
-/// Clang's state of an implicit special member in the engine's terms.
-fn implicit_state(f: &Function) -> String {
-    if f.deleted.is_yes() {
-        "not_present".into()
+/// Writes a special member into its class's slot, in the engine's terms: a
+/// deleted one is not present, an implicit one implicit, another by access.
+fn note_special_member(
+    tu: &TranslationUnit,
+    cx: &Context,
+    d: &Decl,
+    f: &Function,
+    out_of_scope: bool,
+    specials: &mut BTreeMap<String, Entity>,
+) {
+    let (Some(m), Some(parent)) = (
+        &f.method,
+        d.parent.and_then(|p| tu.decl(p)).filter(|p| !templated(p)),
+    ) else {
+        return;
+    };
+    let Some(s) = m.special else {
+        return;
+    };
+    let class = cx.name(&parent.qualified_name);
+    let entry = specials.entry(format!("special {class}")).or_default();
+    entry.out_of_scope = out_of_scope;
+    let state = if f.deleted.is_yes() {
+        "not_present"
+    } else if d.implicit.is_yes() {
+        "implicit"
     } else {
-        "implicit".into()
+        access(d.access)
+    };
+    entry
+        .facts
+        .insert(special_slot(tu, cx, s, f), state.to_string());
+    if s == SpecialMember::Destructor && !d.implicit.is_yes() {
+        entry
+            .facts
+            .insert("special.destructor_trivial".into(), yes(m.trivial));
     }
+}
+
+fn enum_facts(tu: &TranslationUnit, cx: &Context, en: &autocxx_clang::model::Enum, e: &mut Entity) {
+    e.facts.insert("kind".into(), "enum".into());
+    e.facts.insert("enum.scoped".into(), yes(en.scoped));
+    if let Some(u) = en.underlying {
+        e.facts
+            .insert("enum.underlying".into(), ir_type(tu, cx, u).to_string());
+    }
+    let values: Vec<String> = en
+        .enumerators
+        .iter()
+        .map(|v| format!("{}={}", v.name, v.value))
+        .collect();
+    e.facts.insert("enum.enumerators".into(), values.join(" "));
 }
 
 /// The engine's slot for a special member: copy constructors by whether
@@ -631,7 +756,9 @@ fn special_slot(tu: &TranslationUnit, cx: &Context, s: SpecialMember, f: &Functi
         .first()
         .map(|p| ir_type(tu, cx, p.ty.ty).shape)
         .and_then(|shape| match shape {
-            Shape::LvalueReference(t) | Shape::RvalueReference(t) => Some((t.is_const, t.is_volatile)),
+            Shape::LvalueReference(t) | Shape::RvalueReference(t) => {
+                Some((t.is_const, t.is_volatile))
+            }
             _ => None,
         });
     let slot = match (s, source) {
@@ -734,6 +861,80 @@ fn record_facts(tu: &TranslationUnit, cx: &Context, r: &Record, e: &mut Entity) 
     }
 }
 
+/// Whether an inherited member is a special member, which lookup through
+/// the class does not inherit as a member of a name.
+fn special_member(tu: &TranslationUnit, m: &InheritedMember) -> bool {
+    if m.name.starts_with('~') || m.name == "operator=" {
+        return true;
+    }
+    let MemberRef::Decl(d) = m.member else {
+        return false;
+    };
+    tu.decl(d)
+        .and_then(Decl::as_function)
+        .is_some_and(|f| matches!(f.role, FunctionRole::Constructor | FunctionRole::Destructor))
+}
+
+/// What qualified lookup into the record finds for each name it has
+/// through its bases, as the engine's records give it: one entry a name.
+fn inherited_facts(
+    tu: &TranslationUnit,
+    cx: &Context,
+    r: &Record,
+) -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut by_name: BTreeMap<&str, Vec<&InheritedMember>> = BTreeMap::new();
+    for m in r.inherited.iter().filter(|m| !special_member(tu, m)) {
+        by_name.entry(m.name.as_str()).or_default().push(m);
+    }
+    by_name
+        .into_iter()
+        .map(|(name, members)| {
+            let mut facts = BTreeMap::new();
+            facts.insert("kind".into(), "inherited".into());
+            let visible: Vec<&&InheritedMember> = members
+                .iter()
+                .filter(|m| m.state == InheritedState::Visible)
+                .collect();
+            let state = if !visible.is_empty() {
+                "visible"
+            } else if members.iter().any(|m| m.state == InheritedState::Ambiguous) {
+                "ambiguous"
+            } else {
+                "hidden"
+            };
+            facts.insert("inherited.state".into(), state.into());
+            if !visible.is_empty() {
+                let mut from: Vec<String> = visible
+                    .iter()
+                    .filter_map(|m| tu.decl(m.declaring_class))
+                    .map(|d| cx.name(&d.qualified_name))
+                    .collect();
+                from.sort();
+                from.dedup();
+                facts.insert("inherited.from".into(), from.join(" "));
+                let using = visible
+                    .iter()
+                    .find(|m| m.path == InheritancePath::UsingDeclaration);
+                let path = match using {
+                    Some(m) => {
+                        facts.insert("inherited.access".into(), access(m.access).into());
+                        "using"
+                    }
+                    None if visible
+                        .iter()
+                        .any(|m| m.path == InheritancePath::DirectBase) =>
+                    {
+                        "direct"
+                    }
+                    None => "indirect",
+                };
+                facts.insert("inherited.path".into(), path.into());
+            }
+            (name.to_string(), facts)
+        })
+        .collect()
+}
+
 /// Bases in one order: the engine keeps named bases apart from template
 /// specializations, so declaration order is not on both sides.
 fn sorted(mut bases: Vec<String>) -> String {
@@ -821,12 +1022,21 @@ fn flag(v: &Value, key: &str) -> bool {
 /// never anything a directive asked for.
 #[must_use]
 pub fn scaffolding(name: &str) -> bool {
-    name.starts_with("__autocxx") || name.contains("::__autocxx") || name.starts_with("autocxx_")
+    name.starts_with("__autocxx")
+        || name.contains("::__autocxx")
+        || name.starts_with("autocxx_")
+        // cxx.h, which the engine includes and binds as types of its own.
+        || name.starts_with("rust::")
 }
 
 /// The engine's facts, keyed as [`clang_facts`] keys the extractor's.
 #[must_use]
-pub fn engine_facts(entities: &[Value], specials: &[Value], cx: &Context) -> Facts {
+pub fn engine_facts(
+    entities: &[Value],
+    specials: &[Value],
+    inherited: &[Value],
+    cx: &Context,
+) -> Facts {
     let mut out = Facts::new();
     for v in entities {
         let (Some(kind), Some(cpp)) = (text(v, "kind"), text(v, "cpp")) else {
@@ -836,7 +1046,10 @@ pub fn engine_facts(entities: &[Value], specials: &[Value], cx: &Context) -> Fac
         if scaffolding(&name) {
             continue;
         }
-        let mut e = Entity::default();
+        let mut e = Entity {
+            out_of_scope: cx.outside_selection(&name),
+            ..Entity::default()
+        };
         let key = match kind.as_str() {
             "record" => {
                 engine_record(v, cx, &mut e);
@@ -890,12 +1103,48 @@ pub fn engine_facts(entities: &[Value], specials: &[Value], cx: &Context) -> Fac
         }
         out.insert(format!("special {name}"), e);
     }
+    for v in inherited {
+        let (Some(cpp), Some(member), Some(state)) =
+            (text(v, "cpp"), text(v, "name"), text(v, "state"))
+        else {
+            continue;
+        };
+        let class = cx.name(&cpp);
+        if scaffolding(&class) {
+            continue;
+        }
+        let mut e = Entity::default();
+        if state == "unknown" {
+            // Stands for every name of the class: see `Tally::compare`.
+            e.facts.insert("kind".into(), "inherited".into());
+            e.facts.insert("inherited.unknown".into(), "true".into());
+            out.insert(format!("inherited {class}::*"), e);
+            continue;
+        }
+        e.facts.insert("kind".into(), "inherited".into());
+        e.facts.insert("inherited.state".into(), state);
+        if let Some(from) = text(v, "from") {
+            e.facts.insert("inherited.from".into(), cx.name(&from));
+        }
+        if let Some(path) = text(v, "path") {
+            e.facts.insert("inherited.path".into(), path);
+        }
+        if let Some(access) = text(v, "access") {
+            e.facts
+                .insert("inherited.access".into(), access.to_lowercase());
+        }
+        out.insert(format!("inherited {class}::{member}"), e);
+    }
     out
 }
 
 fn engine_record(v: &Value, cx: &Context, e: &mut Entity) {
     let facts = &mut e.facts;
     facts.insert("kind".into(), "record".into());
+    // A class template, of which the extractor reports no more.
+    if v.get("size").is_none_or(Value::is_null) {
+        return;
+    }
     if let Some(k) = text(v, "class_key") {
         facts.insert("record.class_key".into(), k.to_lowercase());
     }
@@ -1155,6 +1404,8 @@ mod tests {
             inline_namespaces: HashSet::from(["__1".to_string()]),
             aliases: HashMap::from([("my_int".to_string(), Ty::builtin("i32"))]),
             exception_in_type: true,
+            shortest: HashMap::new(),
+            system_scopes: HashSet::new(),
         }
     }
 
@@ -1211,7 +1462,7 @@ mod tests {
             "virtualness": "PureVirtual", "special": null, "method_kind": "Virtual { pure_virtual: true }",
             "deleted_or_defaulted": null, "variadic": false,
         });
-        let facts = engine_facts(&[entity], &[], &cx());
+        let facts = engine_facts(&[entity], &[], &[], &cx());
         let (key, e) = facts.iter().next().expect("one entity");
         assert_eq!(key, "fn ns::A::f(i32, &(const ns::A)) const");
         assert_eq!(e.facts.get("method.pure").map(String::as_str), Some("true"));
@@ -1225,7 +1476,7 @@ mod tests {
     #[test]
     fn scaffolding_is_not_compared() {
         let entity = json!({ "kind": "record", "cpp": "__autocxx_known_types::UniquePtr" });
-        assert!(engine_facts(&[entity], &[], &cx()).is_empty());
+        assert!(engine_facts(&[entity], &[], &[], &cx()).is_empty());
     }
 
     #[test]

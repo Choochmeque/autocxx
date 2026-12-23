@@ -19,15 +19,22 @@ pub enum Verdict {
     EngineOnly,
     ClangOnly,
     AbsentByDesign,
+    /// The engine refused the entity: no difference, since a refusal has no
+    /// counterpart on the other side.
+    Refused,
+    /// One side holds it from a system header nothing selected.
+    NotSelected,
 }
 
 impl Verdict {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Same,
         Self::Differs,
         Self::EngineOnly,
         Self::ClangOnly,
         Self::AbsentByDesign,
+        Self::Refused,
+        Self::NotSelected,
     ];
 
     #[must_use]
@@ -38,6 +45,8 @@ impl Verdict {
             Self::EngineOnly => "engine_only",
             Self::ClangOnly => "clang_only",
             Self::AbsentByDesign => "absent_by_design",
+            Self::Refused => "engine_refused",
+            Self::NotSelected => "not_selected",
         }
     }
 }
@@ -51,6 +60,23 @@ pub struct Finding {
     pub verdict: Verdict,
     pub engine: Option<String>,
     pub clang: Option<String>,
+}
+
+/// The qualified name an entity key is for: `fn ns::f(i32)` is for `ns::f`.
+#[must_use]
+pub fn entity_name(key: &str) -> &str {
+    let name = key.split_once(' ').map_or(key, |(_, rest)| rest);
+    name.split_once('(').map_or(name, |(n, _)| n)
+}
+
+/// The fact an entity one side alone holds is counted as: the special
+/// members and inherited names of a class under their own groups, any other
+/// entity under identity.
+fn entity_fact(key: &str) -> String {
+    match key.split_once(' ') {
+        Some((kind @ ("special" | "inherited"), _)) => format!("{kind}.entity"),
+        _ => "entity".into(),
+    }
 }
 
 /// The group of the report a fact is counted under.
@@ -74,6 +100,7 @@ pub fn group(fact: &str) -> &'static str {
         "record" => "layout",
         "enum" => "enum",
         "ignored" => "engine_refusals",
+        "inherited" => "inherited_members",
         _ => "other",
     }
 }
@@ -119,73 +146,131 @@ impl Tally {
                 engine_left.push((key, e));
             }
         }
-        // The looser key: name and parameter count, where each side has
-        // exactly one such entity left. A pair found only this way is a
-        // disagreement between the keys.
+        let engine_left = self.pair_loosely(unit, engine_left, clang, &mut clang_left);
+        for (key, e) in engine_left {
+            self.engine_alone(unit, key, e);
+        }
+        let refused: BTreeSet<&str> = engine
+            .keys()
+            .filter_map(|k| k.strip_prefix("ignored "))
+            .collect();
+        // Classes with a base the engine could not name, whose lookup it
+        // does not answer.
+        let unknown_ancestry: BTreeSet<&str> = engine
+            .keys()
+            .filter_map(|k| k.strip_prefix("inherited ")?.strip_suffix("::*"))
+            .collect();
+        for key in clang_left {
+            if let Some(c) = clang.get(key) {
+                self.clang_alone(unit, key, c, &refused, &unknown_ancestry);
+            }
+        }
+    }
+
+    /// Pairs by the looser key, name and parameter count, the entities each
+    /// side has exactly one of; a pair found only this way is a disagreement
+    /// between the keys. Returns the engine's entities left unpaired.
+    fn pair_loosely<'f>(
+        &mut self,
+        unit: &str,
+        engine_left: Vec<(&'f String, &'f Entity)>,
+        clang: &'f Facts,
+        clang_left: &mut BTreeSet<&'f String>,
+    ) -> Vec<(&'f String, &'f Entity)> {
         let mut by_loose: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
-        for key in &clang_left {
+        for key in clang_left.iter() {
             if let Some(loose) = clang.get(*key).and_then(|c| c.loose_key.as_deref()) {
                 by_loose.entry(loose).or_default().push(key);
             }
         }
-        let engine_loose_counts: BTreeMap<&str, usize> =
-            engine_left.iter().fold(BTreeMap::new(), |mut m, (_, e)| {
-                if let Some(l) = e.loose_key.as_deref() {
-                    *m.entry(l).or_default() += 1;
-                }
-                m
-            });
-        for (key, e) in engine_left {
-            let paired = e.loose_key.as_deref().and_then(|l| {
-                let candidates = by_loose.get(l)?;
-                (candidates.len() == 1 && engine_loose_counts.get(l) == Some(&1))
-                    .then(|| candidates[0])
-            });
-            if let Some(ckey) = paired {
-                clang_left.remove(ckey);
-                if let Some(c) = clang.get(ckey) {
-                    self.add(Finding {
-                        unit: unit.into(),
-                        entity: key.clone(),
-                        fact: "identity.signature_key".into(),
-                        verdict: Verdict::Differs,
-                        engine: Some(key.clone()),
-                        clang: Some(ckey.clone()),
-                    });
-                    self.entity(unit, key, e, c);
-                }
-                continue;
+        let mut engine_loose_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for (_, e) in &engine_left {
+            if let Some(l) = e.loose_key.as_deref() {
+                *engine_loose_counts.entry(l).or_default() += 1;
             }
-            let refused = e.facts.get("kind").is_some_and(|k| k == "ignored");
-            self.add(Finding {
-                unit: unit.into(),
-                entity: key.clone(),
-                fact: if refused {
-                    "ignored".into()
-                } else {
-                    "entity".into()
-                },
-                verdict: Verdict::EngineOnly,
-                engine: e.facts.get("kind").cloned(),
-                clang: None,
-            });
         }
-        for key in clang_left {
-            let Some(c) = clang.get(key) else {
+        let mut unpaired = Vec::new();
+        for (key, e) in engine_left {
+            let paired = e
+                .loose_key
+                .as_deref()
+                .and_then(|l| match by_loose.get(l)?.as_slice() {
+                    [only] if engine_loose_counts.get(l) == Some(&1) => Some(*only),
+                    _ => None,
+                });
+            let Some((ckey, c)) = paired.and_then(|k| Some((k, clang.get(k)?))) else {
+                unpaired.push((key, e));
                 continue;
             };
-            if c.out_of_scope {
-                continue;
-            }
+            clang_left.remove(ckey);
             self.add(Finding {
                 unit: unit.into(),
                 entity: key.clone(),
-                fact: "entity".into(),
-                verdict: Verdict::ClangOnly,
-                engine: None,
-                clang: c.facts.get("kind").cloned(),
+                fact: "identity.signature_key".into(),
+                verdict: Verdict::Differs,
+                engine: Some(key.clone()),
+                clang: Some(ckey.clone()),
             });
+            self.entity(unit, key, e, c);
         }
+        unpaired
+    }
+
+    fn engine_alone(&mut self, unit: &str, key: &str, e: &Entity) {
+        if e.facts.contains_key("inherited.unknown") {
+            return;
+        }
+        let refused = e.facts.get("kind").is_some_and(|k| k == "ignored");
+        self.add(Finding {
+            unit: unit.into(),
+            entity: key.into(),
+            fact: if refused {
+                "ignored".into()
+            } else {
+                entity_fact(key)
+            },
+            verdict: if refused {
+                Verdict::Refused
+            } else if e.out_of_scope {
+                Verdict::NotSelected
+            } else {
+                Verdict::EngineOnly
+            },
+            engine: e.facts.get("kind").cloned(),
+            clang: None,
+        });
+    }
+
+    fn clang_alone(
+        &mut self,
+        unit: &str,
+        key: &str,
+        c: &Entity,
+        refused: &BTreeSet<&str>,
+        unknown_ancestry: &BTreeSet<&str>,
+    ) {
+        let unanswered = key
+            .strip_prefix("inherited ")
+            .and_then(|k| k.rsplit_once("::"))
+            .is_some_and(|(class, _)| unknown_ancestry.contains(class));
+        let by_engine = refused.contains(entity_name(key));
+        let (fact, verdict) = if unanswered {
+            ("inherited.entity".to_string(), Verdict::AbsentByDesign)
+        } else if by_engine {
+            ("ignored".to_string(), Verdict::Refused)
+        } else if c.out_of_scope {
+            (entity_fact(key), Verdict::NotSelected)
+        } else {
+            (entity_fact(key), Verdict::ClangOnly)
+        };
+        self.add(Finding {
+            unit: unit.into(),
+            entity: key.into(),
+            fact,
+            verdict,
+            engine: None,
+            clang: c.facts.get("kind").cloned(),
+        });
     }
 
     fn entity(&mut self, unit: &str, key: &str, e: &Entity, c: &Entity) {
@@ -314,6 +399,28 @@ mod tests {
         t.compare("u", &engine, &clang);
         assert_eq!(count(&t, "identity_and_kind", Verdict::EngineOnly), 1);
         assert_eq!(count(&t, "identity_and_kind", Verdict::ClangOnly), 1);
+        assert_eq!(count(&t, "identity_and_kind", Verdict::NotSelected), 1);
+    }
+
+    #[test]
+    fn refusals_are_no_differences() {
+        let engine = Facts::from([(
+            "ignored ns::A".to_string(),
+            entity(&[("kind", "ignored")], None),
+        )]);
+        let clang = Facts::from([
+            (
+                "record ns::A".to_string(),
+                entity(&[("kind", "record")], None),
+            ),
+            ("special ns::A".to_string(), entity(&[], None)),
+        ]);
+        let mut t = Tally::default();
+        t.compare("u", &engine, &clang);
+        // The class's special members are refused with it.
+        assert_eq!(count(&t, "engine_refusals", Verdict::Refused), 3);
+        assert_eq!(count(&t, "special_members", Verdict::ClangOnly), 0);
+        assert_eq!(count(&t, "identity_and_kind", Verdict::ClangOnly), 0);
     }
 
     #[test]

@@ -19,7 +19,7 @@ pub mod facts;
 pub mod records;
 pub mod ty;
 
-use autocxx_clang::{Clang, Closure, DependencyMode, Error, Request, TranslationUnit};
+use autocxx_clang::{Clang, Closure, DependencyMode, Error, Refusal, Request, TranslationUnit};
 
 use crate::compare::Tally;
 use crate::facts::{clang_facts, engine_facts, Context};
@@ -34,6 +34,9 @@ pub enum Outcome {
     /// bindgen gave the engine nothing to read, as for a fixture that
     /// expects the parse to fail.
     EngineReadNothing,
+    /// The extractor refused the unit because Clang's state did not settle
+    /// while it read the facts.
+    UnstableState,
     /// The extractor gave no graph: the error, as it describes itself.
     Failed(String),
 }
@@ -103,6 +106,10 @@ pub fn run(clang: &Clang, unit: &Unit, tally: &mut Tally) -> Outcome {
             compare_unit(&tu, unit, &input.args, tally);
             Outcome::Compared
         }
+        Err(Error::Refused {
+            refusal: Refusal::UnstableState,
+            ..
+        }) => Outcome::UnstableState,
         Err(e) => Outcome::Failed(e.to_string()),
     }
 }
@@ -111,7 +118,7 @@ pub fn run(clang: &Clang, unit: &Unit, tally: &mut Tally) -> Outcome {
 /// records.
 pub fn compare_unit(tu: &TranslationUnit, unit: &Unit, args: &[String], tally: &mut Tally) {
     let cx = Context::of(tu, args);
-    let engine = engine_facts(&unit.entities, &unit.special_members, &cx);
     let clang = clang_facts(tu, &cx);
+    let engine = engine_facts(&unit.entities, &unit.special_members, &unit.inherited, &cx);
     tally.compare(&unit.id, &engine, &clang);
 }

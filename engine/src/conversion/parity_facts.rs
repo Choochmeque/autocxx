@@ -196,6 +196,46 @@ pub fn observe_special_members(class: &QualifiedName, found: Map<String, Value>)
     write("special_members", text);
 }
 
+/// One name a class has, or does not have, through its bases, as the
+/// engine's lookup answers.
+pub struct InheritedRow {
+    pub name: String,
+    /// `visible`, `hidden` or `ambiguous`.
+    pub state: &'static str,
+    /// The class lookup found it in.
+    pub from: Option<QualifiedName>,
+    /// `direct`, `indirect` or `using`.
+    pub path: Option<&'static str>,
+    /// For a using-declaration, the access it gives the name.
+    pub access: Option<String>,
+}
+
+/// Writes one `inherited` record for each of `rows`.
+pub fn observe_inherited(
+    results: &ParseCallbackResults,
+    class: &QualifiedName,
+    rows: &[InheritedRow],
+) {
+    if !enabled() {
+        return;
+    }
+    let names = Names { results };
+    let cpp = names.cpp(class);
+    for row in rows {
+        let Value::Object(text) = json!({
+            "cpp": cpp,
+            "name": row.name,
+            "state": row.state,
+            "from": row.from.as_ref().map(|f| names.cpp(f)),
+            "path": row.path,
+            "access": row.access,
+        }) else {
+            continue;
+        };
+        write("inherited", text);
+    }
+}
+
 struct Names<'a> {
     results: &'a ParseCallbackResults,
 }
@@ -466,7 +506,7 @@ fn function(name: &ApiName, fun: &FuncToConvert, names: &Names<'_>) -> Map<Strin
         .map(|(name, is_const)| (names.cpp(&name), is_const));
     let static_class = fun.self_ty.as_ref().map(|name| names.cpp(name));
     let item = match &fun.facts.special_name {
-        Some(SpecialName::Conversion(target)) => format!("operator {}", target.written),
+        Some(SpecialName::Conversion(target)) => format!("operator {}", target.canonical),
         Some(SpecialName::Call) => "operator()".into(),
         Some(SpecialName::Operator(operator)) => operator.cpp_name().into(),
         None => fun.original_name.as_ref().map_or_else(

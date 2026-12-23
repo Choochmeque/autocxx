@@ -40,6 +40,7 @@ pub struct Unit {
     pub input: Option<Input>,
     pub entities: Vec<Value>,
     pub special_members: Vec<Value>,
+    pub inherited: Vec<Value>,
 }
 
 /// Reads the records, grouped by unit in the order units first appear.
@@ -83,6 +84,7 @@ pub fn read(text: &str) -> Result<Vec<Unit>, String> {
             }
             "entity" => unit.entities.push(value),
             "special_members" => unit.special_members.push(value),
+            "inherited" => unit.inherited.push(value),
             other => return Err(format!("line {}: unknown kind {other}", n + 1)),
         }
     }

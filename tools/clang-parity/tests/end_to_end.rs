@@ -14,10 +14,13 @@
 use std::path::{Path, PathBuf};
 
 use autocxx_clang::{Clang, Executable};
-use autocxx_clang_parity::compare::{Tally, Verdict};
+mod common;
+
+use autocxx_clang_parity::compare::Tally;
 use autocxx_clang_parity::records;
-use autocxx_clang_parity::{run, Outcome};
+use autocxx_clang_parity::{request, run, selection, Outcome};
 use autocxx_engine::{BuilderContext, RebuildDependencyRecorder};
+use common::{Case, CASES};
 use libtest_mimic::{Arguments, Failed, Trial};
 
 struct Context;
@@ -27,67 +30,6 @@ impl BuilderContext for Context {
         None
     }
 }
-
-/// A header, its directives and the findings it must have, as
-/// `(entity, fact, verdict)`.
-struct Case {
-    name: &'static str,
-    header: &'static str,
-    directives: &'static str,
-    expect: &'static [(&'static str, &'static str, Verdict)],
-}
-
-const CASES: &[Case] = &[
-    Case {
-        name: "layout_and_fields",
-        header: "#include <cstdint>\nstruct A { int x; double y; uint8_t z; };\n",
-        directives: "generate_pod!(\"A\")",
-        expect: &[
-            ("record A", "record.size", Verdict::Same),
-            ("record A", "record.align", Verdict::Same),
-            ("record A", "record.fields", Verdict::Same),
-            ("record A", "record.field_type.z", Verdict::Same),
-            ("record A", "record.field_offset.y", Verdict::AbsentByDesign),
-        ],
-    },
-    Case {
-        name: "method_qualifiers",
-        header: "class B {\npublic:\n  virtual ~B();\n  int get() const;\n  virtual void run() = 0;\n  static B* make(int);\n  void set(int) noexcept;\n};\n",
-        directives: "generate!(\"B\")",
-        expect: &[
-            ("fn B::get() const", "method.const", Verdict::Same),
-            ("fn B::get() const", "function.return", Verdict::Same),
-            ("fn B::run()", "method.pure", Verdict::Same),
-            ("fn B::make(i32)", "method.static", Verdict::Same),
-            ("fn B::set(i32)", "exception.kind", Verdict::Same),
-            ("fn B::set(i32)", "access", Verdict::Same),
-        ],
-    },
-    Case {
-        name: "enum_values",
-        header: "enum class E : unsigned short { a = 1, b = 40000 };\nenum F { m = -1, n };\n",
-        directives: "generate!(\"E\") generate!(\"F\")",
-        expect: &[
-            ("enum E", "enum.underlying", Verdict::Same),
-            ("enum E", "enum.enumerators", Verdict::Same),
-            ("enum E", "enum.scoped", Verdict::Same),
-            ("enum F", "enum.enumerators", Verdict::Same),
-        ],
-    },
-    Case {
-        name: "bases_and_references",
-        header: "namespace ns { struct Base { int b; }; struct D : public Base { void take(const Base&, Base&&); }; }\n",
-        directives: "generate!(\"ns::D\")",
-        expect: &[
-            ("record ns::D", "record.bases", Verdict::Same),
-            (
-                "fn ns::D::take(&(const ns::Base), &&(ns::Base))",
-                "function.params",
-                Verdict::Same,
-            ),
-        ],
-    },
-];
 
 fn main() {
     let clang = Executable::locate(None).map(Clang::new);
@@ -125,26 +67,31 @@ fn check(clang: &Clang, case: &Case, dir: &Path) -> Result<(), Failed> {
         match run(clang, unit, &mut tally) {
             Outcome::Compared => {}
             Outcome::NothingSelected => return Err("nothing selected".into()),
+            Outcome::EngineReadNothing => return Err("the engine read nothing".into()),
+            Outcome::UnstableState => return Err("the extractor's state did not settle".into()),
             Outcome::Failed(e) => return Err(e.into()),
         }
     }
-    let wrong: Vec<String> = case
-        .expect
-        .iter()
-        .filter_map(|(entity, fact, verdict)| {
-            let got = tally
-                .findings
-                .iter()
-                .find(|f| f.entity == *entity && f.fact == *fact);
-            (got.map(|f| f.verdict) != Some(*verdict))
-                .then(|| format!("{entity} {fact}: expected {verdict:?}, got {got:?}"))
-        })
-        .collect();
-    if wrong.is_empty() {
+    save(case, &records, clang, &units)?;
+    common::check_expectations(case, &tally).map_err(Into::into)
+}
+
+/// Where `AUTOCXX_PARITY_SAVE` names a directory, writes the case's records
+/// and the extractor's response there, for the offline tests.
+fn save(case: &Case, records: &str, clang: &Clang, units: &[records::Unit]) -> Result<(), Failed> {
+    let Some(root) = std::env::var_os("AUTOCXX_PARITY_SAVE") else {
         return Ok(());
-    }
-    let keys: Vec<&str> = tally.findings.iter().map(|f| f.entity.as_str()).collect();
-    Err(format!("{}\nentities: {keys:?}", wrong.join("\n")).into())
+    };
+    let [unit] = units else {
+        return Err(format!("{} units where one was expected", units.len()).into());
+    };
+    let input = unit.input.as_ref().ok_or("no input record")?;
+    let bytes = clang.response_bytes(&request(input, &selection(unit, input)))?;
+    let dir = Path::new(&root).join(case.name);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("records.tsv"), records)?;
+    std::fs::write(dir.join("response.json"), bytes)?;
+    Ok(())
 }
 
 /// Runs the engine over the case and returns the records of its unit.
@@ -162,30 +109,43 @@ fn generate(case: &Case, dir: &Path) -> Result<String, Failed> {
             case.directives
         ),
     )?;
-    let records = records_file();
-    let before = std::fs::read_to_string(&records).unwrap_or_default();
     autocxx_engine::Builder::<Context>::new(&rs, [dir])
         .custom_gendir(dir.join("gen"))
         .build_listing_files()
         .map_err(|e| format!("{e:?}"))?;
-    let after = std::fs::read_to_string(&records)?;
-    // Each unit's records are written on the thread which generated it, so
-    // those of other cases are told apart by their unit.
-    let mine: Vec<&str> = after
-        .get(before.len()..)
-        .unwrap_or_default()
+    let all = std::fs::read_to_string(records_file())?;
+    // Cases run at once, each writing its unit to the one file: this case's
+    // unit is the one whose input searched this case's directory.
+    let search = format!("-I{}", dir.display());
+    let units: Vec<String> = all
         .lines()
-        .collect();
-    let units: Vec<String> = mine
-        .iter()
         .filter(|l| l.split('\t').nth(1) == Some("input"))
-        .filter_map(|l| unit_of(l))
+        .filter(|l| input_args(l).contains(&search))
+        .filter_map(unit_of)
         .collect();
-    Ok(after
+    let mut mine = String::new();
+    for line in all
         .lines()
         .filter(|l| unit_of(l).is_some_and(|u| units.contains(&u)))
-        .map(|l| format!("{l}\n"))
-        .collect())
+    {
+        mine.push_str(line);
+        mine.push('\n');
+    }
+    Ok(mine)
+}
+
+fn input_args(line: &str) -> Vec<String> {
+    line.split('\t')
+        .nth(2)
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+        .and_then(|v| {
+            v.get("args")?.as_array().map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
 }
 
 fn unit_of(line: &str) -> Option<String> {

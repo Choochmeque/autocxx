@@ -18,11 +18,11 @@ use crate::{
     },
 };
 use autocxx_integration_tests::{
-    directives_from_lists, do_run_test, do_run_test_manual, make_msvc_warning_scope,
+    directives_from_lists, do_run_test, do_run_test_manual, engine_only, make_msvc_warning_scope,
     run_generate_all_test, run_test, run_test_ex, run_test_expect_fail,
     run_test_expect_fail_with_error, run_test_expect_fail_with_error_ex,
     run_test_expect_fail_with_error_modified, run_test_expect_fail_with_errors,
-    run_test_expect_fail_with_errors_ex, BuilderModifier, CodeCheckerFns, TestError,
+    run_test_expect_fail_with_errors_ex, BuilderModifier, CodeCheckerFns, ExpectFailure, TestError,
     GENERATED_HEADERS_FIRST,
 };
 use indoc::indoc;
@@ -3419,7 +3419,7 @@ fn test_enum_style_mismatched_across_blocks_does_not_build() {
         }
     };
     do_run_test_manual("", NEWTYPE_IMPORT_HDR, rs, None, None)
-        .expect_err("an imported enum in another style should not build");
+        .expect_failure("an imported enum in another style should not build");
 }
 
 /// The C++ half of an enum's layout assertion fails the build where the
@@ -3450,7 +3450,7 @@ fn test_enum_layout_mismatch_fails_the_build() {
             "autocxx sized nt_Mode at 8 bytes",
         ),
     ] {
-        let err = do_run_test(
+        let Some(err) = do_run_test(
             "",
             hdr,
             quote! {},
@@ -3461,7 +3461,9 @@ fn test_enum_layout_mismatch_fails_the_build() {
             "unsafe_ffi",
             None,
         )
-        .expect_err("the C++ build should have failed");
+        .expect_failure("the C++ build should have failed") else {
+            return;
+        };
         let reported = format!("{err:?}");
         assert!(matches!(err, TestError::CppBuild(_)), "{reported}");
         assert!(
@@ -10372,7 +10374,7 @@ fn assert_withheld_get_does_not_compile(name: &str) {
 fn assert_withheld_method_does_not_compile(name: &str, method: &str, call: &TokenStream) {
     let make = quote::format_ident!("make_{}", name);
     let make_name = format!("make_{name}");
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         MAP_WITHHELD_FIXTURES,
         quote! {
@@ -10386,7 +10388,9 @@ fn assert_withheld_method_does_not_compile(name: &str, method: &str, call: &Toke
         "unsafe_ffi",
         None,
     )
-    .expect_err("a withheld method was callable");
+    .expect_failure("a withheld method was callable") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("E0599"),
@@ -12025,26 +12029,30 @@ fn test_map_lookup_withheld_under_wrapped_references() {
         None,
     )
     .unwrap();
-    let err = run(
+    let Some(err) = run(
         quote! {
             let m = ffi::make();
             let _ = m.get(&autocxx::c_int(1));
         },
         None,
     )
-    .expect_err("get was callable under the wrapped-references policy");
+    .expect_failure("get was callable under the wrapped-references policy") else {
+        return;
+    };
     assert!(
         matches!(&err, TestError::RsBuild(diagnostics) if diagnostics.contains("E0599")),
         "expected no method `get`, got {err:?}"
     );
-    let err = run(
+    let Some(err) = run(
         quote! {
             let m = ffi::make();
             let _ = m.iter();
         },
         None,
     )
-    .expect_err("iter was callable under the wrapped-references policy");
+    .expect_failure("iter was callable under the wrapped-references policy") else {
+        return;
+    };
     assert!(
         matches!(&err, TestError::RsBuild(diagnostics) if diagnostics.contains("E0599")),
         "expected no method `iter`, got {err:?}"
@@ -12112,7 +12120,7 @@ fn assert_map_lookup_borrow_refused(rust: TokenStream, code: &str) {
 /// Runs `rust` against [`MAP_LOOKUP_FIXTURES`] with `generate`, and wants
 /// rustc to refuse it with `code`.
 fn assert_map_borrow_refused(generate: &[&str], rust: TokenStream, code: &str) {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         MAP_LOOKUP_FIXTURES,
         rust,
@@ -12123,7 +12131,9 @@ fn assert_map_borrow_refused(generate: &[&str], rust: TokenStream, code: &str) {
         "unsafe_ffi",
         None,
     )
-    .expect_err("safe code misused a reference get handed out");
+    .expect_failure("safe code misused a reference get handed out") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains(code),
@@ -13343,7 +13353,7 @@ fn test_map_into_iter_for_loops() {
 /// `&map` is not `IntoIterator` where `iter` is a stub.
 #[test]
 fn test_map_into_iter_withheld_is_not_into_iterator() {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         MAP_WITHHELD_FIXTURES,
         quote! {
@@ -13357,7 +13367,9 @@ fn test_map_into_iter_withheld_is_not_into_iterator() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("a map without iter was IntoIterator");
+    .expect_failure("a map without iter was IntoIterator") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("E0277") && diagnostics.contains("is not an iterator"),
@@ -13570,7 +13582,7 @@ fn test_map_get_str_result_does_not_outlive_the_owner() {
 /// method, not even a stub.
 fn assert_map_get_str_missing(make: &str) {
     let make_id = quote::format_ident!("{}", make);
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         &map_get_str_fixtures(),
         quote! {
@@ -13584,7 +13596,9 @@ fn assert_map_get_str_missing(make: &str) {
         "unsafe_ffi",
         None,
     )
-    .expect_err("get_str was callable");
+    .expect_failure("get_str was callable") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("E0599") && diagnostics.contains("get_str"),
@@ -14071,7 +14085,7 @@ fn test_map_string_key_wrong_type_does_not_compile() {
             "String` is not a `StringParam`",
         ),
     ] {
-        let err = do_run_test(
+        let Some(err) = do_run_test(
             "",
             MAP_LOOKUP_FIXTURES,
             quote! {
@@ -14085,7 +14099,9 @@ fn test_map_string_key_wrong_type_does_not_compile() {
             "unsafe_ffi",
             None,
         )
-        .expect_err("a key of another type compiled");
+        .expect_failure("a key of another type compiled") else {
+            return;
+        };
         match err {
             TestError::RsBuild(diagnostics) => assert!(
                 diagnostics.contains(shown),
@@ -14534,7 +14550,7 @@ fn test_map_string_value_wrong_type_does_not_compile() {
             "String` is not a `StringParam`",
         ),
     ] {
-        let err = do_run_test(
+        let Some(err) = do_run_test(
             "",
             &MAP_STRING_VALUE_FIXTURES.replace("CONTAINER", "std::map"),
             rust,
@@ -14545,7 +14561,9 @@ fn test_map_string_value_wrong_type_does_not_compile() {
             "unsafe_ffi",
             None,
         )
-        .expect_err("a value of another type compiled");
+        .expect_failure("a value of another type compiled") else {
+            return;
+        };
         match err {
             TestError::RsBuild(diagnostics) => assert!(
                 diagnostics.contains(shown),
@@ -17596,7 +17614,7 @@ fn test_unordered_map_lookup_withheld_get_is_a_stub_and_the_map_still_binds() {
 fn assert_unordered_withheld_get_does_not_compile(name: &str) {
     let make = quote::format_ident!("make_{}", name);
     let make_name = format!("make_{name}");
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         UMAP_WITHHELD_FIXTURES,
         quote! {
@@ -17613,7 +17631,9 @@ fn assert_unordered_withheld_get_does_not_compile(name: &str) {
         "unsafe_ffi",
         None,
     )
-    .expect_err("a withheld get was callable");
+    .expect_failure("a withheld get was callable") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("E0599"),
@@ -17763,7 +17783,7 @@ fn test_unordered_map_lookup_withheld_transparent_equality_is_a_stub() {
 /// [`UMAP_TRANSPARENT_FIXTURES`] does not compile: rustc finds no method.
 fn assert_transparent_equality_call_does_not_compile(make: &str, call: &TokenStream) {
     let make_id = quote::format_ident!("{}", make);
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         UMAP_TRANSPARENT_FIXTURES,
         quote! {
@@ -17777,7 +17797,9 @@ fn assert_transparent_equality_call_does_not_compile(make: &str, call: &TokenStr
         "unsafe_ffi",
         None,
     )
-    .expect_err("a withheld method was callable");
+    .expect_failure("a withheld method was callable") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("E0599"),
@@ -17892,7 +17914,7 @@ fn test_unordered_map_new_transparent_equality() {
 /// Runs `rust` against `std::unordered_map<int, int>` from `make_ints` and
 /// `fill`, and wants rustc to refuse it with `code`.
 fn assert_unordered_map_borrow_refused(rust: TokenStream, code: &str) {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         UMAP_LOOKUP_FIXTURES,
         rust,
@@ -17903,7 +17925,9 @@ fn assert_unordered_map_borrow_refused(rust: TokenStream, code: &str) {
         "unsafe_ffi",
         None,
     )
-    .expect_err("safe code misused a reference get handed out");
+    .expect_failure("safe code misused a reference get handed out") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains(code),
@@ -19334,7 +19358,7 @@ fn check_map_new_user_functor_is_a_stub(case: &'static MapNewCase) {
         ]
     });
     let holder = quote::format_ident!("{}", user);
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         &map_new_fixtures(case),
         quote! {
@@ -19347,7 +19371,9 @@ fn check_map_new_user_functor_is_a_stub(case: &'static MapNewCase) {
         "unsafe_ffi",
         None,
     )
-    .expect_err("a withheld new was callable");
+    .expect_failure("a withheld new was callable") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("E0061"),
@@ -21008,7 +21034,7 @@ fn test_map_signature_check_fails_the_build_on_a_mismatch() {
             uint32_t count(const std::map<int, Value>& m) const { return static_cast<uint32_t>(m.size()); }
         };
     "};
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         hdr,
         quote! {},
@@ -21019,7 +21045,9 @@ fn test_map_signature_check_fails_the_build_on_a_mismatch() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("the C++ build should have failed");
+    .expect_failure("the C++ build should have failed") else {
+        return;
+    };
     let reported = format!("{err:?}");
     assert!(matches!(err, TestError::CppBuild(_)), "{reported}");
     for expected in [
@@ -25965,7 +25993,7 @@ fn test_subclass_of_a_pure_consteval_virtual_is_refused() {
             virtual uint32_t plain() const { return 2; }
         };
     "};
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         hdr,
         quote! {},
@@ -25982,7 +26010,9 @@ fn test_subclass_of_a_pure_consteval_virtual_is_refused() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("a subclass of a pure consteval virtual was generated");
+    .expect_failure("a subclass of a pure consteval virtual was generated") else {
+        return;
+    };
     let TestError::AutoCxx(err) = err else {
         panic!("expected autocxx to refuse the subclass, got {err:?}");
     };
@@ -41871,6 +41901,7 @@ fn test_double_destruction() {
     ) {
         Err(TestError::CppBuild(_)) => {} // be sure this fails due to a static_assert
         // rather than some runtime problem
+        Ok(()) if engine_only() => println!("not checked in engine-only mode: a C++ build failure"),
         _ => panic!("Test didn't fail as expected"),
     }
 }
@@ -42774,7 +42805,7 @@ fn test_keyword_class_in_keyword_namespace() {
 /// that it is what the user reads first; some compilers go on to report the
 /// deleted constructor beside it.
 fn assert_copy_or_move_assertion(hdr: &str, classes: &[&str], expected: &[&str], absent: &[&str]) {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         hdr,
         quote! {},
@@ -42785,7 +42816,9 @@ fn assert_copy_or_move_assertion(hdr: &str, classes: &[&str], expected: &[&str],
         "unsafe_ffi",
         None,
     )
-    .expect_err("the C++ build should have failed");
+    .expect_failure("the C++ build should have failed") else {
+        return;
+    };
     let TestError::CppBuild(report) = err else {
         panic!("expected a C++ build failure");
     };
@@ -47874,6 +47907,7 @@ fn test_extern_cpp_type_of_an_opaque_instantiation_fails() {
                 && diagnostics.contains("extern_cpp_opaque_type! imports"),
             "{diagnostics}"
         ),
+        Ok(()) if engine_only() => println!("not checked in engine-only mode: a Rust build failure"),
         other => panic!("expected a Rust build failure, got {other:?}"),
     }
 }
@@ -60928,7 +60962,7 @@ const fn issue_1265_header() -> &'static str {
 /// build failure is deterministic on every standard library.
 #[test]
 fn test_issue_1265() {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         issue_1265_header(),
         quote! {
@@ -60958,7 +60992,9 @@ fn test_issue_1265() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("safe code was able to bitwise-move a non-relocatable C++ type");
+    .expect_failure("safe code was able to bitwise-move a non-relocatable C++ type") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("Unpin"),
@@ -61062,7 +61098,7 @@ const fn generic_thread_affinity_header() -> &'static str {
 /// another thread with no `unsafe` anywhere.
 #[test]
 fn test_non_pod_is_not_send() {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         thread_affinity_header(),
         quote! {
@@ -61080,7 +61116,9 @@ fn test_non_pod_is_not_send() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("the opaque wrapper for a non-POD C++ type claimed to be `Send`");
+    .expect_failure("the opaque wrapper for a non-POD C++ type claimed to be `Send`") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("cannot be sent between threads safely"),
@@ -61099,7 +61137,7 @@ fn test_non_pod_is_not_send() {
 /// cxx needing to change.
 #[test]
 fn test_non_pod_unique_ptr_is_not_sent_across_threads() {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         thread_affinity_header(),
         quote! {
@@ -61123,7 +61161,11 @@ fn test_non_pod_unique_ptr_is_not_sent_across_threads() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("a UniquePtr to a non-POD C++ type was moved to another thread and dropped there");
+    .expect_failure(
+        "a UniquePtr to a non-POD C++ type was moved to another thread and dropped there",
+    ) else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("cannot be sent between threads safely"),
@@ -61142,7 +61184,7 @@ fn test_non_pod_unique_ptr_is_not_sent_across_threads() {
 /// whichever field currently happens to supply it.
 #[test]
 fn test_non_pod_is_not_sync() {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         thread_affinity_header(),
         quote! {
@@ -61160,7 +61202,9 @@ fn test_non_pod_is_not_sync() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("the opaque wrapper for a non-POD C++ type claimed to be `Sync`");
+    .expect_failure("the opaque wrapper for a non-POD C++ type claimed to be `Sync`") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("cannot be shared between threads safely"),
@@ -61251,7 +61295,7 @@ fn test_non_pod_send_can_be_opted_back_in() {
 /// field adds no variance over `T`.
 #[test]
 fn test_generic_non_pod_is_not_send() {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         generic_thread_affinity_header(),
         quote! {
@@ -61269,7 +61313,9 @@ fn test_generic_non_pod_is_not_send() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("the opaque wrapper for a class template claimed to be `Send`");
+    .expect_failure("the opaque wrapper for a class template claimed to be `Send`") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("cannot be sent between threads safely"),
@@ -64237,7 +64283,7 @@ fn test_throws_wildcard_matching_only_what_it_leaves() {
 /// platform's CI was undiagnosable from the logs.
 #[test]
 fn test_rs_build_error_reports_rustc_diagnostics() {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         "inline int give_int() { return 5; }",
         quote! {
@@ -64250,7 +64296,9 @@ fn test_rs_build_error_reports_rustc_diagnostics() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("expected the deliberately broken Rust code to fail to build");
+    .expect_failure("expected the deliberately broken Rust code to fail to build") else {
+        return;
+    };
     let TestError::RsBuild(diagnostics) = &err else {
         panic!("expected an RsBuild failure, got {err:?}");
     };
@@ -66871,7 +66919,7 @@ fn test_closure_withheld_under_wrapped_references() {
     if !rustversion::cfg!(nightly) {
         return;
     }
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         CLOSURE_HDR,
         quote! {},
@@ -66884,7 +66932,9 @@ fn test_closure_withheld_under_wrapped_references() {
             #![feature(arbitrary_self_types_pointers)]
         }),
     )
-    .expect_err("Unexpected success");
+    .expect_failure("Unexpected success") else {
+        return;
+    };
     // `Debug` names the variant; the note's wording is in `Display`.
     let TestError::AutoCxx(err) = err else {
         panic!("expected autocxx to refuse the binding, got {err:?}");
@@ -90853,7 +90903,7 @@ fn test_iterable_refused_under_wrapped_references() {
     if !rustversion::cfg!(nightly) {
         return;
     }
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         ITERABLE_INVENTORY,
         quote! {},
@@ -90869,7 +90919,9 @@ fn test_iterable_refused_under_wrapped_references() {
             #![feature(arbitrary_self_types_pointers)]
         }),
     )
-    .expect_err("Unexpected success");
+    .expect_failure("Unexpected success") else {
+        return;
+    };
     let TestError::AutoCxx(err) = err else {
         panic!("expected autocxx to refuse, but got {err:?}");
     };
@@ -90901,8 +90953,11 @@ fn test_iterable_range_from_another_block_refused() {
         }
         fn main() {}
     };
-    let err =
-        do_run_test_manual("", ITERABLE_INVENTORY, rs, None, None).expect_err("Unexpected success");
+    let Some(err) = do_run_test_manual("", ITERABLE_INVENTORY, rs, None, None)
+        .expect_failure("Unexpected success")
+    else {
+        return;
+    };
     let TestError::AutoCxx(err) = err else {
         panic!("expected autocxx to refuse, but got {err:?}");
     };
@@ -91044,7 +91099,7 @@ fn test_iterable_input_iterator_fails_cpp_build() {
             mutable std::istringstream in_;
         };
     "};
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         hdr,
         quote! {},
@@ -91055,7 +91110,9 @@ fn test_iterable_input_iterator_fails_cpp_build() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("Unexpected success");
+    .expect_failure("Unexpected success") else {
+        return;
+    };
     let TestError::CppBuild(diagnostics) = err else {
         panic!("expected the C++ build to fail, but got {err:?}");
     };
@@ -91119,7 +91176,7 @@ fn test_iterable_volatile_elements_refused() {
 /// from the range as they are destroyed.
 #[test]
 fn test_iterable_iterator_does_not_outlive_the_range() {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         ITERABLE_INVENTORY,
         quote! {
@@ -91139,7 +91196,9 @@ fn test_iterable_iterator_does_not_outlive_the_range() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("Unexpected success");
+    .expect_failure("Unexpected success") else {
+        return;
+    };
     assert!(
         matches!(&err, TestError::RsBuild(diagnostics) if diagnostics.contains("E0505")),
         "{err:?}"
@@ -91821,7 +91880,7 @@ fn test_instantiation_reference_return_mismatch_fails_the_build() {
             };
         "}
     );
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         &hdr,
         quote! {},
@@ -91832,7 +91891,9 @@ fn test_instantiation_reference_return_mismatch_fails_the_build() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("Unexpected success");
+    .expect_failure("Unexpected success") else {
+        return;
+    };
     let reported = format!("{err:?}");
     assert!(
         reported.contains("autocxx bound the return of set"),
@@ -92944,7 +93005,7 @@ fn test_instantiation_returned_by_value_without_destructor_fails_the_build() {
             Sealed<Item, TagA> make_sealed();
         "}
     );
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         &hdr,
         quote! {},
@@ -92955,7 +93016,9 @@ fn test_instantiation_returned_by_value_without_destructor_fails_the_build() {
         "unsafe_ffi",
         None,
     )
-    .expect_err("Unexpected success");
+    .expect_failure("Unexpected success") else {
+        return;
+    };
     let reported = format!("{err:?}");
     assert!(
         reported.contains("autocxx binds the return of make_sealed as a std::unique_ptr"),
@@ -96433,7 +96496,7 @@ fn assert_std_container_borrow_refused(rust: TokenStream, code: &str) {
         inline std::list<int> make_queue() { return std::list<int>{1, 2}; }
         inline std::multimap<int, int> make_shelves() { return std::multimap<int, int>{{1, 2}}; }
     "};
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         hdr,
         rust,
@@ -96444,7 +96507,9 @@ fn assert_std_container_borrow_refused(rust: TokenStream, code: &str) {
         "unsafe_ffi",
         None,
     )
-    .expect_err("safe code changed a container while a reference into it was live");
+    .expect_failure("safe code changed a container while a reference into it was live") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains(code),
@@ -97465,7 +97530,7 @@ fn test_std_containers_move_in_two_blocks() {
 /// Runs `rust` against a `std::list` of a movable class from `make_list`,
 /// and wants rustc to refuse it with `code`.
 fn assert_class_container_borrow_refused(rust: TokenStream, code: &str) {
-    let err = do_run_test(
+    let Some(err) = do_run_test(
         "",
         STD_CONTAINER_TRACKED,
         rust,
@@ -97476,7 +97541,9 @@ fn assert_class_container_borrow_refused(rust: TokenStream, code: &str) {
         "unsafe_ffi",
         None,
     )
-    .expect_err("safe code changed a container while a reference into it was live");
+    .expect_failure("safe code changed a container while a reference into it was live") else {
+        return;
+    };
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains(code),
@@ -99496,6 +99563,9 @@ fn test_imported_instantiation_owned_needs_the_defining_blocks_support() {
             diagnostics.contains("UniquePtrTarget") && diagnostics.contains("ItemSet"),
             "{diagnostics}"
         ),
+        Ok(()) if engine_only() => {
+            println!("not checked in engine-only mode: a Rust build failure")
+        }
         other => panic!("expected a Rust build failure, got {other:?}"),
     }
 }
