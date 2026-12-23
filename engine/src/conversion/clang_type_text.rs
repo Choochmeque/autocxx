@@ -9,8 +9,7 @@
 //! A [`CppType`] read from the text clang or bindgen printed for it.
 //!
 //! [`CppType::parse_clang`] reads the grammar those printers write: names
-//! with `::` and template arguments, cv-qualifiers and `__restrict`,
-//! pointers, references,
+//! with `::` and template arguments, qualifiers, pointers, references,
 //! member pointers, arrays and function types with what follows their
 //! parameters, and clang's spellings of types no C++ can name. It is lenient
 //! about spaces; which printer wrote a text is decided by the [`Style`] that
@@ -272,6 +271,14 @@ fn is_builtin_word(word: &str) -> bool {
         .any(|builtin| builtin.spelling().split(' ').any(|part| part == word))
 }
 
+/// clang's nullability annotations of a pointer.
+const NULLABILITY: [&str; 4] = [
+    "_Nonnull",
+    "_Nullable",
+    "_Nullable_result",
+    "_Null_unspecified",
+];
+
 /// Words which are no name.
 const RESERVED_WORDS: &[&str] = &[
     "const",
@@ -279,6 +286,7 @@ const RESERVED_WORDS: &[&str] = &[
     "__restrict",
     "restrict",
     "_Complex",
+    "_Atomic",
     "typename",
     "template",
     "auto",
@@ -345,7 +353,8 @@ impl<'a> Parser<'a> {
         found
     }
 
-    /// `const` and `volatile`, in any order, added to `cv`.
+    /// The qualifiers, in any order, added to `cv`. A nullability
+    /// annotation is passed over: it names the same type.
     fn cv(&mut self, mut cv: Cv) -> Result<Cv, Unparsed> {
         loop {
             if self.eat_word("const") {
@@ -354,10 +363,27 @@ impl<'a> Parser<'a> {
                 cv.is_volatile = true;
             } else if self.eat_word("__restrict") {
                 cv.is_restrict = true;
+            } else if let Some(space) = self.address_space() {
+                cv.address_space = Some(space);
+                self.at += 1;
+            } else if NULLABILITY.iter().any(|word| self.is_word(word)) {
+                self.at += 1;
             } else {
                 return Ok(cv);
             }
         }
+    }
+
+    /// The address space the attribute here names.
+    fn address_space(&self) -> Option<u32> {
+        let token = self.peek().filter(|token| token.kind == Kind::Attribute)?;
+        token
+            .text
+            .strip_prefix("__attribute__((address_space(")?
+            .strip_suffix(")))")
+            .filter(|digits| digits.bytes().all(|b| b.is_ascii_digit()))?
+            .parse()
+            .ok()
     }
 
     /// What `read` reads, one level deeper.
@@ -408,6 +434,24 @@ impl<'a> Parser<'a> {
         }
         let ty = if words.is_empty() {
             match self.peek() {
+                Some(Token {
+                    kind: Kind::Word,
+                    text: "_Atomic",
+                    ..
+                }) if class_key.is_none() && !complex => {
+                    self.at += 1;
+                    let of = self.nested(|parser| {
+                        parser.expect_punct("(")?;
+                        let of = parser.ty()?;
+                        parser.expect_punct(")")?;
+                        Ok(of)
+                    })?;
+                    CppType::Extension {
+                        cv: Cv::default(),
+                        kind: Extension::Atomic,
+                        of: Box::new(of),
+                    }
+                }
                 Some(Token {
                     kind: Kind::Unnameable(reason),
                     text,
@@ -1507,6 +1551,66 @@ mod tests {
     }
 
     #[test]
+    fn atomic_types_hold_their_value_type() {
+        let ty = read("const _Atomic(int *) *");
+        let CppType::Pointer { pointee, .. } = &ty else {
+            panic!("a pointer");
+        };
+        assert_eq!(
+            **pointee,
+            CppType::Extension {
+                cv: Cv {
+                    is_const: true,
+                    ..Cv::default()
+                },
+                kind: Extension::Atomic,
+                of: Box::new(CppType::builtin(Builtin::Int).pointer()),
+            }
+        );
+        assert_eq!(
+            ty.try_render(GeneratedStyle::generated(NamePosition::Type))
+                .as_deref(),
+            Ok("const _Atomic(int*)*")
+        );
+    }
+
+    /// An address space qualifies a level as `const` does; nullability names
+    /// the same type as none.
+    #[test]
+    fn address_spaces_are_qualifiers_and_nullability_is_passed_over() {
+        let ty = read("__attribute__((address_space(1))) int *const __restrict __attribute__((address_space(3))) *");
+        let space = |space| Cv {
+            address_space: Some(space),
+            ..Cv::default()
+        };
+        assert_eq!(
+            ty,
+            CppType::builtin(Builtin::Int)
+                .qualified(space(1))
+                .pointer()
+                .qualified(Cv {
+                    is_const: true,
+                    is_restrict: true,
+                    ..space(3)
+                })
+                .pointer()
+        );
+        assert_eq!(
+            ty.try_render(GeneratedStyle::generated(NamePosition::Type))
+                .as_deref(),
+            Ok("__attribute__((address_space(1))) int* const __restrict __attribute__((address_space(3)))*")
+        );
+        for (nullable, plain) in [
+            ("int *const  _Nullable *", "int *const *"),
+            ("IP  _Nullable const *", "const IP *"),
+            ("void (S::* _Nullable *)()", "void (S::**)()"),
+            ("int * _Nullable_result *", "int **"),
+        ] {
+            assert_eq!(read(nullable), read(plain), "{nullable}");
+        }
+    }
+
+    #[test]
     fn what_is_not_read_says_why() {
         for (text, reason) in [
             ("void (*)() noexcept(x)", "a computed noexcept"),
@@ -1588,11 +1692,11 @@ mod tests {
             // `globally_qualified` spaces every token of a conversion
             // function's target.
             ("unsigned int * const", "differs unsigned int *const"),
-            // Nullability, which the model has no place for.
-            ("int (*)(void * _Nullable)", "unparsed , at byte 15"),
+            // Nullability, which names the same type and is not kept.
+            ("int (*)(void * _Nullable)", "differs int (*)(void *)"),
             (
                 "void * _Nullable (*)(void * _Nullable)",
-                "unparsed text after the type at byte 7",
+                "differs void *(*)(void *)",
             ),
             // A computed exception specification.
             (

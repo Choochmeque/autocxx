@@ -74,6 +74,8 @@ pub enum CppType {
 pub enum Extension {
     /// `_Complex float`, of a fundamental type.
     Complex,
+    /// `_Atomic(int)`.
+    Atomic,
 }
 
 /// A fundamental type.
@@ -865,6 +867,7 @@ impl CppType {
             is_const: own.is_const || cv.is_const,
             is_volatile: own.is_volatile || cv.is_volatile,
             is_restrict: own.is_restrict || cv.is_restrict,
+            address_space: cv.address_space.or(own.address_space),
         };
         match self {
             Self::Builtin { cv: own, builtin } => Self::Builtin {
@@ -1073,6 +1076,7 @@ impl CppType {
                 let of = of.declare("", style.nested());
                 let base = match kind {
                     Extension::Complex => format!("_Complex {of}"),
+                    Extension::Atomic => format!("_Atomic({of})"),
                 };
                 with_base(&prefixed(*cv, &base), declarator, style)
             }
@@ -1127,7 +1131,7 @@ fn prefixed(cv: Cv, base: &str) -> String {
 /// The qualifiers' words. Before a type both layouts write `const`
 /// first; after a pointer the compact layout writes `volatile` first, as
 /// generated C++ has always placed the qualifiers bindgen's markers nest.
-/// `__restrict` comes last, as clang writes it.
+/// `__restrict` and an address space come last, as clang writes them.
 fn cv_words(cv: Cv, layout: Layout) -> String {
     let words: &[&str] = match (cv.is_const, cv.is_volatile, layout) {
         (false, false, _) => &[],
@@ -1136,8 +1140,14 @@ fn cv_words(cv: Cv, layout: Layout) -> String {
         (true, true, Layout::Clang) => &["const", "volatile"],
         (true, true, Layout::Compact) => &["volatile", "const"],
     };
-    let restrict: &[&str] = if cv.is_restrict { &["__restrict"] } else { &[] };
-    [words, restrict].concat().join(" ")
+    let mut words: Vec<String> = words.iter().map(ToString::to_string).collect();
+    if cv.is_restrict {
+        words.push("__restrict".into());
+    }
+    if let Some(space) = cv.address_space {
+        words.push(format!("__attribute__((address_space({space})))"));
+    }
+    words.join(" ")
 }
 
 /// A named or fundamental type, `base`, before `declarator`.
@@ -1241,21 +1251,25 @@ mod tests {
         is_const: true,
         is_volatile: false,
         is_restrict: false,
+        address_space: None,
     };
     const VOLATILE: Cv = Cv {
         is_const: false,
         is_volatile: true,
         is_restrict: false,
+        address_space: None,
     };
     const CONST_VOLATILE: Cv = Cv {
         is_const: true,
         is_volatile: true,
         is_restrict: false,
+        address_space: None,
     };
     const RESTRICT: Cv = Cv {
         is_const: false,
         is_volatile: false,
         is_restrict: true,
+        address_space: None,
     };
 
     fn name(text: &str) -> CppName {

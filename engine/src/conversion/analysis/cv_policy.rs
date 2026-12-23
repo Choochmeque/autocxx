@@ -122,6 +122,7 @@ impl CvShape {
                 is_const,
                 is_volatile,
                 is_restrict: false,
+                address_space: None,
             },
             object,
         }
@@ -220,6 +221,7 @@ pub const fn decide(position: CvPosition, shape: CvShape) -> Decision {
         is_const,
         is_volatile,
         is_restrict: _,
+        address_space: _,
     } = shape.cv;
     if !is_const && !is_volatile {
         return Bind(F::Plain);

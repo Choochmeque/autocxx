@@ -924,3 +924,15 @@ clang	_Complex float *const
 clang	W<_Complex double>
 clang	void (*)(_Complex double *, _Complex long double, _Complex float)
 clang	void (*)(_Complex unsigned char *, _Complex long long *, _Complex int)
+clang	_Atomic(int) *
+clang	const _Atomic(int *) *
+clang	W<_Atomic(int)>
+clang	void (*)(_Atomic(int) *)
+clang	void (*)(int *, const _Atomic(int) *, _Atomic(int *))
+clang	void (*)(_Atomic(S *) *, volatile _Atomic(long) *, _Atomic(_Atomic(int) *) *)
+clang	void (*)(__attribute__((address_space(1))) int *)
+clang	__attribute__((address_space(1))) int *const __restrict __attribute__((address_space(3))) *
+clang	void (*)(const __attribute__((address_space(1))) int *, __attribute__((address_space(2))) int *__attribute__((address_space(3))) *)
+clang	void (*)(__attribute__((address_space(1))) S *, __attribute__((address_space(2))) S &)
+clang	void (*)(int *const volatile __attribute__((address_space(1))) *)
+clang	__attribute__((address_space(1))) IP
