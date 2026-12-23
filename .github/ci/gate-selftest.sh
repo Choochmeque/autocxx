@@ -278,7 +278,7 @@ real_gate() {
         --exclude red-alarm --plan plan "${@:3}" > "$work/out" 2>&1
 }
 real_plan --event push
-check "the real plan names 22 required legs" "$(printf '%s' "$plan_outputs" | jq '.["required-legs"] | fromjson | length')" 22
+check "the real plan names 29 required legs" "$(printf '%s' "$plan_outputs" | jq '.["required-legs"] | fromjson | length')" 29
 real_gate "$plan_needs"
 check "the real ci.yml passes with the real plan for a push" "$?" 0
 grep -v -F '"Test Rust stable (3/4)"' "$work/jobs.real-plan" > "$work/jobs.real-drop"

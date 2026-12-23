@@ -20,5 +20,12 @@
   { "group": "windows", "name": "Windows (gnu)", "rust": "nightly-x86_64-pc-windows-gnu", "os": "windows", "shard": 3, "shards": 3 },
   { "group": "windows", "name": "Windows (msvc)", "rust": "nightly-x86_64-pc-windows-msvc", "os": "windows", "flags": "/EHsc", "shard": 1, "shards": 3 },
   { "group": "windows", "name": "Windows (msvc)", "rust": "nightly-x86_64-pc-windows-msvc", "os": "windows", "flags": "/EHsc", "shard": 2, "shards": 3 },
-  { "group": "windows", "name": "Windows (msvc)", "rust": "nightly-x86_64-pc-windows-msvc", "os": "windows", "flags": "/EHsc", "shard": 3, "shards": 3 }
+  { "group": "windows", "name": "Windows (msvc)", "rust": "nightly-x86_64-pc-windows-msvc", "os": "windows", "flags": "/EHsc", "shard": 3, "shards": 3 },
+  { "group": "stable", "name": "Linux arm64", "rust": "stable", "runner": "ubuntu-26.04-arm", "shard": 1, "shards": 4 },
+  { "group": "stable", "name": "Linux arm64", "rust": "stable", "runner": "ubuntu-26.04-arm", "shard": 2, "shards": 4 },
+  { "group": "stable", "name": "Linux arm64", "rust": "stable", "runner": "ubuntu-26.04-arm", "shard": 3, "shards": 4 },
+  { "group": "stable", "name": "Linux arm64", "rust": "stable", "runner": "ubuntu-26.04-arm", "shard": 4, "shards": 4 },
+  { "group": "windows", "name": "Windows arm64 (msvc)", "rust": "stable-aarch64-pc-windows-msvc", "os": "windows", "runner": "windows-11-arm", "flags": "/EHsc", "shard": 1, "shards": 3 },
+  { "group": "windows", "name": "Windows arm64 (msvc)", "rust": "stable-aarch64-pc-windows-msvc", "os": "windows", "runner": "windows-11-arm", "flags": "/EHsc", "shard": 2, "shards": 3 },
+  { "group": "windows", "name": "Windows arm64 (msvc)", "rust": "stable-aarch64-pc-windows-msvc", "os": "windows", "runner": "windows-11-arm", "flags": "/EHsc", "shard": 3, "shards": 3 }
 ]

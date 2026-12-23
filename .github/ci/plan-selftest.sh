@@ -188,7 +188,7 @@ expect "ci:quick" "" ""
 plan_pr ci:quick ci:stable
 status=$?
 expect "ci:quick with ci:stable" stable "msrv-fixtures"
-check "ci:stable: four legs" "$(out test-legs)" 4
+check "ci:stable: eight legs" "$(out test-legs)" 8
 check "ci:stable: says what the labels chose" \
     "$(grep -c -F -x 'Runs what the labels choose: ["ci:quick","ci:stable"].' "$work/say")" 1
 
@@ -200,7 +200,7 @@ for group in $leg_groups; do
         *) expect "ci:$group" "$group" "" ;;
     esac
 done
-check "ci:windows: six legs" "$(out test-legs)" 6
+check "ci:windows: nine legs" "$(out test-legs)" 9
 for pair in libclang:test-libclang examples:examples sanitizer:sanitizer thread-sanitizer:thread-sanitizer; do
     plan_pr "ci:${pair%%:*}"
     status=$?
@@ -213,7 +213,7 @@ expect "ci:forced-wrappers" "" "force-wrapper-generation force-wrapper-generatio
 plan_pr ci:nightly bug ci:windows ci:sanitizer ci:examples ci:nightly
 status=$?
 expect "a union" "nightly windows" "examples sanitizer"
-check "a union: ten legs" "$(out test-legs)" 10
+check "a union: thirteen legs" "$(out test-legs)" 13
 plan_pr ci:sanitizer ci:thread-sanitizer
 status=$?
 expect "both sanitizers" "" "sanitizer thread-sanitizer"
@@ -251,9 +251,10 @@ jq -c '.[0].group = "solaris"' "$matrix" > "$work/odd-matrix.json"
 jq -c 'del(.[0].rust)' "$matrix" > "$work/norust-matrix.json"
 # Values jq and the workflow's expressions would name differently.
 jq -c '.[0].name = ""' "$matrix" > "$work/noname-matrix.json"
+jq -c '.[0].runner = ""' "$matrix" > "$work/norunner-matrix.json"
 jq -c '.[0].shards = 0' "$matrix" > "$work/zeroshards-matrix.json"
 jq -c 'del(.[0].shard)' "$matrix" > "$work/halfshard-matrix.json"
-for m in missing empty odd norust noname zeroshards halfshard; do
+for m in missing empty odd norust noname norunner zeroshards halfshard; do
     MATRIX="$work/$m-matrix.json" plan push
     check "a $m matrix fails" "$?" 1
     check "a $m matrix writes no outputs" "$(grep -c . "$work/out")" 0
@@ -261,14 +262,14 @@ done
 
 # The real files.
 check "test-matrix.json parses" "$(jq -e 'type == "array"' "$matrix" > /dev/null 2>&1 && echo yes)" yes
-check "test-matrix.json has 22 legs" "$(jq length "$matrix")" 22
+check "test-matrix.json has 29 legs" "$(jq length "$matrix")" 29
 check "test-matrix.json uses exactly the label groups" \
     "$(jq -r '[.[].group] | unique | join(" ")' "$matrix")" \
     "$(printf '%s' "$leg_groups" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')"
 check "test-matrix.json uses only the keys ci.yml knows" \
-    "$(jq -r '[.[] | keys[]] | unique - ["group", "rust", "name", "os", "flags", "coverage", "coverage-flag", "shard", "shards"] | length' "$matrix")" 0
+    "$(jq -r '[.[] | keys[]] | unique - ["group", "rust", "name", "os", "runner", "flags", "coverage", "coverage-flag", "shard", "shards"] | length' "$matrix")" 0
 plan push
-check "every leg has its own check name" "$(out required-legs | jq '(unique | length) == length and length == 22')" true
+check "every leg has its own check name" "$(out required-legs | jq '(unique | length) == length and length == 29')" true
 
 # block ID: the lines of job ID in ci.yml.
 block() {
@@ -298,6 +299,8 @@ check "ci.yml: the test job takes the plan's legs" \
 # plan.sh spells the legs' check names the same way.
 check "ci.yml: the test job's name is the one plan.sh spells" \
     "$(block test | grep -c -x -F "    name: Test \${{matrix.name || format('Rust {0}', matrix.rust)}}\${{matrix.shards && format(' ({0}/{1})', matrix.shard, matrix.shards) || ''}}")" 1
+check "ci.yml: the test job runs a leg on its runner" \
+    "$(block test | grep -c -x -F "    runs-on: \${{ matrix.runner || format('{0}-latest', matrix.os || 'ubuntu') }}")" 1
 check "ci.yml: no expression reads a leg's group" "$(grep -c 'matrix\.group\|matrix\[.group.\]' "$real")" 0
 check "ci.yml: the gate takes the plan" "$(block ci-passed | grep -c -e '--plan plan')" 1
 check "ci.yml: the gate needs the plan" "$(block ci-passed | grep -c -x '      - plan')" 1

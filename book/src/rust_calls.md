@@ -1090,8 +1090,9 @@ and each calls its own declaration.
 
 Rust hands C++ the pointer through a `void*`, which compiles only where a
 function pointer and a data pointer are the same size, and is checked to.
-That holds on the targets autocxx is tested on: Linux on x86-64, macOS on
-AArch64 and Windows on x86-64 with MSVC and with the GNU toolchain. Builds
+That holds on the targets autocxx is tested on: Linux on x86-64 and AArch64,
+macOS on AArch64, Windows on x86-64 with MSVC and with the GNU toolchain and
+Windows on AArch64 with MSVC. Builds
 with pointer authentication (`arm64e`) or control-flow integrity
 instrumentation are not tested.
 
