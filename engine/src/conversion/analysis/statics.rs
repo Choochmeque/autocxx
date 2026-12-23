@@ -25,6 +25,7 @@ use crate::{
         codegen_cpp::type_to_cpp::CppNameMap,
         convert_error::ErrorContext,
         error_reporter::convert_item_apis,
+        instantiation_index::{InstIndex, SpelledHolder},
         name_index::{Entry, Kind, NameIndex, Phase},
         parse::{FunctionSignatures, ParamSignature, Passing},
         type_helpers::{find_in_paths, strip_const_markers},
@@ -39,7 +40,7 @@ use crate::{
 use super::{
     fun::function_wrapper::{CppFunctionBody, CppFunctionKind, CppVariable},
     pod::{PodAnalysis, PodPhase},
-    type_converter::TypeConverter,
+    type_converter::{instantiations_of, TypeConverter},
 };
 use crate::vendored_bindgen::callbacks::{CppLinkage, MethodKind as CppMethodKind};
 
@@ -83,24 +84,7 @@ pub fn expose_statics(
     // Every concrete type autocxx already has, so that two variables of one
     // type share a holder, and so do a holder of ours and one the type
     // converter goes on to want for the same C++ type.
-    let mut existing: HashMap<String, Option<QualifiedName>> = apis
-        .iter()
-        .filter_map(|api| match api {
-            // `None` for one whose surface is not ours: it is the same C++
-            // type, so a second holder for it would be a second typedef of one
-            // thing, and it has no `get` for a getter to hand over.
-            Api::ConcreteType {
-                cpp_definition,
-                holder_surface,
-                ..
-            } => Some((
-                cpp_definition.clone(),
-                matches!(holder_surface, Some(HolderSurface::ConstRef { .. }))
-                    .then(|| api.name().clone()),
-            )),
-            _ => None,
-        })
-        .collect();
+    let mut instantiations = instantiations_of(&apis);
     names.forget_items();
     names.note_items(apis.iter(), Phase::Statics);
     let holdable = holdable_static_types(&apis);
@@ -118,7 +102,7 @@ pub fn expose_statics(
     let mut holders = Holders {
         name_map: &name_map,
         holdable: &holdable,
-        holders: &mut existing,
+        instantiations: &mut instantiations,
         names,
         new_holders: &mut new_holders,
     };
@@ -287,7 +271,7 @@ fn holdable_static_types(apis: &ApiVec<PodPhase>) -> HashSet<QualifiedName> {
 struct Holders<'a> {
     name_map: &'a CppNameMap,
     holdable: &'a HashSet<QualifiedName>,
-    holders: &'a mut HashMap<String, Option<QualifiedName>>,
+    instantiations: &'a mut InstIndex,
     names: &'a mut NameIndex,
     new_holders: &'a mut ApiVec<PodPhase>,
 }
@@ -311,7 +295,7 @@ impl Holders<'_> {
         holder_for(
             cpp_ty,
             self.name_map,
-            self.holders,
+            self.instantiations,
             self.names,
             self.new_holders,
         )
@@ -662,7 +646,7 @@ fn member_refusal<P: crate::conversion::api::AnalysisPhase>(
 fn holder_for(
     cpp_ty: &QualifiedName,
     name_map: &CppNameMap,
-    holders: &mut HashMap<String, Option<QualifiedName>>,
+    instantiations: &mut InstIndex,
     names: &mut NameIndex,
     new_holders: &mut ApiVec<PodPhase>,
 ) -> Result<QualifiedName, ConvertErrorFromCpp> {
@@ -675,11 +659,16 @@ fn holder_for(
     // concrete type for the same C++ specialization made by the type converter
     // - which a header can ask for by writing the specialization out - carries
     // no accessors, and handing that one back would produce a getter whose
-    // result has no `get`.
-    if let Some(existing) = holders.get(&cpp_definition) {
-        return existing
-            .clone()
-            .ok_or_else(|| ConvertErrorFromCpp::StaticDataHolderAlreadyTaken(cpp_ty.clone()));
+    // result has no `get`. Nor can a second holder be made for it: that would
+    // be a second typedef of one C++ type.
+    match instantiations.holder_for_spelling(&cpp_definition) {
+        SpelledHolder::ConstRef(existing) => return Ok(existing.clone()),
+        SpelledHolder::Other => {
+            return Err(ConvertErrorFromCpp::StaticDataHolderAlreadyTaken(
+                cpp_ty.clone(),
+            ))
+        }
+        SpelledHolder::Unmade => {}
     }
     let stem = generated_names::concrete_type(&cpp_definition);
     let name = names.allocate_item(
@@ -687,7 +676,7 @@ fn holder_for(
         &stem,
         Entry::generated(Kind::Holder, Phase::Statics),
     );
-    holders.insert(cpp_definition.clone(), Some(name.clone()));
+    instantiations.bind_const_ref_holder(cpp_definition.as_str(), &name);
     new_holders.push(Api::ConcreteType {
         name: ApiName::new_from_qualified_name(name.clone()),
         rs_definition: Some(Box::new(rs_definition)),

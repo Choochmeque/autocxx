@@ -15,7 +15,7 @@ use indexmap::map::IndexMap;
 use syn::{Type, TypePath};
 
 use super::{
-    api::{AnalysisPhase, Api, CanonicalTemplate, ConcreteProvenance},
+    api::{AnalysisPhase, Api, CanonicalTemplate, ConcreteProvenance, HolderSurface},
     apivec::ApiVec,
     parse::InstantiationIdentity,
 };
@@ -35,6 +35,21 @@ struct InstRow {
     canonical: Option<CanonicalTemplate>,
     /// An argument nothing in this header defines, which it holds by value.
     incomplete_argument: Option<QualifiedName>,
+    /// Whether it is the holder of a `const` reference a variable's getter
+    /// returns.
+    const_ref_holder: bool,
+}
+
+/// What concrete type a spelling names, for the holders of variables'
+/// getters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpelledHolder<'a> {
+    /// None yet.
+    Unmade,
+    /// The holder of a `const` reference.
+    ConstRef(&'a QualifiedName),
+    /// One which is not such a holder.
+    Other,
 }
 
 /// Where an [`InstIndex`] stood, to go back to with [`InstIndex::rollback`].
@@ -71,6 +86,7 @@ impl InstIndex {
             let Api::ConcreteType {
                 rs_definition,
                 cpp_definition,
+                holder_surface,
                 incomplete_argument,
                 provenance,
                 ..
@@ -80,6 +96,7 @@ impl InstIndex {
             };
             index.bind_spelling(cpp_definition.as_str(), api.name());
             let row = index.row_for(api.name());
+            row.const_ref_holder = matches!(holder_surface, Some(HolderSurface::ConstRef { .. }));
             if let Some(argument) = incomplete_argument {
                 row.incomplete_argument = Some(argument.clone());
             }
@@ -108,6 +125,13 @@ impl InstIndex {
     pub fn bind_spelling(&mut self, spelling: impl Into<String>, made: &QualifiedName) {
         self.row_for(made);
         self.by_spelling.insert(spelling.into(), made.clone());
+    }
+
+    /// Files `spelling` as a C++ name of `made`, the holder of a `const`
+    /// reference.
+    pub fn bind_const_ref_holder(&mut self, spelling: impl Into<String>, made: &QualifiedName) {
+        self.bind_spelling(spelling, made);
+        self.row_for(made).const_ref_holder = true;
     }
 
     /// Files `made` as the `std::pair` of `identity`, unless one is already.
@@ -146,6 +170,18 @@ impl InstIndex {
     #[must_use]
     pub fn made_for_spelling(&self, spelling: &str) -> Option<&QualifiedName> {
         self.by_spelling.get(spelling)
+    }
+
+    /// What concrete type `spelling` names, as a variable's getter sees it.
+    #[must_use]
+    pub fn holder_for_spelling(&self, spelling: &str) -> SpelledHolder<'_> {
+        match self.by_spelling.get(spelling) {
+            None => SpelledHolder::Unmade,
+            Some(made) if self.rows.get(made).is_some_and(|row| row.const_ref_holder) => {
+                SpelledHolder::ConstRef(made)
+            }
+            Some(_) => SpelledHolder::Other,
+        }
     }
 
     /// The concrete type of each spelling, in the order the spellings were
@@ -229,8 +265,11 @@ impl InstIndex {
 
 #[cfg(test)]
 mod tests {
-    use super::InstIndex;
-    use crate::conversion::api::{CanonicalTemplate, MapContainer};
+    use super::{InstIndex, SpelledHolder};
+    use crate::conversion::api::{
+        Api, ApiName, CanonicalTemplate, ConcreteProvenance, HolderSurface, MapContainer, NullPhase,
+    };
+    use crate::conversion::apivec::ApiVec;
     use crate::conversion::parse::{identity_of, IdentityFacts, WrittenIdentities};
     use crate::types::QualifiedName;
     use syn::{parse_quote, Type};
@@ -284,6 +323,54 @@ mod tests {
         assert_eq!(index.canonical(&other), None);
         assert_eq!(index.incomplete_argument(&other), Some(&name("Incomplete")));
         assert_eq!(index.written_definition(&map), None);
+    }
+
+    fn concrete(
+        made: &str,
+        cpp_definition: &str,
+        holder_surface: Option<HolderSurface>,
+    ) -> Api<NullPhase> {
+        Api::ConcreteType {
+            name: ApiName::new_from_qualified_name(name(made)),
+            rs_definition: None,
+            cpp_definition: cpp_definition.into(),
+            function_value: None,
+            holder_surface,
+            constructor_and_allocator_deps: Vec::new(),
+            incomplete_argument: None,
+            provenance: ConcreteProvenance::Written,
+            std_container: None,
+        }
+    }
+
+    #[test]
+    fn a_spelling_names_a_const_ref_holder_only_where_one_was_made() {
+        let item: Type = parse_quote! { root::Item };
+        let mut apis: ApiVec<NullPhase> = ApiVec::new();
+        apis.push(concrete(
+            "Held",
+            "std::reference_wrapper<const Item>",
+            Some(HolderSurface::ConstRef {
+                payload: Box::new(item.into()),
+                deps: std::iter::once(name("Item")).collect(),
+            }),
+        ));
+        apis.push(concrete("Other", "Other<int>", None));
+        let mut index = InstIndex::of_apis(&apis, |_, _| CanonicalTemplate::Other("unused".into()));
+        assert_eq!(
+            index.holder_for_spelling("std::reference_wrapper<const Item>"),
+            SpelledHolder::ConstRef(&name("Held"))
+        );
+        assert_eq!(
+            index.holder_for_spelling("Other<int>"),
+            SpelledHolder::Other
+        );
+        assert_eq!(index.holder_for_spelling("New<int>"), SpelledHolder::Unmade);
+        index.bind_const_ref_holder("New<int>", &name("New"));
+        assert_eq!(
+            index.holder_for_spelling("New<int>"),
+            SpelledHolder::ConstRef(&name("New"))
+        );
     }
 
     #[test]
