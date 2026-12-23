@@ -1259,17 +1259,18 @@ fn engine_record(v: &Value, cx: &Context, e: &mut Entity) {
 /// comparison form.
 #[must_use]
 pub fn engine_underlying(text: &str) -> String {
-    let inner = text
-        .trim_start_matches("Integer(")
-        .trim_start_matches("Character(Char(")
-        .trim_end_matches(')');
-    if text.starts_with("Character(Char(") {
-        return "char".into();
-    }
-    match inner {
+    match text {
         "Bool" => "bool".into(),
-        "Character(WChar" | "Character(WChar)" => "wchar".into(),
-        other => other.to_lowercase(),
+        t if t.starts_with("Character(Char(") => "char".into(),
+        "Character(WChar)" => "wchar".into(),
+        "Character(Char8)" => "char8".into(),
+        "Character(Char16)" => "char16".into(),
+        "Character(Char32)" => "char32".into(),
+        t => t
+            .strip_prefix("Integer(")
+            .and_then(|i| i.strip_suffix(')'))
+            .unwrap_or(t)
+            .to_lowercase(),
     }
 }
 
@@ -1292,6 +1293,19 @@ pub fn engine_enumerator_value(text: &str) -> String {
         .map_or_else(|_| trimmed.to_string(), |n| n.to_string())
 }
 
+/// A name as C++ writes it where bindgen added `_` to a Rust keyword.
+fn unescaped(name: &str) -> &str {
+    const KEYWORDS: &[&str] = &[
+        "as", "async", "await", "box", "break", "const", "continue", "crate", "dyn", "else",
+        "enum", "extern", "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match",
+        "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super",
+        "trait", "true", "try", "type", "union", "unsafe", "use", "where", "while", "yield",
+    ];
+    name.strip_suffix('_')
+        .filter(|stem| KEYWORDS.contains(stem))
+        .unwrap_or(name)
+}
+
 fn engine_enum(v: &Value, e: &mut Entity) {
     let facts = &mut e.facts;
     facts.insert("kind".into(), "enum".into());
@@ -1307,7 +1321,7 @@ fn engine_enum(v: &Value, e: &mut Entity) {
         .map(|en| {
             format!(
                 "{}={}",
-                text(en, "name").unwrap_or_default(),
+                unescaped(&text(en, "name").unwrap_or_default()),
                 text(en, "value").map_or_else(|| "?".into(), |t| engine_enumerator_value(&t))
             )
         })
@@ -1452,6 +1466,10 @@ mod tests {
         assert_eq!(engine_underlying("Integer(U32)"), "u32");
         assert_eq!(engine_underlying("Bool"), "bool");
         assert_eq!(engine_underlying("Character(Char(I8))"), "char");
+        assert_eq!(engine_underlying("Character(Char16)"), "char16");
+        assert_eq!(engine_underlying("Character(WChar)"), "wchar");
+        assert_eq!(super::unescaped("type_"), "type");
+        assert_eq!(super::unescaped("kind_"), "kind_");
         assert_eq!(engine_enumerator_value("- 1"), "-1");
         assert_eq!(engine_enumerator_value("4294967295u32"), "4294967295");
         assert_eq!(engine_enumerator_value("7"), "7");
