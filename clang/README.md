@@ -128,13 +128,18 @@ Verdicts:
 | `differs` | Both sides report it with different values |
 | `engine_only`, `clang_only` | One side reports it |
 | `absent_by_design` | One side cannot have this fact. Not a failure |
-| `engine_refused` | The engine declined to bind the declaration |
-| `not_selected` | The extractor reported a declaration nothing asked for |
+| `engine_refused` | The engine declined to bind the declaration or a `block!` directive keeps it out |
+| `not_selected` | One side reported a declaration that nothing selected |
 
 ## Known problems
 
-- The extractor crashes on two fixtures that select about 1,900 names and
-  returns an invalid graph on one.
+- The extractor crashes on a function template whose return type is a deduced
+  `auto`. Two fixtures that select about 1,900 names hit this.
+- On one fixture the extractor stops with a fatal error after completing
+  standard-library specializations that have no definition. The client reports
+  that answer as an invalid graph instead of as the fatal error.
+- A selected name that contains `<`, such as `std::operator<`, is taken for an
+  instantiation request.
 - A header included by an absolute path outside the include directories is
   not captured.
 - The comparer does not yet translate names selected by `subclass!` and
