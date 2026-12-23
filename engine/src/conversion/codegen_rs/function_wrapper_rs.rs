@@ -12,9 +12,12 @@ use syn::{Expr, Ident, Path, Type};
 use autocxx_parser::CallbackScope;
 
 use crate::{
-    conversion::analysis::fun::function_wrapper::{
-        BridgePointer, ContextGlue, PointerRustConversion, TypeConversionPolicy,
-        WholeRustConversion,
+    conversion::{
+        analysis::fun::function_wrapper::{
+            BridgePointer, ContextGlue, PointerRustConversion, TypeConversionPolicy,
+            WholeRustConversion,
+        },
+        name_index::LocalNames,
     },
     types::make_ident,
 };
@@ -56,19 +59,11 @@ pub(super) struct WrapperLocals {
 
 impl WrapperLocals {
     pub(super) fn new(parameters: &[String]) -> Self {
-        let free = |stem: &str| {
-            (0..)
-                .map(|n| match n {
-                    0 => stem.to_string(),
-                    n => format!("{stem}{n}"),
-                })
-                .find(|name| !parameters.contains(name))
-                .expect("some name is free")
-        };
+        let mut locals = LocalNames::past(parameters.iter().cloned());
         Self {
             counter: 0,
-            callback_parts: make_ident(free("autocxx_callback_parts")).into(),
-            callback_result: make_ident(free("autocxx_callback_result")).into(),
+            callback_parts: make_ident(locals.allocate("autocxx_callback_parts")).into(),
+            callback_result: make_ident(locals.allocate("autocxx_callback_result")).into(),
         }
     }
 }

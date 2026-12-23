@@ -35,6 +35,7 @@ use syn::{
 };
 
 use super::tidy::is_cxx_bridge;
+use crate::conversion::{generated_names, name_index::LocalNames};
 
 /// How many imports a module name is followed through: generated imports
 /// chain two or three deep.
@@ -393,13 +394,11 @@ fn rename_in<T: ToTokens>(
     }
     let mut taken = HashSet::new();
     idents_in(node.to_token_stream(), &mut taken);
+    let mut locals = LocalNames::past(capturing.iter().cloned().chain(taken));
     let mut renames = HashMap::new();
     for name in captured.names {
-        let mut fresh = format!("autocxx_{name}");
-        while capturing.contains(&fresh) || taken.contains(&fresh) {
-            fresh.push('_');
-        }
-        taken.insert(fresh.clone());
+        let stem = format!("autocxx_{name}");
+        let fresh = locals.allocate_by(0, |n| generated_names::trailing_underscores(&stem, n));
         renames.insert(name, Ident::new(&fresh, proc_macro2::Span::call_site()));
     }
     visit(&mut Rename(&renames), node);

@@ -19,6 +19,7 @@
 use crate::conversion::refusal::cpp_name_doc;
 use crate::conversion::{CppName, ScopeKind};
 use indexmap::{map::IndexMap as HashMap, IndexSet};
+use std::collections::HashSet;
 
 use crate::types::{make_ident, Namespace, QualifiedName};
 
@@ -551,15 +552,63 @@ impl NameIndex {
 
 /// The first of `stem` (where `first` is 0) and its numbered forms from the
 /// `first`th on which is not `taken`, and whether that is a numbered form.
-/// Every name the conversion numbers is numbered here.
 pub fn first_free(stem: &str, first: usize, taken: impl Fn(&str) -> bool) -> (String, bool) {
-    (first..)
-        .map(|n| match n {
-            0 => (stem.to_string(), false),
-            n => (generated_names::numbered(stem, n), true),
-        })
-        .find(|(candidate, _)| !taken(candidate))
-        .unwrap_or_else(|| (generated_names::numbered(stem, usize::MAX), true))
+    let (name, n) = first_free_by(
+        first,
+        |n| match n {
+            0 => stem.to_string(),
+            n => generated_names::numbered(stem, n),
+        },
+        taken,
+    );
+    (name, n != 0)
+}
+
+/// The first of `candidate(first)`, `candidate(first + 1)` and so on which is
+/// not `taken`, with its place in that sequence. Every name the conversion
+/// numbers, or marks again and again until it is free, is chosen here.
+pub fn first_free_by(
+    first: usize,
+    candidate: impl Fn(usize) -> String,
+    taken: impl Fn(&str) -> bool,
+) -> (String, usize) {
+    (first..=usize::MAX)
+        .map(|n| (candidate(n), n))
+        .find(|(name, _)| !taken(name))
+        .unwrap_or_else(|| (candidate(usize::MAX), usize::MAX))
+}
+
+/// The names of a scope only the code generated for one item has, such as
+/// the locals of one generated function: no other item meets them, and the
+/// index is gone by the time that code is written. Chosen by the same rule.
+#[derive(Default)]
+pub struct LocalNames {
+    taken: HashSet<String>,
+}
+
+impl LocalNames {
+    /// A scope where `taken` are held already.
+    #[must_use]
+    pub fn past(taken: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            taken: taken.into_iter().collect(),
+        }
+    }
+
+    /// Give `stem` or its first numbered form which is free.
+    pub fn allocate(&mut self, stem: &str) -> String {
+        let (name, _) = first_free(stem, 0, |candidate| self.taken.contains(candidate));
+        self.taken.insert(name.clone());
+        name
+    }
+
+    /// Give the first of `candidate(first)`, `candidate(first + 1)` and so on
+    /// which is free.
+    pub fn allocate_by(&mut self, first: usize, candidate: impl Fn(usize) -> String) -> String {
+        let (name, _) = first_free_by(first, candidate, |name| self.taken.contains(name));
+        self.taken.insert(name.clone());
+        name
+    }
 }
 
 /// What kind of item `api` is.
@@ -588,7 +637,10 @@ const fn kind_of<P: AnalysisPhase>(api: &Api<P>) -> Kind {
 
 #[cfg(test)]
 mod tests {
-    use super::{Because, Derivation, Entry, Kind, NameIndex, Origin, Phase, Scope};
+    use super::{
+        first_free_by, Because, Derivation, Entry, Kind, LocalNames, NameIndex, Origin, Phase,
+        Scope,
+    };
     use crate::types::{make_ident, Namespace, QualifiedName};
 
     fn values() -> Scope {
@@ -597,6 +649,28 @@ mod tests {
 
     fn generated() -> Entry {
         Entry::generated(Kind::Note, Phase::Functions)
+    }
+
+    /// A sequence of marked forms is walked from the place asked for.
+    #[test]
+    fn test_first_free_by_starts_at_first() {
+        let marked = |n: usize| format!("f{}", "_".repeat(n));
+        assert_eq!(
+            first_free_by(0, marked, |name| name == "f"),
+            ("f_".into(), 1)
+        );
+        assert_eq!(first_free_by(2, marked, |_| false), ("f__".into(), 2));
+    }
+
+    /// A local scope numbers past what it holds and what it has given.
+    #[test]
+    fn test_local_names_number_past_held_and_given_names() {
+        let mut locals = LocalNames::past(["a".to_string(), "a1".to_string()]);
+        assert_eq!(locals.allocate("a"), "a2");
+        assert_eq!(locals.allocate("a"), "a3");
+        assert_eq!(locals.allocate("b"), "b");
+        let underscored = |n: usize| format!("b{}", "_".repeat(n));
+        assert_eq!(locals.allocate_by(0, underscored), "b_");
     }
 
     #[test]
