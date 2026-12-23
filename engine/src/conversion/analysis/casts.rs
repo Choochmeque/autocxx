@@ -15,6 +15,7 @@ use crate::{
     conversion::{
         api::{Api, ApiName, CastMutability, FunctionFacts, Provenance, TraitSynthesis},
         apivec::ApiVec,
+        class_graph::ClassGraph,
         name_index::{Entry, Kind, NameIndex, Phase},
     },
     types::QualifiedName,
@@ -29,7 +30,7 @@ const SUPPORT_MUTABLE_CASTS: bool = false;
 
 use super::{
     fun::function_wrapper::{CppFunctionBody, CppFunctionKind},
-    pod::{PodAnalysis, PodPhase},
+    pod::PodPhase,
 };
 
 /// Adds the casts from each class to its bases. Two bases may share a final
@@ -37,32 +38,19 @@ use super::{
 pub fn add_casts(apis: ApiVec<PodPhase>, names: &mut NameIndex) -> ApiVec<PodPhase> {
     names.forget_items();
     names.note_items(apis.iter(), Phase::Casts);
+    let graph = ClassGraph::of(&apis);
     let mut results = ApiVec::new();
     for api in apis.into_iter() {
-        if let Api::Struct {
-            ref name,
-            ref analysis,
-            ..
-        } = api
-        {
-            for (base, mutable) in create_casts(analysis) {
-                results.push(create_cast(&name.name, base, mutable, names));
+        if let Api::Struct { ref name, .. } = api {
+            for base in graph.castable_bases(&name.name) {
+                for mutable in cast_types() {
+                    results.push(create_cast(&name.name, base, mutable, names));
+                }
             }
         }
         results.push(api);
     }
     results
-}
-
-fn create_casts(
-    analysis: &PodAnalysis,
-) -> impl Iterator<Item = (&QualifiedName, CastMutability)> + '_ {
-    // Create casts only to base classes which are on the allowlist
-    // because otherwise we won't know for sure whether they're abstract or not.
-    analysis
-        .castable_bases
-        .iter()
-        .flat_map(|base| cast_types().map(move |mutable| (base, mutable)))
 }
 
 /// Iterate through the types of cast we should make.
