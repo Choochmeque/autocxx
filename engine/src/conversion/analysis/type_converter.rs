@@ -549,7 +549,7 @@ impl<'a> TypeConverter<'a> {
             original_name_map: CppNameMap::new_for_analysis(apis)
                 .with_namespace_spellings(parse_callback_results.namespace_spellings()),
             concrete_names,
-            instantiations: InstIndex::of_apis(apis, canonical_template),
+            instantiations: instantiations_of(apis),
             root_items: names
                 .given(&Scope::Items(Namespace::new()))
                 .filter(|(_, entry)| entry.kind != Kind::Note)
@@ -4088,6 +4088,11 @@ fn nested_bindgen_paths(typ: &TypePath) -> Vec<TypePath> {
         }
     }
     collect.0
+}
+
+/// The instantiations among `apis`, with what each says of itself.
+pub(crate) fn instantiations_of<A: AnalysisPhase>(apis: &ApiVec<A>) -> InstIndex {
+    InstIndex::of_apis(apis, canonical_template)
 }
 
 /// The template `typ`, a completed specialization C++ spells
