@@ -84,8 +84,9 @@ pub fn resolve_derive_directives(
             }
         }
     }
-    for (cpp_name, traits) in config.derives() {
-        let (name, target) = match targets.get(cpp_name) {
+    for (spelling, traits) in config.derives() {
+        let cpp_name = spelling.written();
+        let (name, target) = match targets.get(spelling.cpp()) {
             Some((name, Some(target))) => (name, *target),
             Some(_) => {
                 return Err(ConvertErrorFromCpp::DeriveOnTypeWithNoRustDefinition(

@@ -27,6 +27,7 @@ use thiserror::Error;
 
 use crate::borrow_source::BorrowSource;
 use crate::callback_request::CallbackRequest;
+use crate::cpp_names::{without_global_qualifiers, DirectiveSpelling, SpellingKind};
 use crate::derives::DeriveMap;
 use crate::enum_style::{EnumStyle, EnumStyleMap};
 use crate::exception_request::ExceptionRequest;
@@ -101,8 +102,8 @@ impl UnsafePolicy {
 /// An entry in the allowlist.
 #[derive(Hash, Debug)]
 pub enum AllowlistEntry {
-    Item(String),
-    Namespace(String),
+    Item(DirectiveSpelling),
+    Namespace(DirectiveSpelling),
 }
 
 impl AllowlistEntry {
@@ -112,8 +113,8 @@ impl AllowlistEntry {
     /// [`bindgen_spellings`].
     fn to_bindgen_items(&self) -> Box<dyn Iterator<Item = String>> {
         match self {
-            Self::Item(i) => Box::new(bindgen_spellings(i)),
-            Self::Namespace(ns) => Box::new(std::iter::once(format!("{ns}::.*"))),
+            Self::Item(i) => Box::new(bindgen_spellings(i.cpp())),
+            Self::Namespace(ns) => Box::new(std::iter::once(format!("{}::.*", ns.cpp()))),
         }
     }
 }
@@ -184,8 +185,15 @@ pub fn name_matches_directive(cpp_name: &str, directive: &str) -> bool {
 /// Both are compared without the spaces beside punctuation, which a name such
 /// as `operator const ns::Box<int, char> &` may be written with or without.
 fn function_name_matches_directive(cpp_name: &str, directive: &str) -> bool {
-    let (cpp_name, directive) = (compact(cpp_name), compact(directive));
+    let (cpp_name, directive) = (compact(&as_directives_name(cpp_name)), compact(directive));
     cpp_name == directive || cpp_name.ends_with(&format!("::{directive}"))
+}
+
+/// A function name autocxx offers, read by the rule a directive's name is:
+/// the name of a conversion operator to `::Alias` holds a `::` which
+/// qualifies from the global namespace, as `A::operator ::Alias`.
+fn as_directives_name(cpp_name: &str) -> Cow<'_, str> {
+    without_global_qualifiers(cpp_name, SpellingKind::Name).unwrap_or(Cow::Borrowed(cpp_name))
 }
 
 /// A spelling with no space beside punctuation and single spaces between
@@ -222,6 +230,7 @@ fn throws_request_matches(cpp_name: &str, request: &str) -> bool {
     }
     match request.strip_suffix(THROWS_SCOPE_SUFFIX) {
         Some(scope) => {
+            let cpp_name = as_directives_name(cpp_name);
             let scope: Vec<&str> = scope.split("::").collect();
             let name: Vec<&str> = cpp_name.split("::").collect();
             // `windows` over all but the last component, so that something
@@ -267,7 +276,8 @@ impl ThrowsDesignation {
 /// Refuses a `throws!` request with a `*` anywhere but in the two places
 /// [`throws_request_matches`] reads one, or in the name of an operator, such as
 /// a conversion operator to a pointer.
-pub fn check_throws_request(request: &str) -> Result<(), String> {
+pub fn check_throws_request(spelling: &DirectiveSpelling) -> Result<(), String> {
+    let request = spelling.cpp();
     let in_operator_name = !request.ends_with(THROWS_SCOPE_SUFFIX)
         && request
             .find("operator")
@@ -286,10 +296,11 @@ pub fn check_throws_request(request: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "throws!(\"{request}\") has a `*` where throws! does not accept one. A wildcard \
+            "throws!(\"{}\") has a `*` where throws! does not accept one. A wildcard \
              is either \"{THROWS_ALL}\", which designates every function, or a scope \
              followed by a final `{THROWS_SCOPE_SUFFIX}`, as in \"ns::MyClass::*\", which \
-             designates every function in that scope."
+             designates every function in that scope.",
+            spelling.written()
         ))
     }
 }
@@ -318,7 +329,7 @@ pub struct DirectiveList(Vec<DirectiveRequest>);
 
 #[derive(Debug)]
 struct DirectiveRequest {
-    text: String,
+    spelling: DirectiveSpelling,
     /// `Cell` because every consumer holds a shared `&IncludeCppConfig`; the
     /// config is threaded through the whole conversion and never held across
     /// threads.
@@ -335,40 +346,47 @@ impl Hash for DirectiveList {
         // hashed; `test_config_hash_ignores_what_matched` pins that.
         self.0.len().hash(state);
         for request in &self.0 {
-            request.text.hash(state);
+            request.spelling.hash(state);
         }
     }
 }
 
-/// Each name once, where `names` first holds it: a name written twice is one
-/// request.
-fn first_of_each<'a>(names: impl Iterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
+/// Each C++ name once, as the first of `spellings` naming it spells it: a
+/// name written twice, or with and without a leading `::`, is one request.
+fn first_of_each<'a>(
+    spellings: impl Iterator<Item = &'a DirectiveSpelling>,
+) -> impl Iterator<Item = &'a DirectiveSpelling> {
     let mut seen = std::collections::HashSet::new();
-    names.filter(move |name| seen.insert(*name))
+    spellings.filter(move |spelling| seen.insert(spelling.cpp()))
 }
 
 impl DirectiveList {
-    pub(crate) fn push(&mut self, request: String) {
+    pub(crate) fn push(&mut self, request: DirectiveSpelling) {
         self.0.push(DirectiveRequest {
-            text: request,
+            spelling: request,
             matched: Cell::new(false),
         });
     }
 
-    /// Every request, without recording anything: each name once, however
-    /// many requests name it.
+    /// Every request as autocxx matches it, without recording anything.
     ///
     /// For callers which hand the whole list somewhere rather than ask it
     /// about a name - `bindgen`, a reproduction case - since handing a request
     /// on is not evidence that anything answered to it.
     pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.spellings().map(DirectiveSpelling::cpp)
+    }
+
+    /// Every request, as written and as matched, without recording anything:
+    /// each C++ name once, as the first request naming it spells it.
+    pub fn spellings(&self) -> impl Iterator<Item = &DirectiveSpelling> {
         first_of_each(self.as_written())
     }
 
     /// Every request in the order written, repeats included: for a list kept
     /// beside another by position, and for a reproduction case.
-    pub(crate) fn as_written(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(|request| request.text.as_str())
+    pub(crate) fn as_written(&self) -> impl Iterator<Item = &DirectiveSpelling> {
+        self.0.iter().map(|request| &request.spelling)
     }
 
     #[must_use]
@@ -384,7 +402,7 @@ impl DirectiveList {
     fn matches(&self, mut is_match: impl FnMut(&str) -> bool) -> bool {
         let mut matched_any = false;
         for request in &self.0 {
-            if is_match(&request.text) {
+            if is_match(request.spelling.cpp()) {
                 request.matched.set(true);
                 matched_any = true;
             }
@@ -402,7 +420,7 @@ impl DirectiveList {
     fn matching_indices(&self, mut is_match: impl FnMut(&str) -> bool) -> Vec<usize> {
         let mut hits = Vec::new();
         for (index, request) in self.0.iter().enumerate() {
-            if is_match(&request.text) {
+            if is_match(request.spelling.cpp()) {
                 request.matched.set(true);
                 hits.push(index);
             }
@@ -416,12 +434,13 @@ impl DirectiveList {
         }
     }
 
-    /// The requests which nothing matched during this conversion.
+    /// The requests which nothing matched during this conversion, as
+    /// written.
     fn unmatched(&self) -> impl Iterator<Item = &str> {
         self.0
             .iter()
             .filter(|request| !request.matched.get())
-            .map(|request| request.text.as_str())
+            .map(|request| request.spelling.written())
     }
 }
 
@@ -472,7 +491,7 @@ impl Hash for IterableList {
 /// order written. Hashed only when not empty, with the directive's name, so a
 /// block without the directive keeps the hash it had before it existed.
 #[derive(Debug, Default)]
-pub struct OverrideInheritedList(pub(crate) Vec<(String, String)>);
+pub struct OverrideInheritedList(pub(crate) Vec<(DirectiveSpelling, String)>);
 
 impl Hash for OverrideInheritedList {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -516,11 +535,11 @@ impl<P: Hash> Hash for PairedRequests<P> {
 
 impl<P: PartialEq + Clone> PairedRequests<P> {
     /// Record a request, or return the payload of an earlier one naming the
-    /// same function which `payload` contradicts.
-    fn push(&mut self, name: String, payload: P) -> Result<(), P> {
+    /// same C++ name which `payload` contradicts.
+    fn push(&mut self, name: DirectiveSpelling, payload: P) -> Result<(), P> {
         if let Some(previous) = self
             .iter()
-            .find(|(earlier, _)| *earlier == name)
+            .find(|(earlier, _)| earlier.cpp() == name.cpp())
             .map(|(_, earlier)| earlier.clone())
         {
             if previous != payload {
@@ -535,7 +554,7 @@ impl<P: PartialEq + Clone> PairedRequests<P> {
 
 impl<P> PairedRequests<P> {
     /// Every request in the order written, repeats included.
-    fn iter(&self) -> impl Iterator<Item = (&str, &P)> {
+    fn iter(&self) -> impl Iterator<Item = (&DirectiveSpelling, &P)> {
         self.names.as_written().zip(self.payloads.iter())
     }
 
@@ -582,7 +601,7 @@ impl BorrowSourceList {
     /// been read, and is settled by [`Self::borrow_source`] instead.
     pub(crate) fn push(
         &mut self,
-        function: String,
+        function: DirectiveSpelling,
         source: BorrowSource,
     ) -> Result<(), BorrowSource> {
         self.0.push(function, source)
@@ -623,7 +642,9 @@ impl BorrowSourceList {
     /// see [`DirectiveList::iter`].
     #[cfg(feature = "reproduction_case")]
     pub fn iter(&self) -> impl Iterator<Item = (&str, &BorrowSource)> {
-        self.0.iter()
+        self.0
+            .iter()
+            .map(|(function, source)| (function.written(), source))
     }
 }
 
@@ -662,7 +683,7 @@ impl CallbackList {
     /// which it contradicts.
     pub(crate) fn push(
         &mut self,
-        function: String,
+        function: DirectiveSpelling,
         request: CallbackRequest,
     ) -> Result<(), CallbackRequest> {
         self.0.push(function, request)
@@ -690,11 +711,11 @@ impl CallbackList {
         self.0
             .iter()
             .nth(index)
-            .map_or("", |(function, _)| function)
+            .map_or("", |(function, _)| function.written())
     }
 
-    /// Every request, as written.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &CallbackRequest)> {
+    /// Every request, in the order written.
+    pub fn iter(&self) -> impl Iterator<Item = (&DirectiveSpelling, &CallbackRequest)> {
         self.0.iter()
     }
 }
@@ -759,7 +780,7 @@ impl Default for Allowlist {
 
 #[derive(Debug)]
 pub struct Subclass {
-    pub superclass: String,
+    pub superclass: DirectiveSpelling,
     pub subclass: Ident,
     /// Whether the subclass may be shared between threads: `sync` in the
     /// `subclass!` directive or the `#[subclass]` attribute.
@@ -770,11 +791,11 @@ pub struct Subclass {
 /// `UniquePtr`, `<subclass>Cpp_As_<superclass>_UniquePtr`, joined as autocxx
 /// joins it: no `__` where the superclass's name ends in `_`.
 fn peer_unique_ptr_upcast(sc: &Subclass) -> String {
-    let superclass = sc
-        .superclass
+    let superclass = sc.superclass.cpp();
+    let superclass = superclass
         .rsplit("::")
         .next()
-        .unwrap_or(&sc.superclass)
+        .unwrap_or(superclass)
         .trim_start_matches('_');
     let joint = if superclass.ends_with('_') { "" } else { "_" };
     format!("{}Cpp_As_{superclass}{joint}UniquePtr", sc.subclass)
@@ -814,31 +835,86 @@ pub struct ExternCppType {
     pub opaque: bool,
 }
 
-/// Newtype wrapper so we can implement Hash.
-#[derive(Debug, Default)]
-pub struct ExternCppTypeMap(pub HashMap<String, ExternCppType>);
+/// What directives say about C++ types, by each type's name as autocxx
+/// matches it, so that a name written with and without a leading `::` is one
+/// key. Each key keeps the spelling it was first written with, and the map is
+/// hashed as written.
+#[derive(Debug)]
+pub struct SpelledMap<V>(HashMap<String, (DirectiveSpelling, V)>);
 
-impl std::hash::Hash for ExternCppTypeMap {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        for (k, v) in &self.0 {
-            k.hash(state);
-            v.hash(state);
+impl<V> Default for SpelledMap<V> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<V: Hash> Hash for SpelledMap<V> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for (spelling, value) in self.0.values() {
+            spelling.hash(state);
+            value.hash(state);
         }
     }
 }
 
-/// Newtype wrapper so we can implement Hash.
-#[derive(Debug, Default)]
-pub struct ConcretesMap(pub HashMap<String, Ident>);
+impl<V> SpelledMap<V> {
+    /// What is held for the type autocxx matches as `cpp`.
+    #[must_use]
+    pub fn get(&self, cpp: &str) -> Option<&V> {
+        self.0.get(cpp).map(|(_, value)| value)
+    }
 
-impl std::hash::Hash for ConcretesMap {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        for (k, v) in &self.0 {
-            k.hash(state);
-            v.hash(state);
+    /// The spelling and value held for the type autocxx matches as `cpp`.
+    #[must_use]
+    pub fn get_spelled(&self, cpp: &str) -> Option<(&DirectiveSpelling, &V)> {
+        self.0.get(cpp).map(|(spelling, value)| (spelling, value))
+    }
+
+    /// Hold `value` for `spelling`'s type, replacing what was held for it
+    /// but keeping the spelling first written.
+    pub(crate) fn insert(&mut self, spelling: DirectiveSpelling, value: V) {
+        match self.0.get_mut(spelling.cpp()) {
+            Some((_, held)) => *held = value,
+            None => {
+                self.0.insert(spelling.cpp().to_string(), (spelling, value));
+            }
         }
     }
+
+    /// The value held for `spelling`'s type, made by `make` if there is none.
+    pub(crate) fn entry_or_insert_with(
+        &mut self,
+        spelling: DirectiveSpelling,
+        make: impl FnOnce() -> V,
+    ) -> &mut V {
+        &mut self
+            .0
+            .entry(spelling.cpp().to_string())
+            .or_insert_with(|| (spelling, make()))
+            .1
+    }
+
+    /// Every type's spelling and value, in the order first written.
+    pub fn iter(&self) -> impl Iterator<Item = (&DirectiveSpelling, &V)> {
+        self.0.values().map(|(spelling, value)| (spelling, value))
+    }
+
+    /// Every value, in the order first written.
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.0.values().map(|(_, value)| value)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
+
+/// The `extern_cpp_type!` and `extern_cpp_opaque_type!` imports.
+pub type ExternCppTypeMap = SpelledMap<ExternCppType>;
+
+/// The `concrete!` names, by the C++ type each names.
+pub type ConcretesMap = SpelledMap<Ident>;
 
 /// The key an `include_cpp!` block's generated bindings are filed under in a
 /// JSON archive (see [`crate::MultiBindings`]).
@@ -978,22 +1054,19 @@ impl IncludeCppConfig {
 
     /// Items which the user has explicitly asked us to generate;
     /// we should raise an error if we weren't able to do so.
-    pub fn must_generate_list(&self) -> Box<dyn Iterator<Item = String> + '_> {
+    pub fn must_generate_list(&self) -> Box<dyn Iterator<Item = &DirectiveSpelling> + '_> {
         if let Allowlist::Specific(items) = &self.allowlist {
-            Box::new(
-                first_of_each(
-                    items
-                        .iter()
-                        .filter_map(|i| match i {
-                            AllowlistEntry::Item(i) => Some(i.as_str()),
-                            AllowlistEntry::Namespace(_) => None,
-                        })
-                        .chain(self.pod_requests.iter()),
-                )
-                .map(ToString::to_string),
-            )
+            Box::new(first_of_each(
+                items
+                    .iter()
+                    .filter_map(|i| match i {
+                        AllowlistEntry::Item(i) => Some(i),
+                        AllowlistEntry::Namespace(_) => None,
+                    })
+                    .chain(self.pod_requests.spellings()),
+            ))
         } else {
-            Box::new(self.pod_requests.iter().map(ToString::to_string))
+            Box::new(self.pod_requests.spellings())
         }
     }
 
@@ -1023,20 +1096,21 @@ impl IncludeCppConfig {
                     // A `sync` subclass's superclass has the plain traits
                     // as well as the `sync` ones.
                     .chain(self.subclasses.iter().flat_map(|sc| {
+                        let superclass = sc.superclass.cpp();
                         let sync_traits = sc.sync.then(|| {
                             [
-                                format!("{}_sync_methods", sc.superclass),
-                                format!("{}_sync_supers", sc.superclass),
+                                format!("{superclass}_sync_methods"),
+                                format!("{superclass}_sync_supers"),
                             ]
                         });
                         [
                             format!("{}Cpp", sc.subclass),
                             format!("{}Holder", sc.subclass),
                             format!("{}_remove_ownership", sc.subclass),
-                            format!("{}_methods", sc.superclass),
-                            format!("{}_supers", sc.superclass),
+                            format!("{superclass}_methods"),
+                            format!("{superclass}_supers"),
                             peer_unique_ptr_upcast(sc),
-                            sc.superclass.clone(),
+                            superclass.to_string(),
                         ]
                         .into_iter()
                         .chain(sync_traits.into_iter().flatten())
@@ -1064,10 +1138,10 @@ impl IncludeCppConfig {
             .flat_map(|sc| {
                 [
                     Cow::Owned(sc.subclass.to_string()),
-                    Cow::Borrowed(&sc.superclass),
+                    Cow::Borrowed(sc.superclass.cpp()),
                 ]
             })
-            .any(|item| cpp_name == item.as_str())
+            .any(|item| cpp_name == item)
     }
 
     /// Whether this type is on the allowlist specified by the user.
@@ -1100,8 +1174,8 @@ impl IncludeCppConfig {
                 }
                 Allowlist::All => true,
                 Allowlist::Specific(items) => items.iter().any(|entry| match entry {
-                    AllowlistEntry::Item(i) => i == cpp_name,
-                    AllowlistEntry::Namespace(ns) => cpp_name.starts_with(ns),
+                    AllowlistEntry::Item(i) => i.cpp() == cpp_name,
+                    AllowlistEntry::Namespace(ns) => cpp_name.starts_with(ns.cpp()),
                 }),
             }
     }
@@ -1196,10 +1270,10 @@ impl IncludeCppConfig {
         }
         Some(
             hits.into_iter()
-                .map(|index| self.throws_list.0[index].text.as_str())
-                .find(|text| !is_throws_wildcard(text))
-                .map_or(ThrowsDesignation::Wildcard, |text| {
-                    ThrowsDesignation::Named(text.to_string())
+                .map(|index| &self.throws_list.0[index].spelling)
+                .find(|spelling| !is_throws_wildcard(spelling.cpp()))
+                .map_or(ThrowsDesignation::Wildcard, |spelling| {
+                    ThrowsDesignation::Named(spelling.written().to_string())
                 }),
         )
     }
@@ -1222,7 +1296,7 @@ impl IncludeCppConfig {
     pub fn exception_classes(&self) -> impl Iterator<Item = &str> {
         self.exception_requests()
             .filter_map(|request| match request {
-                ExceptionRequest::Named(name) => Some(name),
+                ExceptionRequest::Named(name) => Some(name.cpp()),
                 _ => None,
             })
     }
@@ -1235,7 +1309,7 @@ impl IncludeCppConfig {
     /// `exception!` directive refuses those, so a parsed configuration holds
     /// none.
     pub fn exception_requests(&self) -> impl Iterator<Item = ExceptionRequest<'_>> {
-        self.exception_classes.0.iter().map(|request| {
+        self.exception_classes.0.spellings().map(|request| {
             ExceptionRequest::new(request).expect("exception! refuses what it cannot register")
         })
     }
@@ -1250,18 +1324,18 @@ impl IncludeCppConfig {
     /// The `override_inherited!` requests, as superclass and method name, in
     /// the order written. Deliberately not recorded as matched: the engine
     /// settles each against what C++ name lookup finds in the superclass.
-    pub fn override_inherited_requests(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn override_inherited_requests(&self) -> impl Iterator<Item = (&DirectiveSpelling, &str)> {
         self.override_inherited
             .0
             .iter()
-            .map(|(superclass, method)| (superclass.as_str(), method.as_str()))
+            .map(|(superclass, method)| (superclass, method.as_str()))
     }
 
     /// The C++ types `iterable!` names, in the order written. Deliberately
     /// not recorded as matched: the engine settles each against the range it
     /// resolved to.
-    pub fn iterable_requests(&self) -> impl Iterator<Item = &str> {
-        self.iterables.0.iter()
+    pub fn iterable_requests(&self) -> impl Iterator<Item = &DirectiveSpelling> {
+        self.iterables.0.spellings()
     }
 
     /// Note the directives which name a C++ type autocxx met, whatever it
@@ -1317,14 +1391,14 @@ impl IncludeCppConfig {
     }
 
     /// Each `enum_style!` request with every name bindgen might know it by.
-    pub fn enum_style_spellings(&self) -> impl Iterator<Item = (&str, Vec<String>)> {
+    pub fn enum_style_spellings(&self) -> impl Iterator<Item = (&DirectiveSpelling, Vec<String>)> {
         self.enum_styles
-            .iter()
-            .map(|(name, _)| (name, bindgen_spellings(name).collect()))
+            .spellings()
+            .map(|(name, _)| (name, bindgen_spellings(name.cpp()).collect()))
     }
 
     /// Every `derive!` request, as (C++ type name, traits).
-    pub fn derives(&self) -> impl Iterator<Item = (&str, &[syn::Path])> {
+    pub fn derives(&self) -> impl Iterator<Item = (&DirectiveSpelling, &[syn::Path])> {
         self.derives.iter()
     }
 
@@ -1349,7 +1423,7 @@ impl IncludeCppConfig {
     }
 
     fn is_concrete_type(&self, cpp_name: &str) -> bool {
-        self.concretes.0.values().any(|val| *val == cpp_name)
+        self.concretes.values().any(|val| *val == cpp_name)
     }
 
     /// Get a hash of the contents of this `include_cpp!` block *as it stands*.
@@ -1393,9 +1467,10 @@ impl IncludeCppConfig {
             .any(|id| id == possible_fun)
     }
 
-    pub fn superclasses(&self) -> impl Iterator<Item = &String> {
+    /// Each class a `subclass!` directive names, once, as autocxx matches it.
+    pub fn superclasses(&self) -> impl Iterator<Item = &str> {
         let mut uniquified = HashSet::new();
-        uniquified.extend(self.subclasses.iter().map(|sc| &sc.superclass));
+        uniquified.extend(self.subclasses.iter().map(|sc| sc.superclass.cpp()));
         uniquified.into_iter()
     }
 
@@ -1602,6 +1677,7 @@ impl ToTokens for IncludeCppConfig {
 #[cfg(test)]
 mod parse_tests {
     use crate::config::{BorrowSourceMatch, CallbackMatch, ThrowsDesignation, UnsafePolicy};
+    use crate::cpp_names::DirectiveSpelling;
     use crate::{
         BorrowSource, CallbackRequest, CallbackScope, ConfigHash, EnumStyle, ExceptionRequest,
         IncludeCppConfig,
@@ -1647,7 +1723,10 @@ mod parse_tests {
             iterable!("ns::R")
             iterable!("ns::R")
         };
-        let must: Vec<String> = config.must_generate_list().collect();
+        let must: Vec<&str> = config
+            .must_generate_list()
+            .map(DirectiveSpelling::cpp)
+            .collect();
         assert_eq!(must, ["ns::A", "ns::P"]);
         assert_eq!(config.get_blocklist().collect::<Vec<_>>(), ["ns::B"]);
         assert_eq!(config.iterable_requests().count(), 1);
@@ -2294,7 +2373,9 @@ mod parse_tests {
         assert!(config.is_on_allowlist("ns::Outer::Error"));
         assert!(config.is_on_allowlist("Plain"));
         assert!(!config.is_on_allowlist("Error"));
-        assert!(config.must_generate_list().all(|item| item == "parse"));
+        assert!(config
+            .must_generate_list()
+            .all(|item| item.cpp() == "parse"));
         assert!(config.unmatched_directives().is_empty());
 
         let all: IncludeCppConfig = parse_quote! {
@@ -2339,11 +2420,12 @@ mod parse_tests {
             exception!("int32_t")
         };
         assert_eq!(config.exception_classes().collect::<Vec<_>>(), ["Plain"]);
+        let plain = DirectiveSpelling::new("Plain".to_string()).expect("a name");
         assert_eq!(
             config.exception_requests().collect::<Vec<_>>(),
             [
                 ExceptionRequest::Text(crate::ThrownText::StdString),
-                ExceptionRequest::Named("Plain"),
+                ExceptionRequest::Named(&plain),
                 ExceptionRequest::Text(crate::ThrownText::ConstCharPointer),
                 ExceptionRequest::Scalar("int"),
                 ExceptionRequest::Scalar("int32_t"),
@@ -2461,7 +2543,10 @@ mod parse_tests {
             iterable!("const Items")
         };
         assert_eq!(
-            config.iterable_requests().collect::<Vec<_>>(),
+            config
+                .iterable_requests()
+                .map(DirectiveSpelling::cpp)
+                .collect::<Vec<_>>(),
             [
                 "ns::Inventory",
                 "std::set<Item, std::less<Item>>",
@@ -2511,7 +2596,10 @@ mod parse_tests {
         let reparsed: IncludeCppConfig =
             syn::parse2(quote::ToTokens::to_token_stream(&config)).unwrap();
         assert_eq!(
-            reparsed.iterable_requests().collect::<Vec<_>>(),
+            reparsed
+                .iterable_requests()
+                .map(DirectiveSpelling::cpp)
+                .collect::<Vec<_>>(),
             ["ns::Inventory", "std::vector<int>"]
         );
         assert_eq!(reparsed.get_hash(), config.get_hash());
@@ -2741,12 +2829,10 @@ mod parse_tests {
             "a::*::b",
             "**",
             "Goat::*::x",
-            "::*",
             "*::*",
             "ns::**",
             "ns::*x",
             "a::::*",
-            "::ns::*",
             "ns:*",
             "ns::Go*",
         ] {
@@ -3000,7 +3086,10 @@ mod parse_tests {
             override_inherited!("ns::B", "f")
         };
         assert_eq!(
-            config.override_inherited_requests().collect::<Vec<_>>(),
+            config
+                .override_inherited_requests()
+                .map(|(superclass, method)| (superclass.cpp(), method))
+                .collect::<Vec<_>>(),
             [("ns::B", "f"), ("C", "g")]
         );
     }
@@ -3045,9 +3134,381 @@ mod parse_tests {
         let reparsed: IncludeCppConfig = syn::parse2(quote::ToTokens::to_token_stream(&config))
             .expect("a reproduction case parses as the block it came from");
         assert_eq!(
-            reparsed.override_inherited_requests().collect::<Vec<_>>(),
+            reparsed
+                .override_inherited_requests()
+                .map(|(superclass, method)| (superclass.cpp(), method))
+                .collect::<Vec<_>>(),
             [("ns::B", "f"), ("C", "g")]
         );
         assert_eq!(reparsed.get_hash(), config.get_hash());
+    }
+
+    /// Each directive naming a C++ item takes its name with a leading `::`,
+    /// and its message quotes the name as written.
+    #[test]
+    fn test_leading_colons_in_every_name_directive() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate!("::ns::A")
+            generate_pod!("::ns::Pod")
+            pod!("::ns::Pod")
+            generate_ns!("::other")
+            block!("::ns::Blocked")
+            block_constructors!("::ns::NoCtors")
+            block_functions!("::ns::A::hidden")
+            opaque!("::ns::Opaque")
+            instantiable!("::ns::Alias")
+            smart_pointer!("::ns::Ptr")
+            throws!("::ns::fail")
+            throws!("::ns::Thrower::*")
+            movable!("::ns::Value")
+            exception!("::ns::Failure")
+            iterable!("::ns::Bag")
+            returns_borrow_from!("::ns::A::get", "self")
+            callback!("::ns::each", scope = call)
+            override_inherited!("::ns::Derived", "f")
+            subclass!("::ns::Base", MySub)
+            concrete!("::std::vector<::ns::A>", AVec)
+            extern_cpp_type!("::ns::Imported", crate::Imported)
+            extern_cpp_opaque_type!("::ns::Hidden", crate::Hidden)
+            enum_style!(RustifiedEnum, "::ns::Color")
+            derive!("::ns::Color", "Hash")
+        };
+        let must: Vec<(&str, &str)> = config
+            .must_generate_list()
+            .map(|spelling| (spelling.written(), spelling.cpp()))
+            .collect();
+        assert_eq!(must, [("::ns::A", "ns::A"), ("::ns::Pod", "ns::Pod")]);
+        assert!(config.is_on_allowlist("ns::A"));
+        assert!(config.is_on_allowlist("other::B"));
+        let allowlist: Vec<String> = config
+            .bindgen_allowlist()
+            .expect("a specific allowlist")
+            .collect();
+        for entry in ["ns::A", "ns_A", "other::.*", "ns::Base", "ns::Failure"] {
+            assert!(allowlist.iter().any(|e| e == entry), "{entry}");
+        }
+        assert!(!allowlist.iter().any(|e| e.starts_with("::")));
+        assert!(config.get_pod_requests().all(|pod| pod == "ns::Pod"));
+        assert!(config.is_on_blocklist("ns::Blocked"));
+        assert!(config.is_on_constructor_blocklist("ns::NoCtors"));
+        assert!(config.is_on_function_blocklist("ns::A::hidden"));
+        assert_eq!(config.get_opaquelist().collect::<Vec<_>>(), ["ns::Opaque"]);
+        assert!(config.is_instantiable("ns::Alias"));
+        assert!(config.is_smart_pointer_template("ns::Ptr"));
+        assert_eq!(
+            config.throws_designation("ns::fail"),
+            Some(ThrowsDesignation::Named("::ns::fail".to_string()))
+        );
+        assert_eq!(
+            config.throws_designation("ns::Thrower::run"),
+            Some(ThrowsDesignation::Wildcard)
+        );
+        assert!(config.is_movable("ns::Value"));
+        assert_eq!(
+            config.exception_classes().collect::<Vec<_>>(),
+            ["ns::Failure"]
+        );
+        assert_eq!(
+            config
+                .iterable_requests()
+                .map(|spelling| (spelling.written(), spelling.cpp()))
+                .collect::<Vec<_>>(),
+            [("::ns::Bag", "ns::Bag")]
+        );
+        assert_eq!(
+            config.borrow_source("ns::A::get"),
+            BorrowSourceMatch::One(BorrowSource::Receiver)
+        );
+        assert!(matches!(
+            config.callback_request("ns::each"),
+            CallbackMatch::One(..)
+        ));
+        assert_eq!(config.callback_requests().function(0), "::ns::each");
+        assert_eq!(
+            config
+                .override_inherited_requests()
+                .map(|(superclass, method)| (superclass.written(), superclass.cpp(), method))
+                .collect::<Vec<_>>(),
+            [("::ns::Derived", "ns::Derived", "f")]
+        );
+        assert_eq!(config.superclasses().collect::<Vec<_>>(), ["ns::Base"]);
+        assert!(config.is_on_allowlist("ns::Base"));
+        assert_eq!(
+            config
+                .concretes
+                .get_spelled("std::vector<ns::A>")
+                .map(|(spelling, name)| (spelling.written(), name.to_string())),
+            Some(("::std::vector<::ns::A>", "AVec".to_string()))
+        );
+        assert!(config
+            .externs
+            .get("ns::Imported")
+            .is_some_and(|e| !e.opaque));
+        assert!(config.externs.get("ns::Hidden").is_some_and(|e| e.opaque));
+        assert_eq!(
+            config.enum_style("ns::Color"),
+            Some(EnumStyle::RustifiedEnum)
+        );
+        assert_eq!(
+            config
+                .derives()
+                .map(|(name, traits)| (name.written(), name.cpp(), traits.len()))
+                .collect::<Vec<_>>(),
+            [("::ns::Color", "ns::Color", 1)]
+        );
+        let unmatched: Vec<(&str, String)> = config
+            .unmatched_directives()
+            .into_iter()
+            .map(|u| (u.directive, u.request))
+            .collect();
+        assert!(unmatched.is_empty(), "{unmatched:?}");
+    }
+
+    /// What nothing matched is reported as written.
+    #[test]
+    fn test_unmatched_reported_as_written() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            block!("::ns::Missing")
+            throws!(":: ns::gone")
+        };
+        let unmatched: Vec<String> = config
+            .unmatched_directives()
+            .into_iter()
+            .map(|u| format!("{}!({})", u.directive, u.request))
+            .collect();
+        assert_eq!(unmatched, ["throws!(:: ns::gone)", "block!(::ns::Missing)"]);
+    }
+
+    /// A function name autocxx offers goes through the rule a directive's
+    /// name does, so a conversion operator to a type qualified from the global
+    /// namespace matches however each side writes it.
+    #[test]
+    fn test_offered_names_lose_global_qualifiers_too() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("A::operator ::Alias")
+            block_functions!("B::operator Alias")
+            returns_borrow_from!("C::operator const ::Alias &", "self")
+            callback!("D::operator ::Alias", scope = call)
+        };
+        assert!(config.is_on_throws_list("A::operator ::Alias"));
+        assert!(config.is_on_function_blocklist("B::operator ::Alias"));
+        assert_eq!(
+            config.borrow_source("C::operator const ::Alias &"),
+            BorrowSourceMatch::One(BorrowSource::Receiver)
+        );
+        assert!(matches!(
+            config.callback_request("D::operator ::Alias"),
+            CallbackMatch::One(..)
+        ));
+        assert!(config.unmatched_directives().is_empty());
+    }
+
+    #[test]
+    fn test_dropped_colons_keep_words_apart() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            concrete!("Box<const::ns::W>", BW)
+            throws!("A::operator::ns::W")
+        };
+        let (text, _) = config.concretes.iter().next().expect("one concrete");
+        assert_eq!(text.cpp(), "Box<const ns::W>");
+        assert!(config.is_on_throws_list("A::operator ns::W"));
+    }
+
+    #[test]
+    fn test_patterns_lose_only_a_leading_colons() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate!(".*0::Foo")
+            generate!("^::ns::Bar")
+            generate_pod!(".*1::Pod")
+            generate_ns!("::ns0::.*")
+            opaque!(".*2::Foo")
+            opaque!("::ns::Hidden")
+            opaque!("::(a|b)::T")
+            opaque!("^::[ab]::T")
+        };
+        let allowlist: Vec<String> = config.bindgen_allowlist().expect("specific").collect();
+        assert!(
+            allowlist.iter().any(|entry| entry == ".*0::Foo"),
+            "{allowlist:?}"
+        );
+        assert!(
+            allowlist.iter().any(|entry| entry == "^ns::Bar"),
+            "{allowlist:?}"
+        );
+        assert!(
+            allowlist.iter().any(|entry| entry == ".*1::Pod"),
+            "{allowlist:?}"
+        );
+        assert!(
+            allowlist.iter().any(|entry| entry == "ns0::.*::.*"),
+            "{allowlist:?}"
+        );
+        let opaque: Vec<&str> = config.get_opaquelist().collect();
+        assert_eq!(opaque, [".*2::Foo", "ns::Hidden", "(a|b)::T", "^[ab]::T"]);
+    }
+
+    #[test]
+    fn test_digraph_space_names_the_same_type() {
+        let config: IncludeCppConfig = parse_quote! {
+            extern_cpp_type!("Box<W>", crate::BoxW)
+            extern_cpp_type!("::Box< ::W>", crate::BoxW)
+            extern_cpp_type!("Pair<A, W>", crate::P)
+            extern_cpp_type!("Pair<A, ::W>", crate::P)
+        };
+        let keys: Vec<&str> = config.externs.iter().map(|(text, _)| text.cpp()).collect();
+        assert_eq!(keys, ["Box<W>", "Pair<A, W>"]);
+    }
+
+    /// An item named with and without a leading `::` is one item: as naming it
+    /// twice one way, a second request agreeing with the first is taken and one
+    /// disagreeing with it is refused, quoting each as written.
+    #[test]
+    fn test_leading_colons_and_without_are_one_item() {
+        let config: IncludeCppConfig = parse_quote! {
+            enum_style!(RustifiedEnum, "ns::Color")
+            enum_style!(RustifiedEnum, "::ns::Color")
+            override_inherited!("ns::D", "f")
+            override_inherited!("::ns::D", "f")
+            returns_borrow_from!("ns::A::get", "self")
+            returns_borrow_from!("::ns::A::get", "self")
+            callback!("ns::each", scope = call)
+            callback!("::ns::each", scope = call)
+            extern_cpp_type!("ns::I", crate::I)
+            extern_cpp_type!("::ns::I", crate::J)
+        };
+        assert_eq!(config.enum_styles().count(), 1);
+        assert_eq!(config.override_inherited_requests().count(), 1);
+        assert_eq!(
+            config.borrow_source("ns::A::get"),
+            BorrowSourceMatch::One(BorrowSource::Receiver)
+        );
+        assert!(matches!(
+            config.callback_request("ns::each"),
+            CallbackMatch::One(indices, _) if indices == [0, 1]
+        ));
+        let imported = config.externs.get_spelled("ns::I");
+        assert_eq!(
+            imported.map(|(spelling, e)| (
+                spelling.written(),
+                quote::ToTokens::to_token_stream(&e.rust_path).to_string()
+            )),
+            Some(("ns::I", "crate :: J".to_string()))
+        );
+        assert_eq!(config.externs.iter().count(), 1);
+
+        for (directives, expected) in [
+            (
+                quote::quote! {
+                    concrete!("std::vector<ns::A>", A1)
+                    concrete!("::std::vector<::ns::A>", A2)
+                },
+                "concrete!(\"::std::vector<::ns::A>\", A2) names the same C++ type as concrete!(\"std::vector<ns::A>\", A1): one type takes one name",
+            ),
+            (
+                quote::quote! {
+                    enum_style!(RustifiedEnum, "ns::Color")
+                    enum_style!(BitfieldEnum, "::ns::Color")
+                },
+                "enum ::ns::Color was already given the style RustifiedEnum, so it can't also be BitfieldEnum",
+            ),
+            (
+                quote::quote! {
+                    derive!("ns::Color", "Hash")
+                    derive!("::ns::Color", "Hash")
+                },
+                "::ns::Color was already asked to derive Hash",
+            ),
+            (
+                quote::quote! {
+                    returns_borrow_from!("ns::A::get", "self")
+                    returns_borrow_from!("::ns::A::get", "#0")
+                },
+                "::ns::A::get was already promised to return a borrow from self, so it can't also borrow from #0",
+            ),
+            (
+                quote::quote! {
+                    callback!("ns::each", scope = call)
+                    callback!("::ns::each", scope = once)
+                },
+                "callback!(\"::ns::each\") is written twice, saying different things",
+            ),
+        ] {
+            let err = syn::parse2::<IncludeCppConfig>(directives)
+                .expect_err(expected)
+                .to_string();
+            assert_eq!(err, expected);
+        }
+    }
+
+    /// `::` alone, and a leading `::` with no name after it, are refused
+    /// wherever a directive takes a C++ name, a namespace or a pattern.
+    #[test]
+    fn test_global_namespace_alone_refused() {
+        for directives in [
+            quote::quote! { generate!("::") },
+            quote::quote! { generate_ns!("::") },
+            quote::quote! { block!(" :: ") },
+            quote::quote! { generate_all!() throws!("::") },
+            quote::quote! { subclass!("::", S) },
+            quote::quote! { concrete!("::", C) },
+            quote::quote! { enum_style!(BitfieldEnum, "::") },
+        ] {
+            let err = syn::parse2::<IncludeCppConfig>(directives.clone())
+                .expect_err("the global namespace alone")
+                .to_string();
+            assert!(
+                err.contains("is the global namespace, which no directive names"),
+                "{directives}: {err}"
+            );
+        }
+        for (directives, written) in [
+            (quote::quote! { generate!(":::A") }, ":::A"),
+            (quote::quote! { generate_all!() throws!("::*") }, "::*"),
+            (
+                quote::quote! { iterable!("std::vector<::>") },
+                "std::vector<::>",
+            ),
+        ] {
+            let err = syn::parse2::<IncludeCppConfig>(directives)
+                .expect_err(written)
+                .to_string();
+            assert_eq!(
+                err,
+                format!("\"{written}\" has a `::` with no name after it: a name qualified from the global namespace is written as \"::ns::Widget\"")
+            );
+        }
+    }
+
+    /// A leading `::` does not change the hash of a block written without one,
+    /// and a block written with one keys its own archive.
+    #[test]
+    fn test_config_hash_keeps_what_was_written() {
+        let plain: IncludeCppConfig = parse_quote! { generate!("ns::A") };
+        let colons: IncludeCppConfig = parse_quote! { generate!("::ns::A") };
+        assert_ne!(plain.get_hash(), colons.get_hash());
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn test_leading_colons_reproduction_case_round_trips() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate!("::ns::A")
+            block!("::ns::B")
+            concrete!("::std::vector<::ns::A>", AVec)
+            subclass!("::ns::Base", MySub)
+        };
+        let reparsed: IncludeCppConfig = syn::parse2(quote::ToTokens::to_token_stream(&config))
+            .expect("a reproduction case parses as the block it came from");
+        assert_eq!(reparsed.get_hash(), config.get_hash());
+        assert_eq!(
+            reparsed
+                .must_generate_list()
+                .map(DirectiveSpelling::written)
+                .collect::<Vec<_>>(),
+            ["::ns::A"]
+        );
     }
 }

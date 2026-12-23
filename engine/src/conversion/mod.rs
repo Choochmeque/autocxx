@@ -48,8 +48,8 @@ use access::AccessGate;
 use analysis::fun::{BuildFacts, CallbackFacts, FnAnalyzer, Naming, OverrideInheritedGrant};
 pub use api::{ApiName, ConversionTarget, FunctionFacts, ObjectParameter, SpecialName};
 use autocxx_parser::{
-    name_matches_directive, EnumStyle, IncludeCppConfig, UnmatchedDirective, CALLBACK, ENUM_STYLE,
-    SMART_POINTER,
+    name_matches_directive, DirectiveSpelling, EnumStyle, IncludeCppConfig, UnmatchedDirective,
+    CALLBACK, ENUM_STYLE, SMART_POINTER,
 };
 use class_graph::{BaseNaming, ClassGraph};
 pub(crate) use codegen_cpp::prelude_globals;
@@ -250,7 +250,7 @@ impl<'a> BridgeConverter<'a> {
                 self.parse_cplusplus,
             ),
         );
-        let iterable_requests: Vec<&str> = self.config.iterable_requests().collect();
+        let iterable_requests: Vec<&DirectiveSpelling> = self.config.iterable_requests().collect();
         let iterable_probe_names = iterable_probe::ProbeNames::new(self.config);
         let raw_iterable_items =
             iterable_probe::read_raw_items(&mut bindgen_mod, &iterable_probe_names);
@@ -1286,24 +1286,26 @@ fn confirm_all_generate_directives_still_obeyed(
             _ => generated.extend(api.allowlist_names(&nested_cpp_names)),
         }
     }
-    for generate_directive in config.must_generate_list() {
+    for spelling in config.must_generate_list() {
+        let generate_directive = spelling.cpp();
         // A name a namespace-scope `using` makes visible stands for what
         // lookup finds through it.
         let targets = usings
-            .generated_through_using(&generate_directive)
+            .generated_through_using(generate_directive)
             .unwrap_or_default();
-        if !generated.contains(&generate_directive)
+        if !generated.contains(generate_directive)
             && !targets.iter().any(|target| generated.contains(target))
         {
             let discarded_as = discarded
-                .get(&generate_directive)
+                .get(generate_directive)
                 .or_else(|| targets.iter().find_map(|target| discarded.get(target)));
+            let written = spelling.written().to_string();
             return Err(match discarded_as {
                 Some(err) => ConvertErrorFromCpp::DidNotGenerateAnythingUsable(
-                    generate_directive,
+                    written,
                     Box::new((*err).clone()),
                 ),
-                None => ConvertErrorFromCpp::DidNotGenerateAnything(generate_directive),
+                None => ConvertErrorFromCpp::DidNotGenerateAnything(written),
             });
         }
     }
@@ -1617,9 +1619,9 @@ fn confirm_subclass_directives_obeyed(
         .collect();
     let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
     for (superclass, method) in config.override_inherited_requests() {
-        if !superclasses.contains(&nested_cpp_names.name_for_spelling(superclass)) {
+        if !superclasses.contains(&nested_cpp_names.name_for_spelling(superclass.cpp())) {
             return Err(ConvertErrorFromCpp::OverrideInheritedNoSubclass {
-                superclass: superclass.to_string(),
+                superclass: superclass.written().to_string(),
                 method: method.to_string(),
             });
         }
@@ -1696,18 +1698,18 @@ fn confirm_smart_pointer_directives_obeyed(
             _ => None,
         })
         .collect();
-    for directive in config.smart_pointers.iter() {
+    for directive in config.smart_pointers.spellings() {
         // Matched by the same rule the conversion used to decide which
         // instantiations got a surface, so that this cannot report a directive
         // as unmatched which did in fact take effect.
         let mut matched = templates
             .iter()
-            .filter(|template| name_matches_directive(&template.to_cpp_name(), directive))
+            .filter(|template| name_matches_directive(&template.to_cpp_name(), directive.cpp()))
             .peekable();
         if matched.peek().is_none() {
             return Err(ConvertErrorFromCpp::DirectiveMatchedNothing {
                 directive: SMART_POINTER,
-                request: directive.to_string(),
+                request: directive.written().to_string(),
             });
         }
     }
@@ -1781,7 +1783,8 @@ fn confirm_enum_style_directives_matched(
             )
         })
         .collect();
-    for (request, spellings) in config.enum_style_spellings() {
+    for (written, spellings) in config.enum_style_spellings() {
+        let request = written.cpp();
         let Some(style) = config.enum_style(request) else {
             continue;
         };
@@ -1798,7 +1801,7 @@ fn confirm_enum_style_directives_matched(
                 .any(|own| bindgen_precedence(own) <= bindgen_precedence(style))
             {
                 return Err(ConvertErrorFromCpp::EnumStyleDirectiveMatchedAnotherEnum {
-                    request: request.to_string(),
+                    request: written.written().to_string(),
                     other: name
                         .nested_cpp_spelling()
                         .unwrap_or_else(|| name.name.to_cpp_name()),
@@ -1808,7 +1811,7 @@ fn confirm_enum_style_directives_matched(
         if !matched && !parse_callback_results.declares_enum(request) {
             return Err(ConvertErrorFromCpp::DirectiveMatchedNothing {
                 directive: ENUM_STYLE,
-                request: request.to_string(),
+                request: written.written().to_string(),
             });
         }
     }
@@ -1908,7 +1911,7 @@ fn confirm_callback_directives_obeyed(
         if reached.is_empty() {
             return Err(ConvertErrorFromCpp::DirectiveMatchedNothing {
                 directive: CALLBACK,
-                request: request.to_string(),
+                request: request.written().to_string(),
             });
         }
         let functions: Vec<&str> = reached

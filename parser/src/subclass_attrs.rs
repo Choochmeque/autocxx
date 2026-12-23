@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::cpp_names::DirectiveSpelling;
 use proc_macro2::Ident;
 use quote::ToTokens;
 use syn::Result as ParseResult;
@@ -17,7 +18,7 @@ use syn::{
 #[derive(Default)]
 pub struct SubclassAttrs {
     pub self_owned: bool,
-    pub superclass: Option<String>,
+    pub superclass: Option<DirectiveSpelling>,
     /// Whether the subclass may be shared between threads: see
     /// `autocxx::subclass::CppSubclassSync`.
     pub sync: bool,
@@ -34,14 +35,14 @@ impl Parse for SubclassAttrs {
                 Some(id) if id == "superclass" => {
                     let args;
                     syn::parenthesized!(args in input);
-                    let superclass: syn::LitStr = args.parse()?;
+                    let superclass = DirectiveSpelling::parse(&args.parse()?)?;
                     if me.superclass.is_some() {
                         return Err(syn::Error::new_spanned(
                             id.into_token_stream(),
                             "Expected single superclass specification",
                         ));
                     }
-                    me.superclass = Some(superclass.value());
+                    me.superclass = Some(superclass);
                 }
                 Some(id) => {
                     return Err(syn::Error::new_spanned(
@@ -75,7 +76,20 @@ mod tests {
             .expect("attributes refused");
         assert!(attrs.sync);
         assert!(attrs.self_owned);
-        assert_eq!(attrs.superclass.as_deref(), Some("Listener"));
+        assert_eq!(
+            attrs.superclass.as_ref().map(|s| (s.written(), s.cpp())),
+            Some(("Listener", "Listener"))
+        );
+    }
+
+    #[test]
+    fn superclass_may_start_with_colons() {
+        let attrs =
+            parse(quote::quote! { superclass("::ns::Listener") }).expect("attributes refused");
+        assert_eq!(
+            attrs.superclass.as_ref().map(|s| (s.written(), s.cpp())),
+            Some(("::ns::Listener", "ns::Listener"))
+        );
     }
 
     #[test]

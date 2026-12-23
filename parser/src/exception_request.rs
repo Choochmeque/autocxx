@@ -8,11 +8,13 @@
 
 //! What one `exception!` registers, read from how it is spelled.
 
+use crate::cpp_names::DirectiveSpelling;
+
 /// What one `exception!` registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExceptionRequest<'a> {
     /// A class or an enum the headers declare, named as C++ spells it.
-    Named(&'a str),
+    Named(&'a DirectiveSpelling),
     /// A thrown string of one kind, which is copied into a `std::string`.
     Text(ThrownText),
     /// A built-in arithmetic type or a sized integer typedef, by the one
@@ -122,10 +124,15 @@ impl<'a> ExceptionRequest<'a> {
     ///
     /// Returns the refusal message when `request` names nothing `exception!`
     /// can register.
-    pub fn new(request: &'a str) -> Result<Self, String> {
-        let spelling = normalize(request);
-        let spelling = spelling.strip_prefix("::").unwrap_or(&spelling);
-        let refuse = |what: &str| Err(format!("exception!(\"{request}\") {what}. {ACCEPTED}"));
+    pub fn new(request: &'a DirectiveSpelling) -> Result<Self, String> {
+        let spelling = normalize(request.cpp());
+        let spelling = spelling.as_str();
+        let refuse = |what: &str| {
+            Err(format!(
+                "exception!(\"{}\") {what}. {ACCEPTED}",
+                request.written()
+            ))
+        };
         if spelling.is_empty() || spelling.contains('*') && spelling.split("::").any(|c| c == "*") {
             return refuse("does not name a class or any other type it can register");
         }
@@ -168,63 +175,70 @@ fn normalize(request: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{ExceptionRequest, ThrownText};
+    use crate::cpp_names::DirectiveSpelling;
+
+    fn spelling(text: &str) -> DirectiveSpelling {
+        DirectiveSpelling::new(text.to_string()).expect("a spelling the rule takes")
+    }
 
     #[test]
     fn test_exception_request_kinds() {
-        for (spelling, expected) in [
-            ("ParseError", ExceptionRequest::Named("ParseError")),
+        for (text, expected) in [
+            ("ParseError", None),
+            ("ns::Outer::Error", None),
+            ("std::runtime_error", None),
             (
-                "ns::Outer::Error",
-                ExceptionRequest::Named("ns::Outer::Error"),
+                "std::string",
+                Some(ExceptionRequest::Text(ThrownText::StdString)),
             ),
-            (
-                "std::runtime_error",
-                ExceptionRequest::Named("std::runtime_error"),
-            ),
-            ("std::string", ExceptionRequest::Text(ThrownText::StdString)),
             (
                 "::std::string",
-                ExceptionRequest::Text(ThrownText::StdString),
+                Some(ExceptionRequest::Text(ThrownText::StdString)),
             ),
             (
                 "const char*",
-                ExceptionRequest::Text(ThrownText::ConstCharPointer),
+                Some(ExceptionRequest::Text(ThrownText::ConstCharPointer)),
             ),
             (
                 "const  char *",
-                ExceptionRequest::Text(ThrownText::ConstCharPointer),
+                Some(ExceptionRequest::Text(ThrownText::ConstCharPointer)),
             ),
             (
                 "char const*",
-                ExceptionRequest::Text(ThrownText::ConstCharPointer),
+                Some(ExceptionRequest::Text(ThrownText::ConstCharPointer)),
             ),
             (
                 "char*",
-                ExceptionRequest::Text(ThrownText::ConstCharPointer),
+                Some(ExceptionRequest::Text(ThrownText::ConstCharPointer)),
             ),
-            ("int", ExceptionRequest::Scalar("int")),
-            ("signed int", ExceptionRequest::Scalar("int")),
-            ("unsigned", ExceptionRequest::Scalar("unsigned int")),
+            ("int", Some(ExceptionRequest::Scalar("int"))),
+            ("signed int", Some(ExceptionRequest::Scalar("int"))),
+            ("unsigned", Some(ExceptionRequest::Scalar("unsigned int"))),
             (
                 "unsigned  long long",
-                ExceptionRequest::Scalar("unsigned long long"),
+                Some(ExceptionRequest::Scalar("unsigned long long")),
             ),
-            ("int32_t", ExceptionRequest::Scalar("int32_t")),
-            ("std::int32_t", ExceptionRequest::Scalar("int32_t")),
-            ("signed char", ExceptionRequest::Scalar("int8_t")),
-            ("unsigned char", ExceptionRequest::Scalar("uint8_t")),
-            ("char", ExceptionRequest::Scalar("char")),
-            ("bool", ExceptionRequest::Scalar("bool")),
-            ("double", ExceptionRequest::Scalar("double")),
-            ("std::size_t", ExceptionRequest::Scalar("size_t")),
+            ("int32_t", Some(ExceptionRequest::Scalar("int32_t"))),
+            ("std::int32_t", Some(ExceptionRequest::Scalar("int32_t"))),
+            ("signed char", Some(ExceptionRequest::Scalar("int8_t"))),
+            ("unsigned char", Some(ExceptionRequest::Scalar("uint8_t"))),
+            ("char", Some(ExceptionRequest::Scalar("char"))),
+            ("bool", Some(ExceptionRequest::Scalar("bool"))),
+            ("double", Some(ExceptionRequest::Scalar("double"))),
+            ("std::size_t", Some(ExceptionRequest::Scalar("size_t"))),
         ] {
-            assert_eq!(ExceptionRequest::new(spelling), Ok(expected), "{spelling}");
+            let request = spelling(text);
+            let got = ExceptionRequest::new(&request);
+            match expected {
+                None => assert_eq!(got, Ok(ExceptionRequest::Named(&request)), "{text}"),
+                Some(expected) => assert_eq!(got, Ok(expected), "{text}"),
+            }
         }
     }
 
     #[test]
     fn test_exception_request_refusals() {
-        for (spelling, reason) in [
+        for (text, reason) in [
             ("", "does not name"),
             ("*", "does not name"),
             ("ns::*", "does not name"),
@@ -244,11 +258,12 @@ mod tests {
             ("std::wstring", "does not register"),
             ("std::basic_string<char>", "does not register"),
         ] {
-            let message = ExceptionRequest::new(spelling).unwrap_err();
-            assert!(message.contains(reason), "{spelling}: {message}");
+            let request = spelling(text);
+            let message = ExceptionRequest::new(&request).expect_err(text);
+            assert!(message.contains(reason), "{text}: {message}");
             assert!(
                 message.contains("std::string, const char* or char*"),
-                "{spelling}: {message}"
+                "{text}: {message}"
             );
         }
     }

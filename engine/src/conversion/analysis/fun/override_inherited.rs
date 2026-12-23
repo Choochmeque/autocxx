@@ -232,11 +232,11 @@ impl Requests {
         superclasses: &[QualifiedName],
     ) -> Self {
         let mut by_superclass: HashMap<QualifiedName, Vec<Request>> = HashMap::new();
-        for (written, method) in config.override_inherited_requests() {
-            let superclass = nested_cpp_names.name_for_spelling(written);
+        for (spelling, method) in config.override_inherited_requests() {
+            let superclass = nested_cpp_names.name_for_spelling(spelling.cpp());
             if superclasses.contains(&superclass) {
                 by_superclass.entry(superclass).or_default().push(Request {
-                    written: written.to_string(),
+                    written: spelling.written().to_string(),
                     method: method.to_string(),
                     granted: Vec::new(),
                     refused: None,

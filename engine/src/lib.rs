@@ -59,7 +59,7 @@ mod output_registry;
 // to be able to name the payload. `vendored_bindgen` is private, so autocxx
 // re-exports the one type of bindgen's that reaches its own API.
 pub use crate::vendored_bindgen::BindgenError;
-use autocxx_parser::{ConfigHash, EnumStyle, IncludeCppConfig, UnsafePolicy};
+use autocxx_parser::{ConfigHash, DirectiveSpelling, EnumStyle, IncludeCppConfig, UnsafePolicy};
 use conversion::BridgeConverter;
 use miette::{SourceOffset, SourceSpan};
 use parse_callbacks::{AutocxxParseCallbacks, ParseCallbackResults, UnindexedParseCallbackResults};
@@ -234,7 +234,7 @@ fn iterable_probe_failure(
     err: &BindgenError,
     probe_line: usize,
     names: &conversion::iterable_probe::ProbeNames,
-    requests: &[&str],
+    requests: &[&DirectiveSpelling],
 ) -> Option<Error> {
     use conversion::iterable_probe::{FailedAlias, ProbeFailure};
     let BindgenError::ClangDiagnostic(diagnostics) = err else {
@@ -248,11 +248,11 @@ fn iterable_probe_failure(
             })
         }
         ProbeFailure::Request(index, FailedAlias::Range) => (
-            requests[index],
+            requests[index].written(),
             "is not a type C++ can name at global scope after the headers this include_cpp! block includes, which is where autocxx names it. Name the type as C++ spells it there, with its namespaces and any enclosing classes; a protected or private member class cannot be named there.",
         ),
         ProbeFailure::Request(index, FailedAlias::Item) => (
-            requests[index],
+            requests[index].written(),
             "names a type C++ cannot iterate as const: autocxx calls begin and end on a const object, as member functions where the type has them, else as free functions found by argument-dependent lookup with std::begin and std::end in scope, and dereferences what begin returns.",
         ),
     };
@@ -883,7 +883,7 @@ impl IncludeCppEngine {
             // `generate!` of the name it makes visible: that name is
             // re-exported from it.
             for name in self.config.must_generate_list() {
-                builder = builder.allowlist_through_namespace_scope_using(name);
+                builder = builder.allowlist_through_namespace_scope_using(name.cpp());
             }
             builder = builder
                 .allowlist_var(cpp_standard::PARSE_STANDARD_PROBE)
@@ -998,10 +998,9 @@ impl IncludeCppEngine {
                 |rust_name| {
                     self.config
                         .concretes
-                        .0
                         .iter()
                         .find(|(_, id)| *id == rust_name)
-                        .map(|(cpp, _)| cpp.clone())
+                        .map(|(cpp, _)| cpp.cpp().to_string())
                 },
                 |ident| gen_results.held_only.iter().any(|held| held == ident),
             ),
@@ -1100,7 +1099,7 @@ impl IncludeCppEngine {
             cpp_standard::parse_standard_probe(),
             layout_rules::ProbeNames::new(&self.config).probe_text()
         );
-        let iterable_requests: Vec<&str> = self.config.iterable_requests().collect();
+        let iterable_requests: Vec<&DirectiveSpelling> = self.config.iterable_requests().collect();
         let iterable_probe_names = conversion::iterable_probe::ProbeNames::new(&self.config);
         let iterable_probe_line = header_and_prelude.lines().count() + 1;
         let header_and_prelude = format!(
@@ -1139,7 +1138,7 @@ impl IncludeCppEngine {
             .filter_map(|directive| {
                 parse_callback_results
                     .usings()
-                    .generated_through_using(&directive)
+                    .generated_through_using(directive.cpp())
             })
             .flatten()
             .collect();

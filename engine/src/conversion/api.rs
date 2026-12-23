@@ -1507,7 +1507,6 @@ pub fn is_named_by_directive(name: &QualifiedName, config: &IncludeCppConfig) ->
     name.get_namespace().is_empty()
         && config
             .concretes
-            .0
             .values()
             .any(|chosen| chosen == name.get_final_item())
 }
@@ -2353,9 +2352,9 @@ impl ApiName {
     }
 }
 
-/// The item a directive's spelling names. A nested type answers to the
-/// spelling C++ uses as well as to the flattened name we know it by, and any
-/// spelling may start with `::`.
+/// The item a directive's spelling names, taken as
+/// [`autocxx_parser::DirectiveSpelling::cpp`] gives it. A nested type answers
+/// to the spelling C++ uses as well as to the flattened name we know it by.
 ///
 /// Only nested types are held here: everything else answers to
 /// [`QualifiedName::to_cpp_name`] alone, which is what
@@ -2405,10 +2404,9 @@ impl<'a> NestedCppNames<'a> {
             .any(|spelling| self.config.is_on_allowlist(&spelling))
     }
 
-    /// Whether `spelling`, as a directive writes it, names this item.
+    /// Whether `spelling` names this item.
     pub(crate) fn answers_to(&self, name: &QualifiedName, spelling: &str) -> bool {
-        let written = Self::as_written(spelling);
-        self.spellings(name).any(|own| own == written)
+        self.spellings(name).any(|own| own == spelling)
     }
 
     /// The type a directive's `spelling` names: the nested type C++ spells
@@ -2421,16 +2419,10 @@ impl<'a> NestedCppNames<'a> {
 
     /// The nested type C++ spells as `spelling`, if any.
     pub(crate) fn nested_name_for_spelling(&self, spelling: &str) -> Option<&QualifiedName> {
-        let normalized = QualifiedName::new_from_cpp_name(spelling).to_cpp_name();
         self.spellings
             .iter()
-            .find(|(_, nested)| **nested == normalized)
+            .find(|(_, nested)| *nested == spelling)
             .map(|(name, _)| name)
-    }
-
-    /// `spelling` as [`Self::spellings`] writes names: without a leading `::`.
-    fn as_written(spelling: &str) -> String {
-        CppName::from_text(spelling, ScopeKind::Namespace).written()
     }
 }
 

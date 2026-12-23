@@ -627,12 +627,11 @@ fn instantiable_verdicts<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
         all.extend(
             config
                 .concretes
-                .0
                 .iter()
                 .filter(|(_, chosen)| {
                     is_named_by_directive(name, config) && **chosen == name.get_final_item()
                 })
-                .map(|(text, _)| text.clone()),
+                .map(|(text, _)| text.cpp().to_string()),
         );
         consider(name, all, instantiation);
     }

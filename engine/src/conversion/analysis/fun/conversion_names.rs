@@ -27,35 +27,22 @@ use indexmap::map::IndexMap as HashMap;
 
 use crate::conversion::{generated_names, ConversionTarget};
 
-#[derive(Debug, PartialEq, Eq)]
-enum Token<'a> {
-    Word(&'a str),
-    Punct(&'static str),
-}
+use autocxx_parser::{cpp_tokens, CppToken as Token, Literals};
 
 /// The words and punctuation of a C++ type's spelling, and whether anything
 /// else was passed over: whitespace never counts, anything else does.
 fn tokenize(spelling: &str) -> (Vec<Token<'_>>, bool) {
-    const PUNCTUATION: &[&str] = &["::", "&&", "&", "*", "<", ">", ",", "(", ")", "[", "]"];
-    let mut out = Vec::new();
     let mut skipped = false;
-    let mut rest = spelling;
-    while let Some(c) = rest.chars().next() {
-        if c.is_alphanumeric() || c == '_' {
-            let end = rest
-                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .unwrap_or(rest.len());
-            out.push(Token::Word(&rest[..end]));
-            rest = &rest[end..];
-        } else if let Some(punct) = PUNCTUATION.iter().find(|p| rest.starts_with(**p)) {
-            out.push(Token::Punct(punct));
-            rest = &rest[punct.len()..];
-        } else {
-            skipped |= !c.is_whitespace();
-            rest = &rest[c.len_utf8()..];
-        }
-    }
-    (out, skipped)
+    let tokens = cpp_tokens(spelling, Literals::Tokenized)
+        .filter_map(|(_, token)| match token {
+            Token::Other(_) | Token::Literal(_) => {
+                skipped = true;
+                None
+            }
+            Token::Word(_) | Token::Punct(_) => Some(token),
+        })
+        .collect();
+    (tokens, skipped)
 }
 
 /// The words and punctuation of a C++ type's spelling, anything else passed
@@ -161,6 +148,7 @@ pub fn globally_qualified(spelling: &str) -> Option<String> {
                 }
                 out.push_str(punct);
             }
+            Token::Other(_) | Token::Literal(_) => return None,
         }
         after_name = false;
     }
@@ -212,7 +200,7 @@ fn full_name(spelling: &str) -> String {
             Token::Punct("*") => Some("ptr"),
             Token::Punct("&") => Some("ref"),
             Token::Punct("&&") => Some("rvalue_ref"),
-            Token::Punct(_) => None,
+            Token::Punct(_) | Token::Other(_) | Token::Literal(_) => None,
         });
     to_name(words)
 }

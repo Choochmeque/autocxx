@@ -21,6 +21,12 @@ for every *type* or *function* you wish to access from Rust. You don't need to s
 of types that you've added - they'll be generated automatically. (If a particular member function can't
 be generated, some placeholder item with explanatory documentation [will be generated instead](workflow.md)).
 
+Directives name C++ items as C++ spells them from the global namespace: `ns::Widget`, or
+`ns::Outer::Inner` for a class nested in another. A leading `::` is accepted and means the same,
+so `generate!("::ns::Widget")` and `generate!("ns::Widget")` are one request, and so is a name
+inside template arguments: `concrete!("ns::Box<::ns::Widget>", WidgetBox)`. `::` alone names the
+global namespace, which no directive takes; `generate_all!()` generates everything in it.
+
 Various other directives are possible inside this macro, most notably:
 
 * You can ask to generate all the items in a namespace using
