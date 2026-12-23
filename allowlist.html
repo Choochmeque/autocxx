@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8a8ad904.js";
+            window.path_to_searchindex_js = "searchindex-dc49a48f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -203,6 +203,11 @@ include_cpp! {
 for every <em>type</em> or <em>function</em> you wish to access from Rust. You don’t need to specify this for member functions
 of types that you’ve added - they’ll be generated automatically. (If a particular member function can’t
 be generated, some placeholder item with explanatory documentation <a href="workflow.html">will be generated instead</a>).</p>
+<p>Directives name C++ items as C++ spells them from the global namespace: <code>ns::Widget</code>, or
+<code>ns::Outer::Inner</code> for a class nested in another. A leading <code>::</code> is accepted and means the same,
+so <code>generate!("::ns::Widget")</code> and <code>generate!("ns::Widget")</code> are one request, and so is a name
+inside template arguments: <code>concrete!("ns::Box&lt;::ns::Widget&gt;", WidgetBox)</code>. <code>::</code> alone names the
+global namespace, which no directive takes; <code>generate_all!()</code> generates everything in it.</p>
 <p>Various other directives are possible inside this macro, most notably:</p>
 <ul>
 <li>You can ask to generate all the items in a namespace using
