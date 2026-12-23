@@ -900,3 +900,52 @@ clang	volatile unsigned int &
 clang	volatile unsigned int *
 clang	volatile void *
 clang	wh::Colour
+clang	int *__restrict *
+clang	int **__restrict *
+clang	int *__restrict *(*)()
+clang	void (*)(int *__restrict *)
+clang	int *__restrict &
+clang	int *__restrict &&
+clang	int *const volatile __restrict *
+clang	int *const __restrict
+clang	int *volatile __restrict
+clang	int S::*__restrict
+clang	const __restrict IP *
+clang	W<int *__restrict *>
+clang	std::function<void (int *__restrict **)>
+clang	std::function<void (int **__restrict *)>
+clang	_Complex float
+clang	_Complex double
+clang	_Complex long double
+clang	_Complex int
+clang	const _Complex double *
+clang	volatile _Complex float *const
+clang	_Complex float *const
+clang	W<_Complex double>
+clang	void (*)(_Complex double *, _Complex long double, _Complex float)
+clang	void (*)(_Complex unsigned char *, _Complex long long *, _Complex int)
+clang	_Atomic(int) *
+clang	const _Atomic(int *) *
+clang	W<_Atomic(int)>
+clang	void (*)(_Atomic(int) *)
+clang	void (*)(int *, const _Atomic(int) *, _Atomic(int *))
+clang	void (*)(_Atomic(S *) *, volatile _Atomic(long) *, _Atomic(_Atomic(int) *) *)
+clang	void (*)(__attribute__((address_space(1))) int *)
+clang	__attribute__((address_space(1))) int *const __restrict __attribute__((address_space(3))) *
+clang	void (*)(const __attribute__((address_space(1))) int *, __attribute__((address_space(2))) int *__attribute__((address_space(3))) *)
+clang	void (*)(__attribute__((address_space(1))) S *, __attribute__((address_space(2))) S &)
+clang	void (*)(int *const volatile __attribute__((address_space(1))) *)
+clang	__attribute__((address_space(1))) IP
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((ms_abi)) const
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((preserve_most)) volatile && noexcept
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((vectorcall)) const
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((regcall)) const
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((preserve_all)) const
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((swiftcall)) const
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((preserve_none)) const
+clang	unsigned int (*)(unsigned int) __attribute__((ms_abi))
+clang	V_<((unnamed enum at f.cc:1:1))1>
+clang	ns::T<(ns::(unnamed enum at f.cc:4:47))2>
+clang	ns::T<(ns::Q::(unnamed enum at f.cc:4:116))2>
+clang	void (*)(ns::T<(ns::(unnamed enum at f.cc:4:47))2> *)
+clang	void (*)(ns::(unnamed enum at f.cc:4:47))

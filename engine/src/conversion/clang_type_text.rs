@@ -9,7 +9,7 @@
 //! A [`CppType`] read from the text clang or bindgen printed for it.
 //!
 //! [`CppType::parse_clang`] reads the grammar those printers write: names
-//! with `::` and template arguments, cv-qualifiers, pointers, references,
+//! with `::` and template arguments, qualifiers, pointers, references,
 //! member pointers, arrays and function types with what follows their
 //! parameters, and clang's spellings of types no C++ can name. It is lenient
 //! about spaces; which printer wrote a text is decided by the [`Style`] that
@@ -32,8 +32,9 @@ use super::analysis::cv_type::Cv;
 use super::calling_convention::CallingConvention;
 use super::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
 use super::cpp_type::{
-    read_character_literal, Builtin, CppType, ExceptionSpec, FunctionType, GeneratedStyle,
-    NamedType, Style, TemplateArg, Unestablished, Unnameable, UnnameableReason, OPERATORS,
+    read_character_literal, Builtin, CppType, ExceptionSpec, Extension, FunctionType,
+    GeneratedStyle, NamedType, Style, TemplateArg, Unestablished, Unnameable, UnnameableReason,
+    OPERATORS,
 };
 use super::parse::CppRefQualifier;
 
@@ -100,6 +101,9 @@ const CHARACTER_PREFIXES: [&str; 4] = ["u8", "L", "u", "U"];
 const MAX_DEPTH: usize = 128;
 
 const TOO_DEEP: &str = "nesting deeper than the reader takes";
+
+/// Why a vector type is not read: the model has no place for one.
+const VECTOR: &str = "a vector type";
 
 /// The byte length of the character literal `text` starts with, from its
 /// opening quote to its closing one.
@@ -225,6 +229,15 @@ fn token_at(rest: &str) -> Option<(Kind, usize)> {
         .then_some((Kind::Punct, first.len_utf8()))
 }
 
+/// The type clang spells `text`, which has no name for `reason`.
+fn unnameable(reason: UnnameableReason, text: &str) -> CppType {
+    CppType::Unnameable(Unnameable {
+        cv: Cv::default(),
+        reason,
+        spelling: ClangSpelling::part_of_checked(text.to_string()),
+    })
+}
+
 /// What one level of an abstract declarator makes of the type it wraps.
 enum Operation {
     Pointer(Cv),
@@ -270,12 +283,22 @@ fn is_builtin_word(word: &str) -> bool {
         .any(|builtin| builtin.spelling().split(' ').any(|part| part == word))
 }
 
+/// clang's nullability annotations of a pointer.
+const NULLABILITY: [&str; 4] = [
+    "_Nonnull",
+    "_Nullable",
+    "_Nullable_result",
+    "_Null_unspecified",
+];
+
 /// Words which are no name.
 const RESERVED_WORDS: &[&str] = &[
     "const",
     "volatile",
     "__restrict",
     "restrict",
+    "_Complex",
+    "_Atomic",
     "typename",
     "template",
     "auto",
@@ -291,6 +314,10 @@ impl<'a> Parser<'a> {
 
     fn peek_at(&self, offset: usize) -> Option<Token<'a>> {
         self.tokens.get(self.at + offset).copied()
+    }
+
+    fn is_kind(&self, offset: usize, kind: Kind) -> bool {
+        self.peek_at(offset).is_some_and(|token| token.kind == kind)
     }
 
     fn is(&self, offset: usize, kind: Kind, text: &str) -> bool {
@@ -342,19 +369,37 @@ impl<'a> Parser<'a> {
         found
     }
 
-    /// `const` and `volatile`, in any order, added to `cv`.
+    /// The qualifiers, in any order, added to `cv`. A nullability
+    /// annotation is passed over: it names the same type.
     fn cv(&mut self, mut cv: Cv) -> Result<Cv, Unparsed> {
         loop {
             if self.eat_word("const") {
                 cv.is_const = true;
             } else if self.eat_word("volatile") {
                 cv.is_volatile = true;
-            } else if self.is_word("__restrict") || self.is_word("restrict") {
-                return self.fail("a restrict qualifier");
+            } else if self.eat_word("__restrict") {
+                cv.is_restrict = true;
+            } else if let Some(space) = self.address_space() {
+                cv.address_space = Some(space);
+                self.at += 1;
+            } else if NULLABILITY.iter().any(|word| self.is_word(word)) {
+                self.at += 1;
             } else {
                 return Ok(cv);
             }
         }
+    }
+
+    /// The address space the attribute here names.
+    fn address_space(&self) -> Option<u32> {
+        let token = self.peek().filter(|token| token.kind == Kind::Attribute)?;
+        token
+            .text
+            .strip_prefix("__attribute__((address_space(")?
+            .strip_suffix(")))")
+            .filter(|digits| digits.bytes().all(|b| b.is_ascii_digit()))?
+            .parse()
+            .ok()
     }
 
     /// What `read` reads, one level deeper.
@@ -376,7 +421,22 @@ impl<'a> Parser<'a> {
     fn ty(&mut self) -> Result<CppType, Unparsed> {
         let base = self.base()?;
         let operations = self.declarator()?;
+        if self.at_vector() {
+            return self.fail(VECTOR);
+        }
         Ok(operations.into_iter().fold(base, apply))
+    }
+
+    /// Whether a vector type's attribute or keyword is here: clang writes
+    /// `__attribute__((__vector_size__(4 * sizeof(float)))) float`,
+    /// `__attribute__((neon_vector_type(4))) float`, `__vector float`, and
+    /// `float *const __attribute__((ext_vector_type(4)))` for a pointer to
+    /// one.
+    fn at_vector(&self) -> bool {
+        self.is_word("__vector")
+            || self
+                .peek()
+                .is_some_and(|token| token.kind == Kind::Attribute && token.text.contains("vector"))
     }
 
     /// The type an abstract declarator wraps, with its qualifiers.
@@ -391,6 +451,10 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        if self.at_vector() {
+            return self.fail(VECTOR);
+        }
+        let complex = class_key.is_none() && self.eat_word("_Complex");
         let mut words = Vec::new();
         while let Some(token) = self.peek() {
             if class_key.is_some() || token.kind != Kind::Word {
@@ -405,21 +469,42 @@ impl<'a> Parser<'a> {
         let ty = if words.is_empty() {
             match self.peek() {
                 Some(Token {
+                    kind: Kind::Word,
+                    text: "_Atomic",
+                    ..
+                }) if class_key.is_none() && !complex => {
+                    self.at += 1;
+                    let of = self.nested(|parser| {
+                        parser.expect_punct("(")?;
+                        let of = parser.ty()?;
+                        parser.expect_punct(")")?;
+                        Ok(of)
+                    })?;
+                    CppType::Extension {
+                        cv: Cv::default(),
+                        kind: Extension::Atomic,
+                        of: Box::new(of),
+                    }
+                }
+                Some(Token {
                     kind: Kind::Unnameable(reason),
                     text,
                     ..
                 }) if class_key.is_none() => {
                     self.at += 1;
-                    CppType::Unnameable(Unnameable {
-                        cv: Cv::default(),
-                        reason,
-                        spelling: ClangSpelling::part_of_checked(text.to_string()),
-                    })
+                    unnameable(reason, text)
                 }
                 _ => {
-                    let mut name = self.name()?;
-                    name.class_key = class_key;
-                    CppType::named(name)
+                    if let Some((count, reason, text)) =
+                        self.scoped_unnameable().filter(|_| class_key.is_none())
+                    {
+                        self.at += count;
+                        unnameable(reason, text)
+                    } else {
+                        let mut name = self.name()?;
+                        name.class_key = class_key;
+                        CppType::named(name)
+                    }
                 }
             }
         } else {
@@ -428,8 +513,40 @@ impl<'a> Parser<'a> {
             };
             CppType::builtin(builtin)
         };
+        let ty = match (complex, ty) {
+            (false, ty) => ty,
+            (true, of @ CppType::Builtin { .. }) => CppType::Extension {
+                cv: Cv::default(),
+                kind: Extension::Complex,
+                of: Box::new(of),
+            },
+            (true, _) => return self.fail("a complex type of no fundamental type"),
+        };
         let cv = self.cv(cv)?;
         Ok(ty.qualified(cv))
+    }
+
+    /// The type clang names by its scopes and its own spelling of a type
+    /// with no name, `ns::(unnamed enum at a.h:1:2)`: the tokens it takes,
+    /// why it has no name and its text.
+    fn scoped_unnameable(&self) -> Option<(usize, UnnameableReason, &'a str)> {
+        let first = usize::from(self.is_punct("::"));
+        let start = self.peek_at(first)?.start;
+        let mut at = first;
+        loop {
+            let scope = self.peek_at(at)?;
+            if !matches!(scope.kind, Kind::Word | Kind::AnonymousNamespace)
+                || !self.is(at + 1, Kind::Punct, "::")
+            {
+                return None;
+            }
+            let next = self.peek_at(at + 2)?;
+            if let Kind::Unnameable(reason) = next.kind {
+                let end = next.start + next.text.len();
+                return Some((at + 3, reason, &self.text[start..end]));
+            }
+            at += 2;
+        }
     }
 
     /// A name, from its first segment to the last which is not followed by
@@ -579,6 +696,13 @@ impl<'a> Parser<'a> {
                     ty: CppType::builtin(builtin),
                 })
             }
+            // A value of a type with no name, cast by its spelling alone.
+            (Kind::Unnameable(reason), text) if self.is_kind(1, Kind::Number) => {
+                self.at += 1;
+                let ty = unnameable(reason, text);
+                let value = self.cast_operand(&ty)?;
+                Some(TemplateArg::Integral { value, ty })
+            }
             (Kind::Punct, "(") => {
                 self.at += 1;
                 let ty = self.ty().ok()?;
@@ -626,7 +750,7 @@ impl<'a> Parser<'a> {
     fn cast_operand(&mut self, ty: &CppType) -> Option<i128> {
         let builtin = match ty {
             CppType::Builtin { builtin, .. } => Some(*builtin),
-            CppType::Named { .. } => None,
+            CppType::Named { .. } | CppType::Unnameable(_) => None,
             _ => return None,
         };
         let value = match (self.peek()?, builtin) {
@@ -863,7 +987,10 @@ impl<'a> Parser<'a> {
                 };
                 suffix.calling_convention = convention;
                 self.at += 1;
-            } else if self.is_word("const") || self.is_word("volatile") {
+            } else if ["const", "volatile", "__restrict"]
+                .into_iter()
+                .any(|word| self.is_word(word))
+            {
                 suffix.object_cv = self.cv(suffix.object_cv)?;
             } else if self.eat_punct("&") {
                 suffix.ref_qualifier = CppRefQualifier::LValue;
@@ -960,7 +1087,7 @@ impl CppType {
     ///
     /// [`Unparsed`] where `text` is not one type in the grammar the module
     /// documentation lists, or holds a form the model has no place for: a
-    /// `restrict` qualifier, a computed `noexcept`, a dynamic exception
+    /// vector type, a computed `noexcept`, a dynamic exception
     /// specification naming types, an attribute which is no calling
     /// convention, a fundamental type spelled otherwise than clang does,
     /// nesting deeper than [`MAX_DEPTH`].
@@ -1088,11 +1215,13 @@ fn append(path: &Path, site: &str, text: &str) {
 mod tests {
     use super::{
         append, verdict, CppType, GeneratedStyle, Printer, Style, MAX_DEPTH, STYLES, TOO_DEEP,
+        VECTOR,
     };
     use crate::conversion::analysis::cv_type::Cv;
     use crate::conversion::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
     use crate::conversion::cpp_type::{
-        Builtin, NamedType, TemplateArg, Unestablished, Unnameable, UnnameableReason, Unwritable,
+        Builtin, Extension, NamedType, TemplateArg, Unestablished, Unnameable, UnnameableReason,
+        Unwritable,
     };
 
     /// Each text is read and written back in `style`.
@@ -1257,7 +1386,7 @@ mod tests {
                 TemplateArg::Unestablished(Unestablished::Name(unestablished(&["ns"], "A"))),
                 TemplateArg::Type(CppType::named(unestablished(&["ns"], "A")).qualified(Cv {
                     is_const: true,
-                    is_volatile: false,
+                    ..Cv::default()
                 })),
                 TemplateArg::Type(CppType::named(unestablished(&["ns"], "A")).pointer()),
                 TemplateArg::Type(CppType::builtin(Builtin::Int)),
@@ -1359,7 +1488,7 @@ mod tests {
             CppType::Unnameable(Unnameable {
                 cv: Cv {
                     is_const: true,
-                    is_volatile: false,
+                    ..Cv::default()
                 },
                 reason: UnnameableReason::Decltype,
                 spelling: ClangSpelling::part_of_checked("decltype(x)".into()),
@@ -1439,10 +1568,228 @@ mod tests {
         );
     }
 
+    /// Where `__restrict` stands tells types apart, inside template
+    /// arguments too.
+    #[test]
+    fn restrict_stays_where_it_stands() {
+        let inner = read("std::function<void (int *__restrict **)>");
+        let outer = read("std::function<void (int **__restrict *)>");
+        assert_ne!(inner, outer);
+        assert_eq!(
+            inner
+                .try_render(GeneratedStyle::generated(NamePosition::Type))
+                .as_deref(),
+            Ok("::std::function<void (int* __restrict**)>")
+        );
+        assert_eq!(
+            outer
+                .try_render(GeneratedStyle::generated(NamePosition::Type))
+                .as_deref(),
+            Ok("::std::function<void (int** __restrict*)>")
+        );
+        assert_eq!(
+            read("int *__restrict"),
+            CppType::builtin(Builtin::Int).pointer().qualified(Cv {
+                is_restrict: true,
+                ..Cv::default()
+            })
+        );
+    }
+
+    #[test]
+    fn complex_types_are_of_fundamental_types() {
+        let CppType::Pointer { pointee, .. } = read("const _Complex double *") else {
+            panic!("a pointer");
+        };
+        assert_eq!(
+            *pointee,
+            CppType::Extension {
+                cv: Cv {
+                    is_const: true,
+                    ..Cv::default()
+                },
+                kind: Extension::Complex,
+                of: Box::new(CppType::builtin(Builtin::Double)),
+            }
+        );
+        assert_eq!(
+            CppType::parse_clang("_Complex ns::A").map_err(|err| err.reason),
+            Err("a complex type of no fundamental type")
+        );
+    }
+
+    #[test]
+    fn atomic_types_hold_their_value_type() {
+        let ty = read("const _Atomic(int *) *");
+        let CppType::Pointer { pointee, .. } = &ty else {
+            panic!("a pointer");
+        };
+        assert_eq!(
+            **pointee,
+            CppType::Extension {
+                cv: Cv {
+                    is_const: true,
+                    ..Cv::default()
+                },
+                kind: Extension::Atomic,
+                of: Box::new(CppType::builtin(Builtin::Int).pointer()),
+            }
+        );
+        assert_eq!(
+            ty.try_render(GeneratedStyle::generated(NamePosition::Type))
+                .as_deref(),
+            Ok("const _Atomic(int*)*")
+        );
+    }
+
+    /// An address space qualifies a level as `const` does; nullability names
+    /// the same type as none.
+    #[test]
+    fn address_spaces_are_qualifiers_and_nullability_is_passed_over() {
+        let ty = read("__attribute__((address_space(1))) int *const __restrict __attribute__((address_space(3))) *");
+        let space = |space| Cv {
+            address_space: Some(space),
+            ..Cv::default()
+        };
+        assert_eq!(
+            ty,
+            CppType::builtin(Builtin::Int)
+                .qualified(space(1))
+                .pointer()
+                .qualified(Cv {
+                    is_const: true,
+                    is_restrict: true,
+                    ..space(3)
+                })
+                .pointer()
+        );
+        assert_eq!(
+            ty.try_render(GeneratedStyle::generated(NamePosition::Type))
+                .as_deref(),
+            Ok("__attribute__((address_space(1))) int* const __restrict __attribute__((address_space(3)))*")
+        );
+        for (nullable, plain) in [
+            ("int *const  _Nullable *", "int *const *"),
+            ("IP  _Nullable const *", "const IP *"),
+            ("void (S::* _Nullable *)()", "void (S::**)()"),
+            ("int * _Nullable_result *", "int **"),
+        ] {
+            assert_eq!(read(nullable), read(plain), "{nullable}");
+        }
+    }
+
+    /// clang writes a function type's calling convention right after its
+    /// parameters, before a member function's qualifiers:
+    /// `TypePrinter::printFunctionProtoAfter`.
+    #[test]
+    fn calling_conventions_come_before_qualifiers() {
+        for attribute in [
+            "stdcall",
+            "fastcall",
+            "thiscall",
+            "vectorcall",
+            "ms_abi",
+            "sysv_abi",
+            "pcs(\"aapcs\")",
+            "pcs(\"aapcs-vfp\")",
+            "aarch64_vector_pcs",
+            "regcall",
+            "pascal",
+            "intel_ocl_bicc",
+            "swiftcall",
+            "swiftasynccall",
+            "preserve_most",
+            "preserve_all",
+            "preserve_none",
+            "m68k_rtd",
+        ] {
+            let attribute = format!("__attribute__(({attribute}))");
+            let free = format!("unsigned int (*)(unsigned int) {attribute}");
+            let member = format!("unsigned int (fx_C::*)(unsigned int) {attribute} const");
+            let all =
+                format!("unsigned int (fx_C::*)(unsigned int) {attribute} volatile && noexcept");
+            round_trips(Style::CLANG, &[&free, &member, &all]);
+            let after = format!("unsigned int (fx_C::*)(unsigned int) const {attribute}");
+            assert_eq!(read(&after), read(&member), "{after}");
+            let CppType::MemberPointer { pointee, .. } = read(&member) else {
+                panic!("a member pointer");
+            };
+            let CppType::Function(function) = *pointee else {
+                panic!("a member function");
+            };
+            assert!(!function.calling_convention.is_default(), "{attribute}");
+        }
+    }
+
+    /// clang casts a value of an enum with no name and no enumerator for it
+    /// to the enum's spelling, which generated C++ cannot write.
+    #[test]
+    fn values_of_types_with_no_name_are_integral() {
+        for (text, spelling) in [
+            (
+                "V_<((unnamed enum at f.cc:1:1))1>",
+                "(unnamed enum at f.cc:1:1)",
+            ),
+            (
+                "ns::T<(ns::(unnamed enum at f.cc:4:47))2>",
+                "ns::(unnamed enum at f.cc:4:47)",
+            ),
+            (
+                "ns::T<(unnamed enum at a.h:1:2)1>",
+                "(unnamed enum at a.h:1:2)",
+            ),
+        ] {
+            let args = arguments(text);
+            let [TemplateArg::Integral { ty, .. }] = args.as_slice() else {
+                panic!("`{text}` holds no integral argument");
+            };
+            assert_eq!(
+                *ty,
+                CppType::Unnameable(Unnameable {
+                    cv: Cv::default(),
+                    reason: UnnameableReason::Unnamed,
+                    spelling: ClangSpelling::part_of_checked(spelling.into()),
+                })
+            );
+            assert_eq!(
+                read(text).try_render(GeneratedStyle::generated(NamePosition::Type)),
+                Err(Unwritable::Unnameable(UnnameableReason::Unnamed))
+            );
+        }
+        assert_eq!(
+            verdict("ns::T<(unnamed enum at a.h:1:2)1>"),
+            "differs ns::T<((unnamed enum at a.h:1:2))1>"
+        );
+    }
+
+    /// Generated C++ writes no template argument only clang's text gives.
+    #[test]
+    fn opaque_arguments_are_not_written() {
+        let lambda = read("ns::T<(lambda at f.cc:10:15){}>");
+        assert_eq!(
+            arguments("ns::T<(lambda at f.cc:10:15){}>"),
+            vec![TemplateArg::Opaque(ClangSpelling::part_of_checked(
+                "(lambda at f.cc:10:15){}".into()
+            ))]
+        );
+        for style in [
+            GeneratedStyle::generated(NamePosition::Type),
+            GeneratedStyle::GLOBAL_CLANG,
+        ] {
+            assert_eq!(
+                lambda.try_render(style),
+                Err(Unwritable::Opaque("(lambda at f.cc:10:15){}".into()))
+            );
+        }
+        assert_eq!(
+            lambda.render(Style::CLANG),
+            "ns::T<(lambda at f.cc:10:15){}>"
+        );
+    }
+
     #[test]
     fn what_is_not_read_says_why() {
         for (text, reason) in [
-            ("int *__restrict", "a restrict qualifier"),
             ("void (*)() noexcept(x)", "a computed noexcept"),
             ("long int", "a fundamental type clang spells otherwise"),
             (
@@ -1450,6 +1797,19 @@ mod tests {
                 "an attribute which is no calling convention",
             ),
             ("int x", "text after the type"),
+            (
+                "void (*)(__attribute__((__vector_size__(4 * sizeof(float)))) float)",
+                VECTOR,
+            ),
+            (
+                "__attribute__((neon_vector_type(16))) signed char *",
+                VECTOR,
+            ),
+            (
+                "void (*)(float *const * __attribute__((ext_vector_type(4))))",
+                VECTOR,
+            ),
+            ("void (*)(__vector float)", VECTOR),
             ("int int", "a fundamental type clang spells otherwise"),
             ("ns::A<int", ","),
         ] {
@@ -1468,9 +1828,10 @@ mod tests {
         assert_eq!(verdict("Point<1 + 1>"), "ok clang opaque");
         assert_eq!(verdict("A<B<1> >"), "differs A<B<1>>");
         assert_eq!(verdict("int const"), "differs const int");
+        assert_eq!(verdict("int *__restrict *"), "ok clang");
         assert_eq!(
-            verdict("int *__restrict"),
-            "unparsed a restrict qualifier at byte 5"
+            verdict("void (*)() noexcept(x)"),
+            "unparsed a computed noexcept at byte 20"
         );
     }
 
@@ -1490,7 +1851,9 @@ mod tests {
     /// Every text the integration tests of templates, containers, function
     /// pointers and closures, conversion functions, base classes and
     /// anonymous namespaces bring to the engine which a style writes back,
-    /// with that style's name.
+    /// with that style's name, and what clang prints for the qualifiers,
+    /// extension types, calling conventions and values of types with no
+    /// name it reads.
     const CORPUS: &str = include_str!("clang_type_corpus.txt");
 
     #[test]
@@ -1521,11 +1884,11 @@ mod tests {
             // `globally_qualified` spaces every token of a conversion
             // function's target.
             ("unsigned int * const", "differs unsigned int *const"),
-            // Nullability, which the model has no place for.
-            ("int (*)(void * _Nullable)", "unparsed , at byte 15"),
+            // Nullability, which names the same type and is not kept.
+            ("int (*)(void * _Nullable)", "differs int (*)(void *)"),
             (
                 "void * _Nullable (*)(void * _Nullable)",
-                "unparsed text after the type at byte 7",
+                "differs void *(*)(void *)",
             ),
             // A computed exception specification.
             (

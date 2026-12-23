@@ -26,6 +26,10 @@ use super::type_converter::UnwrittenVolatile;
 pub struct Cv {
     pub is_const: bool,
     pub is_volatile: bool,
+    /// `__restrict` and an address space, which bindgen's markers never
+    /// carry: only a type read from clang's text has them.
+    pub is_restrict: bool,
+    pub address_space: Option<u32>,
 }
 
 /// What one level of a type is, as far as a qualifier beneath it goes.
@@ -77,6 +81,8 @@ impl CvType {
             cv: Cv {
                 is_const: false,
                 is_volatile: false,
+                is_restrict: false,
+                address_space: None,
             },
             buried_volatile: false,
             inner: None,
@@ -111,6 +117,8 @@ impl CvType {
             cv: Cv {
                 is_const,
                 is_volatile: false,
+                is_restrict: false,
+                address_space: None,
             },
             buried_volatile: false,
             inner: Some(Box::new(element)),

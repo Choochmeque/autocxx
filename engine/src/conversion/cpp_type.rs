@@ -61,6 +61,21 @@ pub enum CppType {
         pointee: Box<Self>,
     },
     Unnameable(Unnameable),
+    /// A type one of clang's extensions to C++ builds from `of`.
+    Extension {
+        cv: Cv,
+        kind: Extension,
+        of: Box<Self>,
+    },
+}
+
+/// What a [`CppType::Extension`] makes of the type it is built from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Extension {
+    /// `_Complex float`, of a fundamental type.
+    Complex,
+    /// `_Atomic(int)`.
+    Atomic,
 }
 
 /// A fundamental type.
@@ -644,6 +659,12 @@ pub enum Unwritable {
     /// which no literal writes as the same value for every parameter type
     /// it may be of.
     UnestablishedType(String),
+    /// A member pointer qualified `__restrict`, which g++ takes on no
+    /// member pointer.
+    RestrictedMemberPointer,
+    /// A template argument only clang's text gives, which may name what it
+    /// names only where clang read it.
+    Opaque(String),
 }
 
 impl std::fmt::Display for Unwritable {
@@ -666,6 +687,10 @@ impl std::fmt::Display for Unwritable {
                     "the type of the template argument `{arg}` is not established"
                 )
             }
+            Self::RestrictedMemberPointer => {
+                write!(f, "a member pointer qualified `__restrict`")
+            }
+            Self::Opaque(arg) => write!(f, "the template argument `{arg}` is only clang's text"),
         }
     }
 }
@@ -676,6 +701,8 @@ enum Part<'a> {
     Name(&'a CppName, Render),
     Argument(&'a TemplateArg),
     Unnameable(UnnameableReason),
+    /// A member pointer's own qualifiers.
+    MemberPointer(Cv),
 }
 
 /// Where the punctuation of a type goes.
@@ -843,6 +870,8 @@ impl CppType {
         let add = |own: Cv| Cv {
             is_const: own.is_const || cv.is_const,
             is_volatile: own.is_volatile || cv.is_volatile,
+            is_restrict: own.is_restrict || cv.is_restrict,
+            address_space: cv.address_space.or(own.address_space),
         };
         match self {
             Self::Builtin { cv: own, builtin } => Self::Builtin {
@@ -871,6 +900,11 @@ impl CppType {
                 cv: add(unnameable.cv),
                 ..unnameable
             }),
+            Self::Extension { cv: own, kind, of } => Self::Extension {
+                cv: add(own),
+                kind,
+                of,
+            },
             other @ (Self::LvalueReference(_) | Self::RvalueReference(_) | Self::Function(_)) => {
                 other
             }
@@ -910,8 +944,14 @@ impl CppType {
                 Part::Argument(TemplateArg::Unestablished(
                     arg @ (Unestablished::Value(_) | Unestablished::Character(_)),
                 )) if arg.cpp().is_none() => Some(Unwritable::UnestablishedType(arg.clang())),
+                Part::Argument(TemplateArg::Opaque(text)) => {
+                    Some(Unwritable::Opaque(text.as_str().to_string()))
+                }
                 Part::Unnameable(reason) => Some(Unwritable::Unnameable(reason)),
-                Part::Name(..) | Part::Argument(_) => None,
+                Part::MemberPointer(cv) if cv.is_restrict => {
+                    Some(Unwritable::RestrictedMemberPointer)
+                }
+                Part::Name(..) | Part::Argument(_) | Part::MemberPointer(_) => None,
             };
             unwritable.is_some()
         });
@@ -935,7 +975,10 @@ impl CppType {
     /// name, which would run into the class's `::`.
     fn needs_parentheses(&self) -> bool {
         match self {
-            Self::Builtin { .. } | Self::Named { .. } | Self::Unnameable(_) => false,
+            Self::Builtin { .. }
+            | Self::Named { .. }
+            | Self::Unnameable(_)
+            | Self::Extension { .. } => false,
             Self::Pointer { pointee, .. }
             | Self::LvalueReference(pointee)
             | Self::RvalueReference(pointee) => pointee.needs_parentheses(),
@@ -964,10 +1007,13 @@ impl CppType {
                         .iter()
                         .any(|param| param.any_part(style.nested(), found))
             }
-            Self::MemberPointer { class, pointee, .. } => {
-                class.any_part(style.scope(), found) || pointee.any_part(style, found)
+            Self::MemberPointer { cv, class, pointee } => {
+                found(Part::MemberPointer(*cv))
+                    || class.any_part(style.scope(), found)
+                    || pointee.any_part(style, found)
             }
             Self::Unnameable(unnameable) => found(Part::Unnameable(unnameable.reason)),
+            Self::Extension { of, .. } => of.any_part(style.nested(), found),
         }
     }
 
@@ -1033,6 +1079,14 @@ impl CppType {
                 declarator,
                 style,
             ),
+            Self::Extension { cv, kind, of } => {
+                let of = of.declare("", style.nested());
+                let base = match kind {
+                    Extension::Complex => format!("_Complex {of}"),
+                    Extension::Atomic => format!("_Atomic({of})"),
+                };
+                with_base(&prefixed(*cv, &base), declarator, style)
+            }
         }
     }
 
@@ -1084,6 +1138,7 @@ fn prefixed(cv: Cv, base: &str) -> String {
 /// The qualifiers' words. Before a type both layouts write `const`
 /// first; after a pointer the compact layout writes `volatile` first, as
 /// generated C++ has always placed the qualifiers bindgen's markers nest.
+/// `__restrict` and an address space come last, as clang writes them.
 fn cv_words(cv: Cv, layout: Layout) -> String {
     let words: &[&str] = match (cv.is_const, cv.is_volatile, layout) {
         (false, false, _) => &[],
@@ -1092,6 +1147,13 @@ fn cv_words(cv: Cv, layout: Layout) -> String {
         (true, true, Layout::Clang) => &["const", "volatile"],
         (true, true, Layout::Compact) => &["volatile", "const"],
     };
+    let mut words: Vec<String> = words.iter().map(ToString::to_string).collect();
+    if cv.is_restrict {
+        words.push("__restrict".into());
+    }
+    if let Some(space) = cv.address_space {
+        words.push(format!("__attribute__((address_space({space})))"));
+    }
     words.join(" ")
 }
 
@@ -1183,7 +1245,7 @@ fn names_operator_ending_in_angle(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Builtin, CppType, ExceptionSpec, FunctionType, GeneratedStyle, NamedType, Style,
+        Builtin, CppType, ExceptionSpec, Extension, FunctionType, GeneratedStyle, NamedType, Style,
         TemplateArg, Unestablished, Unnameable, UnnameableReason, Unwritable,
     };
     use crate::conversion::analysis::cv_type::Cv;
@@ -1195,14 +1257,26 @@ mod tests {
     const CONST: Cv = Cv {
         is_const: true,
         is_volatile: false,
+        is_restrict: false,
+        address_space: None,
     };
     const VOLATILE: Cv = Cv {
         is_const: false,
         is_volatile: true,
+        is_restrict: false,
+        address_space: None,
     };
     const CONST_VOLATILE: Cv = Cv {
         is_const: true,
         is_volatile: true,
+        is_restrict: false,
+        address_space: None,
+    };
+    const RESTRICT: Cv = Cv {
+        is_const: false,
+        is_volatile: false,
+        is_restrict: true,
+        address_space: None,
     };
 
     fn name(text: &str) -> CppName {
@@ -1260,6 +1334,80 @@ mod tests {
         assert_eq!(ty.render(Style::CLANG), clang);
         assert_eq!(ty.render(Style::MARKER), marker);
         assert_eq!(ty.try_render(generated()).as_deref(), Ok(generated_cpp));
+    }
+
+    /// `__restrict` is a qualifier like `const` and `volatile`, written
+    /// after them at any level.
+    #[test]
+    fn restrict_qualifies_any_level() {
+        let all = Cv {
+            is_restrict: true,
+            ..CONST_VOLATILE
+        };
+        assert_styles(
+            &int().pointer().qualified(RESTRICT).pointer(),
+            "int *__restrict *",
+            "int* __restrict*",
+            "int* __restrict*",
+        );
+        assert_styles(
+            &int().pointer().qualified(all).pointer(),
+            "int *const volatile __restrict *",
+            "int* volatile const __restrict*",
+            "int* volatile const __restrict*",
+        );
+        assert_styles(
+            &int().pointer().qualified(RESTRICT).lvalue_reference(),
+            "int *__restrict &",
+            "int* __restrict&",
+            "int* __restrict&",
+        );
+        assert_styles(
+            &named("IP").qualified(Cv {
+                is_restrict: true,
+                ..CONST
+            }),
+            "const __restrict IP",
+            "const __restrict IP",
+            "const __restrict ::IP",
+        );
+        let deeper = int().pointer().pointer().qualified(RESTRICT).pointer();
+        assert_ne!(
+            deeper,
+            int().pointer().qualified(RESTRICT).pointer().pointer()
+        );
+        assert_eq!(deeper.render(Style::CLANG), "int **__restrict *");
+        let member = CppType::MemberPointer {
+            cv: RESTRICT,
+            class: Box::new(plain(name("C"))),
+            pointee: Box::new(int()),
+        };
+        assert_eq!(member.render(Style::CLANG), "int C::*__restrict");
+        assert_eq!(
+            member.pointer().try_render(generated()),
+            Err(Unwritable::RestrictedMemberPointer)
+        );
+    }
+
+    #[test]
+    fn complex_types_are_written_as_clang_writes_them() {
+        let complex = |builtin| CppType::Extension {
+            cv: Cv::default(),
+            kind: Extension::Complex,
+            of: Box::new(CppType::builtin(builtin)),
+        };
+        assert_styles(
+            &complex(Builtin::Double).qualified(CONST).pointer(),
+            "const _Complex double *",
+            "const _Complex double*",
+            "const _Complex double*",
+        );
+        assert_styles(
+            &complex(Builtin::LongDouble),
+            "_Complex long double",
+            "_Complex long double",
+            "_Complex long double",
+        );
     }
 
     #[test]
@@ -1614,17 +1762,24 @@ mod tests {
                 name: name("ns::v"),
                 address: true,
             },
-            TemplateArg::Opaque(ClangSpelling::new("1 + 1".into())),
         ];
+        let ty = specialization("ns::T", args.clone());
+        assert_eq!(
+            ty.try_render(generated()).expect("generated C++"),
+            "::ns::T<const ::ns::A*, 3UL, -1, true, 'a', (short)2, (::ns::E)1, nullptr, \
+             &::ns::v>"
+        );
+        assert!(!ty.holds_opaque_text());
+        let mut args = args;
+        args.push(TemplateArg::Opaque(ClangSpelling::new("1 + 1".into())));
         let ty = specialization("ns::T", args);
         assert_eq!(
             ty.render(Style::CLANG),
             "ns::T<const ns::A *, 3UL, -1, true, 'a', (short)2, (ns::E)1, nullptr, &ns::v, 1 + 1>"
         );
         assert_eq!(
-            ty.try_render(generated()).expect("generated C++"),
-            "::ns::T<const ::ns::A*, 3UL, -1, true, 'a', (short)2, (::ns::E)1, nullptr, \
-             &::ns::v, 1 + 1>"
+            ty.try_render(generated()),
+            Err(Unwritable::Opaque("1 + 1".into()))
         );
         assert!(ty.holds_opaque_text());
     }
