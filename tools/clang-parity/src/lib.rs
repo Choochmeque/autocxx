@@ -31,13 +31,17 @@ pub enum Outcome {
     Compared,
     /// No directive selected anything to report.
     NothingSelected,
+    /// bindgen gave the engine nothing to read, as for a fixture that
+    /// expects the parse to fail.
+    EngineReadNothing,
     /// The extractor gave no graph: the error, as it describes itself.
     Failed(String),
 }
 
-/// The request that parses exactly what bindgen parsed for `input`.
+/// The request that parses exactly what bindgen parsed for `input`,
+/// selecting `select`.
 #[must_use]
-pub fn request(input: &Input) -> Request {
+pub fn request(input: &Input, select: &[String]) -> Request {
     let mut request = Request::header_contents(&input.header_name, &input.header)
         .args(input.args.iter().cloned())
         .closure(Closure::Selected)
@@ -47,10 +51,34 @@ pub fn request(input: &Input) -> Request {
     for file in &input.files {
         request = request.file(&file.name, &file.contents);
     }
-    for name in &input.select {
+    for name in select {
         request = request.select(name);
     }
     request
+}
+
+/// What the extractor is asked to select: what the directives named, or
+/// where they asked for everything, every declaration the engine read.
+#[must_use]
+pub fn selection(unit: &Unit, input: &Input) -> Vec<String> {
+    if !input.generate_all {
+        return input.select.clone();
+    }
+    let mut names: Vec<String> = unit
+        .entities
+        .iter()
+        .filter(|e| {
+            e.get("kind")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|k| matches!(k, "record" | "enum" | "typedef" | "function"))
+        })
+        .filter_map(|e| e.get("cpp").and_then(serde_json::Value::as_str))
+        .filter(|name| !facts::scaffolding(name))
+        .map(str::to_string)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Runs the extractor on one unit's input and compares its answer with the
@@ -59,25 +87,30 @@ pub fn run(clang: &Clang, unit: &Unit, tally: &mut Tally) -> Outcome {
     let Some(input) = &unit.input else {
         return Outcome::Failed("no input record".into());
     };
-    if input.select.is_empty() {
+    if unit.entities.is_empty() && unit.special_members.is_empty() {
+        return Outcome::EngineReadNothing;
+    }
+    let select = selection(unit, input);
+    if select.is_empty() {
         return Outcome::NothingSelected;
     }
-    match clang.extract(&request(input)) {
+    match clang.extract(&request(input, &select)) {
         Ok(tu) => {
-            compare_unit(&tu, unit, tally);
+            compare_unit(&tu, unit, &input.args, tally);
             Outcome::Compared
         }
         Err(Error::Partial(tu) | Error::UnmatchedSelectors { unit: tu, .. }) => {
-            compare_unit(&tu, unit, tally);
+            compare_unit(&tu, unit, &input.args, tally);
             Outcome::Compared
         }
         Err(e) => Outcome::Failed(e.to_string()),
     }
 }
 
-/// Compares one extracted graph with one unit's engine records.
-pub fn compare_unit(tu: &TranslationUnit, unit: &Unit, tally: &mut Tally) {
-    let cx = Context::of(tu);
+/// Compares one extracted graph, parsed with `args`, with one unit's engine
+/// records.
+pub fn compare_unit(tu: &TranslationUnit, unit: &Unit, args: &[String], tally: &mut Tally) {
+    let cx = Context::of(tu, args);
     let engine = engine_facts(&unit.entities, &unit.special_members, &cx);
     let clang = clang_facts(tu, &cx);
     tally.compare(&unit.id, &engine, &clang);

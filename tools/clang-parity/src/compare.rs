@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::facts::{absent_by_design, Entity, Facts, Side};
+use crate::facts::{absent_by_design, absent_value, Entity, Facts, Side};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verdict {
@@ -202,6 +202,8 @@ impl Tally {
             let (ev, cv) = (e.facts.get(fact), c.facts.get(fact));
             let verdict = match (ev, cv) {
                 (Some(a), Some(b)) if a == b => Verdict::Same,
+                (Some(a), _) if absent_value(fact, Side::Engine, a) => Verdict::AbsentByDesign,
+                (_, Some(b)) if absent_value(fact, Side::Clang, b) => Verdict::AbsentByDesign,
                 (Some(_), Some(_)) => Verdict::Differs,
                 (None, Some(_)) if absent_by_design(fact, Side::Engine) => Verdict::AbsentByDesign,
                 (Some(_), None) if absent_by_design(fact, Side::Clang) => Verdict::AbsentByDesign,

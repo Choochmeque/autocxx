@@ -263,6 +263,165 @@ pub fn from_engine(v: &Value, widths: Widths) -> Result<Ty, String> {
     })
 }
 
+/// A fundamental type by its C++ keywords, `unsigned int`, in the
+/// comparison form; `None` for words that name no fundamental type.
+fn cpp_builtin(words: &[&str], widths: Widths) -> Option<String> {
+    let name = match words.join(" ").as_str() {
+        "void" => "void",
+        "bool" => "bool",
+        "char" => "char",
+        "signed char" => "i8",
+        "unsigned char" => "u8",
+        "short" | "short int" | "signed short" => "i16",
+        "unsigned short" | "unsigned short int" => "u16",
+        "int" | "signed" | "signed int" => "i32",
+        "unsigned" | "unsigned int" => "u32",
+        "long long" | "long long int" => "i64",
+        "unsigned long long" | "unsigned long long int" => "u64",
+        "__int128" => "i128",
+        "unsigned __int128" => "u128",
+        "float" => "f32",
+        "double" => "f64",
+        "long double" => "long_double",
+        "wchar_t" => "wchar",
+        "char8_t" => "char8",
+        "char16_t" => "char16",
+        "char32_t" => "char32",
+        "long" | "long int" => return Some(format!("i{}", widths.long)),
+        "unsigned long" | "unsigned long int" => return Some(format!("u{}", widths.long)),
+        _ => return None,
+    };
+    Some(name.to_string())
+}
+
+/// A type as Clang spells a canonical type, `ns::T<unsigned int, 3> *`, in
+/// the comparison form; what this does not read stays text.
+#[must_use]
+pub fn from_cpp_spelling(text: &str, widths: Widths) -> Ty {
+    let tokens = cpp_tokens(text);
+    let mut at = 0;
+    match spelled_type(&tokens, &mut at, widths) {
+        Some(t) if at == tokens.len() => t,
+        _ => Ty::new(Shape::Opaque(text.trim().to_string())),
+    }
+}
+
+fn cpp_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_alphanumeric() || c == '_' || (c == '-' && word.is_empty()) {
+            word.push(c);
+            continue;
+        }
+        if !word.is_empty() {
+            out.push(std::mem::take(&mut word));
+        }
+        match c {
+            ':' if chars.peek() == Some(&':') => {
+                chars.next();
+                out.push("::".into());
+            }
+            '&' if chars.peek() == Some(&'&') => {
+                chars.next();
+                out.push("&&".into());
+            }
+            c if c.is_whitespace() => {}
+            c => out.push(c.to_string()),
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+fn spelled_type(tokens: &[String], at: &mut usize, widths: Widths) -> Option<Ty> {
+    let mut is_const = false;
+    let mut is_volatile = false;
+    let mut words: Vec<&str> = Vec::new();
+    let mut named: Option<Shape> = None;
+    while let Some(t) = tokens.get(*at) {
+        match t.as_str() {
+            "const" => is_const = true,
+            "volatile" => is_volatile = true,
+            "struct" | "class" | "union" | "enum" => {}
+            "::" => {}
+            w if named.is_none() && cpp_builtin(&[w], widths).is_some() => words.push(w),
+            w if named.is_none()
+                && words.is_empty()
+                && w.starts_with(|c: char| c.is_alphabetic() || c == '_') =>
+            {
+                named = Some(spelled_name(tokens, at, widths)?);
+                continue;
+            }
+            _ => break,
+        }
+        *at += 1;
+    }
+    let shape = match named {
+        Some(shape) => shape,
+        None => Shape::Builtin(cpp_builtin(&words, widths)?),
+    };
+    let mut ty = Ty {
+        is_const,
+        is_volatile,
+        shape,
+    };
+    while let Some(t) = tokens.get(*at) {
+        match t.as_str() {
+            "*" => ty = Ty::new(Shape::Pointer(Box::new(ty))),
+            "&" => ty = Ty::new(Shape::LvalueReference(Box::new(ty))),
+            "&&" => ty = Ty::new(Shape::RvalueReference(Box::new(ty))),
+            "const" => ty.is_const = true,
+            "volatile" => ty.is_volatile = true,
+            _ => break,
+        }
+        *at += 1;
+    }
+    Some(ty)
+}
+
+/// A qualified name with the template arguments of its last part.
+fn spelled_name(tokens: &[String], at: &mut usize, widths: Widths) -> Option<Shape> {
+    let mut name = String::new();
+    loop {
+        name.push_str(tokens.get(*at)?);
+        *at += 1;
+        let mut args = Vec::new();
+        if tokens.get(*at).map(String::as_str) == Some("<") {
+            *at += 1;
+            while tokens.get(*at).map(String::as_str) != Some(">") {
+                let arg = tokens.get(*at)?;
+                if arg.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
+                    let digits = arg.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+                    args.push(Ty::new(Shape::Opaque(digits.to_string())));
+                    *at += 1;
+                } else {
+                    args.push(spelled_type(tokens, at, widths)?);
+                }
+                if tokens.get(*at).map(String::as_str) == Some(",") {
+                    *at += 1;
+                }
+            }
+            *at += 1;
+        }
+        if tokens.get(*at).map(String::as_str) == Some("::") {
+            *at += 1;
+            if !args.is_empty() {
+                let rendered: Vec<String> = args.iter().map(ToString::to_string).collect();
+                name.push('<');
+                name.push_str(&rendered.join(", "));
+                name.push('>');
+            }
+            name.push_str("::");
+            continue;
+        }
+        return Some(Shape::Named { name, args });
+    }
+}
+
 /// The comparison form of a function pointer the engine reads as
 /// `Option<fn>`: a pointer to the function.
 #[must_use]
@@ -304,7 +463,9 @@ pub fn engine_function_pointers(t: Ty) -> Ty {
 
 #[cfg(test)]
 mod tests {
-    use super::{engine_builtin, engine_function_pointers, from_engine, Shape, Ty, Widths};
+    use super::{
+        engine_builtin, engine_function_pointers, from_cpp_spelling, from_engine, Shape, Ty, Widths,
+    };
     use serde_json::json;
 
     const LP64: Widths = Widths {
@@ -355,6 +516,16 @@ mod tests {
             .expect("a type")
             .map_named(&mut |_, _| Ty::builtin("i32"));
         assert_eq!(t.to_string(), "*(const i32)");
+    }
+
+    #[test]
+    fn cpp_spellings_read() {
+        let read = |s: &str| from_cpp_spelling(s, LP64).to_string();
+        assert_eq!(read("fx_T<int>"), "fx_T<i32>");
+        assert_eq!(read("ic_TB<unsigned int>"), "ic_TB<u32>");
+        assert_eq!(read("lt_P<int *>"), "lt_P<*(i32)>");
+        assert_eq!(read("ns::A<const char &, 3>::B<long>"), "ns::A<&(const char), ?3>::B<i64>");
+        assert_eq!(read("x<y"), "?x<y");
     }
 
     #[test]

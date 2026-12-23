@@ -523,11 +523,19 @@ impl ItemsFound {
             ("default_constructor", self.default_constructor),
             ("destructor", self.destructor),
             ("const_copy_constructor", self.const_copy_constructor),
-            ("non_const_copy_constructor", self.non_const_copy_constructor),
+            (
+                "non_const_copy_constructor",
+                self.non_const_copy_constructor,
+            ),
             ("move_constructor", self.move_constructor),
         ] {
             out.insert(key.into(), found(f));
         }
+        out.insert(
+            "const_move_constructor".into(),
+            self.const_move_constructor
+                .map_or_else(|| "not_present".into(), found),
+        );
         out.insert(
             "destructor_is_trivial".into(),
             self.destructor_is_trivial.into(),

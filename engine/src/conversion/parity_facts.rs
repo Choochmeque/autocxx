@@ -27,7 +27,9 @@ use quote::ToTokens;
 use serde_json::{json, Map, Value};
 use syn::{GenericArgument, Item, ItemMod, PathArguments, ReturnType, Type};
 
-use super::api::{is_this, Api, ApiName, EnumShape, FuncToConvert, NullPhase, StructDetails};
+use super::api::{
+    is_this, Api, ApiName, EnumShape, FuncToConvert, NullPhase, SpecialName, StructDetails,
+};
 use super::apivec::ApiVec;
 use super::clang_type_text::record;
 use crate::parse_callbacks::ParseCallbackResults;
@@ -129,7 +131,12 @@ pub fn observe_input(input: &Input<'_>) {
     let files: Vec<Value> = includes
         .unwrap_or_default()
         .iter()
-        .filter(|file| input.include_dirs.iter().any(|dir| Path::new(file).starts_with(dir)))
+        .filter(|file| {
+            input
+                .include_dirs
+                .iter()
+                .any(|dir| Path::new(file).starts_with(dir))
+        })
         .filter_map(|file| {
             let contents = std::fs::read_to_string(file).ok()?;
             Some(json!({ "name": file, "contents": contents }))
@@ -361,7 +368,11 @@ fn debug(v: impl std::fmt::Debug) -> Value {
     format!("{v:?}").into()
 }
 
-fn entity(api: &Api<NullPhase>, names: &Names<'_>, bindgen_mod: &ItemMod) -> Option<Map<String, Value>> {
+fn entity(
+    api: &Api<NullPhase>,
+    names: &Names<'_>,
+    bindgen_mod: &ItemMod,
+) -> Option<Map<String, Value>> {
     let (kind, mut facts) = match api {
         Api::Function { name, fun, .. } => ("function", function(name, fun, names)),
         Api::Struct { name, details, .. } => {
@@ -377,7 +388,10 @@ fn entity(api: &Api<NullPhase>, names: &Names<'_>, bindgen_mod: &ItemMod) -> Opt
             let mut facts = Map::new();
             facts.insert("cpp".into(), names.api(name).into());
             facts.insert("underlying".into(), debug(item.underlying));
-            facts.insert("scoped".into(), names.results.is_scoped_enum(&name.name).into());
+            facts.insert(
+                "scoped".into(),
+                names.results.is_scoped_enum(&name.name).into(),
+            );
             let enumerators = match &item.shape {
                 EnumShape::Rust(e) => e
                     .variants
@@ -397,7 +411,11 @@ fn entity(api: &Api<NullPhase>, names: &Names<'_>, bindgen_mod: &ItemMod) -> Opt
         Api::Typedef { name, .. } => ("typedef", named(names.api(name))),
         Api::ForwardDeclaration { name, .. } => ("forward", named(names.api(name))),
         Api::OpaqueTypedef { name, .. } => ("opaque", named(names.api(name))),
-        Api::ConcreteType { name, cpp_definition, .. } => {
+        Api::ConcreteType {
+            name,
+            cpp_definition,
+            ..
+        } => {
             let mut facts = named(names.api(name));
             facts.insert("spelling".into(), cpp_definition.clone().into());
             ("concrete", facts)
@@ -437,17 +455,25 @@ fn function(name: &ApiName, fun: &FuncToConvert, names: &Names<'_>) -> Map<Strin
     let class = receiver
         .and_then(|ty| match ty {
             Type::Ptr(p) => match &*p.elem {
-                Type::Path(path) => Some((QualifiedName::from_type_path(path), matches!(p.mutability, syn::PointerMutability::Const(_)))),
+                Type::Path(path) => Some((
+                    QualifiedName::from_type_path(path),
+                    matches!(p.mutability, syn::PointerMutability::Const(_)),
+                )),
                 _ => None,
             },
             _ => None,
         })
         .map(|(name, is_const)| (names.cpp(&name), is_const));
     let static_class = fun.self_ty.as_ref().map(|name| names.cpp(name));
-    let item = fun.original_name.as_ref().map_or_else(
-        || fun.ident.to_string(),
-        |cpp| cpp.for_original_name_map().to_string(),
-    );
+    let item = match &fun.facts.special_name {
+        Some(SpecialName::Conversion(target)) => format!("operator {}", target.written),
+        Some(SpecialName::Call) => "operator()".into(),
+        Some(SpecialName::Operator(operator)) => operator.cpp_name().into(),
+        None => fun.original_name.as_ref().map_or_else(
+            || fun.ident.to_string(),
+            |cpp| cpp.for_original_name_map().to_string(),
+        ),
+    };
     let scope = class
         .as_ref()
         .map(|(c, _)| c.clone())
@@ -459,31 +485,55 @@ fn function(name: &ApiName, fun: &FuncToConvert, names: &Names<'_>) -> Map<Strin
                 .cpp_path(name.name.get_namespace());
             (!ns.is_empty()).then_some(ns)
         });
-    let cpp = scope.as_ref().map_or_else(|| item.clone(), |s| format!("{s}::{item}"));
+    let cpp = scope
+        .as_ref()
+        .map_or_else(|| item.clone(), |s| format!("{s}::{item}"));
     let facts = &fun.facts;
     let mut out = Map::new();
     out.insert("cpp".into(), cpp.into());
-    out.insert("class".into(), scope.filter(|_| class.is_some() || static_class.is_some()).into());
+    out.insert(
+        "class".into(),
+        scope
+            .filter(|_| class.is_some() || static_class.is_some())
+            .into(),
+    );
     out.insert("params".into(), params.into());
     out.insert("ret".into(), names.ret(&fun.output));
     out.insert("variadic".into(), fun.variadic.into());
-    out.insert("const".into(), class.as_ref().is_some_and(|(_, c)| *c).into());
+    out.insert(
+        "const".into(),
+        class.as_ref().is_some_and(|(_, c)| *c).into(),
+    );
     out.insert("volatile".into(), facts.object.is_volatile.into());
     out.insert("ref_qualifier".into(), debug(facts.object.ref_qualifier));
     out.insert("access".into(), debug(facts.cpp_vis));
     out.insert("virtualness".into(), facts.virtualness.map(debug).into());
     out.insert("special".into(), facts.special_member.map(debug).into());
     out.insert("method_kind".into(), facts.method_kind.map(debug).into());
-    out.insert("deleted_or_defaulted".into(), facts.is_deleted.map(debug).into());
+    out.insert(
+        "deleted_or_defaulted".into(),
+        facts.is_deleted.map(debug).into(),
+    );
     out.insert("exception".into(), debug(facts.exception_specification));
-    out.insert("calling_convention".into(), debug(&facts.calling_convention));
+    out.insert(
+        "calling_convention".into(),
+        debug(&facts.calling_convention),
+    );
     out.insert("is_final".into(), facts.is_final.into());
     out.insert("consteval".into(), facts.is_consteval.into());
-    out.insert("defaulted_parameters".into(), facts.defaulted_parameters.into());
+    out.insert(
+        "defaulted_parameters".into(),
+        facts.defaulted_parameters.into(),
+    );
     out
 }
 
-fn structure(name: &ApiName, details: &StructDetails, names: &Names<'_>, cpp: String) -> Map<String, Value> {
+fn structure(
+    name: &ApiName,
+    details: &StructDetails,
+    names: &Names<'_>,
+    cpp: String,
+) -> Map<String, Value> {
     let results = names.results;
     let members = results.data_members(&name.name).unwrap_or_default();
     let fields: Vec<Value> = details
@@ -492,7 +542,9 @@ fn structure(name: &ApiName, details: &StructDetails, names: &Names<'_>, cpp: St
         .iter()
         .filter_map(|f| {
             let ident = f.ident.as_ref()?.to_string();
-            let member = members.iter().find(|m| m.name.as_deref() == Some(ident.as_str()));
+            let member = members
+                .iter()
+                .find(|m| m.name.as_deref() == Some(ident.as_str()));
             Some(json!({
                 "name": member.and_then(|m| m.cpp_name.clone()).unwrap_or_else(|| ident.clone()),
                 "rust": ident,
@@ -519,10 +571,16 @@ fn structure(name: &ApiName, details: &StructDetails, names: &Names<'_>, cpp: St
     let layout = details.layout.or_else(|| results.get_layout(&name.name));
     let mut out = Map::new();
     out.insert("cpp".into(), cpp.into());
-    out.insert("class_key".into(), results.get_class_key(&name.name).map(debug).into());
+    out.insert(
+        "class_key".into(),
+        results.get_class_key(&name.name).map(debug).into(),
+    );
     out.insert("size".into(), layout.map(|l| l.size).into());
     out.insert("align".into(), layout.map(|l| l.align).into());
-    out.insert("abstract".into(), results.is_abstract_class(&name.name).into());
+    out.insert(
+        "abstract".into(),
+        results.is_abstract_class(&name.name).into(),
+    );
     out.insert("final".into(), results.is_final_class(&name.name).into());
     out.insert("fields".into(), fields.into());
     out.insert("bases".into(), bases.into());
@@ -535,7 +593,10 @@ fn newtype_values(bindgen_mod: &ItemMod, name: &ApiName, ident: &syn::Ident) -> 
     let mut module = bindgen_mod;
     let path = std::iter::once("root").chain(name.name.get_namespace().iter());
     // The bindgen mod holds `root` and every namespace as a module.
-    let mut items: &[Item] = module.content.as_ref().map_or(&[], |(_, items)| items.as_slice());
+    let mut items: &[Item] = module
+        .content
+        .as_ref()
+        .map_or(&[], |(_, items)| items.as_slice());
     let mut lost = false;
     for segment in path {
         let found = items.iter().find_map(|item| match item {
@@ -544,7 +605,10 @@ fn newtype_values(bindgen_mod: &ItemMod, name: &ApiName, ident: &syn::Ident) -> 
         });
         if let Some(m) = found {
             module = m;
-            items = module.content.as_ref().map_or(&[], |(_, items)| items.as_slice());
+            items = module
+                .content
+                .as_ref()
+                .map_or(&[], |(_, items)| items.as_slice());
         } else {
             lost = true;
             break;
@@ -556,14 +620,18 @@ fn newtype_values(bindgen_mod: &ItemMod, name: &ApiName, ident: &syn::Ident) -> 
     items
         .iter()
         .filter_map(|item| match item {
-            Item::Impl(i) if matches!(&*i.self_ty, Type::Path(p) if p.path.is_ident(ident)) => Some(i),
+            Item::Impl(i) if matches!(&*i.self_ty, Type::Path(p) if p.path.is_ident(ident)) => {
+                Some(i)
+            }
             _ => None,
         })
         .flat_map(|i| i.items.iter())
         .filter_map(|item| match item {
             syn::ImplItem::Const(c) => {
                 let value = match &c.expr {
-                    syn::Expr::Call(call) => call.args.first().map(|a| a.to_token_stream().to_string()),
+                    syn::Expr::Call(call) => {
+                        call.args.first().map(|a| a.to_token_stream().to_string())
+                    }
                     other => Some(other.to_token_stream().to_string()),
                 };
                 Some(json!({ "name": c.ident.to_string(), "value": value }))

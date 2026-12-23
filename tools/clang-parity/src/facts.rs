@@ -23,7 +23,7 @@ use autocxx_clang::model::{
 use autocxx_clang::TranslationUnit;
 use serde_json::Value;
 
-use crate::ty::{engine_function_pointers, from_engine, Shape, Ty, Widths};
+use crate::ty::{engine_function_pointers, from_cpp_spelling, from_engine, Shape, Ty, Widths};
 
 /// One side's facts: entity key to entity.
 pub type Facts = BTreeMap<String, Entity>;
@@ -76,7 +76,42 @@ pub const ABSENT_BY_DESIGN: &[(&str, Side, &str)] = &[
         Side::Engine,
         "bindgen reports size and alignment only",
     ),
+    (
+        "record.bitfield",
+        Side::Engine,
+        "bindgen packs bitfields into storage units and the engine keeps the units",
+    ),
+    (
+        "special.volatile_copy_constructor",
+        Side::Engine,
+        "the engine keeps no slot for a copy constructor from a volatile source",
+    ),
+    (
+        "special.volatile_move_constructor",
+        Side::Engine,
+        "the engine keeps no slot for a move constructor from a volatile source",
+    ),
 ];
+
+/// The engine's special member slots, each of which a class has or has not.
+const SPECIAL_SLOTS: [&str; 6] = [
+    "default_constructor",
+    "destructor",
+    "const_copy_constructor",
+    "non_const_copy_constructor",
+    "move_constructor",
+    "const_move_constructor",
+];
+
+/// Values one producer writes where it has no answer for the fact, with the
+/// reason: a fact with such a value is absent by design, as one of
+/// [`ABSENT_BY_DESIGN`] is.
+pub const ABSENT_VALUES: &[(&str, Side, &str, &str)] = &[(
+    "exception.kind",
+    Side::Engine,
+    "implicit",
+    "libclang reports a defaulted member's specification before Clang evaluated it",
+)];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
@@ -92,6 +127,14 @@ pub fn absent_by_design(fact: &str, side: Side) -> bool {
         .any(|(f, s, _)| *s == side && (fact == *f || fact.starts_with(&format!("{f}."))))
 }
 
+/// Whether `value` of `fact` on `side` is one of [`ABSENT_VALUES`].
+#[must_use]
+pub fn absent_value(fact: &str, side: Side, value: &str) -> bool {
+    ABSENT_VALUES
+        .iter()
+        .any(|(f, s, v, _)| *f == fact && *s == side && *v == value)
+}
+
 /// What the translation of names and types needs from the extractor's
 /// answer: the widths of the target, the inline namespaces and what each
 /// alias stands for.
@@ -100,11 +143,15 @@ pub struct Context {
     pub widths: Widths,
     pub inline_namespaces: HashSet<String>,
     pub aliases: HashMap<String, Ty>,
+    /// Whether the standard parsed at makes an exception specification part
+    /// of the function's type (C++17 on), which is when the engine resolves
+    /// `noexcept(expr)` to the answer.
+    pub exception_in_type: bool,
 }
 
 impl Context {
     #[must_use]
-    pub fn of(tu: &TranslationUnit) -> Self {
+    pub fn of(tu: &TranslationUnit, args: &[String]) -> Self {
         let target = tu.target();
         let widths = Widths {
             pointer: target.pointer_bits,
@@ -120,6 +167,7 @@ impl Context {
             widths,
             inline_namespaces,
             aliases: HashMap::new(),
+            exception_in_type: exception_in_type(args),
         };
         let aliases = tu
             .decls()
@@ -136,7 +184,9 @@ impl Context {
         cx
     }
 
-    /// A qualified name without its inline namespaces and leading `::`.
+    /// A qualified name without its inline and anonymous namespaces and its
+    /// leading `::`. bindgen names a declaration of an anonymous namespace as
+    /// one of the namespace around it.
     #[must_use]
     pub fn name(&self, qualified: &str) -> String {
         let qualified = qualified.trim_start_matches("::");
@@ -160,18 +210,21 @@ impl Context {
         let last = segment;
         let mut kept: Vec<String> = out
             .into_iter()
-            .filter(|s| !self.inline_namespaces.contains(s))
+            .filter(|s| s != ANONYMOUS_NAMESPACE && !self.inline_namespaces.contains(s))
             .collect();
         kept.push(last);
         kept.join("::")
     }
 
-    /// An engine type in the comparison form: names without inline
-    /// namespaces, each alias replaced by the type it stands for.
+    /// A type as Clang spells it in the engine's records, in the comparison
+    /// form.
     #[must_use]
-    pub fn engine_type(&self, v: &Value) -> Ty {
-        let t = from_engine(v, self.widths).unwrap_or_else(|text| Ty::new(Shape::Opaque(text)));
-        engine_function_pointers(t).map_named(&mut |name, args| {
+    pub fn spelled_type(&self, text: &str) -> Ty {
+        self.normalized(from_cpp_spelling(text, self.widths))
+    }
+
+    fn normalized(&self, t: Ty) -> Ty {
+        t.map_named(&mut |name, args| {
             let name = self.name(&name);
             match self.aliases.get(&name) {
                 Some(target) if args.is_empty() => target.clone(),
@@ -179,6 +232,62 @@ impl Context {
             }
         })
     }
+
+    /// An engine type in the comparison form: names without inline
+    /// namespaces, each alias replaced by the type it stands for.
+    #[must_use]
+    pub fn engine_type(&self, v: &Value) -> Ty {
+        let t = from_engine(v, self.widths).unwrap_or_else(|text| Ty::new(Shape::Opaque(text)));
+        self.normalized(engine_function_pointers(t))
+    }
+}
+
+const ANONYMOUS_NAMESPACE: &str = "(anonymous namespace)";
+
+/// Whether the last `-std=` of `args` names C++17 or a later standard; the
+/// extractor's default, C++17, where none does.
+#[must_use]
+pub fn exception_in_type(args: &[String]) -> bool {
+    args.iter()
+        .rev()
+        .find_map(|a| a.strip_prefix("-std="))
+        .is_none_or(|std| {
+            let version = std
+                .trim_start_matches("gnu++")
+                .trim_start_matches("c++");
+            !matches!(version, "98" | "03" | "0x" | "11" | "1y" | "14")
+        })
+}
+
+/// Templates the engine names by their first argument alone, as cxx's
+/// `UniquePtr<T>`, `SharedPtr<T>`, `WeakPtr<T>` and `CxxVector<T>` do, with
+/// the standard default of the argument that follows.
+const FIRST_ARGUMENT_TEMPLATES: &[(&str, &str)] = &[
+    ("std::unique_ptr", "std::default_delete"),
+    ("std::vector", "std::allocator"),
+];
+
+/// A named type as the engine names it: a template the engine names by its
+/// first argument loses the default argument that follows it, and a
+/// `std::array` is the array it holds.
+fn as_engine_names(name: String, mut args: Vec<Ty>) -> Shape {
+    if let [first, second] = args.as_slice() {
+        let default_follows = FIRST_ARGUMENT_TEMPLATES.iter().any(|(t, d)| {
+            *t == name
+                && matches!(&second.shape, Shape::Named { name: n, args: a }
+                    if n == d && a.as_slice() == std::slice::from_ref(first))
+        });
+        if default_follows {
+            args.truncate(1);
+        } else if name == "std::array" {
+            if let Shape::Opaque(n) = &second.shape {
+                if let Ok(n) = n.parse() {
+                    return Shape::Array(Box::new(first.clone()), Some(n));
+                }
+            }
+        }
+    }
+    Shape::Named { name, args }
 }
 
 fn builtin_name(b: Builtin, bits: Option<u64>) -> String {
@@ -253,7 +362,7 @@ fn ir_type_at(tu: &TranslationUnit, cx: &Context, id: TypeId, depth: usize) -> T
                     other => Ty::new(Shape::Opaque(format!("{other:?}"))),
                 })
                 .collect();
-            Shape::Named { name, args }
+            as_engine_names(name, args)
         }
         IrShape::Pointer(p) => Shape::Pointer(sub(*p)),
         IrShape::LvalueReference(p) => Shape::LvalueReference(sub(*p)),
@@ -324,6 +433,17 @@ const fn exception_kind(k: ExceptionSpecKind) -> &'static str {
         ExceptionSpecKind::Implicit => "implicit",
         ExceptionSpecKind::Uninstantiated => "uninstantiated",
         ExceptionSpecKind::Unparsed => "unparsed",
+    }
+}
+
+/// An exception specification kind as the engine answers it: from C++17 the
+/// engine reads a `noexcept(expr)` from the canonical function type, where
+/// Clang made `noexcept(true)` plain `noexcept` and `noexcept(false)` none.
+const fn resolved_exception_kind(k: ExceptionSpecKind, exception_in_type: bool) -> &'static str {
+    match k {
+        ExceptionSpecKind::NoexceptTrue if exception_in_type => "noexcept",
+        ExceptionSpecKind::NoexceptFalse if exception_in_type => "none",
+        other => exception_kind(other),
     }
 }
 
@@ -406,7 +526,17 @@ pub fn clang_facts(tu: &TranslationUnit, cx: &Context) -> Facts {
                 if r.template.is_some() || d.implicit.is_yes() {
                     continue;
                 }
-                record_facts(tu, cx, d, r, &mut e);
+                if r.detail == autocxx_clang::model::Detail::Full {
+                    let entry = specials.entry(format!("special {name}")).or_default();
+                    entry.out_of_scope = out_of_scope;
+                    for slot in SPECIAL_SLOTS {
+                        entry
+                            .facts
+                            .entry(format!("special.{slot}"))
+                            .or_insert_with(|| "not_present".into());
+                    }
+                }
+                record_facts(tu, cx, r, &mut e);
                 format!("record {name}")
             }
             IrEntity::Enum(en) => {
@@ -496,21 +626,25 @@ fn implicit_state(f: &Function) -> String {
 /// The engine's slot for a special member: copy constructors by whether
 /// they take a `const` source.
 fn special_slot(tu: &TranslationUnit, cx: &Context, s: SpecialMember, f: &Function) -> String {
-    let slot = match s {
-        SpecialMember::CopyConstructor => {
-            let source_const = f.params.first().is_some_and(|p| {
-                matches!(ir_type(tu, cx, p.ty.ty).shape, Shape::LvalueReference(t) if t.is_const)
-            });
-            if source_const {
-                "const_copy_constructor"
-            } else {
-                "non_const_copy_constructor"
-            }
-        }
-        SpecialMember::CopyAssignment | SpecialMember::MoveAssignment => {
+    let source = f
+        .params
+        .first()
+        .map(|p| ir_type(tu, cx, p.ty.ty).shape)
+        .and_then(|shape| match shape {
+            Shape::LvalueReference(t) | Shape::RvalueReference(t) => Some((t.is_const, t.is_volatile)),
+            _ => None,
+        });
+    let slot = match (s, source) {
+        (SpecialMember::CopyConstructor, Some((_, true))) => "volatile_copy_constructor",
+        (SpecialMember::CopyConstructor, Some((true, false))) => "const_copy_constructor",
+        (SpecialMember::CopyConstructor, _) => "non_const_copy_constructor",
+        (SpecialMember::MoveConstructor, Some((_, true))) => "volatile_move_constructor",
+        (SpecialMember::MoveConstructor, Some((true, false))) => "const_move_constructor",
+        (SpecialMember::MoveConstructor, _) => "move_constructor",
+        (SpecialMember::CopyAssignment | SpecialMember::MoveAssignment, _) => {
             return format!("special.assignment.{}", special(s));
         }
-        other => special(other),
+        (other, _) => special(other),
     };
     format!("special.{slot}")
 }
@@ -533,7 +667,7 @@ impl Destructors for TranslationUnit {
     }
 }
 
-fn record_facts(tu: &TranslationUnit, cx: &Context, d: &Decl, r: &Record, e: &mut Entity) {
+fn record_facts(tu: &TranslationUnit, cx: &Context, r: &Record, e: &mut Entity) {
     let tag = match r.tag {
         Tag::Struct => "struct",
         Tag::Class => "class",
@@ -552,9 +686,17 @@ fn record_facts(tu: &TranslationUnit, cx: &Context, d: &Decl, r: &Record, e: &mu
     e.facts
         .insert("record.final".into(), yes(r.traits.is_final));
     if r.detail == autocxx_clang::model::Detail::Full {
-        let names: Vec<&str> = r.fields.iter().map(|f| f.name.as_str()).collect();
+        let (bitfields, fields): (Vec<_>, Vec<_>) =
+            r.fields.iter().partition(|f| f.bit_width.is_some());
+        for f in bitfields {
+            if let Some(w) = f.bit_width {
+                e.facts
+                    .insert(format!("record.bitfield.{}", f.name), w.to_string());
+            }
+        }
+        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
         e.facts.insert("record.fields".into(), names.join(" "));
-        for f in &r.fields {
+        for f in fields {
             e.facts.insert(
                 format!("record.field_type.{}", f.name),
                 ir_type(tu, cx, f.ty.ty).to_string(),
@@ -588,9 +730,15 @@ fn record_facts(tu: &TranslationUnit, cx: &Context, d: &Decl, r: &Record, e: &mu
                 )
             })
             .collect();
-        e.facts.insert("record.bases".into(), bases.join(" "));
+        e.facts.insert("record.bases".into(), sorted(bases));
     }
-    let _ = d;
+}
+
+/// Bases in one order: the engine keeps named bases apart from template
+/// specializations, so declaration order is not on both sides.
+fn sorted(mut bases: Vec<String>) -> String {
+    bases.sort();
+    bases.join(" ")
 }
 
 fn function_facts(
@@ -637,7 +785,7 @@ fn function_facts(
     }
     facts.insert(
         "exception.kind".into(),
-        exception_kind(f.exception.kind).into(),
+        resolved_exception_kind(f.exception.kind, cx.exception_in_type).into(),
     );
     facts.insert("exception.noexcept".into(), yes(f.exception.noexcept));
     if let Some(m) = &f.method {
@@ -671,7 +819,8 @@ fn flag(v: &Value, key: &str) -> bool {
 
 /// Engine names that are the engine's own scaffolding in the parsed header,
 /// never anything a directive asked for.
-fn scaffolding(name: &str) -> bool {
+#[must_use]
+pub fn scaffolding(name: &str) -> bool {
     name.starts_with("__autocxx") || name.contains("::__autocxx") || name.starts_with("autocxx_")
 }
 
@@ -725,13 +874,7 @@ pub fn engine_facts(entities: &[Value], specials: &[Value], cx: &Context) -> Fac
             continue;
         }
         let mut e = Entity::default();
-        for slot in [
-            "default_constructor",
-            "destructor",
-            "const_copy_constructor",
-            "non_const_copy_constructor",
-            "move_constructor",
-        ] {
+        for slot in SPECIAL_SLOTS {
             if let Some(state) = text(v, slot) {
                 let state = match state.as_str() {
                     "Public" => "public".to_string(),
@@ -798,40 +941,49 @@ fn engine_record(v: &Value, cx: &Context, e: &mut Entity) {
         }
     }
     if let Some(bases) = v.get("bases").filter(|b| !b.is_null()) {
-        let named = bases.get("named").and_then(Value::as_array);
-        let rendered: Vec<String> = named
-            .into_iter()
-            .flatten()
-            .map(|b| {
-                format!(
-                    "{}:{}:{}",
-                    cx.name(&text(b, "cpp").unwrap_or_default()),
-                    if flag(b, "public") {
-                        "public"
-                    } else {
-                        "nonpublic"
-                    },
-                    if flag(b, "virtual") {
-                        "virtual"
-                    } else {
-                        "direct"
-                    }
+        let base = |b: &Value, ty: String| {
+            format!(
+                "{ty}:{}:{}",
+                if flag(b, "public") {
+                    "public"
+                } else {
+                    "nonpublic"
+                },
+                if flag(b, "virtual") {
+                    "virtual"
+                } else {
+                    "direct"
+                }
+            )
+        };
+        let list = |key: &str| {
+            bases
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        };
+        let rendered: Vec<String> = list("named")
+            .map(|b| base(b, cx.name(&text(b, "cpp").unwrap_or_default())))
+            .chain(list("instantiations").map(|b| {
+                base(
+                    b,
+                    cx.spelled_type(&text(b, "spelling").unwrap_or_default())
+                        .to_string(),
                 )
-            })
+            }))
             .collect();
-        let count = bases.get("count").and_then(Value::as_u64).unwrap_or(0);
-        if usize::try_from(count).is_ok_and(|c| c == rendered.len()) {
-            facts.insert("record.bases".into(), rendered.join(" "));
-        } else {
-            facts.insert(
-                "record.bases".into(),
-                format!(
-                    "{} (+{} not named)",
-                    rendered.join(" "),
-                    count.saturating_sub(rendered.len() as u64)
-                ),
-            );
+        let count = bases
+            .get("count")
+            .and_then(Value::as_u64)
+            .and_then(|c| usize::try_from(c).ok())
+            .unwrap_or(0);
+        let missing = count.saturating_sub(rendered.len());
+        let mut listed = sorted(rendered);
+        if missing > 0 {
+            listed = format!("{listed} (+{missing} not named)");
         }
+        facts.insert("record.bases".into(), listed);
     } else {
         facts.insert("record.bases".into(), String::new());
     }
@@ -1002,6 +1154,7 @@ mod tests {
             },
             inline_namespaces: HashSet::from(["__1".to_string()]),
             aliases: HashMap::from([("my_int".to_string(), Ty::builtin("i32"))]),
+            exception_in_type: true,
         }
     }
 
