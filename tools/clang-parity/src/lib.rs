@@ -1,0 +1,84 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! Compares the header facts the engine read from bindgen with the facts the
+//! `autocxx-clang` extractor reports for the same input.
+//!
+//! The engine writes its facts where `AUTOCXX_CLANG_PARITY` names a file,
+//! with the header text and clang arguments it gave bindgen. [`run`] hands
+//! exactly that input to the extractor, translates both answers into one
+//! form ([`facts`]) and gives every fact a [`compare::Verdict`].
+
+pub mod compare;
+pub mod facts;
+pub mod records;
+pub mod ty;
+
+use autocxx_clang::{Clang, Closure, DependencyMode, Error, Request, TranslationUnit};
+
+use crate::compare::Tally;
+use crate::facts::{clang_facts, engine_facts, Context};
+use crate::records::{Input, Unit};
+
+/// What became of one unit.
+#[derive(Debug)]
+pub enum Outcome {
+    Compared,
+    /// No directive selected anything to report.
+    NothingSelected,
+    /// The extractor gave no graph: the error, as it describes itself.
+    Failed(String),
+}
+
+/// The request that parses exactly what bindgen parsed for `input`.
+#[must_use]
+pub fn request(input: &Input) -> Request {
+    let mut request = Request::header_contents(&input.header_name, &input.header)
+        .args(input.args.iter().cloned())
+        .closure(Closure::Selected)
+        .dependencies(DependencyMode::None)
+        .allow_partial()
+        .allow_unmatched();
+    for file in &input.files {
+        request = request.file(&file.name, &file.contents);
+    }
+    for name in &input.select {
+        request = request.select(name);
+    }
+    request
+}
+
+/// Runs the extractor on one unit's input and compares its answer with the
+/// engine's records.
+pub fn run(clang: &Clang, unit: &Unit, tally: &mut Tally) -> Outcome {
+    let Some(input) = &unit.input else {
+        return Outcome::Failed("no input record".into());
+    };
+    if input.select.is_empty() {
+        return Outcome::NothingSelected;
+    }
+    match clang.extract(&request(input)) {
+        Ok(tu) => {
+            compare_unit(&tu, unit, tally);
+            Outcome::Compared
+        }
+        Err(Error::Partial(tu) | Error::UnmatchedSelectors { unit: tu, .. }) => {
+            compare_unit(&tu, unit, tally);
+            Outcome::Compared
+        }
+        Err(e) => Outcome::Failed(e.to_string()),
+    }
+}
+
+/// Compares one extracted graph with one unit's engine records.
+pub fn compare_unit(tu: &TranslationUnit, unit: &Unit, tally: &mut Tally) {
+    let cx = Context::of(tu);
+    let engine = engine_facts(&unit.entities, &unit.special_members, &cx);
+    let clang = clang_facts(tu, &cx);
+    tally.compare(&unit.id, &engine, &clang);
+}

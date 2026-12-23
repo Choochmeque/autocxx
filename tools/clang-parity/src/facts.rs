@@ -1,0 +1,1084 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! Each producer's facts translated into one form: entities by a key both
+//! sides can write, each with named facts as text.
+//!
+//! The extractor keys a type by its declaration and names calling
+//! conventions as Clang does; the engine keeps a name in each type and
+//! bindgen's spellings. Both are brought to [`crate::ty::Ty`] here, and
+//! nothing asks either producer to change.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use autocxx_clang::model::{
+    Access, Builtin, Decl, Entity as IrEntity, ExceptionSpecKind, Function, FunctionRole, Record,
+    RefQualifier, Shape as IrShape, SpecialMember, Tag, TemplateArg, TypeId,
+};
+use autocxx_clang::TranslationUnit;
+use serde_json::Value;
+
+use crate::ty::{engine_function_pointers, from_engine, Shape, Ty, Widths};
+
+/// One side's facts: entity key to entity.
+pub type Facts = BTreeMap<String, Entity>;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Entity {
+    /// The key a second, looser match uses: name and parameter count.
+    pub loose_key: Option<String>,
+    /// From a system header and not selected: compared when the other side
+    /// has it, not counted when only this side does.
+    pub out_of_scope: bool,
+    pub facts: BTreeMap<String, String>,
+}
+
+/// Facts one producer does not have by design, with the reason. Listed once
+/// in the report; never failures.
+pub const ABSENT_BY_DESIGN: &[(&str, Side, &str)] = &[
+    (
+        "record.field_offset",
+        Side::Engine,
+        "bindgen is run with layout tests off and the engine keeps no field offsets",
+    ),
+    (
+        "exception.noexcept",
+        Side::Engine,
+        "the engine keeps the exception specification as written; the resolved answer exists only for function types inside signatures",
+    ),
+    (
+        "identity.usr",
+        Side::Engine,
+        "the engine has a USR only for class template members",
+    ),
+    (
+        "method.explicit",
+        Side::Engine,
+        "the engine's function facts do not carry `explicit`",
+    ),
+    (
+        "special.assignment",
+        Side::Engine,
+        "the engine keeps `operator=` with its class, not as a function",
+    ),
+    (
+        "special.trivial",
+        Side::Engine,
+        "the engine has triviality only for the destructor, from its own analysis",
+    ),
+    (
+        "record.data_size",
+        Side::Engine,
+        "bindgen reports size and alignment only",
+    ),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Side {
+    Engine,
+    Clang,
+}
+
+/// Whether `fact` is absent by design on `side`.
+#[must_use]
+pub fn absent_by_design(fact: &str, side: Side) -> bool {
+    ABSENT_BY_DESIGN
+        .iter()
+        .any(|(f, s, _)| *s == side && (fact == *f || fact.starts_with(&format!("{f}."))))
+}
+
+/// What the translation of names and types needs from the extractor's
+/// answer: the widths of the target, the inline namespaces and what each
+/// alias stands for.
+#[derive(Debug, Clone)]
+pub struct Context {
+    pub widths: Widths,
+    pub inline_namespaces: HashSet<String>,
+    pub aliases: HashMap<String, Ty>,
+}
+
+impl Context {
+    #[must_use]
+    pub fn of(tu: &TranslationUnit) -> Self {
+        let target = tu.target();
+        let widths = Widths {
+            pointer: target.pointer_bits,
+            long: target.long_bits,
+        };
+        let inline_namespaces = tu
+            .decls()
+            .iter()
+            .filter(|d| matches!(&d.entity, IrEntity::Namespace(n) if n.is_inline.is_yes()))
+            .map(|d| d.name.clone())
+            .collect();
+        let mut cx = Self {
+            widths,
+            inline_namespaces,
+            aliases: HashMap::new(),
+        };
+        let aliases = tu
+            .decls()
+            .iter()
+            .filter_map(|d| {
+                let alias = d.as_alias()?;
+                Some((
+                    cx.name(&d.qualified_name),
+                    ir_type(tu, &cx, alias.canonical),
+                ))
+            })
+            .collect();
+        cx.aliases = aliases;
+        cx
+    }
+
+    /// A qualified name without its inline namespaces and leading `::`.
+    #[must_use]
+    pub fn name(&self, qualified: &str) -> String {
+        let qualified = qualified.trim_start_matches("::");
+        let mut out = Vec::new();
+        let mut depth = 0usize;
+        let mut segment = String::new();
+        let mut chars = qualified.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth = depth.saturating_sub(1),
+                ':' if depth == 0 && chars.peek() == Some(&':') => {
+                    chars.next();
+                    out.push(std::mem::take(&mut segment));
+                    continue;
+                }
+                _ => {}
+            }
+            segment.push(c);
+        }
+        let last = segment;
+        let mut kept: Vec<String> = out
+            .into_iter()
+            .filter(|s| !self.inline_namespaces.contains(s))
+            .collect();
+        kept.push(last);
+        kept.join("::")
+    }
+
+    /// An engine type in the comparison form: names without inline
+    /// namespaces, each alias replaced by the type it stands for.
+    #[must_use]
+    pub fn engine_type(&self, v: &Value) -> Ty {
+        let t = from_engine(v, self.widths).unwrap_or_else(|text| Ty::new(Shape::Opaque(text)));
+        engine_function_pointers(t).map_named(&mut |name, args| {
+            let name = self.name(&name);
+            match self.aliases.get(&name) {
+                Some(target) if args.is_empty() => target.clone(),
+                _ => Ty::new(Shape::Named { name, args }),
+            }
+        })
+    }
+}
+
+fn builtin_name(b: Builtin, bits: Option<u64>) -> String {
+    let int = |signed: bool| {
+        bits.map_or_else(
+            || format!("{b:?}"),
+            |n| format!("{}{n}", if signed { 'i' } else { 'u' }),
+        )
+    };
+    match b {
+        Builtin::Void => "void".into(),
+        Builtin::Bool => "bool".into(),
+        Builtin::Char => "char".into(),
+        Builtin::SignedChar
+        | Builtin::Short
+        | Builtin::Int
+        | Builtin::Long
+        | Builtin::LongLong
+        | Builtin::Int128 => int(true),
+        Builtin::UnsignedChar
+        | Builtin::UnsignedShort
+        | Builtin::UnsignedInt
+        | Builtin::UnsignedLong
+        | Builtin::UnsignedLongLong
+        | Builtin::UnsignedInt128 => int(false),
+        Builtin::WChar => "wchar".into(),
+        Builtin::Char8 => "char8".into(),
+        Builtin::Char16 => "char16".into(),
+        Builtin::Char32 => "char32".into(),
+        Builtin::Float => "f32".into(),
+        Builtin::Double => "f64".into(),
+        Builtin::LongDouble => "long_double".into(),
+        Builtin::Float128 => "float128".into(),
+        Builtin::NullPtr => "nullptr".into(),
+        Builtin::Float16 | Builtin::Half | Builtin::BFloat16 => format!("{b:?}"),
+    }
+}
+
+/// The canonical type of `id` in the comparison form.
+#[must_use]
+pub fn ir_type(tu: &TranslationUnit, cx: &Context, id: TypeId) -> Ty {
+    ir_type_at(tu, cx, id, 0)
+}
+
+const MAX_DEPTH: usize = 64;
+
+fn ir_type_at(tu: &TranslationUnit, cx: &Context, id: TypeId, depth: usize) -> Ty {
+    let Some(t) = tu.canonical(id) else {
+        return Ty::new(Shape::Opaque(format!("dangling {}", id.index())));
+    };
+    if depth > MAX_DEPTH {
+        return Ty::new(Shape::Opaque(t.spelling.clone()));
+    }
+    let sub = |id: TypeId| Box::new(ir_type_at(tu, cx, id, depth + 1));
+    let shape = match &t.shape {
+        IrShape::Builtin { builtin, size_bits } => {
+            Shape::Builtin(builtin_name(*builtin, *size_bits))
+        }
+        IrShape::Named(n) => {
+            let name = tu
+                .decl(n.decl)
+                .map_or_else(|| t.spelling.clone(), |d| cx.name(&d.qualified_name));
+            let args = n
+                .args
+                .iter()
+                .flatten()
+                .map(|a| match a {
+                    TemplateArg::Type(id) => ir_type_at(tu, cx, *id, depth + 1),
+                    TemplateArg::Integral { value, .. } => {
+                        Ty::new(Shape::Opaque(value.to_string()))
+                    }
+                    other => Ty::new(Shape::Opaque(format!("{other:?}"))),
+                })
+                .collect();
+            Shape::Named { name, args }
+        }
+        IrShape::Pointer(p) => Shape::Pointer(sub(*p)),
+        IrShape::LvalueReference(p) => Shape::LvalueReference(sub(*p)),
+        IrShape::RvalueReference(p) => Shape::RvalueReference(sub(*p)),
+        IrShape::Array { element, size } => Shape::Array(sub(*element), *size),
+        IrShape::Function(f) => Shape::Function {
+            params: f
+                .params
+                .iter()
+                .map(|p| ir_type_at(tu, cx, *p, depth + 1).unqualified())
+                .collect(),
+            ret: Box::new(ir_type_at(tu, cx, f.ret, depth + 1).unqualified()),
+            variadic: f.variadic,
+        },
+        _ => Shape::Opaque(t.spelling.clone()),
+    };
+    Ty {
+        is_const: t.cv.is_const,
+        is_volatile: t.cv.is_volatile,
+        shape,
+    }
+}
+
+/// The key of a function: qualified name, parameter types and the
+/// qualifiers of the object it is called on.
+#[must_use]
+pub fn function_key(name: &str, params: &[Ty], quals: &str) -> String {
+    let params: Vec<String> = params.iter().map(ToString::to_string).collect();
+    format!("fn {name}({}){quals}", params.join(", "))
+}
+
+fn quals(is_const: bool, is_volatile: bool, ref_qualifier: &str) -> String {
+    let mut q = String::new();
+    if is_const {
+        q.push_str(" const");
+    }
+    if is_volatile {
+        q.push_str(" volatile");
+    }
+    match ref_qualifier {
+        "lvalue" => q.push_str(" &"),
+        "rvalue" => q.push_str(" &&"),
+        _ => {}
+    }
+    q
+}
+
+const fn access(a: Access) -> &'static str {
+    match a {
+        Access::Public => "public",
+        Access::Protected => "protected",
+        Access::Private => "private",
+        Access::None => "none",
+    }
+}
+
+const fn exception_kind(k: ExceptionSpecKind) -> &'static str {
+    match k {
+        ExceptionSpecKind::None => "none",
+        ExceptionSpecKind::Throw => "throw()",
+        ExceptionSpecKind::Dynamic => "throw(T)",
+        ExceptionSpecKind::MsAny => "throw(...)",
+        ExceptionSpecKind::NothrowAttribute => "nothrow",
+        ExceptionSpecKind::Noexcept => "noexcept",
+        ExceptionSpecKind::NoexceptDependent
+        | ExceptionSpecKind::NoexceptFalse
+        | ExceptionSpecKind::NoexceptTrue => "noexcept(expr)",
+        ExceptionSpecKind::Implicit => "implicit",
+        ExceptionSpecKind::Uninstantiated => "uninstantiated",
+        ExceptionSpecKind::Unparsed => "unparsed",
+    }
+}
+
+/// The engine's (libclang's) name for an exception specification kind, in
+/// the extractor's terms.
+#[must_use]
+pub fn engine_exception_kind(k: &str) -> &str {
+    match k {
+        "None" => "none",
+        "DynamicNone" => "throw()",
+        "Dynamic" => "throw(T)",
+        "MsAny" => "throw(...)",
+        "NoThrow" => "nothrow",
+        "BasicNoexcept" => "noexcept",
+        "ComputedNoexcept" => "noexcept(expr)",
+        "Unevaluated" => "implicit",
+        "Uninstantiated" => "uninstantiated",
+        "Unparsed" => "unparsed",
+        other => other,
+    }
+}
+
+const fn special(s: SpecialMember) -> &'static str {
+    match s {
+        SpecialMember::DefaultConstructor => "default_constructor",
+        SpecialMember::CopyConstructor => "copy_constructor",
+        SpecialMember::MoveConstructor => "move_constructor",
+        SpecialMember::CopyAssignment => "copy_assignment",
+        SpecialMember::MoveAssignment => "move_assignment",
+        SpecialMember::Destructor => "destructor",
+    }
+}
+
+/// The engine's (bindgen's) name for a declared special member.
+#[must_use]
+pub fn engine_special(s: &str) -> &str {
+    match s {
+        "DefaultConstructor" => "default_constructor",
+        "CopyConstructor" => "copy_constructor",
+        "MoveConstructor" => "move_constructor",
+        "Destructor" => "destructor",
+        "AssignmentOperator" => "assignment",
+        other => other,
+    }
+}
+
+fn yes(a: autocxx_clang::model::Answer) -> String {
+    a.known()
+        .map_or_else(|| "unresolved".into(), |b| b.to_string())
+}
+
+/// A declaration's file is a system header.
+fn in_system_header(tu: &TranslationUnit, d: &Decl) -> bool {
+    d.location
+        .and_then(|l| tu.file(l.file))
+        .is_some_and(|f| f.system)
+}
+
+/// The extractor's facts, keyed as [`engine_facts`] keys the engine's.
+#[must_use]
+pub fn clang_facts(tu: &TranslationUnit, cx: &Context) -> Facts {
+    let mut out = Facts::new();
+    let mut specials: BTreeMap<String, Entity> = BTreeMap::new();
+    for d in tu.decls() {
+        if d.invalid {
+            continue;
+        }
+        let out_of_scope =
+            in_system_header(tu, d) && !d.included_for(autocxx_clang::model::Reason::Selected);
+        let name = cx.name(&d.qualified_name);
+        let mut e = Entity {
+            out_of_scope,
+            ..Entity::default()
+        };
+        if let Some(usr) = &d.usr {
+            e.facts.insert("identity.usr".into(), usr.clone());
+        }
+        let key = match &d.entity {
+            IrEntity::Record(r) => {
+                if r.template.is_some() || d.implicit.is_yes() {
+                    continue;
+                }
+                record_facts(tu, cx, d, r, &mut e);
+                format!("record {name}")
+            }
+            IrEntity::Enum(en) => {
+                e.facts.insert("kind".into(), "enum".into());
+                e.facts.insert("enum.scoped".into(), yes(en.scoped));
+                if let Some(u) = en.underlying {
+                    e.facts
+                        .insert("enum.underlying".into(), ir_type(tu, cx, u).to_string());
+                }
+                let values: Vec<String> = en
+                    .enumerators
+                    .iter()
+                    .map(|v| format!("{}={}", v.name, v.value))
+                    .collect();
+                e.facts.insert("enum.enumerators".into(), values.join(" "));
+                format!("enum {name}")
+            }
+            IrEntity::Function(f) => {
+                if f.template_pattern.is_yes() || f.template_args.is_some() {
+                    continue;
+                }
+                if d.implicit.is_yes() {
+                    if let (Some(m), Some(parent)) = (&f.method, d.parent.and_then(|p| tu.decl(p)))
+                    {
+                        if let Some(s) = m.special {
+                            let class = cx.name(&parent.qualified_name);
+                            let entry = specials.entry(format!("special {class}")).or_default();
+                            entry.out_of_scope = out_of_scope;
+                            entry
+                                .facts
+                                .insert(special_slot(tu, cx, s, f), implicit_state(f));
+                        }
+                    }
+                    continue;
+                }
+                let (key, loose) = function_facts(tu, cx, d, f, &name, &mut e);
+                if let (Some(m), Some(parent)) = (&f.method, d.parent.and_then(|p| tu.decl(p))) {
+                    if let Some(s) = m.special {
+                        let class = cx.name(&parent.qualified_name);
+                        let entry = specials.entry(format!("special {class}")).or_default();
+                        entry.out_of_scope = out_of_scope;
+                        let state = if f.deleted.is_yes() {
+                            "not_present".to_string()
+                        } else {
+                            access(d.access).to_string()
+                        };
+                        entry.facts.insert(special_slot(tu, cx, s, f), state);
+                        if s == SpecialMember::Destructor {
+                            entry
+                                .facts
+                                .insert("special.destructor_trivial".into(), yes(m.trivial));
+                        }
+                    }
+                }
+                e.loose_key = Some(loose);
+                key
+            }
+            IrEntity::Alias(_) => {
+                e.facts.insert("kind".into(), "typedef".into());
+                format!("typedef {name}")
+            }
+            _ => continue,
+        };
+        out.insert(key, e);
+    }
+    for (class, mut s) in specials {
+        // Implicit destructors are trivial when Clang says so.
+        if let Some(d) = tu.find_record_destructor(&class, cx) {
+            s.facts
+                .entry("special.destructor_trivial".into())
+                .or_insert(d);
+        }
+        out.insert(class, s);
+    }
+    out
+}
+
+/// Clang's state of an implicit special member in the engine's terms.
+fn implicit_state(f: &Function) -> String {
+    if f.deleted.is_yes() {
+        "not_present".into()
+    } else {
+        "implicit".into()
+    }
+}
+
+/// The engine's slot for a special member: copy constructors by whether
+/// they take a `const` source.
+fn special_slot(tu: &TranslationUnit, cx: &Context, s: SpecialMember, f: &Function) -> String {
+    let slot = match s {
+        SpecialMember::CopyConstructor => {
+            let source_const = f.params.first().is_some_and(|p| {
+                matches!(ir_type(tu, cx, p.ty.ty).shape, Shape::LvalueReference(t) if t.is_const)
+            });
+            if source_const {
+                "const_copy_constructor"
+            } else {
+                "non_const_copy_constructor"
+            }
+        }
+        SpecialMember::CopyAssignment | SpecialMember::MoveAssignment => {
+            return format!("special.assignment.{}", special(s));
+        }
+        other => special(other),
+    };
+    format!("special.{slot}")
+}
+
+trait Destructors {
+    fn find_record_destructor(&self, class_key: &str, cx: &Context) -> Option<String>;
+}
+
+impl Destructors for TranslationUnit {
+    fn find_record_destructor(&self, class_key: &str, cx: &Context) -> Option<String> {
+        let class = class_key.strip_prefix("special ")?;
+        self.decls().iter().find_map(|d| {
+            let f = d.as_function()?;
+            let m = f.method.as_ref()?;
+            let parent = d.parent.and_then(|p| self.decl(p))?;
+            (m.special == Some(SpecialMember::Destructor)
+                && cx.name(&parent.qualified_name) == class)
+                .then(|| yes(m.trivial))
+        })
+    }
+}
+
+fn record_facts(tu: &TranslationUnit, cx: &Context, d: &Decl, r: &Record, e: &mut Entity) {
+    let tag = match r.tag {
+        Tag::Struct => "struct",
+        Tag::Class => "class",
+        Tag::Union => "union",
+    };
+    e.facts.insert("kind".into(), "record".into());
+    e.facts.insert("record.class_key".into(), tag.into());
+    if let Some(l) = r.layout {
+        e.facts.insert("record.size".into(), l.size.to_string());
+        e.facts.insert("record.align".into(), l.align.to_string());
+        e.facts
+            .insert("record.data_size".into(), l.data_size.to_string());
+    }
+    e.facts
+        .insert("record.abstract".into(), yes(r.traits.is_abstract));
+    e.facts
+        .insert("record.final".into(), yes(r.traits.is_final));
+    if r.detail == autocxx_clang::model::Detail::Full {
+        let names: Vec<&str> = r.fields.iter().map(|f| f.name.as_str()).collect();
+        e.facts.insert("record.fields".into(), names.join(" "));
+        for f in &r.fields {
+            e.facts.insert(
+                format!("record.field_type.{}", f.name),
+                ir_type(tu, cx, f.ty.ty).to_string(),
+            );
+            e.facts.insert(
+                format!("record.field_access.{}", f.name),
+                (f.access == Access::Public).to_string(),
+            );
+            if let Some(o) = f.offset_bits {
+                e.facts
+                    .insert(format!("record.field_offset.{}", f.name), o.to_string());
+            }
+        }
+        let bases: Vec<String> = r
+            .bases
+            .iter()
+            .map(|b| {
+                let name = ir_type(tu, cx, b.ty).to_string();
+                format!(
+                    "{name}:{}:{}",
+                    if b.access == Access::Public {
+                        "public"
+                    } else {
+                        "nonpublic"
+                    },
+                    if b.is_virtual.is_yes() {
+                        "virtual"
+                    } else {
+                        "direct"
+                    }
+                )
+            })
+            .collect();
+        e.facts.insert("record.bases".into(), bases.join(" "));
+    }
+    let _ = d;
+}
+
+fn function_facts(
+    tu: &TranslationUnit,
+    cx: &Context,
+    d: &Decl,
+    f: &Function,
+    name: &str,
+    e: &mut Entity,
+) -> (String, String) {
+    let params: Vec<Ty> = f
+        .params
+        .iter()
+        .map(|p| ir_type(tu, cx, p.ty.ty).unqualified())
+        .collect();
+    let (is_const, is_volatile, rq) = f.method.as_ref().map_or((false, false, "none"), |m| {
+        (
+            m.is_const.is_yes(),
+            m.is_volatile.is_yes(),
+            match m.ref_qualifier {
+                RefQualifier::None => "none",
+                RefQualifier::Lvalue => "lvalue",
+                RefQualifier::Rvalue => "rvalue",
+            },
+        )
+    });
+    let key = function_key(name, &params, &quals(is_const, is_volatile, rq));
+    let loose = format!("fn {name}/{}", params.len());
+    let ret = if matches!(f.role, FunctionRole::Constructor | FunctionRole::Destructor) {
+        Ty::builtin("void")
+    } else {
+        ir_type(tu, cx, f.ret.ty).unqualified()
+    };
+    let facts = &mut e.facts;
+    facts.insert("kind".into(), "function".into());
+    facts.insert("function.return".into(), ret.to_string());
+    let rendered: Vec<String> = params.iter().map(ToString::to_string).collect();
+    facts.insert("function.params".into(), rendered.join(", "));
+    facts.insert("function.variadic".into(), yes(f.variadic));
+    facts.insert("function.deleted".into(), yes(f.deleted));
+    facts.insert("function.defaulted".into(), yes(f.explicitly_defaulted));
+    if d.access != Access::None {
+        facts.insert("access".into(), access(d.access).into());
+    }
+    facts.insert(
+        "exception.kind".into(),
+        exception_kind(f.exception.kind).into(),
+    );
+    facts.insert("exception.noexcept".into(), yes(f.exception.noexcept));
+    if let Some(m) = &f.method {
+        facts.insert("method.const".into(), is_const.to_string());
+        facts.insert("method.volatile".into(), is_volatile.to_string());
+        facts.insert("method.ref_qualifier".into(), rq.into());
+        facts.insert("method.static".into(), yes(m.is_static));
+        facts.insert("method.virtual".into(), yes(m.is_virtual));
+        facts.insert("method.pure".into(), yes(m.pure));
+        facts.insert("method.explicit".into(), yes(m.explicit));
+        facts.insert(
+            "special.kind".into(),
+            m.special.map_or("none", special).into(),
+        );
+    }
+    (key, loose)
+}
+
+/// A value of an engine record as text, `null` as absent.
+fn text(v: &Value, key: &str) -> Option<String> {
+    match v.get(key)? {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+fn flag(v: &Value, key: &str) -> bool {
+    v.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Engine names that are the engine's own scaffolding in the parsed header,
+/// never anything a directive asked for.
+fn scaffolding(name: &str) -> bool {
+    name.starts_with("__autocxx") || name.contains("::__autocxx") || name.starts_with("autocxx_")
+}
+
+/// The engine's facts, keyed as [`clang_facts`] keys the extractor's.
+#[must_use]
+pub fn engine_facts(entities: &[Value], specials: &[Value], cx: &Context) -> Facts {
+    let mut out = Facts::new();
+    for v in entities {
+        let (Some(kind), Some(cpp)) = (text(v, "kind"), text(v, "cpp")) else {
+            continue;
+        };
+        let name = cx.name(&cpp);
+        if scaffolding(&name) {
+            continue;
+        }
+        let mut e = Entity::default();
+        let key = match kind.as_str() {
+            "record" => {
+                engine_record(v, cx, &mut e);
+                format!("record {name}")
+            }
+            "enum" => {
+                engine_enum(v, &mut e);
+                format!("enum {name}")
+            }
+            "function" => {
+                let (key, loose) = engine_function(v, cx, &name, &mut e);
+                e.loose_key = Some(loose);
+                key
+            }
+            "typedef" => {
+                e.facts.insert("kind".into(), "typedef".into());
+                format!("typedef {name}")
+            }
+            "ignored" => {
+                e.facts.insert("kind".into(), "ignored".into());
+                e.facts
+                    .insert("ignored.why".into(), text(v, "why").unwrap_or_default());
+                format!("ignored {name}")
+            }
+            _ => continue,
+        };
+        out.insert(key, e);
+    }
+    for v in specials {
+        let Some(cpp) = text(v, "cpp") else {
+            continue;
+        };
+        let name = cx.name(&cpp);
+        if scaffolding(&name) {
+            continue;
+        }
+        let mut e = Entity::default();
+        for slot in [
+            "default_constructor",
+            "destructor",
+            "const_copy_constructor",
+            "non_const_copy_constructor",
+            "move_constructor",
+        ] {
+            if let Some(state) = text(v, slot) {
+                let state = match state.as_str() {
+                    "Public" => "public".to_string(),
+                    "Protected" => "protected".to_string(),
+                    "Private" => "private".to_string(),
+                    other => other.to_string(),
+                };
+                e.facts.insert(format!("special.{slot}"), state);
+            }
+        }
+        if let Some(t) = text(v, "destructor_is_trivial") {
+            e.facts.insert("special.destructor_trivial".into(), t);
+        }
+        out.insert(format!("special {name}"), e);
+    }
+    out
+}
+
+fn engine_record(v: &Value, cx: &Context, e: &mut Entity) {
+    let facts = &mut e.facts;
+    facts.insert("kind".into(), "record".into());
+    if let Some(k) = text(v, "class_key") {
+        facts.insert("record.class_key".into(), k.to_lowercase());
+    }
+    for (from, to) in [("size", "record.size"), ("align", "record.align")] {
+        if let Some(n) = text(v, from) {
+            facts.insert(to.into(), n);
+        }
+    }
+    facts.insert("record.abstract".into(), flag(v, "abstract").to_string());
+    facts.insert("record.final".into(), flag(v, "final").to_string());
+    let fields: Vec<&Value> = v
+        .get("fields")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter(|f| {
+                    text(f, "rust").is_some_and(|r| {
+                        !(r.starts_with("_base")
+                            || r.starts_with("__bindgen")
+                            || r.starts_with("_bindgen")
+                            || r == "vtable_"
+                            || r == "_address"
+                            || r.starts_with("_bitfield"))
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let names: Vec<String> = fields.iter().filter_map(|f| text(f, "name")).collect();
+    facts.insert("record.fields".into(), names.join(" "));
+    for f in fields {
+        let Some(name) = text(f, "name") else {
+            continue;
+        };
+        if let Some(t) = f.get("type") {
+            facts.insert(
+                format!("record.field_type.{name}"),
+                cx.engine_type(t).to_string(),
+            );
+        }
+        if let Some(p) = f.get("public").and_then(Value::as_bool) {
+            facts.insert(format!("record.field_access.{name}"), p.to_string());
+        }
+    }
+    if let Some(bases) = v.get("bases").filter(|b| !b.is_null()) {
+        let named = bases.get("named").and_then(Value::as_array);
+        let rendered: Vec<String> = named
+            .into_iter()
+            .flatten()
+            .map(|b| {
+                format!(
+                    "{}:{}:{}",
+                    cx.name(&text(b, "cpp").unwrap_or_default()),
+                    if flag(b, "public") {
+                        "public"
+                    } else {
+                        "nonpublic"
+                    },
+                    if flag(b, "virtual") {
+                        "virtual"
+                    } else {
+                        "direct"
+                    }
+                )
+            })
+            .collect();
+        let count = bases.get("count").and_then(Value::as_u64).unwrap_or(0);
+        if usize::try_from(count).is_ok_and(|c| c == rendered.len()) {
+            facts.insert("record.bases".into(), rendered.join(" "));
+        } else {
+            facts.insert(
+                "record.bases".into(),
+                format!(
+                    "{} (+{} not named)",
+                    rendered.join(" "),
+                    count.saturating_sub(rendered.len() as u64)
+                ),
+            );
+        }
+    } else {
+        facts.insert("record.bases".into(), String::new());
+    }
+}
+
+/// An enum's underlying type as the engine writes it, `Integer(U32)`, in the
+/// comparison form.
+#[must_use]
+pub fn engine_underlying(text: &str) -> String {
+    let inner = text
+        .trim_start_matches("Integer(")
+        .trim_start_matches("Character(Char(")
+        .trim_end_matches(')');
+    if text.starts_with("Character(Char(") {
+        return "char".into();
+    }
+    match inner {
+        "Bool" => "bool".into(),
+        "Character(WChar" | "Character(WChar)" => "wchar".into(),
+        other => other.to_lowercase(),
+    }
+}
+
+/// An enumerator's value as the engine writes it, tokens included, as a
+/// decimal integer.
+#[must_use]
+pub fn engine_enumerator_value(text: &str) -> String {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let digits = compact
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic() && c != 'x')
+        .to_string();
+    let trimmed = [
+        "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "isize", "usize",
+    ]
+    .iter()
+    .find_map(|s| compact.strip_suffix(s))
+    .unwrap_or(&digits);
+    trimmed
+        .parse::<i128>()
+        .map_or_else(|_| trimmed.to_string(), |n| n.to_string())
+}
+
+fn engine_enum(v: &Value, e: &mut Entity) {
+    let facts = &mut e.facts;
+    facts.insert("kind".into(), "enum".into());
+    facts.insert("enum.scoped".into(), flag(v, "scoped").to_string());
+    if let Some(u) = text(v, "underlying") {
+        facts.insert("enum.underlying".into(), engine_underlying(&u));
+    }
+    let values: Vec<String> = v
+        .get("enumerators")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|en| {
+            format!(
+                "{}={}",
+                text(en, "name").unwrap_or_default(),
+                text(en, "value").map_or_else(|| "?".into(), |t| engine_enumerator_value(&t))
+            )
+        })
+        .collect();
+    facts.insert("enum.enumerators".into(), values.join(" "));
+}
+
+fn engine_function(v: &Value, cx: &Context, name: &str, e: &mut Entity) -> (String, String) {
+    let params: Vec<Ty> = v
+        .get("params")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|p| cx.engine_type(p).unqualified())
+        .collect();
+    let method_kind = text(v, "method_kind");
+    let is_method = text(v, "class").is_some();
+    let is_const = flag(v, "const");
+    let is_volatile = flag(v, "volatile");
+    let rq = match text(v, "ref_qualifier").as_deref() {
+        Some("LValue" | "Lvalue") => "lvalue",
+        Some("RValue" | "Rvalue") => "rvalue",
+        _ => "none",
+    };
+    let name = engine_function_name(name, method_kind.as_deref());
+    let key = function_key(&name, &params, &quals(is_const, is_volatile, rq));
+    let loose = format!("fn {name}/{}", params.len());
+    let ret = v
+        .get("ret")
+        .map_or_else(|| Ty::builtin("void"), |r| cx.engine_type(r).unqualified());
+    let facts = &mut e.facts;
+    facts.insert("kind".into(), "function".into());
+    facts.insert("function.return".into(), ret.to_string());
+    let rendered: Vec<String> = params.iter().map(ToString::to_string).collect();
+    facts.insert("function.params".into(), rendered.join(", "));
+    facts.insert("function.variadic".into(), flag(v, "variadic").to_string());
+    let explicitness = text(v, "deleted_or_defaulted");
+    facts.insert(
+        "function.deleted".into(),
+        (explicitness.as_deref() == Some("Deleted")).to_string(),
+    );
+    facts.insert(
+        "function.defaulted".into(),
+        (explicitness.as_deref() == Some("Defaulted")).to_string(),
+    );
+    // bindgen reports `public` for a function which is no member.
+    if let (true, Some(a)) = (is_method, text(v, "access")) {
+        facts.insert("access".into(), a.to_lowercase());
+    }
+    if let Some(x) = text(v, "exception") {
+        facts.insert("exception.kind".into(), engine_exception_kind(&x).into());
+    }
+    if is_method {
+        let virtualness = text(v, "virtualness");
+        facts.insert("method.const".into(), is_const.to_string());
+        facts.insert("method.volatile".into(), is_volatile.to_string());
+        facts.insert("method.ref_qualifier".into(), rq.into());
+        facts.insert(
+            "method.static".into(),
+            (method_kind.as_deref() == Some("Static")).to_string(),
+        );
+        facts.insert("method.virtual".into(), virtualness.is_some().to_string());
+        facts.insert(
+            "method.pure".into(),
+            (virtualness.as_deref() == Some("PureVirtual")).to_string(),
+        );
+        facts.insert(
+            "special.kind".into(),
+            text(v, "special").map_or_else(|| "none".into(), |s| engine_special(&s).to_string()),
+        );
+    }
+    (key, loose)
+}
+
+/// The C++ name of a constructor or destructor, which bindgen names after
+/// the class.
+fn engine_function_name(name: &str, method_kind: Option<&str>) -> String {
+    let (scope, item) = name.rsplit_once("::").unwrap_or(("", name));
+    let class = scope.rsplit("::").next().unwrap_or(scope);
+    let class = class.split('<').next().unwrap_or(class);
+    match method_kind {
+        Some("Constructor") if !scope.is_empty() => format!("{scope}::{class}"),
+        Some(
+            "Destructor"
+            | "VirtualDestructor { pure_virtual: false }"
+            | "VirtualDestructor { pure_virtual: true }",
+        ) if !scope.is_empty() => {
+            format!("{scope}::~{class}")
+        }
+        _ if scope.is_empty() => item.to_string(),
+        _ => format!("{scope}::{item}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        absent_by_design, engine_enumerator_value, engine_exception_kind, engine_facts,
+        engine_function_name, engine_underlying, Context, Side,
+    };
+    use crate::ty::{Ty, Widths};
+    use serde_json::json;
+    use std::collections::{HashMap, HashSet};
+
+    fn cx() -> Context {
+        Context {
+            widths: Widths {
+                pointer: 64,
+                long: 64,
+            },
+            inline_namespaces: HashSet::from(["__1".to_string()]),
+            aliases: HashMap::from([("my_int".to_string(), Ty::builtin("i32"))]),
+        }
+    }
+
+    #[test]
+    fn inline_namespaces_are_left_out_of_names() {
+        assert_eq!(cx().name("std::__1::vector<int>"), "std::vector<int>");
+        assert_eq!(cx().name("::ns::A"), "ns::A");
+        assert_eq!(cx().name("A<std::__1::x>::B"), "A<std::__1::x>::B");
+    }
+
+    #[test]
+    fn engine_types_take_alias_targets() {
+        let t = cx().engine_type(&json!({ "lref": { "named": "my_int", "const": true } }));
+        assert_eq!(t.to_string(), "&(const i32)");
+    }
+
+    #[test]
+    fn exception_kinds_translate() {
+        assert_eq!(engine_exception_kind("BasicNoexcept"), "noexcept");
+        assert_eq!(engine_exception_kind("ComputedNoexcept"), "noexcept(expr)");
+        assert_eq!(engine_exception_kind("DynamicNone"), "throw()");
+    }
+
+    #[test]
+    fn underlying_types_and_values_translate() {
+        assert_eq!(engine_underlying("Integer(U32)"), "u32");
+        assert_eq!(engine_underlying("Bool"), "bool");
+        assert_eq!(engine_underlying("Character(Char(I8))"), "char");
+        assert_eq!(engine_enumerator_value("- 1"), "-1");
+        assert_eq!(engine_enumerator_value("4294967295u32"), "4294967295");
+        assert_eq!(engine_enumerator_value("7"), "7");
+    }
+
+    #[test]
+    fn constructors_and_destructors_are_named_as_cpp_names_them() {
+        assert_eq!(
+            engine_function_name("ns::A::new", Some("Constructor")),
+            "ns::A::A"
+        );
+        assert_eq!(
+            engine_function_name("ns::A::A_destructor", Some("Destructor")),
+            "ns::A::~A"
+        );
+        assert_eq!(engine_function_name("f", None), "f");
+    }
+
+    #[test]
+    fn a_method_record_gets_a_function_key() {
+        let entity = json!({
+            "kind": "function", "cpp": "ns::A::f", "class": "ns::A",
+            "params": [{ "builtin": "c_int" }, { "lref": { "named": "ns::A", "const": true } }],
+            "ret": { "builtin": "bool" }, "const": true, "volatile": false,
+            "ref_qualifier": "None", "access": "Public", "exception": "BasicNoexcept",
+            "virtualness": "PureVirtual", "special": null, "method_kind": "Virtual { pure_virtual: true }",
+            "deleted_or_defaulted": null, "variadic": false,
+        });
+        let facts = engine_facts(&[entity], &[], &cx());
+        let (key, e) = facts.iter().next().expect("one entity");
+        assert_eq!(key, "fn ns::A::f(i32, &(const ns::A)) const");
+        assert_eq!(e.facts.get("method.pure").map(String::as_str), Some("true"));
+        assert_eq!(
+            e.facts.get("exception.kind").map(String::as_str),
+            Some("noexcept")
+        );
+        assert_eq!(e.facts.get("access").map(String::as_str), Some("public"));
+    }
+
+    #[test]
+    fn scaffolding_is_not_compared() {
+        let entity = json!({ "kind": "record", "cpp": "__autocxx_known_types::UniquePtr" });
+        assert!(engine_facts(&[entity], &[], &cx()).is_empty());
+    }
+
+    #[test]
+    fn absent_facts_are_by_prefix() {
+        assert!(absent_by_design("record.field_offset.x", Side::Engine));
+        assert!(!absent_by_design("record.field_offset.x", Side::Clang));
+        assert!(!absent_by_design("record.size", Side::Engine));
+    }
+}

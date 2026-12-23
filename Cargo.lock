@@ -141,6 +141,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "autocxx-clang-parity"
+version = "0.33.0"
+dependencies = [
+ "autocxx-clang",
+ "autocxx-engine",
+ "libtest-mimic",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "autocxx-demo"
 version = "0.33.0"
 dependencies = [

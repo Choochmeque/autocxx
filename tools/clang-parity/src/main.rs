@@ -1,0 +1,121 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! `autocxx-clang-parity <records> <out dir> [jobs]`: runs the extractor
+//! named by `AUTOCXX_CLANG_PATH` on every unit of the engine's records and
+//! writes `summary.tsv`, `findings.tsv` and `units.tsv` to the directory.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use autocxx_clang::{Clang, Executable};
+use autocxx_clang_parity::compare::{Tally, Verdict};
+use autocxx_clang_parity::facts::ABSENT_BY_DESIGN;
+use autocxx_clang_parity::records::{self, Unit};
+use autocxx_clang_parity::{run, Outcome};
+use serde_json::json;
+
+fn main() -> ExitCode {
+    match real_main() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("autocxx-clang-parity: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn real_main() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(1);
+    let (Some(records), Some(out)) = (args.next(), args.next()) else {
+        return Err("usage: autocxx-clang-parity <records> <out dir> [jobs]".into());
+    };
+    let jobs: usize = args
+        .next()
+        .and_then(|j| j.to_str().and_then(|j| j.parse().ok()))
+        .unwrap_or(4);
+    let out = PathBuf::from(out);
+    let text = std::fs::read_to_string(&records).map_err(|e| format!("{records:?}: {e}"))?;
+    let units = records::read(&text)?;
+    let clang = Clang::new(Executable::locate(None).map_err(|e| e.to_string())?);
+    let chunk = units.len().div_ceil(jobs.max(1)).max(1);
+    let results: Vec<(Tally, Vec<(String, String)>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = units
+            .chunks(chunk)
+            .map(|part| s.spawn(|| run_part(&clang, part)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| (Tally::default(), Vec::new())))
+            .collect()
+    });
+    let mut tally = Tally::default();
+    let mut outcomes = Vec::new();
+    for (t, o) in results {
+        tally.merge(t);
+        outcomes.extend(o);
+    }
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut outcome_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, o) in &outcomes {
+        *outcome_counts
+            .entry(o.split(':').next().unwrap_or(o).to_string())
+            .or_default() += 1;
+    }
+    let mut summary = tally.table();
+    summary.push_str("\nunits\n");
+    for (o, n) in &outcome_counts {
+        summary.push_str(&format!("{o}\t{n}\n"));
+    }
+    summary.push_str("\nabsent by design\n");
+    for (fact, side, why) in ABSENT_BY_DESIGN {
+        summary.push_str(&format!("{fact}\t{side:?}\t{why}\n"));
+    }
+    let findings: String = tally
+        .findings
+        .iter()
+        .filter(|f| f.verdict != Verdict::Same)
+        .map(|f| {
+            let text = json!({
+                "entity": f.entity, "fact": f.fact, "engine": f.engine, "clang": f.clang,
+            });
+            format!("{}\t{}\t{text}\n", f.unit, f.verdict.name())
+        })
+        .collect();
+    let units: String = outcomes
+        .iter()
+        .map(|(u, o)| format!("{u}\t{}\n", o.replace(['\n', '\t'], " ")))
+        .collect();
+    for (name, body) in [
+        ("summary.tsv", summary),
+        ("findings.tsv", findings),
+        ("units.tsv", units),
+    ] {
+        let path = out.join(name);
+        std::fs::write(&path, body).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    print!("{}", tally.table());
+    Ok(())
+}
+
+fn run_part(clang: &Clang, units: &[Unit]) -> (Tally, Vec<(String, String)>) {
+    let mut tally = Tally::default();
+    let outcomes = units
+        .iter()
+        .map(|unit| {
+            let outcome = match run(clang, unit, &mut tally) {
+                Outcome::Compared => "compared".to_string(),
+                Outcome::NothingSelected => "nothing_selected".to_string(),
+                Outcome::Failed(e) => format!("failed: {e}"),
+            };
+            (unit.id.clone(), outcome)
+        })
+        .collect();
+    (tally, outcomes)
+}
