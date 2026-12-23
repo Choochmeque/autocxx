@@ -1,0 +1,902 @@
+clang	(anonymous namespace)::A
+global	::A
+global	::Base
+global	::Colour
+global	::Target
+global	::Unit
+global	::Unit &&
+global	::a::Len
+global	::b::Len
+global	::fx_ns::Unit
+global	::ns::Box<int, char> *
+global	::std::string
+clang	A
+marker	A*
+clang	A::B_C
+clang	A::Value
+clang	A_B::C
+clang	A_ref
+clang	AbstractEmitter
+clang	Alias
+clang	Anon
+clang	Anon::Node
+clang	Arg
+clang	B::C
+clang	B::Value
+clang	B_C
+clang	Backwards
+clang	Bad<int, Tag>
+clang	Base
+clang	BfNestOuter::BfNestBase
+clang	Boxed<outer::(anonymous namespace)::S, 1>
+clang	BwBase
+clang	BwFamily
+clang	BwT<int>
+clang	ByAsc
+clang	ByDesc
+clang	ByKey
+clang	CStruct
+clang	Callback
+clang	CbBase
+clang	Cell<Cell<int>>
+clang	Cell<int>
+clang	Colour
+clang	Concrete
+clang	Conv<T> *
+clang	Conv<int64_t>
+clang	Conv<long long>
+clang	Count
+clang	Count (*)(Word, Handle, Grade)
+clang	Counted
+clang	CountingAlloc<std::pair<const int, int>>
+clang	Deleted
+clang	Desc<int>
+clang	Descending
+clang	E
+clang	E<X, X>
+clang	E<X, Y>
+clang	E<Y, X>
+clang	E<int, X>
+clang	E<int>
+clang	E<long>
+clang	F (*)()
+clang	F<long>
+clang	FakeAlloc
+clang	Fn &
+clang	Foo
+clang	HasIter
+clang	Holds
+clang	Hue (Hue)
+clang	Item
+clang	Item ()
+clang	Item (*)()
+clang	ItemHash
+clang	Item_
+clang	Key
+clang	Mid
+clang	Mixin<int>
+clang	Mode (*)(Mode)
+clang	MyHash<int>
+clang	MyPtr<int>
+clang	NoDtor
+clang	Node *(*)(int32_t)
+clang	One<X>
+clang	One<Y>
+clang	OtBase<int>
+clang	Other
+clang	Outer::Inner
+clang	Outer::V
+clang	Outer::Value
+clang	Outer_Inner
+clang	Outer_Value
+clang	Overloaded
+clang	P<X, Y>
+clang	PBase
+clang	Pin
+clang	Pinned
+clang	Plain
+clang	Private
+clang	Protected
+clang	PvBase<int>
+clang	PvCall<int>
+clang	PvDone
+clang	PvLeft
+clang	RefPtr<Widget>
+clang	Reverse<Desc<int>>
+clang	Reverse<std::less<int>>
+clang	Root
+clang	Salted<std::hash<int>>
+clang	Same<int>
+clang	Scoped
+clang	Sealed
+clang	SelfN<2>
+clang	SelfT<int32_t>
+clang	SelfT<int>
+clang	Shape
+clang	T
+clang	Tag
+clang	TagA
+clang	TagB
+clang	Target
+clang	Token
+clang	Tracked
+clang	Unit
+clang	Unit &&
+clang	Unnamed
+clang	V
+clang	Value
+clang	Vec2<uint8_t>
+clang	Vec2<unsigned char>
+marker	W<int*>
+clang	W<int>
+clang	W<unsigned int>
+clang	Widget
+clang	Word (*)(Word)
+clang	Wrap<(anonymous namespace)::A>
+clang	Wrap<A>
+clang	Wrap<int>
+clang	X
+clang	Y
+clang	_Tp
+clang	__darwin_rune_t (*)(const char *, __darwin_size_t, const char **)
+clang	__mbstate_t
+clang	__self_view
+clang	__siginfo *
+clang	a::Len
+clang	a::Q
+clang	a::loop<int, Tag>
+clang	al::Level
+clang	an::Hidden *
+clang	b::Len
+clang	b::Q
+clang	base::identity
+clang	basic_string_view<type-parameter-0-0, type-parameter-0-1>
+clang	bool
+clang	bool (*)(int64_t)
+clang	bool (*)(long long)
+clang	bool (int)
+clang	bool (long long)
+clang	cb::Widget
+clang	char
+clang	char ()
+clang	char (*)()
+clang	char (*)(char)
+clang	char (char)
+clang	char *
+clang	char **
+global	const ::Unit
+global	const ::Unit &
+global	const ::Unit *
+clang	const Colour
+clang	const Item &()
+clang	const Item &(*)()
+marker	const Item*
+clang	const Key
+clang	const Pointer
+clang	const Unit
+clang	const Unit &
+clang	const Unit *
+clang	const an::Hidden &
+clang	const bool
+clang	const cb::Item &
+clang	const char *
+clang	const char **
+clang	const cr::Item &
+clang	const cr::Item &()
+marker	const fx_Pointee*
+clang	const fx_Thing
+clang	const int
+clang	const int &
+clang	const int *
+clang	const int *(void *)
+marker	const int*
+marker	const int* const
+clang	const int32_t *(*)(void *)
+clang	const nm::Colour
+clang	const nt_Colour
+clang	const std::basic_string<char, std::char_traits<char>, std::allocator<char>>
+clang	const std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>
+clang	const std::pair<int, int>
+clang	const std::string &
+clang	const std::vector<int, std::allocator<int>>
+clang	const std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>
+clang	const unsigned int
+clang	const void *
+marker	const void*
+clang	const volatile int &
+clang	cp::Opt
+marker	cp::Opt*
+clang	cr::Item &
+clang	cr::Item &&
+clang	demo::c_int ()
+clang	demo::u32 ()
+clang	di_N5
+clang	di_N7
+clang	di_S3<di_A3>
+clang	di_S4<di_A4>
+clang	di_S6<di_A6>
+clang	di_St2<int>
+clang	di_St<int>
+clang	double
+clang	double (*)(bool, int64_t, float, const char *, Node *)
+clang	double (*)(bool, long long, float, const char *, fp::Node *)
+clang	double (bool, long long, float, const char *, fp::Node *)
+clang	double (bool, signed char, unsigned long long, float, double)
+clang	dt_Base
+clang	dt_TB<uint32_t>
+clang	dt_TB<unsigned int>
+clang	dt_TB<unsigned short>
+clang	float
+clang	fp::Mode
+clang	fp::Mode (*)(fp::Mode)
+clang	fp::Mode (fp::Mode)
+clang	fp::Node *
+clang	fp::Node *(int)
+clang	fpos_t (*)(void *, fpos_t, int)
+clang	fr::Mode
+clang	fr::Mode (*)(fr::Mode)
+clang	fr::Mode (fr::Mode)
+clang	fx_A
+clang	fx_Base
+clang	fx_DiaBase
+clang	fx_EmptyGreeter
+clang	fx_Held
+clang	fx_KPoint2<2>
+clang	fx_KPoint<2>
+clang	fx_Payload
+marker	fx_Pointee* const
+clang	fx_S
+clang	fx_T<int32_t>
+clang	fx_T<int>
+clang	fx_TBase<int>
+clang	fx_TdLeft
+clang	fx_Thing
+clang	fx_Tree
+clang	fx_ns::Unit
+clang	hook_t
+clang	ia_Base
+clang	ib_A
+clang	ib_B5
+clang	ib_Bad<ib_A>
+clang	ib_Cr
+clang	ib_Crtp<ib_Cr>
+clang	ib_P<ib_A *>
+clang	ib_P<unsigned int>
+clang	ib_S<ib_A>
+clang	ib_SV<ib_A>
+clang	ibr_A
+clang	ibr_S1<ibr_A>
+clang	ibr_S<ibr_A>
+clang	ibr_S<ibr_Z>
+clang	ibr_SG<ibr_A>
+clang	ibr_ST<ibr_A>
+clang	ibr_SU<ibr_A>
+clang	ibr_X<ibr_A>
+clang	ibr_Z
+clang	ic_B
+clang	ic_BD
+clang	ic_CA
+clang	ic_P
+clang	ic_SB
+clang	ic_TB<unsigned int>
+clang	ic_n::B
+clang	inh_A
+clang	inh_B1
+clang	inh_B2
+clang	inh_Base
+clang	inh_FB
+clang	inh_FlatOuter::inh_FlatBase
+clang	inh_MA
+clang	inh_MB
+clang	inh_Middle
+clang	inh_NOuter::OB
+clang	inh_OB
+clang	inh_Outer::B
+clang	inh_Outer::inh_Base
+clang	inh_Public
+clang	inh_RA
+clang	inh_RB
+clang	inh_SB
+clang	inh_Second
+clang	inh_VB
+clang	inh_ns::B
+clang	inh_two::inh_Base
+clang	int
+clang	int &
+clang	int ()
+clang	int () noexcept
+clang	int (*())(int)
+clang	int (*)()
+clang	int (*)() noexcept
+clang	int (*)() noexcept(false)
+clang	int (*)(A)
+clang	int (*)(__darwin_rune_t, char *, __darwin_size_t, char **)
+clang	int (*)(an::Hidden *)
+clang	int (*)(const an::Hidden &)
+clang	int (*)(const char *, unsigned long, const char **)
+clang	int (*)(const cr::Item &, const int &)
+clang	int (*)(const std::string &)
+clang	int (*)(const void *, const void *)
+clang	int (*)(int)
+clang	int (*)(int) noexcept
+clang	int (*)(int, char *, unsigned long, char **)
+clang	int (*)(int, const void *, int)
+clang	int (*)(int, void *)
+clang	int (*)(void *)
+clang	int (*)(void *, char *, int)
+clang	int (*)(void *, const char *, int)
+clang	int (*)(void *, const void *, const void *)
+clang	int (*)(void *, int)
+clang	int (A)
+clang	int (E)
+clang	int (an::Hidden *)
+clang	int (cb::Item *, const char *)
+clang	int (const A &)
+clang	int (const Hue &)
+clang	int (const an::Hidden &)
+clang	int (const bool &, const int &, const double &, char)
+clang	int (const cb::Item &, const std::string &)
+clang	int (const char *, unsigned long, const char **)
+clang	int (const cr::Item &, const int &)
+clang	int (const detail::A &)
+clang	int (const std::string &)
+clang	int (const void *, const void *)
+clang	int (int (*)(int))
+clang	int (int)
+clang	int (int) noexcept
+clang	int (int, ...)
+clang	int (int, char *, unsigned long, char **)
+clang	int (int, const void *, int)
+clang	int (int, int)
+clang	int (int, unsigned int)
+clang	int (int, void *)
+clang	int (pf::Plain)
+clang	int (void *)
+clang	int (void *, char *, int)
+clang	int (void *, const char *, int)
+clang	int (void *, const void *, const void *)
+clang	int (void *, int)
+clang	int *
+clang	int *(int)
+marker	int*
+marker	int* const
+clang	int16_t
+clang	int32_t
+clang	int32_t (*)()
+clang	int32_t (*)() noexcept
+clang	int32_t (*)() noexcept(false)
+clang	int32_t (*)() noexcept(true)
+clang	int32_t (*)(Hidden *)
+clang	int32_t (*)(Plain)
+clang	int32_t (*)(const Hidden &)
+clang	int32_t (*)(const Item &, const int32_t &)
+clang	int32_t (*)(const std::string &)
+clang	int32_t (*)(int32_t (*)(int32_t))
+clang	int32_t (*)(int32_t)
+clang	int32_t (*)(int32_t) noexcept
+clang	int32_t (*)(int32_t, ...)
+clang	int32_t (*)(int32_t, const void *, int32_t)
+clang	int32_t (*)(int32_t, void *)
+clang	int32_t (*)(void *, int32_t)
+clang	int32_t (*const)(int32_t)
+clang	int32_t (rf::S::*)(int32_t)
+clang	int32_t (rr::S::*)(int32_t)
+clang	ion_A
+clang	ion_Other
+clang	ipv_A
+clang	ipv_B
+clang	lib::V
+clang	long
+clang	long double
+clang	long long
+clang	long long (*)(void *, long long, int)
+clang	long long (long long)
+clang	long long (void *, long long, int)
+clang	loop::Item
+clang	mi_A1
+clang	mi_A2
+clang	mi_V
+clang	nm::Colour
+clang	nm::Outer::Value
+clang	np::Sealed
+clang	ns::Box<int, char> *
+clang	ns::Desc<int>
+clang	ns::Mol::Atom
+clang	ns::Mol::Kind
+clang	ns::Outer::Value
+clang	ns::Ptr<int>
+clang	nt_Colour
+clang	nt_Flag
+clang	nt_Letter
+clang	nti_VK<2>
+clang	nti_count_t
+clang	nx_D::T
+clang	nx_Pub
+clang	oda_A
+clang	oe_A
+clang	oe_A1
+clang	oe_N
+clang	oi_A
+clang	oi_B
+clang	oin_base::A
+clang	oip_A
+clang	oiq_A
+clang	ou_A
+clang	ou_M
+clang	outer::B
+clang	outer::Kept
+clang	outer::S
+clang	pa::Point
+clang	pa::Ray
+clang	pa::RayT<Point, Ray>
+clang	pf::Item
+clang	pf::Plain
+clang	pr::A
+clang	pr::B
+clang	pr::Base
+clang	rf::Item
+clang	rf::Item ()
+clang	rr::Item
+clang	rr::Item ()
+clang	rv_Numbered
+clang	sgl_A
+clang	sgl_S<sgl_A>
+clang	sgl_ns::Base
+clang	short
+clang	signed char
+clang	sigval
+clang	std::__variant_detail::_Trait
+marker	std::__wrap_iter<const int*>
+marker	std::__wrap_iter<int*>
+clang	std::allocator<A>
+clang	std::allocator<Colour>
+clang	std::allocator<Item>
+clang	std::allocator<bool>
+clang	std::allocator<char>
+marker	std::allocator<cp::Opt*>
+clang	std::allocator<cp::Opt>
+clang	std::allocator<double>
+clang	std::allocator<int>
+clang	std::allocator<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>
+clang	std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>
+clang	std::allocator<std::pair<const Colour, int>>
+clang	std::allocator<std::pair<const Key, int>>
+clang	std::allocator<std::pair<const bool, double>>
+clang	std::allocator<std::pair<const int, A::B_C>>
+clang	std::allocator<std::pair<const int, A::Value>>
+clang	std::allocator<std::pair<const int, A>>
+clang	std::allocator<std::pair<const int, A_B::C>>
+clang	std::allocator<std::pair<const int, Anon::Node>>
+clang	std::allocator<std::pair<const int, Anon>>
+clang	std::allocator<std::pair<const int, B::Value>>
+clang	std::allocator<std::pair<const int, CStruct>>
+clang	std::allocator<std::pair<const int, Counted>>
+clang	std::allocator<std::pair<const int, Deleted>>
+clang	std::allocator<std::pair<const int, E<Y, X>>>
+clang	std::allocator<std::pair<const int, F<long>>>
+clang	std::allocator<std::pair<const int, Foo>>
+clang	std::allocator<std::pair<const int, Holds>>
+clang	std::allocator<std::pair<const int, Item>>
+clang	std::allocator<std::pair<const int, Outer::Inner>>
+clang	std::allocator<std::pair<const int, Outer::V>>
+clang	std::allocator<std::pair<const int, Outer::Value>>
+clang	std::allocator<std::pair<const int, Outer_Inner>>
+clang	std::allocator<std::pair<const int, Outer_Value>>
+clang	std::allocator<std::pair<const int, Pin>>
+clang	std::allocator<std::pair<const int, Plain>>
+clang	std::allocator<std::pair<const int, Private>>
+clang	std::allocator<std::pair<const int, Protected>>
+clang	std::allocator<std::pair<const int, Scoped>>
+clang	std::allocator<std::pair<const int, Sealed>>
+clang	std::allocator<std::pair<const int, Token>>
+clang	std::allocator<std::pair<const int, Tracked>>
+clang	std::allocator<std::pair<const int, Unnamed>>
+clang	std::allocator<std::pair<const int, V>>
+clang	std::allocator<std::pair<const int, Value>>
+marker	std::allocator<std::pair<const int, W<int*>>>
+clang	std::allocator<std::pair<const int, W<int>>>
+clang	std::allocator<std::pair<const int, X>>
+clang	std::allocator<std::pair<const int, Y>>
+clang	std::allocator<std::pair<const int, a::Q>>
+clang	std::allocator<std::pair<const int, b::Q>>
+clang	std::allocator<std::pair<const int, bool>>
+clang	std::allocator<std::pair<const int, char>>
+marker	std::allocator<std::pair<const int, const int* const>>
+marker	std::allocator<std::pair<const int, const int*>>
+clang	std::allocator<std::pair<const int, const int>>
+marker	std::allocator<std::pair<const int, const void*>>
+clang	std::allocator<std::pair<const int, double>>
+clang	std::allocator<std::pair<const int, float>>
+marker	std::allocator<std::pair<const int, int* const>>
+marker	std::allocator<std::pair<const int, int*>>
+clang	std::allocator<std::pair<const int, int>>
+clang	std::allocator<std::pair<const int, lib::V>>
+clang	std::allocator<std::pair<const int, long long>>
+clang	std::allocator<std::pair<const int, long>>
+clang	std::allocator<std::pair<const int, nm::Outer::Value>>
+clang	std::allocator<std::pair<const int, ns::Outer::Value>>
+clang	std::allocator<std::pair<const int, nt_Colour>>
+clang	std::allocator<std::pair<const int, nt_Flag>>
+clang	std::allocator<std::pair<const int, nt_Letter>>
+clang	std::allocator<std::pair<const int, outer::B>>
+clang	std::allocator<std::pair<const int, outer::Kept>>
+clang	std::allocator<std::pair<const int, outer::S>>
+clang	std::allocator<std::pair<const int, signed char>>
+clang	std::allocator<std::pair<const int, std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>>>
+clang	std::allocator<std::pair<const int, std::map<int, Sealed, std::less<int>, std::allocator<std::pair<const int, Sealed>>>>>
+clang	std::allocator<std::pair<const int, std::map<int, V, std::less<int>, std::allocator<std::pair<const int, V>>>>>
+clang	std::allocator<std::pair<const int, std::map<int, W<int>, std::less<int>, std::allocator<std::pair<const int, W<int>>>>>>
+clang	std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>
+clang	std::allocator<std::pair<const int, std::map<int, int, std::less<void>, std::allocator<std::pair<const int, int>>>>>
+clang	std::allocator<std::pair<const int, std::map<int, nm::Outer::Value, std::less<int>, std::allocator<std::pair<const int, nm::Outer::Value>>>>>
+clang	std::allocator<std::pair<const int, std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>>>
+clang	std::allocator<std::pair<const int, std::map<nm::Colour, nm::Colour, std::less<nm::Colour>, std::allocator<std::pair<const nm::Colour, nm::Colour>>>>>
+clang	std::allocator<std::pair<const int, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>>>
+clang	std::allocator<std::pair<const int, std::pair<int, np::Sealed>>>
+clang	std::allocator<std::pair<const int, std::pair<int, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>>
+clang	std::allocator<std::pair<const int, std::unordered_map<int, Pin, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, Pin>>>>>
+clang	std::allocator<std::pair<const int, std::unordered_map<int, std::map<int, W<int>, std::less<int>, std::allocator<std::pair<const int, W<int>>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, W<int>, std::less<int>, std::allocator<std::pair<const int, W<int>>>>>>>>>
+clang	std::allocator<std::pair<const int, std::unordered_map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>>>>
+clang	std::allocator<std::pair<const int, std::vector<bool, std::allocator<bool>>>>
+clang	std::allocator<std::pair<const int, std::vector<int, std::allocator<int>>>>
+clang	std::allocator<std::pair<const int, std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>>>
+clang	std::allocator<std::pair<const int, std::vector<std::vector<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>, std::allocator<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>>>, std::allocator<std::vector<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>, std::allocator<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>>>>>>>
+clang	std::allocator<std::pair<const int, struct A>>
+clang	std::allocator<std::pair<const int, struct Kept>>
+clang	std::allocator<std::pair<const int, struct o4::V>>
+clang	std::allocator<std::pair<const int, struct outer::B>>
+marker	std::allocator<std::pair<const int, struct shadowed*>>
+clang	std::allocator<std::pair<const int, unsigned char>>
+clang	std::allocator<std::pair<const int, unsigned int>>
+clang	std::allocator<std::pair<const int, unsigned short>>
+marker	std::allocator<std::pair<const int, void*>>
+clang	std::allocator<std::pair<const int, wh::Colour>>
+clang	std::allocator<std::pair<const nm::Colour, nm::Colour>>
+clang	std::allocator<std::pair<const nt_Colour, int>>
+clang	std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, Item>>
+clang	std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>
+clang	std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>
+clang	std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>>>>
+clang	std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>>>>>>>
+clang	std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::vector<int, std::allocator<int>>>>
+clang	std::allocator<std::pair<const std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, int>>
+clang	std::allocator<std::pair<const std::pair<int, int>, int>>
+clang	std::allocator<std::pair<const std::vector<int, std::allocator<int>>, int>>
+clang	std::allocator<std::pair<const std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>, int>>
+clang	std::allocator<std::pair<const unsigned int, Item>>
+marker	std::allocator<std::pair<int* const, int>>
+clang	std::allocator<std::pair<int, Item>>
+clang	std::allocator<std::pair<int, const std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>
+clang	std::allocator<std::pair<int, std::list<Item, std::allocator<Item>>>>
+clang	std::allocator<std::pair<long, Other>>
+clang	std::allocator<std::set<int, std::less<int>, std::allocator<int>>>
+clang	std::allocator<std::vector<double, std::allocator<double>>>
+clang	std::allocator<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>>
+clang	std::allocator<std::vector<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>, std::allocator<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>>>>
+clang	std::allocator<unsigned int>
+clang	std::allocator<url::Origin>
+clang	std::basic_string<char, std::char_traits<char>, std::allocator<char>>
+clang	std::basic_string_view<char, std::char_traits<char>>
+clang	std::char_traits<char>
+clang	std::equal_to<Item>
+clang	std::equal_to<int>
+clang	std::equal_to<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>
+clang	std::equal_to<void>
+clang	std::function<void ()>
+clang	std::hash<int>
+clang	std::hash<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>
+clang	std::integral_constant<bool, -1>
+clang	std::integral_constant<bool, 0>
+clang	std::integral_constant<int, 3>
+clang	std::integral_constant<unsigned long, 0>
+clang	std::ios_base &
+clang	std::ios_base::event
+clang	std::iterator<output_iterator_tag, void, void, void, void>
+clang	std::less<Colour>
+clang	std::less<Item>
+clang	std::less<bool>
+marker	std::less<int*>
+clang	std::less<int>
+clang	std::less<nm::Colour>
+clang	std::less<nt_Colour>
+clang	std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>
+clang	std::less<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>
+clang	std::less<std::pair<int, int>>
+clang	std::less<std::set<int, std::less<int>, std::allocator<int>>>
+clang	std::less<std::vector<int, std::allocator<int>>>
+clang	std::less<std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>>
+clang	std::less<unsigned int>
+clang	std::less<void>
+clang	std::list<Item, std::allocator<Item>>
+clang	std::logic_error
+clang	std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>
+clang	std::map<int, Sealed, std::less<int>, std::allocator<std::pair<const int, Sealed>>>
+clang	std::map<int, V, std::less<int>, std::allocator<std::pair<const int, V>>>
+clang	std::map<int, W<int>, std::less<int>, std::allocator<std::pair<const int, W<int>>>>
+clang	std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>
+clang	std::map<int, int, std::less<void>, std::allocator<std::pair<const int, int>>>
+clang	std::map<int, nm::Outer::Value, std::less<int>, std::allocator<std::pair<const int, nm::Outer::Value>>>
+clang	std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>
+clang	std::map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::less<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>>
+clang	std::map<nm::Colour, nm::Colour, std::less<nm::Colour>, std::allocator<std::pair<const nm::Colour, nm::Colour>>>
+clang	std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>
+clang	std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>>
+clang	std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>>>>>
+clang	std::mutex
+clang	std::pair<const Colour, int>
+clang	std::pair<const Key, int>
+clang	std::pair<const bool, double>
+clang	std::pair<const int, A::B_C>
+clang	std::pair<const int, A::Value>
+clang	std::pair<const int, A>
+clang	std::pair<const int, A_B::C>
+clang	std::pair<const int, Anon::Node>
+clang	std::pair<const int, Anon>
+clang	std::pair<const int, B::Value>
+clang	std::pair<const int, CStruct>
+clang	std::pair<const int, Counted>
+clang	std::pair<const int, Deleted>
+clang	std::pair<const int, E<Y, X>>
+clang	std::pair<const int, F<long>>
+clang	std::pair<const int, Foo>
+clang	std::pair<const int, Holds>
+clang	std::pair<const int, Item>
+clang	std::pair<const int, Outer::Inner>
+clang	std::pair<const int, Outer::V>
+clang	std::pair<const int, Outer::Value>
+clang	std::pair<const int, Outer_Inner>
+clang	std::pair<const int, Outer_Value>
+clang	std::pair<const int, Pin>
+clang	std::pair<const int, Plain>
+clang	std::pair<const int, Private>
+clang	std::pair<const int, Protected>
+clang	std::pair<const int, Scoped>
+clang	std::pair<const int, Sealed>
+clang	std::pair<const int, Token>
+clang	std::pair<const int, Tracked>
+clang	std::pair<const int, Unnamed>
+clang	std::pair<const int, V>
+clang	std::pair<const int, Value>
+marker	std::pair<const int, W<int*>>
+clang	std::pair<const int, W<int>>
+clang	std::pair<const int, X>
+clang	std::pair<const int, Y>
+clang	std::pair<const int, a::Q>
+clang	std::pair<const int, b::Q>
+clang	std::pair<const int, bool>
+clang	std::pair<const int, char>
+marker	std::pair<const int, const int* const>
+marker	std::pair<const int, const int*>
+clang	std::pair<const int, const int>
+marker	std::pair<const int, const void*>
+clang	std::pair<const int, double>
+clang	std::pair<const int, float>
+marker	std::pair<const int, int* const>
+marker	std::pair<const int, int*>
+clang	std::pair<const int, int>
+clang	std::pair<const int, lib::V>
+clang	std::pair<const int, long long>
+clang	std::pair<const int, long>
+clang	std::pair<const int, nm::Outer::Value>
+clang	std::pair<const int, ns::Outer::Value>
+clang	std::pair<const int, nt_Colour>
+clang	std::pair<const int, nt_Flag>
+clang	std::pair<const int, nt_Letter>
+clang	std::pair<const int, outer::B>
+clang	std::pair<const int, outer::Kept>
+clang	std::pair<const int, outer::S>
+clang	std::pair<const int, signed char>
+clang	std::pair<const int, std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>>
+clang	std::pair<const int, std::map<int, Sealed, std::less<int>, std::allocator<std::pair<const int, Sealed>>>>
+clang	std::pair<const int, std::map<int, V, std::less<int>, std::allocator<std::pair<const int, V>>>>
+clang	std::pair<const int, std::map<int, W<int>, std::less<int>, std::allocator<std::pair<const int, W<int>>>>>
+clang	std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>
+clang	std::pair<const int, std::map<int, int, std::less<void>, std::allocator<std::pair<const int, int>>>>
+clang	std::pair<const int, std::map<int, nm::Outer::Value, std::less<int>, std::allocator<std::pair<const int, nm::Outer::Value>>>>
+clang	std::pair<const int, std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>>
+clang	std::pair<const int, std::map<nm::Colour, nm::Colour, std::less<nm::Colour>, std::allocator<std::pair<const nm::Colour, nm::Colour>>>>
+clang	std::pair<const int, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>>
+clang	std::pair<const int, std::pair<int, np::Sealed>>
+clang	std::pair<const int, std::pair<int, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>
+clang	std::pair<const int, std::unordered_map<int, Pin, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, Pin>>>>
+clang	std::pair<const int, std::unordered_map<int, std::map<int, W<int>, std::less<int>, std::allocator<std::pair<const int, W<int>>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, W<int>, std::less<int>, std::allocator<std::pair<const int, W<int>>>>>>>>
+clang	std::pair<const int, std::unordered_map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>>>
+clang	std::pair<const int, std::vector<bool, std::allocator<bool>>>
+clang	std::pair<const int, std::vector<int, std::allocator<int>>>
+clang	std::pair<const int, std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>>
+clang	std::pair<const int, std::vector<std::vector<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>, std::allocator<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>>>, std::allocator<std::vector<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>, std::allocator<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>>>>>>
+clang	std::pair<const int, struct A>
+clang	std::pair<const int, struct Kept>
+clang	std::pair<const int, struct o4::V>
+clang	std::pair<const int, struct outer::B>
+marker	std::pair<const int, struct shadowed*>
+clang	std::pair<const int, unsigned char>
+clang	std::pair<const int, unsigned int>
+clang	std::pair<const int, unsigned short>
+marker	std::pair<const int, void*>
+clang	std::pair<const int, wh::Colour>
+clang	std::pair<const nm::Colour, nm::Colour>
+clang	std::pair<const nt_Colour, int>
+clang	std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, Item>
+clang	std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>
+clang	std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>
+clang	std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>>>
+clang	std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>>>>>>
+clang	std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::vector<int, std::allocator<int>>>
+clang	std::pair<const std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, int>
+clang	std::pair<const std::pair<int, int>, int>
+clang	std::pair<const std::vector<int, std::allocator<int>>, int>
+clang	std::pair<const std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>, int>
+clang	std::pair<const unsigned int, Item>
+marker	std::pair<int* const, int>
+clang	std::pair<int, Item>
+clang	std::pair<int, const std::basic_string<char, std::char_traits<char>, std::allocator<char>>>
+clang	std::pair<int, int>
+clang	std::pair<int, np::Sealed>
+clang	std::pair<int, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>
+clang	std::pair<int, std::list<Item, std::allocator<Item>>>
+clang	std::pair<long, Other>
+clang	std::pair<short, short>
+clang	std::pmr::polymorphic_allocator<char>
+clang	std::runtime_error
+clang	std::set<Item, std::less<Item>, std::allocator<Item>>
+clang	std::set<int, std::less<int>, std::allocator<int>>
+clang	std::string
+clang	std::system_error
+clang	std::unordered_map<int, Pin, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, Pin>>>
+clang	std::unordered_map<int, std::map<int, W<int>, std::less<int>, std::allocator<std::pair<const int, W<int>>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, W<int>, std::less<int>, std::allocator<std::pair<const int, W<int>>>>>>>
+clang	std::unordered_map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>>
+clang	std::vector<bool, std::allocator<bool>>
+clang	std::vector<double, std::allocator<double>>
+clang	std::vector<int, std::allocator<int>>
+clang	std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>
+clang	std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>
+clang	std::vector<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>, std::allocator<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>>>
+clang	std::vector<std::vector<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>, std::allocator<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>>>, std::allocator<std::vector<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>, std::allocator<std::vector<std::vector<double, std::allocator<double>>, std::allocator<std::vector<double, std::allocator<double>>>>>>>>
+clang	std::vector<unsigned int, std::allocator<unsigned int>>
+clang	std::vector<url::Origin, std::allocator<url::Origin>>
+clang	streamoff
+clang	struct A
+clang	struct Kept
+clang	struct o4::V
+clang	struct outer::B
+marker	struct shadowed*
+clang	ta_T
+clang	type &
+clang	type-parameter-0-0
+clang	type-parameter-0-0 &
+clang	ua_B
+clang	uf_DBase
+clang	uint32_t
+clang	uint32_t (*)(uint32_t)
+clang	uint32_t *
+clang	uint64_t
+clang	unsigned char
+clang	unsigned int
+clang	unsigned int (const qn_Gizmo &)
+clang	unsigned int (unsigned int)
+clang	unsigned int *
+clang	unsigned int *const
+clang	unsigned long
+clang	unsigned long (*)(unsigned long)
+clang	unsigned long (*)(unsigned long, unsigned long *, al::Level)
+clang	unsigned long (unsigned long)
+clang	unsigned long (unsigned long, al::Level)
+clang	unsigned long (unsigned long, unsigned long *, al::Level)
+clang	unsigned long *
+clang	unsigned long long
+clang	unsigned short
+clang	uo_B
+clang	uo_D
+clang	uo_DB
+clang	uo_DD
+clang	uo_MB
+clang	uo_MD
+clang	uo_OB
+clang	uo_PB
+clang	uo_VB
+clang	uo_VD
+clang	uo_WB
+clang	uo_WD
+clang	uo_n::A
+clang	uo_n::B
+clang	uo_n::C
+clang	url::Origin
+clang	us_CT<unsigned int>
+clang	value_type
+clang	void
+clang	void ()
+clang	void () noexcept
+clang	void (*)()
+clang	void (*)(F)
+clang	void (*)(Hidden *)
+clang	void (*)(Hidden *, void *)
+clang	void (*)(Item &&)
+clang	void (*)(Item &, int32_t &)
+clang	void (*)(Item)
+clang	void (*)(an::Hidden *)
+clang	void (*)(an::Hidden *, void *)
+clang	void (*)(char)
+clang	void (*)(const Item &, void *)
+clang	void (*)(const cb::Item &, void *)
+clang	void (*)(const char *, ...)
+clang	void (*)(const void *)
+clang	void (*)(const volatile int32_t &)
+clang	void (*)(cr::Item &, int &)
+clang	void (*)(double)
+clang	void (*)(event, ios_base &, int)
+clang	void (*)(int *)
+clang	void (*)(int)
+clang	void (*)(int, struct __siginfo *, void *)
+clang	void (*)(int, void *)
+clang	void (*)(int32_t *)
+clang	void (*)(int32_t)
+clang	void (*)(int32_t, void *)
+clang	void (*)(std::string)
+clang	void (*)(union sigval)
+clang	void (*)(void *)
+clang	void (*)(void *, int)
+clang	void (*)(void *, int, int, siginfo_t *, void *)
+clang	void (*)(void *, int32_t)
+clang	void (*)(void *, ta_T)
+clang	void (*)(void *, void *)
+clang	void (*)(volatile Block *)
+clang	void (*)(volatile int32_t *)
+clang	void (*)(volatile void *)
+clang	void (*)(vreg *)
+clang	void (Item &&)
+clang	void (Item &)
+clang	void (Item)
+clang	void (an::Hidden *)
+clang	void (an::Hidden *, void *)
+clang	void (char)
+clang	void (char32_t)
+clang	void (const cb::Item &, void *)
+clang	void (const char *, ...)
+clang	void (const char32_t &)
+clang	void (const demo::E &)
+clang	void (const demo::Flag &)
+clang	void (const std::set<int> &)
+clang	void (const std::string &)
+clang	void (const void *)
+clang	void (const volatile int &)
+clang	void (cr::Item &&)
+clang	void (cr::Item &, int &)
+clang	void (demo::E)
+clang	void (demo::Flag)
+clang	void (demo::c_int)
+clang	void (demo::u32)
+clang	void (double)
+clang	void (int (*)(int))
+clang	void (int *)
+clang	void (int)
+clang	void (int, ...)
+clang	void (int, __siginfo *, void *)
+clang	void (int, void *)
+clang	void (pf::Item)
+clang	void (rf::Item)
+clang	void (short)
+clang	void (sigval)
+clang	void (std::function<void ()>)
+clang	void (std::ios_base::event, std::ios_base &, int)
+clang	void (std::string)
+clang	void (void *)
+clang	void (void *, int)
+clang	void (void *, int, int, __siginfo *, void *)
+clang	void (void *, ta_T)
+clang	void (void *, void *)
+clang	void (volatile Block *)
+clang	void (volatile int *)
+clang	void (volatile void *)
+clang	void *
+clang	void *(*)(void *)
+clang	void *(void *)
+marker	void*
+clang	volatile Block *
+clang	volatile int *
+clang	volatile uint32_t &
+clang	volatile uint32_t *
+clang	volatile unsigned int &
+clang	volatile unsigned int *
+clang	volatile void *
+clang	wh::Colour

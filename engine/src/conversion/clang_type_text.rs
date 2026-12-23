@@ -1053,7 +1053,7 @@ fn append(path: &Path, site: &str, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{append, verdict, CppType, Style, MAX_DEPTH, TOO_DEEP};
+    use super::{append, verdict, CppType, Style, MAX_DEPTH, STYLES, TOO_DEEP};
     use crate::conversion::analysis::cv_type::Cv;
     use crate::conversion::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
     use crate::conversion::cpp_type::{
@@ -1405,5 +1405,55 @@ mod tests {
             "a.rs:1:2\tok clang\tconst ns::A &\n\
              b.rs:3:4\tunparsed text after the type at byte 4\tint\\nx\n"
         );
+    }
+
+    /// Every text the integration tests of templates, containers, function
+    /// pointers and closures, conversion functions, base classes and
+    /// anonymous namespaces bring to the engine which a style writes back,
+    /// with that style's name.
+    const CORPUS: &str = include_str!("clang_type_corpus.txt");
+
+    #[test]
+    fn the_corpus_round_trips() {
+        let mut count = 0;
+        for line in CORPUS.lines() {
+            let (name, text) = line.split_once('\t').expect("a style and a text");
+            let (_, style) = STYLES
+                .iter()
+                .find(|(style, _)| *style == name)
+                .expect("a style by its name");
+            round_trips(*style, &[text]);
+            count += 1;
+        }
+        assert!(count > 800, "{count} texts");
+    }
+
+    /// The texts of those tests which no style writes back, each as the
+    /// tests bring it.
+    #[test]
+    fn what_the_corpus_does_not_round_trip() {
+        for (text, expected) in [
+            // `FunctionPointerFacts::cpp_type` joins a return type clang
+            // printed and `(*)` with a space.
+            ("const int * (*)(void *)", "differs const int *(*)(void *)"),
+            ("void * (*)(void *)", "differs void *(*)(void *)"),
+            ("fp::Node * (*)(int)", "differs fp::Node *(*)(int)"),
+            // `globally_qualified` spaces every token of a conversion
+            // function's target.
+            ("unsigned int * const", "differs unsigned int *const"),
+            // Nullability, which the model has no place for.
+            ("int (*)(void * _Nullable)", "unparsed , at byte 15"),
+            (
+                "void * _Nullable (*)(void * _Nullable)",
+                "unparsed text after the type at byte 7",
+            ),
+            // A computed exception specification.
+            (
+                "int32_t (*)() noexcept(sizeof(int) < 2)",
+                "unparsed a computed noexcept at byte 23",
+            ),
+        ] {
+            assert_eq!(verdict(text), expected, "{text}");
+        }
     }
 }

@@ -1057,6 +1057,7 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
     };
     let qualifiers = string(qualifiers)?;
     let canonical = string(canonical)?;
+    crate::conversion::clang_type_text::observe(&canonical);
     if !is_pointer {
         return it.next().is_none().then(|| MarkerParts {
             inner: inner.clone(),
@@ -1077,6 +1078,9 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
     let written = string(it.next()?)?;
     let cpp_return = string(it.next()?)?;
     let cpp_params = it.map(string).collect::<Option<Vec<_>>>()?;
+    for text in [&written, &cpp_return].into_iter().chain(&cpp_params) {
+        crate::conversion::clang_type_text::observe(text);
+    }
     let noexcept = qualifiers.split_whitespace().any(|q| q == "noexcept");
     Some(MarkerParts {
         inner: inner.clone(),
