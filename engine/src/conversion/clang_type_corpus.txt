@@ -900,3 +900,17 @@ clang	volatile unsigned int &
 clang	volatile unsigned int *
 clang	volatile void *
 clang	wh::Colour
+clang	int *__restrict *
+clang	int **__restrict *
+clang	int *__restrict *(*)()
+clang	void (*)(int *__restrict *)
+clang	int *__restrict &
+clang	int *__restrict &&
+clang	int *const volatile __restrict *
+clang	int *const __restrict
+clang	int *volatile __restrict
+clang	int S::*__restrict
+clang	const __restrict IP *
+clang	W<int *__restrict *>
+clang	std::function<void (int *__restrict **)>
+clang	std::function<void (int **__restrict *)>

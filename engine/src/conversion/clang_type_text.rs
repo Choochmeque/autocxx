@@ -9,7 +9,8 @@
 //! A [`CppType`] read from the text clang or bindgen printed for it.
 //!
 //! [`CppType::parse_clang`] reads the grammar those printers write: names
-//! with `::` and template arguments, cv-qualifiers, pointers, references,
+//! with `::` and template arguments, cv-qualifiers and `__restrict`,
+//! pointers, references,
 //! member pointers, arrays and function types with what follows their
 //! parameters, and clang's spellings of types no C++ can name. It is lenient
 //! about spaces; which printer wrote a text is decided by the [`Style`] that
@@ -349,8 +350,8 @@ impl<'a> Parser<'a> {
                 cv.is_const = true;
             } else if self.eat_word("volatile") {
                 cv.is_volatile = true;
-            } else if self.is_word("__restrict") || self.is_word("restrict") {
-                return self.fail("a restrict qualifier");
+            } else if self.eat_word("__restrict") {
+                cv.is_restrict = true;
             } else {
                 return Ok(cv);
             }
@@ -863,7 +864,10 @@ impl<'a> Parser<'a> {
                 };
                 suffix.calling_convention = convention;
                 self.at += 1;
-            } else if self.is_word("const") || self.is_word("volatile") {
+            } else if ["const", "volatile", "__restrict"]
+                .into_iter()
+                .any(|word| self.is_word(word))
+            {
                 suffix.object_cv = self.cv(suffix.object_cv)?;
             } else if self.eat_punct("&") {
                 suffix.ref_qualifier = CppRefQualifier::LValue;
@@ -960,7 +964,7 @@ impl CppType {
     ///
     /// [`Unparsed`] where `text` is not one type in the grammar the module
     /// documentation lists, or holds a form the model has no place for: a
-    /// `restrict` qualifier, a computed `noexcept`, a dynamic exception
+    /// computed `noexcept`, a dynamic exception
     /// specification naming types, an attribute which is no calling
     /// convention, a fundamental type spelled otherwise than clang does,
     /// nesting deeper than [`MAX_DEPTH`].
@@ -1257,7 +1261,7 @@ mod tests {
                 TemplateArg::Unestablished(Unestablished::Name(unestablished(&["ns"], "A"))),
                 TemplateArg::Type(CppType::named(unestablished(&["ns"], "A")).qualified(Cv {
                     is_const: true,
-                    is_volatile: false,
+                    ..Cv::default()
                 })),
                 TemplateArg::Type(CppType::named(unestablished(&["ns"], "A")).pointer()),
                 TemplateArg::Type(CppType::builtin(Builtin::Int)),
@@ -1359,7 +1363,7 @@ mod tests {
             CppType::Unnameable(Unnameable {
                 cv: Cv {
                     is_const: true,
-                    is_volatile: false,
+                    ..Cv::default()
                 },
                 reason: UnnameableReason::Decltype,
                 spelling: ClangSpelling::part_of_checked("decltype(x)".into()),
@@ -1439,10 +1443,37 @@ mod tests {
         );
     }
 
+    /// Where `__restrict` stands tells types apart, inside template
+    /// arguments too.
+    #[test]
+    fn restrict_stays_where_it_stands() {
+        let inner = read("std::function<void (int *__restrict **)>");
+        let outer = read("std::function<void (int **__restrict *)>");
+        assert_ne!(inner, outer);
+        assert_eq!(
+            inner
+                .try_render(GeneratedStyle::generated(NamePosition::Type))
+                .as_deref(),
+            Ok("::std::function<void (int* __restrict**)>")
+        );
+        assert_eq!(
+            outer
+                .try_render(GeneratedStyle::generated(NamePosition::Type))
+                .as_deref(),
+            Ok("::std::function<void (int** __restrict*)>")
+        );
+        assert_eq!(
+            read("int *__restrict"),
+            CppType::builtin(Builtin::Int).pointer().qualified(Cv {
+                is_restrict: true,
+                ..Cv::default()
+            })
+        );
+    }
+
     #[test]
     fn what_is_not_read_says_why() {
         for (text, reason) in [
-            ("int *__restrict", "a restrict qualifier"),
             ("void (*)() noexcept(x)", "a computed noexcept"),
             ("long int", "a fundamental type clang spells otherwise"),
             (
@@ -1468,9 +1499,10 @@ mod tests {
         assert_eq!(verdict("Point<1 + 1>"), "ok clang opaque");
         assert_eq!(verdict("A<B<1> >"), "differs A<B<1>>");
         assert_eq!(verdict("int const"), "differs const int");
+        assert_eq!(verdict("int *__restrict *"), "ok clang");
         assert_eq!(
-            verdict("int *__restrict"),
-            "unparsed a restrict qualifier at byte 5"
+            verdict("void (*)() noexcept(x)"),
+            "unparsed a computed noexcept at byte 20"
         );
     }
 

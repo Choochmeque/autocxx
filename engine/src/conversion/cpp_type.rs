@@ -644,6 +644,9 @@ pub enum Unwritable {
     /// which no literal writes as the same value for every parameter type
     /// it may be of.
     UnestablishedType(String),
+    /// A member pointer qualified `__restrict`, which g++ takes on no
+    /// member pointer.
+    RestrictedMemberPointer,
 }
 
 impl std::fmt::Display for Unwritable {
@@ -666,6 +669,9 @@ impl std::fmt::Display for Unwritable {
                     "the type of the template argument `{arg}` is not established"
                 )
             }
+            Self::RestrictedMemberPointer => {
+                write!(f, "a member pointer qualified `__restrict`")
+            }
         }
     }
 }
@@ -676,6 +682,8 @@ enum Part<'a> {
     Name(&'a CppName, Render),
     Argument(&'a TemplateArg),
     Unnameable(UnnameableReason),
+    /// A member pointer's own qualifiers.
+    MemberPointer(Cv),
 }
 
 /// Where the punctuation of a type goes.
@@ -843,6 +851,7 @@ impl CppType {
         let add = |own: Cv| Cv {
             is_const: own.is_const || cv.is_const,
             is_volatile: own.is_volatile || cv.is_volatile,
+            is_restrict: own.is_restrict || cv.is_restrict,
         };
         match self {
             Self::Builtin { cv: own, builtin } => Self::Builtin {
@@ -911,7 +920,10 @@ impl CppType {
                     arg @ (Unestablished::Value(_) | Unestablished::Character(_)),
                 )) if arg.cpp().is_none() => Some(Unwritable::UnestablishedType(arg.clang())),
                 Part::Unnameable(reason) => Some(Unwritable::Unnameable(reason)),
-                Part::Name(..) | Part::Argument(_) => None,
+                Part::MemberPointer(cv) if cv.is_restrict => {
+                    Some(Unwritable::RestrictedMemberPointer)
+                }
+                Part::Name(..) | Part::Argument(_) | Part::MemberPointer(_) => None,
             };
             unwritable.is_some()
         });
@@ -964,8 +976,10 @@ impl CppType {
                         .iter()
                         .any(|param| param.any_part(style.nested(), found))
             }
-            Self::MemberPointer { class, pointee, .. } => {
-                class.any_part(style.scope(), found) || pointee.any_part(style, found)
+            Self::MemberPointer { cv, class, pointee } => {
+                found(Part::MemberPointer(*cv))
+                    || class.any_part(style.scope(), found)
+                    || pointee.any_part(style, found)
             }
             Self::Unnameable(unnameable) => found(Part::Unnameable(unnameable.reason)),
         }
@@ -1084,6 +1098,7 @@ fn prefixed(cv: Cv, base: &str) -> String {
 /// The qualifiers' words. Before a type both layouts write `const`
 /// first; after a pointer the compact layout writes `volatile` first, as
 /// generated C++ has always placed the qualifiers bindgen's markers nest.
+/// `__restrict` comes last, as clang writes it.
 fn cv_words(cv: Cv, layout: Layout) -> String {
     let words: &[&str] = match (cv.is_const, cv.is_volatile, layout) {
         (false, false, _) => &[],
@@ -1092,7 +1107,8 @@ fn cv_words(cv: Cv, layout: Layout) -> String {
         (true, true, Layout::Clang) => &["const", "volatile"],
         (true, true, Layout::Compact) => &["volatile", "const"],
     };
-    words.join(" ")
+    let restrict: &[&str] = if cv.is_restrict { &["__restrict"] } else { &[] };
+    [words, restrict].concat().join(" ")
 }
 
 /// A named or fundamental type, `base`, before `declarator`.
@@ -1195,14 +1211,22 @@ mod tests {
     const CONST: Cv = Cv {
         is_const: true,
         is_volatile: false,
+        is_restrict: false,
     };
     const VOLATILE: Cv = Cv {
         is_const: false,
         is_volatile: true,
+        is_restrict: false,
     };
     const CONST_VOLATILE: Cv = Cv {
         is_const: true,
         is_volatile: true,
+        is_restrict: false,
+    };
+    const RESTRICT: Cv = Cv {
+        is_const: false,
+        is_volatile: false,
+        is_restrict: true,
     };
 
     fn name(text: &str) -> CppName {
@@ -1260,6 +1284,59 @@ mod tests {
         assert_eq!(ty.render(Style::CLANG), clang);
         assert_eq!(ty.render(Style::MARKER), marker);
         assert_eq!(ty.try_render(generated()).as_deref(), Ok(generated_cpp));
+    }
+
+    /// `__restrict` is a qualifier like `const` and `volatile`, written
+    /// after them at any level.
+    #[test]
+    fn restrict_qualifies_any_level() {
+        let all = Cv {
+            is_restrict: true,
+            ..CONST_VOLATILE
+        };
+        assert_styles(
+            &int().pointer().qualified(RESTRICT).pointer(),
+            "int *__restrict *",
+            "int* __restrict*",
+            "int* __restrict*",
+        );
+        assert_styles(
+            &int().pointer().qualified(all).pointer(),
+            "int *const volatile __restrict *",
+            "int* volatile const __restrict*",
+            "int* volatile const __restrict*",
+        );
+        assert_styles(
+            &int().pointer().qualified(RESTRICT).lvalue_reference(),
+            "int *__restrict &",
+            "int* __restrict&",
+            "int* __restrict&",
+        );
+        assert_styles(
+            &named("IP").qualified(Cv {
+                is_restrict: true,
+                ..CONST
+            }),
+            "const __restrict IP",
+            "const __restrict IP",
+            "const __restrict ::IP",
+        );
+        let deeper = int().pointer().pointer().qualified(RESTRICT).pointer();
+        assert_ne!(
+            deeper,
+            int().pointer().qualified(RESTRICT).pointer().pointer()
+        );
+        assert_eq!(deeper.render(Style::CLANG), "int **__restrict *");
+        let member = CppType::MemberPointer {
+            cv: RESTRICT,
+            class: Box::new(plain(name("C"))),
+            pointee: Box::new(int()),
+        };
+        assert_eq!(member.render(Style::CLANG), "int C::*__restrict");
+        assert_eq!(
+            member.pointer().try_render(generated()),
+            Err(Unwritable::RestrictedMemberPointer)
+        );
     }
 
     #[test]
