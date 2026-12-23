@@ -430,6 +430,9 @@ pub fn build_from_folder(
     rs_find_mode: RsFindMode,
 ) -> Result<(), TestError> {
     init_logging();
+    if engine_only() {
+        return Ok(());
+    }
     let target_dir = folder.join("target");
     std::fs::create_dir(&target_dir).unwrap();
     let mut b = BuilderBuild::new();
@@ -1416,6 +1419,9 @@ pub fn do_run_test_manual(
         builder
     };
     let build_results = builder.build_listing_files().map_err(TestError::AutoCxx)?;
+    if engine_only() {
+        return Ok(());
+    }
     let mut b = build_results.0;
     let generated_rs_files = build_results.1;
 
@@ -1498,6 +1504,12 @@ fn build_and_run_fixture(
     }
     r.map_err(TestError::RsBuild)?;
     Ok(())
+}
+
+/// Whether `AUTOCXX_TEST_ENGINE_ONLY` asks a fixture to stop once the engine
+/// has generated its code: nothing is checked, compiled or run.
+fn engine_only() -> bool {
+    std::env::var_os("AUTOCXX_TEST_ENGINE_ONLY").is_some()
 }
 
 /// Whether `AUTOCXX_ASAN` asks for sanitized fixtures.
