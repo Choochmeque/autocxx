@@ -1,0 +1,41 @@
+# Copyright 2026 Vladimir Pankratov
+#
+# Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+# https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+# <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+# option. This file may not be copied, modified, or distributed
+# except according to those terms.
+
+[package]
+name = "autocxx-clang"
+version.workspace = true
+authors = ["Vladimir Pankratov <sollex.uz@gmail.com>"]
+license.workspace = true
+description = "Runs the autocxx-clang extractor on C++ headers and owns the declaration graph it answers with"
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+keywords = ["ffi", "c++", "clang"]
+categories = ["development-tools::ffi"]
+# Not released until the engine reads from it.
+publish = false
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# Puts the extractor in a process group or job object, so a timeout kills
+# anything it started that still holds the pipes.
+process-wrap = { version = "11.1", default-features = false, features = ["std", "process-group", "job-object", "kill-on-drop"] }
+
+[dev-dependencies]
+insta = { version = "1.49", default-features = false }
+libtest-mimic = "0.8.2"
+tempfile = { workspace = true }
+
+# The process tests use libtest-mimic: they run their own binary as a fake
+# extractor.
+[[test]]
+name = "process"
+harness = false

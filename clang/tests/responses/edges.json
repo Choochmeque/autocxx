@@ -1,0 +1,1321 @@
+{
+ "constants": [],
+ "decls": [
+  {
+   "access": "none",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Top",
+   "entity": {
+    "bases": [],
+    "complete": true,
+    "completion": "already_complete",
+    "detail": "full",
+    "fields": [
+     {
+      "access": "public",
+      "bit_width": null,
+      "invalid": false,
+      "mutable": false,
+      "name": "inner",
+      "offset_bits": 0,
+      "spelling": "Inner",
+      "type": 0
+     }
+    ],
+    "implicit_members_declared": true,
+    "kind": "record",
+    "layout": {
+     "align": 4,
+     "data_size": 4,
+     "size": 4
+    },
+    "member_templates": [],
+    "methods": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "nested": [],
+    "redecls": 1,
+    "required": "layout",
+    "static_fields": [],
+    "tag": "struct",
+    "template": null,
+    "traits": {
+     "abstract": false,
+     "aggregate": true,
+     "final": false,
+     "passed_in_registers": true,
+     "polymorphic": false,
+     "standard_layout": true,
+     "trivially_copyable": true
+    },
+    "using_members": []
+   },
+   "id": 0,
+   "implicit": false,
+   "included_because": [
+    {
+     "from": null,
+     "reason": "selected"
+    },
+    {
+     "from": 3,
+     "reason": "type_use"
+    },
+    {
+     "from": 4,
+     "reason": "type_use"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 0,
+    "line": 13
+   },
+   "more_reasons": 0,
+   "name": "Top",
+   "parent": null,
+   "qualified_name": "Top",
+   "usr": "c:@S@Top"
+  },
+  {
+   "access": "none",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Inner",
+   "entity": {
+    "bases": [],
+    "complete": true,
+    "completion": "already_complete",
+    "detail": "full",
+    "fields": [
+     {
+      "access": "public",
+      "bit_width": null,
+      "invalid": false,
+      "mutable": false,
+      "name": "value",
+      "offset_bits": 0,
+      "spelling": "int",
+      "type": 1
+     }
+    ],
+    "implicit_members_declared": true,
+    "kind": "record",
+    "layout": {
+     "align": 4,
+     "data_size": 4,
+     "size": 4
+    },
+    "member_templates": [],
+    "methods": [
+     8,
+     9,
+     10,
+     11,
+     12,
+     13
+    ],
+    "nested": [],
+    "redecls": 1,
+    "required": "layout",
+    "static_fields": [],
+    "tag": "struct",
+    "template": null,
+    "traits": {
+     "abstract": false,
+     "aggregate": true,
+     "final": false,
+     "passed_in_registers": true,
+     "polymorphic": false,
+     "standard_layout": true,
+     "trivially_copyable": true
+    },
+    "using_members": []
+   },
+   "id": 1,
+   "implicit": false,
+   "included_because": [
+    {
+     "from": 0,
+     "reason": "by_value"
+    },
+    {
+     "from": 0,
+     "reason": "type_use"
+    },
+    {
+     "from": 10,
+     "reason": "type_use"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 1,
+    "line": 11
+   },
+   "more_reasons": 0,
+   "name": "Inner",
+   "parent": null,
+   "qualified_name": "Inner",
+   "usr": "c:@S@Inner"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Top::Top",
+   "entity": {
+    "consteval": false,
+    "constexpr": false,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": true,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "default_constructor",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 0,
+    "params": [],
+    "return": {
+     "invalid": false,
+     "spelling": "void",
+     "type": 2
+    },
+    "role": "constructor",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 2,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 0,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 0,
+    "line": 13
+   },
+   "more_reasons": 0,
+   "name": "Top",
+   "parent": 0,
+   "qualified_name": "Top::Top",
+   "usr": "c:@S@Top@F@Top#"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Top::Top",
+   "entity": {
+    "consteval": false,
+    "constexpr": true,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": true,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "copy_constructor",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 0,
+    "params": [
+     {
+      "has_default": false,
+      "invalid": false,
+      "name": "",
+      "spelling": "const Top &",
+      "type": 4
+     }
+    ],
+    "return": {
+     "invalid": false,
+     "spelling": "void",
+     "type": 2
+    },
+    "role": "constructor",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 3,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 0,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 0,
+    "line": 13
+   },
+   "more_reasons": 0,
+   "name": "Top",
+   "parent": 0,
+   "qualified_name": "Top::Top",
+   "usr": "c:@S@Top@F@Top#&1$@S@Top#"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Top::operator=",
+   "entity": {
+    "consteval": false,
+    "constexpr": true,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": true,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "copy_assignment",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 1,
+    "params": [
+     {
+      "has_default": false,
+      "invalid": false,
+      "name": "",
+      "spelling": "const Top &",
+      "type": 4
+     }
+    ],
+    "return": {
+     "invalid": false,
+     "spelling": "Top &",
+     "type": 6
+    },
+    "role": "method",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 4,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 0,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 0,
+    "line": 13
+   },
+   "more_reasons": 0,
+   "name": "operator=",
+   "parent": 0,
+   "qualified_name": "Top::operator=",
+   "usr": "c:@S@Top@F@operator=#&1$@S@Top#"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Top::Top",
+   "entity": {
+    "consteval": false,
+    "constexpr": true,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": true,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "move_constructor",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 0,
+    "params": [
+     {
+      "has_default": false,
+      "invalid": false,
+      "name": "",
+      "spelling": "Top &&",
+      "type": 7
+     }
+    ],
+    "return": {
+     "invalid": false,
+     "spelling": "void",
+     "type": 2
+    },
+    "role": "constructor",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 5,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 0,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 0,
+    "line": 13
+   },
+   "more_reasons": 0,
+   "name": "Top",
+   "parent": 0,
+   "qualified_name": "Top::Top",
+   "usr": "c:@S@Top@F@Top#&&$@S@Top#"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Top::operator=",
+   "entity": {
+    "consteval": false,
+    "constexpr": true,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": true,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "move_assignment",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 1,
+    "params": [
+     {
+      "has_default": false,
+      "invalid": false,
+      "name": "",
+      "spelling": "Top &&",
+      "type": 7
+     }
+    ],
+    "return": {
+     "invalid": false,
+     "spelling": "Top &",
+     "type": 6
+    },
+    "role": "method",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 6,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 0,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 0,
+    "line": 13
+   },
+   "more_reasons": 0,
+   "name": "operator=",
+   "parent": 0,
+   "qualified_name": "Top::operator=",
+   "usr": "c:@S@Top@F@operator=#&&$@S@Top#"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Top::~Top",
+   "entity": {
+    "consteval": false,
+    "constexpr": false,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": true,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "destructor",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 2,
+    "params": [],
+    "return": {
+     "invalid": false,
+     "spelling": "void",
+     "type": 2
+    },
+    "role": "destructor",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 7,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 0,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 0,
+    "line": 13
+   },
+   "more_reasons": 0,
+   "name": "~Top",
+   "parent": 0,
+   "qualified_name": "Top::~Top",
+   "usr": "c:@S@Top@F@~Top#"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Inner::Inner",
+   "entity": {
+    "consteval": false,
+    "constexpr": false,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": false,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "default_constructor",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 3,
+    "params": [],
+    "return": {
+     "invalid": false,
+     "spelling": "void",
+     "type": 2
+    },
+    "role": "constructor",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 8,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 1,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 1,
+    "line": 11
+   },
+   "more_reasons": 0,
+   "name": "Inner",
+   "parent": 1,
+   "qualified_name": "Inner::Inner",
+   "usr": "c:@S@Inner@F@Inner#"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Inner::~Inner",
+   "entity": {
+    "consteval": false,
+    "constexpr": false,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": false,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "destructor",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 4,
+    "params": [],
+    "return": {
+     "invalid": false,
+     "spelling": "void",
+     "type": 2
+    },
+    "role": "destructor",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 9,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 1,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 1,
+    "line": 11
+   },
+   "more_reasons": 0,
+   "name": "~Inner",
+   "parent": 1,
+   "qualified_name": "Inner::~Inner",
+   "usr": "c:@S@Inner@F@~Inner#"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Inner::Inner",
+   "entity": {
+    "consteval": false,
+    "constexpr": true,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": false,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "copy_constructor",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 3,
+    "params": [
+     {
+      "has_default": false,
+      "invalid": false,
+      "name": "",
+      "spelling": "const Inner &",
+      "type": 9
+     }
+    ],
+    "return": {
+     "invalid": false,
+     "spelling": "void",
+     "type": 2
+    },
+    "role": "constructor",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 10,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 1,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 1,
+    "line": 11
+   },
+   "more_reasons": 0,
+   "name": "Inner",
+   "parent": 1,
+   "qualified_name": "Inner::Inner",
+   "usr": "c:@S@Inner@F@Inner#&1$@S@Inner#"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Inner::Inner",
+   "entity": {
+    "consteval": false,
+    "constexpr": true,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": false,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "move_constructor",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 3,
+    "params": [
+     {
+      "has_default": false,
+      "invalid": false,
+      "name": "",
+      "spelling": "Inner &&",
+      "type": 10
+     }
+    ],
+    "return": {
+     "invalid": false,
+     "spelling": "void",
+     "type": 2
+    },
+    "role": "constructor",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 11,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 1,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 1,
+    "line": 11
+   },
+   "more_reasons": 0,
+   "name": "Inner",
+   "parent": 1,
+   "qualified_name": "Inner::Inner",
+   "usr": "c:@S@Inner@F@Inner#&&$@S@Inner#"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Inner::operator=",
+   "entity": {
+    "consteval": false,
+    "constexpr": true,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": false,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "copy_assignment",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 5,
+    "params": [
+     {
+      "has_default": false,
+      "invalid": false,
+      "name": "",
+      "spelling": "const Inner &",
+      "type": 9
+     }
+    ],
+    "return": {
+     "invalid": false,
+     "spelling": "Inner &",
+     "type": 11
+    },
+    "role": "method",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 12,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 1,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 1,
+    "line": 11
+   },
+   "more_reasons": 0,
+   "name": "operator=",
+   "parent": 1,
+   "qualified_name": "Inner::operator=",
+   "usr": "c:@S@Inner@F@operator=#&1$@S@Inner#"
+  },
+  {
+   "access": "public",
+   "attrs": [],
+   "comment": null,
+   "display_name": "Inner::operator=",
+   "entity": {
+    "consteval": false,
+    "constexpr": true,
+    "defaulted": true,
+    "deleted": false,
+    "exception": {
+     "noexcept": true,
+     "resolved_by_sema": false,
+     "spec": "noexcept",
+     "state": "evaluated"
+    },
+    "explicitly_defaulted": false,
+    "inline": true,
+    "kind": "function",
+    "method": {
+     "const": false,
+     "explicit": false,
+     "overrides": [],
+     "pure": false,
+     "ref_qualifier": "none",
+     "special": "move_assignment",
+     "static": false,
+     "trivial": true,
+     "virtual": false,
+     "volatile": false
+    },
+    "overload_set": 5,
+    "params": [
+     {
+      "has_default": false,
+      "invalid": false,
+      "name": "",
+      "spelling": "Inner &&",
+      "type": 10
+     }
+    ],
+    "return": {
+     "invalid": false,
+     "spelling": "Inner &",
+     "type": 11
+    },
+    "role": "method",
+    "template_args": null,
+    "template_pattern": false,
+    "variadic": false
+   },
+   "id": 13,
+   "implicit": true,
+   "included_because": [
+    {
+     "from": 1,
+     "reason": "member"
+    }
+   ],
+   "invalid": false,
+   "loc": {
+    "col": 8,
+    "file": 1,
+    "line": 11
+   },
+   "more_reasons": 0,
+   "name": "operator=",
+   "parent": 1,
+   "qualified_name": "Inner::operator=",
+   "usr": "c:@S@Inner@F@operator=#&&$@S@Inner#"
+  }
+ ],
+ "dependencies": {
+  "edges": [
+   {
+    "file": 0,
+    "included_from": null
+   },
+   {
+    "file": 1,
+    "included_from": {
+     "file": 0,
+     "line": 11
+    }
+   }
+  ],
+  "mode": "include_edges"
+ },
+ "diagnostics": [],
+ "errors": [],
+ "files": {
+  "entries": [
+   {
+    "origin": "disk",
+    "path": "deps/top.hpp",
+    "prefix": 0,
+    "system": false
+   },
+   {
+    "origin": "disk",
+    "path": "deps/nested/inner.hpp",
+    "prefix": 0,
+    "system": false
+   }
+  ],
+  "prefixes": [
+   {
+    "kind": "working_dir",
+    "path": "/fixtures"
+   }
+  ]
+ },
+ "instantiations": [],
+ "invalid_decls": [],
+ "macros": [],
+ "overload_sets": [
+  {
+   "id": 0,
+   "members": [
+    2,
+    3,
+    5
+   ],
+   "name": "Top",
+   "scope": 0
+  },
+  {
+   "id": 1,
+   "members": [
+    4,
+    6
+   ],
+   "name": "operator=",
+   "scope": 0
+  },
+  {
+   "id": 2,
+   "members": [
+    7
+   ],
+   "name": "~Top",
+   "scope": 0
+  },
+  {
+   "id": 3,
+   "members": [
+    8,
+    10,
+    11
+   ],
+   "name": "Inner",
+   "scope": 1
+  },
+  {
+   "id": 4,
+   "members": [
+    9
+   ],
+   "name": "~Inner",
+   "scope": 1
+  },
+  {
+   "id": 5,
+   "members": [
+    12,
+    13
+   ],
+   "name": "operator=",
+   "scope": 1
+  }
+ ],
+ "protocol": 1,
+ "selectors": [
+  {
+   "decls": [
+    0
+   ],
+   "reason": null,
+   "selector": "Top",
+   "spellings": [
+    "Top"
+   ],
+   "status": "matched",
+   "via": []
+  }
+ ],
+ "sema": {
+  "completed_specializations": 0,
+  "forced_implicit_members": 2,
+  "passes": 1,
+  "resolved_exception_specs": 6
+ },
+ "status": "ok",
+ "target": {
+  "char_signed": true,
+  "cplusplus": 201703,
+  "cxx_abi": "itanium",
+  "long_bits": 64,
+  "long_double_bits": 128,
+  "msvc_version": null,
+  "pointer_bits": 64,
+  "triple": "x86_64-unknown-linux-gnu",
+  "wchar_bits": 32
+ },
+ "tool": {
+  "clang_version": "clang version 21.1.8",
+  "llvm_version": "21.1.8",
+  "resource_dir": "/resource",
+  "version": "0.33.0"
+ },
+ "types": [
+  {
+   "canonical": 0,
+   "cv": {
+    "address_space": null,
+    "const": false,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 0,
+   "shape": {
+    "aliased": null,
+    "args": null,
+    "decl": 1,
+    "kind": "named"
+   },
+   "spelling": "Inner"
+  },
+  {
+   "canonical": 1,
+   "cv": {
+    "address_space": null,
+    "const": false,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 1,
+   "shape": {
+    "builtin": "int",
+    "kind": "builtin",
+    "size_bits": 32
+   },
+   "spelling": "int"
+  },
+  {
+   "canonical": 2,
+   "cv": {
+    "address_space": null,
+    "const": false,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 2,
+   "shape": {
+    "builtin": "void",
+    "kind": "builtin",
+    "size_bits": null
+   },
+   "spelling": "void"
+  },
+  {
+   "canonical": 3,
+   "cv": {
+    "address_space": null,
+    "const": true,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 3,
+   "shape": {
+    "aliased": null,
+    "args": null,
+    "decl": 0,
+    "kind": "named"
+   },
+   "spelling": "const Top"
+  },
+  {
+   "canonical": 4,
+   "cv": {
+    "address_space": null,
+    "const": false,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 4,
+   "shape": {
+    "kind": "lvalue_reference",
+    "pointee": 3
+   },
+   "spelling": "const Top &"
+  },
+  {
+   "canonical": 5,
+   "cv": {
+    "address_space": null,
+    "const": false,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 5,
+   "shape": {
+    "aliased": null,
+    "args": null,
+    "decl": 0,
+    "kind": "named"
+   },
+   "spelling": "Top"
+  },
+  {
+   "canonical": 6,
+   "cv": {
+    "address_space": null,
+    "const": false,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 6,
+   "shape": {
+    "kind": "lvalue_reference",
+    "pointee": 5
+   },
+   "spelling": "Top &"
+  },
+  {
+   "canonical": 7,
+   "cv": {
+    "address_space": null,
+    "const": false,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 7,
+   "shape": {
+    "kind": "rvalue_reference",
+    "pointee": 5
+   },
+   "spelling": "Top &&"
+  },
+  {
+   "canonical": 8,
+   "cv": {
+    "address_space": null,
+    "const": true,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 8,
+   "shape": {
+    "aliased": null,
+    "args": null,
+    "decl": 1,
+    "kind": "named"
+   },
+   "spelling": "const Inner"
+  },
+  {
+   "canonical": 9,
+   "cv": {
+    "address_space": null,
+    "const": false,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 9,
+   "shape": {
+    "kind": "lvalue_reference",
+    "pointee": 8
+   },
+   "spelling": "const Inner &"
+  },
+  {
+   "canonical": 10,
+   "cv": {
+    "address_space": null,
+    "const": false,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 10,
+   "shape": {
+    "kind": "rvalue_reference",
+    "pointee": 0
+   },
+   "spelling": "Inner &&"
+  },
+  {
+   "canonical": 11,
+   "cv": {
+    "address_space": null,
+    "const": false,
+    "restrict": false,
+    "volatile": false
+   },
+   "id": 11,
+   "shape": {
+    "kind": "lvalue_reference",
+    "pointee": 0
+   },
+   "spelling": "Inner &"
+  }
+ ]
+}

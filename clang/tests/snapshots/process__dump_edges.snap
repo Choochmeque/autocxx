@@ -1,0 +1,210 @@
+---
+source: clang/tests/process.rs
+expression: unit.dump()
+---
+status ok
+target x86_64-unknown-linux-gnu pointer=64 long=64 wchar=32 long_double=128 char_signed=yes abi=itanium cplusplus=201703
+selector Top matched [#0]
+file f0 <working_dir>/deps/top.hpp disk
+file f1 <working_dir>/deps/nested/inner.hpp disk
+dependencies include_edges
+  f0 from the request
+  f1 from f0:11
+
+decl #0 record `Top`
+  name Top
+  usr c:@S@Top
+  at <working_dir>/deps/top.hpp:13:8
+  parent - access=none implicit=no invalid=no
+  because selected; type_use from #3; type_use from #4
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=4 align=4 data_size=4
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=yes aggregate=yes final=no passed_in_registers=yes
+  implicit members declared
+  field inner t0 `Inner` public offset_bits=0 mutable=no
+  method #2
+  method #3
+  method #4
+  method #5
+  method #6
+  method #7
+
+decl #1 record `Inner`
+  name Inner
+  usr c:@S@Inner
+  at <working_dir>/deps/nested/inner.hpp:11:8
+  parent - access=none implicit=no invalid=no
+  because by_value from #0; type_use from #0; type_use from #10
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=4 align=4 data_size=4
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=yes aggregate=yes final=no passed_in_registers=yes
+  implicit members declared
+  field value t1 `int` public offset_bits=0 mutable=no
+  method #8
+  method #9
+  method #10
+  method #11
+  method #12
+  method #13
+
+decl #2 function `Top::Top`
+  name Top::Top
+  usr c:@S@Top@F@Top#
+  at <working_dir>/deps/top.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s0 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t2 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #3 function `Top::Top`
+  name Top::Top
+  usr c:@S@Top@F@Top#&1$@S@Top#
+  at <working_dir>/deps/top.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s0 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t2 `void`
+  param _ t4 `const Top &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #4 function `Top::operator=`
+  name Top::operator=
+  usr c:@S@Top@F@operator=#&1$@S@Top#
+  at <working_dir>/deps/top.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  method overload_set=s1 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t6 `Top &`
+  param _ t4 `const Top &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #5 function `Top::Top`
+  name Top::Top
+  usr c:@S@Top@F@Top#&&$@S@Top#
+  at <working_dir>/deps/top.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s0 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t2 `void`
+  param _ t7 `Top &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #6 function `Top::operator=`
+  name Top::operator=
+  usr c:@S@Top@F@operator=#&&$@S@Top#
+  at <working_dir>/deps/top.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  method overload_set=s1 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t6 `Top &`
+  param _ t7 `Top &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #7 function `Top::~Top`
+  name Top::~Top
+  usr c:@S@Top@F@~Top#
+  at <working_dir>/deps/top.hpp:13:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  destructor overload_set=s2 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t2 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #8 function `Inner::Inner`
+  name Inner::Inner
+  usr c:@S@Inner@F@Inner#
+  at <working_dir>/deps/nested/inner.hpp:11:8
+  parent #1 access=public implicit=yes invalid=no
+  because member from #1
+  constructor overload_set=s3 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t2 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #9 function `Inner::~Inner`
+  name Inner::~Inner
+  usr c:@S@Inner@F@~Inner#
+  at <working_dir>/deps/nested/inner.hpp:11:8
+  parent #1 access=public implicit=yes invalid=no
+  because member from #1
+  destructor overload_set=s4 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t2 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #10 function `Inner::Inner`
+  name Inner::Inner
+  usr c:@S@Inner@F@Inner#&1$@S@Inner#
+  at <working_dir>/deps/nested/inner.hpp:11:8
+  parent #1 access=public implicit=yes invalid=no
+  because member from #1
+  constructor overload_set=s3 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t2 `void`
+  param _ t9 `const Inner &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #11 function `Inner::Inner`
+  name Inner::Inner
+  usr c:@S@Inner@F@Inner#&&$@S@Inner#
+  at <working_dir>/deps/nested/inner.hpp:11:8
+  parent #1 access=public implicit=yes invalid=no
+  because member from #1
+  constructor overload_set=s3 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t2 `void`
+  param _ t10 `Inner &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #12 function `Inner::operator=`
+  name Inner::operator=
+  usr c:@S@Inner@F@operator=#&1$@S@Inner#
+  at <working_dir>/deps/nested/inner.hpp:11:8
+  parent #1 access=public implicit=yes invalid=no
+  because member from #1
+  method overload_set=s5 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t11 `Inner &`
+  param _ t9 `const Inner &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #13 function `Inner::operator=`
+  name Inner::operator=
+  usr c:@S@Inner@F@operator=#&&$@S@Inner#
+  at <working_dir>/deps/nested/inner.hpp:11:8
+  parent #1 access=public implicit=yes invalid=no
+  because member from #1
+  method overload_set=s5 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t11 `Inner &`
+  param _ t10 `Inner &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+type t0 named #1; `Inner`
+type t1 builtin int 32 bits; `int`
+type t2 builtin void; `void`
+type t3 const named #0; `const Top`
+type t4 lvalue reference to t3; `const Top &`
+type t5 named #0; `Top`
+type t6 lvalue reference to t5; `Top &`
+type t7 rvalue reference to t5; `Top &&`
+type t8 const named #1; `const Inner`
+type t9 lvalue reference to t8; `const Inner &`
+type t10 rvalue reference to t0; `Inner &&`
+type t11 lvalue reference to t0; `Inner &`
+
+overload set s0 Top in #0 [#2, #3, #5]
+overload set s1 operator= in #0 [#4, #6]
+overload set s2 ~Top in #0 [#7]
+overload set s3 Inner in #1 [#8, #10, #11]
+overload set s4 ~Inner in #1 [#9]
+overload set s5 operator= in #1 [#12, #13]
+invalid decls []
+sema forced_implicit_members=2 resolved_exception_specs=6 completed_specializations=0 passes=1
