@@ -147,3 +147,16 @@ Verdicts:
 - Not yet shown: that generated output is byte-identical with the observer on
   and off.
 - No CI job builds the extractor.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/overview.md](docs/overview.md) | The problem, the parts and how they fit together |
+| [docs/ir1.md](docs/ir1.md) | The IR-1 model: every type, field and value |
+| [docs/protocol.md](docs/protocol.md) | The request and response on the wire, exit codes and errors |
+| [docs/extractor.md](docs/extractor.md) | How the C++ extractor works, how to build and run it |
+| [docs/client.md](docs/client.md) | The Rust client crate, its API, errors and tests |
+| [docs/comparison.md](docs/comparison.md) | The capture, the comparer, fact groups and verdicts |
+| [docs/results.md](docs/results.md) | The full comparison run and what its differences are |
+| [docs/limits-and-next.md](docs/limits-and-next.md) | Known limits, unverified points, open questions, next steps |
