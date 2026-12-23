@@ -109,15 +109,27 @@ const SPECIAL_SLOTS: [&str; 6] = [
     "const_move_constructor",
 ];
 
+/// The fact of a class whose implicit members Clang did not declare, so that
+/// the extractor has no answer for the slots no declaration fills.
+pub const UNDECLARED: &str = "special.undeclared";
+
 /// Values one producer writes where it has no answer for the fact, with the
 /// reason: a fact with such a value is absent by design, as one of
 /// [`ABSENT_BY_DESIGN`] is.
-pub const ABSENT_VALUES: &[(&str, Side, &str, &str)] = &[(
-    "exception.kind",
-    Side::Engine,
-    "implicit",
-    "libclang reports a defaulted member's specification before Clang evaluated it",
-)];
+pub const ABSENT_VALUES: &[(&str, Side, &str, &str)] = &[
+    (
+        "exception.kind",
+        Side::Engine,
+        "implicit",
+        "libclang reports a defaulted member's specification before Clang evaluated it",
+    ),
+    (
+        UNDECLARED,
+        Side::Clang,
+        "true",
+        "Clang declared no implicit member of the class, so the extractor has no answer for an empty slot",
+    ),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
@@ -275,8 +287,8 @@ impl Context {
         false
     }
 
-    /// A qualified name without its inline and anonymous namespaces and its
-    /// leading `::`. bindgen names a declaration of an anonymous namespace as
+    /// A qualified name without its inline and anonymous namespaces, the
+    /// template arguments of its scopes and its leading `::`. bindgen names a declaration of an anonymous namespace as
     /// one of the namespace around it.
     #[must_use]
     pub fn name(&self, qualified: &str) -> String {
@@ -299,9 +311,12 @@ impl Context {
             segment.push(c);
         }
         let last = segment;
+        // bindgen names a member of a class template specialization as one
+        // of the template: `ByEnum<int>::Node` is `ByEnum::Node`.
         let mut kept: Vec<String> = out
             .into_iter()
             .filter(|s| s != ANONYMOUS_NAMESPACE && !self.inline_namespaces.contains(s))
+            .map(|s| s.split('<').next().map_or_else(String::new, str::to_string))
             .collect();
         kept.push(last);
         kept.join("::")
@@ -621,15 +636,17 @@ pub fn clang_facts(tu: &TranslationUnit, cx: &Context) -> Facts {
                 }
                 // Where Clang declared every implicit member, a slot no
                 // declaration fills is one the class does not have.
+                let entry = specials.entry(format!("special {name}")).or_default();
+                entry.out_of_scope = out_of_scope;
                 if r.special_members.is_some() {
-                    let entry = specials.entry(format!("special {name}")).or_default();
-                    entry.out_of_scope = out_of_scope;
                     for slot in SPECIAL_SLOTS {
                         entry
                             .facts
                             .entry(format!("special.{slot}"))
                             .or_insert_with(|| "not_present".into());
                     }
+                } else {
+                    entry.facts.insert(UNDECLARED.into(), "true".into());
                 }
                 record_facts(tu, cx, r, &mut e);
                 for (member, inherited) in inherited_facts(tu, cx, r) {
@@ -1413,7 +1430,8 @@ mod tests {
     fn inline_namespaces_are_left_out_of_names() {
         assert_eq!(cx().name("std::__1::vector<int>"), "std::vector<int>");
         assert_eq!(cx().name("::ns::A"), "ns::A");
-        assert_eq!(cx().name("A<std::__1::x>::B"), "A<std::__1::x>::B");
+        assert_eq!(cx().name("A<std::__1::x>::B"), "A::B");
+        assert_eq!(cx().name("ns::A<int>"), "ns::A<int>");
     }
 
     #[test]

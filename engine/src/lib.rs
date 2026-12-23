@@ -1121,6 +1121,7 @@ impl IncludeCppEngine {
                 header: &header_and_prelude,
                 args: bindgen_parse_args(&inc_dirs, extra_clang_args),
                 select: self.config.must_generate_list().collect(),
+                blocked: self.config.get_blocklist().map(str::to_string).collect(),
                 generate_all: self.config.bindgen_allowlist().is_none(),
                 include_dirs: &inc_dirs,
             });

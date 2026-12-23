@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::facts::{absent_by_design, absent_value, Entity, Facts, Side};
+use crate::facts::{absent_by_design, absent_value, Entity, Facts, Side, UNDECLARED};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verdict {
@@ -283,10 +283,17 @@ impl Tally {
             clang: None,
         });
         let facts: BTreeSet<&String> = e.facts.keys().chain(c.facts.keys()).collect();
+        let undeclared = c
+            .facts
+            .get(UNDECLARED)
+            .is_some_and(|v| absent_value(UNDECLARED, Side::Clang, v));
         for fact in facts {
             let (ev, cv) = (e.facts.get(fact), c.facts.get(fact));
             let verdict = match (ev, cv) {
                 (Some(a), Some(b)) if a == b => Verdict::Same,
+                (Some(_), None) if undeclared && fact.starts_with("special.") => {
+                    Verdict::AbsentByDesign
+                }
                 (Some(a), _) if absent_value(fact, Side::Engine, a) => Verdict::AbsentByDesign,
                 (_, Some(b)) if absent_value(fact, Side::Clang, b) => Verdict::AbsentByDesign,
                 (Some(_), Some(_)) => Verdict::Differs,

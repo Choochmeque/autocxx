@@ -44,6 +44,8 @@ pub struct Input<'a> {
     pub header: &'a str,
     pub args: Vec<String>,
     pub select: Vec<String>,
+    /// What `block!` keeps out.
+    pub blocked: Vec<String>,
     /// No directive narrowed the allowlist.
     pub generate_all: bool,
     pub include_dirs: &'a [PathBuf],
@@ -147,6 +149,7 @@ pub fn observe_input(input: &Input<'_>) {
         "header": input.header,
         "args": input.args,
         "select": input.select,
+        "blocked": input.blocked,
         "generate_all": input.generate_all,
         "files": files,
     }) else {

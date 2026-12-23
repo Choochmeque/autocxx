@@ -30,6 +30,8 @@ pub struct Input {
     pub select: Vec<String>,
     pub generate_all: bool,
     #[serde(default)]
+    pub blocked: Vec<String>,
+    #[serde(default)]
     pub files: Vec<File>,
 }
 

@@ -65,7 +65,24 @@ pub fn request(input: &Input, select: &[String]) -> Request {
 #[must_use]
 pub fn selection(unit: &Unit, input: &Input) -> Vec<String> {
     if !input.generate_all {
-        return input.select.clone();
+        // The engine binds the free operators of the classes selected as
+        // their methods, which no directive names.
+        let mut select = input.select.clone();
+        select.extend(
+            unit.entities
+                .iter()
+                .filter(|e| e.get("class").is_none_or(serde_json::Value::is_null))
+                .filter_map(|e| e.get("cpp").and_then(serde_json::Value::as_str))
+                .filter(|name| {
+                    name.rsplit("::")
+                        .next()
+                        .is_some_and(|n| n.starts_with("operator"))
+                })
+                .map(str::to_string),
+        );
+        select.sort();
+        select.dedup();
+        return select;
     }
     let mut names: Vec<String> = unit
         .entities
@@ -119,6 +136,18 @@ pub fn run(clang: &Clang, unit: &Unit, tally: &mut Tally) -> Outcome {
 pub fn compare_unit(tu: &TranslationUnit, unit: &Unit, args: &[String], tally: &mut Tally) {
     let cx = Context::of(tu, args);
     let clang = clang_facts(tu, &cx);
-    let engine = engine_facts(&unit.entities, &unit.special_members, &unit.inherited, &cx);
+    let mut engine = engine_facts(&unit.entities, &unit.special_members, &unit.inherited, &cx);
+    // What `block!` kept out stands as refused.
+    for name in &unit
+        .input
+        .as_ref()
+        .map(|i| i.blocked.clone())
+        .unwrap_or_default()
+    {
+        let mut e = facts::Entity::default();
+        e.facts.insert("kind".into(), "ignored".into());
+        e.facts.insert("ignored.why".into(), "block!".into());
+        engine.insert(format!("ignored {}", cx.name(name)), e);
+    }
     tally.compare(&unit.id, &engine, &clang);
 }
