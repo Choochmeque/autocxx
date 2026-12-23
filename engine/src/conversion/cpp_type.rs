@@ -633,6 +633,9 @@ pub enum Unwritable {
     Unnameable(UnnameableReason),
     /// An integer no 64-bit literal holds.
     Value(i128),
+    /// A type whose declarator needs parentheses, after `operator` in a
+    /// conversion function's name, which takes none.
+    NeedsParentheses,
     /// A template argument whose type its text does not establish, as read,
     /// which C++ could read as another value of the parameter's type.
     UnestablishedType(String),
@@ -646,6 +649,12 @@ impl std::fmt::Display for Unwritable {
             }
             Self::Unnameable(reason) => write!(f, "a type no C++ can name ({reason:?})"),
             Self::Value(value) => write!(f, "{value} is no 64-bit integer"),
+            Self::NeedsParentheses => {
+                write!(
+                    f,
+                    "a declarator in parentheses, which no conversion function's name holds"
+                )
+            }
             Self::UnestablishedType(arg) => {
                 write!(
                     f,
@@ -696,7 +705,8 @@ impl Style {
 
 /// A way of writing a type into generated C++, every name from the global
 /// namespace: only [`CppType::try_render`] writes it, refusing what C++
-/// cannot name there.
+/// cannot name there. In clang's layout it writes a conversion-type-id, the
+/// type after `operator`, which holds no declarator in parentheses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GeneratedStyle {
     pub layout: Layout,
@@ -705,10 +715,12 @@ pub struct GeneratedStyle {
 }
 
 impl GeneratedStyle {
-    /// clang's spelling with every name written from the global namespace:
-    /// `const ::ns::A &`, as a conversion function's name is written. A
-    /// space keeps a `<` off the `::` after it, which would otherwise begin
-    /// the digraph `<:` before C++11.
+    /// clang's spelling with every name written from the global namespace,
+    /// as the type after `operator` in a conversion function's name:
+    /// `const ::ns::A &`, `int ::C::*`, `::R *::C::*`, `::R const ::C::*`.
+    /// A type whose declarator needs parentheses is refused. A space keeps a
+    /// `<` off the `::` after it, which would otherwise begin the digraph
+    /// `<:` before C++11.
     pub const GLOBAL_CLANG: Self = Self {
         layout: Layout::Clang,
         position: NamePosition::Type,
@@ -729,6 +741,9 @@ impl GeneratedStyle {
 struct Writing {
     layout: Layout,
     names: Render,
+    /// Whether this is the declarator of a conversion-type-id, which takes
+    /// no parentheses.
+    conversion_type_id: bool,
 }
 
 impl From<Style> for Writing {
@@ -736,6 +751,7 @@ impl From<Style> for Writing {
         Self {
             layout: style.layout,
             names: Render::Written,
+            conversion_type_id: false,
         }
     }
 }
@@ -745,6 +761,7 @@ impl From<GeneratedStyle> for Writing {
         Self {
             layout: style.layout,
             names: Render::Cpp(style.position),
+            conversion_type_id: style.layout == Layout::Clang,
         }
     }
 }
@@ -766,6 +783,7 @@ impl Writing {
             Render::Cpp(_) => Self {
                 layout: self.layout,
                 names: Render::Cpp(position),
+                conversion_type_id: false,
             },
             Render::Written => self,
         }
@@ -868,6 +886,9 @@ impl CppType {
     /// [`Unwritable`] for the first part of it C++ cannot write there.
     pub fn try_render(&self, style: GeneratedStyle) -> Result<String, Unwritable> {
         let style = Writing::from(style);
+        if style.conversion_type_id && self.needs_parentheses() {
+            return Err(Unwritable::NeedsParentheses);
+        }
         let mut unwritable = None;
         self.any_part(style, &mut |part| {
             unwritable = match part {
@@ -902,6 +923,23 @@ impl CppType {
                 Part::Unnameable(_) | Part::Argument(TemplateArg::Opaque(_))
             )
         })
+    }
+
+    /// Whether its declarator needs parentheses: it is a function or an
+    /// array, or points to one, or is a member pointer to an unqualified
+    /// name, which would run into the class's `::`.
+    fn needs_parentheses(&self) -> bool {
+        match self {
+            Self::Builtin { .. } | Self::Named { .. } | Self::Unnameable(_) => false,
+            Self::Pointer { pointee, .. }
+            | Self::LvalueReference(pointee)
+            | Self::RvalueReference(pointee) => pointee.needs_parentheses(),
+            Self::Array { .. } | Self::Function(_) => true,
+            Self::MemberPointer { pointee, .. } => match pointee.as_ref() {
+                Self::Named { cv, .. } => *cv == Cv::default(),
+                pointee => pointee.needs_parentheses(),
+            },
+        }
     }
 
     /// Whether `found` holds for a part of it, each visited as `style`
@@ -960,9 +998,22 @@ impl CppType {
                 operator.push_str("::*");
                 // A name from the global namespace would extend the one
                 // before it: `::R ::C::*` is `::R::C::*`.
-                let grouped = matches!(style.names, Render::Cpp(_));
+                let grouped = matches!(style.names, Render::Cpp(_)) && !style.conversion_type_id;
                 let declarator = indirection(&operator, *cv, declarator, pointee, grouped, style);
-                pointee.declare(&declarator, style)
+                match pointee.as_ref() {
+                    // Its qualifiers keep a name off the class's `::`.
+                    Self::Named { cv, name } if style.conversion_type_id => {
+                        let mut base = String::new();
+                        name.write(&mut base, style);
+                        let words = cv_words(*cv, Layout::Clang);
+                        [base, words, declarator]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    }
+                    pointee => pointee.declare(&declarator, style),
+                }
             }
             Self::Array { element, size } => {
                 let size = size.map_or_else(String::new, |size| size.to_string());
@@ -1650,9 +1701,8 @@ mod tests {
         };
         assert_styles(&data, "R C::*", "R C::*", "::R (::C::*)");
         assert_eq!(
-            data.try_render(GeneratedStyle::GLOBAL_CLANG)
-                .expect("generated C++"),
-            "::R (::C::*)"
+            data.try_render(GeneratedStyle::GLOBAL_CLANG),
+            Err(Unwritable::NeedsParentheses)
         );
         assert_eq!(
             data.clone()
@@ -1884,6 +1934,132 @@ mod tests {
         ] {
             let ty = integral(value, builtin);
             assert_eq!(ty.render(Style::CLANG), clang);
+            assert_eq!(ty.try_render(generated()).as_deref(), Ok(generated_cpp));
+        }
+    }
+
+    fn member_pointer(class: &str, pointee: CppType) -> CppType {
+        CppType::MemberPointer {
+            cv: Cv::default(),
+            class: Box::new(plain(name(class))),
+            pointee: Box::new(pointee),
+        }
+    }
+
+    /// `void (int)`.
+    fn void_of_int() -> CppType {
+        function(CppType::builtin(Builtin::Void), vec![int()])
+    }
+
+    /// `Box<1>`.
+    fn box_1() -> CppType {
+        specialization(
+            "Box",
+            vec![TemplateArg::Integral {
+                value: 1,
+                ty: int(),
+            }],
+        )
+    }
+
+    /// The type after `operator` holds no declarator in parentheses.
+    #[test]
+    fn conversion_type_ids_refuse_declarators_in_parentheses() {
+        let array = || CppType::Array {
+            element: Box::new(int()),
+            size: Some(3),
+        };
+        let mut method = new_function(int(), vec![]);
+        method.object_cv = CONST;
+        for refused in [
+            void_of_int(),
+            void_of_int().pointer(),
+            void_of_int().lvalue_reference(),
+            void_of_int().pointer().pointer().qualified(CONST),
+            array(),
+            array().pointer(),
+            array().rvalue_reference(),
+            member_pointer("C", CppType::Function(Box::new(method))),
+            member_pointer("C", named("R")),
+            member_pointer("C", box_1()),
+            member_pointer("C", named("R")).pointer(),
+        ] {
+            assert_eq!(
+                refused.try_render(GeneratedStyle::GLOBAL_CLANG),
+                Err(Unwritable::NeedsParentheses),
+                "{}",
+                refused.render(Style::CLANG)
+            );
+            assert!(refused.try_render(generated()).is_ok());
+        }
+    }
+
+    /// A member pointer after `operator` keeps its pointee off the class.
+    #[test]
+    fn conversion_type_ids_write_member_pointers_bare() {
+        let r = || named("R");
+        for (ty, conversion, generated_cpp) in [
+            (member_pointer("C", int()), "int ::C::*", "int (::C::*)"),
+            (
+                member_pointer("C", int().qualified(CONST)),
+                "const int ::C::*",
+                "const int (::C::*)",
+            ),
+            (
+                member_pointer("C", r().pointer()),
+                "::R *::C::*",
+                "::R*(::C::*)",
+            ),
+            (
+                member_pointer("C", r().pointer().qualified(CONST)),
+                "::R *const ::C::*",
+                "::R* const(::C::*)",
+            ),
+            (
+                member_pointer("C", r().qualified(CONST)),
+                "::R const ::C::*",
+                "const ::R (::C::*)",
+            ),
+            (
+                member_pointer("C", r().qualified(VOLATILE)),
+                "::R volatile ::C::*",
+                "volatile ::R (::C::*)",
+            ),
+            (
+                member_pointer("C", r().qualified(CONST_VOLATILE)),
+                "::R const volatile ::C::*",
+                "const volatile ::R (::C::*)",
+            ),
+            (
+                member_pointer("C", box_1().qualified(CONST)),
+                "::Box<1> const ::C::*",
+                "const ::Box<1> (::C::*)",
+            ),
+            (
+                member_pointer("C", member_pointer("C", int())),
+                "int ::C::*::C::*",
+                "int (::C::*(::C::*))",
+            ),
+            (
+                member_pointer("C", int()).qualified(CONST),
+                "int ::C::*const",
+                "int (::C::* const)",
+            ),
+            (
+                r().qualified(CONST).lvalue_reference(),
+                "const ::R &",
+                "const ::R&",
+            ),
+            (
+                specialization("F", vec![TemplateArg::Type(void_of_int().pointer())]),
+                "::F<void (*)(int)>",
+                "::F<void (*)(int)>",
+            ),
+        ] {
+            assert_eq!(
+                ty.try_render(GeneratedStyle::GLOBAL_CLANG).as_deref(),
+                Ok(conversion)
+            );
             assert_eq!(ty.try_render(generated()).as_deref(), Ok(generated_cpp));
         }
     }
