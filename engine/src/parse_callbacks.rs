@@ -2881,6 +2881,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
     }
 
     fn include_file(&self, filename: &str) {
+        crate::conversion::observe_parity_include(filename);
         if let Some(rebuild_dependency_recorder) = &self.rebuild_dependency_recorder {
             rebuild_dependency_recorder.record_dependency(filename);
         }

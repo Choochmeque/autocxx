@@ -508,6 +508,33 @@ pub(super) struct ItemsFound {
 }
 
 impl ItemsFound {
+    /// What was found, for `AUTOCXX_CLANG_PARITY`: each special member as
+    /// `implicit`, `not_present` or the access of an explicit one.
+    pub(super) fn parity_facts(&self) -> serde_json::Map<String, serde_json::Value> {
+        let found = |f: SpecialMemberFound| -> serde_json::Value {
+            match f {
+                SpecialMemberFound::NotPresent => "not_present".into(),
+                SpecialMemberFound::Implicit => "implicit".into(),
+                SpecialMemberFound::Explicit(access) => format!("{access:?}").into(),
+            }
+        };
+        let mut out = serde_json::Map::new();
+        for (key, f) in [
+            ("default_constructor", self.default_constructor),
+            ("destructor", self.destructor),
+            ("const_copy_constructor", self.const_copy_constructor),
+            ("non_const_copy_constructor", self.non_const_copy_constructor),
+            ("move_constructor", self.move_constructor),
+        ] {
+            out.insert(key.into(), found(f));
+        }
+        out.insert(
+            "destructor_is_trivial".into(),
+            self.destructor_is_trivial.into(),
+        );
+        out
+    }
+
     /// Returns whether we should generate a default constructor wrapper, because bindgen won't do
     /// one for the implicit default constructor which exists.
     pub(super) const fn implicit_default_constructor_needed(&self) -> bool {

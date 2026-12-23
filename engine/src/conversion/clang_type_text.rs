@@ -1200,14 +1200,24 @@ pub fn observe(text: &str) {
 }
 
 fn append(path: &Path, site: &str, text: &str) {
-    let line = format!("{site}\t{}\t{}\n", verdict(text), text.replace('\n', "\\n"));
+    record(path, AUTOCXX_CLANG_TYPE_TEXTS, site, &verdict(text), text);
+}
+
+/// Appends one line to `path`, the file the variable `variable` named: the
+/// site, the verdict and the text, separated by tabs.
+///
+/// # Panics
+///
+/// Panics if the file cannot be opened or written.
+pub fn record(path: &Path, variable: &str, site: &str, verdict: &str, text: &str) {
+    let line = format!("{site}\t{verdict}\t{}\n", text.replace('\n', "\\n"));
     let written = OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .and_then(|mut file| file.write_all(line.as_bytes()));
     if let Err(err) = written {
-        panic!("{AUTOCXX_CLANG_TYPE_TEXTS} {}: {err}", path.display());
+        panic!("{variable} {}: {err}", path.display());
     }
 }
 

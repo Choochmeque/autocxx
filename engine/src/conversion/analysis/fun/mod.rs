@@ -10089,6 +10089,11 @@ impl<'a> FnAnalyzer<'a> {
             &self.instantiable_concrete_types,
             &virtual_bases_held_twice,
         );
+        if crate::conversion::parity_enabled() {
+            for (class, found) in &all_items_found {
+                crate::conversion::observe_parity_special_members(class, found.parity_facts());
+            }
+        }
         let (apis, ambiguous_super_calls) =
             refuse_ambiguous_overloads(apis, &all_items_found, &self.super_helpers);
         self.ambiguous_super_calls = ambiguous_super_calls;

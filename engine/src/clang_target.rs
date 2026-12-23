@@ -175,6 +175,12 @@ fn bindgen_extra_clang_args(env_target: Option<&str>) -> Vec<String> {
     })
 }
 
+/// The extra clang arguments bindgen adds from the environment for the
+/// target cargo builds for.
+pub fn bindgen_env_clang_args() -> Vec<String> {
+    bindgen_extra_clang_args(std::env::var("TARGET").ok().as_deref())
+}
+
 /// The `--target=` argument to add to a clang invocation, given the extra
 /// clang args the caller supplied.
 ///

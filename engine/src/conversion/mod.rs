@@ -34,6 +34,7 @@ pub mod iterable_probe;
 pub mod iterables;
 mod layout_assertions;
 mod name_index;
+mod parity_facts;
 mod parse;
 mod refusal;
 mod std_containers;
@@ -66,6 +67,11 @@ use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
 use name_index::NameIndex;
+pub(crate) use parity_facts::{
+    begin_unit as begin_parity_unit, enabled as parity_enabled,
+    observe_include as observe_parity_include, observe_input as observe_parity_input,
+    observe_special_members as observe_parity_special_members, Input as ParityInput,
+};
 pub use parse::escaped_variable_spelling;
 pub use parse::CppRefQualifier;
 use syn::{Item, ItemMod};
@@ -372,6 +378,7 @@ impl<'a> BridgeConverter<'a> {
                     function_pointer_variables(apis, &function_signatures, parse_callback_results);
                 let apis = function_signatures.refuse_data_member_pointer_typedefs(apis);
                 Self::dump_apis("parsing", &apis);
+                parity_facts::observe_parsed(&apis, parse_callback_results, &bindgen_mod);
                 // Note which names bindgen defined more than once, while the
                 // parse phase still records why each item was discarded. Later
                 // analysis and garbage collection drop that context, but the

@@ -45,7 +45,7 @@ include = [
 default = ["reproduction_case", "runtime"]
 build = ["cc"]
 nightly = []                                                           # for doc generation purposes only; used by docs.rs
-reproduction_case = ["serde_json", "autocxx-parser/reproduction_case"]
+reproduction_case = ["autocxx-parser/reproduction_case"]
 # Forwarded to clang-sys, which the vendored bindgen links against.
 runtime = ["clang-sys/runtime"]
 static = ["clang-sys/static"]
@@ -76,7 +76,8 @@ autocxx-parser = { workspace = true }
 # mode its destination had before the umask can narrow it - see
 # `src/atomic_write.rs`.
 tempfile = { workspace = true }
-serde_json = { workspace = true, optional = true }
+# Writes the records of `AUTOCXX_CLANG_PARITY` and reproduction cases.
+serde_json = { workspace = true }
 miette = { workspace = true }
 thiserror = { workspace = true }
 regex = { workspace = true } # bindgen asks for 1.5.3

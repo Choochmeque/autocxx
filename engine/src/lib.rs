@@ -1113,7 +1113,19 @@ impl IncludeCppEngine {
         log::info!("Header and prelude for bindgen:\n{header_and_prelude}");
         builder = builder.header_contents(PARSED_HEADER, &header_and_prelude);
 
-        let bindings = builder.generate().map_err(|err| {
+        conversion::begin_parity_unit();
+        let bindings = builder.generate();
+        if conversion::parity_enabled() {
+            conversion::observe_parity_input(&conversion::ParityInput {
+                header_name: PARSED_HEADER,
+                header: &header_and_prelude,
+                args: bindgen_parse_args(&inc_dirs, extra_clang_args),
+                select: self.config.must_generate_list().collect(),
+                generate_all: self.config.bindgen_allowlist().is_none(),
+                include_dirs: &inc_dirs,
+            });
+        }
+        let bindings = bindings.map_err(|err| {
             iterable_probe_failure(
                 &err,
                 iterable_probe_line,
@@ -1492,6 +1504,55 @@ pub fn make_clang_args<'a>(
         .chain(target_arg)
         .chain(incs.iter().map(|i| format!("-I{}", i.to_str().unwrap())))
         .chain(extra_args.iter().map(std::string::ToString::to_string))
+}
+
+/// The clang arguments bindgen parses with: [`make_clang_args`], then what
+/// bindgen adds itself from the environment and the `-isystem` directories
+/// it asks the `clang` next to the loaded libclang for, each the way bindgen
+/// does it (`bindgen/lib.rs`, `Bindings::generate`, with
+/// `150-clang-next-to-libclang.patch`). The `--target=` bindgen inserts for a
+/// cross build that names none is not among them.
+fn bindgen_parse_args(incs: &[PathBuf], extra_args: &[&str]) -> Vec<String> {
+    let mut args: Vec<String> = make_clang_args(incs, extra_args).collect();
+    args.extend(clang_target::bindgen_env_clang_args());
+    let mut skip_value = false;
+    let for_clang_sys: Vec<String> = args
+        .iter()
+        .filter(|arg| {
+            if std::mem::take(&mut skip_value) {
+                return false;
+            }
+            if *arg == "-I" || *arg == "--include-directory" {
+                skip_value = true;
+                return false;
+            }
+            !(arg.starts_with("-I") || arg.starts_with("--include-directory="))
+        })
+        .cloned()
+        .collect();
+    let detected = clang_sys::support::Clang::find(libclang_directory().as_deref(), &for_clang_sys)
+        .and_then(|clang| clang.cpp_search_paths)
+        .unwrap_or_default();
+    for path in detected {
+        if let Ok(path) = path.into_os_string().into_string() {
+            args.push("-isystem".into());
+            args.push(path);
+        }
+    }
+    args
+}
+
+/// The directory of the loaded libclang, which bindgen searches for `clang`
+/// first.
+#[cfg(feature = "runtime")]
+fn libclang_directory() -> Option<PathBuf> {
+    let library = clang_sys::get_library()?;
+    library.path().parent().map(Path::to_path_buf)
+}
+
+#[cfg(not(feature = "runtime"))]
+const fn libclang_directory() -> Option<PathBuf> {
+    None
 }
 
 /// [`make_clang_args`] as a command line takes them, where an include
