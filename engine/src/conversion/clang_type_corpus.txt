@@ -944,3 +944,8 @@ clang	unsigned int (fx_C::*)(unsigned int) __attribute__((preserve_all)) const
 clang	unsigned int (fx_C::*)(unsigned int) __attribute__((swiftcall)) const
 clang	unsigned int (fx_C::*)(unsigned int) __attribute__((preserve_none)) const
 clang	unsigned int (*)(unsigned int) __attribute__((ms_abi))
+clang	V_<((unnamed enum at f.cc:1:1))1>
+clang	ns::T<(ns::(unnamed enum at f.cc:4:47))2>
+clang	ns::T<(ns::Q::(unnamed enum at f.cc:4:116))2>
+clang	void (*)(ns::T<(ns::(unnamed enum at f.cc:4:47))2> *)
+clang	void (*)(ns::(unnamed enum at f.cc:4:47))

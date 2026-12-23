@@ -662,6 +662,9 @@ pub enum Unwritable {
     /// A member pointer qualified `__restrict`, which g++ takes on no
     /// member pointer.
     RestrictedMemberPointer,
+    /// A template argument only clang's text gives, which may name what it
+    /// names only where clang read it.
+    Opaque(String),
 }
 
 impl std::fmt::Display for Unwritable {
@@ -687,6 +690,7 @@ impl std::fmt::Display for Unwritable {
             Self::RestrictedMemberPointer => {
                 write!(f, "a member pointer qualified `__restrict`")
             }
+            Self::Opaque(arg) => write!(f, "the template argument `{arg}` is only clang's text"),
         }
     }
 }
@@ -940,6 +944,9 @@ impl CppType {
                 Part::Argument(TemplateArg::Unestablished(
                     arg @ (Unestablished::Value(_) | Unestablished::Character(_)),
                 )) if arg.cpp().is_none() => Some(Unwritable::UnestablishedType(arg.clang())),
+                Part::Argument(TemplateArg::Opaque(text)) => {
+                    Some(Unwritable::Opaque(text.as_str().to_string()))
+                }
                 Part::Unnameable(reason) => Some(Unwritable::Unnameable(reason)),
                 Part::MemberPointer(cv) if cv.is_restrict => {
                     Some(Unwritable::RestrictedMemberPointer)
@@ -1755,17 +1762,24 @@ mod tests {
                 name: name("ns::v"),
                 address: true,
             },
-            TemplateArg::Opaque(ClangSpelling::new("1 + 1".into())),
         ];
+        let ty = specialization("ns::T", args.clone());
+        assert_eq!(
+            ty.try_render(generated()).expect("generated C++"),
+            "::ns::T<const ::ns::A*, 3UL, -1, true, 'a', (short)2, (::ns::E)1, nullptr, \
+             &::ns::v>"
+        );
+        assert!(!ty.holds_opaque_text());
+        let mut args = args;
+        args.push(TemplateArg::Opaque(ClangSpelling::new("1 + 1".into())));
         let ty = specialization("ns::T", args);
         assert_eq!(
             ty.render(Style::CLANG),
             "ns::T<const ns::A *, 3UL, -1, true, 'a', (short)2, (ns::E)1, nullptr, &ns::v, 1 + 1>"
         );
         assert_eq!(
-            ty.try_render(generated()).expect("generated C++"),
-            "::ns::T<const ::ns::A*, 3UL, -1, true, 'a', (short)2, (::ns::E)1, nullptr, \
-             &::ns::v, 1 + 1>"
+            ty.try_render(generated()),
+            Err(Unwritable::Opaque("1 + 1".into()))
         );
         assert!(ty.holds_opaque_text());
     }

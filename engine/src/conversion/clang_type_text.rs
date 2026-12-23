@@ -226,6 +226,15 @@ fn token_at(rest: &str) -> Option<(Kind, usize)> {
         .then_some((Kind::Punct, first.len_utf8()))
 }
 
+/// The type clang spells `text`, which has no name for `reason`.
+fn unnameable(reason: UnnameableReason, text: &str) -> CppType {
+    CppType::Unnameable(Unnameable {
+        cv: Cv::default(),
+        reason,
+        spelling: ClangSpelling::part_of_checked(text.to_string()),
+    })
+}
+
 /// What one level of an abstract declarator makes of the type it wraps.
 enum Operation {
     Pointer(Cv),
@@ -302,6 +311,10 @@ impl<'a> Parser<'a> {
 
     fn peek_at(&self, offset: usize) -> Option<Token<'a>> {
         self.tokens.get(self.at + offset).copied()
+    }
+
+    fn is_kind(&self, offset: usize, kind: Kind) -> bool {
+        self.peek_at(offset).is_some_and(|token| token.kind == kind)
     }
 
     fn is(&self, offset: usize, kind: Kind, text: &str) -> bool {
@@ -458,16 +471,19 @@ impl<'a> Parser<'a> {
                     ..
                 }) if class_key.is_none() => {
                     self.at += 1;
-                    CppType::Unnameable(Unnameable {
-                        cv: Cv::default(),
-                        reason,
-                        spelling: ClangSpelling::part_of_checked(text.to_string()),
-                    })
+                    unnameable(reason, text)
                 }
                 _ => {
-                    let mut name = self.name()?;
-                    name.class_key = class_key;
-                    CppType::named(name)
+                    if let Some((count, reason, text)) =
+                        self.scoped_unnameable().filter(|_| class_key.is_none())
+                    {
+                        self.at += count;
+                        unnameable(reason, text)
+                    } else {
+                        let mut name = self.name()?;
+                        name.class_key = class_key;
+                        CppType::named(name)
+                    }
                 }
             }
         } else {
@@ -487,6 +503,29 @@ impl<'a> Parser<'a> {
         };
         let cv = self.cv(cv)?;
         Ok(ty.qualified(cv))
+    }
+
+    /// The type clang names by its scopes and its own spelling of a type
+    /// with no name, `ns::(unnamed enum at a.h:1:2)`: the tokens it takes,
+    /// why it has no name and its text.
+    fn scoped_unnameable(&self) -> Option<(usize, UnnameableReason, &'a str)> {
+        let first = usize::from(self.is_punct("::"));
+        let start = self.peek_at(first)?.start;
+        let mut at = first;
+        loop {
+            let scope = self.peek_at(at)?;
+            if !matches!(scope.kind, Kind::Word | Kind::AnonymousNamespace)
+                || !self.is(at + 1, Kind::Punct, "::")
+            {
+                return None;
+            }
+            let next = self.peek_at(at + 2)?;
+            if let Kind::Unnameable(reason) = next.kind {
+                let end = next.start + next.text.len();
+                return Some((at + 3, reason, &self.text[start..end]));
+            }
+            at += 2;
+        }
     }
 
     /// A name, from its first segment to the last which is not followed by
@@ -636,6 +675,13 @@ impl<'a> Parser<'a> {
                     ty: CppType::builtin(builtin),
                 })
             }
+            // A value of a type with no name, cast by its spelling alone.
+            (Kind::Unnameable(reason), text) if self.is_kind(1, Kind::Number) => {
+                self.at += 1;
+                let ty = unnameable(reason, text);
+                let value = self.cast_operand(&ty)?;
+                Some(TemplateArg::Integral { value, ty })
+            }
             (Kind::Punct, "(") => {
                 self.at += 1;
                 let ty = self.ty().ok()?;
@@ -683,7 +729,7 @@ impl<'a> Parser<'a> {
     fn cast_operand(&mut self, ty: &CppType) -> Option<i128> {
         let builtin = match ty {
             CppType::Builtin { builtin, .. } => Some(*builtin),
-            CppType::Named { .. } => None,
+            CppType::Named { .. } | CppType::Unnameable(_) => None,
             _ => return None,
         };
         let value = match (self.peek()?, builtin) {
@@ -1653,6 +1699,72 @@ mod tests {
         }
     }
 
+    /// clang casts a value of an enum with no name and no enumerator for it
+    /// to the enum's spelling, which generated C++ cannot write.
+    #[test]
+    fn values_of_types_with_no_name_are_integral() {
+        for (text, spelling) in [
+            (
+                "V_<((unnamed enum at f.cc:1:1))1>",
+                "(unnamed enum at f.cc:1:1)",
+            ),
+            (
+                "ns::T<(ns::(unnamed enum at f.cc:4:47))2>",
+                "ns::(unnamed enum at f.cc:4:47)",
+            ),
+            (
+                "ns::T<(unnamed enum at a.h:1:2)1>",
+                "(unnamed enum at a.h:1:2)",
+            ),
+        ] {
+            let args = arguments(text);
+            let [TemplateArg::Integral { ty, .. }] = args.as_slice() else {
+                panic!("`{text}` holds no integral argument");
+            };
+            assert_eq!(
+                *ty,
+                CppType::Unnameable(Unnameable {
+                    cv: Cv::default(),
+                    reason: UnnameableReason::Unnamed,
+                    spelling: ClangSpelling::part_of_checked(spelling.into()),
+                })
+            );
+            assert_eq!(
+                read(text).try_render(GeneratedStyle::generated(NamePosition::Type)),
+                Err(Unwritable::Unnameable(UnnameableReason::Unnamed))
+            );
+        }
+        assert_eq!(
+            verdict("ns::T<(unnamed enum at a.h:1:2)1>"),
+            "differs ns::T<((unnamed enum at a.h:1:2))1>"
+        );
+    }
+
+    /// Generated C++ writes no template argument only clang's text gives.
+    #[test]
+    fn opaque_arguments_are_not_written() {
+        let lambda = read("ns::T<(lambda at f.cc:10:15){}>");
+        assert_eq!(
+            arguments("ns::T<(lambda at f.cc:10:15){}>"),
+            vec![TemplateArg::Opaque(ClangSpelling::part_of_checked(
+                "(lambda at f.cc:10:15){}".into()
+            ))]
+        );
+        for style in [
+            GeneratedStyle::generated(NamePosition::Type),
+            GeneratedStyle::GLOBAL_CLANG,
+        ] {
+            assert_eq!(
+                lambda.try_render(style),
+                Err(Unwritable::Opaque("(lambda at f.cc:10:15){}".into()))
+            );
+        }
+        assert_eq!(
+            lambda.render(Style::CLANG),
+            "ns::T<(lambda at f.cc:10:15){}>"
+        );
+    }
+
     #[test]
     fn what_is_not_read_says_why() {
         for (text, reason) in [
@@ -1704,7 +1816,9 @@ mod tests {
     /// Every text the integration tests of templates, containers, function
     /// pointers and closures, conversion functions, base classes and
     /// anonymous namespaces bring to the engine which a style writes back,
-    /// with that style's name.
+    /// with that style's name, and what clang prints for the qualifiers,
+    /// extension types, calling conventions and values of types with no
+    /// name it reads.
     const CORPUS: &str = include_str!("clang_type_corpus.txt");
 
     #[test]
