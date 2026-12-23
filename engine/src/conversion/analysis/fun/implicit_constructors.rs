@@ -30,6 +30,7 @@ use crate::{
         },
         api::{Api, ApiName},
         apivec::ApiVec,
+        class_graph::{BaseEdge, BaseNaming, ClassGraph},
         convert_error::{ConvertErrorWithContext, ErrorContext},
         ConvertErrorFromCpp,
     },
@@ -353,17 +354,16 @@ fn first_type_argument(typ: &syn::TypePath) -> Option<&Type> {
 /// which has them, and so what the user would have to name in a `generate!`
 /// directive to get constructors for that class.
 fn unknown_dependencies(
-    bases: &HashSet<QualifiedName>,
+    bases: &[BaseEdge],
     field_info: &[FieldInfo],
-    get_base_items_found: impl Fn(&QualifiedName) -> Option<ItemsFound>,
     get_items_found: impl Fn(&QualifiedName) -> Option<ItemsFound>,
     field_type_name: impl Fn(&FieldInfo) -> Option<QualifiedName>,
 ) -> Vec<String> {
     let name_of = |qn: &QualifiedName| format!("`{}`", qn.to_cpp_name());
     bases
         .iter()
-        .filter(|base| get_base_items_found(base).is_none())
-        .map(name_of)
+        .filter(|base| get_items_found(base.name(BaseNaming::Resolved)).is_none())
+        .map(|base| name_of(base.name(BaseNaming::Reported)))
         .chain(field_info.iter().filter_map(|field| match field.type_kind {
             TypeKind::Regular | TypeKind::SubclassHolder(_) => match field_type_name(field) {
                 // A field whose type we can't even name is still a field we
@@ -746,7 +746,7 @@ pub(super) fn find_constructors_present(
             _ => None,
         })
         .collect();
-    let typedef_targets = typedef_targets(apis);
+    let graph = ClassGraph::of(apis);
 
     // These contain all the classes we've seen so far with the relevant properties on their
     // constructors of each kind. We iterate via [`depth_first`], so analyzing later classes
@@ -805,8 +805,6 @@ pub(super) fn find_constructors_present(
                         | crate::conversion::api::TypeKind::Pod
                         | crate::conversion::api::TypeKind::NonPod
                         | crate::conversion::api::TypeKind::Opaque),
-                    bases,
-                    has_unnamed_base,
                     instantiation_bases,
                     instantiation_base_uses,
                     field_info,
@@ -819,6 +817,8 @@ pub(super) fn find_constructors_present(
             ..
         } = api
         {
+            let bases = graph.base_edges(&name.name);
+            let has_unnamed_base = graph.has_unnamed_base(&name.name);
             let find_explicit = |kind: ExplicitKind| -> Option<&ExplicitFound> {
                 explicits.get(&ExplicitType {
                     ty: name.name.clone(),
@@ -839,7 +839,7 @@ pub(super) fn find_constructors_present(
                     declares_a_move: find_explicit(ExplicitKind::MoveConstructor).is_some()
                         || find_explicit(ExplicitKind::MoveAssignmentOperator).is_some(),
                     takes_nothing_else: bases.is_empty()
-                        && !*has_unnamed_base
+                        && !has_unnamed_base
                         && find_explicit(ExplicitKind::OtherConstructor).is_none()
                         && !defaults_taking_arguments.contains(&name.name),
                     implicit_copy,
@@ -896,17 +896,6 @@ pub(super) fn find_constructors_present(
                 } else {
                     all_items_found.get(qn).cloned()
                 }
-            };
-            // A base is asked about by the class its name finally resolves
-            // to, because C++'s rules run over that class and `Alias` in
-            // `struct D : Alias {}` is not a class. Fields deliberately do not
-            // get the same treatment: an alias can add `const` to what it
-            // names, which changes the answers here and which bindgen does not
-            // report, so following one for a field would run the rules over a
-            // type the field is not. `field_info.is_const` is what carries that
-            // difference, and `fields_items_found` below acts on it.
-            let get_base_items_found = |qn: &QualifiedName| -> Option<ItemsFound> {
-                get_items_found(&resolve_typedefs(&typedef_targets, qn))
             };
             // The name of the type a field is declared with, where it has one
             // we could look up. Kept alongside each field's analysis so that
@@ -969,9 +958,22 @@ pub(super) fn find_constructors_present(
                 };
             let claims_every_unnamed_base = !claimed_bases.is_empty()
                 && claimed_bases.len() == instantiation_base_uses.uses.len();
+            // A base is asked about by the class its name finally resolves
+            // to, because C++'s rules run over that class and `Alias` in
+            // `struct D : Alias {}` is not a class. Fields deliberately do not
+            // get the same treatment: an alias can add `const` to what it
+            // names, which changes the answers here and which bindgen does not
+            // report, so following one for a field would run the rules over a
+            // type the field is not. `field_info.is_const` is what carries that
+            // difference, and `fields_items_found` below acts on it.
             let mut bases_items_found: Vec<(String, ItemsFound)> = bases
                 .iter()
-                .map_while(|base| Some((describe_base(base), get_base_items_found(base)?)))
+                .map_while(|base| {
+                    Some((
+                        describe_base(base.name(BaseNaming::Reported)),
+                        get_items_found(base.name(BaseNaming::Resolved))?,
+                    ))
+                })
                 .collect();
             let named_bases_found = bases_items_found.len();
             let claimed_descriptions: Vec<String> = claimed_bases
@@ -1289,7 +1291,7 @@ pub(super) fn find_constructors_present(
                 // A base bindgen reported but could not name is missing from
                 // `bases` entirely, so the count below would agree while the
                 // set was short of an ancestor.
-                || (*has_unnamed_base && !claims_every_unnamed_base)
+                || (has_unnamed_base && !claims_every_unnamed_base)
                 || named_bases_found != bases.len()
                 || fields_items_found.len() != field_info.len() + understood_unconverted.len()
                 // The `const` rules below read `field_info` alone.
@@ -1390,7 +1392,7 @@ pub(super) fn find_constructors_present(
                             // `generate!` the type we didn't understand - is
                             // advice to undo what the user asked for.
                             WhyNoSpecialMember::DeclaredOpaque
-                        } else if *has_unnamed_base {
+                        } else if has_unnamed_base {
                             // `generate!` cannot help here either: the base
                             // has no name to give it.
                             WhyNoSpecialMember::InstantiationBase(instantiation_bases.clone())
@@ -1398,7 +1400,6 @@ pub(super) fn find_constructors_present(
                             WhyNoSpecialMember::DependenciesNotUnderstood(unknown_dependencies(
                                 bases,
                                 field_info,
-                                get_base_items_found,
                                 get_items_found,
                                 field_type_name,
                             ))
@@ -1809,7 +1810,7 @@ pub(super) fn find_constructors_present(
                                             || items_found.default_constructor.callable_subclass())
                                 })
                         })
-                        .map(|(_, base)| base.clone())
+                        .map(|(_, base)| base.name(BaseNaming::Reported).clone())
                         .collect()
                 };
                 let items_found = ItemsFound {
