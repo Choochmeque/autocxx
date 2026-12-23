@@ -11,4 +11,11 @@
 //! The integration-test harness builds each fixture as a package whose
 //! dependencies are this package's, plus this package itself, whose build
 //! script carries the link search path the fixture needs. A package is
-//! depended upon through its library, so there is one, and it is empty.
+//! depended upon through its library, so there is one, and it holds no code.
+
+// The fixtures name these, not this library; cargo only sees uses made here.
+use autocxx as _;
+use cxx as _;
+use link_cplusplus as _;
+use quote as _;
+use static_assertions as _;

@@ -36,15 +36,19 @@ quote = { workspace = true }
 serde_json = { workspace = true }
 # To compose each fixture's manifest - see `fixture.rs`.
 toml = "1"
-autocxx = { path = "..", version = "=0.33.0" }
 autocxx-engine = { workspace = true, features = ["build"] }
-link-cplusplus = { workspace = true }
 tempfile = { workspace = true }
 indoc = { workspace = true }
 log = { workspace = true }
-cxx = { workspace = true }
 itertools = { workspace = true }
 rustversion = { workspace = true }
+# A fixture builds offline against `autocxx-fixture-deps`'s dependencies, so
+# whatever builds this harness - the mdbook preprocessor among them - has to
+# fetch them. Each is declared here as it is there (`quote` above), and
+# `fixture.rs` checks that every one is.
+autocxx = { path = "..", version = "=0.33.0" }
+cxx = { workspace = true }
+link-cplusplus = { workspace = true }
 static_assertions = { workspace = true }
 # For the fingerprints `AUTOCXX_TEST_FINGERPRINTS` records - see
 # `fingerprint.rs`.

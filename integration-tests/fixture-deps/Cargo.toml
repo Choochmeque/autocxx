@@ -18,10 +18,10 @@ description = "The dependencies autocxx's test fixtures are built with"
 repository.workspace = true
 build = "build.rs"
 
-# Every dependency here is unused by this crate's own (empty) library and is
-# meant to be: the integration-test harness composes each fixture's manifest
-# out of them, so this list IS the fixture manifest. See
-# `integration-tests/src/fixture.rs`.
+# Every dependency here is for the fixtures, not for this crate's own library,
+# which names each one only so that cargo counts it as used: the
+# integration-test harness composes each fixture's manifest out of them, so
+# this list IS the fixture manifest. See `integration-tests/src/fixture.rs`.
 #
 # What belongs here is what a generated fixture names. `autocxx` and `cxx` are
 # what `include_cpp!` expands to (a non-trivial type's constructors and

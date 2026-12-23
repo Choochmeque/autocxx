@@ -319,6 +319,7 @@ fn main() {}
 /// One half of the fixture for [`test_output_names_which_reach_one_file_are_refused`]:
 /// a named block, so the two inputs compute plainly different filenames and only
 /// the filesystem can see that both reach one file.
+#[cfg(unix)]
 static NAMED_ALPHA_RS: &str = "
 use autocxx::prelude::*;
 include_cpp! {
@@ -332,6 +333,7 @@ fn main() {}
 ";
 
 /// The other half, named differently and generating a different API.
+#[cfg(unix)]
 static NAMED_BETA_RS: &str = "
 use autocxx::prelude::*;
 include_cpp! {

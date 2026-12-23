@@ -11,7 +11,7 @@
 //! generated code says so at compile time, and a type it would get wrong is
 //! refused or fails the build rather than reading the wrong bytes.
 
-use crate::builder_modifiers::{make_bindgen_only_clang_arg_adder, make_cpp17_adder};
+use crate::builder_modifiers::make_bindgen_only_clang_arg_adder;
 use crate::code_checkers::{
     make_checks, make_checks_without_building, make_rust_code_finder, make_string_absence_finder,
     CppMatcher,
@@ -767,7 +767,7 @@ fn test_layout_int128_bitfield_reads_as_cpp_does() {
             assert_eq!(d.pad, 3);
         },
         directives_from_lists(&["lt_make"], &["lt_I"], None),
-        make_cpp17_adder(),
+        crate::builder_modifiers::make_cpp17_adder(),
         None,
         None,
     );
