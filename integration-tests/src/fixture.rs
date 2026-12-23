@@ -421,9 +421,10 @@ fn path_string(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        compose_base_manifest, fixture_manifest, run_failure_report, BuildMessages, Table,
-        FIXTURE_NAME, RUN_FAILED,
+        absolute_paths, compose_base_manifest, fixture_manifest, merged_dependencies,
+        run_failure_report, table, BuildMessages, Table, Value, FIXTURE_NAME, RUN_FAILED,
     };
+    use crate::FIXTURE_PACKAGE_DIR;
     use std::path::{Path, PathBuf};
 
     const DEPS: &str = r#"
@@ -466,6 +467,65 @@ mod tests {
     fn compose(deps: &str) -> Result<Table, String> {
         let (deps_dir, root) = dirs();
         compose_base_manifest(deps, &deps_dir, WORKSPACE, &root)
+    }
+
+    /// `dir`'s manifest with every dependency's `path` resolved to the
+    /// directory it names, so that two manifests' entries can be compared.
+    fn manifest_in(dir: &Path) -> Table {
+        let manifest = dir.join("Cargo.toml");
+        std::fs::read_to_string(&manifest)
+            .expect("the manifest is readable")
+            .parse::<Table>()
+            .expect("the manifest is TOML")
+    }
+
+    fn canonical_paths(entries: &mut Table) {
+        for (_, entry) in entries.iter_mut() {
+            if let Some(path) = entry.as_table_mut().and_then(|e| e.get_mut("path")) {
+                let resolved = std::fs::canonicalize(path.as_str().expect("a path is a string"))
+                    .expect("a dependency's path exists");
+                *path = Value::String(resolved.display().to_string());
+            }
+        }
+    }
+
+    /// Fixtures build offline, so what they build against is in cargo's cache
+    /// only if building the harness fetched it.
+    #[test]
+    fn the_harness_depends_on_everything_a_fixture_builds_against() {
+        let fixture_dir = Path::new(FIXTURE_PACKAGE_DIR);
+        let mut fixture = manifest_in(fixture_dir);
+        let mut wanted =
+            merged_dependencies(&mut fixture, fixture_dir).expect("the paths are printable");
+        if let Some(Value::Table(targets)) = fixture.remove("target") {
+            for (_, target) in targets {
+                if let Value::Table(mut target) = target {
+                    wanted.extend(
+                        merged_dependencies(&mut target, fixture_dir)
+                            .expect("the paths are printable"),
+                    );
+                }
+            }
+        }
+        canonical_paths(&mut wanted);
+
+        let harness_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut declared = table(&manifest_in(harness_dir), "dependencies")
+            .cloned()
+            .expect("the harness has [dependencies]");
+        absolute_paths(&mut declared, harness_dir).expect("the paths are printable");
+        canonical_paths(&mut declared);
+
+        let differing: Vec<_> = wanted
+            .iter()
+            .filter(|&(name, entry)| declared.get(name) != Some(entry))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert!(
+            differing.is_empty(),
+            "integration-tests/Cargo.toml must declare these as \
+             integration-tests/fixture-deps/Cargo.toml does: {differing:?}"
+        );
     }
 
     fn get<'a>(t: &'a Table, path: &[&str]) -> &'a toml::Value {

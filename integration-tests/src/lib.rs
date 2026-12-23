@@ -24,6 +24,12 @@ use quote::{format_ident, quote, TokenStreamExt};
 use syn::Token;
 use tempfile::{tempdir, TempDir};
 
+// Declared for the fixtures, which build offline: see the manifest.
+use autocxx as _;
+use cxx as _;
+use link_cplusplus as _;
+use static_assertions as _;
+
 mod fingerprint;
 mod fixture;
 
