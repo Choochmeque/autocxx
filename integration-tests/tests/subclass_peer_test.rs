@@ -8,6 +8,7 @@
 
 //! The C++ class generated for a Rust subclass.
 
+use crate::code_checkers::{make_checks, make_string_finder};
 use autocxx_integration_tests::run_test_ex;
 use indoc::indoc;
 use quote::quote;
@@ -414,5 +415,50 @@ fn test_subclass_of_nested_classes() {
         None,
         None,
         Some(nested_rust()),
+    );
+}
+
+/// Each peer's upcast is numbered past its own superclass's members only: `A`
+/// declares `As_A`, so its peer's upcast is `As_A1`, and the peer of `A1`,
+/// another class, keeps `As_A1` as well.
+#[test]
+fn test_peer_upcasts_are_numbered_per_peer() {
+    let hdr = indoc! {"
+        struct A { virtual void As_A() {} virtual ~A() {} };
+        struct A1 { virtual ~A1() {} };
+        inline bool is_a(const A&) { return true; }
+        inline bool is_a1(const A1&) { return true; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let a = RustA::default_rust_owned();
+            assert!(ffi::is_a(a.borrow().as_ref()));
+            let a1 = RustA1::default_rust_owned();
+            assert!(ffi::is_a1(a1.borrow().as_ref()));
+        },
+        quote! {
+            generate!("is_a")
+            generate!("is_a1")
+            subclass!("A", RustA)
+            subclass!("A1", RustA1)
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "fn As_A1 (self : & RustACpp)".to_string(),
+            "fn As_A1 (self : & RustA1Cpp)".to_string(),
+        ])])),
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct RustA;
+            impl ffi::A_methods for RustA {}
+            #[subclass]
+            #[derive(Default)]
+            pub struct RustA1;
+            impl ffi::A1_methods for RustA1 {}
+        }),
     );
 }
