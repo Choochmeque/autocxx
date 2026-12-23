@@ -1610,6 +1610,49 @@ mod tests {
         }
     }
 
+    /// clang writes a function type's calling convention right after its
+    /// parameters, before a member function's qualifiers:
+    /// `TypePrinter::printFunctionProtoAfter`.
+    #[test]
+    fn calling_conventions_come_before_qualifiers() {
+        for attribute in [
+            "stdcall",
+            "fastcall",
+            "thiscall",
+            "vectorcall",
+            "ms_abi",
+            "sysv_abi",
+            "pcs(\"aapcs\")",
+            "pcs(\"aapcs-vfp\")",
+            "aarch64_vector_pcs",
+            "regcall",
+            "pascal",
+            "intel_ocl_bicc",
+            "swiftcall",
+            "swiftasynccall",
+            "preserve_most",
+            "preserve_all",
+            "preserve_none",
+            "m68k_rtd",
+        ] {
+            let attribute = format!("__attribute__(({attribute}))");
+            let free = format!("unsigned int (*)(unsigned int) {attribute}");
+            let member = format!("unsigned int (fx_C::*)(unsigned int) {attribute} const");
+            let all =
+                format!("unsigned int (fx_C::*)(unsigned int) {attribute} volatile && noexcept");
+            round_trips(Style::CLANG, &[&free, &member, &all]);
+            let after = format!("unsigned int (fx_C::*)(unsigned int) const {attribute}");
+            assert_eq!(read(&after), read(&member), "{after}");
+            let CppType::MemberPointer { pointee, .. } = read(&member) else {
+                panic!("a member pointer");
+            };
+            let CppType::Function(function) = *pointee else {
+                panic!("a member function");
+            };
+            assert!(!function.calling_convention.is_default(), "{attribute}");
+        }
+    }
+
     #[test]
     fn what_is_not_read_says_why() {
         for (text, reason) in [

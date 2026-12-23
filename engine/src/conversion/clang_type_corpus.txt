@@ -936,3 +936,11 @@ clang	void (*)(const __attribute__((address_space(1))) int *, __attribute__((add
 clang	void (*)(__attribute__((address_space(1))) S *, __attribute__((address_space(2))) S &)
 clang	void (*)(int *const volatile __attribute__((address_space(1))) *)
 clang	__attribute__((address_space(1))) IP
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((ms_abi)) const
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((preserve_most)) volatile && noexcept
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((vectorcall)) const
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((regcall)) const
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((preserve_all)) const
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((swiftcall)) const
+clang	unsigned int (fx_C::*)(unsigned int) __attribute__((preserve_none)) const
+clang	unsigned int (*)(unsigned int) __attribute__((ms_abi))
