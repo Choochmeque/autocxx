@@ -415,6 +415,36 @@ pub enum Unestablished {
     Name(NamedType),
 }
 
+impl Unestablished {
+    /// The argument as clang printed it.
+    fn clang(&self) -> String {
+        match self {
+            Self::Value(value) => value.to_string(),
+            Self::Character(code) => character_literal(*code),
+            Self::Name(name) => {
+                let mut out = String::new();
+                name.write(&mut out, Style::CLANG.into());
+                out
+            }
+        }
+    }
+
+    /// The value or character in generated C++, by text which is that value
+    /// whatever integral type the parameter is: a 64-bit integer as an
+    /// integer literal C++ reads back unchanged, a character below 0x80 as
+    /// clang's literal. `None` otherwise: a character from 0x80 is a
+    /// negative `char` on some targets.
+    fn cpp(&self) -> Option<String> {
+        match self {
+            Self::Value(value) => {
+                integer_literal(*value, "").or_else(|| integer_literal(*value, "ULL"))
+            }
+            Self::Character(code) => (*code < 0x80).then(|| character_literal(*code)),
+            Self::Name(_) => None,
+        }
+    }
+}
+
 impl TemplateArg {
     fn write(&self, out: &mut String, style: Writing) {
         match self {
@@ -428,9 +458,12 @@ impl TemplateArg {
                 out.push_str(&name.render(style.names));
             }
             Self::Opaque(spelling) => out.push_str(spelling.as_str()),
-            Self::Unestablished(Unestablished::Value(value)) => out.push_str(&value.to_string()),
-            Self::Unestablished(Unestablished::Character(code)) => {
-                out.push_str(&character_literal(*code));
+            Self::Unestablished(arg @ (Unestablished::Value(_) | Unestablished::Character(_))) => {
+                let generated = match style.names {
+                    Render::Cpp(_) => arg.cpp(),
+                    Render::Written => None,
+                };
+                out.push_str(&generated.unwrap_or_else(|| arg.clang()));
             }
             Self::Unestablished(Unestablished::Name(name)) => name.write(out, style),
         }
@@ -600,6 +633,9 @@ pub enum Unwritable {
     Unnameable(UnnameableReason),
     /// An integer no 64-bit literal holds.
     Value(i128),
+    /// A template argument whose type its text does not establish, as read,
+    /// which C++ could read as another value of the parameter's type.
+    UnestablishedType(String),
 }
 
 impl std::fmt::Display for Unwritable {
@@ -610,6 +646,12 @@ impl std::fmt::Display for Unwritable {
             }
             Self::Unnameable(reason) => write!(f, "a type no C++ can name ({reason:?})"),
             Self::Value(value) => write!(f, "{value} is no 64-bit integer"),
+            Self::UnestablishedType(arg) => {
+                write!(
+                    f,
+                    "the type of the template argument `{arg}` is not established"
+                )
+            }
         }
     }
 }
@@ -839,6 +881,9 @@ impl CppType {
                 {
                     Some(Unwritable::Value(*value))
                 }
+                Part::Argument(TemplateArg::Unestablished(
+                    arg @ (Unestablished::Value(_) | Unestablished::Character(_)),
+                )) if arg.cpp().is_none() => Some(Unwritable::UnestablishedType(arg.clang())),
                 Part::Unnameable(reason) => Some(Unwritable::Unnameable(reason)),
                 Part::Name(..) | Part::Argument(_) => None,
             };
@@ -1747,6 +1792,100 @@ mod tests {
             "::T<2147483648, 'a', ::ns::n>",
         );
         assert!(!ty.holds_opaque_text());
+    }
+
+    /// An unestablished value is written into generated C++ only as text
+    /// which is that value whatever the parameter's type.
+    #[test]
+    fn unestablished_values_are_generated_only_where_any_type_reads_them_alike() {
+        let unestablished = |arg| argument(TemplateArg::Unestablished(arg));
+        for (arg, clang, generated_cpp) in [
+            (
+                Unestablished::Value(i128::from(i64::MIN)),
+                "T<-9223372036854775808>",
+                Some("::T<(-9223372036854775807 - 1)>"),
+            ),
+            (
+                Unestablished::Value(i128::from(i64::MIN) + 1),
+                "T<-9223372036854775807>",
+                Some("::T<-9223372036854775807>"),
+            ),
+            (
+                Unestablished::Value(i128::from(i64::MAX)),
+                "T<9223372036854775807>",
+                Some("::T<9223372036854775807>"),
+            ),
+            (
+                Unestablished::Value(i128::from(u64::MAX)),
+                "T<18446744073709551615>",
+                Some("::T<18446744073709551615ULL>"),
+            ),
+            (
+                Unestablished::Value(i128::from(u64::MAX) + 1),
+                "T<18446744073709551616>",
+                None,
+            ),
+            (
+                Unestablished::Value(i128::from(i64::MIN) - 1),
+                "T<-9223372036854775809>",
+                None,
+            ),
+            (Unestablished::Character(0x61), "T<'a'>", Some("::T<'a'>")),
+            (
+                Unestablished::Character(0x7f),
+                "T<'\\x7f'>",
+                Some("::T<'\\x7f'>"),
+            ),
+            (
+                Unestablished::Character(0x0a),
+                "T<'\\n'>",
+                Some("::T<'\\n'>"),
+            ),
+            (Unestablished::Character(0x80), "T<'\\x80'>", None),
+            (Unestablished::Character(0xff), "T<'\\xff'>", None),
+        ] {
+            let ty = unestablished(arg);
+            assert_eq!(ty.render(Style::CLANG), clang);
+            let expected = generated_cpp.map_or_else(
+                || {
+                    Err(Unwritable::UnestablishedType(
+                        clang[2..clang.len() - 1].to_string(),
+                    ))
+                },
+                |text| Ok(text.to_string()),
+            );
+            for style in [generated(), GeneratedStyle::GLOBAL_CLANG] {
+                assert_eq!(ty.try_render(style), expected, "{clang}");
+            }
+        }
+    }
+
+    /// A value whose type its text gives is generated whatever it is.
+    #[test]
+    fn established_characters_and_casts_are_generated() {
+        for (value, builtin, clang, generated_cpp) in [
+            (0xff, Builtin::WChar, "T<L'\\xff'>", "::T<(wchar_t)255>"),
+            (0x61, Builtin::Char8, "T<u8'a'>", "::T<u8'a'>"),
+            (0xff, Builtin::Char16, "T<u'\\xff'>", "::T<(char16_t)255>"),
+            (0x61, Builtin::Char32, "T<U'a'>", "::T<U'a'>"),
+            (
+                0xff,
+                Builtin::UnsignedChar,
+                "T<(unsigned char)'\\xff'>",
+                "::T<(unsigned char)'\\xff'>",
+            ),
+            (
+                -1,
+                Builtin::SignedChar,
+                "T<(signed char)'\\xff'>",
+                "::T<(signed char)'\\xff'>",
+            ),
+            (-1, Builtin::Short, "T<(short)-1>", "::T<(short)-1>"),
+        ] {
+            let ty = integral(value, builtin);
+            assert_eq!(ty.render(Style::CLANG), clang);
+            assert_eq!(ty.try_render(generated()).as_deref(), Ok(generated_cpp));
+        }
     }
 
     #[test]
