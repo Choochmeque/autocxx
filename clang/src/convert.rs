@@ -15,10 +15,11 @@ use crate::error::Error;
 use crate::model::{
     Alias, Attribution, Base, ClassTemplate, Constant, Cv, Decl, DeclId, Dependencies, Diagnostic,
     Entity, Enum, Enumerator, ExceptionSpec, Field, FileEntry, FileId, Files, Function,
-    FunctionType, IncludeEdge, Inclusion, Instantiation, Layout, Location, Macro, Method,
-    NamedType, Namespace, OverloadSet, OverloadSetId, Param, Prefix, PrefixId, Record,
-    RecordTraits, SelectorResult, SemaWork, Shape, Specialization, StaticField, Target,
-    TemplateArg, TemplateParam, ToolInfo, Type, TypeId, TypeUse, UsingMember, Variable, Via,
+    FunctionType, IncludeEdge, Inclusion, InheritedMember, Instantiation, Layout, Location, Macro,
+    MemberRef, Method, NamedType, Namespace, OverloadSet, OverloadSetId, Param, Prefix, PrefixId,
+    Record, RecordTraits, SelectorResult, SemaWork, Shape, SpecialMembers, SpecialSlot,
+    Specialization, StaticField, Target, TemplateArg, TemplateParam, ToolInfo, Type, TypeId,
+    TypeUse, UsingMember, Variable, Via,
 };
 use crate::wire;
 
@@ -353,6 +354,35 @@ fn template_arg(a: wire::TemplateArg, t: Tables) -> Result<TemplateArg, Error> {
     })
 }
 
+/// A count of trailing defaults, within the list it counts.
+fn defaults(n: u32, args: usize) -> Result<usize, Error> {
+    index_of(n)
+        .ok()
+        .filter(|&d| d <= args)
+        .ok_or_else(|| Error::InvalidGraph {
+            reason: format!("{n} trailing defaults in a list of {args} arguments"),
+        })
+}
+
+fn special_slot(s: &wire::SpecialSlot, t: Tables) -> Result<SpecialSlot, Error> {
+    Ok(SpecialSlot {
+        declared: s.declared,
+        deleted: s.deleted,
+        decls: t.decls(&s.decls)?,
+    })
+}
+
+fn special_members(s: &wire::SpecialMembers, t: Tables) -> Result<Box<SpecialMembers>, Error> {
+    Ok(Box::new(SpecialMembers {
+        default_constructor: special_slot(&s.default_constructor, t)?,
+        copy_constructor: special_slot(&s.copy_constructor, t)?,
+        move_constructor: special_slot(&s.move_constructor, t)?,
+        copy_assignment: special_slot(&s.copy_assignment, t)?,
+        move_assignment: special_slot(&s.move_assignment, t)?,
+        destructor: special_slot(&s.destructor, t)?,
+    }))
+}
+
 fn template_args(v: Vec<wire::TemplateArg>, t: Tables) -> Result<Vec<TemplateArg>, Error> {
     v.into_iter().map(|a| template_arg(a, t)).collect()
 }
@@ -368,9 +398,11 @@ fn record(r: wire::Record, t: Tables) -> Result<Record, Error> {
         template: r
             .template
             .map(|s| {
+                let args = template_args(s.args, t)?;
                 Ok::<_, Error>(Specialization {
                     template: t.decl(s.template)?,
-                    args: template_args(s.args, t)?,
+                    defaults: defaults(s.defaults, args.len())?,
+                    args,
                     kind: s.kind,
                 })
             })
@@ -442,6 +474,35 @@ fn record(r: wire::Record, t: Tables) -> Result<Record, Error> {
                 })
             })
             .collect::<Result<_, Error>>()?,
+        inherited: r
+            .inherited
+            .into_iter()
+            .map(|i| inherited(i, t))
+            .collect::<Result<_, Error>>()?,
+        special_members: r
+            .special_members
+            .map(|s| special_members(&s, t))
+            .transpose()?,
+    })
+}
+
+fn inherited(i: wire::Inherited, t: Tables) -> Result<InheritedMember, Error> {
+    Ok(InheritedMember {
+        name: i.name,
+        member: match i.member {
+            wire::MemberRef::Field { index } => MemberRef::Field(index_of(index)?),
+            wire::MemberRef::StaticField { index } => MemberRef::StaticField(index_of(index)?),
+            wire::MemberRef::Enumerator { decl, index } => MemberRef::Enumerator {
+                decl: t.decl(decl)?,
+                index: index_of(index)?,
+            },
+            wire::MemberRef::Decl { decl } => MemberRef::Decl(t.decl(decl)?),
+        },
+        declaring_class: t.decl(i.declaring_class)?,
+        access: i.access,
+        path: i.path,
+        using_in: t.opt_decl(i.using_in)?,
+        state: i.state,
     })
 }
 
@@ -475,6 +536,10 @@ fn function(f: wire::Function, t: Tables) -> Result<Function, Error> {
             kind: f.exception.spec,
             resolved_by_sema: f.exception.resolved_by_sema,
         },
+        template_defaults: defaults(
+            f.template_defaults,
+            f.template_args.as_ref().map_or(0, Vec::len),
+        )?,
         template_args: f.template_args.map(|a| template_args(a, t)).transpose()?,
         method: f
             .method
@@ -624,9 +689,11 @@ fn shape(s: wire::Shape, t: Tables) -> Result<Shape, Error> {
         wire::Shape::Named {
             decl,
             args,
+            defaults: n,
             aliased,
         } => Shape::Named(NamedType {
             decl: t.decl(decl)?,
+            defaults: defaults(n, args.as_ref().map_or(0, Vec::len))?,
             args: args.map(|a| template_args(a, t)).transpose()?,
             aliased: t.opt_ty(aliased)?,
         }),
@@ -759,6 +826,64 @@ pub fn check_overload_sets(decls: &[Decl], sets: &[OverloadSet]) -> Result<(), E
                         s.id.0, m.0
                     ),
                 });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each inherited member names a full record as its class and a position
+/// that exists in the row holding it; each special member is a method of
+/// its record.
+pub fn check_records(decls: &[Decl]) -> Result<(), Error> {
+    let full_record = |id: DeclId| {
+        decls
+            .get(id.index())
+            .and_then(Decl::as_record)
+            .filter(|r| r.detail == crate::model::Detail::Full)
+    };
+    for d in decls {
+        let Some(r) = d.as_record() else { continue };
+        for i in &r.inherited {
+            let bad = |what: &str| Error::InvalidGraph {
+                reason: format!("decl {} inherits {} {what}", d.id.0, i.name),
+            };
+            let owner = full_record(i.declaring_class)
+                .ok_or_else(|| bad("from a decl that is not a full record"))?;
+            if i.using_in.is_some_and(|u| full_record(u).is_none()) {
+                return Err(bad("through a using-declaration outside a full record"));
+            }
+            let exists = match i.member {
+                MemberRef::Field(n) => n < owner.fields.len(),
+                MemberRef::StaticField(n) => n < owner.static_fields.len(),
+                MemberRef::Enumerator { decl, index } => decls
+                    .get(decl.index())
+                    .and_then(Decl::as_enum)
+                    .is_some_and(|e| index < e.enumerators.len()),
+                MemberRef::Decl(_) => true,
+            };
+            if !exists {
+                return Err(bad("at a position its holder does not have"));
+            }
+        }
+        if let Some(s) = &r.special_members {
+            let slots = [
+                &s.default_constructor,
+                &s.copy_constructor,
+                &s.move_constructor,
+                &s.copy_assignment,
+                &s.move_assignment,
+                &s.destructor,
+            ];
+            for slot in slots {
+                if let Some(m) = slot.decls.iter().find(|m| !r.methods.contains(m)) {
+                    return Err(Error::InvalidGraph {
+                        reason: format!(
+                            "decl {} names special member {}, which is not its method",
+                            d.id.0, m.0
+                        ),
+                    });
+                }
             }
         }
     }

@@ -17,7 +17,8 @@ use std::fmt::{self, Display, Formatter, Write};
 
 use crate::model::{
     Answer, Attribution, Constant, Cv, Decl, DeclId, Dependencies, Entity, Files, Function,
-    Location, Record, Shape, TemplateArg, TranslationUnit, Type, TypeUse,
+    Location, MemberRef, Record, Shape, SpecialMembers, TemplateArg, TranslationUnit, Type,
+    TypeUse,
 };
 
 /// Text for one [`TranslationUnit`]; see the module documentation.
@@ -138,6 +139,9 @@ fn shape(s: &Shape) -> String {
             let mut out = format!("named #{}", n.decl.0);
             if let Some(args) = &n.args {
                 out.push_str(&template_args(args));
+            }
+            if n.defaults > 0 {
+                let _ = write!(out, " defaults={}", n.defaults);
             }
             if let Some(a) = n.aliased {
                 let _ = write!(out, " aliasing t{}", a.0);
@@ -503,9 +507,10 @@ fn record(f: &mut Formatter<'_>, r: &Record) -> fmt::Result {
     if let Some(s) = &r.template {
         writeln!(
             f,
-            "  specialization of #{}{} {}",
+            "  specialization of #{}{} defaults={} {}",
             s.template.0,
             template_args(&s.args),
+            s.defaults,
             snake(s.kind)
         )?;
     }
@@ -564,6 +569,50 @@ fn record_members(f: &mut Formatter<'_>, r: &Record) -> fmt::Result {
     for u in &r.using_members {
         writeln!(f, "  using {} #{} {}", u.name, u.target.0, snake(u.access))?;
     }
+    for i in &r.inherited {
+        write!(f, "  inherited {} ", i.name)?;
+        match i.member {
+            MemberRef::Field(n) => write!(f, "field {n}")?,
+            MemberRef::StaticField(n) => write!(f, "static {n}")?,
+            MemberRef::Enumerator { decl, index } => write!(f, "enumerator #{}.{index}", decl.0)?,
+            MemberRef::Decl(d) => write!(f, "#{}", d.0)?,
+        }
+        write!(
+            f,
+            " of #{} {} {}",
+            i.declaring_class.0,
+            snake(i.access),
+            snake(i.path)
+        )?;
+        if let Some(u) = i.using_in {
+            write!(f, " in #{}", u.0)?;
+        }
+        writeln!(f, " {}", snake(i.state))?;
+    }
+    if let Some(s) = &r.special_members {
+        special_members(f, s)?;
+    }
+    Ok(())
+}
+
+fn special_members(f: &mut Formatter<'_>, s: &SpecialMembers) -> fmt::Result {
+    for (slot, x) in [
+        ("default_constructor", &s.default_constructor),
+        ("copy_constructor", &s.copy_constructor),
+        ("move_constructor", &s.move_constructor),
+        ("copy_assignment", &s.copy_assignment),
+        ("move_assignment", &s.move_assignment),
+        ("destructor", &s.destructor),
+    ] {
+        let decls: Vec<String> = x.decls.iter().map(|d| format!("#{}", d.0)).collect();
+        writeln!(
+            f,
+            "  special {slot} {} deleted={} [{}]",
+            snake(x.declared),
+            answer(x.deleted),
+            decls.join(", ")
+        )?;
+    }
     Ok(())
 }
 
@@ -606,7 +655,12 @@ fn function(f: &mut Formatter<'_>, func: &Function) -> fmt::Result {
         }
     )?;
     if let Some(args) = &func.template_args {
-        writeln!(f, "  template args {}", template_args(args))?;
+        writeln!(
+            f,
+            "  template args {} defaults={}",
+            template_args(args),
+            func.template_defaults
+        )?;
     }
     if let Some(m) = &func.method {
         let overrides: Vec<String> = m.overrides.iter().map(|o| format!("#{}", o.0)).collect();

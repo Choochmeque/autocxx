@@ -1,0 +1,1003 @@
+---
+source: clang/tests/acceptance.rs
+expression: small.dump()
+---
+status ok
+target x86_64-unknown-linux-gnu pointer=64 long=64 wchar=32 long_double=128 char_signed=yes abi=itanium cplusplus=201703
+selector inh::Both matched [#0]
+selector inh::Inheriting matched [#1]
+selector inh::Widen matched [#2]
+file f0 <working_dir>/inherit.hpp disk
+dependencies paths [f0]
+
+decl #0 record `inh::Both`
+  name inh::Both
+  usr c:@N@inh@S@Both
+  at <working_dir>/inherit.hpp:64:8
+  parent #3 access=none implicit=no invalid=no
+  because selected; type_use from #7; type_use from #8
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=8 align=4 data_size=8
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=no aggregate=yes final=no passed_in_registers=yes
+  implicit members declared
+  base t0 #4 public virtual=no offset=0
+  base t1 #5 public virtual=no offset=4
+  method #6
+  method #7
+  method #8
+  method #9
+  method #10
+  method #11
+  inherited operator= #12 of #4 public direct_base hidden
+  inherited operator= #13 of #4 public direct_base hidden
+  inherited count static 0 of #14 public indirect_base visible
+  inherited bump #15 of #14 public indirect_base visible
+  inherited value field 0 of #14 public indirect_base ambiguous
+  inherited operator= #16 of #14 public indirect_base hidden
+  inherited operator= #17 of #14 public indirect_base hidden
+  inherited operator= #18 of #5 public direct_base hidden
+  inherited operator= #19 of #5 public direct_base hidden
+  special default_constructor implicit deleted=no [#6]
+  special copy_constructor implicit deleted=no [#7]
+  special move_constructor implicit deleted=no [#9]
+  special copy_assignment implicit deleted=no [#8]
+  special move_assignment implicit deleted=no [#10]
+  special destructor implicit deleted=no [#11]
+
+decl #1 record `inh::Inheriting`
+  name inh::Inheriting
+  usr c:@N@inh@S@Inheriting
+  at <working_dir>/inherit.hpp:85:8
+  parent #3 access=none implicit=no invalid=no
+  because selected; type_use from #26; type_use from #27
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=1 align=1 data_size=0
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=yes aggregate=no final=no passed_in_registers=yes
+  implicit members declared
+  base t2 #20 public virtual=no offset=0
+  method #25
+  method #26
+  method #27
+  method #28
+  method #29
+  method #30
+  using Inheriting #21 public
+  using Inheriting #22 public
+  using Inheriting #23 public
+  using Inheriting #24 public
+  inherited operator= #31 of #20 public direct_base hidden
+  inherited operator= #32 of #20 public direct_base hidden
+  inherited Ctors #24 of #20 public using_declaration in #1 visible
+  inherited Ctors #33 of #20 public using_declaration in #1 hidden
+  inherited Ctors #23 of #20 protected using_declaration in #1 visible
+  inherited Ctors #22 of #20 public using_declaration in #1 hidden
+  inherited Ctors #21 of #20 public using_declaration in #1 hidden
+  special default_constructor not_declared deleted=no []
+  special copy_constructor implicit deleted=no [#26]
+  special move_constructor implicit deleted=no [#27]
+  special copy_assignment implicit deleted=no [#28]
+  special move_assignment implicit deleted=no [#29]
+  special destructor implicit deleted=no [#30]
+
+decl #2 record `inh::Widen`
+  name inh::Widen
+  usr c:@N@inh@S@Widen
+  at <working_dir>/inherit.hpp:35:8
+  parent #3 access=none implicit=no invalid=no
+  because selected; type_use from #38; type_use from #39
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=12 align=4 data_size=12
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=no aggregate=yes final=no passed_in_registers=yes
+  implicit members declared
+  base t3 #34 public virtual=no offset=0
+  method #37
+  method #38
+  method #39
+  method #40
+  method #41
+  method #42
+  using prot_fn #35 public
+  using prot_field #36 public
+  inherited prot_fn #35 of #34 public using_declaration in #2 visible
+  inherited prot_field field 1 of #34 public using_declaration in #2 visible
+  inherited pub_field field 0 of #34 public direct_base visible
+  inherited pub_fn #43 of #34 public direct_base visible
+  inherited pub_static static 0 of #34 public direct_base visible
+  inherited Colour #44 of #34 public direct_base visible
+  inherited Red enumerator #44.0 of #34 public direct_base visible
+  inherited Green enumerator #44.1 of #34 public direct_base visible
+  inherited Alias #45 of #34 public direct_base visible
+  inherited prot_field field 1 of #34 protected direct_base hidden
+  inherited prot_fn #35 of #34 protected direct_base hidden
+  inherited priv_field field 2 of #34 none direct_base visible
+  inherited priv_fn #46 of #34 none direct_base visible
+  inherited operator= #47 of #34 public direct_base hidden
+  inherited operator= #48 of #34 public direct_base hidden
+  special default_constructor implicit deleted=no [#37]
+  special copy_constructor implicit deleted=no [#38]
+  special move_constructor implicit deleted=no [#40]
+  special copy_assignment implicit deleted=no [#39]
+  special move_assignment implicit deleted=no [#41]
+  special destructor implicit deleted=no [#42]
+
+decl #3 namespace `inh`
+  name inh
+  usr c:@N@inh
+  at <working_dir>/inherit.hpp:12:11
+  parent - access=none implicit=no invalid=no
+  because parent from #0
+  inline=no anonymous=no
+
+decl #4 record `inh::Left`
+  name inh::Left
+  usr c:@N@inh@S@Left
+  at <working_dir>/inherit.hpp:62:8
+  parent #3 access=none implicit=no invalid=no
+  because by_value from #0; type_use from #0; base from #0; inherited_from from #0 (+1 more)
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=4 align=4 data_size=4
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=yes aggregate=yes final=no passed_in_registers=yes
+  implicit members declared
+  base t4 #14 public virtual=no offset=0
+  method #49
+  method #50
+  method #51
+  method #52
+  method #12
+  method #13
+  inherited count static 0 of #14 public direct_base visible
+  inherited bump #15 of #14 public direct_base visible
+  inherited value field 0 of #14 public direct_base visible
+  inherited operator= #16 of #14 public direct_base hidden
+  inherited operator= #17 of #14 public direct_base hidden
+  special default_constructor implicit deleted=no [#49]
+  special copy_constructor implicit deleted=no [#51]
+  special move_constructor implicit deleted=no [#52]
+  special copy_assignment implicit deleted=no [#12]
+  special move_assignment implicit deleted=no [#13]
+  special destructor implicit deleted=no [#50]
+
+decl #5 record `inh::Right`
+  name inh::Right
+  usr c:@N@inh@S@Right
+  at <working_dir>/inherit.hpp:63:8
+  parent #3 access=none implicit=no invalid=no
+  because by_value from #0; type_use from #0; base from #0; inherited_from from #0 (+1 more)
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=4 align=4 data_size=4
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=yes aggregate=yes final=no passed_in_registers=yes
+  implicit members declared
+  base t4 #14 public virtual=no offset=0
+  method #53
+  method #54
+  method #55
+  method #56
+  method #18
+  method #19
+  inherited count static 0 of #14 public direct_base visible
+  inherited bump #15 of #14 public direct_base visible
+  inherited value field 0 of #14 public direct_base visible
+  inherited operator= #16 of #14 public direct_base hidden
+  inherited operator= #17 of #14 public direct_base hidden
+  special default_constructor implicit deleted=no [#53]
+  special copy_constructor implicit deleted=no [#55]
+  special move_constructor implicit deleted=no [#56]
+  special copy_assignment implicit deleted=no [#18]
+  special move_assignment implicit deleted=no [#19]
+  special destructor implicit deleted=no [#54]
+
+decl #6 function `inh::Both::Both`
+  name inh::Both::Both
+  usr c:@N@inh@S@Both@F@Both#
+  at <working_dir>/inherit.hpp:64:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s0 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #7 function `inh::Both::Both`
+  name inh::Both::Both
+  usr c:@N@inh@S@Both@F@Both#&1$@N@inh@S@Both#
+  at <working_dir>/inherit.hpp:64:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s0 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t7 `const Both &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #8 function `inh::Both::operator=`
+  name inh::Both::operator=
+  usr c:@N@inh@S@Both@F@operator=#&1$@N@inh@S@Both#
+  at <working_dir>/inherit.hpp:64:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  method overload_set=s1 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t9 `Both &`
+  param _ t7 `const Both &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #9 function `inh::Both::Both`
+  name inh::Both::Both
+  usr c:@N@inh@S@Both@F@Both#&&$@N@inh@S@Both#
+  at <working_dir>/inherit.hpp:64:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  constructor overload_set=s0 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t10 `Both &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #10 function `inh::Both::operator=`
+  name inh::Both::operator=
+  usr c:@N@inh@S@Both@F@operator=#&&$@N@inh@S@Both#
+  at <working_dir>/inherit.hpp:64:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  method overload_set=s1 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t9 `Both &`
+  param _ t10 `Both &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #11 function `inh::Both::~Both`
+  name inh::Both::~Both
+  usr c:@N@inh@S@Both@F@~Both#
+  at <working_dir>/inherit.hpp:64:8
+  parent #0 access=public implicit=yes invalid=no
+  because member from #0
+  destructor overload_set=s2 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #12 function `inh::Left::operator=`
+  name inh::Left::operator=
+  usr c:@N@inh@S@Left@F@operator=#&1$@N@inh@S@Left#
+  at <working_dir>/inherit.hpp:62:8
+  parent #4 access=public implicit=yes invalid=no
+  because inherited_member from #0; member from #4
+  method overload_set=s3 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t11 `Left &`
+  param _ t13 `const Left &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #13 function `inh::Left::operator=`
+  name inh::Left::operator=
+  usr c:@N@inh@S@Left@F@operator=#&&$@N@inh@S@Left#
+  at <working_dir>/inherit.hpp:62:8
+  parent #4 access=public implicit=yes invalid=no
+  because inherited_member from #0; member from #4
+  method overload_set=s3 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t11 `Left &`
+  param _ t14 `Left &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #14 record `inh::Shared`
+  name inh::Shared
+  usr c:@N@inh@S@Shared
+  at <working_dir>/inherit.hpp:57:8
+  parent #3 access=none implicit=no invalid=no
+  because inherited_from from #0; by_value from #4; type_use from #4; base from #4 (+13 more)
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=4 align=4 data_size=4
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=yes aggregate=yes final=no passed_in_registers=yes
+  implicit members declared
+  field value t15 `int` public offset_bits=0 mutable=no
+  method #15
+  method #57
+  method #58
+  method #59
+  method #60
+  method #16
+  method #17
+  static count t15 `int` public
+  special default_constructor implicit deleted=no [#57]
+  special copy_constructor implicit deleted=no [#59]
+  special move_constructor implicit deleted=no [#60]
+  special copy_assignment implicit deleted=no [#16]
+  special move_assignment implicit deleted=no [#17]
+  special destructor implicit deleted=no [#58]
+
+decl #15 function `inh::Shared::bump`
+  name inh::Shared::bump
+  usr c:@N@inh@S@Shared@F@bump#S
+  at <working_dir>/inherit.hpp:59:17
+  parent #14 access=public implicit=no invalid=no
+  because inherited_member from #0; inherited_member from #4; inherited_member from #5; member from #14
+  method overload_set=s4 variadic=no deleted=no defaulted=no explicitly_defaulted=no constexpr=no consteval=no inline=no template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=no spec=none
+  method const=no volatile=no ref=none static=yes virtual=no pure=no trivial=no explicit=no special=- overrides=[]
+
+decl #16 function `inh::Shared::operator=`
+  name inh::Shared::operator=
+  usr c:@N@inh@S@Shared@F@operator=#&1$@N@inh@S@Shared#
+  at <working_dir>/inherit.hpp:57:8
+  parent #14 access=public implicit=yes invalid=no
+  because inherited_member from #0; inherited_member from #4; inherited_member from #5; member from #14
+  method overload_set=s5 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t16 `Shared &`
+  param _ t18 `const Shared &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #17 function `inh::Shared::operator=`
+  name inh::Shared::operator=
+  usr c:@N@inh@S@Shared@F@operator=#&&$@N@inh@S@Shared#
+  at <working_dir>/inherit.hpp:57:8
+  parent #14 access=public implicit=yes invalid=no
+  because inherited_member from #0; inherited_member from #4; inherited_member from #5; member from #14
+  method overload_set=s5 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t16 `Shared &`
+  param _ t19 `Shared &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #18 function `inh::Right::operator=`
+  name inh::Right::operator=
+  usr c:@N@inh@S@Right@F@operator=#&1$@N@inh@S@Right#
+  at <working_dir>/inherit.hpp:63:8
+  parent #5 access=public implicit=yes invalid=no
+  because inherited_member from #0; member from #5
+  method overload_set=s6 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t20 `Right &`
+  param _ t22 `const Right &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #19 function `inh::Right::operator=`
+  name inh::Right::operator=
+  usr c:@N@inh@S@Right@F@operator=#&&$@N@inh@S@Right#
+  at <working_dir>/inherit.hpp:63:8
+  parent #5 access=public implicit=yes invalid=no
+  because inherited_member from #0; member from #5
+  method overload_set=s6 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t20 `Right &`
+  param _ t23 `Right &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #20 record `inh::Ctors`
+  name inh::Ctors
+  usr c:@N@inh@S@Ctors
+  at <working_dir>/inherit.hpp:78:8
+  parent #3 access=none implicit=no invalid=no
+  because by_value from #1; type_use from #1; base from #1; inherited_from from #1 (+1 more)
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=1 align=1 data_size=0
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=yes aggregate=no final=no passed_in_registers=yes
+  implicit members declared
+  method #24
+  method #33
+  method #23
+  method #22
+  method #21
+  method #61
+  method #31
+  method #32
+  special default_constructor not_declared deleted=no []
+  special copy_constructor implicit deleted=no [#22]
+  special move_constructor implicit deleted=no [#21]
+  special copy_assignment implicit deleted=no [#31]
+  special move_assignment implicit deleted=no [#32]
+  special destructor implicit deleted=no [#61]
+
+decl #21 function `inh::Ctors::Ctors`
+  name inh::Ctors::Ctors
+  usr c:@N@inh@S@Ctors@F@Ctors#&&$@N@inh@S@Ctors#
+  at <working_dir>/inherit.hpp:78:8
+  parent #20 access=public implicit=yes invalid=no
+  because using_member from #1; inherited_member from #1; member from #20
+  constructor overload_set=s7 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t24 `Ctors &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #22 function `inh::Ctors::Ctors`
+  name inh::Ctors::Ctors
+  usr c:@N@inh@S@Ctors@F@Ctors#&1$@N@inh@S@Ctors#
+  at <working_dir>/inherit.hpp:78:8
+  parent #20 access=public implicit=yes invalid=no
+  because using_member from #1; inherited_member from #1; member from #20
+  constructor overload_set=s7 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t26 `const Ctors &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #23 function `inh::Ctors::Ctors`
+  name inh::Ctors::Ctors
+  usr c:@N@inh@S@Ctors@F@Ctors#C#
+  at <working_dir>/inherit.hpp:83:5
+  parent #20 access=protected implicit=no invalid=no
+  because using_member from #1; inherited_member from #1; member from #20
+  constructor overload_set=s7 variadic=no deleted=no defaulted=no explicitly_defaulted=no constexpr=no consteval=no inline=no template_pattern=no
+  returns t5 `void`
+  param _ t27 `char` default=no
+  exception evaluated noexcept=no spec=none
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=no explicit=no special=- overrides=[]
+
+decl #24 function `inh::Ctors::Ctors`
+  name inh::Ctors::Ctors
+  usr c:@N@inh@S@Ctors@F@Ctors#I#
+  at <working_dir>/inherit.hpp:79:5
+  parent #20 access=public implicit=no invalid=no
+  because using_member from #1; inherited_member from #1; member from #20
+  constructor overload_set=s7 variadic=no deleted=no defaulted=no explicitly_defaulted=no constexpr=no consteval=no inline=no template_pattern=no
+  returns t5 `void`
+  param _ t15 `int` default=no
+  exception evaluated noexcept=no spec=none
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=no explicit=no special=- overrides=[]
+
+decl #25 function `inh::Inheriting::Inheriting`
+  name inh::Inheriting::Inheriting
+  usr c:@N@inh@S@Inheriting@F@Inheriting#d#
+  at <working_dir>/inherit.hpp:87:5
+  parent #1 access=public implicit=no invalid=no
+  because member from #1
+  constructor overload_set=s8 variadic=no deleted=no defaulted=no explicitly_defaulted=no constexpr=no consteval=no inline=no template_pattern=no
+  returns t5 `void`
+  param _ t28 `double` default=no
+  exception evaluated noexcept=no spec=none
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=no explicit=no special=- overrides=[]
+
+decl #26 function `inh::Inheriting::Inheriting`
+  name inh::Inheriting::Inheriting
+  usr c:@N@inh@S@Inheriting@F@Inheriting#&1$@N@inh@S@Inheriting#
+  at <working_dir>/inherit.hpp:85:8
+  parent #1 access=public implicit=yes invalid=no
+  because member from #1
+  constructor overload_set=s8 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t30 `const Inheriting &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #27 function `inh::Inheriting::Inheriting`
+  name inh::Inheriting::Inheriting
+  usr c:@N@inh@S@Inheriting@F@Inheriting#&&$@N@inh@S@Inheriting#
+  at <working_dir>/inherit.hpp:85:8
+  parent #1 access=public implicit=yes invalid=no
+  because member from #1
+  constructor overload_set=s8 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t32 `Inheriting &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #28 function `inh::Inheriting::operator=`
+  name inh::Inheriting::operator=
+  usr c:@N@inh@S@Inheriting@F@operator=#&1$@N@inh@S@Inheriting#
+  at <working_dir>/inherit.hpp:85:8
+  parent #1 access=public implicit=yes invalid=no
+  because member from #1
+  method overload_set=s9 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t33 `Inheriting &`
+  param _ t30 `const Inheriting &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #29 function `inh::Inheriting::operator=`
+  name inh::Inheriting::operator=
+  usr c:@N@inh@S@Inheriting@F@operator=#&&$@N@inh@S@Inheriting#
+  at <working_dir>/inherit.hpp:85:8
+  parent #1 access=public implicit=yes invalid=no
+  because member from #1
+  method overload_set=s9 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t33 `Inheriting &`
+  param _ t32 `Inheriting &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #30 function `inh::Inheriting::~Inheriting`
+  name inh::Inheriting::~Inheriting
+  usr c:@N@inh@S@Inheriting@F@~Inheriting#
+  at <working_dir>/inherit.hpp:85:8
+  parent #1 access=public implicit=yes invalid=no
+  because member from #1
+  destructor overload_set=s10 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #31 function `inh::Ctors::operator=`
+  name inh::Ctors::operator=
+  usr c:@N@inh@S@Ctors@F@operator=#&1$@N@inh@S@Ctors#
+  at <working_dir>/inherit.hpp:78:8
+  parent #20 access=public implicit=yes invalid=no
+  because inherited_member from #1; member from #20
+  method overload_set=s11 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t34 `Ctors &`
+  param _ t26 `const Ctors &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #32 function `inh::Ctors::operator=`
+  name inh::Ctors::operator=
+  usr c:@N@inh@S@Ctors@F@operator=#&&$@N@inh@S@Ctors#
+  at <working_dir>/inherit.hpp:78:8
+  parent #20 access=public implicit=yes invalid=no
+  because inherited_member from #1; member from #20
+  method overload_set=s11 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t34 `Ctors &`
+  param _ t24 `Ctors &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #33 function `inh::Ctors::Ctors`
+  name inh::Ctors::Ctors
+  usr c:@N@inh@S@Ctors@F@Ctors#d#
+  at <working_dir>/inherit.hpp:80:5
+  parent #20 access=public implicit=no invalid=no
+  because inherited_member from #1; member from #20
+  constructor overload_set=s7 variadic=no deleted=no defaulted=no explicitly_defaulted=no constexpr=no consteval=no inline=no template_pattern=no
+  returns t5 `void`
+  param _ t28 `double` default=no
+  exception evaluated noexcept=no spec=none
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=no explicit=no special=- overrides=[]
+
+decl #34 record `inh::Plain`
+  name inh::Plain
+  usr c:@N@inh@S@Plain
+  at <working_dir>/inherit.hpp:14:8
+  parent #3 access=none implicit=no invalid=no
+  because by_value from #2; type_use from #2; base from #2; inherited_from from #2 (+1 more)
+  struct complete=yes redecls=1 detail=full required=layout completion=already_complete
+  layout size=12 align=4 data_size=12
+  traits abstract=no polymorphic=no trivially_copyable=yes standard_layout=no aggregate=no final=no passed_in_registers=yes
+  implicit members declared
+  field pub_field t15 `int` public offset_bits=0 mutable=no
+  field prot_field t15 `int` protected offset_bits=32 mutable=no
+  field priv_field t15 `int` private offset_bits=64 mutable=no
+  method #43
+  method #35
+  method #46
+  method #62
+  method #63
+  method #64
+  method #65
+  method #47
+  method #48
+  nested #44
+  nested #45
+  static pub_static t15 `int` public
+  special default_constructor implicit deleted=no [#62]
+  special copy_constructor implicit deleted=no [#64]
+  special move_constructor implicit deleted=no [#65]
+  special copy_assignment implicit deleted=no [#47]
+  special move_assignment implicit deleted=no [#48]
+  special destructor implicit deleted=no [#63]
+
+decl #35 function `inh::Plain::prot_fn`
+  name inh::Plain::prot_fn
+  usr c:@N@inh@S@Plain@F@prot_fn#
+  at <working_dir>/inherit.hpp:23:10
+  parent #34 access=protected implicit=no invalid=no
+  because using_member from #2; inherited_member from #2; member from #34
+  method overload_set=s12 variadic=no deleted=no defaulted=no explicitly_defaulted=no constexpr=no consteval=no inline=no template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=no spec=none
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=no explicit=no special=- overrides=[]
+
+decl #36 unsupported `inh::Plain::prot_field`
+  name inh::Plain::prot_field
+  usr c:@N@inh@S@Plain@FI@prot_field
+  at <working_dir>/inherit.hpp:22:9
+  parent #34 access=protected implicit=no invalid=no
+  because using_member from #2
+  clang kind Field
+
+decl #37 function `inh::Widen::Widen`
+  name inh::Widen::Widen
+  usr c:@N@inh@S@Widen@F@Widen#
+  at <working_dir>/inherit.hpp:35:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  constructor overload_set=s13 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #38 function `inh::Widen::Widen`
+  name inh::Widen::Widen
+  usr c:@N@inh@S@Widen@F@Widen#&1$@N@inh@S@Widen#
+  at <working_dir>/inherit.hpp:35:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  constructor overload_set=s13 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t36 `const Widen &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #39 function `inh::Widen::operator=`
+  name inh::Widen::operator=
+  usr c:@N@inh@S@Widen@F@operator=#&1$@N@inh@S@Widen#
+  at <working_dir>/inherit.hpp:35:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  method overload_set=s14 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t38 `Widen &`
+  param _ t36 `const Widen &` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #40 function `inh::Widen::Widen`
+  name inh::Widen::Widen
+  usr c:@N@inh@S@Widen@F@Widen#&&$@N@inh@S@Widen#
+  at <working_dir>/inherit.hpp:35:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  constructor overload_set=s13 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t39 `Widen &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #41 function `inh::Widen::operator=`
+  name inh::Widen::operator=
+  usr c:@N@inh@S@Widen@F@operator=#&&$@N@inh@S@Widen#
+  at <working_dir>/inherit.hpp:35:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  method overload_set=s14 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t38 `Widen &`
+  param _ t39 `Widen &&` default=no
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #42 function `inh::Widen::~Widen`
+  name inh::Widen::~Widen
+  usr c:@N@inh@S@Widen@F@~Widen#
+  at <working_dir>/inherit.hpp:35:8
+  parent #2 access=public implicit=yes invalid=no
+  because member from #2
+  destructor overload_set=s15 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept resolved_by_sema
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #43 function `inh::Plain::pub_fn`
+  name inh::Plain::pub_fn
+  usr c:@N@inh@S@Plain@F@pub_fn#
+  at <working_dir>/inherit.hpp:16:10
+  parent #34 access=public implicit=no invalid=no
+  because inherited_member from #2; member from #34
+  method overload_set=s16 variadic=no deleted=no defaulted=no explicitly_defaulted=no constexpr=no consteval=no inline=no template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=no spec=none
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=no explicit=no special=- overrides=[]
+
+decl #44 enum `inh::Plain::Colour`
+  name inh::Plain::Colour
+  usr c:@N@inh@S@Plain@E@Colour
+  at <working_dir>/inherit.hpp:18:10
+  parent #34 access=public implicit=no invalid=no
+  because inherited_member from #2; inherited_member from #34; nested from #34
+  scoped=no complete=yes underlying=t40
+  enumerator Red = 0
+  enumerator Green = 1
+
+decl #45 alias `inh::Plain::Alias`
+  name inh::Plain::Alias
+  usr c:@N@inh@S@Plain@Alias
+  at <working_dir>/inherit.hpp:19:11
+  parent #34 access=public implicit=no invalid=no
+  because inherited_member from #2; nested from #34
+  using target=t15 canonical=t15
+
+decl #46 function `inh::Plain::priv_fn`
+  name inh::Plain::priv_fn
+  usr c:@N@inh@S@Plain@F@priv_fn#
+  at <working_dir>/inherit.hpp:27:10
+  parent #34 access=private implicit=no invalid=no
+  because inherited_member from #2; member from #34
+  method overload_set=s17 variadic=no deleted=no defaulted=no explicitly_defaulted=no constexpr=no consteval=no inline=no template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=no spec=none
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=no explicit=no special=- overrides=[]
+
+decl #47 function `inh::Plain::operator=`
+  name inh::Plain::operator=
+  usr c:@N@inh@S@Plain@F@operator=#&1$@N@inh@S@Plain#
+  at <working_dir>/inherit.hpp:14:8
+  parent #34 access=public implicit=yes invalid=no
+  because inherited_member from #2; member from #34
+  method overload_set=s18 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t41 `Plain &`
+  param _ t43 `const Plain &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_assignment overrides=[]
+
+decl #48 function `inh::Plain::operator=`
+  name inh::Plain::operator=
+  usr c:@N@inh@S@Plain@F@operator=#&&$@N@inh@S@Plain#
+  at <working_dir>/inherit.hpp:14:8
+  parent #34 access=public implicit=yes invalid=no
+  because inherited_member from #2; member from #34
+  method overload_set=s18 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t41 `Plain &`
+  param _ t44 `Plain &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_assignment overrides=[]
+
+decl #49 function `inh::Left::Left`
+  name inh::Left::Left
+  usr c:@N@inh@S@Left@F@Left#
+  at <working_dir>/inherit.hpp:62:8
+  parent #4 access=public implicit=yes invalid=no
+  because member from #4
+  constructor overload_set=s19 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #50 function `inh::Left::~Left`
+  name inh::Left::~Left
+  usr c:@N@inh@S@Left@F@~Left#
+  at <working_dir>/inherit.hpp:62:8
+  parent #4 access=public implicit=yes invalid=no
+  because member from #4
+  destructor overload_set=s20 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #51 function `inh::Left::Left`
+  name inh::Left::Left
+  usr c:@N@inh@S@Left@F@Left#&1$@N@inh@S@Left#
+  at <working_dir>/inherit.hpp:62:8
+  parent #4 access=public implicit=yes invalid=no
+  because member from #4
+  constructor overload_set=s19 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t13 `const Left &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #52 function `inh::Left::Left`
+  name inh::Left::Left
+  usr c:@N@inh@S@Left@F@Left#&&$@N@inh@S@Left#
+  at <working_dir>/inherit.hpp:62:8
+  parent #4 access=public implicit=yes invalid=no
+  because member from #4
+  constructor overload_set=s19 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t14 `Left &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #53 function `inh::Right::Right`
+  name inh::Right::Right
+  usr c:@N@inh@S@Right@F@Right#
+  at <working_dir>/inherit.hpp:63:8
+  parent #5 access=public implicit=yes invalid=no
+  because member from #5
+  constructor overload_set=s21 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #54 function `inh::Right::~Right`
+  name inh::Right::~Right
+  usr c:@N@inh@S@Right@F@~Right#
+  at <working_dir>/inherit.hpp:63:8
+  parent #5 access=public implicit=yes invalid=no
+  because member from #5
+  destructor overload_set=s22 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #55 function `inh::Right::Right`
+  name inh::Right::Right
+  usr c:@N@inh@S@Right@F@Right#&1$@N@inh@S@Right#
+  at <working_dir>/inherit.hpp:63:8
+  parent #5 access=public implicit=yes invalid=no
+  because member from #5
+  constructor overload_set=s21 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t22 `const Right &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #56 function `inh::Right::Right`
+  name inh::Right::Right
+  usr c:@N@inh@S@Right@F@Right#&&$@N@inh@S@Right#
+  at <working_dir>/inherit.hpp:63:8
+  parent #5 access=public implicit=yes invalid=no
+  because member from #5
+  constructor overload_set=s21 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t23 `Right &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #57 function `inh::Shared::Shared`
+  name inh::Shared::Shared
+  usr c:@N@inh@S@Shared@F@Shared#
+  at <working_dir>/inherit.hpp:57:8
+  parent #14 access=public implicit=yes invalid=no
+  because member from #14
+  constructor overload_set=s23 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #58 function `inh::Shared::~Shared`
+  name inh::Shared::~Shared
+  usr c:@N@inh@S@Shared@F@~Shared#
+  at <working_dir>/inherit.hpp:57:8
+  parent #14 access=public implicit=yes invalid=no
+  because member from #14
+  destructor overload_set=s24 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #59 function `inh::Shared::Shared`
+  name inh::Shared::Shared
+  usr c:@N@inh@S@Shared@F@Shared#&1$@N@inh@S@Shared#
+  at <working_dir>/inherit.hpp:57:8
+  parent #14 access=public implicit=yes invalid=no
+  because member from #14
+  constructor overload_set=s23 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t18 `const Shared &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #60 function `inh::Shared::Shared`
+  name inh::Shared::Shared
+  usr c:@N@inh@S@Shared@F@Shared#&&$@N@inh@S@Shared#
+  at <working_dir>/inherit.hpp:57:8
+  parent #14 access=public implicit=yes invalid=no
+  because member from #14
+  constructor overload_set=s23 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t19 `Shared &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+decl #61 function `inh::Ctors::~Ctors`
+  name inh::Ctors::~Ctors
+  usr c:@N@inh@S@Ctors@F@~Ctors#
+  at <working_dir>/inherit.hpp:78:8
+  parent #20 access=public implicit=yes invalid=no
+  because member from #20
+  destructor overload_set=s25 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #62 function `inh::Plain::Plain`
+  name inh::Plain::Plain
+  usr c:@N@inh@S@Plain@F@Plain#
+  at <working_dir>/inherit.hpp:14:8
+  parent #34 access=public implicit=yes invalid=no
+  because member from #34
+  constructor overload_set=s26 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=default_constructor overrides=[]
+
+decl #63 function `inh::Plain::~Plain`
+  name inh::Plain::~Plain
+  usr c:@N@inh@S@Plain@F@~Plain#
+  at <working_dir>/inherit.hpp:14:8
+  parent #34 access=public implicit=yes invalid=no
+  because member from #34
+  destructor overload_set=s27 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=no consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=destructor overrides=[]
+
+decl #64 function `inh::Plain::Plain`
+  name inh::Plain::Plain
+  usr c:@N@inh@S@Plain@F@Plain#&1$@N@inh@S@Plain#
+  at <working_dir>/inherit.hpp:14:8
+  parent #34 access=public implicit=yes invalid=no
+  because member from #34
+  constructor overload_set=s26 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t43 `const Plain &` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=copy_constructor overrides=[]
+
+decl #65 function `inh::Plain::Plain`
+  name inh::Plain::Plain
+  usr c:@N@inh@S@Plain@F@Plain#&&$@N@inh@S@Plain#
+  at <working_dir>/inherit.hpp:14:8
+  parent #34 access=public implicit=yes invalid=no
+  because member from #34
+  constructor overload_set=s26 variadic=no deleted=no defaulted=yes explicitly_defaulted=no constexpr=yes consteval=no inline=yes template_pattern=no
+  returns t5 `void`
+  param _ t44 `Plain &&` default=no
+  exception evaluated noexcept=yes spec=noexcept
+  method const=no volatile=no ref=none static=no virtual=no pure=no trivial=yes explicit=no special=move_constructor overrides=[]
+
+type t0 named #4; `inh::Left`
+type t1 named #5; `inh::Right`
+type t2 named #20; `inh::Ctors`
+type t3 named #34; `inh::Plain`
+type t4 named #14; `inh::Shared`
+type t5 builtin void; `void`
+type t6 const named #0; `const inh::Both`
+type t7 lvalue reference to t6; `const inh::Both &`
+type t8 named #0; `inh::Both`
+type t9 lvalue reference to t8; `inh::Both &`
+type t10 rvalue reference to t8; `inh::Both &&`
+type t11 lvalue reference to t0; `inh::Left &`
+type t12 const named #4; `const inh::Left`
+type t13 lvalue reference to t12; `const inh::Left &`
+type t14 rvalue reference to t0; `inh::Left &&`
+type t15 builtin int 32 bits; `int`
+type t16 lvalue reference to t4; `inh::Shared &`
+type t17 const named #14; `const inh::Shared`
+type t18 lvalue reference to t17; `const inh::Shared &`
+type t19 rvalue reference to t4; `inh::Shared &&`
+type t20 lvalue reference to t1; `inh::Right &`
+type t21 const named #5; `const inh::Right`
+type t22 lvalue reference to t21; `const inh::Right &`
+type t23 rvalue reference to t1; `inh::Right &&`
+type t24 rvalue reference to t2; `inh::Ctors &&`
+type t25 const named #20; `const inh::Ctors`
+type t26 lvalue reference to t25; `const inh::Ctors &`
+type t27 builtin char 8 bits; `char`
+type t28 builtin double 64 bits; `double`
+type t29 const named #1; `const inh::Inheriting`
+type t30 lvalue reference to t29; `const inh::Inheriting &`
+type t31 named #1; `inh::Inheriting`
+type t32 rvalue reference to t31; `inh::Inheriting &&`
+type t33 lvalue reference to t31; `inh::Inheriting &`
+type t34 lvalue reference to t2; `inh::Ctors &`
+type t35 const named #2; `const inh::Widen`
+type t36 lvalue reference to t35; `const inh::Widen &`
+type t37 named #2; `inh::Widen`
+type t38 lvalue reference to t37; `inh::Widen &`
+type t39 rvalue reference to t37; `inh::Widen &&`
+type t40 builtin unsigned_int 32 bits; `unsigned int`
+type t41 lvalue reference to t3; `inh::Plain &`
+type t42 const named #34; `const inh::Plain`
+type t43 lvalue reference to t42; `const inh::Plain &`
+type t44 rvalue reference to t3; `inh::Plain &&`
+
+overload set s0 Both in #0 [#6, #7, #9]
+overload set s1 operator= in #0 [#8, #10]
+overload set s2 ~Both in #0 [#11]
+overload set s3 operator= in #4 [#12, #13]
+overload set s4 bump in #14 [#15]
+overload set s5 operator= in #14 [#16, #17]
+overload set s6 operator= in #5 [#18, #19]
+overload set s7 Ctors in #20 [#21, #22, #23, #24, #33]
+overload set s8 Inheriting in #1 [#25, #26, #27]
+overload set s9 operator= in #1 [#28, #29]
+overload set s10 ~Inheriting in #1 [#30]
+overload set s11 operator= in #20 [#31, #32]
+overload set s12 prot_fn in #34 [#35]
+overload set s13 Widen in #2 [#37, #38, #40]
+overload set s14 operator= in #2 [#39, #41]
+overload set s15 ~Widen in #2 [#42]
+overload set s16 pub_fn in #34 [#43]
+overload set s17 priv_fn in #34 [#46]
+overload set s18 operator= in #34 [#47, #48]
+overload set s19 Left in #4 [#49, #51, #52]
+overload set s20 ~Left in #4 [#50]
+overload set s21 Right in #5 [#53, #55, #56]
+overload set s22 ~Right in #5 [#54]
+overload set s23 Shared in #14 [#57, #59, #60]
+overload set s24 ~Shared in #14 [#58]
+overload set s25 ~Ctors in #20 [#61]
+overload set s26 Plain in #34 [#62, #64, #65]
+overload set s27 ~Plain in #34 [#63]
+invalid decls []
+sema forced_implicit_members=8 resolved_exception_specs=19 completed_specializations=0 passes=2

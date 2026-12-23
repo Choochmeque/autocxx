@@ -28,6 +28,12 @@ decl #0 record `Node`
   method #7
   method #8
   method #9
+  special default_constructor implicit deleted=no [#4]
+  special copy_constructor implicit deleted=no [#5]
+  special move_constructor implicit deleted=no [#7]
+  special copy_assignment implicit deleted=no [#6]
+  special move_assignment implicit deleted=no [#8]
+  special destructor implicit deleted=no [#9]
 
 decl #1 record `Fwd`
   name Fwd
@@ -55,6 +61,12 @@ decl #2 record `Later`
   method #13
   method #14
   method #15
+  special default_constructor implicit deleted=no [#10]
+  special copy_constructor implicit deleted=no [#11]
+  special move_constructor implicit deleted=no [#13]
+  special copy_assignment implicit deleted=no [#12]
+  special move_assignment implicit deleted=no [#14]
+  special destructor implicit deleted=no [#15]
 
 decl #3 record `Pair`
   name Pair
@@ -74,6 +86,12 @@ decl #3 record `Pair`
   method #21
   method #22
   method #23
+  special default_constructor implicit deleted=no [#18]
+  special copy_constructor implicit deleted=no [#20]
+  special move_constructor implicit deleted=no [#21]
+  special copy_assignment implicit deleted=no [#22]
+  special move_assignment implicit deleted=no [#23]
+  special destructor implicit deleted=no [#19]
 
 decl #4 function `Node::Node`
   name Node::Node

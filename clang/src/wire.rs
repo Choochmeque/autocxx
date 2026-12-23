@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::model::{
     Access, AliasKeyword, Answer, Builtin, Completion, ConstantSource, ConstantStatus, CxxAbi,
     Detail, DiagnosticLevel, ExceptionSpecKind, ExceptionState, Extension, FunctionRole,
-    InstantiationStatus, Origin, Phase, PrefixKind, Reason, RefQualifier, Requirement,
-    SelectorStatus, SpecialMember, SpecializationKind, Tag, TemplateParamKind,
+    InheritancePath, InheritedState, InstantiationStatus, Origin, Phase, PrefixKind, Reason,
+    RefQualifier, Requirement, SelectorStatus, SlotDeclared, SpecialMember, SpecializationKind,
+    Tag, TemplateParamKind,
 };
 
 pub const PROTOCOL: u32 = 1;
@@ -385,6 +386,27 @@ pub struct Record {
     pub static_fields: Vec<StaticField>,
     pub member_templates: Vec<String>,
     pub using_members: Vec<UsingMember>,
+    pub inherited: Vec<Inherited>,
+    pub special_members: Option<SpecialMembers>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecialMembers {
+    pub default_constructor: SpecialSlot,
+    pub copy_constructor: SpecialSlot,
+    pub move_constructor: SpecialSlot,
+    pub copy_assignment: SpecialSlot,
+    pub move_assignment: SpecialSlot,
+    pub destructor: SpecialSlot,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecialSlot {
+    pub declared: SlotDeclared,
+    pub deleted: Answer,
+    pub decls: Vec<u32>,
 }
 
 #[derive(Deserialize)]
@@ -392,6 +414,7 @@ pub struct Record {
 pub struct Specialization {
     pub template: u32,
     pub args: Vec<TemplateArg>,
+    pub defaults: u32,
     #[serde(rename = "specialization_kind")]
     pub kind: SpecializationKind,
 }
@@ -474,6 +497,37 @@ pub struct UsingMember {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Inherited {
+    pub name: String,
+    pub member: MemberRef,
+    pub declaring_class: u32,
+    pub access: Access,
+    pub path: InheritancePath,
+    pub using_in: Option<u32>,
+    pub state: InheritedState,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemberRef {
+    Field {
+        index: u32,
+    },
+    StaticField {
+        index: u32,
+    },
+    Enumerator {
+        #[serde(rename = "enum")]
+        decl: u32,
+        index: u32,
+    },
+    Decl {
+        decl: u32,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Enumerator {
     pub name: String,
     pub value: String,
@@ -536,6 +590,7 @@ pub struct Function {
     pub template_pattern: Answer,
     pub exception: Exception,
     pub template_args: Option<Vec<TemplateArg>>,
+    pub template_defaults: u32,
     pub method: Option<Method>,
 }
 
@@ -607,6 +662,7 @@ pub enum Shape {
     Named {
         decl: u32,
         args: Option<Vec<TemplateArg>>,
+        defaults: u32,
         aliased: Option<u32>,
     },
     Pointer {

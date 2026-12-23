@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use autocxx_clang::model::{
-    Answer, Completion, Decl, Dependencies, ExceptionState, InstantiationStatus, ParseStatus,
-    Reason, Record, Requirement, SelectorStatus, Shape, SpecialMember,
+    Answer, Completion, Decl, DeclId, Dependencies, ExceptionState, InstantiationStatus, MemberRef,
+    ParseStatus, Reason, Record, Requirement, SelectorStatus, Shape, SpecialMember, TypeId,
 };
 use autocxx_clang::{Clang, DependencyMode, Error, Executable, Refusal, Request, TranslationUnit};
 use libtest_mimic::{Arguments, Failed, Trial};
@@ -61,6 +61,9 @@ fn main() {
         ("every_inclusion_is_an_edge", every_inclusion_is_an_edge),
         ("file_ids_from_hashed_tables", file_ids_from_hashed_tables),
         ("request_numbers_and_keys", request_numbers_and_keys),
+        ("inherited_members", inherited_members),
+        ("template_defaults", template_defaults),
+        ("special_member_slots", special_member_slots),
         ("dump_snapshots", dump_snapshots),
     ];
     let clang = Executable::locate(None).map(Clang::new);
@@ -861,6 +864,323 @@ fn request_numbers_and_keys(clang: &Clang) -> TestResult {
         check(out.contains("unknown request key 'aa_early'"), &out)?;
     }
     Ok(())
+}
+
+/// Each inherited member of `class` as
+/// `member of owner access path [in class] state`, a function with its
+/// parameter spellings.
+fn inherited_lines(unit: &TranslationUnit, class: &str) -> Result<Vec<String>, Failed> {
+    let shown = |id: DeclId| {
+        unit.decl(id)
+            .map_or_else(|| format!("#{}", id.index()), |d| d.display_name.clone())
+    };
+    let mut out = Vec::new();
+    for i in &record(unit, class)?.inherited {
+        let owner = unit
+            .decl(i.declaring_class)
+            .and_then(Decl::as_record)
+            .ok_or_else(|| Failed::from(format!("{} has no owner", i.name)))?;
+        let member = match i.member {
+            MemberRef::Field(n) => owner.fields.get(n).map(|f| f.name.clone()),
+            MemberRef::StaticField(n) => owner.static_fields.get(n).map(|f| f.name.clone()),
+            MemberRef::Enumerator { decl, index } => unit
+                .decl(decl)
+                .and_then(Decl::as_enum)
+                .and_then(|e| e.enumerators.get(index))
+                .map(|e| e.name.clone()),
+            MemberRef::Decl(d) => unit.decl(d).map(|d| {
+                d.as_function().map_or_else(
+                    || d.name.clone(),
+                    |f| {
+                        let params: Vec<&str> =
+                            f.params.iter().map(|p| p.ty.spelling.as_str()).collect();
+                        format!("{}({})", d.name, params.join(", "))
+                    },
+                )
+            }),
+        }
+        .ok_or_else(|| Failed::from(format!("{} does not resolve", i.name)))?;
+        let via = i
+            .using_in
+            .map(|u| format!(" in {}", shown(u)))
+            .unwrap_or_default();
+        out.push(
+            format!(
+                "{member} of {} {:?} {:?}{via} {:?}",
+                shown(i.declaring_class),
+                i.access,
+                i.path,
+                i.state
+            )
+            .to_lowercase(),
+        );
+    }
+    Ok(out)
+}
+
+fn has(lines: &[String], wanted: &[&str]) -> TestResult {
+    for w in wanted {
+        check(
+            lines.iter().any(|l| l == w),
+            format!("no '{w}' in\n{}", lines.join("\n")),
+        )?;
+    }
+    Ok(())
+}
+
+fn inherited_members(clang: &Clang) -> TestResult {
+    let classes = [
+        "PubD",
+        "ProtD",
+        "PrivD",
+        "Grand",
+        "Widen",
+        "Narrow",
+        "FromNested",
+        "Both",
+        "Hider",
+        "Diamond",
+        "Inheriting",
+        "FromTemplate",
+    ];
+    let request = classes
+        .iter()
+        .fold(fixture("inherit.hpp").arg(FIXED_TARGET), |r, c| {
+            r.select(format!("inh::{c}"))
+        });
+    let unit = clang.extract(&request)?;
+    inherited_access(&unit)?;
+    inherited_lookup(&unit)?;
+    let small = clang.extract(
+        &fixture("inherit.hpp")
+            .arg(FIXED_TARGET)
+            .select("inh::Widen")
+            .select("inh::Both")
+            .select("inh::Inheriting"),
+    )?;
+    insta::assert_snapshot!("inherit", small.dump());
+    Ok(())
+}
+
+/// Access through public, protected and private bases and through
+/// using-declarations.
+fn inherited_access(unit: &TranslationUnit) -> TestResult {
+    let lines = |c: &str| inherited_lines(unit, &format!("inh::{c}"));
+    // Plain inheritance: the base's access caps the member's.
+    has(
+        &lines("PubD")?,
+        &[
+            "pub_field of inh::plain public directbase visible",
+            "prot_field of inh::plain protected directbase visible",
+            "priv_field of inh::plain none directbase visible",
+            "pub_fn() of inh::plain public directbase visible",
+            "pub_static of inh::plain public directbase visible",
+            "colour of inh::plain public directbase visible",
+            "red of inh::plain public directbase visible",
+            "alias of inh::plain public directbase visible",
+        ],
+    )?;
+    has(
+        &lines("ProtD")?,
+        &[
+            "pub_field of inh::plain protected directbase visible",
+            "prot_field of inh::plain protected directbase visible",
+            "priv_field of inh::plain none directbase visible",
+        ],
+    )?;
+    has(
+        &lines("PrivD")?,
+        &[
+            "pub_field of inh::plain private directbase visible",
+            "prot_field of inh::plain private directbase visible",
+        ],
+    )?;
+    has(
+        &lines("Grand")?,
+        &["pub_field of inh::plain public indirectbase visible"],
+    )?;
+    // A using-declaration changes the access and hides the base's own entry.
+    has(
+        &lines("Widen")?,
+        &[
+            "prot_fn() of inh::plain public usingdeclaration in inh::widen visible",
+            "prot_field of inh::plain public usingdeclaration in inh::widen visible",
+            "prot_fn() of inh::plain protected directbase hidden",
+            "prot_field of inh::plain protected directbase hidden",
+        ],
+    )?;
+    has(
+        &lines("Narrow")?,
+        &["pub_fn() of inh::plain private usingdeclaration in inh::narrow visible"],
+    )?;
+    Ok(())
+}
+
+/// Nested qualifiers, two paths, hiding, virtual bases, inheriting
+/// constructors and a template base.
+fn inherited_lookup(unit: &TranslationUnit) -> TestResult {
+    let lines = |c: &str| inherited_lines(unit, &format!("inh::{c}"));
+    // A member of a nested class named through its full qualifier.
+    has(
+        &lines("FromNested")?,
+        &[
+            "f() of inh::outer::in public usingdeclaration in inh::fromnested visible",
+            "f(int) of inh::outer::in public usingdeclaration in inh::fromnested visible",
+            "f() of inh::outer::in public directbase hidden",
+        ],
+    )?;
+    // Static members through two paths are one entity; a field is not.
+    has(
+        &lines("Both")?,
+        &[
+            "count of inh::shared public indirectbase visible",
+            "bump() of inh::shared public indirectbase visible",
+            "value of inh::shared public indirectbase ambiguous",
+        ],
+    )?;
+    has(
+        &lines("Hider")?,
+        &["pub_fn() of inh::plain public directbase hidden"],
+    )?;
+    // One virtual base subobject: no ambiguity.
+    has(
+        &lines("Diamond")?,
+        &[
+            "v of inh::vbase public indirectbase visible",
+            "vf() of inh::vbase public indirectbase visible",
+        ],
+    )?;
+    // Inheriting constructors keep their own access; a derived constructor
+    // with the same parameters hides one; copy and move are not inherited.
+    has(
+        &lines("Inheriting")?,
+        &[
+            "ctors(int) of inh::ctors public usingdeclaration in inh::inheriting visible",
+            "ctors(double) of inh::ctors public usingdeclaration in inh::inheriting hidden",
+            "ctors(char) of inh::ctors protected usingdeclaration in inh::inheriting visible",
+            "ctors(const ctors &) of inh::ctors public usingdeclaration in inh::inheriting hidden",
+            "ctors(ctors &&) of inh::ctors public usingdeclaration in inh::inheriting hidden",
+        ],
+    )?;
+    // A class template specialization as the base.
+    has(
+        &lines("FromTemplate")?,
+        &[
+            "item of inh::tbase<int> public directbase visible",
+            "get() of inh::tbase<int> public directbase visible",
+        ],
+    )?;
+    Ok(())
+}
+
+/// Trailing arguments equal to their parameter's default, as written and
+/// in the canonical type.
+fn template_defaults(clang: &Clang) -> TestResult {
+    let unit = clang.extract(&fixture("slots.hpp").arg(FIXED_TARGET).select("slots::Uses"))?;
+    let uses = record(&unit, "slots::Uses")?;
+    let named = |ty: TypeId| match unit.ty(ty).map(|t| &t.shape) {
+        Some(Shape::Named(n)) => Some((n.args.as_ref().map_or(0, Vec::len), n.defaults)),
+        Some(Shape::Pointer(p)) => match unit.ty(*p).map(|t| &t.shape) {
+            Some(Shape::Named(n)) => Some((n.args.as_ref().map_or(0, Vec::len), n.defaults)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut seen = Vec::new();
+    for f in &uses.fields {
+        let canonical = unit
+            .canonical(f.ty.ty)
+            .map(|t| t.id)
+            .ok_or_else(|| Failed::from("no canonical type"))?;
+        seen.push((f.name.as_str(), named(f.ty.ty), named(canonical)));
+    }
+    check(
+        seen == [
+            ("written_short", Some((1, 0)), Some((2, 1))),
+            ("written_long", Some((2, 1)), Some((2, 1))),
+            ("other_allocator", Some((2, 0)), Some((2, 0))),
+            ("packed", Some((2, 0)), Some((2, 0))),
+        ],
+        format!("{seen:?}"),
+    )?;
+    let (_, vec) = record_shown(&unit, "slots::Vec<int>")?;
+    check(
+        vec.template.as_ref().is_some_and(|s| s.defaults == 1),
+        format!("{:?}", vec.template),
+    )
+}
+
+/// Each special member slot as Clang declares it.
+fn special_member_slots(clang: &Clang) -> TestResult {
+    let unit = clang.extract(
+        &fixture("slots.hpp")
+            .arg(FIXED_TARGET)
+            .select("slots::NoCopy")
+            .select("slots::MoveOnly")
+            .select("slots::Plain"),
+    )?;
+    let slots = |name: &str| -> Result<Vec<String>, Failed> {
+        let r = record(&unit, name)?;
+        let s = r
+            .special_members
+            .as_ref()
+            .ok_or_else(|| Failed::from(format!("{name} has no slots")))?;
+        Ok([
+            &s.default_constructor,
+            &s.copy_constructor,
+            &s.move_constructor,
+            &s.copy_assignment,
+            &s.move_assignment,
+            &s.destructor,
+        ]
+        .iter()
+        .map(|x| {
+            let deleted = if x.deleted == Answer::Yes {
+                " deleted"
+            } else {
+                ""
+            };
+            format!("{:?}{deleted} {}", x.declared, x.decls.len()).to_lowercase()
+        })
+        .collect())
+    };
+    let wanted = |v: [&str; 6]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    let got = slots("slots::NoCopy")?;
+    check(
+        got == wanted([
+            "user 1",
+            "user deleted 1",
+            "notdeclared 0",
+            "implicit 1",
+            "notdeclared 0",
+            "implicit 1",
+        ]),
+        format!("{got:?}"),
+    )?;
+    let got = slots("slots::MoveOnly")?;
+    check(
+        got == wanted([
+            "notdeclared 0",
+            "implicit deleted 1",
+            "user 1",
+            "implicit deleted 1",
+            "user 1",
+            "implicit 1",
+        ]),
+        format!("{got:?}"),
+    )?;
+    let got = slots("slots::Plain")?;
+    check(
+        got == wanted([
+            "implicit 1",
+            "implicit 1",
+            "implicit 1",
+            "implicit 1",
+            "implicit 1",
+            "implicit 1",
+        ]),
+        format!("{got:?}"),
+    )
 }
 
 fn dump_snapshots(clang: &Clang) -> TestResult {

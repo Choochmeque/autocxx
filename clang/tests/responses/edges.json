@@ -24,6 +24,7 @@
      }
     ],
     "implicit_members_declared": true,
+    "inherited": [],
     "kind": "record",
     "layout": {
      "align": 4,
@@ -42,6 +43,50 @@
     "nested": [],
     "redecls": 1,
     "required": "layout",
+    "special_members": {
+     "copy_assignment": {
+      "declared": "implicit",
+      "decls": [
+       4
+      ],
+      "deleted": false
+     },
+     "copy_constructor": {
+      "declared": "implicit",
+      "decls": [
+       3
+      ],
+      "deleted": false
+     },
+     "default_constructor": {
+      "declared": "implicit",
+      "decls": [
+       2
+      ],
+      "deleted": false
+     },
+     "destructor": {
+      "declared": "implicit",
+      "decls": [
+       7
+      ],
+      "deleted": false
+     },
+     "move_assignment": {
+      "declared": "implicit",
+      "decls": [
+       6
+      ],
+      "deleted": false
+     },
+     "move_constructor": {
+      "declared": "implicit",
+      "decls": [
+       5
+      ],
+      "deleted": false
+     }
+    },
     "static_fields": [],
     "tag": "struct",
     "template": null,
@@ -107,6 +152,7 @@
      }
     ],
     "implicit_members_declared": true,
+    "inherited": [],
     "kind": "record",
     "layout": {
      "align": 4,
@@ -125,6 +171,50 @@
     "nested": [],
     "redecls": 1,
     "required": "layout",
+    "special_members": {
+     "copy_assignment": {
+      "declared": "implicit",
+      "decls": [
+       12
+      ],
+      "deleted": false
+     },
+     "copy_constructor": {
+      "declared": "implicit",
+      "decls": [
+       10
+      ],
+      "deleted": false
+     },
+     "default_constructor": {
+      "declared": "implicit",
+      "decls": [
+       8
+      ],
+      "deleted": false
+     },
+     "destructor": {
+      "declared": "implicit",
+      "decls": [
+       9
+      ],
+      "deleted": false
+     },
+     "move_assignment": {
+      "declared": "implicit",
+      "decls": [
+       13
+      ],
+      "deleted": false
+     },
+     "move_constructor": {
+      "declared": "implicit",
+      "decls": [
+       11
+      ],
+      "deleted": false
+     }
+    },
     "static_fields": [],
     "tag": "struct",
     "template": null,
@@ -207,6 +297,7 @@
     },
     "role": "constructor",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -278,6 +369,7 @@
     },
     "role": "constructor",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -349,6 +441,7 @@
     },
     "role": "method",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -420,6 +513,7 @@
     },
     "role": "constructor",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -491,6 +585,7 @@
     },
     "role": "method",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -554,6 +649,7 @@
     },
     "role": "destructor",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -617,6 +713,7 @@
     },
     "role": "constructor",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -680,6 +777,7 @@
     },
     "role": "destructor",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -751,6 +849,7 @@
     },
     "role": "constructor",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -822,6 +921,7 @@
     },
     "role": "constructor",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -893,6 +993,7 @@
     },
     "role": "method",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -964,6 +1065,7 @@
     },
     "role": "method",
     "template_args": null,
+    "template_defaults": 0,
     "template_pattern": false,
     "variadic": false
    },
@@ -1105,7 +1207,7 @@
  "sema": {
   "completed_specializations": 0,
   "forced_implicit_members": 2,
-  "passes": 1,
+  "passes": 2,
   "resolved_exception_specs": 6
  },
  "status": "ok",
@@ -1140,6 +1242,7 @@
     "aliased": null,
     "args": null,
     "decl": 1,
+    "defaults": 0,
     "kind": "named"
    },
    "spelling": "Inner"
@@ -1189,6 +1292,7 @@
     "aliased": null,
     "args": null,
     "decl": 0,
+    "defaults": 0,
     "kind": "named"
    },
    "spelling": "const Top"
@@ -1221,6 +1325,7 @@
     "aliased": null,
     "args": null,
     "decl": 0,
+    "defaults": 0,
     "kind": "named"
    },
    "spelling": "Top"
@@ -1268,6 +1373,7 @@
     "aliased": null,
     "args": null,
     "decl": 1,
+    "defaults": 0,
     "kind": "named"
    },
    "spelling": "const Inner"

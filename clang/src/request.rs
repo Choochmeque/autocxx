@@ -329,20 +329,46 @@ fn malformed(reason: impl Into<String>, stderr: &str) -> Error {
     }
 }
 
-/// From the extractor's output to a graph, or to the error it reports.
-fn decode(out: &Output, request: &Request) -> Result<TranslationUnit, Error> {
-    let code = answered_code(out)?;
+/// The response in `stdout`, read strictly.
+fn parse(stdout: &[u8], stderr: &str) -> Result<wire::Response, Error> {
     // The protocol first: a newer response may not parse as this one.
     let probe: wire::ProtocolProbe =
-        serde_json::from_slice(&out.stdout).map_err(|e| malformed(e.to_string(), &out.stderr))?;
+        serde_json::from_slice(stdout).map_err(|e| malformed(e.to_string(), stderr))?;
     if probe.protocol != wire::PROTOCOL {
         return Err(Error::ProtocolMismatch {
             expected: wire::PROTOCOL,
             found: probe.protocol,
         });
     }
-    let response: wire::Response =
-        serde_json::from_slice(&out.stdout).map_err(|e| malformed(e.to_string(), &out.stderr))?;
+    serde_json::from_slice(stdout).map_err(|e| malformed(e.to_string(), stderr))
+}
+
+impl TranslationUnit {
+    /// The graph in a saved response, the bytes
+    /// [`Clang::response_bytes`] returned. It is read and checked as
+    /// [`Clang::extract`] reads the extractor's output, except for what a
+    /// saved response does not carry: the exit code, the timing on stderr
+    /// and the request's permissions. A partial parse or unmatched
+    /// selectors come back as the response reports them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::MalformedResponse`], [`Error::ProtocolMismatch`] and
+    /// [`Error::InvalidGraph`] as for a live run, and the refusal a
+    /// refused response reports.
+    pub fn from_response(bytes: &[u8]) -> Result<Self, Error> {
+        let response = parse(bytes, "")?;
+        if response.status == Status::Error {
+            return Err(refusal(response, ""));
+        }
+        graph(response, None, "")
+    }
+}
+
+/// From the extractor's output to a graph, or to the error it reports.
+fn decode(out: &Output, request: &Request) -> Result<TranslationUnit, Error> {
+    let code = answered_code(out)?;
+    let response = parse(&out.stdout, &out.stderr)?;
     let refused = response.status == Status::Error;
     if refused != (code == EXIT_REFUSED) {
         return Err(malformed(
@@ -437,6 +463,7 @@ fn graph(
     let decls = convert::decls(r.decls, t)?;
     let overload_sets = convert::overload_sets(r.overload_sets, t)?;
     convert::check_overload_sets(&decls, &overload_sets)?;
+    convert::check_records(&decls)?;
     Ok(TranslationUnit {
         status,
         tool: convert::tool(r.tool, r.protocol),

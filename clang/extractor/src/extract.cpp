@@ -13,6 +13,7 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
+#include "clang/AST/CXXInheritance.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
@@ -492,6 +493,29 @@ private:
     return Out;
   }
 
+  // How many trailing arguments equal their parameter's default after
+  // substitution, Clang's own test when its printer leaves them out. A
+  // list that reaches a parameter pack has no such suffix: a pack has no
+  // default.
+  int64_t trailingDefaults(const TemplateDecl *TD, llvm::ArrayRef<TemplateArgument> Args) const {
+    if (!TD)
+      return 0;
+    const TemplateParameterList *TPL = TD->getTemplateParameters();
+    if (Args.size() > TPL->size())
+      return 0;
+    for (size_t I = 0; I < Args.size(); ++I)
+      if (TPL->getParam(static_cast<unsigned>(I))->isParameterPack())
+        return 0;
+    int64_t Count = 0;
+    for (size_t I = Args.size(); I > 0; --I) {
+      if (!isSubstitutedDefaultArgument(C, Args[I - 1], TPL->getParam(static_cast<unsigned>(I - 1)), Args,
+                                        TPL->getDepth()))
+        break;
+      ++Count;
+    }
+    return Count;
+  }
+
   // Sugar that carries no fact the graph needs collapses onto what it wraps.
   QualType collapse(QualType T) const {
     for (;;) {
@@ -566,14 +590,20 @@ private:
   }
 
   // A class, enum or typedef by its declaration, with template arguments.
-  static json::Object named(int64_t Decl, json::Value Args, json::Value Aliased) {
-    return json::Object{{"kind", "named"}, {"decl", Decl}, {"args", std::move(Args)}, {"aliased", std::move(Aliased)}};
+  static json::Object named(int64_t Decl, json::Value Args, json::Value Aliased, int64_t Defaults = 0) {
+    return json::Object{{"kind", "named"},
+                        {"decl", Decl},
+                        {"args", std::move(Args)},
+                        {"defaults", Defaults},
+                        {"aliased", std::move(Aliased)}};
   }
 
-  json::Value specializationArgs(const Decl *D, int64_t From) {
-    if (const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(D))
-      return templateArgs(Spec->getTemplateArgs().asArray(), From);
-    return nullptr;
+  json::Object specializationNamed(int64_t Id, const Decl *D, int64_t From) {
+    if (const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(D)) {
+      llvm::ArrayRef<TemplateArgument> Args = Spec->getTemplateArgs().asArray();
+      return named(Id, templateArgs(Args, From), nullptr, trailingDefaults(Spec->getSpecializedTemplate(), Args));
+    }
+    return named(Id, nullptr, nullptr);
   }
 
   json::Object functionShape(const FunctionProtoType *Fp, int64_t From) {
@@ -634,17 +664,18 @@ private:
       return named(need(Td->getDecl(), "alias_use", From), nullptr, nullptr);
     if (const auto *Rt = dyn_cast<RecordType>(P)) {
       int64_t Id = need(Rt->getDecl(), "type_use", From);
-      return named(Id, specializationArgs(Rt->getDecl(), From), nullptr);
+      return specializationNamed(Id, Rt->getDecl(), From);
     }
     if (const auto *Et = dyn_cast<EnumType>(P))
       return named(need(Et->getDecl(), "type_use", From), nullptr, nullptr);
     if (const auto *Ts = dyn_cast<TemplateSpecializationType>(P); Ts && !Ts->isDependentType()) {
       json::Array Args = templateArgs(Ts->template_arguments(), From);
       TemplateDecl *TD = Ts->getTemplateName().getAsTemplateDecl();
+      int64_t Defaults = trailingDefaults(TD, Ts->template_arguments());
       if (Ts->isTypeAlias() && TD)
-        return named(need(TD, "template", From), std::move(Args), typeId(Ts->getAliasedType(), From));
+        return named(need(TD, "template", From), std::move(Args), typeId(Ts->getAliasedType(), From), Defaults);
       if (const CXXRecordDecl *RD = Ts->getAsCXXRecordDecl())
-        return named(need(RD, "type_use", From), std::move(Args), nullptr);
+        return named(need(RD, "type_use", From), std::move(Args), nullptr, Defaults);
       return opaqueShape("unsupported", P);
     }
     if (P->isDependentType())
@@ -757,6 +788,7 @@ private:
     Ent["exception"] = exceptionSpec(F, E.full);
     const TemplateArgumentList *TA = F->getTemplateSpecializationArgs();
     Ent["template_args"] = TA ? json::Value(templateArgs(TA->asArray(), Id)) : json::Value(nullptr);
+    Ent["template_defaults"] = TA ? trailingDefaults(F->getPrimaryTemplate(), TA->asArray()) : 0;
     if (!M) {
       Ent["method"] = nullptr;
     } else {
@@ -818,6 +850,8 @@ private:
     if (const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(RD))
       Template = json::Object{{"template", need(Spec->getSpecializedTemplate(), "template", Id)},
                               {"args", templateArgs(Spec->getTemplateArgs().asArray(), Id)},
+                              {"defaults", trailingDefaults(Spec->getSpecializedTemplate(),
+                                                            Spec->getTemplateArgs().asArray())},
                               {"specialization_kind", specializationKind(Spec->getSpecializationKind())}};
     Ent["template"] = std::move(Template);
     const ASTRecordLayout *L = LayoutOk ? &C.getASTRecordLayout(RD) : nullptr;
@@ -892,6 +926,236 @@ private:
     Ent["static_fields"] = std::move(Statics);
     Ent["member_templates"] = std::move(MemberTemplates);
     Ent["using_members"] = std::move(Usings);
+    Ent["inherited"] = Forceable ? inherited(CXX, Id) : json::Array{};
+    Ent["special_members"] = Forceable ? specialMembers(CXX, Id) : json::Value(nullptr);
+  }
+
+  // Each special member slot after every implicit member is declared: who
+  // declared it, whether it is deleted (every declaration in the slot is)
+  // and the declarations. No declaration means the class has none.
+  json::Value specialMembers(const CXXRecordDecl *CXX, int64_t Id) {
+    static const char *const Slots[] = {"default_constructor", "copy_constructor", "move_constructor",
+                                        "copy_assignment",     "move_assignment",  "destructor"};
+    json::Object Out;
+    for (const char *Slot : Slots) {
+      json::Array Ids;
+      bool Any = false;
+      bool User = false;
+      bool Deleted = true;
+      for (const Decl *D : CXX->decls()) {
+        const auto *M = dyn_cast<CXXMethodDecl>(D);
+        const char *Kind = M ? specialMember(M) : nullptr;
+        if (!Kind || llvm::StringRef(Kind) != Slot)
+          continue;
+        Any = true;
+        User = User || !M->isImplicit();
+        Deleted = Deleted && M->isDeleted();
+        Ids.push_back(need(M, "member", Id, false, true));
+      }
+      Out[Slot] = json::Object{{"declared", !Any ? "not_declared" : User ? "user" : "implicit"},
+                               {"deleted", answer(Any && Deleted)},
+                               {"decls", std::move(Ids)}};
+    }
+    return Out;
+  }
+
+  // Lower is more open; `none` is a private member of a base.
+  static int openness(AccessSpecifier A) {
+    switch (A) {
+    case AS_public:
+      return 0;
+    case AS_protected:
+      return 1;
+    case AS_private:
+      return 2;
+    case AS_none:
+      break;
+    }
+    return 3;
+  }
+
+  // How a member of `Owner` with access `Member` is reached from `Derived`:
+  // the most open access over every base path, as Clang merges it, and
+  // whether some path is a single derivation step.
+  struct Reach {
+    AccessSpecifier access = AS_none;
+    bool direct = false;
+  };
+  static Reach reach(const CXXRecordDecl *Derived, const CXXRecordDecl *Owner, AccessSpecifier Member) {
+    Reach Out;
+    CXXBasePaths Paths(/*FindAmbiguities=*/true, /*RecordPaths=*/true, /*DetectVirtual=*/false);
+    if (!Derived->isDerivedFrom(Owner, Paths))
+      return Out;
+    bool First = true;
+    for (const CXXBasePath &P : Paths) {
+      AccessSpecifier A = CXXRecordDecl::MergeAccess(P.Access, Member);
+      if (First || openness(A) < openness(Out.access))
+        Out.access = A;
+      Out.direct = Out.direct || P.size() == 1;
+      First = false;
+    }
+    return Out;
+  }
+
+  // A reference to a member: rows hold functions, types and templates;
+  // fields, static fields and enumerators are positions in their holder's
+  // row, which is made full so the position exists.
+  json::Object memberRef(const NamedDecl *M, int64_t Owner, int64_t From) {
+    if (const auto *F = dyn_cast<FieldDecl>(M))
+      return json::Object{{"kind", "field"}, {"index", num(F->getFieldIndex())}};
+    if (const auto *V = dyn_cast<VarDecl>(M)) {
+      int64_t Index = 0;
+      for (const Decl *D : V->getDeclContext()->decls()) {
+        if (D == V)
+          break;
+        Index += isa<VarDecl>(D) ? 1 : 0;
+      }
+      return json::Object{{"kind", "static_field"}, {"index", Index}};
+    }
+    if (const auto *E = dyn_cast<EnumConstantDecl>(M)) {
+      const auto *En = cast<EnumDecl>(E->getDeclContext());
+      int64_t Index = 0;
+      for (const EnumConstantDecl *X : En->enumerators()) {
+        if (X == E)
+          break;
+        ++Index;
+      }
+      return json::Object{{"kind", "enumerator"}, {"enum", need(En, "inherited_member", Owner, false, true)}, {"index", Index}};
+    }
+    return json::Object{{"kind", "decl"}, {"decl", need(M, "inherited_member", From, false, true)}};
+  }
+
+  static const CXXRecordDecl *ownerOf(const NamedDecl *M) {
+    for (const DeclContext *DC = M->getDeclContext(); DC; DC = DC->getParent())
+      if (const auto *RD = dyn_cast<CXXRecordDecl>(DC))
+        return RD->getDefinition() ? RD->getDefinition() : RD;
+    return nullptr;
+  }
+
+  // The members a class has through its bases, as qualified lookup into it
+  // sees them. Each is referenced, never copied: the member, the class that
+  // declares it, the access it has through this class, how it is reached
+  // and whether lookup finds it (visible), finds something else first
+  // (hidden) or finds it among candidates from different subobjects
+  // (ambiguous).
+  json::Array inherited(CXXRecordDecl *CXX, int64_t Id) {
+    // Every base class once, depth first in base order.
+    std::vector<const CXXRecordDecl *> Classes;
+    std::set<const Decl *> Seen;
+    auto Visit = [&](const CXXRecordDecl *R, auto &Self) -> void {
+      for (const CXXBaseSpecifier &B : R->bases())
+        if (const CXXRecordDecl *BR = B.getType()->getAsCXXRecordDecl())
+          if (const CXXRecordDecl *Def = BR->getDefinition(); Def && Seen.insert(Def->getCanonicalDecl()).second) {
+            Classes.push_back(Def);
+            Self(Def, Self);
+          }
+    };
+    Visit(CXX, Visit);
+    // What lookup can find: this class's own using-declarations of base
+    // members, then every named member of every base.
+    struct Candidate {
+      const NamedDecl *found;
+      const CXXRecordDecl *in;
+    };
+    std::vector<Candidate> Cands;
+    auto Add = [&](const NamedDecl *ND, const CXXRecordDecl *In) {
+      if (ND->getDeclName().isEmpty() || isa<CXXConstructorDecl>(ND) || isa<CXXDestructorDecl>(ND) ||
+          isa<UsingDecl>(ND) || isa<UsingDirectiveDecl>(ND) || isa<ConstructorUsingShadowDecl>(ND) ||
+          isa<ClassTemplateSpecializationDecl>(ND))
+        return;
+      if (const auto *RD = dyn_cast<CXXRecordDecl>(ND); RD && RD->isInjectedClassName())
+        return;
+      Cands.push_back({ND, In});
+      // An unscoped enum's enumerators are members of the class too.
+      if (const auto *En = dyn_cast<EnumDecl>(ND); En && !En->isScoped())
+        for (const EnumConstantDecl *E : En->enumerators())
+          Cands.push_back({E, In});
+    };
+    for (const Decl *D : CXX->decls())
+      if (const auto *Sh = dyn_cast<UsingShadowDecl>(D))
+        Add(Sh, CXX);
+    for (const CXXRecordDecl *R : Classes)
+      for (const Decl *D : R->decls())
+        if (const auto *ND = dyn_cast<NamedDecl>(D))
+          Add(ND, R);
+    struct Look {
+      bool ambiguous = false;
+      std::set<const NamedDecl *> found;
+    };
+    // Keyed by name for lookup only; never iterated.
+    std::map<const void *, Look> Looks;
+    auto Lookup = [&](DeclarationName N) -> const Look & {
+      auto [It, New] = Looks.try_emplace(N.getAsOpaquePtr());
+      if (New) {
+        LookupResult LR(Sm, N, Loc, Sema::LookupMemberName);
+        LR.suppressDiagnostics();
+        Sm.LookupQualifiedName(LR, CXX);
+        It->second.ambiguous = LR.isAmbiguous();
+        for (const NamedDecl *F : LR)
+          It->second.found.insert(F);
+      }
+      return It->second;
+    };
+    json::Array Out;
+    auto Emit = [&](const NamedDecl *M, const CXXRecordDecl *Owner, AccessSpecifier A, const char *Path,
+                    json::Value UsingIn, const char *State) {
+      int64_t OwnerId = need(Owner, "inherited_from", Id, false, true);
+      Out.push_back(json::Object{{"name", M->getNameAsString()},
+                                 {"member", memberRef(M, OwnerId, Id)},
+                                 {"declaring_class", OwnerId},
+                                 {"access", accessName(A)},
+                                 {"path", Path},
+                                 {"using_in", std::move(UsingIn)},
+                                 {"state", State}});
+    };
+    for (const Candidate &Cand : Cands) {
+      const Look &L = Lookup(Cand.found->getDeclName());
+      const char *State = !L.found.count(Cand.found) ? "hidden" : L.ambiguous ? "ambiguous" : "visible";
+      if (const auto *Sh = dyn_cast<UsingShadowDecl>(Cand.found)) {
+        const NamedDecl *M = Sh->getTargetDecl();
+        const CXXRecordDecl *Owner = ownerOf(M);
+        if (!Owner)
+          continue;
+        AccessSpecifier A = Cand.in == CXX ? Sh->getAccess() : reach(CXX, Cand.in, Sh->getAccess()).access;
+        json::Value UsingIn = Cand.in == CXX ? json::Value(Id) : json::Value(need(Cand.in, "inherited_from", Id, false, true));
+        Emit(M, Owner, A, "using_declaration", std::move(UsingIn), State);
+        continue;
+      }
+      Reach Rc = reach(CXX, Cand.in, Cand.found->getAccess());
+      Emit(Cand.found, Cand.in, Rc.access, Rc.direct ? "direct_base" : "indirect_base", nullptr, State);
+    }
+    // Inheriting constructors. Clang keeps a shadow for each constructor
+    // the using-declaration brings in and drops the ones a constructor of
+    // this class hides. A copy or move constructor of the base is never a
+    // candidate when constructing this class from one argument
+    // ([over.match.funcs]), so with one parameter it is hidden too. The
+    // using-declaration's own access does not apply: each keeps its own.
+    for (const Decl *D : CXX->decls()) {
+      const auto *U = dyn_cast<UsingDecl>(D);
+      if (!U || U->getDeclName().getNameKind() != DeclarationName::CXXConstructorName)
+        continue;
+      const CXXRecordDecl *Base = qualifierClass(U);
+      if (!Base || !Base->getDefinition())
+        continue;
+      Base = Base->getDefinition();
+      std::vector<const CXXConstructorDecl *> Ctors;
+      for (const CXXConstructorDecl *X : Base->ctors())
+        Ctors.push_back(X);
+      for (const UsingShadowDecl *Sh : U->shadows())
+        if (const auto *T = dyn_cast<CXXConstructorDecl>(Sh->getTargetDecl());
+            T && std::find(Ctors.begin(), Ctors.end(), T) == Ctors.end())
+          Ctors.push_back(T);
+      for (const CXXConstructorDecl *Ctor : Ctors) {
+        bool Shadowed = std::any_of(U->shadow_begin(), U->shadow_end(),
+                                    [&](const UsingShadowDecl *Sh) { return Sh->getTargetDecl() == Ctor; });
+        bool Excluded = Ctor->isCopyOrMoveConstructor() && Ctor->getNumParams() == 1;
+        const CXXRecordDecl *Owner = ownerOf(Ctor);
+        if (!Owner)
+          continue;
+        Emit(Ctor, Owner, Ctor->getAccess(), "using_declaration", Id, Shadowed && !Excluded ? "visible" : "hidden");
+      }
+    }
+    return Out;
   }
 
   void emitOne(int64_t Id) {

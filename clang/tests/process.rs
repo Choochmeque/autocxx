@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use autocxx_clang::model::{Answer, Dependencies, ParseStatus, Shape};
-use autocxx_clang::{Clang, DependencyMode, Error, Executable, ExecutableSource, Refusal, Request};
+use autocxx_clang::{
+    Clang, DependencyMode, Error, Executable, ExecutableSource, Refusal, Request, TranslationUnit,
+};
 use libtest_mimic::{Arguments, Failed, Trial};
 use serde_json::{json, Value};
 
@@ -60,6 +62,9 @@ fn main() {
         Trial::test("dangling_file_id", dangling_file_id),
         Trial::test("parent_cycle", parent_cycle),
         Trial::test("grandchild_ends_in_time", grandchild_ends_in_time),
+        Trial::test("inherited_references", inherited_references),
+        Trial::test("saved_response", saved_response),
+        Trial::test("slots_and_defaults_checked", slots_and_defaults_checked),
         Trial::test("type_built_from_later_row", type_built_from_later_row),
         Trial::test("overload_set_disagrees", overload_set_disagrees),
         Trial::test(
@@ -487,6 +492,65 @@ fn parent_cycle() -> TestResult {
     invalid_graph(&r, "cycle")
 }
 
+/// The record `A` of the brief inheriting `member` from `class`.
+fn with_inherited(member: &Value, class: u64, using_in: Option<u64>) -> Result<Value, Failed> {
+    let mut r = recorded("brief.json")?;
+    *at(&mut r, "/decls/0/entity/inherited")? = json!([{
+        "name": "x",
+        "member": member,
+        "declaring_class": class,
+        "access": "public",
+        "path": "direct_base",
+        "using_in": using_in,
+        "state": "visible",
+    }]);
+    Ok(r)
+}
+
+fn inherited_references() -> TestResult {
+    // Decl 0 is the full record A with methods and no fields; decl 1 an alias.
+    let fine = with_inherited(&json!({"kind": "decl", "decl": 2}), 0, Some(0))?;
+    let unit = answer(&fine, 0, &request())??;
+    check(
+        unit.dump()
+            .contains("  inherited x #2 of #0 public direct_base in #0 visible"),
+        unit.dump(),
+    )?;
+    invalid_graph(
+        &with_inherited(&json!({"kind": "field", "index": 0}), 0, None)?,
+        "position its holder does not have",
+    )?;
+    invalid_graph(
+        &with_inherited(&json!({"kind": "static_field", "index": 0}), 0, None)?,
+        "position its holder does not have",
+    )?;
+    invalid_graph(
+        &with_inherited(
+            &json!({"kind": "enumerator", "enum": 0, "index": 0}),
+            0,
+            None,
+        )?,
+        "position its holder does not have",
+    )?;
+    invalid_graph(
+        &with_inherited(&json!({"kind": "decl", "decl": 2}), 1, None)?,
+        "not a full record",
+    )?;
+    invalid_graph(
+        &with_inherited(&json!({"kind": "decl", "decl": 2}), 0, Some(2))?,
+        "outside a full record",
+    )?;
+    invalid_graph(
+        &with_inherited(&json!({"kind": "decl", "decl": 999}), 0, None)?,
+        "decl id 999",
+    )?;
+    malformed(&with_inherited(
+        &json!({"kind": "base", "decl": 2}),
+        0,
+        None,
+    )?)
+}
+
 fn type_built_from_later_row() -> TestResult {
     let mut r = recorded("brief.json")?;
     let types = at(&mut r, "/types")?
@@ -592,6 +656,60 @@ fn refused_request() -> TestResult {
         }
     }
     Ok(())
+}
+
+/// A special member slot names a method of its record, and a count of
+/// trailing defaults fits its list.
+fn slots_and_defaults_checked() -> TestResult {
+    let mut r = recorded("brief.json")?;
+    // Decl 1 of the brief is an alias, no method of A.
+    *at(
+        &mut r,
+        "/decls/0/entity/special_members/copy_constructor/decls",
+    )? = json!([1]);
+    invalid_graph(&r, "not its method")?;
+    let mut r = recorded("brief.json")?;
+    *at(&mut r, "/types/0/shape")? = json!({
+        "kind": "named", "decl": 0, "args": [], "defaults": 1, "aliased": null
+    });
+    invalid_graph(&r, "1 trailing defaults in a list of 0 arguments")
+}
+
+/// A saved response reads as the live one, and keeps what a request's
+/// permissions would refuse.
+fn saved_response() -> TestResult {
+    let live = answer(&recorded("brief.json")?, 0, &request())??;
+    let bytes = |v: &Value| serde_json::to_vec(v).map_err(|e| Failed::from(e.to_string()));
+    let saved = TranslationUnit::from_response(&bytes(&recorded("brief.json")?)?)?;
+    check(saved.dump() == live.dump(), "saved and live graphs differ")?;
+    let mut partial = recorded("brief.json")?;
+    *at(&mut partial, "/status")? = json!("partial");
+    *at(&mut partial, "/errors")? = json!([{"code": "clang_errors", "message": "1 error(s)"}]);
+    let unit = TranslationUnit::from_response(&bytes(&partial)?)?;
+    check(unit.status() == ParseStatus::Partial, "partial status")?;
+    let refused = TranslationUnit::from_response(&bytes(&error_response("no_ast", &json!([]))?)?);
+    check(
+        matches!(
+            refused,
+            Err(Error::Refused {
+                refusal: Refusal::NoAst,
+                ..
+            })
+        ),
+        format!("{refused:?}"),
+    )?;
+    let mut newer = recorded("brief.json")?;
+    *at(&mut newer, "/protocol")? = json!(2);
+    let e = TranslationUnit::from_response(&bytes(&newer)?);
+    check(
+        matches!(e, Err(Error::ProtocolMismatch { found: 2, .. })),
+        format!("{e:?}"),
+    )?;
+    let e = TranslationUnit::from_response(b"not json");
+    check(
+        matches!(e, Err(Error::MalformedResponse { .. })),
+        format!("{e:?}"),
+    )
 }
 
 fn partial_needs_permission() -> TestResult {

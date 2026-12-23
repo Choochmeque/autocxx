@@ -12,6 +12,7 @@
 #define AUTOCXX_CLANG_COMPAT_H
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/DeclCXX.h"
 #include "clang/AST/Type.h"
 #include "llvm/Config/llvm-config.h"
 
@@ -45,6 +46,17 @@ inline bool unwrapNameSugar(const clang::Type *P, clang::QualType &Inner) {
   }
 #endif
   return false;
+}
+
+// The class a using-declaration's qualifier names. LLVM 22 made the
+// qualifier a value type.
+inline const clang::CXXRecordDecl *qualifierClass(const clang::UsingDecl *U) {
+#if LLVM_VERSION_MAJOR >= 22
+  return U->getQualifier().getAsRecordDecl();
+#else
+  const clang::NestedNameSpecifier *Q = U->getQualifier();
+  return Q ? Q->getAsRecordDecl() : nullptr;
+#endif
 }
 
 } // namespace acx

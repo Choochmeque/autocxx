@@ -462,7 +462,8 @@ pub enum Access {
     Public,
     Protected,
     Private,
-    /// Not a class member.
+    /// Not a class member, or a member reached through a base that names
+    /// it private: no access through the derived class.
     None,
 }
 
@@ -480,6 +481,10 @@ pub enum Reason {
     Base,
     Nested,
     UsingMember,
+    /// A member some class has through a base.
+    InheritedMember,
+    /// The class declaring a member some class has through a base.
+    InheritedFrom,
     Overridden,
     AliasTargetSelected,
     Instantiated,
@@ -660,6 +665,63 @@ pub struct UsingMember {
     pub target: DeclId,
 }
 
+/// How a class reaches a member it has through its bases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InheritancePath {
+    /// Declared in a direct base, or reachable through one.
+    DirectBase,
+    /// Only through a base of a base.
+    IndirectBase,
+    /// Named by a using-declaration, in this class or in a base, including
+    /// an inheriting constructor.
+    UsingDeclaration,
+}
+
+/// What qualified lookup into the class makes of an inherited member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InheritedState {
+    /// Lookup finds it.
+    Visible,
+    /// Lookup finds another declaration first, or, for a base's copy or
+    /// move constructor or one a constructor of this class matches, the
+    /// constructor is not inherited.
+    Hidden,
+    /// Lookup finds it among declarations from different subobjects.
+    Ambiguous,
+}
+
+/// A member, by reference to where the graph holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberRef {
+    /// A position in the declaring class's [`Record::fields`].
+    Field(usize),
+    /// A position in the declaring class's [`Record::static_fields`].
+    StaticField(usize),
+    /// A position in an enum's [`Enum::enumerators`].
+    Enumerator { decl: DeclId, index: usize },
+    /// A declaration with its own row: a function, a type, a template.
+    Decl(DeclId),
+}
+
+/// A member a class has through its bases, as Clang's qualified lookup
+/// into the class sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InheritedMember {
+    pub name: String,
+    pub member: MemberRef,
+    /// A full record row.
+    pub declaring_class: DeclId,
+    /// The access it has when named through this class.
+    pub access: Access,
+    pub path: InheritancePath,
+    /// The class whose using-declaration names it.
+    pub using_in: Option<DeclId>,
+    pub state: InheritedState,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpecializationKind {
@@ -675,6 +737,9 @@ pub enum SpecializationKind {
 pub struct Specialization {
     pub template: DeclId,
     pub args: Vec<TemplateArg>,
+    /// How many trailing arguments equal their parameter's default; see
+    /// [`NamedType::defaults`].
+    pub defaults: usize,
     pub kind: SpecializationKind,
 }
 
@@ -700,6 +765,45 @@ pub struct Record {
     pub static_fields: Vec<StaticField>,
     pub member_templates: Vec<String>,
     pub using_members: Vec<UsingMember>,
+    /// Every member it has through its bases, for a full record.
+    pub inherited: Vec<InheritedMember>,
+    /// Each special member slot, once every implicit member is declared:
+    /// given exactly when [`Self::implicit_members_declared`] is.
+    pub special_members: Option<Box<SpecialMembers>>,
+}
+
+/// Who declared the members of one special member slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotDeclared {
+    /// At least one is user-declared, defaulted or deleted ones included.
+    User,
+    /// Only implicit declarations.
+    Implicit,
+    /// None: the class has no such member.
+    NotDeclared,
+}
+
+/// One special member slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SpecialSlot {
+    pub declared: SlotDeclared,
+    /// Every declaration in the slot is deleted; no when there is none.
+    pub deleted: Answer,
+    /// The declarations, also listed in [`Record::methods`].
+    pub decls: Vec<DeclId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SpecialMembers {
+    pub default_constructor: SpecialSlot,
+    pub copy_constructor: SpecialSlot,
+    pub move_constructor: SpecialSlot,
+    pub copy_assignment: SpecialSlot,
+    pub move_assignment: SpecialSlot,
+    pub destructor: SpecialSlot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -842,6 +946,9 @@ pub struct Function {
     pub exception: ExceptionSpec,
     /// Arguments of a function template specialization.
     pub template_args: Option<Vec<TemplateArg>>,
+    /// How many trailing template arguments equal their parameter's
+    /// default; see [`NamedType::defaults`].
+    pub template_defaults: usize,
     pub method: Option<Method>,
 }
 
@@ -962,6 +1069,12 @@ pub struct NamedType {
     pub decl: DeclId,
     /// `None` for a name which is no specialization.
     pub args: Option<Vec<TemplateArg>>,
+    /// How many trailing arguments equal their parameter's default after
+    /// substitution, by Clang's own test: the shortest spelling leaves
+    /// them out. A written name counts only what was written; the
+    /// canonical type has every argument. Zero once the list reaches a
+    /// parameter pack.
+    pub defaults: usize,
     /// For an alias template's specialization: the type it stands for.
     pub aliased: Option<TypeId>,
 }
