@@ -13,8 +13,9 @@ use crate::{
         EnableAutodiscover, ForceWrapperGeneration, SetSuppressSystemHeaders,
     },
     code_checkers::{
-        make_checks, make_checks_without_building, make_error_finder, make_rust_code_finder,
-        make_string_absence_finder, make_string_finder, CppMatcher, NoSystemHeadersChecker,
+        make_checks, make_checks_without_building, make_cpp_exactly_one_of, make_error_finder,
+        make_rust_code_finder, make_string_absence_finder, make_string_finder, CppMatcher,
+        NoSystemHeadersChecker,
     },
 };
 use autocxx_integration_tests::{
@@ -75145,6 +75146,53 @@ fn test_function_pointer_buried_restrict_parts() {
     run_test_expect_fail("", hdr, quote! {}, &["rp::restrict_reference"], &[]);
 }
 
+/// A function pointer with a `restrict` below the top level of a parameter
+/// or of its return type binds, but gets no function value type, whose C++
+/// is written from the Rust signature, which has no `restrict`. Apple clang
+/// drops such a `restrict` from the canonical type it reports, and then the
+/// function value type is made: the generated C++ casts to the pointer type
+/// with the `restrict` or makes a `from_function_pointer`, never both.
+#[test]
+fn test_function_pointer_buried_restrict_gets_no_function_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rp {
+        inline int32_t restrict_param(void (*cb)(int32_t *__restrict *)) {
+            int32_t value = 1;
+            int32_t *pointer = &value;
+            cb(&pointer);
+            return value;
+        }
+        using RestrictReturning = int32_t *__restrict *(*)();
+        inline int32_t restrict_return(RestrictReturning cb) { return **cb(); }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::rp::restrict_param(|p| unsafe { **p = 7 }), 7);
+        static mut VALUE: i32 = 9;
+        static mut POINTER: *mut i32 = ::core::ptr::null_mut();
+        unsafe extern "C" fn give() -> *mut *mut i32 {
+            unsafe {
+                POINTER = ::core::ptr::addr_of_mut!(VALUE);
+                ::core::ptr::addr_of_mut!(POINTER)
+            }
+        }
+        assert_eq!(unsafe { ffi::rp::restrict_return_fn(Some(give)) }, 9);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["rp::restrict_param", "rp::restrict_return"], &[], None),
+        None,
+        Some(make_cpp_exactly_one_of(
+            "int *__restrict *(*)()",
+            "from_function_pointer",
+        )),
+        None,
+    );
+}
+
 /// A function pointer parameter's pointer with a nullability mark binds, as
 /// a Rust function and as a closure. A function pointer or `std::function`
 /// whose parameter points to an atomic type or into another address space,
@@ -75295,6 +75343,74 @@ fn test_function_pointer_complex_and_vector_pointee() {
         &[],
         "InvalidArrayPointee",
     );
+}
+
+/// A `std::function` over a function type with a `restrict` below the top
+/// level of a parameter is refused, naming the part: C++ written from the
+/// Rust signature, which has no `restrict`, does not convert to or from it
+/// under g++. Apple clang drops such a `restrict` in a template argument,
+/// making each the `std::function` without it, which binds. Which of the
+/// two happened leaves nothing else in the output, so the expectation
+/// follows the platform whose libclang is Apple's.
+#[test]
+fn test_std_functions_differing_in_a_buried_restrict() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace sr {
+        inline int32_t take_a(std::function<void(int32_t *__restrict **)> f) {
+            int32_t value = 0;
+            int32_t *pointer = &value;
+            int32_t *__restrict *outer = &pointer;
+            f(&outer);
+            return value;
+        }
+        inline int32_t take_one(std::function<void(int32_t *__restrict *)> f) {
+            int32_t value = 0;
+            int32_t *pointer = &value;
+            f(&pointer);
+            return value + 20;
+        }
+        inline int32_t take_b(std::function<void(int32_t **__restrict *)> f) {
+            int32_t value = 0;
+            int32_t *pointer = &value;
+            int32_t **outer = &pointer;
+            f(&outer);
+            return value + 10;
+        }
+        }
+    "};
+    if cfg!(target_vendor = "apple") {
+        let rs = quote! {
+            assert_eq!(ffi::sr::take_a(|p| unsafe { ***p = 4 }), 4);
+            assert_eq!(ffi::sr::take_b(|p| unsafe { ***p = 5 }), 15);
+            assert_eq!(ffi::sr::take_one(|p| unsafe { **p = 6 }), 26);
+        };
+        run_test(
+            "",
+            hdr,
+            rs,
+            &["sr::take_a", "sr::take_b", "sr::take_one"],
+            &[],
+        );
+    } else {
+        for (function, part) in [
+            ("sr::take_a", "int *__restrict"),
+            ("sr::take_b", "int **__restrict"),
+            ("sr::take_one", "int *__restrict"),
+        ] {
+            let expected =
+                format!("parameter 1 has `{part}`, which the Rust signature has no way to carry");
+            run_test_expect_fail_with_errors_ex(
+                "",
+                hdr,
+                quote! {},
+                directives_from_lists(&[function], &[], None),
+                None,
+                &[&expected],
+            );
+        }
+    }
 }
 
 /// An alias in a callback's signature, through a chain of them, is what it

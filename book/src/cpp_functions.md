@@ -655,8 +655,9 @@ The generated code carries a note where a conversion operator is not bound:
 
 * under the name its binding would have had, for one autocxx cannot bind - one
   returning an rvalue reference, one declared `volatile` or `&&`, or one
-  converting to a type autocxx cannot represent, such as `long double` or a
-  pointer to function - saying why;
+  converting to a type autocxx cannot represent, such as `long double`, a
+  pointer to function or a type with a `__restrict` below its top level -
+  saying why;
 * under `conversion_operator`, for a deleted one;
 * on a class deriving from the class which declares it, under the name it has
   on that class. A derived class does not get its bases' conversion operators

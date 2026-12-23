@@ -2072,3 +2072,50 @@ fn test_conversion_operators_rust_cannot_name_are_refused() {
         None,
     );
 }
+
+/// A conversion operator to a type with a `restrict` beneath its top level
+/// is refused, naming the part: the wrapper returns the Rust type, which
+/// has no `restrict`, and g++ converts to it from no type with one. On
+/// macOS the headers are read by Apple clang, which drops the `restrict`
+/// from the canonical target, and the operator binds and is called; only
+/// the note tells the two apart, so the expectation follows the platform.
+#[test]
+fn test_conversion_operator_to_a_buried_restrict() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Holder {
+        public:
+            Holder() : p(nullptr) {}
+            operator int32_t *__restrict *() { return &p; }
+            int32_t kept() const { return 1; }
+        private:
+            int32_t *p;
+        };
+    "};
+    let (rs, checker) = if cfg!(target_vendor = "apple") {
+        let rs = quote! {
+            let mut h = ffi::Holder::new().within_unique_ptr();
+            let p = h.pin_mut().to_int32_t();
+            assert!(!p.is_null());
+            assert!(unsafe { (*p).is_null() });
+        };
+        (rs, None)
+    } else {
+        let rs = quote! {
+            assert_eq!(ffi::Holder::new().within_unique_ptr().kept(), 1);
+        };
+        let note = "it has `int *__restrict`, which the Rust signature has no way to carry";
+        (rs, Some(make_string_finder(vec![note.to_string()])))
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("Holder")
+        },
+        None,
+        checker,
+        None,
+    );
+}

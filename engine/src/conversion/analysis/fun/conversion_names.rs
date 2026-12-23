@@ -30,7 +30,9 @@ use crate::conversion::cpp_type::{
     clang_qualifiers, CppType, ExceptionSpec, FunctionType, GeneratedStyle, NamedType, Style,
     TemplateArg, Unestablished, Unwritable,
 };
-use crate::conversion::parse::{uncarried_part, CppRefQualifier, UNCARRIED_REASON};
+use crate::conversion::parse::{
+    buried_restrict_part, uncarried_part, CppRefQualifier, UNCARRIED_REASON,
+};
 use crate::conversion::{generated_names, ConversionTarget};
 
 use autocxx_parser::{cpp_tokens, CppToken as Token, Literals};
@@ -350,7 +352,7 @@ pub enum NotAfterOperator {
     Unread,
     Unwritable(Unwritable),
     /// It has this part, which the conversion function's Rust return type
-    /// cannot carry: see [`uncarried_part`].
+    /// cannot carry: see [`uncarried_part`] and [`buried_restrict_part`].
     Uncarried(String),
 }
 
@@ -380,7 +382,7 @@ pub fn operator_spelling(ty: Option<&CppType>) -> Result<String, NotAfterOperato
     let spelled = ty
         .try_render(GeneratedStyle::GLOBAL_CLANG)
         .map_err(NotAfterOperator::Unwritable)?;
-    if let Some(part) = uncarried_part(ty) {
+    if let Some(part) = uncarried_part(ty).or_else(|| buried_restrict_part(ty)) {
         return Err(NotAfterOperator::Uncarried(part.render(Style::CLANG)));
     }
     Ok(spelled)
@@ -765,30 +767,14 @@ mod tests {
                 Some("unsigned int * const"),
                 Some("unsigned int *const"),
             ),
-            (
-                "int *__restrict *",
-                Some("int * __restrict *"),
-                Some("int *__restrict *"),
-            ),
-            (
-                "int **__restrict *",
-                Some("int * * __restrict *"),
-                Some("int **__restrict *"),
-            ),
-            (
-                "int *__restrict &",
-                Some("int * __restrict &"),
-                Some("int *__restrict &"),
-            ),
-            (
-                "int *__restrict &&",
-                Some("int * __restrict &&"),
-                Some("int *__restrict &&"),
-            ),
+            ("int *__restrict *", Some("int * __restrict *"), None),
+            ("int **__restrict *", Some("int * * __restrict *"), None),
+            ("int *__restrict &", Some("int * __restrict &"), None),
+            ("int *__restrict &&", Some("int * __restrict &&"), None),
             (
                 "int *const volatile __restrict *",
                 Some("int * const volatile __restrict *"),
-                Some("int *const volatile __restrict *"),
+                None,
             ),
             (
                 "int *const __restrict",
@@ -801,6 +787,11 @@ mod tests {
                 Some("int *volatile __restrict"),
             ),
             ("int S::*__restrict", Some("int ::S:: * __restrict"), None),
+            (
+                "const __restrict IP *",
+                Some("const __restrict ::IP *"),
+                None,
+            ),
             (
                 "W<int *__restrict *>",
                 Some("::W<int * __restrict *>"),
@@ -953,6 +944,14 @@ mod tests {
             ))
         );
         assert_eq!(reason("int *__restrict"), None);
+        assert_eq!(
+            reason("int *__restrict *"),
+            Some(NotAfterOperator::Uncarried("int *__restrict".to_string()))
+        );
+        assert_eq!(
+            reason("int *__restrict &"),
+            Some(NotAfterOperator::Uncarried("int *__restrict".to_string()))
+        );
         for text in [
             "int (*)(int)",
             "int (&)[3]",

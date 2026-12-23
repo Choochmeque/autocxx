@@ -8682,13 +8682,15 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The function value type of a function pointer's signature, which
     /// gets `from_function_pointer` to make one of a pointer: `None` where
-    /// the signature is beyond what a function value can be called with.
+    /// the signature is beyond what a function value can be called with,
+    /// or a part has a `__restrict` beneath its top level, which the C++ of
+    /// the function value, written from the Rust signature, does not.
     fn function_pointer_adapter(
         &mut self,
         signature: &FunctionSignature,
         ns: &Namespace,
     ) -> Option<QualifiedName> {
-        if !signature.is_function_pointer() {
+        if !signature.is_function_pointer() || signature.has_buried_restrict() {
             return None;
         }
         let SignatureShape::Supported { params, .. } = &signature.shape else {

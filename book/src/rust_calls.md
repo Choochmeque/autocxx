@@ -588,7 +588,15 @@ scalars, an enum or a raw pointer; returning a raw pointer makes the call
 `unsafe`, as passing C++ one does. A `typedef` or `using` alias in the
 signature, through any chain of them, is the type it names. A top-level
 `const` on the `std::function` parameter itself, taken by value, changes
-nothing.
+nothing. A signature with a `__restrict` below the top level of a parameter
+or of the return type, such as `void(int32_t *__restrict *)`, is refused
+with a note naming that part. The C++ autocxx writes from the Rust signature
+has no `__restrict`. g++ never converts away such a `__restrict` and adds
+one only on the level just beneath the top, while arguments and results
+cross between the two types in both directions. Apple
+clang drops such a `__restrict` where it reads the headers, so there the
+signature binds as the one without it. A `__restrict` at the top level of a
+parameter is no part of the function type and binds.
 
 C++ owns the closure once it has it. It may copy the `std::function`, call
 the copies from several threads at once and destroy the last copy on any
@@ -969,8 +977,10 @@ each spells its types (a pointer to `int32_t(int32_t)` shares the type of a
 function taking a `std::function` through that function's `_fn` entry point.
 It is `unsafe` because the caller vouches that `f` may be called with any
 arguments of those types, from any thread, for as long as the function value
-or a copy of it lives. A signature with a non-`const` reference argument has
-no function value type, and so no `from_function_pointer`. Name the type with
+or a copy of it lives. A signature with a non-`const` reference argument, or
+with a `__restrict` below the top level of a parameter or of the return
+type, has no function value type, and so no `from_function_pointer`; the
+pointer itself still binds. Name the type with
 `concrete!` to reach it by a name of your own, from a header which includes
 `<functional>`:
 
