@@ -18,6 +18,7 @@
 //! scope: where that scope, or a second anonymous namespace hoisted into it,
 //! declares the same name, and where it names an item dropped for that reason.
 
+use crate::conversion::{CppName, ScopeKind};
 use indexmap::IndexMap as HashMap;
 use indexmap::IndexSet as HashSet;
 use syn::{
@@ -462,8 +463,7 @@ impl Hiding<'_> {
                 segment.to_string()
             });
         }
-        segments.push(name.to_string());
-        segments.join("::")
+        CppName::in_scopes(ScopeKind::Namespace, segments, name).written()
     }
 
     fn leave_out(&mut self, ns: &Namespace, name: &str, why: ConvertErrorFromCpp) {

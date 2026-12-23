@@ -19,6 +19,7 @@ use syn::{
     token::{Comma, Unsafe},
 };
 
+use crate::conversion::{CppName, ScopeKind};
 use crate::types::{make_ident, Namespace, QualifiedName};
 use crate::{
     minisyn::{
@@ -30,7 +31,6 @@ use crate::{
 use autocxx_parser::{ExternCppType, IncludeCppConfig, RustFun, RustPath, UnsafePolicy};
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
-use itertools::Itertools;
 use quote::ToTokens;
 
 pub use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
@@ -2315,9 +2315,8 @@ impl ApiName {
             .map(|cpp_name| {
                 self.name
                     .get_namespace()
-                    .iter()
-                    .chain(std::iter::once(cpp_name.for_original_name_map()))
-                    .join("::")
+                    .name_of(cpp_name.for_original_name_map())
+                    .written()
             })
     }
 
@@ -2330,9 +2329,8 @@ impl ApiName {
             .map(|cpp_name| {
                 self.name
                     .get_namespace()
-                    .iter()
-                    .chain(std::iter::once(cpp_name.for_validation()))
-                    .join("::")
+                    .name_of(cpp_name.for_validation())
+                    .written()
             })
     }
 
@@ -2388,6 +2386,14 @@ impl<'a> NestedCppNames<'a> {
         name: &QualifiedName,
     ) -> impl Iterator<Item = String> + 's {
         std::iter::once(name.to_cpp_name()).chain(self.spellings.get(name).cloned())
+    }
+
+    /// `member` of the class one of [`Self::spellings`] writes as `spelling`,
+    /// as a directive writes it.
+    pub(crate) fn member_spelling(spelling: &str, member: &str) -> String {
+        CppName::from_text(spelling, ScopeKind::Class)
+            .member(member)
+            .written()
     }
 
     /// Whether one of the user's allowlist directives names this type, by

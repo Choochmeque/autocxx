@@ -17,7 +17,7 @@ use syn::{parse_quote, PathSegment, TypePath};
 use thiserror::Error;
 
 use crate::conversion::std_kinds::StdKind;
-use crate::conversion::CppName;
+use crate::conversion::{CppName, ScopeKind};
 use crate::known_types::known_types;
 
 pub fn make_ident<S: AsRef<str>>(id: S) -> Ident {
@@ -78,7 +78,13 @@ impl Namespace {
     }
 
     pub(crate) fn to_cpp_path(&self) -> String {
-        self.0.join("::")
+        CppName::written_path(self.iter())
+    }
+
+    /// `rest`, a name written as C++ text, inside this namespace as bindgen
+    /// names it.
+    pub(crate) fn name_of(&self, rest: &str) -> CppName {
+        CppName::in_namespace(&self.to_cpp_path(), rest)
     }
 
     /// Whether `self` is `outer` or inside it.
@@ -320,12 +326,17 @@ impl QualifiedName {
         let special_cpp_name = known_types().special_cpp_name(self);
         match special_cpp_name {
             Some(name) => name,
-            None => self
-                .0
-                .iter()
-                .chain(std::iter::once(self.1.as_str()))
-                .join("::"),
+            None => self.as_cpp_name().written(),
         }
+    }
+
+    /// This name as a [`CppName`] whose [`CppName::written`] is
+    /// [`Self::to_cpp_name`].
+    pub(crate) fn as_cpp_name(&self) -> CppName {
+        known_types().special_cpp_name(self).map_or_else(
+            || CppName::in_scopes(ScopeKind::Namespace, self.0.iter(), &self.1),
+            |name| CppName::from_text(&name, ScopeKind::Namespace),
+        )
     }
 
     /// Generates a type path prefixed with `output::`
@@ -357,11 +368,7 @@ impl QualifiedName {
 
 impl Display for QualifiedName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for seg in &self.0 {
-            f.write_str(seg)?;
-            f.write_str("::")?;
-        }
-        f.write_str(&self.1)
+        f.write_str(&CppName::in_scopes(ScopeKind::Namespace, self.0.iter(), &self.1).written())
     }
 }
 

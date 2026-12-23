@@ -17,6 +17,7 @@
 //! which stem and why.
 
 use crate::conversion::refusal::cpp_name_doc;
+use crate::conversion::{CppName, ScopeKind};
 use indexmap::{map::IndexMap as HashMap, IndexSet};
 
 use crate::types::{make_ident, Namespace, QualifiedName};
@@ -73,11 +74,7 @@ impl Scope {
 }
 
 fn qualified(ns: &Namespace, item: &str) -> String {
-    if ns.is_empty() {
-        item.to_string()
-    } else {
-        format!("{}::{item}", ns.to_cpp_path())
-    }
+    CppName::in_scopes(ScopeKind::Namespace, ns.iter(), item).written()
 }
 
 /// Where a name comes from, in rising rank: a spelled name outranks the

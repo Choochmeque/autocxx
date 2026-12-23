@@ -41,7 +41,11 @@ use crate::vendored_bindgen::callbacks::{
     IntKind, ItemInfo, ItemKind, NamespaceTemplateKind, ParseCallbacks, SourceLocation, Token,
     TokenKind,
 };
-use crate::{conversion::CppEffectiveName, types::QualifiedName, RebuildDependencyRecorder};
+use crate::{
+    conversion::{CppEffectiveName, CppName},
+    types::QualifiedName,
+    RebuildDependencyRecorder,
+};
 use indexmap::IndexMap as HashMap;
 use indexmap::IndexSet as HashSet;
 use quote::quote;
@@ -1938,7 +1942,7 @@ impl ParseCallbackResults {
                 rust_path
                     .into_iter()
                     .fold(Namespace::new(), |ns, segment| ns.push(segment)),
-                cpp_path.join("::"),
+                CppName::written_path(cpp_path),
             );
         }
         spellings

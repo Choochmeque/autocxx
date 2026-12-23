@@ -1969,7 +1969,7 @@ impl<'a> FnAnalyzer<'a> {
             for member in members {
                 if self
                     .config
-                    .is_on_function_blocklist(&format!("{spelling}::{member}"))
+                    .is_on_function_blocklist(&NestedCppNames::member_spelling(&spelling, member))
                 {
                     blocked = true;
                 }
@@ -2049,7 +2049,7 @@ impl<'a> FnAnalyzer<'a> {
             .flat_map(|spelling| {
                 members
                     .iter()
-                    .map(move |member| format!("{spelling}::{member}"))
+                    .map(move |member| NestedCppNames::member_spelling(&spelling, member))
             });
         for spelling in spellings {
             let answer = self.config.borrow_source(&spelling);
@@ -6813,7 +6813,9 @@ impl<'a> FnAnalyzer<'a> {
                         designated = ThrowsDesignation::strongest(
                             designated,
                             self.config
-                                .throws_designation(&format!("{spelling}::{member}")),
+                                .throws_designation(&NestedCppNames::member_spelling(
+                                    &spelling, member,
+                                )),
                         );
                     }
                 }
@@ -6851,7 +6853,9 @@ impl<'a> FnAnalyzer<'a> {
                             designated = ThrowsDesignation::strongest(
                                 designated,
                                 self.config
-                                    .throws_designation(&format!("{spelling}::{member}")),
+                                    .throws_designation(&NestedCppNames::member_spelling(
+                                        spelling, member,
+                                    )),
                             );
                         }
                     }
@@ -6882,10 +6886,11 @@ impl<'a> FnAnalyzer<'a> {
             {
                 designated = ThrowsDesignation::strongest(
                     designated,
-                    self.config.throws_designation(&format!(
-                        "{spelling}::{}",
-                        method.to_string_for_cpp_generation()
-                    )),
+                    self.config
+                        .throws_designation(&NestedCppNames::member_spelling(
+                            &spelling,
+                            method.to_string_for_cpp_generation(),
+                        )),
                 );
             }
             designated
@@ -11879,9 +11884,8 @@ fn cpp_spellings_of_classes<P: AnalysisPhase>(apis: &ApiVec<P>) -> HashMap<&Qual
                     &name.name,
                     name.name
                         .get_namespace()
-                        .iter()
-                        .chain(std::iter::once(cpp_name.for_original_name_map()))
-                        .join("::"),
+                        .name_of(cpp_name.for_original_name_map())
+                        .written(),
                 )
             }),
             _ => None,
@@ -13226,10 +13230,9 @@ impl Api<FnPhase> {
             .chain(nested_cpp_names.spellings(&self.name_for_allowlist()))
             .collect();
         let ns = self.name().get_namespace();
-        // Assembled by hand rather than via QualifiedName because a
-        // C++ name need not be a legal Rust identifier (`operator==`).
-        // Such a name simply never matches a directive, which is fine.
-        let qualify = |name: &str| ns.iter().chain(std::iter::once(name)).join("::");
+        // Not via QualifiedName: a C++ name need not be a legal Rust
+        // identifier (`operator==`). Such a name never matches a directive.
+        let qualify = |name: &str| ns.name_of(name).written();
         match self {
             Self::Function {
                 fun,
@@ -13734,11 +13737,10 @@ fn unique_parameter_names(
 /// directive can be written with.
 fn directive_name_for(kind: &FnKind, diagnostic_name: &QualifiedName) -> String {
     match kind {
-        FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => format!(
-            "{}::{}",
-            impl_for.to_cpp_name(),
-            diagnostic_name.get_final_item()
-        ),
+        FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => impl_for
+            .as_cpp_name()
+            .member(diagnostic_name.get_final_item())
+            .written(),
         FnKind::Function => diagnostic_name.to_cpp_name(),
     }
 }

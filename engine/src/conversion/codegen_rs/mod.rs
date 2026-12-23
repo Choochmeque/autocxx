@@ -29,6 +29,7 @@ use crate::conversion::iterables::{
 use crate::conversion::name_index::Kind as NameKind;
 use crate::conversion::refusal::{stub_cpp_name_doc, stub_doc, Note};
 use crate::conversion::std_containers::{Mutator, Operand, Withheld};
+use crate::conversion::{CppName, ScopeKind};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
@@ -1032,6 +1033,9 @@ impl<'a> RsCodeGenerator<'a> {
             parse_quote! { &#key }
         };
         let container = lookup.container.cpp_name();
+        let container_find = container_member(container, "find");
+        let container_count = container_member(container, "count");
+        let container_equal_range = container_member(container, "equal_range");
         let doc = |doc: String| {
             if lookup.string {
                 format!("{doc}\n\n{}", map_string_key_doc())
@@ -1080,7 +1084,7 @@ impl<'a> RsCodeGenerator<'a> {
                 &plain,
                 doc(format!(
                     " Whether the container holds an element whose key is `key`: one \
-                     `{container}::find`."
+                     `{container_find}`."
                 )),
             );
         }
@@ -1092,7 +1096,7 @@ impl<'a> RsCodeGenerator<'a> {
                 parse_quote! { usize },
                 &plain,
                 doc(format!(
-                    " How many elements have the key `key`: one `{container}::count`, which \
+                    " How many elements have the key `key`: one `{container_count}`, which \
                      walks every one of them, clamped to `usize::MAX` as `len` is."
                 )),
             );
@@ -1175,7 +1179,7 @@ impl<'a> RsCodeGenerator<'a> {
                 doc(format!(
                     " Every element whose key is `key`, in the order C++ iterates them, as \
                      references to the elements this `{container}` holds: one \
-                     `{container}::equal_range`, then a step per element.\n\n Each \
+                     `{container_equal_range}`, then a step per element.\n\n Each \
                      reference borrows the container, not `key`, which may go at once. Rust \
                      can mutate or destroy the container only through `Pin<&mut Self>` or by \
                      dropping its owner, and the borrow excludes both while it lives; C++ \
@@ -1203,6 +1207,10 @@ impl<'a> RsCodeGenerator<'a> {
         let id = range.get_final_ident();
         let bridge_range = self.bridge_type_names.get(range);
         let container = mutation.container.cpp_name();
+        let container_insert = container_member(container, "insert");
+        let container_emplace = container_member(container, "emplace");
+        let container_erase = container_member(container, "erase");
+        let container_clear = container_member(container, "clear");
         let string = mutation
             .operand
             .as_ref()
@@ -1234,7 +1242,7 @@ impl<'a> RsCodeGenerator<'a> {
                     Some(parse_quote! { bool }),
                     format!(
                         " Inserts `value` if no element is equal to it, and answers whether it \
-                         did: one `{container}::insert`. An element already there stays as it \
+                         did: one `{container_insert}`. An element already there stays as it \
                          is."
                     ),
                 ),
@@ -1243,7 +1251,7 @@ impl<'a> RsCodeGenerator<'a> {
                     None,
                     format!(
                         " Inserts `value`, beside any element equal to it: one \
-                         `{container}::emplace`."
+                         `{container_emplace}`."
                     ),
                 ),
                 Mutator::Erase if multi => (
@@ -1251,7 +1259,7 @@ impl<'a> RsCodeGenerator<'a> {
                     Some(parse_quote! { usize }),
                     format!(
                         " Removes and destroys every element whose key is `key`, and answers \
-                         how many there were: one `{container}::erase`, clamped to \
+                         how many there were: one `{container_erase}`, clamped to \
                          `usize::MAX` as `len` is."
                     ),
                 ),
@@ -1260,23 +1268,24 @@ impl<'a> RsCodeGenerator<'a> {
                     Some(parse_quote! { bool }),
                     format!(
                         " Removes and destroys the element whose key is `key`, and answers \
-                         whether there was one: one `{container}::erase`."
+                         whether there was one: one `{container_erase}`."
                     ),
                 ),
                 Mutator::Clear => (
                     None,
                     None,
-                    format!(" Removes and destroys every element: one `{container}::clear`."),
+                    format!(" Removes and destroys every element: one `{container_clear}`."),
                 ),
                 Mutator::PushBack | Mutator::PushFront => {
                     let (end, emplace) = match mutator {
                         Mutator::PushBack => ("back", "emplace_back"),
                         _ => ("front", "emplace_front"),
                     };
+                    let emplace = container_member(container, emplace);
                     (
                         None,
                         None,
-                        format!(" Adds `value` at the {end}: one `{container}::{emplace}`."),
+                        format!(" Adds `value` at the {end}: one `{emplace}`."),
                     )
                 }
                 Mutator::PopBack | Mutator::PopFront => {
@@ -1284,12 +1293,13 @@ impl<'a> RsCodeGenerator<'a> {
                         Mutator::PopBack => ("back", "pop_back"),
                         _ => ("front", "pop_front"),
                     };
+                    let pop = container_member(container, pop);
                     (
                         Some(parse_quote! { ::core::primitive::bool }),
                         Some(parse_quote! { bool }),
                         format!(
                             " Removes and destroys the element at the {end}, and answers \
-                             whether there was one: one `{container}::{pop}` where `empty()` \
+                             whether there was one: one `{pop}` where `empty()` \
                              says there is an element. The element is not handed back."
                         ),
                     )
@@ -1530,8 +1540,8 @@ impl<'a> RsCodeGenerator<'a> {
         };
         let mut doc = format!(
             " Inserts an entry of `key` and `value`, beside any entry with that key: \
-             one `{}::emplace`, constructing both in the new entry.",
-            mutation.container.cpp_name()
+             one `{}`, constructing both in the new entry.",
+            container_member(mutation.container.cpp_name(), "emplace")
         );
         if moved {
             doc = self.moved_without_impls_doc(format!("{doc}\n\n{}", container_moved_doc()));
@@ -5002,9 +5012,12 @@ impl<'a> RsCodeGenerator<'a> {
         let cpp_enumerator =
             unescaped_keyword(enumerator).unwrap_or_else(|| enumerator.to_string());
         let doc = format!(
-            "The enumerator `{}::{cpp_enumerator}`, of `{}`, which a `using` written in the class \
+            "The enumerator `{}`, of `{}`, which a `using` written in the class \
              makes its member.",
-            self.original_name_map.cpp_name(class).written(),
+            self.original_name_map
+                .cpp_name(class)
+                .member(&cpp_enumerator)
+                .written(),
             self.original_name_map.cpp_name(&constant.target).written(),
         );
         let enumerator = make_ident(enumerator);
@@ -5287,7 +5300,7 @@ impl<'a> RsCodeGenerator<'a> {
         let mut for_extern_c_ts = if ns_components.is_empty() {
             TokenStream::new()
         } else {
-            let ns_string = ns_components.join("::");
+            let ns_string = CppName::written_path(&ns_components);
             quote! {
                 #[namespace = #ns_string]
             }
@@ -5928,23 +5941,33 @@ fn map_new_doc(container: MapContainer) -> String {
     )
 }
 
+/// `member` of the standard container `container`, as documentation names it.
+fn container_member(container: &str, member: &str) -> String {
+    CppName::from_text(container, ScopeKind::Namespace)
+        .member(member)
+        .written()
+}
+
 fn map_len_doc(container: MapContainer) -> String {
-    format!("The number of entries - `{}::size`.", container.cpp_name())
+    format!(
+        "The number of entries - `{}`.",
+        container_member(container.cpp_name(), "size")
+    )
 }
 
 fn map_is_empty_doc(container: MapContainer) -> String {
     format!(
-        "Whether the map has no entries - `{}::empty`.",
-        container.cpp_name()
+        "Whether the map has no entries - `{}`.",
+        container_member(container.cpp_name(), "empty")
     )
 }
 
 fn map_get_doc(container: MapContainer) -> String {
     format!(
-        "The value stored under `key`, found by one `{}::find`, or `None`.\n\n\
+        "The value stored under `key`, found by one `{}`, or `None`.\n\n\
          A reference into the map itself, not a copy: it lives as long as the \
          borrow of the map, during which C++ must not mutate or destroy the map.",
-        container.cpp_name()
+        container_member(container.cpp_name(), "find")
     )
 }
 
@@ -5959,9 +5982,9 @@ fn map_get_copied_doc(container: MapContainer, checked: bool) -> String {
          of which the enum holds."
     };
     format!(
-        "A copy of the enum value stored under `key`, found by one `{}::find`, \
+        "A copy of the enum value stored under `key`, found by one `{}`, \
          or `None`.\n\n{handover}",
-        container.cpp_name()
+        container_member(container.cpp_name(), "find")
     )
 }
 
@@ -6082,11 +6105,11 @@ fn map_string_value_doc() -> String {
 fn map_index_mut_doc(container: MapContainer) -> String {
     format!(
         "The value stored under `key`, for changing in place, or `None` if \
-         absent: nothing is inserted. One `{}::find`.\n\n\
+         absent: nothing is inserted. One `{}`.\n\n\
          Needs the map pinned: `map.pin_mut().index_mut(&k)`. Named like \
          `CxxVector::index_mut` because `Pin::get_mut` takes `get_mut`. While \
          the result lives C++ must not mutate or destroy the map.",
-        container.cpp_name()
+        container_member(container.cpp_name(), "find")
     )
 }
 

@@ -421,7 +421,7 @@ fn rust_namespace(written: &Namespace, spellings: &NamespaceSpellings) -> Namesp
     let cpp_path = written.to_cpp_path();
     spellings.written_as(&cpp_path).unwrap_or_else(|| {
         // Spelled with an item after it, which is not escaped.
-        bindgen_spelling(&format!("{cpp_path}::item")).map_or_else(
+        bindgen_spelling(&written.name_of("item").written()).map_or_else(
             || written.clone(),
             |spelling| {
                 QualifiedName::new_from_cpp_name(&spelling)

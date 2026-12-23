@@ -7,6 +7,7 @@
 // except according to those terms.
 
 use crate::conversion::refusal::{Note, Quiet};
+use crate::conversion::{CppName, ScopeKind};
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use std::rc::Rc;
@@ -1109,7 +1110,11 @@ impl<'a> ParseBindgen<'a> {
                 let name = directive.rsplit("::").next().unwrap_or_default();
                 let instead: Vec<String> = namespaces
                     .iter()
-                    .map(|namespace| format!("{namespace}::{name}"))
+                    .map(|namespace| {
+                        CppName::from_text(namespace, ScopeKind::Namespace)
+                            .member_of_namespace(name)
+                            .written()
+                    })
                     .collect();
                 ConvertErrorFromCpp::DidNotGenerateThroughUsingDirective(
                     directive,
@@ -1320,7 +1325,7 @@ pub(crate) fn bindgen_spelling(directive: &str) -> Option<String> {
             }
         })
         .collect();
-    let spelling = format!("{}::{item}", segments.join("::"));
+    let spelling = CppName::in_scopes(ScopeKind::Namespace, segments, item).written();
     (spelling != directive).then_some(spelling)
 }
 

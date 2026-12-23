@@ -656,7 +656,7 @@ fn size_helpers(namespace: &str) -> String {
         format!("namespace {namespace} {{"),
         "template <typename S> ::std::size_t clamp(S size, ::std::true_type) noexcept { return static_cast<::std::size_t>(size); }".to_string(),
         "template <typename S> ::std::size_t clamp(S size, ::std::false_type) noexcept { return size > static_cast<S>((::std::numeric_limits<::std::size_t>::max)()) ? (::std::numeric_limits<::std::size_t>::max)() : static_cast<::std::size_t>(size); }".to_string(),
-        format!("template <typename S> ::std::size_t to_size_t(S size) noexcept {{ return ::{namespace}::clamp(size, ::std::integral_constant<bool, sizeof(S) <= sizeof(::std::size_t)>()); }}"),
+        format!("template <typename S> ::std::size_t to_size_t(S size) noexcept {{ return {}(size, ::std::integral_constant<bool, sizeof(S) <= sizeof(::std::size_t)>()); }}", CppName::global(namespace).member_of_namespace("clamp").cpp()),
         "}".to_string(),
     ]
     .join("\n")
@@ -990,7 +990,13 @@ impl<'a> CppCodeGenerator<'a> {
             return Ok(());
         }
         let helpers_decl = generated_names::iterable_helpers(self.config);
-        let helpers = CppName::global(&helpers_decl).cpp();
+        let helpers_name = CppName::global(&helpers_decl);
+        let helpers_adl_begin = helpers_name.member_of_namespace("adl_begin").cpp();
+        let helpers_adl_end = helpers_name.member_of_namespace("adl_end").cpp();
+        let helpers_voider = helpers_name.member_of_namespace("voider").cpp();
+        let helpers_first = helpers_name.member_of_namespace("first").cpp();
+        let helpers_last = helpers_name.member_of_namespace("last").cpp();
+        let helpers_at_least_forward = helpers_name.member_of_namespace("at_least_forward").cpp();
         let mut lines = vec![
             format!("namespace {helpers_decl} {{"),
             "using ::std::begin;".to_string(),
@@ -998,12 +1004,12 @@ impl<'a> CppCodeGenerator<'a> {
             "template <typename R> auto adl_begin(const R& r) -> decltype(begin(r)) { return begin(r); }".to_string(),
             "template <typename R> auto adl_end(const R& r) -> decltype(end(r)) { return end(r); }".to_string(),
             "template <typename R> auto first(const R& r, int) -> decltype(r.begin()) { return r.begin(); }".to_string(),
-            format!("template <typename R> auto first(const R& r, long) -> decltype({helpers}::adl_begin(r)) {{ return {helpers}::adl_begin(r); }}"),
+            format!("template <typename R> auto first(const R& r, long) -> decltype({helpers_adl_begin}(r)) {{ return {helpers_adl_begin}(r); }}"),
             "template <typename R> auto last(const R& r, int) -> decltype(r.end()) { return r.end(); }".to_string(),
-            format!("template <typename R> auto last(const R& r, long) -> decltype({helpers}::adl_end(r)) {{ return {helpers}::adl_end(r); }}"),
+            format!("template <typename R> auto last(const R& r, long) -> decltype({helpers_adl_end}(r)) {{ return {helpers_adl_end}(r); }}"),
             "template <typename...> struct voider { typedef void type; };".to_string(),
             "template <typename It, typename = void> struct at_least_forward : ::std::true_type {};".to_string(),
-            format!("template <typename It> struct at_least_forward<It, typename {helpers}::voider<typename ::std::iterator_traits<It>::iterator_category>::type> : ::std::is_base_of<::std::forward_iterator_tag, typename ::std::iterator_traits<It>::iterator_category> {{}};"),
+            format!("template <typename It> struct at_least_forward<It, typename {helpers_voider}<typename ::std::iterator_traits<It>::iterator_category>::type> : ::std::is_base_of<::std::forward_iterator_tag, typename ::std::iterator_traits<It>::iterator_category> {{}};"),
             "}".to_string(),
         ];
         let mut functions = Vec::new();
@@ -1015,7 +1021,9 @@ impl<'a> CppCodeGenerator<'a> {
                 .original_name_map
                 .spell_type(&entry.item, Render::Cpp(NamePosition::Type))?;
             let cursor_decl = &entry.cursor;
-            let cursor = CppName::global(cursor_decl).cpp();
+            let cursor_name = CppName::global(cursor_decl);
+            let cursor = cursor_name.cpp();
+            let cursor_current = cursor_name.member("current").cpp();
             let (directive, resolved) = match &entry.origin {
                 IterableOrigin::Requested(request) => {
                     let directive = format!("autocxx: iterable!(\\\"{request}\\\")");
@@ -1034,7 +1042,7 @@ impl<'a> CppCodeGenerator<'a> {
                 ),
             };
             let cursor_definition = format!(
-                "struct {cursor_decl} {{ decltype({helpers}::first(::std::declval<const {range}&>(), 0)) current; decltype({helpers}::last(::std::declval<const {range}&>(), 0)) end; }};"
+                "struct {cursor_decl} {{ decltype({helpers_first}(::std::declval<const {range}&>(), 0)) current; decltype({helpers_last}(::std::declval<const {range}&>(), 0)) end; }};"
             );
             lines.push(match &entry.origin {
                 // Its iterator is whatever the range's `begin` returns, which
@@ -1050,21 +1058,21 @@ impl<'a> CppCodeGenerator<'a> {
             lines.extend(resolved);
             lines.extend([
                 format!(
-                    "static_assert(::std::is_lvalue_reference<decltype(*::std::declval<decltype({cursor}::current)&>())>::value, \"{directive}: dereferencing the iterator does not yield an lvalue reference, so there is no object for a Rust reference to refer to\");"
+                    "static_assert(::std::is_lvalue_reference<decltype(*::std::declval<decltype({cursor_current})&>())>::value, \"{directive}: dereferencing the iterator does not yield an lvalue reference, so there is no object for a Rust reference to refer to\");"
                 ),
                 format!(
-                    "static_assert(!::std::is_volatile<::std::remove_reference<decltype(*::std::declval<decltype({cursor}::current)&>())>::type>::value, \"{directive}: the elements are volatile, which a Rust reference cannot refer to\");"
+                    "static_assert(!::std::is_volatile<::std::remove_reference<decltype(*::std::declval<decltype({cursor_current})&>())>::type>::value, \"{directive}: the elements are volatile, which a Rust reference cannot refer to\");"
                 ),
                 format!(
-                    "static_assert({helpers}::at_least_forward<decltype({cursor}::current)>::value, \"{directive}: the iterator's iterator_category is weaker than std::forward_iterator_tag, so an element need not outlive the step past it\");"
+                    "static_assert({helpers_at_least_forward}<decltype({cursor_current})>::value, \"{directive}: the iterator's iterator_category is weaker than std::forward_iterator_tag, so an element need not outlive the step past it\");"
                 ),
                 format!(
-                    "static_assert(::std::is_same<{item}, ::std::remove_cv<::std::remove_reference<decltype(*::std::declval<decltype({cursor}::current)&>())>::type>::type>::value, \"{directive}: the iterator yields another type than the one autocxx found\");"
+                    "static_assert(::std::is_same<{item}, ::std::remove_cv<::std::remove_reference<decltype(*::std::declval<decltype({cursor_current})&>())>::type>::type>::value, \"{directive}: the iterator yields another type than the one autocxx found\");"
                 ),
             ]);
             functions.extend([
                 format!(
-                    "inline ::std::unique_ptr<{cursor}> {}(const {range}& range) noexcept {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{{helpers}::first(range, 0), {helpers}::last(range, 0)}}); }}",
+                    "inline ::std::unique_ptr<{cursor}> {}(const {range}& range) noexcept {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{{helpers_first}(range, 0), {helpers_last}(range, 0)}}); }}",
                     entry.iter
                 ),
                 format!(
@@ -1126,7 +1134,9 @@ impl<'a> CppCodeGenerator<'a> {
     /// shim is `noexcept`.
     fn generate_container_sizes(&mut self) {
         let helpers_decl = generated_names::size_helpers(self.config);
-        let helpers = CppName::global(&helpers_decl).cpp();
+        let to_size_t = CppName::global(&helpers_decl)
+            .member_of_namespace("to_size_t")
+            .cpp();
         let mut lines = Vec::new();
         for (range, new) in self.iterables.constructions() {
             let range = self.original_name_map.spell(range, NamePosition::ClassName);
@@ -1139,7 +1149,7 @@ impl<'a> CppCodeGenerator<'a> {
             let range = self.original_name_map.spell(range, NamePosition::ClassName);
             if let Some(len) = &size.len {
                 lines.push(format!(
-                    "inline ::std::size_t {len}(const {range}& container) noexcept {{ return {helpers}::to_size_t(container.size()); }}"
+                    "inline ::std::size_t {len}(const {range}& container) noexcept {{ return {to_size_t}(container.size()); }}"
                 ));
             }
             if let Some(is_empty) = &size.is_empty {
@@ -1150,8 +1160,12 @@ impl<'a> CppCodeGenerator<'a> {
         }
         let mut string_keys = false;
         for (range, lookup) in self.iterables.lookups() {
-            let range = self.original_name_map.spell(range, NamePosition::ClassName);
-            let key = format!("const {range}::key_type& key");
+            let range_name = self.original_name_map.cpp_name(range);
+            let range = range_name.render(Render::Cpp(NamePosition::ClassName));
+            let key_type = range_name
+                .member("key_type")
+                .render(Render::Cpp(NamePosition::ClassName));
+            let key = format!("const {key_type}& key");
             let mut shims = Vec::new();
             if let Some(contains) = &lookup.contains {
                 shims.push((
@@ -1164,7 +1178,7 @@ impl<'a> CppCodeGenerator<'a> {
                 shims.push((
                     count,
                     "::std::size_t".to_string(),
-                    format!("return {helpers}::to_size_t(container.count(key));"),
+                    format!("return {to_size_t}(container.count(key));"),
                 ));
             }
             if let Some(get_all) = &lookup.get_all {
@@ -1184,14 +1198,22 @@ impl<'a> CppCodeGenerator<'a> {
                 ));
                 if let Some(str_shim) = &shim.str_shim {
                     string_keys = true;
+                    let callee = CppName::global(&name.to_string()).cpp();
                     lines.push(format!(
-                        "inline {returns} {str_shim}(const {range}& container, ::rust::Str key) noexcept {{ return ::{name}(container, {range}::key_type(key.data(), key.size())); }}"
+                        "inline {returns} {str_shim}(const {range}& container, ::rust::Str key) noexcept {{ return {callee}(container, {key_type}(key.data(), key.size())); }}"
                     ));
                 }
             }
         }
         for (range, mutation) in self.iterables.mutations() {
-            let range = self.original_name_map.spell(range, NamePosition::ClassName);
+            let range_name = self.original_name_map.cpp_name(range);
+            let range = range_name.render(Render::Cpp(NamePosition::ClassName));
+            let member = |name: &str| {
+                range_name
+                    .member(name)
+                    .render(Render::Cpp(NamePosition::ClassName))
+            };
+            let value_type = member("value_type");
             let string = mutation
                 .operand
                 .as_ref()
@@ -1200,17 +1222,16 @@ impl<'a> CppCodeGenerator<'a> {
                 .operand
                 .as_ref()
                 .is_some_and(|(_, form)| *form == InsertedValue::Moved);
-            let (moved_parameter, own_moved) =
-                moved_value_parameter(&format!("{range}::value_type"));
+            let (moved_parameter, own_moved) = moved_value_parameter(&value_type);
             let inserted = if string {
-                format!("const {range}::value_type& value")
+                format!("const {value_type}& value")
             } else if moved_element {
                 moved_parameter
             } else {
-                format!("{range}::value_type value")
+                format!("{value_type} value")
             };
             if let Some(cpp) = &mutation.moved {
-                let (moved, member) = match &mutation.mapped {
+                let (moved, moved_type) = match &mutation.mapped {
                     Some(_) => (vec!["insert"], "mapped_type"),
                     None => (
                         mutation
@@ -1225,21 +1246,22 @@ impl<'a> CppCodeGenerator<'a> {
                     ),
                 };
                 lines.push(nothrow_move_construction_assert(
-                    &format!("{range}::{member}"),
+                    &member(moved_type),
                     cpp,
                     &moved.join(" and "),
                     "the container",
                 ));
             }
-            let looked = format!("const {range}::key_type& key");
+            let looked = format!("const {}& key", member("key_type"));
             let from_bytes =
-                |name: &str| format!("{range}::{name}(autocxx_str.data(), autocxx_str.size())");
+                |name: &str| format!("{}(autocxx_str.data(), autocxx_str.size())", member(name));
             for (mutator, shim) in &mutation.mutators {
                 let name = &shim.shim;
+                let callee = CppName::global(&name.to_string()).cpp();
                 let multi = mutation.container.is_multi();
                 if let (Mutator::Insert, Some((_, form))) = (mutator, &mutation.mapped) {
                     string_keys |= string || *form == InsertedValue::ByReference;
-                    lines.extend(multimap_insert_shims(&range, shim, string, *form));
+                    lines.extend(multimap_insert_shims(&range_name, shim, string, *form));
                     continue;
                 }
                 // (returns, parameter, body, str twin's body)
@@ -1260,14 +1282,14 @@ impl<'a> CppCodeGenerator<'a> {
                     Mutator::Erase if multi => (
                         "::std::size_t",
                         Some(&looked),
-                        format!("return {helpers}::to_size_t(container.erase(key));"),
-                        format!("return ::{name}(container, {});", from_bytes("key_type")),
+                        format!("return {to_size_t}(container.erase(key));"),
+                        format!("return {callee}(container, {});", from_bytes("key_type")),
                     ),
                     Mutator::Erase => (
                         "bool",
                         Some(&looked),
                         "return container.erase(key) != 0;".to_string(),
-                        format!("return ::{name}(container, {});", from_bytes("key_type")),
+                        format!("return {callee}(container, {});", from_bytes("key_type")),
                     ),
                     Mutator::Clear => ("void", None, "container.clear();".to_string(), String::new()),
                     Mutator::PushBack | Mutator::PushFront => {
@@ -1744,10 +1766,11 @@ impl<'a> CppCodeGenerator<'a> {
                      }};"
                 )),
                 definition: Some(format!(
-                    "{ret} {callable}::operator()({declared_params}) const {{\n\
+                    "{ret} {}({declared_params}) const {{\n\
                      const reference owner(node_);\n\
                      return {trampoline}({args});\n\
-                     }}"
+                     }}",
+                    defined_name(Some(&CppName::global(&callable)), "operator()")
                 )),
                 headers: vec![
                     Header::System("atomic"),
@@ -2001,7 +2024,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// bridge binding no map gets nothing here.
     fn generate_signature_checks(&mut self, apis: &ApiVec<FnPhase>) {
         let traits = generated_names::signature_traits(self.config);
-        let traits_cpp = CppName::global(&traits).cpp();
+        let traits_cpp = CppName::global(&traits);
         let mut member_checks = 0;
         let mut checks = Vec::new();
         for api in apis.iter() {
@@ -2049,7 +2072,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// error rather than something to assert about.
     fn signature_check(
         &self,
-        traits: &str,
+        traits: &CppName,
         check: &SignatureCheck,
         position: &CheckedPosition,
         member_checks: &mut usize,
@@ -2086,7 +2109,8 @@ impl<'a> CppCodeGenerator<'a> {
         );
         Some(match &check.target {
             SignatureCheckTarget::Function { .. } => format!(
-                "static_assert({traits}::{query}(static_cast<decltype({address})>(nullptr)), \"{message}\");"
+                "static_assert({}(static_cast<decltype({address})>(nullptr)), \"{message}\");",
+                traits.member(&query).cpp()
             ),
             SignatureCheckTarget::Method { class, .. } => {
                 let name = generated_names::member_signature_check(self.config, *member_checks);
@@ -2095,10 +2119,12 @@ impl<'a> CppCodeGenerator<'a> {
                 let class = self.original_name_map.spell(class, NamePosition::Type);
                 let true_type = CppName::std("true_type").cpp();
                 let integral_constant = CppName::std("integral_constant").cpp();
+                let single = traits.member("single").cpp();
+                let query = traits.member(&query).cpp();
                 format!(
                     "template <class C, class = void> struct {name} : {true_type} {{}};\n\
-                     template <class C> struct {name}<C, decltype({traits}::single({address}))> \
-                     : {integral_constant}<bool, {traits}::{query}(static_cast<decltype({address})>(nullptr))> {{}};\n\
+                     template <class C> struct {name}<C, decltype({single}({address}))> \
+                     : {integral_constant}<bool, {query}(static_cast<decltype({address})>(nullptr))> {{}};\n\
                      static_assert({name_cpp}<{class}>::value, \"{message}\");"
                 )
             }
@@ -3147,8 +3173,9 @@ impl<'a> CppCodeGenerator<'a> {
                              decltype(static_cast<void>({selected}))> \
                              : {true_type} {{}}; "
                         );
+                        let trait_cpp = CppName::global(&trait_name).cpp();
                         format!(
-                            "static_assert(::{trait_name}<{pointer_type}>::value, \
+                            "static_assert({trait_cpp}<{pointer_type}>::value, \
                              \"autocxx bound the return of {function} as {written}, which is what clang \
                              said it was when it read this header, and calls {function} through a pointer \
                              of the type clang read, the one this assertion names. This compiler declares \
@@ -3535,7 +3562,8 @@ impl<'a> CppCodeGenerator<'a> {
         }
         let spelling = spelling.as_str();
         let ns = base.get_namespace();
-        match spelling.strip_prefix(&format!("{ns}::")) {
+        // `ns::`, as a name inside it starts.
+        match spelling.strip_prefix(&ns.name_of("").written()) {
             Some(class) if !ns.is_empty() => self.original_name_map.name_in(ns, class),
             _ => CppName::global(spelling),
         }
@@ -3613,7 +3641,9 @@ impl<'a> CppCodeGenerator<'a> {
     /// again. See google/autocxx#799.
     fn generate_shared_ptr_shims(&mut self, tn: &QualifiedName) {
         let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
-        let holder = CppName::global(tn.get_final_item()).cpp();
+        let holder_name = CppName::global(tn.get_final_item());
+        let holder = holder_name.cpp();
+        let holder_element_type = holder_name.member("element_type").cpp();
         let declaration = SharedPtrShim::ALL
             .iter()
             .map(|shim| {
@@ -3625,7 +3655,7 @@ impl<'a> CppCodeGenerator<'a> {
                     // an empty one is undefined behaviour, and there would be
                     // no way for the caller to have checked first.
                     SharedPtrShim::Get => format!(
-                        "inline {holder}::element_type* {name}(const {holder}& self) {{ return self.get(); }}"
+                        "inline {holder_element_type}* {name}(const {holder}& self) {{ return self.get(); }}"
                     ),
                     SharedPtrShim::Clone => format!(
                         "inline ::std::unique_ptr<{holder}> {name}(const {holder}& self) {{ return ::std::unique_ptr<{holder}>(new {holder}(self)); }}"
@@ -3656,7 +3686,9 @@ impl<'a> CppCodeGenerator<'a> {
     /// See google/autocxx#799.
     fn generate_unique_ptr_shims(&mut self, tn: &QualifiedName) {
         let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
-        let holder = CppName::global(tn.get_final_item()).cpp();
+        let holder_name = CppName::global(tn.get_final_item());
+        let holder = holder_name.cpp();
+        let holder_element_type = holder_name.member("element_type").cpp();
         let declaration = UniquePtrShim::ALL
             .iter()
             .map(|shim| {
@@ -3666,7 +3698,7 @@ impl<'a> CppCodeGenerator<'a> {
                     // pointer rather than the reference which would be nicer
                     // to hold, for the reason `std::shared_ptr::get` does.
                     UniquePtrShim::Get => format!(
-                        "inline {holder}::element_type* {name}(const {holder}& self) {{ return self.get(); }}"
+                        "inline {holder_element_type}* {name}(const {holder}& self) {{ return self.get(); }}"
                     ),
                     UniquePtrShim::PayloadIsNull => format!(
                         "inline bool {name}(const {holder}& self) {{ return !self; }}"
@@ -3730,7 +3762,9 @@ impl<'a> CppCodeGenerator<'a> {
     /// the slot a later mutation would move. See google/autocxx#330.
     fn generate_vector_shims(&mut self, tn: &QualifiedName) {
         let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
-        let holder = CppName::global(tn.get_final_item()).cpp();
+        let holder_name = CppName::global(tn.get_final_item());
+        let holder = holder_name.cpp();
+        let holder_value_type = holder_name.member("value_type").cpp();
         let declaration = VectorShim::ALL
             .iter()
             .map(|shim| {
@@ -3748,7 +3782,7 @@ impl<'a> CppCodeGenerator<'a> {
                     // do without a second call into C++ only because it is the
                     // one deciding to make this one.
                     VectorShim::GetUnchecked => format!(
-                        "inline {holder}::value_type {name}(const {holder}& self, ::std::size_t pos) {{ return self[pos]; }}"
+                        "inline {holder_value_type} {name}(const {holder}& self, ::std::size_t pos) {{ return self[pos]; }}"
                     ),
                 }
             })
@@ -3836,7 +3870,11 @@ impl<'a> CppCodeGenerator<'a> {
     /// key equality and allocator are the standard library's, so that runs no
     /// code of the header's, and the allocation failing aborts.
     fn generate_map_shims(&mut self, tn: &QualifiedName, which: &MapShims) {
-        let holder = CppName::global(tn.get_final_item()).cpp();
+        let holder_name = CppName::global(tn.get_final_item());
+        let holder = holder_name.cpp();
+        let holder_key_type = holder_name.member("key_type").cpp();
+        let holder_hasher = holder_name.member("hasher").cpp();
+        let holder_const_iterator = holder_name.member("const_iterator").cpp();
         let cursor_decl = map_cursor_name(tn, self.config);
         let cursor = CppName::global(&cursor_decl).cpp();
         let mut shims = Vec::new();
@@ -3861,11 +3899,11 @@ impl<'a> CppCodeGenerator<'a> {
         if enum_key_shims {
             match which.container {
                 MapContainer::Ordered => lines.push(format!(
-                    "static_assert(noexcept(::std::declval<const {holder}::key_type&>() < ::std::declval<const {holder}::key_type&>()), \"autocxx: the map's key type has an operator< which may throw, where autocxx found only the built-in one\");"
+                    "static_assert(noexcept(::std::declval<const {holder_key_type}&>() < ::std::declval<const {holder_key_type}&>()), \"autocxx: the map's key type has an operator< which may throw, where autocxx found only the built-in one\");"
                 )),
                 MapContainer::Unordered => {
                     lines.push(format!(
-                        "static_assert(noexcept(::std::declval<const {holder}::key_type&>() == ::std::declval<const {holder}::key_type&>()), \"autocxx: the map's key type has an operator== which may throw, where autocxx found only the built-in one\");"
+                        "static_assert(noexcept(::std::declval<const {holder_key_type}&>() == ::std::declval<const {holder_key_type}&>()), \"autocxx: the map's key type has an operator== which may throw, where autocxx found only the built-in one\");"
                     ));
                     // libc++'s and libstdc++'s std::hash of an enum is
                     // noexcept; the standard does not say so, and other
@@ -3873,7 +3911,7 @@ impl<'a> CppCodeGenerator<'a> {
                     lines.extend([
                         "#if defined(_LIBCPP_VERSION) || defined(__GLIBCXX__)".to_string(),
                         format!(
-                            "static_assert(noexcept(::std::declval<const {holder}::hasher&>()(::std::declval<const {holder}::key_type&>())), \"autocxx: the map's hasher may throw, where autocxx found only the standard library's std::hash of an enum\");"
+                            "static_assert(noexcept(::std::declval<const {holder_hasher}&>()(::std::declval<const {holder_key_type}&>())), \"autocxx: the map's hasher may throw, where autocxx found only the standard library's std::hash of an enum\");"
                         ),
                         "#endif".to_string(),
                     ]);
@@ -3910,7 +3948,7 @@ impl<'a> CppCodeGenerator<'a> {
                 shims.push(MapShim::EraseStr);
             }
         }
-        let mapped_type = format!("{holder}::mapped_type");
+        let mapped_type = holder_name.member("mapped_type").cpp();
         let (moved_param, own_moved) = moved_value_parameter(&mapped_type);
         let (value_param, value_arg) = match which.insertion {
             Some(InsertedValue::ByReference) => (format!("const {mapped_type}& value"), "value"),
@@ -3931,7 +3969,7 @@ impl<'a> CppCodeGenerator<'a> {
                 "the map",
             ));
             lines.push(format!(
-                "static_assert(::std::is_nothrow_move_assignable<{holder}::mapped_type>::value, \"autocxx: movable! names {cpp}, which insert_or_assign move-assigns over the value of a present key, but its move assignment may throw or cannot be called\");"
+                "static_assert(::std::is_nothrow_move_assignable<{mapped_type}>::value, \"autocxx: movable! names {cpp}, which insert_or_assign move-assigns over the value of a present key, but its move assignment may throw or cannot be called\");"
             ));
         }
         // `key` is the key to find, `node_key` what the new node's key is
@@ -3958,7 +3996,7 @@ impl<'a> CppCodeGenerator<'a> {
         let (_, str_str_value_insert_new) =
             insertion_body("autocxx_key", "::std::move(autocxx_key)", str_value);
         let str_value_assign = format!("autocxx_hint->second.assign({str_value});");
-        let str_key = format!("{holder}::key_type autocxx_key(key.data(), key.size());");
+        let str_key = format!("{holder_key_type} autocxx_key(key.data(), key.size());");
         let base_name = |shim: MapShim| shim.cpp_name(tn, self.config);
         let (copied_key, copied_value) = if which.iter {
             (which.copied_key, which.copied_value)
@@ -3970,7 +4008,8 @@ impl<'a> CppCodeGenerator<'a> {
             if let Some(repr) = repr {
                 let integer = repr.cpp_name();
                 lines.push(format!(
-                    "static_assert(sizeof(::std::underlying_type<{holder}::{member}>::type) == sizeof({integer}), \"autocxx: the map's {member} has an underlying type of another size than its Rust binding's\");"
+                    "static_assert(sizeof(::std::underlying_type<{}>::type) == sizeof({integer}), \"autocxx: the map's {member} has an underlying type of another size than its Rust binding's\");",
+                    holder_name.member(member).cpp()
                 ));
             }
         }
@@ -3978,7 +4017,7 @@ impl<'a> CppCodeGenerator<'a> {
             lines.push(self.internal_linkage.scope_definition(
                 [tn],
                 format!(
-                    "struct {cursor_decl} {{ {holder}::const_iterator current; {holder}::const_iterator end; }};"
+                    "struct {cursor_decl} {{ {holder_const_iterator} current; {holder_const_iterator} end; }};"
                 ),
             ));
             shims.extend([MapShim::Iter, MapShim::Next]);
@@ -3989,7 +4028,7 @@ impl<'a> CppCodeGenerator<'a> {
                 format!("static_cast<{}>(cursor.current->first)", repr.cpp_name()),
             ),
             None => (
-                format!("const {holder}::key_type*& key"),
+                format!("const {holder_key_type}*& key"),
                 "::std::addressof(cursor.current->first)".to_string(),
             ),
         };
@@ -3999,7 +4038,7 @@ impl<'a> CppCodeGenerator<'a> {
                 format!("static_cast<{}>(cursor.current->second)", repr.cpp_name()),
             ),
             None => (
-                format!("const {holder}::mapped_type*& value"),
+                format!("const {mapped_type}*& value"),
                 "::std::addressof(cursor.current->second)".to_string(),
             ),
         };
@@ -4016,25 +4055,25 @@ impl<'a> CppCodeGenerator<'a> {
                         "inline bool {name}(const {holder}& self) {{ return self.empty(); }}"
                     ),
                     MapShim::Get => format!(
-                        "inline const {holder}::mapped_type* {name}(const {holder}& self, const {holder}::key_type& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
+                        "inline const {mapped_type}* {name}(const {holder}& self, const {holder_key_type}& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
                     MapShim::GetCopied => {
                         let integer = which.get_copied.map_or("", EnumRepr::cpp_name);
                         format!(
-                            "inline bool {name}(const {holder}& self, const {holder}::key_type& key, {integer}& value) {{ const auto autocxx_found = self.find(key); if (autocxx_found == self.end()) {{ return false; }} value = static_cast<{integer}>(autocxx_found->second); return true; }}"
+                            "inline bool {name}(const {holder}& self, const {holder_key_type}& key, {integer}& value) {{ const auto autocxx_found = self.find(key); if (autocxx_found == self.end()) {{ return false; }} value = static_cast<{integer}>(autocxx_found->second); return true; }}"
                         )
                     }
                     MapShim::GetCopiedStr => {
                         let integer = which.get_copied.map_or("", EnumRepr::cpp_name);
-                        let base = base_name(MapShim::GetCopied);
+                        let base = CppName::global(&base_name(MapShim::GetCopied)).cpp();
                         format!(
-                            "inline bool {name}(const {holder}& self, ::rust::Str key, {integer}& value) {{ return ::{base}(self, {holder}::key_type(key.data(), key.size()), value); }}"
+                            "inline bool {name}(const {holder}& self, ::rust::Str key, {integer}& value) {{ return {base}(self, {holder_key_type}(key.data(), key.size()), value); }}"
                         )
                     }
                     MapShim::IndexMutStr => {
-                        let base = base_name(MapShim::IndexMut);
+                        let base = CppName::global(&base_name(MapShim::IndexMut)).cpp();
                         format!(
-                            "inline {holder}::mapped_type* {name}({holder}& self, ::rust::Str key) {{ return ::{base}(self, {holder}::key_type(key.data(), key.size())); }}"
+                            "inline {mapped_type}* {name}({holder}& self, ::rust::Str key) {{ return {base}(self, {holder_key_type}(key.data(), key.size())); }}"
                         )
                     }
                     MapShim::TryInsertStr => format!(
@@ -4044,10 +4083,10 @@ impl<'a> CppCodeGenerator<'a> {
                         "inline bool {name}({holder}& self, ::rust::Str key, {value_param}) {{ {own_value}{str_key} {str_find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {str_insert_new} }}"
                     ),
                     MapShim::TryInsertStrValue => format!(
-                        "inline bool {name}({holder}& self, const {holder}::key_type& key, ::rust::Str value) {{ {find_hint} if (autocxx_present) {{ return false; }} {str_value_insert_new} }}"
+                        "inline bool {name}({holder}& self, const {holder_key_type}& key, ::rust::Str value) {{ {find_hint} if (autocxx_present) {{ return false; }} {str_value_insert_new} }}"
                     ),
                     MapShim::InsertOrAssignStrValue => format!(
-                        "inline bool {name}({holder}& self, const {holder}::key_type& key, ::rust::Str value) {{ {find_hint} if (autocxx_present) {{ {str_value_assign} return false; }} {str_value_insert_new} }}"
+                        "inline bool {name}({holder}& self, const {holder_key_type}& key, ::rust::Str value) {{ {find_hint} if (autocxx_present) {{ {str_value_assign} return false; }} {str_value_insert_new} }}"
                     ),
                     MapShim::TryInsertStrStrValue => format!(
                         "inline bool {name}({holder}& self, ::rust::Str key, ::rust::Str value) {{ {str_key} {str_find_hint} if (autocxx_present) {{ return false; }} {str_str_value_insert_new} }}"
@@ -4056,25 +4095,25 @@ impl<'a> CppCodeGenerator<'a> {
                         "inline bool {name}({holder}& self, ::rust::Str key, ::rust::Str value) {{ {str_key} {str_find_hint} if (autocxx_present) {{ {str_value_assign} return false; }} {str_str_value_insert_new} }}"
                     ),
                     MapShim::EraseStr => {
-                        let base = base_name(MapShim::Erase);
+                        let base = CppName::global(&base_name(MapShim::Erase)).cpp();
                         format!(
-                            "inline bool {name}({holder}& self, ::rust::Str key) {{ return ::{base}(self, {holder}::key_type(key.data(), key.size())); }}"
+                            "inline bool {name}({holder}& self, ::rust::Str key) {{ return {base}(self, {holder_key_type}(key.data(), key.size())); }}"
                         )
                     }
                     MapShim::GetStr => format!(
-                        "inline const {holder}::mapped_type* {name}(const {holder}& self, ::rust::Str key) {{ const auto found = self.find({holder}::key_type(key.data(), key.size())); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
+                        "inline const {mapped_type}* {name}(const {holder}& self, ::rust::Str key) {{ const auto found = self.find({holder_key_type}(key.data(), key.size())); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
                     MapShim::IndexMut => format!(
-                        "inline {holder}::mapped_type* {name}({holder}& self, const {holder}::key_type& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
+                        "inline {mapped_type}* {name}({holder}& self, const {holder_key_type}& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
                     MapShim::TryInsert => format!(
-                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {own_value}{find_hint} if (autocxx_present) {{ return false; }} {insert_new} }}"
+                        "inline bool {name}({holder}& self, const {holder_key_type}& key, {value_param}) {{ {own_value}{find_hint} if (autocxx_present) {{ return false; }} {insert_new} }}"
                     ),
                     MapShim::InsertOrAssign => format!(
-                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {own_value}{find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {insert_new} }}"
+                        "inline bool {name}({holder}& self, const {holder_key_type}& key, {value_param}) {{ {own_value}{find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {insert_new} }}"
                     ),
                     MapShim::Erase => format!(
-                        "inline bool {name}({holder}& self, const {holder}::key_type& key) {{ return self.erase(key) != 0; }}"
+                        "inline bool {name}({holder}& self, const {holder_key_type}& key) {{ return self.erase(key) != 0; }}"
                     ),
                     MapShim::Iter => format!(
                         "inline ::std::unique_ptr<{cursor}> {name}(const {holder}& self) {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{self.begin(), self.end()}}); }}"
@@ -4129,14 +4168,16 @@ impl<'a> CppCodeGenerator<'a> {
     /// google/autocxx#94.
     fn generate_const_ref_shims(&mut self, tn: &QualifiedName) {
         let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
-        let holder = CppName::global(tn.get_final_item()).cpp();
+        let holder_name = CppName::global(tn.get_final_item());
+        let holder = holder_name.cpp();
+        let holder_type = holder_name.member("type").cpp();
         let declaration = ConstRefShim::ALL
             .iter()
             .map(|shim| {
                 let name = shim.cpp_name(&base);
                 match shim {
                     ConstRefShim::Get => format!(
-                        "inline {holder}::type* {name}(const {holder}& self) {{ return ::std::addressof(self.get()); }}"
+                        "inline {holder_type}* {name}(const {holder}& self) {{ return ::std::addressof(self.get()); }}"
                     ),
                 }
             })
@@ -4380,6 +4421,7 @@ impl<'a> CppCodeGenerator<'a> {
         } else {
             " final"
         };
+        let peer = subclass.cpp().as_cpp_name();
         self.additional_functions.push(ExtraCpp {
             type_definition: Some(format!(
                 "class {}{} : public {}\n{{\npublic:\n{}\n{}\nvoid {}() const;\nprivate:\n{}<{}> obs;\nvoid really_remove_ownership();\n\n}};",
@@ -4419,17 +4461,23 @@ impl<'a> CppCodeGenerator<'a> {
             // `autocxx::subclass::CppSubclassRustPeerHolderSync::release_ownership`.
             definition: Some(if self.config.is_sync_subclass(&subclass.id().to_string()) {
                 format!(
-                    "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer_cpp}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` is never written: other threads may be reading it. Releasing\n// `owning` can destroy this object, so no statement follows it.\nconst ::rust::Box<{holder}> owning = {remove}(static_cast<const {holder}&>(*obs));\n}}\n",
-                    peer = subclass.cpp(),
-                    cpp_remove = subclass.cpp_remove_ownership(),
+                    "void {remove_definition}() const {{\nconst_cast<{peer_cpp}*>(this)->really_remove_ownership();\n}}\nvoid {really_remove}() {{\n// `obs` is never written: other threads may be reading it. Releasing\n// `owning` can destroy this object, so no statement follows it.\nconst ::rust::Box<{holder}> owning = {remove}(static_cast<const {holder}&>(*obs));\n}}\n",
+                    remove_definition = defined_name(
+                        Some(&peer),
+                        &subclass.cpp_remove_ownership().to_string()
+                    ),
+                    really_remove = defined_name(Some(&peer), "really_remove_ownership"),
                     remove = CppName::global(&subclass.remove_ownership().to_string()).cpp(),
                     holder = CppName::global(&holder.to_string()).cpp(),
                 )
             } else {
                 format!(
-                    "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer_cpp}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` must be valid whenever Rust code can run. Releasing `owning` - the\n// first of these to be destroyed - can destroy this object, so no statement\n// follows it.\n::rust::Box<{holder}> replacement = {remove}(static_cast<const {holder}&>(*obs));\nconst ::rust::Box<{holder}> owning = ::std::move(obs);\nobs = ::std::move(replacement);\n}}\n",
-                    peer = subclass.cpp(),
-                    cpp_remove = subclass.cpp_remove_ownership(),
+                    "void {remove_definition}() const {{\nconst_cast<{peer_cpp}*>(this)->really_remove_ownership();\n}}\nvoid {really_remove}() {{\n// `obs` must be valid whenever Rust code can run. Releasing `owning` - the\n// first of these to be destroyed - can destroy this object, so no statement\n// follows it.\n::rust::Box<{holder}> replacement = {remove}(static_cast<const {holder}&>(*obs));\nconst ::rust::Box<{holder}> owning = ::std::move(obs);\nobs = ::std::move(replacement);\n}}\n",
+                    remove_definition = defined_name(
+                        Some(&peer),
+                        &subclass.cpp_remove_ownership().to_string()
+                    ),
+                    really_remove = defined_name(Some(&peer), "really_remove_ownership"),
                     remove = CppName::global(&subclass.remove_ownership().to_string()).cpp(),
                     holder = CppName::global(&holder.to_string()).cpp(),
                 )
@@ -4470,17 +4518,24 @@ fn nothrow_move_construction_assert(ty: &str, cpp: &str, methods: &str, into: &s
 /// shim takes, its iterator discarded. A class moved in arrives as the
 /// pointer Rust released, owned before anything else runs.
 fn multimap_insert_shims(
-    range: &str,
+    range: &CppName,
     shims: &MutatorShims,
     string_key: bool,
     value_form: InsertedValue,
 ) -> Vec<String> {
-    let key = if string_key {
-        format!("const {range}::key_type& key")
-    } else {
-        format!("{range}::key_type key")
+    let member = |name: &str| {
+        range
+            .member(name)
+            .render(Render::Cpp(NamePosition::ClassName))
     };
-    let mapped_type = format!("{range}::mapped_type");
+    let key_type = member("key_type");
+    let key = if string_key {
+        format!("const {key_type}& key")
+    } else {
+        format!("{key_type} key")
+    };
+    let mapped_type = member("mapped_type");
+    let range = range.render(Render::Cpp(NamePosition::ClassName));
     let (value, own, value_args) = match value_form {
         InsertedValue::ByReference => (
             format!("const {mapped_type}& value"),

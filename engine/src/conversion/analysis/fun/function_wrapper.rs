@@ -1377,9 +1377,7 @@ impl CppVariable {
     pub fn to_cpp_name(&self) -> String {
         match self {
             Self::Namespaced(name) => name.to_cpp_name(),
-            Self::Member { class, name } => {
-                format!("{}::{name}", class.to_cpp_name())
-            }
+            Self::Member { class, name } => class.as_cpp_name().member(name).written(),
         }
     }
 }

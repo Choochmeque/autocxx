@@ -16,7 +16,6 @@
 
 use autocxx_parser::IncludeCppConfig;
 use indexmap::IndexMap as HashMap;
-use itertools::Itertools;
 use syn::{parse_quote, Attribute, ForeignItem, ForeignItemStatic, Item};
 
 use crate::{
@@ -188,7 +187,7 @@ fn is_unrequested_spelled_escape(
 
 /// Whether a directive names `ident` in `ns` as it is spelled.
 fn is_requested(ns: &Namespace, ident: &str, config: &IncludeCppConfig) -> bool {
-    config.is_on_allowlist(&ns.iter().chain(std::iter::once(ident)).join("::"))
+    config.is_on_allowlist(&ns.name_of(ident).written())
 }
 
 /// Gives a variable or constant the Rust name `name`, with `note` saying why.

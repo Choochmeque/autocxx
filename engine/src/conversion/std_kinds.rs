@@ -16,6 +16,7 @@
 //! (`std::basic_string<char>`) and, where libc++ declares a preferred name,
 //! may print that instead (`std::string`). All three classify alike.
 
+use crate::conversion::CppName;
 use syn::Type;
 
 use super::{api::MapContainer, std_containers::StdContainer};
@@ -259,9 +260,12 @@ impl StdKind {
 
 /// `spelling` with every inline namespace after a `std::` removed.
 fn without_inline_namespaces(spelling: &str) -> String {
+    // Each as the start of a name inside it.
+    let inside = |ns: CppName| ns.member_of_namespace("").written();
+    let std = inside(CppName::global("std"));
     let mut out = spelling.to_string();
     for inline in INLINE_NAMESPACES {
-        out = out.replace(&format!("std::{inline}::"), "std::");
+        out = out.replace(&inside(CppName::std(inline)), &std);
     }
     out
 }

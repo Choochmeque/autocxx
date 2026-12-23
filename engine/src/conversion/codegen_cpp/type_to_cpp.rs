@@ -367,7 +367,8 @@ impl CppNameMap {
         let (first, inner) = segments.split_first()?;
         let named = self
             .namespace_spellings
-            .cpp_name_with_final_item(qual_name, &format!("{outermost}::{first}"));
+            .cpp_name_with_final_item(qual_name, outermost)
+            .member(first);
         Some(
             inner
                 .iter()
@@ -729,7 +730,12 @@ fn respell_namespace(
     let key = qual_name.to_cpp_name();
     // A known type's own spelling, such as `std::string`, is no namespace
     // bindgen renamed.
-    if qual_name.get_namespace().is_empty() || key != qual_name.segment_iter().join("::") {
+    let unrenamed = CppName::in_scopes(
+        ScopeKind::Namespace,
+        qual_name.ns_segment_iter(),
+        qual_name.get_final_item(),
+    );
+    if qual_name.get_namespace().is_empty() || key != unrenamed.written() {
         CppName::from_text(&key, ScopeKind::Namespace)
     } else {
         namespace_spellings.cpp_name_with_final_item(qual_name, qual_name.get_final_item())

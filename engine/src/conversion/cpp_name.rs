@@ -12,7 +12,8 @@
 //! it, each a namespace or a class, and its own name. It is rendered for
 //! generated C++ by [`CppName::cpp`], always from the global namespace, and
 //! for text a person reads by [`CppName::written`]. No other code joins names
-//! with `::`.
+//! with `::`: Rust paths, regular expressions, a declaration quoted from a
+//! header and the `C::*` of a member pointer's declarator are not names.
 //!
 //! Text clang printed is not a [`CppName`]: it arrives as a
 //! [`ClangSpelling`] and is written as clang printed it.
@@ -154,6 +155,45 @@ impl CppName {
         }
     }
 
+    /// `item` inside `scopes`, outermost first, each a scope of `kind` kept
+    /// as written.
+    #[must_use]
+    pub fn in_scopes<S: AsRef<str>>(
+        kind: ScopeKind,
+        scopes: impl IntoIterator<Item = S>,
+        item: &str,
+    ) -> Self {
+        Self {
+            scopes: scopes
+                .into_iter()
+                .map(|name| Scope::new(kind, name.as_ref().to_string()))
+                .collect(),
+            item: item.to_string(),
+            builtin: false,
+            hidden: None,
+        }
+    }
+
+    /// The name whose segments are `segments`, outermost first, each kept as
+    /// written: every one before the last a scope of `kind`. `None` for no
+    /// segments.
+    #[must_use]
+    pub fn from_segments<S: AsRef<str>>(
+        kind: ScopeKind,
+        segments: impl IntoIterator<Item = S>,
+    ) -> Option<Self> {
+        let mut segments: Vec<S> = segments.into_iter().collect();
+        let item = segments.pop()?;
+        Some(Self::in_scopes(kind, segments, item.as_ref()))
+    }
+
+    /// `segments` written as one path, `a::b::c`: empty for none.
+    #[must_use]
+    pub fn written_path<S: AsRef<str>>(segments: impl IntoIterator<Item = S>) -> String {
+        Self::from_segments(ScopeKind::Namespace, segments)
+            .map_or_else(String::new, |name| name.written())
+    }
+
     /// The namespace spelled `namespace` as C++ writes it, with `rest`, a
     /// class or a member of one written as C++ text, inside it. Every segment
     /// of both is kept as written.
@@ -188,7 +228,9 @@ impl CppName {
         self.nest(item, ScopeKind::Class)
     }
 
-    fn member_of_namespace(&self, item: &str) -> Self {
+    /// `item`, a member of this namespace.
+    #[must_use]
+    pub fn member_of_namespace(&self, item: &str) -> Self {
         self.nest(item, ScopeKind::Namespace)
     }
 
@@ -413,6 +455,37 @@ mod tests {
         assert_eq!(CppName::std("move").cpp(), "::std::move");
         assert_eq!(CppName::rust("Str").cpp(), "::rust::Str");
         assert_eq!(CppName::rust("Str").written(), "rust::Str");
+    }
+
+    /// Segments are kept as written, whatever text they hold.
+    #[test]
+    fn segments_are_joined_as_written() {
+        assert_eq!(
+            CppName::in_scopes(ScopeKind::Namespace, ["a", "b"], "c").written(),
+            "a::b::c"
+        );
+        assert_eq!(
+            CppName::in_scopes(ScopeKind::Namespace, Vec::<String>::new(), "c").written(),
+            "c"
+        );
+        assert_eq!(
+            CppName::in_scopes(ScopeKind::Class, [""], "c").written(),
+            "::c"
+        );
+        assert_eq!(
+            CppName::in_scopes(ScopeKind::Class, ["V<a::b>"], "c").written(),
+            "V<a::b>::c"
+        );
+        assert_eq!(CppName::written_path(["a", "loop_"]), "a::loop_");
+        assert_eq!(CppName::written_path(Vec::<&str>::new()), "");
+        assert_eq!(
+            CppName::from_segments(ScopeKind::Namespace, ["a"]).map(|name| name.cpp()),
+            Some("::a".to_string())
+        );
+        assert_eq!(
+            CppName::global("std").member_of_namespace("").written(),
+            "std::"
+        );
     }
 
     #[test]
