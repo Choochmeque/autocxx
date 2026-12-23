@@ -48,7 +48,9 @@ use autocxx_parser::{
     SMART_POINTER,
 };
 pub(crate) use codegen_cpp::prelude_globals;
-pub(crate) use codegen_cpp::type_to_cpp::{unshadowing_alias_names, UNSHADOWING_ALIAS_PATTERN};
+pub(crate) use codegen_cpp::type_to_cpp::{
+    nested_abstract_alias_names, unshadowing_alias_names, unshadowing_alias_pattern,
+};
 pub use codegen_cpp::CppCodeGenerator;
 pub(crate) use codegen_cpp::{define_generated_source, silence_availability};
 pub use convert_error::ConvertError;
@@ -75,7 +77,7 @@ use crate::{
 
 use self::{
     analysis::{
-        abstract_types::{discard_ignored_functions, mark_types_abstract},
+        abstract_types::{discard_ignored_functions, mark_types_abstract, nested_abstract_classes},
         allocators::create_alloc_and_frees,
         assignment::add_assignment_operators,
         bridge_type_names::BridgeTypeNames,
@@ -398,6 +400,7 @@ impl<'a> BridgeConverter<'a> {
                     .collect();
                 let shadowed_types = unshadowing_alias_names(
                     &apis,
+                    &mut names,
                     |ns, name| {
                         let qualified =
                             CppName::in_namespace(&namespace_spellings.cpp_path(ns), name);
@@ -600,6 +603,13 @@ impl<'a> BridgeConverter<'a> {
                     &mut names,
                 )
                 .map_err(ConvertError::Cpp)?;
+                // Numbered past the items and re-exports just named.
+                let nested_abstract_aliases = nested_abstract_alias_names(
+                    nested_abstract_classes(&analyzed_apis)
+                        .iter()
+                        .filter(|name| !parse_observations.shadowed_types.contains_key(*name)),
+                    &mut names,
+                );
                 Self::dump_names("checking names", &names);
                 // Nothing reads the index after this.
                 drop(names);
@@ -777,6 +787,7 @@ impl<'a> BridgeConverter<'a> {
                         shadowed_in_anonymous_namespaces: &parse_observations
                             .shadowed_in_anonymous_namespaces,
                         exposed_types: &parse_observations.exposed_types,
+                        nested_abstract_aliases: &nested_abstract_aliases,
                         wchar_t_size: self.wchar_t_size,
                         parse_cplusplus: self.parse_cplusplus,
                         layout_rules: self.layout_rules,
@@ -810,6 +821,7 @@ impl<'a> BridgeConverter<'a> {
                         memberless_instantiations: &memberless_instantiations,
                         layout_assertions: &layout_assertions,
                         using_reexports: &using_reexports,
+                        nested_abstract_aliases: &nested_abstract_aliases,
                     },
                 );
                 Ok(CodegenResults {
@@ -876,6 +888,9 @@ pub struct CppCodegenInputs<'a> {
     pub(crate) shadowed_in_anonymous_namespaces: &'a HashMap<QualifiedName, Vec<usize>>,
     /// See [`ParseObservations::exposed_types`].
     pub(crate) exposed_types: &'a HashSet<QualifiedName>,
+    /// The alias of each abstract class nested in a class, per
+    /// [`nested_abstract_alias_names`].
+    pub(crate) nested_abstract_aliases: &'a HashMap<QualifiedName, String>,
     /// The width of `wchar_t` the bindings were generated for.
     pub(crate) wchar_t_size: u32,
     /// `__cplusplus` as clang had it while parsing. See [`crate::cpp_standard`].
@@ -922,6 +937,8 @@ pub struct RsCodegenInputs<'a> {
     pub(crate) layout_assertions: &'a HashMap<QualifiedName, layout_assertions::LayoutAssertion>,
     /// See [`analysis::using_reexports::using_reexports`].
     pub(crate) using_reexports: &'a [analysis::using_reexports::UsingReExport],
+    /// See [`CppCodegenInputs::nested_abstract_aliases`].
+    pub(crate) nested_abstract_aliases: &'a HashMap<QualifiedName, String>,
 }
 
 /// What each declaration bound in `apis` other than a function, which

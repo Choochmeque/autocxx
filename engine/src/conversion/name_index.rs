@@ -47,6 +47,10 @@ pub enum Scope {
     /// methods they override and the helpers they add. One set for every
     /// peer, as wide as any peer could need.
     PeerMembers,
+    /// The typedefs autocxx declares in a C++ namespace for classes it cannot
+    /// name plainly, see [`crate::conversion::cpp_name::AliasKind`], and the
+    /// items of their shape. C++ names only: no Rust item gives way to them.
+    Aliases(Namespace),
 }
 
 impl std::fmt::Display for Scope {
@@ -61,6 +65,7 @@ impl std::fmt::Display for Scope {
             }
             Self::Bridge => write!(f, "the bridge"),
             Self::PeerMembers => write!(f, "members of the peer classes"),
+            Self::Aliases(ns) => write!(f, "class aliases of `{}`", ns.to_cpp_path()),
         }
     }
 }
@@ -172,6 +177,8 @@ pub enum Phase {
     /// Re-exports of what a `using` makes visible in a namespace and of the
     /// member types one brings into a class.
     ReExports,
+    /// The typedefs naming classes generated C++ cannot name plainly.
+    Aliases,
 }
 
 /// What the index knows about one name in one scope.
@@ -330,6 +337,35 @@ impl NameIndex {
             self.is_taken(scope, candidate)
         });
         self.give(scope, &name, entry);
+        name
+    }
+
+    /// Give the typedef autocxx declares for a class in `ns`, see
+    /// [`crate::conversion::cpp_name::AliasKind`]: `stem`, or its first
+    /// numbered form which no item of `ns` and no other alias there has, and
+    /// which `declared_outside`, a name C++ declares there which the index
+    /// does not hold, does not name. It is given in [`Scope::Aliases`], so it
+    /// outlasts [`Self::forget_items`] and takes no name from a Rust item.
+    pub fn allocate_alias(
+        &mut self,
+        ns: &Namespace,
+        stem: &str,
+        declared_outside: impl Fn(&str) -> bool,
+    ) -> String {
+        let items = Scope::Items(ns.clone());
+        let aliases = Scope::Aliases(ns.clone());
+        let (name, numbered) = first_free(stem, 0, |candidate| {
+            self.is_taken(&items, candidate)
+                || self.is_taken(&aliases, candidate)
+                || declared_outside(candidate)
+        });
+        let entry = Entry::generated(Kind::Type, Phase::Aliases);
+        let entry = if numbered {
+            entry.numbered(stem, Because::Taken)
+        } else {
+            entry
+        };
+        self.give(&aliases, &name, entry);
         name
     }
 
@@ -693,6 +729,27 @@ mod tests {
             Some("another item holds `f`")
         );
         assert_eq!(Because::Overload { ordinal: Some(1) }.why("f"), None);
+    }
+
+    #[test]
+    fn test_an_alias_is_numbered_past_items_and_names_declared_outside() {
+        let ns = Namespace::new();
+        let mut index = NameIndex::default();
+        index.give(
+            &Scope::Items(ns.clone()),
+            "A_autocxx_nested",
+            Entry::generated(Kind::Type, Phase::Parse),
+        );
+        let alias =
+            index.allocate_alias(&ns, "A_autocxx_nested", |name| name == "A_autocxx_nested1");
+        assert_eq!(alias, "A_autocxx_nested2");
+        assert!(!index.is_taken(&Scope::Items(ns.clone()), &alias));
+        index.forget_items();
+        assert!(index.is_taken(&Scope::Aliases(ns.clone()), &alias));
+        assert_eq!(
+            index.allocate_alias(&ns, "A_autocxx_nested", |_| false),
+            "A_autocxx_nested"
+        );
     }
 
     #[test]
