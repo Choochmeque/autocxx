@@ -9,7 +9,7 @@
 use super::scope_prelude::SCOPE;
 use crate::conversion::analysis::fun::function_wrapper::DeclaredCppType;
 use crate::conversion::cpp_name::{
-    split_scopes, ClangSpelling, CppName, NamePosition, Render, ScopeKind,
+    split_scopes, AliasKind, ClangSpelling, CppName, NamePosition, Render, ScopeKind,
 };
 use crate::conversion::generated_names;
 use crate::{
@@ -29,15 +29,6 @@ use itertools::Itertools;
 use quote::ToTokens;
 use syn::Type;
 
-/// The role of the alias, a companion of the type's name, which lets us refer
-/// to it even though its own name is hidden by a variable. See
-/// [`UnshadowingAlias`].
-const UNSHADOWING_ROLE: &str = "unshadowed";
-
-/// The role of the alias of a type C++ names through a using-declaration
-/// which exposes it or a type enclosing it. See [`UnshadowingAlias`].
-const EXPOSED_ROLE: &str = "exposed";
-
 /// The alias of each of `shadowed`, the types C++ won't look up by name: the
 /// first form of `<type>_autocxx_unshadowed` no item of `apis` in the type's
 /// namespace has, nor a namespace there `is_declared_namespace` names, nor
@@ -56,18 +47,18 @@ pub fn unshadowing_alias_names<P: AnalysisPhase>(
             namespaces_as_items(name.get_namespace()).chain(std::iter::once(name.clone()))
         })
         .collect();
-    let exposed: Vec<(QualifiedName, &str)> = exposed
+    let exposed: Vec<(QualifiedName, AliasKind)> = exposed
         .iter()
         .filter(|name| !shadowed.contains(*name))
-        .map(|name| (name.clone(), EXPOSED_ROLE))
+        .map(|name| (name.clone(), AliasKind::Exposed))
         .collect();
     shadowed
         .into_iter()
-        .map(|name| (name, UNSHADOWING_ROLE))
+        .map(|name| (name, AliasKind::Unshadowed))
         .chain(exposed)
-        .map(|(name, role)| {
+        .map(|(name, kind)| {
             let ns = name.get_namespace();
-            let stem = generated_names::companion(name.get_final_item(), role);
+            let stem = generated_names::companion(name.get_final_item(), kind.role());
             let (alias, _) = name_index::first_free(&stem, 0, |candidate| {
                 taken.contains(&QualifiedName::new(ns, make_ident(candidate)))
                     || is_declared_namespace(ns, candidate)
@@ -92,14 +83,11 @@ fn namespaces_as_items(ns: &Namespace) -> impl Iterator<Item = QualifiedName> + 
 /// bindgen's allowlist.
 pub const UNSHADOWING_ALIAS_PATTERN: &str = ".*autocxx_(underscored_)?(unshadowed|exposed)[0-9]*";
 
-/// The role of the alias which names an abstract class nested in another
-/// class at namespace scope. See [`CppNameMap::with_nested_abstract_aliases`].
-const NESTED_ABSTRACT_ROLE: &str = "nested";
-
 /// A typedef we generate so that a type whose name is hidden by a same-named
 /// variable, function or enumerator can still be named where C++ takes a
-/// class name and no class-key. An abstract class nested in a class gets one
-/// too, see [`CppNameMap::with_nested_abstract_aliases`].
+/// class name and no class-key. The other kinds of [`AliasKind`] are typedefs
+/// of the same shape: an exposed type's, below, and an abstract nested
+/// class's, see [`CppNameMap::with_nested_abstract_aliases`].
 ///
 /// C++ lets a variable hide a type of the same name in the same scope, which
 /// POSIX does all over the place (`struct stat` and `extern struct stat stat`,
@@ -324,7 +312,10 @@ impl CppNameMap {
             let alias = UnshadowingAlias {
                 tag: None,
                 original: unaliased_cpp_name(&self.original_names, &self.namespace_spellings, name),
-                alias: generated_names::companion(name.get_final_item(), NESTED_ABSTRACT_ROLE),
+                alias: generated_names::companion(
+                    name.get_final_item(),
+                    AliasKind::NestedAbstract.role(),
+                ),
                 anonymous_namespaces: Vec::new(),
             };
             self.unshadowing_aliases.insert(name.clone(), alias);
@@ -347,7 +338,9 @@ impl CppNameMap {
             .unshadowing_aliases
             .iter()
             .filter(|(name, alias)| {
-                alias.tag.is_none() && *name != qual_name && name.get_namespace() == ns
+                self.alias_kind(name, alias).encloses_exposed_names()
+                    && *name != qual_name
+                    && name.get_namespace() == ns
             })
             .filter_map(|(name, alias)| {
                 let enclosing = self.original_names.get(name)?.for_original_name_map();
@@ -440,6 +433,19 @@ impl CppNameMap {
         })
     }
 
+    /// Which kind `alias`, the alias of `name`, is: a hidden class's carries
+    /// the class-key it was defined with, and of the others an exposed
+    /// type's is the one [`Self::exposed`] holds.
+    fn alias_kind(&self, name: &QualifiedName, alias: &UnshadowingAlias) -> AliasKind {
+        if alias.tag.is_some() {
+            AliasKind::Unshadowed
+        } else if self.exposed.contains(name) {
+            AliasKind::Exposed
+        } else {
+            AliasKind::NestedAbstract
+        }
+    }
+
     /// The unshadowing alias for this type, if it has one. This is the name
     /// `cxx` must use, via `#[cxx_name]`, since the type's real name is hidden.
     pub(crate) fn unshadowing_alias(&self, qual_name: &QualifiedName) -> Option<&str> {
@@ -461,8 +467,11 @@ impl CppNameMap {
                 unaliased_cpp_name(&self.original_names, &self.namespace_spellings, qual_name)
             });
         };
+        let class_key = self
+            .alias_kind(qual_name, alias)
+            .class_key(alias.tag, !alias.anonymous_namespaces.is_empty());
         unaliased_cpp_name(&self.original_names, &self.namespace_spellings, qual_name).hidden(
-            alias.tag.filter(|_| alias.anonymous_namespaces.is_empty()),
+            class_key,
             self.namespace_spellings
                 .cpp_name_with_final_item(qual_name, &alias.alias)
                 .written(),
