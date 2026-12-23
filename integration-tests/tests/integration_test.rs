@@ -1449,7 +1449,8 @@ fn run_char_test(builder_modifier: Option<BuilderModifier>) {
         let c1 = ffi::C::new().within_unique_ptr();
         let c2 = ffi::C::new().within_unique_ptr();
         let ch = a.as_ref().unwrap().make_char(c1);
-        assert_eq!(unsafe { ch.as_ref()}.unwrap(), &104i8);
+        let expected: ::std::os::raw::c_char = 104;
+        assert_eq!(unsafe { ch.as_ref() }, Some(&expected));
         assert_eq!(unsafe { a.as_ref().unwrap().take_char(ch, c2) }, 104);
     };
     run_test_ex(
@@ -39009,7 +39010,7 @@ fn test_take_array_in_function() {
     }
     "};
     let rs = quote! {
-        let mut a: [i8; 4] = [ 10, 20, 30, 40 ];
+        let mut a: [::std::os::raw::c_char; 4] = [ 10, 20, 30, 40 ];
         unsafe {
             assert_eq!(ffi::take_array(a.as_mut_ptr()), 40);
         }
@@ -40991,6 +40992,40 @@ fn test_c_uchar() {
         assert_eq!(ffi::a(), 8);
     };
     run_test("", hdr, rs, &["a"], &[]);
+}
+
+/// `char`, `signed char` and `unsigned char` are three C++ types and bind as
+/// `c_char`, `c_schar` and `c_uchar`. Only `c_char` follows the target, so the
+/// bindings agree with C++ on whether `char` is signed wherever they are built.
+#[test]
+fn test_char_types_bind_as_the_matching_c_types() {
+    let hdr = indoc! {"
+        inline char plain(char c) { return c; }
+        inline signed char sign(signed char c) { return c; }
+        inline unsigned char unsign(unsigned char c) { return c; }
+        inline const char* plain_ptr() { return \"\\x80\"; }
+        inline bool char_is_signed() { return static_cast<char>(-1) < 0; }
+    "};
+    let rs = quote! {
+        let c: ::std::os::raw::c_char = ffi::plain(104);
+        assert_eq!(c, 104);
+        let s: ::std::os::raw::c_schar = ffi::sign(-5);
+        assert_eq!(s, -5);
+        let u: ::std::os::raw::c_uchar = ffi::unsign(200);
+        assert_eq!(u, 200);
+        let p: *const ::std::os::raw::c_char = ffi::plain_ptr();
+        // SAFETY: `plain_ptr` returns a string literal, which lives forever.
+        let first = unsafe { p.as_ref() }.copied().expect("plain_ptr returns a string literal");
+        assert_eq!(first.to_ne_bytes(), [0x80]);
+        assert_eq!(ffi::char_is_signed(), ::std::os::raw::c_char::MIN != 0);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["plain", "sign", "unsign", "plain_ptr", "char_is_signed"],
+        &[],
+    );
 }
 
 #[test]
