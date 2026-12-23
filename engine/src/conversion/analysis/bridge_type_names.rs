@@ -13,7 +13,7 @@ use itertools::Itertools;
 use crate::conversion::{
     api::Api,
     apivec::ApiVec,
-    name_index::{Entry, Kind, NameIndex, Phase, Scope},
+    name_index::{first_free_by, Entry, Kind, NameIndex, Phase, Scope},
 };
 use crate::minisyn::Ident;
 use crate::types::{make_ident, validate_ident_ok_for_cxx, InvalidIdentError, QualifiedName};
@@ -232,15 +232,16 @@ fn allocate(name: &QualifiedName, index: &mut NameIndex) -> Result<String, Inval
     } else {
         preferred
     };
-    for counter in 1.. {
-        let candidate =
-            collapse_underscore_runs(&generated_names::numbered_bridge_name(&stem, counter));
-        validate_ident_ok_for_cxx(&candidate)?;
-        if take(&candidate, index) {
-            return Ok(candidate);
-        }
-    }
-    unreachable!("an unbounded sequence of candidate names cannot run out")
+    // The numbered forms differ only in their digits, so the first stands
+    // for all of them.
+    let numbered =
+        |counter| collapse_underscore_runs(&generated_names::numbered_bridge_name(&stem, counter));
+    validate_ident_ok_for_cxx(&numbered(1))?;
+    let (name, _) = first_free_by(1, numbered, |candidate| {
+        index.is_taken(&Scope::Bridge, candidate)
+    });
+    index.give(&Scope::Bridge, &name, entry);
+    Ok(name)
 }
 
 /// Reduce every run of underscores to one. `cxx` rejects an identifier
