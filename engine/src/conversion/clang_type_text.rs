@@ -102,6 +102,9 @@ const MAX_DEPTH: usize = 128;
 
 const TOO_DEEP: &str = "nesting deeper than the reader takes";
 
+/// Why a vector type is not read: the model has no place for one.
+const VECTOR: &str = "a vector type";
+
 /// The byte length of the character literal `text` starts with, from its
 /// opening quote to its closing one.
 fn quoted(text: &str) -> Option<usize> {
@@ -418,7 +421,22 @@ impl<'a> Parser<'a> {
     fn ty(&mut self) -> Result<CppType, Unparsed> {
         let base = self.base()?;
         let operations = self.declarator()?;
+        if self.at_vector() {
+            return self.fail(VECTOR);
+        }
         Ok(operations.into_iter().fold(base, apply))
+    }
+
+    /// Whether a vector type's attribute or keyword is here: clang writes
+    /// `__attribute__((__vector_size__(4 * sizeof(float)))) float`,
+    /// `__attribute__((neon_vector_type(4))) float`, `__vector float`, and
+    /// `float *const __attribute__((ext_vector_type(4)))` for a pointer to
+    /// one.
+    fn at_vector(&self) -> bool {
+        self.is_word("__vector")
+            || self
+                .peek()
+                .is_some_and(|token| token.kind == Kind::Attribute && token.text.contains("vector"))
     }
 
     /// The type an abstract declarator wraps, with its qualifiers.
@@ -432,6 +450,9 @@ impl<'a> Parser<'a> {
                     self.at += 1;
                 }
             }
+        }
+        if self.at_vector() {
+            return self.fail(VECTOR);
         }
         let complex = class_key.is_none() && self.eat_word("_Complex");
         let mut words = Vec::new();
@@ -1066,7 +1087,7 @@ impl CppType {
     ///
     /// [`Unparsed`] where `text` is not one type in the grammar the module
     /// documentation lists, or holds a form the model has no place for: a
-    /// computed `noexcept`, a dynamic exception
+    /// vector type, a computed `noexcept`, a dynamic exception
     /// specification naming types, an attribute which is no calling
     /// convention, a fundamental type spelled otherwise than clang does,
     /// nesting deeper than [`MAX_DEPTH`].
@@ -1194,6 +1215,7 @@ fn append(path: &Path, site: &str, text: &str) {
 mod tests {
     use super::{
         append, verdict, CppType, GeneratedStyle, Printer, Style, MAX_DEPTH, STYLES, TOO_DEEP,
+        VECTOR,
     };
     use crate::conversion::analysis::cv_type::Cv;
     use crate::conversion::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
@@ -1775,6 +1797,19 @@ mod tests {
                 "an attribute which is no calling convention",
             ),
             ("int x", "text after the type"),
+            (
+                "void (*)(__attribute__((__vector_size__(4 * sizeof(float)))) float)",
+                VECTOR,
+            ),
+            (
+                "__attribute__((neon_vector_type(16))) signed char *",
+                VECTOR,
+            ),
+            (
+                "void (*)(float *const * __attribute__((ext_vector_type(4))))",
+                VECTOR,
+            ),
+            ("void (*)(__vector float)", VECTOR),
             ("int int", "a fundamental type clang spells otherwise"),
             ("ns::A<int", ","),
         ] {
