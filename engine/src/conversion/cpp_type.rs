@@ -429,11 +429,15 @@ impl Unestablished {
         }
     }
 
-    /// The value or character in generated C++, by text which is that value
-    /// whatever integral type the parameter is: a 64-bit integer as an
-    /// integer literal C++ reads back unchanged, a character below 0x80 as
-    /// clang's literal. `None` otherwise: a character from 0x80 is a
-    /// negative `char` on some targets.
+    /// The value or character in generated C++: a 64-bit integer as an
+    /// integer literal C++ reads back as that value, a character below 0x80
+    /// as clang's literal. Both are right for every integral parameter.
+    /// `None` otherwise: a character from 0x80 is a negative `char` on some
+    /// targets.
+    ///
+    /// An integer is wrong for an enum parameter, where clang's canonical
+    /// text drops the cast of a value with no enumerator, `Q<-2>` for
+    /// `Q<(E)-2>`; it is still written, as every text path writes it.
     fn cpp(&self) -> Option<String> {
         match self {
             Self::Value(value) => {
@@ -637,7 +641,8 @@ pub enum Unwritable {
     /// conversion function's name, which takes none.
     NeedsParentheses,
     /// A template argument whose type its text does not establish, as read,
-    /// which C++ could read as another value of the parameter's type.
+    /// which no literal writes as the same value for every parameter type
+    /// it may be of.
     UnestablishedType(String),
 }
 
@@ -1844,10 +1849,10 @@ mod tests {
         assert!(!ty.holds_opaque_text());
     }
 
-    /// An unestablished value is written into generated C++ only as text
-    /// which is that value whatever the parameter's type.
+    /// An unestablished value is written into generated C++ only as a
+    /// literal of that value for every integral parameter.
     #[test]
-    fn unestablished_values_are_generated_only_where_any_type_reads_them_alike() {
+    fn unestablished_values_are_generated_as_integral_literals() {
         let unestablished = |arg| argument(TemplateArg::Unestablished(arg));
         for (arg, clang, generated_cpp) in [
             (

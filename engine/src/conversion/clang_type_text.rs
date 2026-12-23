@@ -1282,6 +1282,50 @@ mod tests {
         );
     }
 
+    /// clang's canonical text of `Q<(E)-2>`, for an enum `E` with no
+    /// enumerator -2, is `Q<-2>`: the integer is written, which no C++
+    /// converts to `E`.
+    #[test]
+    fn an_enum_value_without_an_enumerator_is_written_as_its_integer() {
+        let ty = read("Q<-2>");
+        assert_eq!(
+            arguments("Q<-2>"),
+            vec![TemplateArg::Unestablished(Unestablished::Value(-2))]
+        );
+        assert_eq!(
+            ty.try_render(GeneratedStyle::generated(NamePosition::Type))
+                .as_deref(),
+            Ok("::Q<-2>")
+        );
+    }
+
+    /// An enum value with an enumerator is named by it in clang's canonical
+    /// text, which generated C++ writes from the global namespace.
+    #[test]
+    fn an_enum_value_with_an_enumerator_is_written_by_its_name() {
+        for (text, generated_cpp, global) in [
+            ("Q<e>", "::Q<::e>", "::Q< ::e>"),
+            ("QS<S::s>", "::QS<::S::s>", "::QS< ::S::s>"),
+            ("QN<ns::n>", "::QN<::ns::n>", "::QN< ::ns::n>"),
+            ("QI<ns::K::i>", "::QI<::ns::K::i>", "::QI< ::ns::K::i>"),
+        ] {
+            assert!(matches!(
+                arguments(text).as_slice(),
+                [TemplateArg::Unestablished(Unestablished::Name(_))]
+            ));
+            let ty = read(text);
+            assert_eq!(
+                ty.try_render(GeneratedStyle::generated(NamePosition::Type))
+                    .as_deref(),
+                Ok(generated_cpp)
+            );
+            assert_eq!(
+                ty.try_render(GeneratedStyle::GLOBAL_CLANG).as_deref(),
+                Ok(global)
+            );
+        }
+    }
+
     #[test]
     fn anonymous_namespaces_are_their_own_scope() {
         let ty = read("n::(anonymous namespace)::S *");
