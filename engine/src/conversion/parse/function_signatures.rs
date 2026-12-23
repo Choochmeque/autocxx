@@ -38,6 +38,11 @@ use itertools::Itertools;
 use crate::conversion::analysis::cv_policy::{
     self, CvPosition, CvRefusal, CvShape, Decision, Object,
 };
+use crate::conversion::analysis::cv_type::Cv;
+use crate::conversion::calling_convention::CallingConvention as Convention;
+use crate::conversion::clang_type_text::{self, AsWritten};
+use crate::conversion::cpp_type::{CppType, ExceptionSpec, FunctionType, Style};
+use crate::conversion::parse::CppRefQualifier;
 use crate::conversion::std_kinds::StdKind;
 use crate::{
     conversion::{
@@ -109,12 +114,88 @@ pub struct FunctionSignature {
     /// What the function pointer marker says beyond the signature; `None`
     /// for an instantiation.
     pub(crate) pointer: Option<FunctionPointerFacts>,
-    /// clang's spelling of the canonical function type: one for `int(int)`
-    /// and `int32_t(int32_t)` where `int32_t` is `int`, without the
-    /// `noexcept` a function pointer's may have. Empty where bindgen gave
+    /// The canonical function type: one for `int(int)` and
+    /// `int32_t(int32_t)` where `int32_t` is `int`. Empty where bindgen gave
     /// none.
-    pub(crate) canonical: String,
+    pub(crate) canonical: ReadType,
     pub(crate) shape: SignatureShape,
+}
+
+/// A C++ type clang printed, with its structure where that writes the
+/// text back in clang's style.
+#[derive(Debug, Clone)]
+pub struct ReadType {
+    pub(crate) text: String,
+    pub(crate) ty: Option<CppType>,
+}
+
+impl ReadType {
+    fn read(text: String) -> Self {
+        let ty = CppType::parse_clang(&text)
+            .ok()
+            .filter(|ty| ty.render(Style::CLANG) == text);
+        Self { text, ty }
+    }
+
+    #[track_caller]
+    fn observe(&self) {
+        clang_type_text::observe(&self.text);
+    }
+}
+
+/// What a function type has beyond `R(Args...)`, as a marker says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Qualifiers {
+    pub(crate) variadic: bool,
+    /// `None` for a `noexcept(expr)` whose value clang did not give.
+    pub(crate) exception: Option<ExceptionSpec>,
+    pub(crate) object_cv: Cv,
+    pub(crate) ref_qualifier: CppRefQualifier,
+}
+
+impl Qualifiers {
+    /// The qualifiers bindgen writes as `words`: `None` where one is none
+    /// of `variadic`, `noexcept`, `noexcept(computed)`, `const`, `volatile`,
+    /// `&` and `&&`.
+    fn read(words: &str) -> Option<Self> {
+        let mut qualifiers = Self {
+            variadic: false,
+            exception: Some(ExceptionSpec::None),
+            object_cv: Cv::default(),
+            ref_qualifier: CppRefQualifier::None,
+        };
+        for word in words.split_whitespace() {
+            match word {
+                "variadic" => qualifiers.variadic = true,
+                "noexcept" => qualifiers.exception = Some(ExceptionSpec::Noexcept),
+                "noexcept(computed)" => qualifiers.exception = None,
+                "const" => qualifiers.object_cv.is_const = true,
+                "volatile" => qualifiers.object_cv.is_volatile = true,
+                "&" => qualifiers.ref_qualifier = CppRefQualifier::LValue,
+                "&&" => qualifiers.ref_qualifier = CppRefQualifier::RValue,
+                _ => return None,
+            }
+        }
+        Some(qualifiers)
+    }
+
+    /// The qualifiers of the object a member function is called on, as
+    /// bindgen writes them: `const &`. Empty for none.
+    fn object_words(self) -> String {
+        let cv = [
+            (self.object_cv.is_const, "const"),
+            (self.object_cv.is_volatile, "volatile"),
+        ];
+        let reference = match self.ref_qualifier {
+            CppRefQualifier::None => None,
+            CppRefQualifier::LValue => Some("&"),
+            CppRefQualifier::RValue => Some("&&"),
+        };
+        cv.into_iter()
+            .filter_map(|(present, word)| present.then_some(word))
+            .chain(reference)
+            .join(" ")
+    }
 }
 
 /// A pointer or reference to a function, or a pointer to member function.
@@ -130,49 +211,102 @@ pub enum FunctionPointerKind {
 #[derive(Debug, Clone)]
 pub struct FunctionPointerFacts {
     pub(crate) kind: FunctionPointerKind,
-    /// Whether the function type is `noexcept`, which from C++17 is part of
-    /// the pointer's type.
-    pub(crate) noexcept: bool,
-    /// Whether it is written `noexcept(false)`, the same type as none.
-    pub(crate) noexcept_false: bool,
-    /// clang's spelling of the canonical function type.
-    pub(crate) canonical: String,
+    /// The function type's qualifiers, with its exception specification,
+    /// which from C++17 is part of the pointer's type, settled where it can
+    /// be.
+    pub(crate) qualifiers: Qualifiers,
     /// The type as written, for messages and documentation.
     pub(crate) written: String,
     /// bindgen's function type, with every alias resolved.
     pub(crate) function: Type,
-    /// The canonical C++ spelling of the return type and of each parameter
-    /// type.
-    pub(crate) cpp_return: String,
-    pub(crate) cpp_params: Vec<String>,
+    /// The canonical return type and parameter types.
+    pub(crate) ret: ReadType,
+    pub(crate) params: Vec<ReadType>,
 }
 
 impl FunctionPointerFacts {
+    /// The function type, where its exception specification is known and
+    /// every part was read.
+    fn function_type(&self) -> Option<FunctionType> {
+        Some(FunctionType {
+            ret: self.ret.ty.clone()?,
+            params: self
+                .params
+                .iter()
+                .map(|param| param.ty.clone())
+                .collect::<Option<_>>()?,
+            variadic: self.qualifiers.variadic,
+            object_cv: self.qualifiers.object_cv,
+            ref_qualifier: self.qualifiers.ref_qualifier,
+            exception: self.qualifiers.exception?,
+            calling_convention: match &self.function {
+                Type::FnPtr(TypeFnPtr { abi: Some(abi), .. }) => Convention::from_abi(abi),
+                _ => Convention::Default,
+            },
+        })
+    }
+
     /// `R (*)(Args...)`, with `noexcept` where the function type has it:
     /// before C++17 an exception specification is allowed there and
-    /// ignored by the type system, from C++17 it is part of the type. `None`
-    /// where a part has no spelling C++ accepts outside its scope.
-    pub(crate) fn cpp_type(&self) -> Option<String> {
-        let parts = std::iter::once(&self.cpp_return).chain(&self.cpp_params);
-        for part in parts {
-            if part.contains("(anonymous") || part.contains("(unnamed") || part.contains("(lambda")
-            {
-                return None;
-            }
+    /// ignored by the type system, from C++17 it is part of the type.
+    ///
+    /// # Errors
+    ///
+    /// Where a part has no spelling C++ accepts outside its scope.
+    pub(crate) fn cpp_type(&self) -> Result<String, ConvertErrorFromCpp> {
+        if std::iter::once(&self.ret)
+            .chain(&self.params)
+            .any(|part| names_unnameable(&part.text))
+        {
+            return Err(ConvertErrorFromCpp::UnspellableFunctionPointer(
+                self.written.clone(),
+            ));
         }
-        let noexcept = if self.noexcept {
-            " noexcept"
-        } else if self.noexcept_false {
-            " noexcept(false)"
-        } else {
-            ""
-        };
-        Some(format!(
-            "{} (*)({}){noexcept}",
-            self.cpp_return,
-            self.cpp_params.join(", ")
+        if let Some(function) = self.function_type() {
+            let params = function
+                .params
+                .iter()
+                .map(|param| param.render(Style::CLANG));
+            return Ok(format!(
+                "{} (*)({}){}",
+                function.ret.render(Style::CLANG),
+                params.collect::<Vec<_>>().join(", "),
+                exception_suffix(function.exception)
+            ));
+        }
+        Ok(format!(
+            "{} (*)({}){}",
+            self.ret.text,
+            self.params
+                .iter()
+                .map(|param| param.text.as_str())
+                .join(", "),
+            exception_suffix(self.qualifiers.exception.unwrap_or(ExceptionSpec::None))
         ))
     }
+
+    /// Makes the function type one which may throw.
+    pub(crate) fn make_potentially_throwing(&mut self) {
+        self.qualifiers.exception = Some(ExceptionSpec::None);
+    }
+}
+
+/// What follows the parameters of a function type with `exception`.
+const fn exception_suffix(exception: ExceptionSpec) -> &'static str {
+    match exception {
+        ExceptionSpec::None => "",
+        ExceptionSpec::Noexcept | ExceptionSpec::NoexceptTrue | ExceptionSpec::ThrowNothing => {
+            " noexcept"
+        }
+        ExceptionSpec::NoexceptFalse => " noexcept(false)",
+    }
+}
+
+/// Whether clang's text `text`, which the model did not read, names a
+/// lambda's or an unnamed class's type, or something inside an anonymous
+/// namespace.
+fn names_unnameable(text: &str) -> bool {
+    text.contains("(anonymous") || text.contains("(unnamed") || text.contains("(lambda")
 }
 
 /// Whether `reason` is how a `std::function` itself is refused, which
@@ -210,9 +344,9 @@ impl FunctionSignature {
         match &self.shape {
             SignatureShape::Supported { .. }
                 if (self.is_closure_target() || self.is_function_pointer())
-                    && !self.canonical.is_empty() =>
+                    && !self.canonical.text.is_empty() =>
             {
-                Some(self.canonical.clone())
+                Some(self.canonical_key())
             }
             SignatureShape::Supported { params, ret } if self.is_closure_target() => Some(format!(
                 "{} -> {}",
@@ -225,6 +359,26 @@ impl FunctionSignature {
                     .unwrap_or_default()
             )),
             _ => None,
+        }
+    }
+
+    /// The canonical function type, a function pointer's without its
+    /// `noexcept`: the function value of a function pointer's signature is
+    /// one `std::function` of the type without its exception specification.
+    fn canonical_key(&self) -> String {
+        let pointer = self.pointer.is_some();
+        match &self.canonical.ty {
+            Some(CppType::Function(function)) => {
+                let mut function = function.clone();
+                if pointer && function.exception == ExceptionSpec::Noexcept {
+                    function.exception = ExceptionSpec::None;
+                }
+                CppType::Function(function).render(Style::CLANG)
+            }
+            _ => match self.canonical.text.strip_suffix(" noexcept") {
+                Some(plain) if pointer => plain.to_string(),
+                _ => self.canonical.text.clone(),
+            },
         }
     }
 }
@@ -384,7 +538,7 @@ impl Display for FoundSignature {
         let canonical;
         let template = match &self.signature.pointer {
             Some(pointer) => {
-                canonical = format!("{} ({})", pointer.written, pointer.canonical);
+                canonical = format!("{} ({})", pointer.written, self.signature.canonical.text);
                 &canonical
             }
             None if self.signature.template.is_empty() => "an unnamed template",
@@ -852,6 +1006,7 @@ pub fn read_and_strip_function_signatures(
     noexcept_in_type: bool,
 ) -> FunctionSignatures {
     let mut strip = Strip {
+        noexcept_in_type,
         mods: Vec::new(),
         position: Vec::new(),
         found: Vec::new(),
@@ -864,25 +1019,13 @@ pub fn read_and_strip_function_signatures(
     // Shaped once every alias is known: bindgen names an alias in a function
     // type as it was written, and its target is what decides the part's kind.
     for (found, (qualifiers, function)) in strip.found.iter_mut().zip(&strip.functions) {
-        let qualifiers = match &mut found.signature.pointer {
-            Some(pointer) => {
-                let qualifiers = settle_noexcept(qualifiers, &pointer.written, noexcept_in_type);
-                pointer.noexcept = qualifiers.split_whitespace().any(|q| q == "noexcept");
-                pointer.noexcept_false = qualifiers
-                    .split_whitespace()
-                    .any(|q| q == "noexcept(false)");
-                qualifiers
-            }
-            None => qualifiers.clone(),
-        };
-        let qualifiers = &qualifiers;
         let mut function = function.clone();
         ResolveAliases(&strip.aliases).visit_type_mut(&mut function);
         if let Some(pointer) = &mut found.signature.pointer {
             pointer.function = function.clone();
         }
         found.signature.shape =
-            shape_with_facts(qualifiers, &function, found.signature.pointer.as_ref());
+            shape_with_facts(*qualifiers, &function, found.signature.pointer.as_ref());
     }
     for found in &strip.found {
         log::info!("Function signature: {found}");
@@ -916,77 +1059,116 @@ pub fn read_and_strip_function_signatures(
 }
 
 /// The parts of a marker: the type it stands for, the template, the
-/// qualifiers, the canonical spelling and the function type, and for a
-/// function pointer what its marker says beyond those.
+/// qualifiers, the canonical function type and bindgen's function type,
+/// and for a function pointer what its marker says beyond those.
 struct MarkerParts {
     inner: Type,
     template: String,
-    qualifiers: String,
-    canonical: String,
+    qualifiers: Qualifiers,
+    canonical: ReadType,
     function: Type,
     pointer: Option<FunctionPointerFacts>,
 }
 
 impl MarkerParts {
     fn signature(&self) -> FunctionSignature {
-        // The function value of a function pointer's signature is one
-        // `std::function` of the type without its exception specification.
-        let canonical = match self.canonical.strip_suffix(" noexcept") {
-            Some(plain) if self.pointer.is_some() => plain.to_string(),
-            _ => self.canonical.clone(),
-        };
         FunctionSignature {
             template: self.template.clone(),
-            canonical,
-            shape: shape_with_facts(&self.qualifiers, &self.function, self.pointer.as_ref()),
+            canonical: self.canonical.clone(),
+            shape: shape_with_facts(self.qualifiers, &self.function, self.pointer.as_ref()),
             pointer: self.pointer.clone(),
+        }
+    }
+
+    /// Checks each C++ type text of the marker, as
+    /// [`clang_type_text::observe`] does.
+    #[track_caller]
+    fn observe(&self) {
+        self.canonical.observe();
+        if let Some(pointer) = &self.pointer {
+            clang_type_text::observe_as_written(
+                &pointer.written,
+                AsWritten {
+                    computed_noexcept: pointer.qualifiers.exception,
+                },
+            );
+            pointer.ret.observe();
+            for param in &pointer.params {
+                param.observe();
+            }
         }
     }
 }
 
-/// `qualifiers` with a `noexcept(computed)` settled where it can be. From
-/// C++17 bindgen reads the canonical type, which carries an evaluated
+/// The function type a pointer, a reference or a member pointer `ty`
+/// points or refers to.
+fn pointee_function(ty: &CppType) -> Option<&FunctionType> {
+    match ty {
+        CppType::Pointer { pointee, .. }
+        | CppType::LvalueReference(pointee)
+        | CppType::RvalueReference(pointee)
+        | CppType::MemberPointer { pointee, .. } => match &**pointee {
+            CppType::Function(function) => Some(function),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A function pointer's exception specification, `exception` as its
+/// qualifiers say, with a `noexcept(computed)` settled where it can be.
+/// From C++17 bindgen reads the canonical type, which carries an evaluated
 /// specification, so one it could not read is a `noexcept(false)`. Before
 /// C++17 only a literal `noexcept(true)` or `noexcept(false)` in `written`,
 /// the function pointer type as written, says.
-fn settle_noexcept(qualifiers: &str, written: &str, noexcept_in_type: bool) -> String {
-    let words: Vec<&str> = qualifiers.split_whitespace().collect();
-    if !words.contains(&"noexcept(computed)") {
-        return qualifiers.to_string();
-    }
-    let written: String = written.chars().filter(|c| !c.is_whitespace()).collect();
+fn settle_noexcept(
+    exception: Option<ExceptionSpec>,
+    written: &str,
+    noexcept_in_type: bool,
+) -> Option<ExceptionSpec> {
     // Spelled `noexcept(false)`, not left out: the two are one type, and
     // clang warns where a declaration and a pointer to it differ in how
     // they wrote it.
-    let settled = if noexcept_in_type || written.ends_with("noexcept(false)") {
-        Some("noexcept(false)")
-    } else if written.ends_with("noexcept(true)") {
-        Some("noexcept")
-    } else {
-        return qualifiers.to_string();
+    if exception.is_some() || noexcept_in_type {
+        return exception.or(Some(ExceptionSpec::NoexceptFalse));
+    }
+    let literal = match CppType::parse_as_written(
+        written,
+        AsWritten {
+            computed_noexcept: None,
+        },
+    ) {
+        Ok(ty) => pointee_function(&ty).map(|function| function.exception),
+        Err(_) => {
+            let written: String = written.chars().filter(|c| !c.is_whitespace()).collect();
+            if written.ends_with("noexcept(false)") {
+                Some(ExceptionSpec::NoexceptFalse)
+            } else if written.ends_with("noexcept(true)") {
+                Some(ExceptionSpec::NoexceptTrue)
+            } else {
+                None
+            }
+        }
     };
-    words
-        .into_iter()
-        .filter_map(|word| match word {
-            "noexcept(computed)" => settled,
-            other => Some(other),
-        })
-        .join(" ")
+    match literal {
+        Some(ExceptionSpec::NoexceptFalse) => Some(ExceptionSpec::NoexceptFalse),
+        Some(ExceptionSpec::NoexceptTrue) => Some(ExceptionSpec::Noexcept),
+        Some(ExceptionSpec::None | ExceptionSpec::Noexcept | ExceptionSpec::ThrowNothing)
+        | None => None,
+    }
 }
 
 /// [`shape_of`], for a function pointer only where bindgen's function type
 /// has as many parameters as C++'s.
 fn shape_with_facts(
-    qualifiers: &str,
+    qualifiers: Qualifiers,
     function: &Type,
     pointer: Option<&FunctionPointerFacts>,
 ) -> SignatureShape {
     match (pointer, function) {
         // bindgen may read a function type written out in a return type with
         // the parameters of the function returning it, receiver and all.
-        (Some(pointer), Type::FnPtr(function))
-            if function.inputs.len() != pointer.cpp_params.len() =>
-        {
+        (Some(pointer), Type::FnPtr(function)) if function.inputs.len() != pointer.params.len() => {
             SignatureShape::Unsupported(UnsupportedSignature::MisreadParameters)
         }
         _ => shape_of(qualifiers, function, pointer.is_some()),
@@ -1024,7 +1206,9 @@ impl VisitMut for ResolveAliases<'_> {
     }
 }
 
-fn marker_parts(ty: &Type) -> Option<MarkerParts> {
+/// The marker `ty` is, read. `noexcept_in_type` says whether the headers
+/// were parsed as C++17 or later.
+fn marker_parts(ty: &Type, noexcept_in_type: bool) -> Option<MarkerParts> {
     let Type::Path(typ) = ty else { return None };
     if typ.qself.is_some() {
         return None;
@@ -1055,9 +1239,8 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
     else {
         return None;
     };
-    let qualifiers = string(qualifiers)?;
-    let canonical = string(canonical)?;
-    crate::conversion::clang_type_text::observe(&canonical);
+    let mut qualifiers = Qualifiers::read(&string(qualifiers)?)?;
+    let canonical = ReadType::read(string(canonical)?);
     if !is_pointer {
         return it.next().is_none().then(|| MarkerParts {
             inner: inner.clone(),
@@ -1076,27 +1259,24 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
         _ => return None,
     };
     let written = string(it.next()?)?;
-    let cpp_return = string(it.next()?)?;
-    let cpp_params = it.map(string).collect::<Option<Vec<_>>>()?;
-    for text in [&written, &cpp_return].into_iter().chain(&cpp_params) {
-        crate::conversion::clang_type_text::observe(text);
-    }
-    let noexcept = qualifiers.split_whitespace().any(|q| q == "noexcept");
+    let ret = ReadType::read(string(it.next()?)?);
+    let params = it
+        .map(|param| string(param).map(ReadType::read))
+        .collect::<Option<Vec<_>>>()?;
+    qualifiers.exception = settle_noexcept(qualifiers.exception, &written, noexcept_in_type);
     Some(MarkerParts {
         inner: inner.clone(),
         template: String::new(),
         qualifiers,
-        canonical: canonical.clone(),
+        canonical,
         function: function.clone(),
         pointer: Some(FunctionPointerFacts {
             kind,
-            noexcept,
-            noexcept_false: false,
+            qualifiers,
             function: function.clone(),
-            canonical,
             written,
-            cpp_return,
-            cpp_params,
+            ret,
+            params,
         }),
     })
 }
@@ -1142,7 +1322,7 @@ fn passing_of(ty: &Type) -> Passing {
     if let Some(inner) = generic_argument(ty, "__bindgen_marker_Const") {
         return passing_of(inner);
     }
-    if marker_parts(ty).is_some() {
+    if marker_parts(ty, false).is_some() {
         return Passing::Value;
     }
     // A named instantiation keeps its `const`; a blob has none to keep.
@@ -1150,7 +1330,7 @@ fn passing_of(ty: &Type) -> Passing {
         Type::Ptr(ptr) => {
             let pointee =
                 generic_argument(&ptr.elem, "__bindgen_marker_Const").unwrap_or(&ptr.elem);
-            marker_parts(pointee).map(|_| !ptr_is_mut(&ptr.mutability))
+            marker_parts(pointee, false).map(|_| !ptr_is_mut(&ptr.mutability))
         }
         _ => None,
     };
@@ -1345,7 +1525,7 @@ fn classify(ty: &Type) -> Classified {
 /// one set; a function pointer differs in taking `noexcept`, which is part
 /// of its type, and in refusing plain `char` by value, which a
 /// `std::function` reaches through C++ compiled with the same signedness.
-fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape {
+fn shape_of(qualifiers: Qualifiers, function: &Type, pointer: bool) -> SignatureShape {
     use UnsupportedSignature::{
         CVariadic, CallingConvention, CharByValueParameter, CharByValueReturn, ComputedNoexcept,
         MutableReferenceParameter, NestedFunction, Noexcept, OtherParameter, OtherReturn,
@@ -1353,22 +1533,19 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
         ReferenceToOtherParameter, VolatileParameter, VolatileReturn,
     };
     let unsupported = |reason| SignatureShape::Unsupported(reason);
-    let words: Vec<&str> = qualifiers.split_whitespace().collect();
-    if words.contains(&"variadic") {
+    if qualifiers.variadic {
         return unsupported(CVariadic);
     }
-    if words.contains(&"noexcept(computed)") {
-        return unsupported(ComputedNoexcept);
+    match qualifiers.exception {
+        None => return unsupported(ComputedNoexcept),
+        Some(
+            ExceptionSpec::Noexcept | ExceptionSpec::NoexceptTrue | ExceptionSpec::ThrowNothing,
+        ) if !pointer => return unsupported(Noexcept),
+        Some(_) => {}
     }
-    if words.contains(&"noexcept") && !pointer {
-        return unsupported(Noexcept);
-    }
-    let words: Vec<&str> = words
-        .into_iter()
-        .filter(|w| *w != "noexcept" && !(pointer && *w == "noexcept(false)"))
-        .collect();
+    let words = qualifiers.object_words();
     if !words.is_empty() {
-        return unsupported(QualifiedFunctionType(words.join(" ")));
+        return unsupported(QualifiedFunctionType(words));
     }
     let Type::FnPtr(TypeFnPtr {
         inputs,
@@ -1452,13 +1629,15 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
 }
 
 struct Strip {
+    /// Whether the headers were parsed as C++17 or later.
+    noexcept_in_type: bool,
     /// The modules entered, from the outermost.
     mods: Vec<String>,
     /// Where the visitor is, if at a position [`SignaturePosition`] names.
     position: Vec<SignaturePosition>,
     found: Vec<FoundSignature>,
     /// Each marker's qualifiers and function type, beside it in `found`.
-    functions: Vec<(String, Type)>,
+    functions: Vec<(Qualifiers, Type)>,
     /// Each alias bindgen declared, by its path from `root`, and its target
     /// with the markers taken off.
     aliases: HashMap<String, Type>,
@@ -1631,7 +1810,8 @@ impl VisitMut for Strip {
             *ty = parse_quote! { __bindgen_marker_DataMemberPointer<#inner> };
             return;
         }
-        if let Some(parts) = marker_parts(ty) {
+        if let Some(parts) = marker_parts(ty, self.noexcept_in_type) {
+            parts.observe();
             let position = self
                 .position
                 .last()
@@ -1643,7 +1823,7 @@ impl VisitMut for Strip {
                 signature: parts.signature(),
             });
             self.functions
-                .push((parts.qualifiers.clone(), parts.function.clone()));
+                .push((parts.qualifiers, parts.function.clone()));
             *ty = parts.inner;
             // Whatever is inside is somewhere other than the position this
             // marker was at.
@@ -1909,8 +2089,12 @@ mod tests {
         );
     }
 
-    fn shape(qualifiers: &str, function: &Type) -> SignatureShape {
-        shape_of(qualifiers, function, false)
+    fn qualifiers(words: &str) -> Qualifiers {
+        Qualifiers::read(words).expect("qualifiers bindgen writes")
+    }
+
+    fn shape(words: &str, function: &Type) -> SignatureShape {
+        shape_of(qualifiers(words), function, false)
     }
 
     /// The kinds of a supported signature's parameters and return type.
@@ -2068,10 +2252,14 @@ mod tests {
         );
         let signature = &found[0].signature;
         assert!(signature.is_function_pointer() && !signature.is_closure_target());
-        let pointer = signature.pointer.as_ref().unwrap();
-        assert!(pointer.noexcept);
-        assert_eq!(pointer.canonical, "int (int) noexcept");
-        assert_eq!(pointer.cpp_type().unwrap(), "int (*)(int) noexcept");
+        let pointer = signature.pointer.as_ref().expect("a function pointer");
+        assert_eq!(pointer.qualifiers.exception, Some(ExceptionSpec::Noexcept));
+        assert_eq!(signature.canonical.text, "int (int) noexcept");
+        assert_eq!(signature.identity().as_deref(), Some("int (int)"));
+        assert_eq!(
+            pointer.cpp_type().expect("a spelling"),
+            "int (*)(int) noexcept"
+        );
         assert!(matches!(signature.shape, SignatureShape::Supported { .. }));
     }
 
@@ -2082,8 +2270,10 @@ mod tests {
                 "__bindgen_marker_FunctionPointer<T, \"{kind}\", \"\", \"void ({part})\", \
                  unsafe extern \"C\" fn(arg1: *mut root::X), \"w\", \"void\", \"{part}\">"
             ))
-            .unwrap();
-            marker_parts(&ty).unwrap().pointer.unwrap()
+            .expect("a marker");
+            marker_parts(&ty, true)
+                .and_then(|parts| parts.pointer)
+                .expect("a function pointer marker")
         };
         assert_eq!(
             facts("reference", "X *").kind,
@@ -2093,10 +2283,26 @@ mod tests {
             facts("member pointer", "X *").kind,
             FunctionPointerKind::MemberPointer
         );
-        assert_eq!(facts("pointer", "X *").cpp_type().unwrap(), "void (*)(X *)");
-        assert!(facts("pointer", "(anonymous namespace)::X *")
-            .cpp_type()
-            .is_none());
+        assert_eq!(
+            facts("pointer", "X *").cpp_type().expect("a spelling"),
+            "void (*)(X *)"
+        );
+        for unnameable in [
+            "(anonymous namespace)::X *",
+            "n::(anonymous namespace)::X *",
+            "(lambda at a.h:1:2) *",
+            "(unnamed struct at a.h:1:2) *",
+            "ns::T<(anonymous namespace)::X> *",
+            "ns::T<&(anonymous namespace)::v> *",
+            "ns::T<sizeof((anonymous namespace)::X)> *",
+            "const (anonymous namespace)::X &",
+            "ns::T<(unnamed enum at a.h:1:2)1> *",
+        ] {
+            assert!(
+                facts("pointer", unnameable).cpp_type().is_err(),
+                "{unnameable}"
+            );
+        }
     }
 
     /// bindgen gives a function type a method returns the method's
@@ -2111,8 +2317,10 @@ mod tests {
             >
         };
         assert!(matches!(
-            marker_parts(&ty).unwrap().signature().shape,
-            SignatureShape::Unsupported(UnsupportedSignature::MisreadParameters)
+            marker_parts(&ty, true).map(|parts| parts.signature().shape),
+            Some(SignatureShape::Unsupported(
+                UnsupportedSignature::MisreadParameters
+            ))
         ));
     }
 
@@ -2120,13 +2328,13 @@ mod tests {
     fn function_pointer_shapes() {
         use UnsupportedSignature::*;
         let pointer_reason =
-            |qualifiers: &str, function: Type| match shape_of(qualifiers, &function, true) {
+            |words: &str, function: Type| match shape_of(qualifiers(words), &function, true) {
                 SignatureShape::Unsupported(reason) => reason,
                 other @ SignatureShape::Supported { .. } => panic!("{other:?}"),
             };
         assert!(matches!(
             shape_of(
-                "noexcept",
+                qualifiers("noexcept"),
                 &parse_quote!(unsafe extern "C" fn(a: i32) -> i32),
                 true
             ),
@@ -2148,7 +2356,7 @@ mod tests {
         );
         assert!(matches!(
             shape_of(
-                "",
+                qualifiers(""),
                 &parse_quote!(unsafe extern "C" fn(a: *const ::std::os::raw::c_char)),
                 true
             ),
@@ -2160,7 +2368,7 @@ mod tests {
         );
         assert!(matches!(
             shape_of(
-                "",
+                qualifiers(""),
                 &parse_quote!(
                     unsafe extern "C" fn(
                         a: __bindgen_marker_Reference<*const i32>,
@@ -2245,23 +2453,423 @@ mod tests {
 
     #[test]
     fn computed_noexcept_is_settled_where_it_can_be() {
+        use ExceptionSpec::{Noexcept, NoexceptFalse};
         assert_eq!(
-            settle_noexcept("noexcept(computed)", "void (*)() noexcept(x)", true),
-            "noexcept(false)"
+            settle_noexcept(None, "void (*)() noexcept(x)", true),
+            Some(NoexceptFalse)
         );
         assert_eq!(
-            settle_noexcept("noexcept(computed)", "void (*)() noexcept(false)", false),
-            "noexcept(false)"
+            settle_noexcept(None, "void (*)() noexcept(false)", false),
+            Some(NoexceptFalse)
         );
         assert_eq!(
-            settle_noexcept("noexcept(computed)", "void (*)() noexcept( true )", false),
-            "noexcept"
+            settle_noexcept(None, "void (*)() noexcept( true )", false),
+            Some(Noexcept)
+        );
+        assert_eq!(settle_noexcept(None, "Callback", false), None);
+        assert_eq!(
+            settle_noexcept(Some(Noexcept), "Callback", false),
+            Some(Noexcept)
         );
         assert_eq!(
-            settle_noexcept("noexcept(computed)", "Callback", false),
-            "noexcept(computed)"
+            settle_noexcept(Some(ExceptionSpec::None), "Callback", true),
+            Some(ExceptionSpec::None)
         );
-        assert_eq!(settle_noexcept("noexcept", "Callback", false), "noexcept");
+        assert_eq!(
+            settle_noexcept(None, "void (*)() noexcept(sizeof(int) < 2)", false),
+            None,
+            "clang gave no answer"
+        );
+        for written in [
+            "void (* _Nullable)(int * _Nonnull) noexcept(false)",
+            "void (&)() noexcept(false)",
+            "void (ns::C::*)() const noexcept(false)",
+            "void (*const)() noexcept(false)",
+            "void (*)(int *__restrict) noexcept(false)",
+            "void (*)(void (*)() throw(int)) noexcept(false)",
+        ] {
+            assert_eq!(
+                settle_noexcept(None, written, false),
+                Some(NoexceptFalse),
+                "{written}"
+            );
+        }
+    }
+
+    const CORPUS: &str = include_str!("../clang_type_corpus.txt");
+
+    /// The C++ type texts the corpus holds, and hard cases, each as clang
+    /// spells it, whether the model reads it or not.
+    fn type_texts() -> Vec<&'static str> {
+        let hard = [
+            "void (*(*)(int))()",
+            "int (*(*)(const char *))(int) noexcept",
+            "void (*)(int, ...)",
+            "int (*)() __attribute__((stdcall))",
+            "const int *",
+            "const ns::Item &",
+            "ns::Item &&",
+            "int (ns::C::*)(int) const &&",
+            "ns::T<int (*)(int) noexcept, 3UL>",
+            "int (*)[3]",
+            "int (&)[2]",
+            "n::(anonymous namespace)::S *",
+            "(lambda at a.h:1:2) *",
+            "ns::T<(anonymous namespace)::X> *",
+            "ns::T<(unnamed enum at a.h:1:2)1> *",
+            "int *__restrict",
+            "int *__restrict *",
+            "int **__restrict *",
+            "_Complex float *",
+            "float __attribute__((ext_vector_type(4))) *",
+            "void * _Nullable",
+            "_Atomic(int) *",
+            "__attribute__((address_space(1))) int *",
+            "int *__restrict &",
+            "decltype(nullptr)",
+            "type-parameter-0-0 *",
+        ];
+        CORPUS
+            .lines()
+            .filter_map(|line| line.strip_prefix("clang\t"))
+            .chain(hard)
+            .collect()
+    }
+
+    /// What reading a marker gave before its types were read into their
+    /// structure, to compare with.
+    mod as_text {
+        use super::UnsupportedSignature;
+        use itertools::Itertools;
+
+        pub(super) fn settle(qualifiers: &str, written: &str, noexcept_in_type: bool) -> String {
+            let words: Vec<&str> = qualifiers.split_whitespace().collect();
+            if !words.contains(&"noexcept(computed)") {
+                return qualifiers.to_string();
+            }
+            let written: String = written.chars().filter(|c| !c.is_whitespace()).collect();
+            let settled = if noexcept_in_type || written.ends_with("noexcept(false)") {
+                Some("noexcept(false)")
+            } else if written.ends_with("noexcept(true)") {
+                Some("noexcept")
+            } else {
+                return qualifiers.to_string();
+            };
+            words
+                .into_iter()
+                .filter_map(|word| match word {
+                    "noexcept(computed)" => settled,
+                    other => Some(other),
+                })
+                .join(" ")
+        }
+
+        pub(super) fn cpp_type(qualifiers: &str, ret: &str, params: &[&str]) -> Option<String> {
+            if std::iter::once(ret)
+                .chain(params.iter().copied())
+                .any(|part| {
+                    part.contains("(anonymous")
+                        || part.contains("(unnamed")
+                        || part.contains("(lambda")
+                })
+            {
+                return None;
+            }
+            let words: Vec<&str> = qualifiers.split_whitespace().collect();
+            let noexcept = if words.contains(&"noexcept") {
+                " noexcept"
+            } else if words.contains(&"noexcept(false)") {
+                " noexcept(false)"
+            } else {
+                ""
+            };
+            Some(format!("{ret} (*)({}){noexcept}", params.join(", ")))
+        }
+
+        pub(super) fn identity(canonical: &str, pointer: bool) -> String {
+            match canonical.strip_suffix(" noexcept") {
+                Some(plain) if pointer => plain.to_string(),
+                _ => canonical.to_string(),
+            }
+        }
+
+        /// The refusal the qualifiers alone made.
+        pub(super) fn refusal(qualifiers: &str, pointer: bool) -> Option<UnsupportedSignature> {
+            let words: Vec<&str> = qualifiers.split_whitespace().collect();
+            if words.contains(&"variadic") {
+                return Some(UnsupportedSignature::CVariadic);
+            }
+            if words.contains(&"noexcept(computed)") {
+                return Some(UnsupportedSignature::ComputedNoexcept);
+            }
+            if words.contains(&"noexcept") && !pointer {
+                return Some(UnsupportedSignature::Noexcept);
+            }
+            let words: Vec<&str> = words
+                .into_iter()
+                .filter(|w| *w != "noexcept" && !(pointer && *w == "noexcept(false)"))
+                .collect();
+            (!words.is_empty())
+                .then(|| UnsupportedSignature::QualifiedFunctionType(words.join(" ")))
+        }
+    }
+
+    fn function_marker(template: &str, qualifiers: &str, canonical: &str, function: &str) -> Type {
+        syn::parse_str(&format!(
+            "__bindgen_marker_FunctionSignature<T, {template:?}, {qualifiers:?}, {canonical:?}, \
+             {function}>"
+        ))
+        .expect("a marker")
+    }
+
+    fn pointer_marker(
+        qualifiers: &str,
+        canonical: &str,
+        function: &str,
+        written: &str,
+        ret: &str,
+        params: &[&str],
+    ) -> Type {
+        let parts = std::iter::once(ret)
+            .chain(params.iter().copied())
+            .map(|part| format!("{part:?}"))
+            .join(", ");
+        syn::parse_str(&format!(
+            "__bindgen_marker_FunctionPointer<T, \"pointer\", {qualifiers:?}, {canonical:?}, \
+             {function}, {written:?}, {parts}>"
+        ))
+        .expect("a marker")
+    }
+
+    /// Every C++ type text, read or not, as a function pointer's return type
+    /// or a parameter, under each exception specification bindgen writes
+    /// and each a computed one is settled by, gives the C++ type its text
+    /// gave.
+    #[test]
+    fn function_pointer_types_are_spelled_as_their_text_was() {
+        const SETTLINGS: &[(&str, &str, bool)] = &[
+            ("", "", false),
+            ("noexcept", " noexcept", false),
+            ("noexcept", " noexcept", true),
+            ("noexcept(computed)", " noexcept(false)", false),
+            ("noexcept(computed)", " noexcept(true)", false),
+            ("noexcept(computed)", " noexcept(sizeof(int) > 0)", false),
+            ("noexcept(computed)", " noexcept(sizeof(int) > 0)", true),
+        ];
+        let texts = type_texts();
+        let mut unread = Vec::new();
+        for &text in &texts {
+            if ReadType::read(text.to_string()).ty.is_none() {
+                unread.push(text);
+            }
+            for (ret, params) in [
+                (text, vec![]),
+                ("void", vec![text]),
+                ("int", vec![text, "int"]),
+            ] {
+                let function = format!(
+                    "unsafe extern \"C\" fn({})",
+                    params.iter().map(|_| "i32").join(", ")
+                );
+                for &(words, suffix, noexcept_in_type) in SETTLINGS {
+                    let written = format!("{ret} (*)({}){suffix}", params.join(", "));
+                    let canonical = format!("{ret} ({})", params.join(", "));
+                    let marker =
+                        pointer_marker(words, &canonical, &function, &written, ret, &params);
+                    let parts = marker_parts(&marker, noexcept_in_type).expect("a marker");
+                    let settled = as_text::settle(words, &written, noexcept_in_type);
+                    let facts = parts.pointer.as_ref().expect("a function pointer");
+                    assert_eq!(
+                        facts.cpp_type().ok(),
+                        as_text::cpp_type(&settled, ret, &params),
+                        "{written} with {words}"
+                    );
+                    assert_eq!(
+                        format!("{:?}", parts.signature().shape),
+                        match as_text::refusal(&settled, true) {
+                            Some(reason) => format!("{:?}", SignatureShape::Unsupported(reason)),
+                            None => format!(
+                                "{:?}",
+                                shape_with_facts(qualifiers(""), &facts.function, Some(facts))
+                            ),
+                        },
+                        "{written} with {words}"
+                    );
+                }
+            }
+        }
+        assert!(texts.len() > 800, "{} texts", texts.len());
+        // A vector type is not read; an unnamed type's value and a pointer
+        // with a nullability mark are read, but written otherwise.
+        assert_eq!(
+            unread,
+            [
+                "ns::T<(unnamed enum at a.h:1:2)1> *",
+                "float __attribute__((ext_vector_type(4))) *",
+                "void * _Nullable",
+            ]
+        );
+    }
+
+    /// Each set of qualifiers bindgen writes, on a function pointer or any
+    /// other function type, with each function type, says what the words
+    /// said.
+    #[test]
+    fn qualifiers_shape_as_their_words_did() {
+        let functions = [
+            "unsafe extern \"C\" fn(arg1: i32)",
+            "unsafe extern \"stdcall\" fn(arg1: i32)",
+            "unsafe extern \"C\" fn(arg1: i32, ...)",
+        ];
+        for variadic in ["", "variadic"] {
+            for exception in ["", "noexcept", "noexcept(computed)"] {
+                for cv in ["", "const", "volatile", "const volatile"] {
+                    for reference in ["", "&", "&&"] {
+                        let words = [variadic, exception, cv, reference]
+                            .into_iter()
+                            .filter(|word| !word.is_empty())
+                            .join(" ");
+                        for function in functions {
+                            for written in [
+                                "void (*)(int)",
+                                "void (*)(int) noexcept(false)",
+                                "void (*)(int) noexcept(true)",
+                            ] {
+                                for noexcept_in_type in [false, true] {
+                                    let marker = pointer_marker(
+                                        &words,
+                                        "void (int)",
+                                        function,
+                                        written,
+                                        "void",
+                                        &["int"],
+                                    );
+                                    let parts =
+                                        marker_parts(&marker, noexcept_in_type).expect("a marker");
+                                    let settled =
+                                        as_text::settle(&words, written, noexcept_in_type);
+                                    let facts = parts.pointer.as_ref().expect("a function pointer");
+                                    let shape = format!("{:?}", parts.signature().shape);
+                                    match as_text::refusal(&settled, true) {
+                                        Some(reason) => assert_eq!(
+                                            shape,
+                                            format!("{:?}", SignatureShape::Unsupported(reason)),
+                                            "{words} {function}"
+                                        ),
+                                        None => assert_eq!(
+                                            shape,
+                                            format!(
+                                                "{:?}",
+                                                shape_with_facts(
+                                                    qualifiers(""),
+                                                    &facts.function,
+                                                    Some(facts)
+                                                )
+                                            ),
+                                            "{words} {function}"
+                                        ),
+                                    }
+                                }
+                            }
+                            let marker =
+                                function_marker("std::function", &words, "void (int)", function);
+                            let parts = marker_parts(&marker, false).expect("a marker");
+                            let shape = format!("{:?}", parts.signature().shape);
+                            match as_text::refusal(&words, false) {
+                                Some(reason) => assert_eq!(
+                                    shape,
+                                    format!("{:?}", SignatureShape::Unsupported(reason)),
+                                    "{words} {function}"
+                                ),
+                                None => assert_eq!(
+                                    shape,
+                                    format!(
+                                        "{:?}",
+                                        shape_of(qualifiers(""), &parts.function, false)
+                                    ),
+                                    "{words} {function}"
+                                ),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The identity of a function pointer's or a `std::function`'s
+    /// signature is what its canonical text made it, for every text read
+    /// or not, but where a function returns a pointer to or reference to a
+    /// function `noexcept`: the text ends in the returned type's parameters,
+    /// so its `noexcept` was not seen, and such a function's shape is
+    /// refused, leaving it with no identity.
+    #[test]
+    fn identities_are_those_of_the_canonical_text() {
+        let mut excluded = Vec::new();
+        for text in type_texts() {
+            let specified = text.contains("noexcept");
+            let canonicals = std::iter::once(text.to_string()).chain(
+                [" noexcept", " noexcept(false)"]
+                    .into_iter()
+                    .filter(|_| !specified)
+                    .map(|exception| format!("{text}{exception}")),
+            );
+            for canonical in canonicals {
+                for pointer in [false, true] {
+                    let marker = if pointer {
+                        pointer_marker("", &canonical, "unsafe extern \"C\" fn()", "w", "void", &[])
+                    } else {
+                        function_marker("std::function", "", &canonical, "unsafe extern \"C\" fn()")
+                    };
+                    let parts = marker_parts(&marker, false).expect("a marker");
+                    let old = as_text::identity(&canonical, pointer);
+                    if parts.signature().identity() == Some(old) {
+                        continue;
+                    }
+                    let returns_function = parts
+                        .canonical
+                        .ty
+                        .as_ref()
+                        .and_then(|ty| match ty {
+                            CppType::Function(function) => pointee_function(&function.ret),
+                            _ => None,
+                        })
+                        .is_some();
+                    assert!(returns_function && pointer, "{canonical}");
+                    excluded.push(canonical.clone());
+                }
+            }
+        }
+        assert_eq!(excluded, ["int (*())(int) noexcept"]);
+    }
+
+    /// Two `std::function`s over function types which differ only in which
+    /// level a `restrict` qualifies have distinct identities, as do two
+    /// whose canonical types are not read.
+    #[test]
+    fn restrict_at_another_level_is_another_identity() {
+        let identity = |canonical: &str| {
+            let marker = function_marker(
+                "std::function",
+                "",
+                canonical,
+                "unsafe extern \"C\" fn(arg1: *mut *mut *mut i32)",
+            );
+            marker_parts(&marker, true)
+                .expect("a marker")
+                .signature()
+                .identity()
+        };
+        let first = identity("void (int *__restrict **)");
+        assert!(first.is_some());
+        assert_ne!(first, identity("void (int **__restrict *)"));
+        assert_ne!(first, identity("void (int ***)"));
+        let unread = identity("void (float __attribute__((ext_vector_type(4))) *)");
+        assert!(unread.is_some());
+        assert_ne!(
+            unread,
+            identity("void (float __attribute__((ext_vector_type(8))) *)")
+        );
     }
 
     #[test]

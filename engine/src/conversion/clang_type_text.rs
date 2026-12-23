@@ -19,6 +19,9 @@
 //! [`ScopeKind::Unestablished`], an argument which is a bare name or an
 //! integer without its type is [`TemplateArg::Unestablished`].
 //!
+//! [`CppType::parse_as_written`] reads a type as written, with clang's answer
+//! for its outermost function's computed `noexcept`.
+//!
 //! [`observe`] checks a text where it reaches the engine: where
 //! [`AUTOCXX_CLANG_TYPE_TEXTS`] names a file, it appends the text with the
 //! style which writes its structure back, or why none does.
@@ -272,6 +275,19 @@ struct Parser<'a> {
     /// Where reading went deeper than [`MAX_DEPTH`], which fails the text
     /// whatever else read it.
     too_deep: Option<usize>,
+    /// The token opening the outermost function's computed `noexcept`
+    /// operand, with clang's answer for it.
+    computed_noexcept: Option<(usize, ExceptionSpec)>,
+}
+
+/// How a type as written is read: the outermost function's
+/// `noexcept(expr)` other than `noexcept(true)` or `noexcept(false)` is
+/// clang's evaluated answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AsWritten {
+    /// clang's answer for the outermost function's `noexcept(expr)`; `None`
+    /// where clang gave none, which leaves it unread, as is any other.
+    pub computed_noexcept: Option<ExceptionSpec>,
 }
 
 const CLASS_KEYS: &[&str] = &["struct", "class", "union", "enum"];
@@ -1010,20 +1026,142 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Past the `)` closing the parenthesis already entered.
+    fn skip_to_closing_parenthesis(&mut self) {
+        let mut depth = 0usize;
+        while let Some(token) = self.peek() {
+            self.at += 1;
+            if token.kind != Kind::Punct {
+                continue;
+            }
+            match token.text {
+                "(" => depth += 1,
+                ")" if depth == 0 => return,
+                ")" => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+
     fn noexcept_operand(&mut self) -> Result<ExceptionSpec, Unparsed> {
+        let open = self.at;
         if !self.eat_punct("(") {
             return Ok(ExceptionSpec::Noexcept);
         }
-        let spec = if self.eat_word("true") {
-            ExceptionSpec::NoexceptTrue
-        } else if self.eat_word("false") {
-            ExceptionSpec::NoexceptFalse
-        } else {
-            return self.fail("a computed noexcept");
-        };
-        self.expect_punct(")")?;
-        Ok(spec)
+        if let Some(spec) = literal_operand(&self.tokens, open) {
+            self.at += 2;
+            return Ok(spec);
+        }
+        match self.computed_noexcept {
+            Some((at, spec)) if at == open => {
+                self.skip_to_closing_parenthesis();
+                Ok(spec)
+            }
+            _ => self.fail("a computed noexcept"),
+        }
     }
+}
+
+fn is_punct(token: Option<&Token>, text: &str) -> bool {
+    token.is_some_and(|token| token.kind == Kind::Punct && token.text == text)
+}
+
+/// The index of the `)` matching the `(` at `open`.
+fn closing(tokens: &[Token], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, token) in tokens.iter().enumerate().skip(open) {
+        if is_punct(Some(token), "(") {
+            depth += 1;
+        } else if is_punct(Some(token), ")") {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+/// The index of the `)` closing the declarator group `(` opens at `open`: a
+/// `*`, `&` or `&&` with no parenthesis outside template arguments.
+fn declarator_group(tokens: &[Token], open: usize) -> Option<usize> {
+    let mut angles = 0usize;
+    let mut declares = false;
+    for (at, token) in tokens.iter().enumerate().skip(open + 1) {
+        if token.kind != Kind::Punct {
+            continue;
+        }
+        match token.text {
+            "<" => angles += 1,
+            ">" => angles = angles.checked_sub(1)?,
+            "*" | "&" | "&&" if angles == 0 => declares = true,
+            "(" if angles == 0 => return None,
+            ")" if angles == 0 => return declares.then_some(at),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The index of the `(` opening the `noexcept` operand of the outermost
+/// function of `tokens`, a pointer, reference or member pointer to one: the
+/// function the innermost declarator group outside template arguments
+/// applies to.
+fn outermost_noexcept_operand(tokens: &[Token]) -> Option<usize> {
+    let mut angles = 0usize;
+    let mut at = 0;
+    let params = loop {
+        let token = tokens.get(at)?;
+        if token.kind == Kind::Punct {
+            match token.text {
+                "<" => angles += 1,
+                ">" => angles = angles.checked_sub(1)?,
+                "(" if angles == 0 => {
+                    if let Some(close) = declarator_group(tokens, at) {
+                        if is_punct(tokens.get(close + 1), "(") {
+                            break close + 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        at += 1;
+    };
+    let mut at = closing(tokens, params)? + 1;
+    loop {
+        let token = tokens.get(at)?;
+        match (token.kind, token.text) {
+            (Kind::Attribute, _)
+            | (Kind::Word, "const" | "volatile")
+            | (Kind::Punct, "&" | "&&") => {
+                at += 1;
+            }
+            (Kind::Word, "noexcept") => {
+                return is_punct(tokens.get(at + 1), "(").then_some(at + 1);
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// `noexcept(true)` or `noexcept(false)` for the operand `(` opens at `open`
+/// where it is that literal alone.
+fn literal_operand(tokens: &[Token], open: usize) -> Option<ExceptionSpec> {
+    let spec = match tokens.get(open + 1) {
+        Some(Token {
+            kind: Kind::Word,
+            text: "true",
+            ..
+        }) => ExceptionSpec::NoexceptTrue,
+        Some(Token {
+            kind: Kind::Word,
+            text: "false",
+            ..
+        }) => ExceptionSpec::NoexceptFalse,
+        _ => return None,
+    };
+    is_punct(tokens.get(open + 2), ")").then_some(spec)
 }
 
 /// The type a name of `segments` names: each segment with arguments is a
@@ -1092,12 +1230,31 @@ impl CppType {
     /// convention, a fundamental type spelled otherwise than clang does,
     /// nesting deeper than [`MAX_DEPTH`].
     pub fn parse_clang(text: &str) -> Result<Self, Unparsed> {
+        Self::parse(text, None)
+    }
+
+    /// The type clang printed as `text` for a type as written, read as
+    /// `reading` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::parse_clang`], but for what `reading` reads.
+    pub fn parse_as_written(text: &str, reading: AsWritten) -> Result<Self, Unparsed> {
+        Self::parse(text, Some(reading))
+    }
+
+    fn parse(text: &str, as_written: Option<AsWritten>) -> Result<Self, Unparsed> {
+        let tokens = tokenize(text)?;
+        let computed_noexcept = as_written
+            .and_then(|reading| reading.computed_noexcept)
+            .and_then(|spec| Some((outermost_noexcept_operand(&tokens)?, spec)));
         let mut parser = Parser {
             text,
-            tokens: tokenize(text)?,
+            tokens,
             at: 0,
             depth: 0,
             too_deep: None,
+            computed_noexcept,
         };
         let ty = parser.ty();
         if let Some(at) = parser.too_deep {
@@ -1179,6 +1336,36 @@ pub fn verdict(text: &str) -> String {
     }
 }
 
+/// The [`verdict`] on `text`, a type as written, or where only `reading`
+/// reads it, `ruled` and the type in clang's style.
+fn verdict_as_written(text: &str, reading: AsWritten) -> String {
+    match (
+        CppType::parse_clang(text),
+        CppType::parse_as_written(text, reading),
+    ) {
+        (Err(_), Ok(ty)) => format!("ruled {}", ty.render(Style::CLANG)),
+        _ => verdict(text),
+    }
+}
+
+/// [`observe`] for a type as written, read as `reading` says.
+///
+/// # Panics
+///
+/// As [`observe`].
+#[track_caller]
+pub fn observe_as_written(text: &str, reading: AsWritten) {
+    if let Some(path) = std::env::var_os(AUTOCXX_CLANG_TYPE_TEXTS) {
+        let site = std::panic::Location::caller();
+        write_line(
+            Path::new(&path),
+            &site.to_string(),
+            &verdict_as_written(text, reading),
+            text,
+        );
+    }
+}
+
 /// Checks the C++ type `text` clang or bindgen printed where it reaches
 /// the engine, where [`AUTOCXX_CLANG_TYPE_TEXTS`] names a file: one line,
 /// the caller's source location, the [`verdict`] and the text, separated by
@@ -1200,7 +1387,11 @@ pub fn observe(text: &str) {
 }
 
 fn append(path: &Path, site: &str, text: &str) {
-    let line = format!("{site}\t{}\t{}\n", verdict(text), text.replace('\n', "\\n"));
+    write_line(path, site, &verdict(text), text);
+}
+
+fn write_line(path: &Path, site: &str, verdict: &str, text: &str) {
+    let line = format!("{site}\t{verdict}\t{}\n", text.replace('\n', "\\n"));
     let written = OpenOptions::new()
         .create(true)
         .append(true)
@@ -1214,14 +1405,14 @@ fn append(path: &Path, site: &str, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        append, verdict, CppType, GeneratedStyle, Printer, Style, MAX_DEPTH, STYLES, TOO_DEEP,
-        VECTOR,
+        append, verdict, verdict_as_written, AsWritten, CppType, GeneratedStyle, Printer, Style,
+        MAX_DEPTH, STYLES, TOO_DEEP, VECTOR,
     };
     use crate::conversion::analysis::cv_type::Cv;
     use crate::conversion::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
     use crate::conversion::cpp_type::{
-        Builtin, Extension, NamedType, TemplateArg, Unestablished, Unnameable, UnnameableReason,
-        Unwritable,
+        Builtin, ExceptionSpec, Extension, NamedType, TemplateArg, Unestablished, Unnameable,
+        UnnameableReason, Unwritable,
     };
 
     /// Each text is read and written back in `style`.
@@ -1898,5 +2089,77 @@ mod tests {
         ] {
             assert_eq!(verdict(text), expected, "{text}");
         }
+        // A computed exception specification is clang's answer where the
+        // function pointer marker reads the type as written.
+        let reading = AsWritten {
+            computed_noexcept: Some(ExceptionSpec::NoexceptFalse),
+        };
+        assert_eq!(
+            verdict_as_written("int32_t (*)() noexcept(sizeof(int) < 2)", reading),
+            "ruled int32_t (*)() noexcept(false)"
+        );
+    }
+
+    #[test]
+    fn computed_noexcept_is_read_by_the_ruling() {
+        let read = |text: &str, computed_noexcept| {
+            CppType::parse_as_written(text, AsWritten { computed_noexcept })
+                .map(|ty| ty.render(Style::CLANG))
+                .map_err(|err| err.reason)
+        };
+        for (text, clang) in [
+            ("void (*)() noexcept(false)", "void (*)() noexcept(false)"),
+            ("void (*)() noexcept(true)", "void (*)() noexcept(true)"),
+        ] {
+            assert_eq!(read(text, None), Ok(clang.to_string()), "{text}");
+        }
+        for answer in [ExceptionSpec::Noexcept, ExceptionSpec::NoexceptFalse] {
+            let ty = CppType::parse_as_written(
+                "int (*)(int) noexcept(sizeof(int) > (1 + 2))",
+                AsWritten {
+                    computed_noexcept: Some(answer),
+                },
+            );
+            let Ok(CppType::Pointer { pointee, .. }) = ty else {
+                panic!("{ty:?}");
+            };
+            let CppType::Function(function) = *pointee else {
+                panic!("{pointee:?}");
+            };
+            assert_eq!(function.exception, answer);
+        }
+        assert_eq!(
+            read("void (*)() noexcept(sizeof(int) < 2)", None),
+            Err("a computed noexcept")
+        );
+        let answer = Some(ExceptionSpec::NoexceptFalse);
+        assert_eq!(
+            read(
+                "void (*)(void (*)() noexcept(sizeof(int) > 0)) noexcept(sizeof(int) < 0)",
+                answer
+            ),
+            Err("a computed noexcept"),
+            "the answer is the outermost function's"
+        );
+        assert_eq!(
+            read(
+                "void (*)(void (*)() noexcept(true)) noexcept(sizeof(int) < 0)",
+                answer
+            ),
+            Ok("void (*)(void (*)() noexcept(true)) noexcept(false)".to_string())
+        );
+        assert_eq!(
+            read("void (*(*)(int))() noexcept(sizeof(int) < 0)", answer),
+            Err("a computed noexcept"),
+            "that of the function returned"
+        );
+        assert_eq!(
+            read("void (*)() noexcept(true && sizeof(int) > 0)", answer),
+            Ok("void (*)() noexcept(false)".to_string())
+        );
+        assert_eq!(
+            read("void (*)() noexcept(true && sizeof(int) > 0)", None),
+            Err("a computed noexcept")
+        );
     }
 }

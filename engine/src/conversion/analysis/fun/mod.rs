@@ -1596,8 +1596,7 @@ impl<'a> FnAnalyzer<'a> {
                 // one which cannot throw.
                 let mut pointer = pointer;
                 if let Some(facts) = pointer.pointer.as_mut() {
-                    facts.noexcept = false;
-                    facts.noexcept_false = false;
+                    facts.make_potentially_throwing();
                 }
                 let fun = function_value_from_pointer(&ty, pointer, ident, cpp_name);
                 self.analyze_and_add(
@@ -8612,9 +8611,7 @@ impl<'a> FnAnalyzer<'a> {
                 ConvertErrorFromCpp::UnsupportedFunctionPointerSignature,
             )
             .map_err(|err| self.in_accessed_variable(err, &pointer.written))?;
-        let cpp = pointer.cpp_type().ok_or_else(|| {
-            ConvertErrorFromCpp::UnspellableFunctionPointer(pointer.written.clone())
-        })?;
+        let cpp = pointer.cpp_type()?;
         let carrier = self.convert_boxed_type(parse_quote! { *mut ::std::os::raw::c_void }, ns)?;
         deps.extend(carrier.types_encountered.iter().cloned());
         let carrier = *carrier.ty;
@@ -8774,9 +8771,7 @@ impl<'a> FnAnalyzer<'a> {
                 ConvertErrorFromCpp::UnsupportedFunctionPointerReturnSignature,
             )
             .map_err(|err| self.in_accessed_variable(err, &pointer.written))?;
-        let cpp = pointer.cpp_type().ok_or_else(|| {
-            ConvertErrorFromCpp::UnspellableFunctionPointer(pointer.written.clone())
-        })?;
+        let cpp = pointer.cpp_type()?;
         let carrier = self.convert_boxed_type(parse_quote! { *mut ::std::os::raw::c_void }, ns)?;
         deps.extend(carrier.types_encountered.iter().cloned());
         let carrier = *carrier.ty;
