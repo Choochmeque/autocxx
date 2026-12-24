@@ -27,7 +27,7 @@ use crate::{
         fatal_attr_besides_a_dropped_parameter,
         inner_type_traits::inner_types_required_of_params,
         instantiation_index::InstIndex,
-        name_index::{Kind, NameIndex, Scope},
+        name_index::{first_free_by, Kind, NameIndex, Scope},
         parse::{
             cpp_name_parts, identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities,
         },
@@ -2886,37 +2886,16 @@ impl<'a> TypeConverter<'a> {
         provenance: ConcreteProvenance,
         count: usize,
     ) -> String {
-        let synthetic_ident = generated_names::concrete_type(cpp_definition);
-        // Ensure we're not duplicating some existing concrete template name,
-        // nor taking a name a directive chose or an item holds. If so, we'll
-        // invent a name which is guaranteed to be unique.
-        let taken = |name: &str| {
+        // Not a concrete type made already, a name a directive chose or an
+        // item holds.
+        concrete_name(cpp_definition, provenance, count, |name| {
             self.concrete_names.is_chosen(name)
                 || self.root_items.contains(name)
                 || self
                     .instantiations
                     .spelled_types()
                     .any(|n| n.get_final_item() == name)
-        };
-        if !taken(&synthetic_ident) {
-            return synthetic_ident;
-        }
-        // A completed specialization, new here, takes a name derived
-        // from its definition, which depends on nothing else.
-        let retry = match provenance {
-            ConcreteProvenance::Written => generated_names::concrete_type_numbered(count),
-            ConcreteProvenance::CanonicalSpecialization => {
-                generated_names::concrete_type_hashed(cpp_definition)
-            }
-            ConcreteProvenance::Directive => {
-                unreachable!("a concrete! type is registered, never converted")
-            }
-        };
-        if !taken(&retry) {
-            return retry;
-        }
-        let hashed = generated_names::concrete_type_hashed(cpp_definition);
-        crate::conversion::name_index::first_free(&hashed, 0, taken).0
+        })
     }
 
     /// The concrete type for the `std::function` C++ spells `cpp_definition`:
@@ -4165,9 +4144,39 @@ const fn cxx_template(generic: CxxGenericType) -> Template {
     }
 }
 
+/// The first name not `taken` of: the one spelled from `cpp_definition`, a
+/// retry, then the name hashed from `cpp_definition` and its numbered forms.
+/// The retry of a written instantiation is numbered by `count`; a completed
+/// specialization's is the hashed name, which depends on nothing else.
+fn concrete_name(
+    cpp_definition: &str,
+    provenance: ConcreteProvenance,
+    count: usize,
+    taken: impl Fn(&str) -> bool,
+) -> String {
+    let hashed = generated_names::concrete_type_hashed(cpp_definition);
+    first_free_by(
+        0,
+        |n| match (n, provenance) {
+            (0, _) => generated_names::concrete_type(cpp_definition),
+            (1, ConcreteProvenance::Written) => generated_names::concrete_type_numbered(count),
+            (1, ConcreteProvenance::CanonicalSpecialization) | (2, _) => hashed.clone(),
+            (1, ConcreteProvenance::Directive) => {
+                unreachable!("a concrete! type is registered, never converted")
+            }
+            (n, _) => generated_names::numbered(&hashed, n - 2),
+        },
+        taken,
+    )
+    .0
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{enclosing_scopes, Annotated, TypeConversionContext, TypeConverter};
+    use super::{
+        concrete_name, enclosing_scopes, Annotated, ConcreteProvenance, TypeConversionContext,
+        TypeConverter,
+    };
     use crate::conversion::analysis::cv_type::{CvType, Level};
     use crate::conversion::analysis::type_converter::UnwrittenVolatile;
     use crate::conversion::api::NullPhase;
@@ -4193,6 +4202,44 @@ mod tests {
 
     fn converted(ty: Type) -> Annotated<Type> {
         try_converted(ty).expect("the type converts")
+    }
+
+    #[test]
+    fn a_concrete_type_takes_the_first_free_of_its_names() {
+        use crate::conversion::generated_names;
+        const DEFINITION: &str = "Holder<int>";
+        let stem = generated_names::concrete_type(DEFINITION);
+        let numbered = generated_names::concrete_type_numbered(3);
+        let hashed = generated_names::concrete_type_hashed(DEFINITION);
+        let hashed_1 = generated_names::numbered(&hashed, 1);
+        let hashed_2 = generated_names::numbered(&hashed, 2);
+        let chosen = |provenance, taken: &[&String]| {
+            concrete_name(DEFINITION, provenance, 3, |name| {
+                taken.iter().any(|held| held.as_str() == name)
+            })
+        };
+        assert_eq!(chosen(ConcreteProvenance::Written, &[]), stem);
+        assert_eq!(chosen(ConcreteProvenance::Written, &[&stem]), numbered);
+        assert_eq!(
+            chosen(ConcreteProvenance::Written, &[&stem, &numbered]),
+            hashed
+        );
+        assert_eq!(
+            chosen(ConcreteProvenance::Written, &[&stem, &numbered, &hashed]),
+            hashed_1
+        );
+        assert_eq!(
+            chosen(ConcreteProvenance::CanonicalSpecialization, &[&stem]),
+            hashed
+        );
+        assert_eq!(
+            chosen(
+                ConcreteProvenance::CanonicalSpecialization,
+                &[&stem, &hashed, &hashed_1]
+            ),
+            hashed_2
+        );
+        assert_eq!(chosen(ConcreteProvenance::Directive, &[]), stem);
     }
 
     /// The tree for a pointer or reference to `inner`.
