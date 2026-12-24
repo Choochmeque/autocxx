@@ -1337,8 +1337,11 @@ a base subobject of its own (`struct D : B, C {}` with `B : virtual A` and
 `C : A`) gets no copy or move constructor unless it writes one out, not as
 `= default`. The MSVC compiler rejects the ones it writes for such a class
 (error C2594) where clang and GCC accept them. The class's documentation says
-so. A class deriving from one or holding one by value loses the copy and move
-constructors C++ would write for it too.
+so. Where a class the headers declare has a virtual base, a class whose bases
+reach a class `autocxx` cannot see past gets none either, since `autocxx`
+cannot tell whether it holds that base twice: a blocked base, say, or one with
+a base `bindgen` does not name. A class deriving from one or holding one by
+value loses the copy and move constructors C++ would write for it too.
 
 A member whose type bindgen cannot represent is one `autocxx` cannot see
 inside. Which types those are depends on the standard library: with libc++
@@ -1437,6 +1440,14 @@ whose C++ name `bindgen` never reported, which the cast could not write; and a
 name the base merges with a `using` declaration of its own, since `bindgen`
 does not say which members that brings in. Static members are not imported, a
 static call having no receiver to make it on, and neither are data members.
+
+Some classes on the way up hide what lies past them: a base `autocxx` has no
+class for, such as one a `block!` directive names, and a class with a base
+`bindgen` does not name, such as a class template instantiation. Where the way
+up passes through one, `autocxx` cannot tell what C++ name lookup finds beyond
+it. A member it would find only there is not bound. The class's documentation
+then says it may leave out inherited members and names the class `autocxx`
+cannot see past.
 
 A name the base overloads, with other member functions or with a member
 function template, is imported member by member. The call to each one
@@ -1712,6 +1723,12 @@ a using-enum-declaration and inherited constructors included.
 ## Abstract types
 
 `autocxx` does not allow instantiation of abstract types[^abstract] (aka types with pure virtual methods).
+
+A class can inherit a pure virtual method through a base `autocxx` does not
+read, such as one a `block!` directive names. It is abstract all the same:
+where `autocxx` cannot read every base of a class, it asks the compiler whether
+the class is abstract. A Rust subclass of such a class is refused, since
+`autocxx` cannot see which pure virtual method the subclass would override.
 
 An abstract type also needs a virtual destructor before `autocxx` offers Rust a
 way to own one. No object of an abstract class exists, so every pointer to one

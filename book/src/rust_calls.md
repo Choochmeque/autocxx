@@ -122,7 +122,12 @@ which can't be overridden refuses the `subclass!` directive, naming it and the
 reason: one taking a `std::function`, for instance, or one which C++ finds in
 two bases of the superclass, or in a base the superclass doesn't reach through
 exactly one public path, or one whose Rust name is already that of another
-virtual method in the trait or of another member of the superclass.
+virtual method in the trait or of another member of the superclass. So does one
+where the lookup or the paths to its class pass through a class `autocxx`
+cannot see past: a base it has no class for, such as one a `block!` directive
+names, or a class with a base `bindgen` does not name, such as a class template
+instantiation. A base declared there could hide the method or hold its class a
+second time.
 
 A virtual method declared `final` is left to C++, since C++ lets no subclass
 override it. A superclass declared `final`, or whose destructor is, refuses the
@@ -236,6 +241,10 @@ The directive is a build error, saying why, where:
   private section, which the subclass can't call it through;
 * the class reaches the base declaring the method through more than one path,
   as in a diamond, or through one which isn't public;
+* the lookup or the paths to the base declaring the method pass through a
+  class `autocxx` cannot see past: a base it has no class for, such as one a
+  `block!` directive names, or a class with a base `bindgen` does not name,
+  such as a class template instantiation;
 * a Rust name the method would take is already taken in the trait, or by
   another member of the class;
 * no overload of it can be overridden at all.
