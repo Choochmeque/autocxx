@@ -38,7 +38,10 @@ use syn::{
 };
 
 use super::tidy::is_cxx_bridge;
-use crate::conversion::{generated_names, name_index::LocalNames};
+use crate::conversion::{
+    generated_names,
+    name_index::{LocalNames, OuterCandidates},
+};
 use counted::Counted;
 
 /// How many imports a module name is followed through: generated imports
@@ -100,7 +103,10 @@ fn rename_in_module(
     examined: &Cell<usize>,
 ) {
     let empty = Counted::new(examined);
-    let names = capturing.get(path.as_slice()).unwrap_or(&empty);
+    let mut names = ModuleNames {
+        capturing: capturing.get(path.as_slice()).unwrap_or(&empty),
+        free: Counted::new(examined),
+    };
     for item in items {
         match item {
             Item::Mod(m) if !is_cxx_bridge(m) => {
@@ -110,18 +116,18 @@ fn rename_in_module(
                     path.pop();
                 }
             }
-            Item::Fn(f) => rename_in(names, f, |v, f| v.visit_item_fn_mut(f)),
+            Item::Fn(f) => rename_in(&mut names, f, |v, f| v.visit_item_fn_mut(f)),
             Item::Impl(imp) => {
                 for impl_item in &mut imp.items {
                     if let ImplItem::Fn(f) = impl_item {
-                        rename_in(names, f, |v, f| v.visit_impl_item_fn_mut(f));
+                        rename_in(&mut names, f, |v, f| v.visit_impl_item_fn_mut(f));
                     }
                 }
             }
             Item::Trait(t) => {
                 for trait_item in &mut t.items {
                     if let TraitItem::Fn(f) = trait_item {
-                        rename_in(names, f, |v, f| v.visit_trait_item_fn_mut(f));
+                        rename_in(&mut names, f, |v, f| v.visit_trait_item_fn_mut(f));
                     }
                 }
             }
@@ -504,13 +510,36 @@ fn use_leaves(tree: &UseTree) -> Vec<(Vec<String>, String)> {
     out
 }
 
+/// The capturing names of one module, shared by the functions in it.
+struct ModuleNames<'m, 'c> {
+    /// Borrowed for the whole walk of the module, so it cannot change under
+    /// `free`.
+    capturing: &'m Counted<'c, HashSet<String>>,
+    /// For each stem, which fixes the sequence of candidates, the places in
+    /// it `capturing` leaves free: see [`OuterCandidates`].
+    free: Counted<'c, HashMap<String, OuterCandidates>>,
+}
+
+impl ModuleNames<'_, '_> {
+    fn replacement(&mut self, locals: &mut LocalNames, name: &str) -> String {
+        let stem = format!("autocxx_{name}");
+        let capturing = self.capturing;
+        let free = self.free.value_mut(stem.clone());
+        locals.allocate_from(
+            free,
+            |n| generated_names::trailing_underscores(&stem, n),
+            |candidate| capturing.contains(candidate),
+        )
+    }
+}
+
 fn rename_in<T: ToTokens>(
-    capturing: &Counted<HashSet<String>>,
+    names: &mut ModuleNames,
     node: &mut T,
     visit: impl Fn(&mut dyn VisitMut, &mut T),
 ) {
     let mut captured = Captured {
-        capturing,
+        capturing: names.capturing,
         seen: HashSet::new(),
         names: Vec::new(),
     };
@@ -520,11 +549,10 @@ fn rename_in<T: ToTokens>(
     }
     let mut taken = HashSet::new();
     idents_in(node.to_token_stream(), &mut taken);
-    let mut locals = LocalNames::past(capturing.iter().cloned().chain(taken));
+    let mut locals = LocalNames::past(taken);
     let mut renames = HashMap::new();
     for name in captured.names {
-        let stem = format!("autocxx_{name}");
-        let fresh = locals.allocate_by(0, |n| generated_names::trailing_underscores(&stem, n));
+        let fresh = names.replacement(&mut locals, &name);
         renames.insert(name, Ident::new(&fresh, proc_macro2::Span::call_site()));
     }
     visit(&mut Rename(&renames), node);
@@ -993,8 +1021,8 @@ mod tests {
     }
 
     /// The items of a module importing `count` constants from a nested one,
-    /// with ten functions taking parameters named like some of them.
-    fn many_imported_constants(count: usize) -> Vec<Item> {
+    /// with `functions` functions taking parameters named like some of them.
+    fn many_imported_constants(count: usize, functions: usize) -> Vec<Item> {
         let consts = (0..count).map(|n| {
             let id = quote::format_ident!("C{}", n);
             quote::quote! { pub const #id: u32 = 0; }
@@ -1010,9 +1038,9 @@ mod tests {
             let id = quote::format_ident!("C{}", n);
             parse_quote! { pub use bindgen::root::#id; }
         }));
-        items.extend((0..10_usize).map(|n| {
+        items.extend((0..functions).map(|n| {
             let f = quote::format_ident!("f{}", n);
-            let id = quote::format_ident!("C{}", n * (count / 10));
+            let id = quote::format_ident!("C{}", n * (count / functions));
             parse_quote! { pub fn #f(#id: u32, other: u32) -> u32 { #id + other } }
         }));
         items
@@ -1026,7 +1054,7 @@ mod tests {
         const PER_CONSTANT: usize = 50;
         let mut out = Vec::new();
         for count in [2_500, 10_000] {
-            let mut items = many_imported_constants(count);
+            let mut items = many_imported_constants(count, 10);
             let examined = rename_counting(&mut items, "ffi");
             println!(
                 "captured_bindings over {count} imported constants: {examined} entries examined"
@@ -1048,5 +1076,139 @@ mod tests {
             out.contains("pub fn f9 (autocxx_C9000 : u32 , other : u32)"),
             "{out}"
         );
+    }
+
+    /// Each function naming a constant looks the module's capturing names
+    /// up rather than copying them.
+    #[test]
+    fn many_capturing_functions_take_linear_work() {
+        const PER_CONSTANT: usize = 50;
+        for count in [2_500, 10_000] {
+            let mut items = many_imported_constants(count, count);
+            let examined = rename_counting(&mut items, "ffi");
+            println!(
+                "captured_bindings over {count} imported constants and functions: {examined} entries examined"
+            );
+            assert!(
+                examined <= PER_CONSTANT * count,
+                "{count} imported constants and functions: {examined} entries examined, over {PER_CONSTANT} per constant"
+            );
+            let last = items
+                .last()
+                .map(|item| item.to_token_stream().to_string())
+                .expect("the fixture ends with a function");
+            let expected = format!("pub fn f{0} (autocxx_C{0} : u32 , other : u32)", count - 1);
+            assert!(last.contains(&expected), "{last}");
+        }
+    }
+
+    /// Each function's replacement is the first candidate neither the module
+    /// nor the function holds, wherever the function's own names fall around
+    /// the first one the module leaves free.
+    #[test]
+    fn replacements_are_the_first_free_in_the_module_and_the_function() {
+        let out = renamed(vec![
+            parse_quote! { pub const x: u32 = 0; },
+            parse_quote! { pub const autocxx_x: u32 = 0; },
+            parse_quote! { pub const autocxx_x_: u32 = 0; },
+            parse_quote! { pub const autocxx_x____: u32 = 0; },
+            parse_quote! { fn h(x: u32) -> u32 { m::autocxx_x_(x) } },
+            parse_quote! { fn g(x: u32) -> u32 { m::autocxx_x__(m::autocxx_x___(x)) } },
+            parse_quote! { fn k(x: u32) -> u32 { m::autocxx_x__(x) } },
+        ]);
+        for expected in [
+            "fn h (autocxx_x__ : u32)",
+            "fn g (autocxx_x_____ : u32)",
+            "fn k (autocxx_x___ : u32)",
+        ] {
+            assert!(out.contains(expected), "{expected}: {out}");
+        }
+    }
+
+    /// The constant `x`, `count` constants `autocxx_x` with no to `count - 1`
+    /// underscores, then `count` functions each taking a parameter `x`.
+    fn many_colliding_replacements(count: usize) -> Vec<Item> {
+        let mut items: Vec<Item> = vec![parse_quote! { pub const x: u32 = 0; }];
+        items.extend((0..count).map(|n| {
+            let id = quote::format_ident!("autocxx_x{}", "_".repeat(n));
+            parse_quote! { pub const #id: u32 = 0; }
+        }));
+        items.extend((0..count).map(|n| {
+            let f = quote::format_ident!("f{}", n);
+            parse_quote! { pub fn #f(x: u32) -> u32 { x } }
+        }));
+        items
+    }
+
+    /// Functions renaming one name past many taken replacements ask the
+    /// module about each candidate once between them.
+    #[test]
+    fn many_colliding_replacements_take_linear_work() {
+        const PER_ITEM: usize = 50;
+        for count in [500, 2_000] {
+            let mut items = many_colliding_replacements(count);
+            let examined = rename_counting(&mut items, "ffi");
+            println!(
+                "captured_bindings over {count} taken replacements and functions: {examined} entries examined"
+            );
+            assert!(
+                examined <= PER_ITEM * 2 * count,
+                "{count} taken replacements and functions: {examined} entries examined, over {PER_ITEM} per item"
+            );
+            let last = items
+                .last()
+                .map(|item| item.to_token_stream().to_string())
+                .expect("the fixture ends with a function");
+            let expected = format!(
+                "pub fn f{} (autocxx_x{} : u32)",
+                count - 1,
+                "_".repeat(count)
+            );
+            assert!(last.contains(&expected), "{last}");
+        }
+    }
+
+    /// The constant `x` and `count` constants `autocxx_x_` to `autocxx_x`
+    /// with `count` underscores, then `count` functions each taking `x` and
+    /// `autocxx_x`, which the module leaves free.
+    fn many_replacements_past_a_gap(count: usize) -> Vec<Item> {
+        let mut items: Vec<Item> = vec![parse_quote! { pub const x: u32 = 0; }];
+        items.extend((1..=count).map(|n| {
+            let id = quote::format_ident!("autocxx_x{}", "_".repeat(n));
+            parse_quote! { pub const #id: u32 = 0; }
+        }));
+        items.extend((0..count).map(|n| {
+            let f = quote::format_ident!("f{}", n);
+            parse_quote! { pub fn #f(x: u32, autocxx_x: u32) -> u32 { x + autocxx_x } }
+        }));
+        items
+    }
+
+    /// Functions whose own names take the candidates the module leaves free
+    /// ask the module about each candidate once between them.
+    #[test]
+    fn many_replacements_past_a_gap_take_linear_work() {
+        const PER_ITEM: usize = 50;
+        for count in [500, 2_000] {
+            let mut items = many_replacements_past_a_gap(count);
+            let examined = rename_counting(&mut items, "ffi");
+            println!(
+                "captured_bindings over {count} replacements past a gap and functions: {examined} entries examined"
+            );
+            assert!(
+                examined <= PER_ITEM * 2 * count,
+                "{count} replacements past a gap and functions: {examined} entries examined, over {PER_ITEM} per item"
+            );
+            let last = items
+                .last()
+                .map(|item| item.to_token_stream().to_string())
+                .expect("the fixture ends with a function");
+            let expected = format!(
+                "pub fn f{} (autocxx_x{} : u32 , autocxx_x : u32)",
+                count - 1,
+                "_".repeat(count + 1)
+            );
+            assert!(last.contains(&expected), "{last}");
+        }
     }
 }
