@@ -10,9 +10,13 @@
 //! class, read once and asked through one set of queries.
 
 use indexmap::map::IndexMap as HashMap;
-use std::collections::HashSet;
+use std::{collections::HashSet, convert::Infallible, ops::ControlFlow};
 
-use crate::types::QualifiedName;
+use crate::{
+    parse_callbacks::{BaseClasses, InstantiationBase, ParseCallbackResults},
+    types::QualifiedName,
+    vendored_bindgen::callbacks::InstantiationKind,
+};
 
 use super::{
     analysis::{
@@ -20,7 +24,7 @@ use super::{
         pod::PodAnalysis,
         tdef::{resolve_typedefs, typedef_targets, TypedefAnalysis},
     },
-    api::{AnalysisPhase, Api},
+    api::{AnalysisPhase, Api, TypeKind},
     apivec::ApiVec,
 };
 
@@ -137,10 +141,32 @@ pub enum MemberLookup {
     Ambiguous,
 }
 
+/// One base subobject [`ClassGraph::base_subobjects`] finds.
+#[derive(Clone, Copy, Debug)]
+pub enum Held<'a> {
+    /// Of a class whose bases are known.
+    Class(&'a QualifiedName),
+    /// Of a class template instantiation.
+    Instantiation(&'a InstantiationEdge),
+    /// Of a base whose own bases are not known: a name outside the graph,
+    /// which a typedef naming an instantiation is, a class bindgen generated
+    /// opaque, or a base bindgen could not name which is no instantiation.
+    Unseen,
+}
+
 /// A base subobject: the base inherited virtually which it is or sits in, or
 /// else the most derived class, then the bases inherited non-virtually down
 /// to it.
 type Subobject = Vec<QualifiedName>;
+
+/// Where a walk of [`ClassGraph::walk_paths`] is on a class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathStep {
+    /// Reached it, before any of its bases.
+    Enter,
+    /// Done with it, after all of its bases.
+    Leave,
+}
 
 /// One direct base of a class.
 #[derive(Clone, Debug)]
@@ -171,12 +197,90 @@ impl BaseEdge {
     }
 }
 
+/// A direct base which is a class template instantiation, as bindgen reported
+/// it.
 #[derive(Clone, Debug)]
+pub struct InstantiationEdge {
+    base: InstantiationBase,
+    /// Whether bindgen reported bases for the template.
+    template_has_bases: bool,
+}
+
+impl InstantiationEdge {
+    #[must_use]
+    pub const fn base(&self) -> &InstantiationBase {
+        &self.base
+    }
+
+    /// Whether the instantiation is known to have no bases of its own: one
+    /// instantiated from a class template bindgen reported none for.
+    #[must_use]
+    pub const fn holds_no_bases(&self) -> bool {
+        matches!(self.base.kind, InstantiationKind::Implicit)
+            && self.base.template.is_some()
+            && !self.template_has_bases
+    }
+}
+
+/// The bases of a class bindgen reported without a name autocxx knows.
+#[derive(Clone, Debug, Default)]
+pub struct UnnamedBases {
+    /// Those bindgen said are class template instantiations, in its order.
+    instantiations: Vec<InstantiationEdge>,
+    /// Whether any other is among them.
+    any_other: bool,
+}
+
+impl UnnamedBases {
+    /// What bindgen reported of the unnamed bases of `class`.
+    #[must_use]
+    pub fn reported(class: &QualifiedName, reports: &ParseCallbackResults) -> Self {
+        Self::from_report(reports.get_bases(class), |template| {
+            reports.get_bases(template)
+        })
+    }
+
+    /// From `reported`, the bases of the class, `bases_of` giving those of
+    /// each template.
+    fn from_report<'r>(
+        reported: Option<&BaseClasses>,
+        bases_of: impl Fn(&QualifiedName) -> Option<&'r BaseClasses>,
+    ) -> Self {
+        let Some(reported) = reported else {
+            return Self::default();
+        };
+        let instantiations = reported
+            .instantiations
+            .iter()
+            .map(|base| InstantiationEdge {
+                base: base.clone(),
+                template_has_bases: base.template.as_ref().is_some_and(|template| {
+                    bases_of(template)
+                        .is_some_and(|bases| !bases.named.is_empty() || bases.any_unnamed)
+                }),
+            })
+            .collect();
+        Self {
+            instantiations,
+            any_other: reported.any_unnamed_other,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 struct ClassNode {
     /// In the order the POD analysis lists them.
     bases: Vec<BaseEdge>,
+    /// Indices into `bases` in bindgen's order, which the subobject walk
+    /// follows as the reports it replaced did; every other query keeps the
+    /// POD analysis' order its code always had.
+    reported_order: Vec<usize>,
     /// A base bindgen reported but could not name, missing from `bases`.
     has_unnamed_base: bool,
+    /// What bindgen reported of those.
+    unnamed: UnnamedBases,
+    /// Whether bindgen generated the class opaque, which hides its bases.
+    opaque: bool,
 }
 
 /// The direct bases of every class in the APIs.
@@ -271,6 +375,24 @@ impl ClassGraph {
         self.classes
             .get(class)
             .is_some_and(|node| node.has_unnamed_base)
+    }
+
+    /// The direct bases of `class` which are class template instantiations, in
+    /// bindgen's order.
+    #[must_use]
+    pub fn instantiation_bases(&self, class: &QualifiedName) -> &[InstantiationEdge] {
+        self.classes
+            .get(class)
+            .map_or(&[], |node| node.unnamed.instantiations.as_slice())
+    }
+
+    /// Whether `class` has a base bindgen could not name which is no class
+    /// template instantiation either.
+    #[must_use]
+    pub fn has_other_unnamed_base(&self, class: &QualifiedName) -> bool {
+        self.classes
+            .get(class)
+            .is_some_and(|node| node.unnamed.any_other)
     }
 
     /// Whether some base of `derived`, direct or not and of any access,
@@ -412,6 +534,67 @@ impl ClassGraph {
             .map(|(found, _)| found)
     }
 
+    /// Hands `visit` each base subobject of `class` over every path whatever
+    /// its access, as the walk finds it: a class as it reaches it, the
+    /// instantiations among a class's bases after those above its named
+    /// ones. A class inherited virtually is listed once, which C++ shares
+    /// between every path reaching it. An instantiation is listed once for
+    /// each path to it, virtual or not: only the caller can tell which
+    /// instantiation it is.
+    ///
+    /// Bases are named as bindgen reported them, and a class's bases are
+    /// read only where bindgen generated it as other than opaque, `class`
+    /// itself aside.
+    pub fn base_subobjects<'a>(
+        &'a self,
+        class: &'a QualifiedName,
+        mut visit: impl FnMut(Held<'a>),
+    ) {
+        let sees_bases_of =
+            |base: &QualifiedName| self.classes.get(base).filter(|node| !node.opaque);
+        let node_of = |next: &QualifiedName| {
+            if next == class {
+                self.classes.get(next)
+            } else {
+                sees_bases_of(next)
+            }
+        };
+        let mut shared = HashSet::new();
+        Self::walk_paths(
+            class,
+            |next| {
+                node_of(next).into_iter().flat_map(|node| {
+                    node.reported_order
+                        .iter()
+                        .filter_map(|index| node.bases.get(*index))
+                })
+            },
+            |edge| &edge.reported,
+            // Asked only of an edge the walk would follow, so one closing a
+            // cycle claims no virtual base.
+            |edge| !edge.is_virtual || shared.insert(&edge.reported),
+            |step, next, _| match step {
+                PathStep::Enter if next != class => visit(if sees_bases_of(next).is_some() {
+                    Held::Class(next)
+                } else {
+                    Held::Unseen
+                }),
+                PathStep::Enter => {}
+                PathStep::Leave => {
+                    let Some(node) = node_of(next) else {
+                        return;
+                    };
+                    if node.unnamed.any_other {
+                        visit(Held::Unseen);
+                    }
+                    for edge in &node.unnamed.instantiations {
+                        visit(Held::Instantiation(edge));
+                    }
+                }
+            },
+        );
+    }
+
     /// Look a member name up in `class` the way C++ does, `declares` saying
     /// whether a class declares it: the class's own declaration hides
     /// anything a base declares, and two bases declaring it is ambiguous
@@ -496,17 +679,85 @@ impl ClassGraph {
         I: IntoIterator<Item = &'a QualifiedName>,
     {
         let mut found = Vec::new();
-        let mut pending = vec![class];
+        let walked = Self::walk_up_with(
+            class,
+            |class| *class,
+            |class| bases_of(class),
+            |class| {
+                found.push(class);
+                ControlFlow::<Infallible>::Continue(())
+            },
+        );
+        if let Some(never) = walked {
+            match never {}
+        }
+        found
+    }
+
+    /// `start`, then every step `bases_of` leads to from it, each once by its
+    /// `class`, depth first, until `visit` breaks with an answer:
+    /// [`Self::walk_up`] with what the first path to reach each class knows
+    /// of it.
+    pub fn walk_up_with<'a, S, I, T>(
+        start: S,
+        class: impl Fn(&S) -> &'a QualifiedName,
+        mut bases_of: impl FnMut(&S) -> I,
+        mut visit: impl FnMut(S) -> ControlFlow<T>,
+    ) -> Option<T>
+    where
+        I: IntoIterator<Item = S>,
+    {
+        let mut pending = vec![start];
         // C++ forbids an inheritance cycle, but this graph is what bindgen
         // reported rather than the compiler's own.
         let mut seen = HashSet::new();
         while let Some(next) = pending.pop() {
-            if seen.insert(next) {
-                found.push(next);
-                pending.extend(bases_of(next));
+            if seen.insert(class(&next)) {
+                pending.extend(bases_of(&next));
+                if let ControlFlow::Break(answer) = visit(next) {
+                    return Some(answer);
+                }
             }
         }
-        found
+        None
+    }
+
+    /// Every path up from `class` along the bases `bases_of` gives, depth
+    /// first and in their order, each handed to `visit` as it is entered and
+    /// as it is left: the class with the classes the path passes after
+    /// `class`, itself last. A base whose class `base_class` names is not
+    /// followed where it would come back to a class on the path, and then
+    /// only where `admit` takes it, asked in the order the walk reaches it.
+    /// The walk keeps no more than the path it is on.
+    pub fn walk_paths<'a, B, I>(
+        class: &'a QualifiedName,
+        mut bases_of: impl FnMut(&'a QualifiedName) -> I,
+        base_class: impl Fn(&B) -> &'a QualifiedName,
+        mut admit: impl FnMut(&B) -> bool,
+        mut visit: impl FnMut(PathStep, &'a QualifiedName, &[&'a QualifiedName]),
+    ) where
+        I: IntoIterator<Item = B>,
+    {
+        let mut path: Vec<&QualifiedName> = Vec::new();
+        visit(PathStep::Enter, class, &path);
+        let mut frames = vec![(class, bases_of(class).into_iter())];
+        while let Some((current, bases)) = frames.last_mut() {
+            let current = *current;
+            let next = bases.find(|base| {
+                let next = base_class(base);
+                next != class && !path.contains(&next) && admit(base)
+            });
+            if let Some(base) = next {
+                let next = base_class(&base);
+                path.push(next);
+                visit(PathStep::Enter, next, &path);
+                frames.push((next, bases_of(next).into_iter()));
+            } else {
+                visit(PathStep::Leave, current, &path);
+                frames.pop();
+                path.pop();
+            }
+        }
     }
 
     /// Whether `class` inherits some direct base virtually.
@@ -606,10 +857,18 @@ impl ClassNode {
                 is_public: pod.public_bases.contains(base),
                 castable: pod.castable_bases.contains(base),
             })
+            .collect::<Vec<_>>();
+        let reported_order = pod
+            .reported_bases
+            .iter()
+            .filter_map(|reported| bases.iter().position(|edge| edge.reported == *reported))
             .collect();
         Self {
             bases,
+            reported_order,
             has_unnamed_base: pod.has_unnamed_base,
+            unnamed: pod.unnamed_bases.clone(),
+            opaque: matches!(pod.kind, TypeKind::Opaque),
         }
     }
 }
@@ -617,9 +876,17 @@ impl ClassNode {
 #[cfg(test)]
 mod tests {
     use super::{
-        BaseEdge, BaseNaming, ClassGraph, ClassNode, Inheritance, MemberLookup, Reach, Subobjects,
+        BaseEdge, BaseNaming, ClassGraph, ClassNode, Held, Inheritance, InstantiationEdge,
+        MemberLookup, PathStep, Reach, Subobjects, UnnamedBases,
     };
-    use crate::types::QualifiedName;
+    use indexmap::map::IndexMap as HashMap;
+    use std::ops::ControlFlow;
+
+    use crate::{
+        parse_callbacks::{BaseClass, BaseClasses, InstantiationBase, SpecializationSpelling},
+        types::QualifiedName,
+        vendored_bindgen::callbacks::InstantiationKind,
+    };
 
     fn qn(name: &str) -> QualifiedName {
         QualifiedName::new_from_cpp_name(name)
@@ -679,6 +946,7 @@ mod tests {
                     let node = ClassNode {
                         bases,
                         has_unnamed_base: unnamed.contains(&class),
+                        ..ClassNode::default()
                     };
                     (qn(class), node)
                 })
@@ -1150,5 +1418,480 @@ mod tests {
         let g = graph(vec![("A", vec![base("B")]), ("B", vec![base("A")])]);
         assert_eq!(reaches(&g, "A", "X"), Reach::NotReached);
         assert_eq!(reaches(&g, "A", "A"), Reach::Reached);
+    }
+
+    fn instantiation(template: Option<&str>, kind: InstantiationKind) -> InstantiationBase {
+        InstantiationBase {
+            rendered: None,
+            spelling: template
+                .map(|template| SpecializationSpelling::new(&format!("{template}<int>"))),
+            template: template.map(qn),
+            kind,
+            is_public: true,
+            is_virtual: false,
+        }
+    }
+
+    /// The report of a class whose only bases are `instantiations`.
+    fn instantiation_report(
+        instantiations: Vec<InstantiationBase>,
+        any_other: bool,
+    ) -> BaseClasses {
+        BaseClasses {
+            any_unnamed: true,
+            count: instantiations.len() + usize::from(any_other),
+            instantiations,
+            any_unnamed_other: any_other,
+            ..BaseClasses::default()
+        }
+    }
+
+    /// The graph of one class `D` with the unnamed bases `unnamed`.
+    fn graph_with_instantiations(unnamed: UnnamedBases) -> ClassGraph {
+        let node = ClassNode {
+            has_unnamed_base: true,
+            unnamed,
+            ..ClassNode::default()
+        };
+        ClassGraph {
+            classes: std::iter::once((qn("D"), node)).collect(),
+        }
+    }
+
+    #[test]
+    fn instantiation_bases_keep_the_reported_order_and_template_facts() {
+        let with_bases = BaseClasses {
+            named: vec![BaseClass {
+                name: qn("B"),
+                is_virtual: false,
+                is_public: true,
+            }],
+            count: 1,
+            ..BaseClasses::default()
+        };
+        let report = instantiation_report(
+            vec![
+                instantiation(Some("Plain"), InstantiationKind::Implicit),
+                instantiation(Some("Derived"), InstantiationKind::Implicit),
+                instantiation(Some("Plain"), InstantiationKind::Explicit),
+                instantiation(None, InstantiationKind::Implicit),
+            ],
+            true,
+        );
+        let unnamed = UnnamedBases::from_report(Some(&report), |template| {
+            (*template == qn("Derived")).then_some(&with_bases)
+        });
+        let g = graph_with_instantiations(unnamed);
+        let edges = g.instantiation_bases(&qn("D"));
+        let spellings: Vec<Option<&str>> = edges
+            .iter()
+            .map(|edge| {
+                edge.base()
+                    .spelling
+                    .as_ref()
+                    .map(SpecializationSpelling::as_str)
+            })
+            .collect();
+        assert_eq!(
+            spellings,
+            [
+                Some("Plain<int>"),
+                Some("Derived<int>"),
+                Some("Plain<int>"),
+                None
+            ]
+        );
+        let no_bases: Vec<bool> = edges
+            .iter()
+            .map(InstantiationEdge::holds_no_bases)
+            .collect();
+        // Only an instantiation of the primary template of a known template
+        // which has no bases of its own is known to have none.
+        assert_eq!(no_bases, [true, false, false, false]);
+        assert!(g.has_other_unnamed_base(&qn("D")));
+    }
+
+    #[test]
+    fn a_class_without_a_report_has_no_instantiation_bases() {
+        let g = graph_with_instantiations(UnnamedBases::from_report(None, |_| None));
+        assert!(g.instantiation_bases(&qn("D")).is_empty());
+        assert!(!g.has_other_unnamed_base(&qn("D")));
+        assert!(g.instantiation_bases(&qn("X")).is_empty());
+        assert!(!g.has_other_unnamed_base(&qn("X")));
+        let report = instantiation_report(Vec::new(), false);
+        let g = graph_with_instantiations(UnnamedBases::from_report(Some(&report), |_| None));
+        assert!(!g.has_other_unnamed_base(&qn("D")));
+    }
+
+    /// The bases `edges` gives `class`, in order.
+    fn edges_of<'a>(
+        edges: &'a [(QualifiedName, QualifiedName)],
+        class: &QualifiedName,
+    ) -> Vec<&'a QualifiedName> {
+        edges
+            .iter()
+            .filter(|(derived, _)| derived == class)
+            .map(|(_, base)| base)
+            .collect()
+    }
+
+    #[test]
+    fn walk_up_with_keeps_what_the_first_path_knows() {
+        // D: private L, public R; L and R: public A.
+        let edges = [
+            (qn("D"), qn("L")),
+            (qn("D"), qn("R")),
+            (qn("L"), qn("A")),
+            (qn("R"), qn("A")),
+        ];
+        let start = qn("D");
+        let mut found = Vec::new();
+        let answer = ClassGraph::walk_up_with(
+            (&start, true),
+            |(class, _)| *class,
+            |(class, public)| {
+                edges_of(&edges, class)
+                    .into_iter()
+                    .map(|base| (base, *public && !(**class == qn("D") && *base == qn("L"))))
+                    .collect::<Vec<_>>()
+            },
+            |(class, public)| {
+                found.push((class.to_cpp_name(), public));
+                ControlFlow::<()>::Continue(())
+            },
+        );
+        assert_eq!(answer, None);
+        // Depth first, last base first: A is first reached through R.
+        assert_eq!(
+            found,
+            [
+                ("D".to_string(), true),
+                ("R".to_string(), true),
+                ("A".to_string(), true),
+                ("L".to_string(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn walk_up_with_stops_at_the_first_answer() {
+        let edges = [(qn("D"), qn("L")), (qn("D"), qn("R")), (qn("R"), qn("A"))];
+        let start = qn("D");
+        let mut visited = Vec::new();
+        let answer = ClassGraph::walk_up_with(
+            &start,
+            |class| *class,
+            |class| edges_of(&edges, class),
+            |class| {
+                visited.push(class.to_cpp_name());
+                if *class == qn("R") {
+                    ControlFlow::Break("found")
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        );
+        assert_eq!(answer, Some("found"));
+        assert_eq!(visited, ["D", "R"]);
+    }
+
+    /// Each step [`ClassGraph::walk_paths`] takes over `edges` from `start`,
+    /// `+` entering and `-` leaving, with the path.
+    fn path_steps(edges: &[(QualifiedName, QualifiedName)], start: &str) -> Vec<String> {
+        let start = qn(start);
+        let mut steps = Vec::new();
+        ClassGraph::walk_paths(
+            &start,
+            |class| edges_of(edges, class),
+            |base| *base,
+            |_| true,
+            |step, class, path| {
+                let sign = if step == PathStep::Enter { '+' } else { '-' };
+                let path = names(path.iter().copied()).join(",");
+                steps.push(format!("{sign}{}[{path}]", class.to_cpp_name()));
+            },
+        );
+        steps
+    }
+
+    #[test]
+    fn walk_paths_lists_each_path_and_ends_on_a_cycle() {
+        let edges = [
+            (qn("D"), qn("L")),
+            (qn("D"), qn("R")),
+            (qn("L"), qn("A")),
+            (qn("R"), qn("A")),
+            (qn("A"), qn("D")),
+            (qn("A"), qn("R")),
+        ];
+        assert_eq!(
+            path_steps(&edges, "D"),
+            [
+                "+D[]",
+                "+L[L]",
+                "+A[L,A]",
+                "+R[L,A,R]",
+                "-R[L,A,R]",
+                "-A[L,A]",
+                "-L[L]",
+                "+R[R]",
+                "+A[R,A]",
+                "-A[R,A]",
+                "-R[R]",
+                "-D[]",
+            ]
+        );
+    }
+
+    #[test]
+    fn walk_paths_asks_admit_only_of_a_base_off_the_path() {
+        // A: B; B: A, C. The edge back to A is refused before `admit` sees it.
+        let edges = [(qn("A"), qn("B")), (qn("B"), qn("A")), (qn("B"), qn("C"))];
+        let start = qn("A");
+        let mut asked = Vec::new();
+        ClassGraph::walk_paths(
+            &start,
+            |class| edges_of(&edges, class),
+            |base| *base,
+            |base| {
+                asked.push(base.to_cpp_name());
+                true
+            },
+            |_, _, _| {},
+        );
+        assert_eq!(asked, ["B", "C"]);
+    }
+
+    #[test]
+    fn walk_paths_keeps_only_the_path_it_is_on() {
+        // A diamond of 18 levels: every class of a level derives from both
+        // of the level below, so there are 2^20 - 1 paths up from D.
+        const LEVELS: usize = 18;
+        let mut edges = Vec::new();
+        for level in 1..=LEVELS {
+            for derived in ["A", "B"] {
+                for base in ["A", "B"] {
+                    edges.push((
+                        qn(&format!("{derived}{level}")),
+                        qn(&format!("{base}{}", level - 1)),
+                    ));
+                }
+            }
+        }
+        edges.push((qn("D"), qn(&format!("A{LEVELS}"))));
+        edges.push((qn("D"), qn(&format!("B{LEVELS}"))));
+        let bases: HashMap<QualifiedName, Vec<&QualifiedName>> =
+            edges
+                .iter()
+                .fold(HashMap::new(), |mut bases, (derived, base)| {
+                    bases.entry(derived.clone()).or_default().push(base);
+                    bases
+                });
+        let start = qn("D");
+        let (mut entered, mut left, mut longest) = (0usize, 0usize, 0usize);
+        // The walk hands each path over borrowed and returns nothing, so all
+        // it holds at once is the path and an iterator per class on it.
+        ClassGraph::walk_paths(
+            &start,
+            |class| bases.get(class).into_iter().flatten().copied(),
+            |base| *base,
+            |_| true,
+            |step, _, path| {
+                longest = longest.max(path.len());
+                if step == PathStep::Enter {
+                    entered += 1;
+                } else {
+                    left += 1;
+                }
+            },
+        );
+        assert_eq!(entered, (1 << (LEVELS + 2)) - 1);
+        assert_eq!(left, entered);
+        assert_eq!(longest, LEVELS + 1);
+    }
+
+    /// A node with `bases` and the instantiations of `templates`, opaque
+    /// where `opaque` says so.
+    fn node(bases: Vec<BaseEdge>, templates: &[&str], opaque: bool) -> ClassNode {
+        let instantiations = templates
+            .iter()
+            .map(|template| InstantiationEdge {
+                base: instantiation(Some(template), InstantiationKind::Implicit),
+                template_has_bases: false,
+            })
+            .collect::<Vec<_>>();
+        ClassNode {
+            reported_order: (0..bases.len()).collect(),
+            bases,
+            has_unnamed_base: !instantiations.is_empty(),
+            unnamed: UnnamedBases {
+                instantiations,
+                any_other: false,
+            },
+            opaque,
+        }
+    }
+
+    /// What [`ClassGraph::base_subobjects`] finds, sorted: each class by
+    /// name, each instantiation by its spelling and each unseen base as `?`.
+    fn held(g: &ClassGraph, class: &str) -> Vec<String> {
+        let class = qn(class);
+        let mut found = Vec::new();
+        g.base_subobjects(&class, |held| {
+            found.push(match held {
+                Held::Class(class) => class.to_cpp_name(),
+                Held::Instantiation(edge) => edge
+                    .base()
+                    .spelling
+                    .as_ref()
+                    .map(|spelling| spelling.as_str().to_owned())
+                    .unwrap_or_default(),
+                Held::Unseen => "?".to_string(),
+            });
+        });
+        found.sort();
+        found
+    }
+
+    fn graph_of(nodes: Vec<(&str, ClassNode)>) -> ClassGraph {
+        ClassGraph {
+            classes: nodes
+                .into_iter()
+                .map(|(class, node)| (qn(class), node))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn base_subobjects_follow_every_path_of_any_access() {
+        let g = graph_of(vec![
+            ("A", node(Vec::new(), &["S"], false)),
+            ("L", node(vec![base("A")], &[], false)),
+            ("R", node(vec![publicly(base("A"))], &["T"], false)),
+            ("D", node(vec![base("L"), base("R")], &["U"], false)),
+        ]);
+        assert_eq!(
+            held(&g, "D"),
+            ["A", "A", "L", "R", "S<int>", "S<int>", "T<int>", "U<int>"]
+        );
+    }
+
+    #[test]
+    fn a_class_inherited_virtually_is_held_once() {
+        let g = graph_of(vec![
+            ("A", node(Vec::new(), &["S"], false)),
+            ("L", node(vec![virtually(base("A"))], &[], false)),
+            ("R", node(vec![virtually(base("A"))], &[], false)),
+            ("N", node(vec![base("A")], &[], false)),
+            ("D", node(vec![base("L"), base("R"), base("N")], &[], false)),
+        ]);
+        // The virtual A once, and N's own.
+        assert_eq!(held(&g, "D"), ["A", "A", "L", "N", "R", "S<int>", "S<int>"]);
+    }
+
+    #[test]
+    fn an_instantiation_inherited_virtually_is_listed_for_each_path() {
+        let mut shared = node(Vec::new(), &["S"], false);
+        for edge in &mut shared.unnamed.instantiations {
+            edge.base.is_virtual = true;
+        }
+        let g = graph_of(vec![
+            ("L", shared.clone()),
+            ("R", shared),
+            ("D", node(vec![base("L"), base("R")], &[], false)),
+        ]);
+        assert_eq!(held(&g, "D"), ["L", "R", "S<int>", "S<int>"]);
+    }
+
+    #[test]
+    fn bases_it_cannot_see_into_are_unseen() {
+        let mut other = node(Vec::new(), &[], false);
+        other.unnamed.any_other = true;
+        let g = graph_of(vec![
+            ("Hidden", node(Vec::new(), &["S"], false)),
+            ("O", node(vec![base("Hidden")], &["T"], true)),
+            ("X", other),
+            (
+                "D",
+                node(vec![base("O"), base("X"), base("Elsewhere")], &[], true),
+            ),
+        ]);
+        // D's own bases are read, opaque or not; O's are not, nor is
+        // anything above a name outside the graph.
+        assert_eq!(held(&g, "D"), ["?", "?", "?", "X"]);
+        assert!(held(&g, "Elsewhere").is_empty());
+    }
+
+    #[test]
+    fn base_subobjects_end_on_a_reported_cycle() {
+        let g = graph_of(vec![
+            ("A", node(vec![base("B")], &["S"], false)),
+            ("B", node(vec![base("A")], &[], false)),
+        ]);
+        assert_eq!(held(&g, "A"), ["B", "S<int>"]);
+    }
+
+    #[test]
+    fn a_cycle_closing_virtual_edge_leaves_the_base_unshared() {
+        // A malformed report: A: virtual B; B: A, S<int>; D: A, B.
+        let g = graph_of(vec![
+            ("A", node(vec![virtually(base("B"))], &[], false)),
+            ("B", node(vec![base("A")], &["S"], false)),
+            ("D", node(vec![base("A"), base("B")], &[], false)),
+        ]);
+        // The edge back to B on the path D, B, A is refused as a cycle
+        // before it can claim the virtual B.
+        assert_eq!(held(&g, "D"), ["A", "A", "B", "B", "S<int>", "S<int>"]);
+    }
+
+    #[test]
+    fn subobjects_follow_the_bases_in_the_order_bindgen_reported_them() {
+        // Reported: D: virtual A, B; A: B; B: virtual A, S<int>. D's B has a
+        // field, so the POD analysis lists it first.
+        let mut d = node(vec![base("B"), virtually(base("A"))], &[], false);
+        d.reported_order = vec![1, 0];
+        let g = graph_of(vec![
+            ("A", node(vec![base("B")], &[], false)),
+            ("B", node(vec![virtually(base("A"))], &["S"], false)),
+            ("D", d),
+        ]);
+        // A first claims the virtual A, so B is reached twice.
+        assert_eq!(held(&g, "D"), ["A", "B", "B", "S<int>", "S<int>"]);
+    }
+
+    #[test]
+    fn base_subobjects_come_in_the_order_of_the_walk_they_replace() {
+        // Reported: D: L, R, T<int>; L: S<int>; R: S<int>. The POD analysis
+        // lists R first. Each class comes as the walk reaches it, bases in
+        // bindgen's order, and a class's instantiations after its named bases,
+        // so the first S<int> is L's.
+        let mut d = node(vec![base("R"), base("L")], &["T"], false);
+        d.reported_order = vec![1, 0];
+        let g = graph_of(vec![
+            ("L", node(Vec::new(), &["S"], false)),
+            ("R", node(Vec::new(), &["S"], false)),
+            ("D", d),
+        ]);
+        let class = qn("D");
+        let mut found = Vec::new();
+        g.base_subobjects(&class, |held| {
+            found.push(match held {
+                Held::Class(class) => class.to_cpp_name(),
+                Held::Instantiation(edge) => {
+                    format!(
+                        "{:?}",
+                        edge.base()
+                            .template
+                            .as_ref()
+                            .map(QualifiedName::to_cpp_name)
+                    )
+                }
+                Held::Unseen => "?".to_string(),
+            });
+        });
+        assert_eq!(
+            found,
+            ["L", "Some(\"S\")", "R", "Some(\"S\")", "Some(\"T\")"]
+        );
     }
 }
