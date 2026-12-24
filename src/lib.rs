@@ -270,6 +270,10 @@ macro_rules! block {
 /// we can't figure out what constructors those types might
 /// have). Use with caution and only when really needed.
 ///
+/// An opaque type keeps its base classes: it can be converted to one with
+/// `AsRef`, it is called with the members it inherits, and one which leaves
+/// a pure virtual function unoverridden gets no constructor.
+///
 /// A directive to be included inside
 /// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
