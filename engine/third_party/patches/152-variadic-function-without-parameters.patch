@@ -1,0 +1,45 @@
+Subject: Write out a variadic function which names no parameter
+
+C++ lets a function declare an ellipsis and nothing before it,
+`int f(...);`, as C23 does. `FunctionSig::is_variadic` answered false
+for every function without a named parameter, so such a function was
+written out as `fn f() -> c_int`. That declares a different function:
+a call through a non-variadic type to a variadic function is undefined,
+and a consumer has nothing left to say the function is variadic.
+
+The check was there for C, where libclang reports a function declared
+without a prototype, `int f()`, as variadic too. That function is now
+told apart by its type kind, `CXType_FunctionNoProto`, and stays a
+function of no parameters. Every function declared with an ellipsis is
+written out with one, which Rust accepts in an `extern` block with no
+parameter before it.
+
+diff --git a/ir/function.rs b/ir/function.rs
+index b839394..d00ad7d 100644
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -1554,7 +1554,11 @@ impl FunctionSig {
+             name: spelling,
+             return_type: ret,
+             argument_types: args,
+-            is_variadic: ty.is_variadic(),
++            // libclang calls a C function declared without a prototype,
++            // `int f()`, variadic, as it can be called with any arguments.
++            // It declares no parameter, which is how it is written out.
++            is_variadic: ty.is_variadic() &&
++                ty.canonical_type().kind() != CXType_FunctionNoProto,
+             is_divergent,
+             must_use,
+             abi,
+@@ -1675,10 +1679,7 @@ impl FunctionSig {
+ 
+     /// Is this function signature variadic?
+     pub(crate) fn is_variadic(&self) -> bool {
+-        // Clang reports some functions as variadic when they *might* be
+-        // variadic. We do the argument check because rust doesn't codegen well
+-        // variadic functions without an initial argument.
+-        self.is_variadic && !self.argument_types.is_empty()
++        self.is_variadic
+     }
+ 
+     /// Must this function's return value be used?
