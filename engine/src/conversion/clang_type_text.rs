@@ -33,7 +33,7 @@ use std::sync::OnceLock;
 
 use super::analysis::cv_type::Cv;
 use super::calling_convention::CallingConvention;
-use super::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
+use super::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind, ANONYMOUS_NAMESPACE};
 use super::cpp_type::{
     read_character_literal, Builtin, CppType, ExceptionSpec, Extension, FunctionType,
     GeneratedStyle, NamedType, Style, TemplateArg, Unestablished, Unnameable, UnnameableReason,
@@ -94,8 +94,6 @@ const UNNAMED_OPENINGS: &[(&str, UnnameableReason)] = &[
     ("(anonymous enum", UnnameableReason::Unnamed),
     ("(anonymous at ", UnnameableReason::Unnamed),
 ];
-
-const ANONYMOUS_NAMESPACE: &str = "(anonymous namespace)";
 
 /// The prefixes of character literals of types other than `char`.
 const CHARACTER_PREFIXES: [&str; 4] = ["u8", "L", "u", "U"];
@@ -1365,8 +1363,9 @@ fn verdict_as_written(text: &str, reading: AsWritten) -> String {
 pub fn observe_as_written(text: &str, reading: AsWritten) {
     if let Some(path) = std::env::var_os(AUTOCXX_CLANG_TYPE_TEXTS) {
         let site = std::panic::Location::caller();
-        write_line(
+        record(
             Path::new(&path),
+            AUTOCXX_CLANG_TYPE_TEXTS,
             &site.to_string(),
             &verdict_as_written(text, reading),
             text,
@@ -1395,10 +1394,16 @@ pub fn observe(text: &str) {
 }
 
 fn append(path: &Path, site: &str, text: &str) {
-    write_line(path, site, &verdict(text), text);
+    record(path, AUTOCXX_CLANG_TYPE_TEXTS, site, &verdict(text), text);
 }
 
-fn write_line(path: &Path, site: &str, verdict: &str, text: &str) {
+/// Appends one line to `path`, the file the variable `variable` named: the
+/// site, the verdict and the text, separated by tabs.
+///
+/// # Panics
+///
+/// Panics if the file cannot be opened or written.
+pub fn record(path: &Path, variable: &str, site: &str, verdict: &str, text: &str) {
     let line = format!("{site}\t{verdict}\t{}\n", text.replace('\n', "\\n"));
     let written = OpenOptions::new()
         .create(true)
@@ -1406,7 +1411,7 @@ fn write_line(path: &Path, site: &str, verdict: &str, text: &str) {
         .open(path)
         .and_then(|mut file| file.write_all(line.as_bytes()));
     if let Err(err) = written {
-        panic!("{AUTOCXX_CLANG_TYPE_TEXTS} {}: {err}", path.display());
+        panic!("{variable} {}: {err}", path.display());
     }
 }
 

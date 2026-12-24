@@ -192,6 +192,16 @@ impl Builtin {
             .find(|builtin| builtin.spelling() == spelling)
     }
 
+    /// The type `text` spells in any of C++'s spellings of it: `signed`,
+    /// `long int` and `int long` are `int` and `long`.
+    #[must_use]
+    pub fn named(text: &str) -> Option<Self> {
+        let wanted = specifiers(text);
+        Self::ALL
+            .into_iter()
+            .find(|builtin| specifiers(builtin.spelling()) == wanted)
+    }
+
     /// The type of an integer literal with the suffix `suffix`.
     #[must_use]
     pub fn of_literal_suffix(suffix: &str) -> Option<Self> {
@@ -1229,6 +1239,15 @@ fn indirection(
     }
 }
 
+/// `args`, a specialization's arguments, as C++ writes them in `style`:
+/// `<A, B>`.
+#[must_use]
+pub fn arguments_text(args: &[TemplateArg], style: Style) -> String {
+    let mut out = String::new();
+    write_arguments(&mut out, args, Writing::from(style));
+    out
+}
+
 /// `<args>`. In generated C++ a space follows an operator's name ending in
 /// `>`, which the `>` after it would otherwise extend: `&C::operator> >`.
 fn write_arguments(out: &mut String, args: &[TemplateArg], style: Writing) {
@@ -1259,13 +1278,33 @@ pub const OPERATORS: [&str; 44] = [
     "&=", "|=", "+", "-", "*", "/", "%", "^", "&", "|", "~", "!", "=", "<", ">", ",",
 ];
 
+/// The specifiers of a fundamental type's spelling, in an order of their
+/// own, without the `int` every integer type implies and the `signed` every
+/// one but `signed char` does.
+fn specifiers(text: &str) -> Vec<&str> {
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    if !words.contains(&"char") {
+        words.retain(|word| !matches!(*word, "int" | "signed"));
+    }
+    words.sort_unstable();
+    words
+}
+
+/// Whether `name` is the name of an operator function, `operator<<`: one
+/// of [`OPERATORS`] after `operator`, and nothing more.
+#[must_use]
+pub fn is_operator_name(name: &str) -> bool {
+    name.strip_prefix("operator")
+        .is_some_and(|operator| OPERATORS.contains(&operator))
+}
+
 /// Whether `text` ends in the name of an operator function whose operator
 /// ends in `>`.
 fn names_operator_ending_in_angle(text: &str) -> bool {
     text.ends_with('>')
         && text
-            .rsplit_once("operator")
-            .is_some_and(|(_, operator)| OPERATORS.contains(&operator))
+            .rfind("operator")
+            .is_some_and(|at| text.get(at..).is_some_and(is_operator_name))
 }
 
 #[cfg(test)]
@@ -1452,6 +1491,19 @@ mod tests {
             Builtin::ALL.iter().collect::<HashSet<_>>().len(),
             Builtin::ALL.len()
         );
+    }
+
+    #[test]
+    fn each_builtin_is_named_by_its_spelling_and_no_other_s() {
+        for builtin in Builtin::ALL {
+            assert_eq!(Builtin::named(builtin.spelling()), Some(builtin));
+        }
+        assert_eq!(
+            Builtin::named("int long unsigned"),
+            Some(Builtin::UnsignedLong)
+        );
+        assert_eq!(Builtin::named("signed char"), Some(Builtin::SignedChar));
+        assert_eq!(Builtin::named("long long long"), None);
     }
 
     #[test]
