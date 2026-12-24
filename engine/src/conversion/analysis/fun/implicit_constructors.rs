@@ -2370,7 +2370,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                         merge(
                             name.name.clone(),
                             kind,
-                            operator.facts.is_deleted,
+                            operator.facts.explicitness_for_callers(),
                             operator.facts.cpp_vis,
                             false,
                         );
@@ -2431,7 +2431,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 merge(
                     impl_for.clone(),
                     explicit_kind,
-                    fun.facts.is_deleted,
+                    fun.facts.explicitness_for_callers(),
                     fun.facts.cpp_vis,
                     fun.facts.attributes.is_deprecated(),
                 );
@@ -2467,7 +2467,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                                 .entry(impl_for.clone())
                                 .or_default()
                                 .copy,
-                            explicit_found(fun.facts.is_deleted, fun.facts.cpp_vis),
+                            explicit_found(fun.facts.explicitness_for_callers(), fun.facts.cpp_vis),
                         );
                     }
                     Some(ExplicitKind::ConstCopyConstructor)
@@ -2486,7 +2486,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                                 .entry(impl_for.clone())
                                 .or_default()
                                 .moves,
-                            explicit_found(fun.facts.is_deleted, fun.facts.cpp_vis),
+                            explicit_found(fun.facts.explicitness_for_callers(), fun.facts.cpp_vis),
                         );
                     }
                     Some(ExplicitKind::MoveConstructor)
@@ -2497,7 +2497,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 merge(
                     impl_for.clone(),
                     explicit_kind,
-                    fun.facts.is_deleted,
+                    fun.facts.explicitness_for_callers(),
                     fun.facts.cpp_vis,
                     fun.facts.attributes.is_deprecated(),
                 );

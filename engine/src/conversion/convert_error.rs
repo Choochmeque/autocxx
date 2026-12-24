@@ -927,6 +927,8 @@ pub enum ConvertErrorFromCpp {
     RefusedByAttribute(crate::attributes::AttributeRefusal),
     #[error("autocxx does not bind this declaration: C++ gives it hidden visibility and declares it without defining it, so only the binary which defines it can link to it.")]
     HiddenElsewhere,
+    #[error("autocxx does not bind this function: it is declared inline and the headers do not define it. C++ requires an inline function to be defined in every translation unit which calls it, and the C++ autocxx generates is one of them.")]
+    InlineWithoutDefinition,
     #[error("autocxx does not bind this function: its `enable_if` condition{0} names its parameters, so C++ may call it only with constant arguments, and a call from Rust passes none.")]
     ConditionOnArguments(String),
     #[error("autocxx does not bind this function: its `enable_if` condition{1} goes through the macro `{0}`, so autocxx cannot read whether it names the function's parameters, which would let C++ call it only with constant arguments.")]
