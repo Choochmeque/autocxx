@@ -381,9 +381,8 @@ Measured for these documents:
 
 | Host and LLVM | Without `AUTOCXX_CLANG_PATH` | With `AUTOCXX_CLANG_PATH` |
 |---|---|---|
-| macOS ARM64, LLVM 21.1.8 | process 38 passed. acceptance 21 ignored. comparer unit 22 passed. offline 1 passed. end-to-end 8 ignored | process 38 passed. acceptance 21 passed. comparer unit 22 passed. offline 1 passed. end-to-end 8 passed |
-| macOS ARM64, LLVM 22.1.8 | Not run | The same |
+| macOS ARM64, LLVM 22.1.8 | process 38 passed. acceptance 21 ignored. comparer unit 22 passed. offline 1 passed. end-to-end 8 ignored | process 38 passed. acceptance 21 passed. comparer unit 22 passed. offline 1 passed. end-to-end 8 passed |
 | Linux ARM64 (Ubuntu 25.10), LLVM 22.1.8 | Not run | The same |
 | Windows 11 ARM64, LLVM 22.1.8 | The same as on macOS | The same |
 
-The acceptance snapshots match on every host and with both LLVM versions.
+The acceptance snapshots match on every host.

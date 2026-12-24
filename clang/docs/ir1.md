@@ -832,7 +832,7 @@ qualifiers of each stripped level are kept.
 
 | Clang type | Becomes |
 |---|---|
-| `ElaboratedType` (LLVM 21), non-canonical `TagType` (LLVM 22) | The named type |
+| Non-canonical `TagType` | The named type |
 | `ParenType` | Inner type |
 | `AttributedType` | Modified type |
 | `MacroQualifiedType` | Underlying type |

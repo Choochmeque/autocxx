@@ -144,8 +144,8 @@ The engine gained one dependency change: `serde_json` is no longer optional in
   classes in this branch.
 - No CI job builds the extractor or runs the comparison.
 - No x86_64 host is verified. The extractor was built and run against
-  LLVM 21.1.8 and 22.1.8 on macOS ARM64 and against LLVM 22.1.8 on Linux
-  ARM64 (Ubuntu 25.10) and Windows 11 ARM64. On Windows only a sample of the
+  LLVM 22.1.8 on macOS ARM64, Linux ARM64 (Ubuntu 25.10) and Windows 11
+  ARM64. On Windows only a sample of the
   fixtures went through the comparer.
 - There is no installation or download of the extractor. The crate finds it
   only through a path the caller passes or `AUTOCXX_CLANG_PATH`.

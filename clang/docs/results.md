@@ -6,9 +6,9 @@ real example and says which side is right. Differences fall into four
 classes: defects on the bindgen path, gaps in the comparer, defects in the
 extractor and cases that are not understood yet.
 
-That run is macOS ARM64 with LLVM 21. The last section,
-[Other hosts and LLVM 22](#other-hosts-and-llvm-22), compares it with runs
-against LLVM 22 on macOS ARM64, Linux ARM64 and Windows ARM64.
+That run is macOS ARM64 with LLVM 22. The last section,
+[Other hosts](#other-hosts), compares it with runs against LLVM 22 on
+Linux ARM64 and Windows ARM64.
 
 ## Contents
 
@@ -34,21 +34,20 @@ against LLVM 22 on macOS ARM64, Linux ARM64 and Windows ARM64.
 - [Extractor defect: a fatal error during extraction](#extractor-defect-a-fatal-error-during-extraction)
 - [Capture gap: absolute includes](#capture-gap-absolute-includes)
 - [Not understood](#not-understood)
-- [Other hosts and LLVM 22](#other-hosts-and-llvm-22)
+- [Other hosts](#other-hosts)
   - [Conditions per host](#conditions-per-host)
   - [Units per host](#units-per-host)
   - [Counts per fact group on Linux](#counts-per-fact-group-on-linux)
-  - [What LLVM 22 changes](#what-llvm-22-changes)
   - [What Linux changes](#what-linux-changes)
   - [What Windows changes](#what-windows-changes)
-  - [Known extractor defects on LLVM 22](#known-extractor-defects-on-llvm-22)
+  - [Known extractor defects per host](#known-extractor-defects-per-host)
 
 ## Conditions
 
 | Item | Value |
 |---|---|
 | Host | macOS ARM64 |
-| LLVM | 21.1.8, linked dynamically against `libclang-cpp` and `libLLVM` |
+| LLVM | 22.1.8, official archive `LLVM-22.1.8-macOS-ARM64.tar.xz`, static component libraries |
 | Capture | `AUTOCXX_TEST_ENGINE_ONLY=1 AUTOCXX_CLANG_PARITY=<records.tsv> cargo test -j4 -p autocxx-integration-tests --test integration_tests` with no filter |
 | Fixtures | 3,404 run: 3,403 passed, 1 ignored |
 | Capture time | 2,593.52 s (43.2 min) with 4 jobs |
@@ -59,6 +58,16 @@ The capture and the comparer are described in
 [comparison.md](comparison.md). The counts below are copied from the run's
 `summary.tsv`. Every per-fact count in this page was recounted from
 `findings.tsv` and sums to its group total.
+
+The same records were first compared with an extractor built against
+LLVM 21.1.8. `summary.tsv` was identical. `findings.tsv` had the same
+238,048 rows with the same verdicts. Five rows differed in one spelling:
+Clang 21 printed an unnamed class as `(anonymous struct)` and a lambda as
+`(anonymous class)` where Clang 22 prints `(unnamed struct)` and
+`(lambda)`. Four of these rows are in unit `74639-1803` and one in unit
+`74639-1565`. The engine has no entity for these names and the comparer
+does not translate names of unnamed classes
+([Gaps in the comparer](#gaps-in-the-comparer)).
 
 ## Units
 
@@ -488,20 +497,19 @@ the extractor.
 | Whether all `destructor_trivial` and `default_constructor` rows have the two known causes | 324 and 154 rows |
 | `record.size` and `record.align` differences | 11 rows |
 
-## Other hosts and LLVM 22
+## Other hosts
 
-The extractor was also built and run against LLVM 22.1.8 on three hosts.
+The extractor was built and run against LLVM 22.1.8 on three hosts.
 
 | Host | LLVM | Comparison |
 |---|---|---|
-| macOS ARM64 | 22.1.8 | Full: the records of the run above, compared again. Nothing was captured again |
+| macOS ARM64 | 22.1.8 | Full: the run above |
 | Linux ARM64 (Ubuntu 25.10) | 22.1.8 | Full: a new capture of every fixture |
 | Windows 11 ARM64 | 22.1.8 | Sample: a new capture of the fixtures whose names contain `function_pointer`, `conversion`, `inherit`, `enum`, `layout` or `special` |
 
-On macOS LLVM 22 gives the same counts as LLVM 21 in every fact group. On
-Linux and Windows the counts differ, mostly because the standard library
-and the target differ. Every difference was traced. None is a new extractor
-defect.
+On Linux and Windows the counts differ from macOS, mostly because the
+standard library and the target differ. Every difference was traced. None
+is a new extractor defect.
 
 ### Conditions per host
 
@@ -514,8 +522,8 @@ defect.
 | Build with `AUTOCXX_CLANG_WERROR=ON` | No warnings | No warnings, with GCC 15 and with Clang 22 | No warnings under `/W4 /WX` |
 | Crate tests with the extractor | process 38, acceptance 21, comparer unit 22, offline 1, end-to-end 8: all passed | The same | The same |
 | Acceptance snapshots | Match | Match byte for byte | Match |
-| Capture | None. The records of the LLVM 21 run | 3,404 fixtures run: 3,403 passed, 1 ignored | 433 fixtures run |
-| Capture time, engine-only | | 1,242 s with 4 threads. A repeat took 685 s | 964 s with 5 threads |
+| Capture | 3,404 fixtures run: 3,403 passed, 1 ignored | 3,404 fixtures run: 3,403 passed, 1 ignored | 433 fixtures run |
+| Capture time, engine-only | 2,593.52 s with 4 jobs | 1,242 s with 4 threads. A repeat took 685 s | 964 s with 5 threads |
 | Findings | 238,048 rows | 183,318 rows | |
 
 The acceptance tests parse for `x86_64-unknown-linux-gnu`, so their
@@ -523,28 +531,24 @@ snapshots do not depend on the host.
 
 ### Units per host
 
-The two full runs beside the run above:
+The two full runs:
 
-| Status | macOS ARM64, LLVM 21 | macOS ARM64, LLVM 22 | Linux ARM64, LLVM 22 |
-|---|---|---|---|
-| `compared` | 3,930 | 3,930 | 3,931 |
-| `nothing_selected` | 140 | 140 | 140 |
-| `engine_read_nothing` | 34 | 34 | 34 |
-| `failed` | 4 | 4 | 2 |
-| Total | 4,108 | 4,108 | 4,107 |
-
-On macOS with LLVM 22 `summary.tsv` is identical. `findings.tsv` has the same
-238,048 rows with the same verdicts. Five rows differ in one spelling. See
-[What LLVM 22 changes](#what-llvm-22-changes).
+| Status | macOS ARM64 | Linux ARM64 |
+|---|---|---|
+| `compared` | 3,930 | 3,931 |
+| `nothing_selected` | 140 | 140 |
+| `engine_read_nothing` | 34 | 34 |
+| `failed` | 4 | 2 |
+| Total | 4,108 | 4,107 |
 
 On Linux one fixture does not run: it needs Clang or MSVC as the C++
 compiler, because GCC cannot compile its classes. So there are 4,107 units.
 The two units that crash on macOS compare on Linux, so `compared` is one
 higher.
 
-The Windows sample beside the same filter run on macOS with LLVM 21:
+The Windows sample beside the same filter run on macOS:
 
-| Status | macOS ARM64, LLVM 21 | Windows 11 ARM64, LLVM 22 |
+| Status | macOS ARM64 | Windows 11 ARM64 |
 |---|---|---|
 | Fixtures run | 441 | 433 |
 | `compared` | 502 | 493 |
@@ -599,27 +603,6 @@ Counts per fact group of the Windows sample, macOS first:
 identity_and_kind is 15,982 and 9,582. Both come from the standard library:
 the MSVC library declares fewer names in the headers the fixtures include
 than libc++ does.
-
-### What LLVM 22 changes
-
-Clang 22 prints the name of an unnamed class differently. The extractor
-takes qualified names from Clang's printer, so the graph shows the new
-spelling.
-
-| Declaration | LLVM 21 | LLVM 22 |
-|---|---|---|
-| A named member of an unnamed struct | `Holder::(anonymous struct)::Node` | `Holder::(unnamed struct)::Node` |
-| The call operator of a lambda | `make_increment()::(anonymous class)::operator()` | `make_increment()::(lambda)::operator()` |
-
-On macOS these are the five rows that differ: four in unit `74639-1803` and
-one in unit `74639-1565`. Their verdicts do not change. The engine has no
-entity for these names on either version. The comparer does not translate
-names of unnamed classes ([Gaps in the comparer](#gaps-in-the-comparer)).
-The graph needs a spelling of its own for unnamed classes and lambdas, so
-that it does not change with the LLVM version.
-
-Nothing else changes. The three branches of `compat.h` give the same graphs
-as on LLVM 21. See [extractor.md](extractor.md#llvm-21-and-22).
 
 ### What Linux changes
 
@@ -677,8 +660,7 @@ Clang's headers is explained in
 
 ### What Windows changes
 
-The graphs differ only where the platform differs. Facts of the MSVC target,
-the same with LLVM 21 and 22:
+The graphs differ only where the platform differs. Facts of the MSVC target:
 
 | Fact | `x86_64-unknown-linux-gnu` | Windows ARM64 |
 |---|---|---|
@@ -693,8 +675,7 @@ the same with LLVM 21 and 22:
 A class with a virtual base gets a virtual base table pointer at offset 0,
 as the Microsoft ABI lays it out. The version suffix of the triple comes
 from the Visual Studio on the machine. With no Visual Studio, Clang uses its
-own default (`19.33.0` for LLVM 21). Run with the MSVC target, the
-acceptance dumps from LLVM 21 and LLVM 22 differ only in that suffix.
+own default.
 
 Every difference between the sample on Windows and on macOS was traced. One
 example each:
@@ -717,11 +698,11 @@ example each:
 - **Anonymous names.** They contain the absolute path of the temporary
   header on both hosts, so they do not pair between hosts.
 
-### Known extractor defects on LLVM 22
+### Known extractor defects per host
 
-Both extractor defects of the run above reproduce on LLVM 22.
+Both extractor defects of the run above, on each host:
 
-| Defect | macOS ARM64, LLVM 22 | Linux ARM64, LLVM 22 | Windows 11 ARM64, LLVM 22 |
+| Defect | macOS ARM64 | Linux ARM64 | Windows 11 ARM64 |
 |---|---|---|---|
-| [Crash on a dependent `auto`](#extractor-crash-deduced-auto-in-a-function-template) | Units `74639-3470` and `74639-3968` crash as before | No fixture reaches it: the selector came from libc++'s `std::__shift_to_unsigned`, which libstdc++ does not have. The minimal reproducer still ends with exit code 139 | No unit of the sample reaches it |
+| [Crash on a dependent `auto`](#extractor-crash-deduced-auto-in-a-function-template) | Units `74639-3470` and `74639-3968` crash | No fixture reaches it: the selector came from libc++'s `std::__shift_to_unsigned`, which libstdc++ does not have. The minimal reproducer still ends with exit code 139 | No unit of the sample reaches it |
 | [Fatal error during extraction](#extractor-defect-a-fatal-error-during-extraction) | Unit `74639-2618` fails with the same message | The same fixture fails as `invalid graph: decl id 1115 is out of range (0 rows)`. Completing `basic_filebuf<char>`, `basic_ios<char>` and more reaches Clang's error limit | No unit of the sample reaches it |

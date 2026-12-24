@@ -55,7 +55,7 @@ stdout. The crate decodes the answer into typed Rust values.
 
 ## Build the extractor
 
-The extractor needs an installed LLVM 21 or 22 with its CMake packages.
+The extractor needs an installed LLVM 22 with its CMake packages.
 Building the Rust workspace needs no LLVM.
 
 ```sh
@@ -65,9 +65,9 @@ cmake --build <build dir> --parallel 4
 export AUTOCXX_CLANG_PATH=<build dir>/autocxx-clang
 ```
 
-With Homebrew on macOS the LLVM prefix is `/opt/homebrew/opt/llvm`. The
-official LLVM archives for macOS, Linux and Windows need a few extra steps:
-see [docs/extractor.md](docs/extractor.md#building).
+The LLVM prefix is the folder of an unpacked official LLVM 22 archive. The
+archives for macOS, Linux and Windows need a few extra steps: see
+[docs/extractor.md](docs/extractor.md#building).
 
 The crate finds the extractor through the path the caller gives or through
 `AUTOCXX_CLANG_PATH`. It searches nowhere else and downloads nothing.
@@ -142,10 +142,10 @@ Verdicts:
   that answer as an invalid graph instead of as the fatal error.
 - Both extractor defects reproduce on LLVM 22, on macOS ARM64 and Linux
   ARM64.
-- Clang 22 prints unnamed classes and lambdas by new names, such as
-  `(unnamed struct)` and `(lambda)`. The graph takes these names from Clang,
-  so it needs its own spelling for them to stay the same across LLVM
-  versions.
+- The graph takes the names of unnamed classes and lambdas from Clang, such as
+  `(unnamed struct)` and `(lambda)`. Clang changes these names between
+  releases, so the graph needs its own spelling for them to stay the same
+  across LLVM versions.
 - On Windows `tool.resource_dir` is reported with `/` for the build default
   and with `\` for the directory found beside the executable.
 - A selected name that contains `<`, such as `std::operator<`, is taken for an
@@ -158,8 +158,8 @@ Verdicts:
   with `std::__va_list` on Linux ARM64.
 - The cross-compilation `--target` that bindgen adds on its own is not passed
   to the extractor.
-- The extractor is built and run against LLVM 21 and 22 on macOS ARM64 and
-  against LLVM 22 on Linux ARM64 (Ubuntu 25.10) and Windows 11 ARM64. The
+- The extractor is built and run against LLVM 22 on macOS ARM64, Linux ARM64
+  (Ubuntu 25.10) and Windows 11 ARM64. The
   full comparison ran on macOS and Linux. Windows ran a sample of six name
   filters.
 - Not verified: x86_64 hosts, a Windows machine without Visual Studio, a

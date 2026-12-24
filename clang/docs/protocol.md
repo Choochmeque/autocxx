@@ -220,11 +220,11 @@ This is the extractor's own usage text.
 - An unknown command or option, or a missing `--input`, is a `bad_request`
   refusal with the usage text in the message.
 
-Real output of `autocxx-clang version` with the build used for these
-documents:
+Real output of `autocxx-clang version` with an extractor built against the
+official LLVM 22.1.8 archive for macOS. The resource directory is shortened:
 
 ```json
-{"protocol":1,"tool":{"clang_version":"Homebrew clang version 21.1.8","llvm_version":"21.1.8","resource_dir":"/opt/homebrew/Cellar/llvm/21.1.8_1/lib/clang/21","version":"0.33.0"}}
+{"protocol":1,"tool":{"clang_version":"clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)","llvm_version":"22.1.8","resource_dir":"/…/llvm-22/lib/clang/22","version":"0.33.0"}}
 ```
 
 ## Limits
@@ -254,7 +254,7 @@ Request:
 ```
 
 The working directory is shortened here. It was an existing scratch
-directory.
+directory. The resource directory in the response is shortened too.
 
 Exit code: 0. stderr: empty. Response:
 
@@ -443,9 +443,9 @@ Exit code: 0. stderr: empty. Response:
         "wchar_bits": 32
     },
     "tool": {
-        "clang_version": "Homebrew clang version 21.1.8",
-        "llvm_version": "21.1.8",
-        "resource_dir": "/opt/homebrew/Cellar/llvm/21.1.8_1/lib/clang/21",
+        "clang_version": "clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)",
+        "llvm_version": "22.1.8",
+        "resource_dir": "/…/llvm-22/lib/clang/22",
         "version": "0.33.0"
     },
     "types": [

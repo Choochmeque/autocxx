@@ -24,7 +24,7 @@ file by file. It also shows how to build and run it by hand.
 - [Diagnostics and attribution](#diagnostics-and-attribution)
 - [Deterministic output](#deterministic-output)
 - [Clang and LLVM APIs used](#clang-and-llvm-apis-used)
-- [LLVM 21 and 22](#llvm-21-and-22)
+- [LLVM version](#llvm-version)
 - [Building](#building)
   - [macOS ARM64](#macos-arm64)
   - [Linux ARM64](#linux-arm64)
@@ -41,7 +41,7 @@ file by file. It also shows how to build and run it by hand.
 | [`src/request.h`](../extractor/src/request.h), [`src/request.cpp`](../extractor/src/request.cpp) | 83, 232 | Request struct, strict JSON reading, name normalisation and grouping |
 | [`src/session.h`](../extractor/src/session.h) | 165 | `Collector` (diagnostics), `FileTable`, `MutationCounter`, `Session` (state of one run) |
 | [`src/extract.cpp`](../extractor/src/extract.cpp) | 1853 | The `Extractor`: passes, closure, every fact, types, selectors, instantiations, constants, macros, overload sets, files |
-| [`src/compat.h`](../extractor/src/compat.h) | 64 | The three places where LLVM 21 and 22 differ |
+| [`src/compat.h`](../extractor/src/compat.h) | 51 | The LLVM version check and every Clang API use that changes between LLVM releases |
 
 ## One run
 
@@ -487,30 +487,31 @@ declaration invalid in `invalid_decls`.
 | Output | `llvm::json`, `llvm::outs`, `llvm::errs` |
 | Crash reports | `llvm::sys::PrintStackTraceOnErrorSignal` |
 
-## LLVM 21 and 22
+## LLVM version
 
-Both CMake and `compat.h` refuse any other major version. `compat.h` holds
-the three differences the sources need:
+The extractor supports LLVM 22. CMake and `compat.h` refuse any other major
+version. `compat.h` is the one place where the sources call a Clang API that
+changes between LLVM releases. The rest of the extractor calls its helpers:
 
-| Function | LLVM 21 | LLVM 22 |
-|---|---|---|
-| `recordType(C, RD)` | `ASTContext::getRecordType(RD)` | `ASTContext::getCanonicalTagType(RD)` |
-| `unwrapNameSugar(P, Inner)` | An `ElaboratedType` unwraps to its named type | A `TagType` that is not canonical unwraps to its canonical type |
-| `qualifierClass(U)` | `UsingDecl::getQualifier()` is a pointer that may be null | `getQualifier()` is a value with `getAsRecordDecl()` |
+| Function | LLVM 22 |
+|---|---|
+| `recordType(C, RD)` | `ASTContext::getCanonicalTagType(RD)` |
+| `unwrapNameSugar(P, Inner)` | A `TagType` that is not canonical unwraps to its canonical type |
+| `qualifierClass(U)` | `UsingDecl::getQualifier()` is a value with `getAsRecordDecl()` |
 
-Both versions are linked and run. LLVM 21.1.8 and 22.1.8 were used on macOS
-ARM64. LLVM 22.1.8 was used on Linux ARM64 (Ubuntu 25.10) and Windows 11
-ARM64. The three branches give the same graphs on both versions.
+Another major version is added in `compat.h`: an `#if LLVM_VERSION_MAJOR`
+branch in each helper whose API differs, with the version checks in
+`compat.h` and `CMakeLists.txt` widened to match.
 
-One difference in output comes from Clang itself, not from `compat.h`.
-Clang 22 prints an unnamed class as `(unnamed struct)` and a lambda as
-`(lambda)` where Clang 21 printed `(anonymous struct)` and
-`(anonymous class)`. Qualified names are taken from Clang's printer, so they
-change with the version. See
-[results.md](results.md#what-llvm-22-changes).
+LLVM 22.1.8 was used on macOS ARM64, Linux ARM64 (Ubuntu 25.10) and
+Windows 11 ARM64.
+
+Qualified names are taken from Clang's printer, which spells an unnamed
+class as `(unnamed struct)` and a lambda as `(lambda)`. Clang has changed
+these spellings between releases, so these names in the graph change with
+the LLVM version. See [results.md](results.md#conditions).
 
 On Windows the current MSVC standard library refuses Clang older than 22.
-An extractor built against LLVM 21 cannot parse it.
 
 ## Building
 
@@ -523,7 +524,7 @@ export AUTOCXX_CLANG_PATH=<build dir>/autocxx-clang
 
 | Setting | Effect |
 |---|---|
-| `find_package(LLVM)`, `find_package(Clang)` | Required. LLVM 21 or 22, else a fatal CMake error |
+| `find_package(LLVM)`, `find_package(Clang)` | Required. LLVM 22, else a fatal CMake error |
 | Version | Read from the first `version = "…"` line of the workspace `Cargo.toml` |
 | `AUTOCXX_CLANG_DEFAULT_RESOURCE_DIR` | `${LLVM_LIBRARY_DIR}/clang/<major>` |
 | `AUTOCXX_CLANG_WERROR` (option, default `OFF`) | Warnings are errors: `-Werror` or `/WX` |
@@ -542,17 +543,13 @@ The builds used for these documents were Release:
 
 | Host | LLVM | Libraries | Executable |
 |---|---|---|---|
-| macOS ARM64 | 21.1.8 from Homebrew, `CMAKE_PREFIX_PATH=/opt/homebrew/opt/llvm` | `libclang-cpp.dylib` and `libLLVM.dylib`, dynamic | Needs that LLVM at run time |
 | macOS ARM64 | 22.1.8, official archive | Static component libraries | About 40 MB. Needs only the builtin headers from the archive at run time |
 | Linux ARM64 (Ubuntu 25.10) | 22.1.8, official archive | Static component libraries | 60 MB, 46 MB stripped. Needs `libz.so.1`, the C++ runtime and glibc |
 | Windows 11 ARM64 | 22.1.8, official package | Static component libraries, static runtime | 30 MB. Needs only system DLLs |
 
-All four build with no warning under `AUTOCXX_CLANG_WERROR=ON`.
+All three build with no warning under `AUTOCXX_CLANG_WERROR=ON`.
 
 ### macOS ARM64
-
-With Homebrew the LLVM prefix is `/opt/homebrew/opt/llvm`. It has the two
-shared libraries, so the extractor links them.
 
 The official release archive is unpacked and its folder given as the
 prefix:
@@ -592,8 +589,7 @@ export AUTOCXX_CLANG_PATH=<build dir>/autocxx-clang
 ```
 
 - The LLVM 22 archive's static libraries are ordinary ELF objects. GNU ld
-  links them. No LTO linker is needed. The LLVM 21 archive for the same host
-  held LLVM bitcode instead.
+  links them. No LTO linker is needed.
 - The archive is 1.77 GB and unpacks to 11.8 GB. Unpack all of it, or at
   least `include`, `lib/cmake`, `lib/clang`, `lib/*.a` and every program and
   shared library the CMake package names (7.6 GB). CMake checks each file of
