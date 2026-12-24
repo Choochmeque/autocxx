@@ -58460,6 +58460,51 @@ fn test_inline_member_without_definition_is_refused() {
     );
 }
 
+/// C++ lets two enumerators have one value. Each is bound, in every
+/// representation: as an associated constant of an integer newtype or of a
+/// bitfield enum, and as an associated constant naming the variant of its
+/// value for a Rust enum, which holds one variant a value.
+#[test]
+fn test_enumerators_sharing_a_value_are_each_bound() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum ea_N { ea_NA = 1, ea_NB = 1, ea_NC = 2 };
+        enum class ea_R : int32_t { A = 3, B = 3, C = 4 };
+        enum ea_F { ea_FA = 1, ea_FB = 1 };
+        inline ea_N ea_get_n() { return ea_NB; }
+        inline ea_R ea_get_r() { return ea_R::B; }
+        inline ea_F ea_get_f() { return ea_FB; }
+    "};
+    let rs = quote! {
+        assert!(ffi::ea_N::ea_NB == ffi::ea_N::ea_NA);
+        assert!(ffi::ea_get_n() == ffi::ea_N::ea_NB);
+        assert!(ffi::ea_N::ea_NC != ffi::ea_N::ea_NB);
+        assert!(ffi::ea_R::B == ffi::ea_R::A);
+        assert!(ffi::ea_get_r() == ffi::ea_R::B);
+        assert!(ffi::ea_R::C != ffi::ea_R::B);
+        assert!(ffi::ea_F::ea_FB == ffi::ea_F::ea_FA);
+        assert!(ffi::ea_get_f() == ffi::ea_F::ea_FB);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("ea_N")
+            generate!("ea_R")
+            generate!("ea_F")
+            generate!("ea_get_n")
+            generate!("ea_get_r")
+            generate!("ea_get_f")
+            enum_style!(RustifiedEnum, "ea_R")
+            enum_style!(BitfieldEnum, "ea_F")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 #[test]
 fn test_typedef_to_enum() {
     let hdr = indoc! {"
