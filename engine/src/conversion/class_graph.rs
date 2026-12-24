@@ -1062,6 +1062,53 @@ impl ClassGraph {
         }
     }
 
+    /// Whether `class`, a class it derives from or a class template
+    /// instantiation among their bases declares a member `declares` accepts.
+    /// `declares` is asked of each class and of each instantiation's
+    /// template, whose members are the instantiation's where it is an
+    /// implicit one.
+    ///
+    /// This is for the graph of bindgen's reports, which holds a class only
+    /// where bindgen reported bases for it: a class it does not hold has
+    /// none. What an instantiation inherits from bases of its template, what
+    /// an explicit or partial specialization declares and what a base bindgen
+    /// could not name declares are unknown.
+    #[must_use]
+    pub fn reported_member_in_ancestry(
+        &self,
+        class: &QualifiedName,
+        declares: impl Fn(&QualifiedName) -> bool,
+    ) -> Answer {
+        let mut unseen = None;
+        for current in Self::walk_up(class, |next| self.bases(next)) {
+            if declares(current) {
+                return Answer::Yes;
+            }
+            let Some(node) = self.classes.get(current) else {
+                continue;
+            };
+            for edge in &node.unnamed.instantiations {
+                let template = edge
+                    .base
+                    .template
+                    .as_ref()
+                    .filter(|_| matches!(edge.base.kind, InstantiationKind::Implicit));
+                if template.is_some_and(&declares) {
+                    return Answer::Yes;
+                }
+                if !edge.holds_no_bases() {
+                    unseen = unseen
+                        .or_else(|| Some(Unseen::new(current.clone(), UnseenWhy::UnnamedBase)));
+                }
+            }
+            if node.unnamed.any_other {
+                unseen =
+                    unseen.or_else(|| Some(Unseen::new(current.clone(), UnseenWhy::UnnamedBase)));
+            }
+        }
+        unseen.map_or(Answer::No, Answer::Unknown)
+    }
+
     /// `class`, then every class it derives from, each once, whatever the
     /// access. A base outside the graph is listed but leads nowhere.
     #[must_use]
@@ -2932,5 +2979,79 @@ mod tests {
             "`B`, which autocxx does not bind, as for a class a `block!` directive names, so \
              that it does not know what the class declares"
         );
+    }
+
+    /// What [`ClassGraph::reported_member_in_ancestry`] answers for `D`,
+    /// where the classes in `declaring` declare the member.
+    fn reported_member(reports: &[(QualifiedName, BaseClasses)], declaring: &[&str]) -> Answer {
+        graph_from_reports(reports).reported_member_in_ancestry(&qn("D"), |class| {
+            declaring.iter().any(|declarer| *class == qn(declarer))
+        })
+    }
+
+    #[test]
+    fn a_member_of_an_instantiations_template_is_in_the_ancestry() {
+        let reports = [(
+            qn("D"),
+            instantiation_report(
+                vec![instantiation(Some("T1"), InstantiationKind::Implicit)],
+                false,
+            ),
+        )];
+        assert_eq!(reported_member(&reports, &["T1"]), Answer::Yes);
+        assert_eq!(reported_member(&reports, &[]), Answer::No);
+    }
+
+    #[test]
+    fn a_member_behind_what_autocxx_does_not_see_is_unknown() {
+        let with_bases = BaseClasses {
+            named: vec![reported_base("Top", false, true)],
+            count: 1,
+            ..BaseClasses::default()
+        };
+        let through_template = [
+            (
+                qn("D"),
+                instantiation_report(
+                    vec![instantiation(Some("W"), InstantiationKind::Implicit)],
+                    false,
+                ),
+            ),
+            (qn("W"), with_bases),
+        ];
+        assert_eq!(
+            reported_member(&through_template, &[]),
+            Answer::Unknown(unnamed_at("D"))
+        );
+        assert_eq!(reported_member(&through_template, &["W"]), Answer::Yes);
+        let other = [(qn("D"), instantiation_report(Vec::new(), true))];
+        assert_eq!(
+            reported_member(&other, &[]),
+            Answer::Unknown(unnamed_at("D"))
+        );
+    }
+
+    #[test]
+    fn a_member_of_a_named_base_is_in_the_ancestry() {
+        let reports = [
+            (
+                qn("D"),
+                BaseClasses {
+                    named: vec![reported_base("B", false, true)],
+                    count: 1,
+                    ..BaseClasses::default()
+                },
+            ),
+            (
+                qn("B"),
+                BaseClasses {
+                    named: vec![reported_base("A", false, true)],
+                    count: 1,
+                    ..BaseClasses::default()
+                },
+            ),
+        ];
+        assert_eq!(reported_member(&reports, &["A"]), Answer::Yes);
+        assert_eq!(reported_member(&reports, &["Elsewhere"]), Answer::No);
     }
 }
