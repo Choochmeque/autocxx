@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-dc49a48f.js";
+            window.path_to_searchindex_js = "searchindex-12b3d980.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -701,7 +701,15 @@ scalars, an enum or a raw pointer; returning a raw pointer makes the call
 <code>unsafe</code>, as passing C++ one does. A <code>typedef</code> or <code>using</code> alias in the
 signature, through any chain of them, is the type it names. A top-level
 <code>const</code> on the <code>std::function</code> parameter itself, taken by value, changes
-nothing.</p>
+nothing. A signature with a <code>__restrict</code> below the top level of a parameter
+or of the return type, such as <code>void(int32_t *__restrict *)</code>, is refused
+with a note naming that part. The C++ autocxx writes from the Rust signature
+has no <code>__restrict</code>. g++ never converts away such a <code>__restrict</code> and adds
+one only on the level just beneath the top, while arguments and results
+cross between the two types in both directions. Apple
+clang drops such a <code>__restrict</code> where it reads the headers, so there the
+signature binds as the one without it. A <code>__restrict</code> at the top level of a
+parameter is no part of the function type and binds.</p>
 <p>C++ owns the closure once it has it. It may copy the <code>std::function</code>, call
 the copies from several threads at once and destroy the last copy on any
 thread at any time. That is why the closure must be <code>Sync</code>, as concurrent
@@ -1031,8 +1039,10 @@ each spells its types (a pointer to <code>int32_t(int32_t)</code> shares the typ
 function taking a <code>std::function</code> through that function’s <code>_fn</code> entry point.
 It is <code>unsafe</code> because the caller vouches that <code>f</code> may be called with any
 arguments of those types, from any thread, for as long as the function value
-or a copy of it lives. A signature with a non-<code>const</code> reference argument has
-no function value type, and so no <code>from_function_pointer</code>. Name the type with
+or a copy of it lives. A signature with a non-<code>const</code> reference argument, or
+with a <code>__restrict</code> below the top level of a parameter or of the return
+type, has no function value type, and so no <code>from_function_pointer</code>; the
+pointer itself still binds. Name the type with
 <code>concrete!</code> to reach it by a name of your own, from a header which includes
 <code>&lt;functional&gt;</code>:</p>
 <p><em>C++ header:</em></p>
