@@ -146,6 +146,26 @@ const fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '$'
 }
 
+/// The C++ tokens `operator` is spelled with, between which whitespace may
+/// go: `new`, `[` and `]` for `new[]`, `(` and `)` for `()`.
+fn operator_parts(operator: &str) -> impl Iterator<Item = &str> {
+    let mut rest = operator;
+    std::iter::from_fn(move || {
+        let first = rest.chars().next()?;
+        let len = if is_word_char(first) {
+            rest.find(|c: char| !is_word_char(c)).unwrap_or(rest.len())
+        } else if matches!(first, '(' | ')' | '[' | ']') {
+            1
+        } else {
+            rest.find(|c: char| is_word_char(c) || matches!(c, '(' | ')' | '[' | ']'))
+                .unwrap_or(rest.len())
+        };
+        let (part, after) = rest.split_at(len);
+        rest = after;
+        Some(part)
+    })
+}
+
 fn tokenize(text: &str) -> Result<Vec<Token<'_>>, Unparsed> {
     let mut tokens = Vec::new();
     let mut at = 0;
@@ -627,11 +647,12 @@ impl<'a> Parser<'a> {
         let first = self.peek_at(1)?;
         let rest = &self.text[first.start..];
         OPERATORS.into_iter().find_map(|operator| {
-            let after = rest.strip_prefix(operator)?;
+            let after = operator_parts(operator)
+                .try_fold(rest, |rest, part| rest.trim_start().strip_prefix(part))?;
             if operator.ends_with(is_word_char) && after.starts_with(is_word_char) {
                 return None;
             }
-            let end = first.start + operator.len();
+            let end = first.start + (rest.len() - after.len());
             let mut count = 0;
             while let Some(token) = self.peek_at(1 + count) {
                 if token.start >= end {
@@ -1318,6 +1339,30 @@ const STYLES: [(&str, Printer); 4] = [
         Printer::Generated(GeneratedStyle::generated(NamePosition::Type)),
     ),
 ];
+
+/// `text` with a space between every two of its tokens which C++ cannot
+/// read as one: all but two punctuators neither of which is a bracket.
+#[cfg(test)]
+pub fn spaced_between_tokens(text: &str) -> Option<String> {
+    let tokens = tokenize(text).ok()?;
+    let bracket = |token: &Token<'_>| matches!(token.text, "(" | ")" | "[" | "]");
+    let mut spaced = String::new();
+    let mut before: Option<&Token<'_>> = None;
+    for token in &tokens {
+        if let Some(before) = before {
+            let merges = before.kind == Kind::Punct
+                && token.kind == Kind::Punct
+                && !bracket(before)
+                && !bracket(token);
+            if !merges {
+                spaced.push(' ');
+            }
+        }
+        spaced.push_str(token.text);
+        before = Some(token);
+    }
+    Some(spaced)
+}
 
 /// How `text` reads: `ok <style>` where that style writes its structure
 /// back, with `opaque` where part of it stays text, `differs` where none

@@ -3172,9 +3172,10 @@ impl<'a> FnAnalyzer<'a> {
                             && matches!(member.kind, CppMethodKind::Virtual { .. })
                     })
                     .then(|| {
-                        base.spelling
-                            .clone()
-                            .unwrap_or_else(|| template.to_cpp_name())
+                        base.spelling.as_ref().map_or_else(
+                            || template.to_cpp_name(),
+                            |spelling| spelling.as_str().to_owned(),
+                        )
                     })
             })
     }

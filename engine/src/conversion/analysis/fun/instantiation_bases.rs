@@ -51,8 +51,8 @@ use crate::{
     cpp_operators::overloaded_operator_cpp_name,
     known_types::known_types,
     parse_callbacks::{
-        comparison_operator_cpp_name, InstantiationBase, TemplateMemberFunction,
-        TemplateMemberOperator, CALL_OPERATOR,
+        comparison_operator_cpp_name, InstantiationBase, SpecializationSpelling,
+        TemplateMemberFunction, TemplateMemberOperator, CALL_OPERATOR,
     },
     types::{make_ident, QualifiedName},
     vendored_bindgen::callbacks::{
@@ -93,11 +93,11 @@ struct Subobjects {
     counts: HashMap<QualifiedName, usize>,
     /// The template each of those instantiates and the spelling of the
     /// instantiation, as bindgen reported them.
-    templates: HashMap<QualifiedName, (Option<QualifiedName>, Option<String>)>,
+    templates: HashMap<QualifiedName, (Option<QualifiedName>, Option<SpecializationSpelling>)>,
     /// The template and the spelling of each other instantiation, `None`
     /// where bindgen reported none. It may be one of the concrete types
     /// where autocxx did not see which instantiation it is.
-    unnamed_templates: Vec<(Option<QualifiedName>, Option<String>)>,
+    unnamed_templates: Vec<(Option<QualifiedName>, Option<SpecializationSpelling>)>,
     /// Each instantiation whose own bases autocxx does not see, by its concrete
     /// type where it is one.
     opaque: Vec<Option<QualifiedName>>,
@@ -117,21 +117,22 @@ impl Subobjects {
             .templates
             .get(concrete)
             .map_or((None, None), |(template, spelling)| {
-                (template.as_ref(), spelling.as_deref())
+                (template.as_ref(), spelling.as_ref())
             });
         // Another instantiation of the template is this one unless the two
         // are spelled apart.
-        let may_be_this = |(other, other_spelling): &(Option<QualifiedName>, Option<String>)| {
-            let same_template = match (other, template) {
-                (Some(other), Some(template)) => other == template,
-                _ => true,
+        let may_be_this =
+            |(other, other_spelling): &(Option<QualifiedName>, Option<SpecializationSpelling>)| {
+                let same_template = match (other, template) {
+                    (Some(other), Some(template)) => other == template,
+                    _ => true,
+                };
+                same_template
+                    && !matches!(
+                        (other_spelling.as_ref(), spelling),
+                        (Some(other), Some(this)) if other != this
+                    )
             };
-            same_template
-                && !matches!(
-                    (other_spelling.as_deref(), spelling),
-                    (Some(other), Some(this)) if !same_spelling(other, this)
-                )
-        };
         self.counts.get(concrete) == Some(&1)
             && !self.unseen
             && self
@@ -598,10 +599,10 @@ impl FnAnalyzer<'_> {
         // An instantiation bindgen cannot write - one with a non-type
         // argument - is a `concrete!` directive's text, which is what the
         // directive names it by: matched against how clang spells the base.
-        let spelling = base.spelling.as_deref()?;
+        let spelling = base.spelling.as_ref()?;
         instantiables.iter().find(|instantiable| {
             instantiable.definition.is_none()
-                && same_spelling(instantiable.cpp_definition, spelling)
+                && SpecializationSpelling::new(instantiable.cpp_definition) == *spelling
         })
     }
 
@@ -884,7 +885,7 @@ impl FnAnalyzer<'_> {
                     }
                     let why = self.instantiation_using_refusal(
                         class,
-                        specialization.as_deref(),
+                        specialization.as_ref(),
                         &instantiables,
                         &typedefs,
                     );
@@ -912,7 +913,7 @@ impl FnAnalyzer<'_> {
     fn instantiation_using_refusal(
         &self,
         class: &QualifiedName,
-        specialization: Option<&str>,
+        specialization: Option<&SpecializationSpelling>,
         instantiables: &[Instantiable<'_>],
         typedefs: &HashSet<&QualifiedName>,
     ) -> String {
@@ -940,11 +941,11 @@ impl FnAnalyzer<'_> {
             let Some(bases) = self.parse_callback_results.get_bases(&next) else {
                 continue;
             };
-            if let Some(base) = bases.instantiations.iter().find(|base| {
-                base.spelling
-                    .as_deref()
-                    .is_some_and(|spelling| same_spelling(spelling, specialization))
-            }) {
+            if let Some(base) = bases
+                .instantiations
+                .iter()
+                .find(|base| base.spelling.as_ref() == Some(specialization))
+            {
                 return match self.instantiable_named_by(base, instantiables) {
                     None => "autocxx binds the members of an instantiation on a class deriving \
                              from it only where an `instantiable!` directive names the \
@@ -1058,7 +1059,9 @@ pub(super) fn instantiation_member_idents(
 }
 
 /// Whether two C++ spellings of a type are one spelling, apart from
-/// whitespace and a leading `::`.
+/// whitespace and a leading `::`: how [`SpecializationSpelling`]s compared
+/// before they were read.
+#[cfg(test)]
 fn same_spelling(a: &str, b: &str) -> bool {
     let tokens = |text: &str| {
         text.trim_start()
@@ -1186,7 +1189,7 @@ pub(super) fn written_class_name(scope: &str) -> &str {
 /// so it hides the base's members of its name.
 fn names_instantiation(using: &UsingDeclaration, base: &InstantiationBaseUse) -> bool {
     match (&using.specialization, &base.spelling) {
-        (Some(Some(specialization)), Some(spelling)) => same_spelling(spelling, specialization),
+        (Some(Some(specialization)), Some(spelling)) => spelling == specialization,
         _ => false,
     }
 }
@@ -1356,5 +1359,279 @@ mod tests {
         assert!(super::same_spelling("A<B<1> >", "A<B<1>>"));
         assert!(!super::same_spelling("Point<3>", "Point<2>"));
         assert!(!super::same_spelling("Point<1 + 1>", "Point<2>"));
+    }
+}
+
+#[cfg(test)]
+mod spelling_tests {
+    use crate::conversion::clang_type_text;
+    use crate::parse_callbacks::SpecializationSpelling;
+    use indexmap::map::IndexMap as HashMap;
+    use indexmap::set::IndexSet as HashSet;
+
+    /// Spellings the corpus does not hold: nested specializations, cv
+    /// arguments, integral arguments, anonymous namespaces, hidden class
+    /// names, `std` inline namespaces, operator function names and texts the
+    /// model keeps unread.
+    const HARD_CASES: &[&str] = &[
+        "A<B<1>>",
+        "A<B<1> >",
+        "A< B< 1 > >",
+        "A<B<C<int>>>",
+        "ns::A<ns::B<2>, 3>::Inner",
+        "S<const int *>",
+        "S<const int*>",
+        "S<int const *>",
+        "S<const volatile int>",
+        "S<volatile const int>",
+        "S<int *const>",
+        "S<2>",
+        "S<-1>",
+        "S<- 1>",
+        "S<2U>",
+        "S<2u>",
+        "S<2UL>",
+        "S<'a'>",
+        "S<97>",
+        "S<true>",
+        "S<1>",
+        "S<(char)97>",
+        "S<(anonymous namespace)::A>",
+        "S<(anonymous namespace) :: A>",
+        "n::(anonymous namespace)::S<1>",
+        "S<A>",
+        "S<::A>",
+        "::S<A>",
+        "S<struct A>",
+        "S<struct  A>",
+        "S<class A>",
+        "std::__1::vector<int>",
+        "std::vector<int>",
+        "std::__1::basic_string<char>",
+        "S<1 + 1>",
+        "S<1+1>",
+        "S<int __restrict *>",
+        "S<int __restrict*>",
+        "S<void (*)(int)>",
+        "S<void(*)(int)>",
+        "S<int[3]>",
+        "S<int [3]>",
+        "S<(lambda at a.h:1:2)>",
+        "S<int (*)() __attribute__((stdcall)), 1>",
+        "S<int (*)() __attribute__(( stdcall )), 1>",
+        "S<int (*)() __attribute__((fastcall)), 1>",
+        "S<&C::operator()>",
+        "S<&C::operator[]>",
+        "S<&operator new[]>",
+        "S<&operator delete[]>",
+        "S<&C::operator==, 1>",
+        "S<&C::operator<<, 1>",
+        "S<&C::operator->*>",
+        "S<&operator\"\"_x>",
+    ];
+
+    /// Pairs whose text is one apart from whitespace, but whose whitespace
+    /// cuts it into other tokens, or which is no C++: the text comparison
+    /// took them to be one, their structures are not.
+    const TOKENS_APART: &[(&str, &str)] = &[
+        ("S<const A>", "S<constA>"),
+        ("S<unsigned int>", "S<unsignedint>"),
+        ("S<A &&>", "S<A & &>"),
+        ("::::A", "A"),
+        ("S<&C::operator->*>", "S<&C::operator- >*>"),
+        ("S<&C::operator<<, 1>", "S<&C::operator< <, 1>"),
+    ];
+
+    fn texts() -> Vec<String> {
+        const CORPUS: &str = include_str!("../../clang_type_corpus.txt");
+        let mut texts: Vec<String> = CORPUS
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(_, text)| text.to_owned())
+            .chain(HARD_CASES.iter().map(|text| (*text).to_owned()))
+            .collect();
+        // Spaces put in by characters would cut an operator's tokens.
+        let respaced: Vec<String> = texts
+            .iter()
+            .filter(|text| text.contains('<') && !text.contains("operator"))
+            .flat_map(|text| {
+                // `::` goes before a name only.
+                let word = text
+                    .find(|c: char| !c.is_alphanumeric() && c != '_')
+                    .and_then(|end| text.get(end..));
+                let named = word
+                    .is_some_and(|rest| rest.starts_with("::") || rest.starts_with('<'))
+                    && text.starts_with(|c: char| c.is_alphabetic() || c == '_');
+                [
+                    if named {
+                        format!("::{text}")
+                    } else {
+                        text.clone()
+                    },
+                    text.replace(", ", ","),
+                    text.replace('<', "< ").replace('>', " >"),
+                    text.replace(">>", "> >"),
+                ]
+            })
+            .chain(
+                texts
+                    .iter()
+                    .filter_map(|text| clang_type_text::spaced_between_tokens(text)),
+            )
+            .collect();
+        texts.extend(respaced);
+        texts.sort();
+        texts.dedup();
+        texts
+    }
+
+    /// Every two spellings are one specialization where the text comparison
+    /// they replace said so, over the texts clang printed for the tests, the
+    /// hard cases and those respaced. Spellings the text comparison holds one
+    /// have as many characters other than whitespace and a leading `::`, so
+    /// pairs are compared within such a group, and spellings with one key
+    /// must be in one group.
+    #[test]
+    fn spellings_compare_as_their_texts_did() {
+        let texts = texts();
+        let length = |text: &str| {
+            text.trim_start()
+                .trim_start_matches("::")
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .count()
+        };
+        let mut by_length: HashMap<usize, Vec<(&str, SpecializationSpelling)>> = HashMap::new();
+        let mut by_key: HashMap<SpecializationSpelling, HashSet<usize>> = HashMap::new();
+        for text in &texts {
+            let spelling = SpecializationSpelling::new(text);
+            by_key
+                .entry(spelling.clone())
+                .or_default()
+                .insert(length(text));
+            by_length
+                .entry(length(text))
+                .or_default()
+                .push((text, spelling));
+        }
+        let mut differing = Vec::new();
+        for group in by_length.values() {
+            for (i, (a, read_a)) in group.iter().enumerate() {
+                for (b, read_b) in group.iter().skip(i) {
+                    if super::same_spelling(a, b) != (read_a == read_b) {
+                        differing.push((a.to_string(), b.to_string()));
+                    }
+                }
+            }
+        }
+        assert!(texts.len() > 1_000, "{} texts", texts.len());
+        assert!(differing.is_empty(), "{differing:?}");
+        assert!(by_key.values().all(|lengths| lengths.len() == 1));
+    }
+
+    /// Every text of the corpus clang's style writes back from its structure
+    /// alone, but for one with an attribute, is compared by its structure.
+    #[test]
+    fn the_corpus_is_read() {
+        let mut read = 0;
+        for line in include_str!("../../clang_type_corpus.txt").lines() {
+            let (_, text) = line.split_once('\t').expect("a style and a text");
+            let verdict = crate::conversion::clang_type_text::verdict(text);
+            if verdict == "ok clang" && !text.contains("__attribute__") {
+                assert!(SpecializationSpelling::new(text).is_read(), "{text}");
+                read += 1;
+            }
+        }
+        assert!(read > 800, "{read} read");
+    }
+
+    /// A spelling clang printed for a base is compared by its structure,
+    /// with whitespace and a leading `::` its structure does not hold.
+    #[test]
+    fn base_spellings_are_read() {
+        for text in [
+            "Point<2>",
+            "ns::Tmpl<int, 3>",
+            "ib_P<ib_A *>",
+            "Boxed<outer::(anonymous namespace)::S, 1>",
+            "S<struct A>",
+            "std::__1::vector<int>",
+            "S<'a'>",
+            "S<-1>",
+        ] {
+            let spelling = SpecializationSpelling::new(text);
+            assert!(spelling.is_read(), "{text}");
+            assert_eq!(spelling, SpecializationSpelling::new(&format!(":: {text}")));
+            assert_eq!(spelling.as_str(), text);
+        }
+        for (a, b) in [
+            ("S<2>", "S<2U>"),
+            ("S<97>", "S<'a'>"),
+            ("S<1>", "S<true>"),
+            ("S<A>", "S<struct A>"),
+            ("S<A>", "S<(anonymous namespace)::A>"),
+            ("std::vector<int>", "std::__1::vector<int>"),
+        ] {
+            assert_ne!(
+                SpecializationSpelling::new(a),
+                SpecializationSpelling::new(b)
+            );
+        }
+    }
+
+    /// A text the structure does not write back, or one holding text of its
+    /// own, is compared as text.
+    #[test]
+    fn other_spellings_are_compared_as_text() {
+        for (text, respaced) in [
+            ("S<::A>", "S< ::A >"),
+            ("S<int const *>", "S<int const*>"),
+            ("S<2u>", "S< 2u >"),
+            ("S<1 + 1>", "S<1+1>"),
+            ("S<int __restrict *>", "S<int __restrict*>"),
+            ("S<(lambda at a.h:1:2)>", "S<(lambdaata.h:1:2)>"),
+            (
+                "S<int (*)() __attribute__((stdcall)), 1>",
+                "S<int (*)() __attribute__(( stdcall )), 1>",
+            ),
+        ] {
+            let spelling = SpecializationSpelling::new(text);
+            assert!(!spelling.is_read(), "{text}");
+            assert_eq!(spelling, SpecializationSpelling::new(respaced), "{text}");
+        }
+        assert_ne!(
+            SpecializationSpelling::new("S<::A>"),
+            SpecializationSpelling::new("S<A>")
+        );
+    }
+
+    /// An operator function's name is one specialization whatever the
+    /// whitespace between the tokens of its operator.
+    #[test]
+    fn operator_names_are_one_whatever_their_spacing() {
+        for (a, b) in [
+            ("S<&C::operator()>", "S<&C::operator ( )>"),
+            ("S<&C::operator[]>", "S<&C::operator [ ]>"),
+            ("S<&C::operator new[]>", "S<&C::operator new [ ]>"),
+            ("S<&C::operator delete[]>", "S<&C::operator delete [ ]>"),
+            ("S<&C::operator==>", "S<&C::operator ==>"),
+        ] {
+            let read = SpecializationSpelling::new(a);
+            assert!(read.is_read(), "{a}");
+            assert_eq!(read, SpecializationSpelling::new(b), "{a} {b}");
+        }
+    }
+
+    /// Where the two comparisons part.
+    #[test]
+    fn spellings_whose_whitespace_cuts_other_tokens_are_apart() {
+        for (a, b) in TOKENS_APART {
+            assert!(super::same_spelling(a, b), "{a} {b}");
+            assert_ne!(
+                SpecializationSpelling::new(a),
+                SpecializationSpelling::new(b),
+                "{a} {b}"
+            );
+        }
     }
 }

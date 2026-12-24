@@ -18,6 +18,7 @@
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
+use crate::parse_callbacks::SpecializationSpelling;
 use crate::types::QualifiedName;
 use crate::vendored_bindgen::callbacks::{NamespaceScopeUsingKind, Visibility};
 
@@ -41,7 +42,7 @@ pub struct UsingDeclaration {
     pub written_scope: Option<String>,
     /// Where the nested-name-specifier names a class template
     /// specialization: as a base instantiation is spelled where that is known.
-    pub specialization: Option<Option<String>>,
+    pub specialization: Option<Option<SpecializationSpelling>>,
     /// The access the declaration gives the name in the class which wrote it.
     /// It is the declaration's own, not the member's: `using Base::foo;` in a
     /// `public:` section is how C++ widens a `protected` member.

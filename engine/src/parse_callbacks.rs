@@ -42,7 +42,7 @@ use crate::vendored_bindgen::callbacks::{
     TokenKind,
 };
 use crate::{
-    conversion::{CppEffectiveName, CppName},
+    conversion::{CppEffectiveName, CppName, CppType, Style},
     types::QualifiedName,
     RebuildDependencyRecorder,
 };
@@ -767,12 +767,107 @@ pub struct InstantiationBase {
     /// where bindgen writes a field of that type for the base.
     pub(crate) rendered: Option<String>,
     /// The base as clang spells its canonical type, `Point<2>`.
-    pub(crate) spelling: Option<String>,
+    pub(crate) spelling: Option<SpecializationSpelling>,
     /// The primary template, where bindgen named it.
     pub(crate) template: Option<QualifiedName>,
     pub(crate) kind: InstantiationKind,
     pub(crate) is_public: bool,
     pub(crate) is_virtual: bool,
+}
+
+/// A class template specialization as C++ text spells it, read once into its
+/// structure: as bindgen spells a base, the specialization an override's
+/// member belongs to or one a using-declaration names
+/// (91-base-class-instantiation-spelling.patch), or as a directive writes it.
+///
+/// Two are one where their keys are. The key is the structure where that
+/// writes the text back in clang's style apart from whitespace and a leading
+/// `::`, and holds no text of its own; otherwise it is the text without
+/// those, as there is no structure to compare. A text with an attribute is
+/// compared as text: the reader takes the attribute's spelling as one token,
+/// so whitespace inside it would decide whether the text is read.
+#[derive(Clone)]
+pub struct SpecializationSpelling {
+    text: String,
+    key: SpellingKey,
+}
+
+impl std::fmt::Debug for SpecializationSpelling {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.text, f)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum SpellingKey {
+    Read(CppType),
+    Unread(String),
+}
+
+impl SpecializationSpelling {
+    /// `text`, read.
+    #[must_use]
+    pub fn new(text: &str) -> Self {
+        let compact = |text: &str| -> String {
+            text.trim_start()
+                .trim_start_matches("::")
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect()
+        };
+        let unread = compact(text);
+        let key = match CppType::parse_clang(text) {
+            Ok(ty)
+                if !ty.holds_opaque_text()
+                    && !text.contains("__attribute__")
+                    && compact(&ty.render(Style::CLANG)) == unread =>
+            {
+                SpellingKey::Read(ty)
+            }
+            Ok(_) | Err(_) => SpellingKey::Unread(unread),
+        };
+        Self {
+            text: text.to_owned(),
+            key,
+        }
+    }
+
+    /// The text it was read from.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Whether its key is its structure.
+    #[cfg(test)]
+    pub const fn is_read(&self) -> bool {
+        matches!(self.key, SpellingKey::Read(_))
+    }
+}
+
+impl PartialEq for SpecializationSpelling {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for SpecializationSpelling {}
+
+impl std::hash::Hash for SpecializationSpelling {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key.hash(state);
+    }
+}
+
+/// A member of a class template specialization which a member function
+/// overrides, as bindgen reported it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OverriddenMember {
+    /// The specialization, `None` where bindgen could not spell it.
+    pub(crate) specialization: Option<SpecializationSpelling>,
+    /// The member of the template the specialization's was instantiated
+    /// from, by USR.
+    pub(crate) usr: String,
 }
 
 /// A base class of some type, as bindgen reported it.
@@ -859,7 +954,7 @@ pub enum BindgenBase {
 #[derive(Debug, Clone)]
 struct ReportedInstantiation {
     rendered: Option<String>,
-    spelling: Option<String>,
+    spelling: Option<SpecializationSpelling>,
     /// `spelling` with the anonymous namespaces clang writes in it.
     clang_spelling: Option<String>,
     template: Option<DiscoveredItemId>,
@@ -941,7 +1036,7 @@ pub struct UnindexedParseCallbackResults {
     /// The classes and class templates which declare a virtual destructor.
     virtual_destructor_classes: HashSet<DiscoveredItemId>,
     /// The members of class template specializations each class overrides.
-    overridden_template_members: HashMap<DiscoveredItemId, HashSet<OverriddenTemplateMember>>,
+    overridden_template_members: HashMap<DiscoveredItemId, HashSet<OverriddenMember>>,
     /// The classes declared in a class template specialization.
     classes_in_specializations: HashSet<DiscoveredItemId>,
     /// The function and variable templates declared at namespace scope, by
@@ -2178,7 +2273,7 @@ impl ParseCallbackResults {
     pub(crate) fn overridden_template_members(
         &self,
         name: &QualifiedName,
-    ) -> Option<&HashSet<OverriddenTemplateMember>> {
+    ) -> Option<&HashSet<OverriddenMember>> {
         self.type_id(name)
             .and_then(|id| self.results.overridden_template_members.get(&id))
     }
@@ -3128,7 +3223,15 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .overridden_template_members
             .entry(id)
             .or_default()
-            .extend(members.iter().cloned());
+            .extend(members.iter().map(|member| {
+                OverriddenMember {
+                    specialization: member
+                        .specialization
+                        .as_deref()
+                        .map(SpecializationSpelling::new),
+                    usr: member.usr.clone(),
+                }
+            }));
     }
 
     fn denote_class_in_specialization(&self, id: DiscoveredItemId) {
@@ -3286,7 +3389,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 written_scope: using.written_scope.map(ToString::to_string),
                 specialization: using
                     .names_specialization
-                    .then(|| using.specialization.map(ToString::to_string)),
+                    .then(|| using.specialization.map(SpecializationSpelling::new)),
                 visibility: using.visibility,
             });
     }
@@ -3461,9 +3564,11 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                     .instantiation
                     .map(|instantiation| ReportedInstantiation {
                         rendered: instantiation.rendered.map(str::to_owned),
-                        spelling: instantiation
-                            .spelling
-                            .map(spelled_without_anonymous_namespaces),
+                        spelling: instantiation.spelling.map(|spelling| {
+                            SpecializationSpelling::new(&spelled_without_anonymous_namespaces(
+                                spelling,
+                            ))
+                        }),
                         clang_spelling: instantiation.spelling.map(str::to_owned),
                         template: instantiation.template,
                         kind: instantiation.kind,
