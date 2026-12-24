@@ -41,6 +41,7 @@ use crate::{
         },
         api::{Api, ApiName, FuncToConvert, TypeKind},
         apivec::ApiVec,
+        class_graph::InstantiationEdge,
         convert_error::InstantiationMemberWithheld,
         generated_names,
         name_index::{LocalNames, Scope},
@@ -391,14 +392,16 @@ impl FnAnalyzer<'_> {
             else {
                 continue;
             };
-            let Some(reported) = self.parse_callback_results.get_bases(&name.name) else {
-                continue;
-            };
             let mut uses = InstantiationBaseUses {
                 uses: Vec::new(),
-                covers_every_unnamed_base: !reported.any_unnamed_other,
+                covers_every_unnamed_base: !self.class_graph.has_other_unnamed_base(&name.name),
             };
-            for base in &reported.instantiations {
+            for base in self
+                .class_graph
+                .instantiation_bases(&name.name)
+                .iter()
+                .map(InstantiationEdge::base)
+            {
                 // A virtual base is shared with whatever else inherits it, so
                 // is not this class's alone to construct or convert to.
                 let named = (!base.is_virtual)

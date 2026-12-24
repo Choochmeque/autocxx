@@ -24,6 +24,7 @@ use crate::{
         api::{AnalysisPhase, Api, ApiName, NestedCppNames, NullPhase, StructDetails, TypeKind},
         apivec::ApiVec,
         check_for_fatal_attrs,
+        class_graph::UnnamedBases,
         convert_error::{ConvertErrorWithContext, ErrorContext},
         error_reporter::convert_apis,
         type_helpers::{
@@ -103,6 +104,9 @@ pub struct PodAnalysis {
     /// explains things to the user; a base with no field (an empty one, or a
     /// virtual one) is not here.
     pub(crate) instantiation_bases: Vec<String>,
+    /// What bindgen reported of the bases [`Self::has_unnamed_base`] stands
+    /// for.
+    pub(crate) unnamed_bases: UnnamedBases,
     /// What `instantiable!` directives naming the class template
     /// instantiations among its bases do for this class. Empty until the
     /// function analysis. Empty after it for a class no such directive
@@ -445,6 +449,7 @@ fn analyze_struct(
         .map(|(base, _)| base.clone())
         .collect();
     let num_generics = details.item.generics.params.len();
+    let unnamed_bases = UnnamedBases::reported(&name.name, parse_callback_results);
     Ok(Box::new(std::iter::once(Api::Struct {
         name,
         details,
@@ -454,6 +459,7 @@ fn analyze_struct(
             public_bases,
             has_unnamed_base,
             instantiation_bases,
+            unnamed_bases,
             instantiation_base_uses: InstantiationBaseUses::default(),
             virtual_bases,
             castable_bases,

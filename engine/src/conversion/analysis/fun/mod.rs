@@ -29,7 +29,9 @@ pub use signature_check::{
 
 use crate::conversion::access::{AccessGate, Reach};
 use crate::conversion::calling_convention::CallingConvention;
-use crate::conversion::class_graph::{BaseNaming, ClassGraph, Inheritance, MemberLookup};
+use crate::conversion::class_graph::{
+    BaseNaming, ClassGraph, Inheritance, InstantiationEdge, MemberLookup,
+};
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::cpp_name::{ClangSpelling, CppName};
 use crate::conversion::generated_names;
@@ -3078,8 +3080,8 @@ impl<'a> FnAnalyzer<'a> {
     fn instantiation_declaring(&self, superclass: &QualifiedName, method: &str) -> Option<String> {
         self.class_graph
             .with_unnamed_base_in_ancestry(superclass, BaseNaming::Reported)
-            .filter_map(|class| self.parse_callback_results.get_bases(class))
-            .flat_map(|bases| &bases.instantiations)
+            .flat_map(|class| self.class_graph.instantiation_bases(class))
+            .map(InstantiationEdge::base)
             .filter(|base| matches!(base.kind, InstantiationKind::Implicit))
             .find_map(|base| {
                 let template = base.template.as_ref()?;

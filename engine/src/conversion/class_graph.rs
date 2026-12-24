@@ -12,7 +12,11 @@
 use indexmap::map::IndexMap as HashMap;
 use std::collections::HashSet;
 
-use crate::types::QualifiedName;
+use crate::{
+    parse_callbacks::{BaseClasses, InstantiationBase, ParseCallbackResults},
+    types::QualifiedName,
+    vendored_bindgen::callbacks::InstantiationKind,
+};
 
 use super::{
     analysis::{
@@ -171,12 +175,84 @@ impl BaseEdge {
     }
 }
 
+/// A direct base which is a class template instantiation, as bindgen reported
+/// it.
 #[derive(Clone, Debug)]
+pub struct InstantiationEdge {
+    base: InstantiationBase,
+    /// Whether bindgen reported bases for the template.
+    template_has_bases: bool,
+}
+
+impl InstantiationEdge {
+    #[must_use]
+    pub const fn base(&self) -> &InstantiationBase {
+        &self.base
+    }
+
+    /// Whether the instantiation is known to have no bases of its own: one
+    /// instantiated from a class template bindgen reported none for.
+    #[must_use]
+    pub const fn holds_no_bases(&self) -> bool {
+        matches!(self.base.kind, InstantiationKind::Implicit)
+            && self.base.template.is_some()
+            && !self.template_has_bases
+    }
+}
+
+/// The bases of a class bindgen reported without a name autocxx knows.
+#[derive(Clone, Debug, Default)]
+pub struct UnnamedBases {
+    /// Those bindgen said are class template instantiations, in its order.
+    instantiations: Vec<InstantiationEdge>,
+    /// Whether any other is among them.
+    any_other: bool,
+}
+
+impl UnnamedBases {
+    /// What bindgen reported of the unnamed bases of `class`.
+    #[must_use]
+    pub fn reported(class: &QualifiedName, reports: &ParseCallbackResults) -> Self {
+        Self::from_report(reports.get_bases(class), |template| {
+            reports.get_bases(template)
+        })
+    }
+
+    /// From `reported`, the bases of the class, `bases_of` giving those of
+    /// each template.
+    fn from_report<'r>(
+        reported: Option<&BaseClasses>,
+        bases_of: impl Fn(&QualifiedName) -> Option<&'r BaseClasses>,
+    ) -> Self {
+        let Some(reported) = reported else {
+            return Self::default();
+        };
+        let instantiations = reported
+            .instantiations
+            .iter()
+            .map(|base| InstantiationEdge {
+                base: base.clone(),
+                template_has_bases: base.template.as_ref().is_some_and(|template| {
+                    bases_of(template)
+                        .is_some_and(|bases| !bases.named.is_empty() || bases.any_unnamed)
+                }),
+            })
+            .collect();
+        Self {
+            instantiations,
+            any_other: reported.any_unnamed_other,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 struct ClassNode {
     /// In the order the POD analysis lists them.
     bases: Vec<BaseEdge>,
     /// A base bindgen reported but could not name, missing from `bases`.
     has_unnamed_base: bool,
+    /// What bindgen reported of those.
+    unnamed: UnnamedBases,
 }
 
 /// The direct bases of every class in the APIs.
@@ -271,6 +347,24 @@ impl ClassGraph {
         self.classes
             .get(class)
             .is_some_and(|node| node.has_unnamed_base)
+    }
+
+    /// The direct bases of `class` which are class template instantiations, in
+    /// bindgen's order.
+    #[must_use]
+    pub fn instantiation_bases(&self, class: &QualifiedName) -> &[InstantiationEdge] {
+        self.classes
+            .get(class)
+            .map_or(&[], |node| node.unnamed.instantiations.as_slice())
+    }
+
+    /// Whether `class` has a base bindgen could not name which is no class
+    /// template instantiation either.
+    #[must_use]
+    pub fn has_other_unnamed_base(&self, class: &QualifiedName) -> bool {
+        self.classes
+            .get(class)
+            .is_some_and(|node| node.unnamed.any_other)
     }
 
     /// Whether some base of `derived`, direct or not and of any access,
@@ -610,6 +704,7 @@ impl ClassNode {
         Self {
             bases,
             has_unnamed_base: pod.has_unnamed_base,
+            unnamed: pod.unnamed_bases.clone(),
         }
     }
 }
@@ -617,9 +712,14 @@ impl ClassNode {
 #[cfg(test)]
 mod tests {
     use super::{
-        BaseEdge, BaseNaming, ClassGraph, ClassNode, Inheritance, MemberLookup, Reach, Subobjects,
+        BaseEdge, BaseNaming, ClassGraph, ClassNode, Inheritance, InstantiationEdge, MemberLookup,
+        Reach, Subobjects, UnnamedBases,
     };
-    use crate::types::QualifiedName;
+    use crate::{
+        parse_callbacks::{BaseClass, BaseClasses, InstantiationBase, SpecializationSpelling},
+        types::QualifiedName,
+        vendored_bindgen::callbacks::InstantiationKind,
+    };
 
     fn qn(name: &str) -> QualifiedName {
         QualifiedName::new_from_cpp_name(name)
@@ -679,6 +779,7 @@ mod tests {
                     let node = ClassNode {
                         bases,
                         has_unnamed_base: unnamed.contains(&class),
+                        ..ClassNode::default()
                     };
                     (qn(class), node)
                 })
@@ -1150,5 +1251,108 @@ mod tests {
         let g = graph(vec![("A", vec![base("B")]), ("B", vec![base("A")])]);
         assert_eq!(reaches(&g, "A", "X"), Reach::NotReached);
         assert_eq!(reaches(&g, "A", "A"), Reach::Reached);
+    }
+
+    fn instantiation(template: Option<&str>, kind: InstantiationKind) -> InstantiationBase {
+        InstantiationBase {
+            rendered: None,
+            spelling: template
+                .map(|template| SpecializationSpelling::new(&format!("{template}<int>"))),
+            template: template.map(qn),
+            kind,
+            is_public: true,
+            is_virtual: false,
+        }
+    }
+
+    /// The report of a class whose only bases are `instantiations`.
+    fn instantiation_report(
+        instantiations: Vec<InstantiationBase>,
+        any_other: bool,
+    ) -> BaseClasses {
+        BaseClasses {
+            any_unnamed: true,
+            count: instantiations.len() + usize::from(any_other),
+            instantiations,
+            any_unnamed_other: any_other,
+            ..BaseClasses::default()
+        }
+    }
+
+    /// The graph of one class `D` with the unnamed bases `unnamed`.
+    fn graph_with_instantiations(unnamed: UnnamedBases) -> ClassGraph {
+        let node = ClassNode {
+            has_unnamed_base: true,
+            unnamed,
+            ..ClassNode::default()
+        };
+        ClassGraph {
+            classes: std::iter::once((qn("D"), node)).collect(),
+        }
+    }
+
+    #[test]
+    fn instantiation_bases_keep_the_reported_order_and_template_facts() {
+        let with_bases = BaseClasses {
+            named: vec![BaseClass {
+                name: qn("B"),
+                is_virtual: false,
+                is_public: true,
+            }],
+            count: 1,
+            ..BaseClasses::default()
+        };
+        let report = instantiation_report(
+            vec![
+                instantiation(Some("Plain"), InstantiationKind::Implicit),
+                instantiation(Some("Derived"), InstantiationKind::Implicit),
+                instantiation(Some("Plain"), InstantiationKind::Explicit),
+                instantiation(None, InstantiationKind::Implicit),
+            ],
+            true,
+        );
+        let unnamed = UnnamedBases::from_report(Some(&report), |template| {
+            (*template == qn("Derived")).then_some(&with_bases)
+        });
+        let g = graph_with_instantiations(unnamed);
+        let edges = g.instantiation_bases(&qn("D"));
+        let spellings: Vec<Option<&str>> = edges
+            .iter()
+            .map(|edge| {
+                edge.base()
+                    .spelling
+                    .as_ref()
+                    .map(SpecializationSpelling::as_str)
+            })
+            .collect();
+        assert_eq!(
+            spellings,
+            [
+                Some("Plain<int>"),
+                Some("Derived<int>"),
+                Some("Plain<int>"),
+                None
+            ]
+        );
+        let no_bases: Vec<bool> = edges
+            .iter()
+            .map(InstantiationEdge::holds_no_bases)
+            .collect();
+        // Only an instantiation of the primary template of a known template
+        // which has no bases of its own is known to have none.
+        assert_eq!(no_bases, [true, false, false, false]);
+        assert!(g.has_other_unnamed_base(&qn("D")));
+    }
+
+    #[test]
+    fn a_class_without_a_report_has_no_instantiation_bases() {
+        let g = graph_with_instantiations(UnnamedBases::from_report(None, |_| None));
+        assert!(g.instantiation_bases(&qn("D")).is_empty());
+        assert!(!g.has_other_unnamed_base(&qn("D")));
+        assert!(g.instantiation_bases(&qn("X")).is_empty());
+        assert!(!g.has_other_unnamed_base(&qn("X")));
+        let report = instantiation_report(Vec::new(), false);
+        let g = graph_with_instantiations(UnnamedBases::from_report(Some(&report), |_| None));
+        assert!(!g.has_other_unnamed_base(&qn("D")));
     }
 }

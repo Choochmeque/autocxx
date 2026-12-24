@@ -30,7 +30,7 @@ use crate::{
             tdef::{resolve_typedefs, typedef_targets},
         },
         api::{ApiName, FuncToConvert, TypeKind},
-        class_graph::{BaseNaming, ClassGraph, Reach},
+        class_graph::{BaseNaming, ClassGraph, InstantiationEdge, Reach},
         convert_error::{ConvertErrorWithContext, ErrorContextType},
         error_reporter::convert_apis,
         type_helpers::find_in_paths,
@@ -208,14 +208,13 @@ fn instantiation_spelling(base: &InstantiationBase, template: &QualifiedName) ->
 /// members are the ones bindgen reports.
 fn instantiation_virtuals(
     parse_callback_results: &ParseCallbackResults,
+    graph: &ClassGraph,
     class: &QualifiedName,
 ) -> Vec<InstantiationVirtual> {
-    let Some(reported) = parse_callback_results.get_bases(class) else {
-        return Vec::new();
-    };
-    reported
-        .instantiations
+    graph
+        .instantiation_bases(class)
         .iter()
+        .map(InstantiationEdge::base)
         .filter(|base| matches!(base.kind, InstantiationKind::Implicit))
         .filter_map(|base| Some((base, base.template.as_ref()?)))
         .flat_map(|(base, template)| {
@@ -243,32 +242,25 @@ fn instantiation_virtuals(
 /// note: a class template specialization other than one instantiated from the
 /// primary template, an instantiation of a template which has bases of its
 /// own, and a base bindgen could not name.
-fn unread_bases(
-    parse_callback_results: &ParseCallbackResults,
-    class: &QualifiedName,
-) -> Vec<String> {
-    let Some(reported) = parse_callback_results.get_bases(class) else {
-        return Vec::new();
-    };
-    let mut unread: Vec<String> = reported
-        .instantiations
+fn unread_bases(graph: &ClassGraph, class: &QualifiedName) -> Vec<String> {
+    let mut unread: Vec<String> = graph
+        .instantiation_bases(class)
         .iter()
-        .filter_map(|base| match (&base.kind, &base.template) {
-            (InstantiationKind::Implicit, Some(template))
-                if !parse_callback_results
-                    .get_bases(template)
-                    .is_some_and(|bases| !bases.named.is_empty() || bases.any_unnamed) =>
-            {
-                None
-            }
-            (_, Some(template)) => Some(format!("`{}`", instantiation_spelling(base, template))),
-            (_, None) => Some(base.spelling.as_ref().map_or_else(
-                || "a base class autocxx cannot name".to_string(),
-                |spelling| format!("`{}`", spelling.as_str()),
-            )),
+        .filter(|edge| !edge.holds_no_bases())
+        .map(InstantiationEdge::base)
+        .map(|base| {
+            base.template.as_ref().map_or_else(
+                || {
+                    base.spelling.as_ref().map_or_else(
+                        || "a base class autocxx cannot name".to_string(),
+                        |spelling| format!("`{}`", spelling.as_str()),
+                    )
+                },
+                |template| format!("`{}`", instantiation_spelling(base, template)),
+            )
         })
         .collect();
-    if reported.any_unnamed_other {
+    if graph.has_other_unnamed_base(class) {
         unread.push("a base class autocxx cannot name".to_string());
     }
     unread
@@ -401,10 +393,10 @@ fn polymorphic_classes(
         if !graph.has_unnamed_base(&name.name) {
             continue;
         }
-        for template in parse_callback_results
-            .get_bases(&name.name)
-            .into_iter()
-            .flat_map(|bases| bases.instantiations.iter())
+        for template in graph
+            .instantiation_bases(&name.name)
+            .iter()
+            .map(InstantiationEdge::base)
             .filter(|base| matches!(base.kind, InstantiationKind::Implicit))
             .filter_map(|base| base.template.as_ref())
         {
@@ -420,7 +412,7 @@ fn polymorphic_classes(
                 polymorphic.insert(name.name.clone());
             }
         }
-        let unread = unread_bases(parse_callback_results, &name.name);
+        let unread = unread_bases(graph, &name.name);
         if !unread.is_empty() {
             destructor_unread.insert(name.name.clone(), unread);
         }
@@ -665,8 +657,10 @@ pub fn mark_types_abstract(
             if graph.has_unnamed_base(&name.name) {
                 self_cs
                     .unread_bases
-                    .extend(unread_bases(parse_callback_results, &name.name));
-                for virtual_function in instantiation_virtuals(parse_callback_results, &name.name) {
+                    .extend(unread_bases(&graph, &name.name));
+                for virtual_function in
+                    instantiation_virtuals(parse_callback_results, &graph, &name.name)
+                {
                     if virtual_function.pure {
                         &mut self_cs.undefined_through_instantiation
                     } else {
