@@ -673,6 +673,8 @@ pub enum ConvertErrorFromCpp {
     MemberFunctionPointer(String),
     #[error("This function pointer parameter is spelled with a type C++ cannot name from outside its scope ({0}), so autocxx cannot write the cast which hands it on.")]
     UnspellableFunctionPointer(String),
+    #[error("This function pointer's type ({0}) has {1}, which autocxx does not read, so it cannot write the cast which hands it on.")]
+    UnreadFunctionPointerType(String, String),
     #[error("This type was not on the allowlist, so we are not generating methods for it.")]
     MethodOfNonAllowlistedType,
     #[error("This type is templated, so we can't generate bindings. We will instead generate bindings for each instantiation.")]

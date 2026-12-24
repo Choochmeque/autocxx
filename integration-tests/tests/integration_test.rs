@@ -75146,36 +75146,53 @@ fn test_function_pointer_buried_restrict_parts() {
 }
 
 /// A function pointer parameter's pointer with a nullability mark binds, as
-/// a Rust function and as a closure. One to an atomic type or to an object
-/// in another address space does not: the `std::function` a closure is
-/// handed through is written from the Rust signature, which has neither,
-/// and C++ makes none from the pointer. Only clang has these, and macOS is
-/// where clang compiles the generated C++. Each is a header of its own:
-/// clang wants a nullability mark on every pointer of a header which has
-/// one.
+/// a Rust function and as a closure. A function pointer or `std::function`
+/// whose parameter points to an atomic type or into another address space,
+/// or to a class over an atomic type, is refused with a note naming that
+/// part: the C++ written from the Rust signature, which has neither, names
+/// another type. The rest of the block
+/// binds. Only clang has these, and macOS is where clang compiles the
+/// generated C++. The nullability mark is a header of its own: clang wants
+/// one on every pointer of a header which has one.
 #[cfg(target_vendor = "apple")]
 #[test]
 fn test_function_pointer_clang_qualified_pointees() {
-    let header = |callback: &str, pointee: &str, name: &str| {
-        format!(
-            "#include <cstdint>\n\
-             namespace cq {{\n\
-             inline int32_t {name}(int32_t ({callback} cb)({pointee})) {{ return cb(nullptr) + 1; }}\n\
-             }}\n"
-        )
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace cq {
+        inline int32_t atomic_param(int32_t (*cb)(_Atomic(int32_t) *)) { return cb(nullptr) + 1; }
+        inline int32_t space_param(int32_t (*cb)(__attribute__((address_space(1))) int32_t *)) {
+            return cb(nullptr) + 1;
+        }
+        inline int32_t atomic_function(std::function<int32_t(_Atomic(int32_t) *)> f) {
+            return f(nullptr) + 1;
+        }
+        template <typename T> struct Box { T *p; };
+        inline int32_t atomic_argument(int32_t (*cb)(Box<_Atomic(int16_t)> *)) {
+            return cb(nullptr) + 1;
+        }
+        inline int32_t plain_param(int32_t (*cb)(int32_t *)) { return cb(nullptr) + 1; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::cq::plain_param(|p| { assert!(p.is_null()); 30 }), 31);
     };
-    for (pointee, name) in [
-        ("_Atomic(int32_t) *", "atomic_param"),
-        ("__attribute__((address_space(1))) int32_t *", "space_param"),
-    ] {
-        run_test_expect_fail(
-            "",
-            &header("*", pointee, name),
-            quote! {},
-            &[&format!("cq::{name}")],
-            &[],
-        );
-    }
+    let uncarried = "which the Rust signature has no way to carry";
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! { generate_ns!("cq") },
+        None,
+        Some(make_string_finder(vec![
+            format!("This function pointer parameter has a signature autocxx cannot carry: parameter 1 has `_Atomic(int)`, {uncarried}"),
+            format!("This function pointer parameter has a signature autocxx cannot carry: parameter 1 has `__attribute__((address_space(1))) int`, {uncarried}"),
+            format!("This std::function parameter has a signature no Rust closure can be passed as: parameter 1 has `_Atomic(int)`, {uncarried}"),
+            format!("This function pointer parameter has a signature autocxx cannot carry: parameter 1 has `_Atomic(short)`, {uncarried}"),
+        ])),
+        None,
+    );
     let rs = quote! {
         unsafe extern "C" fn given(p: *mut i32) -> i32 {
             assert!(p.is_null());
@@ -75184,13 +75201,15 @@ fn test_function_pointer_clang_qualified_pointees() {
         assert_eq!(unsafe { ffi::cq::nullable_param_fn(Some(given)) }, 21);
         assert_eq!(ffi::cq::nullable_param(|p| { assert!(p.is_null()); 10 }), 11);
     };
-    run_test(
-        "",
-        &header("* _Nonnull", "int32_t * _Nullable", "nullable_param"),
-        rs,
-        &["cq::nullable_param"],
-        &[],
-    );
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace cq {
+        inline int32_t nullable_param(int32_t (* _Nonnull cb)(int32_t * _Nullable)) {
+            return cb(nullptr) + 1;
+        }
+        }
+    "};
+    run_test("", hdr, rs, &["cq::nullable_param"], &[]);
 }
 
 /// Before C++17 a literal `noexcept(false)` or `noexcept(true)` written on
@@ -75239,9 +75258,9 @@ fn test_function_pointer_literal_noexcept_beside_restrict_before_cpp17() {
 }
 
 /// Pointers to a complex number and to a vector type, which no C++
-/// standard names, in a function pointer's parameters, are refused where
-/// the Rust side is written: bindgen's complex type has a name cxx rejects,
-/// and a vector type arrives as an array. cl.exe has neither.
+/// standard names, in a function pointer's parameters, are refused: the
+/// Rust signature cannot carry a complex type, and a vector type arrives as
+/// an array. cl.exe has neither.
 #[cfg(not(target_env = "msvc"))]
 #[test]
 fn test_function_pointer_complex_and_vector_pointee() {
@@ -75266,7 +75285,7 @@ fn test_function_pointer_complex_and_vector_pointee() {
         quote! {},
         &["cv::complex_param"],
         &[],
-        "TooManyUnderscores",
+        "parameter 1 has `_Complex float`, which the Rust signature has no way to carry",
     );
     run_test_expect_fail_with_error(
         "",
