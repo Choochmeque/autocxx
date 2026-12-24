@@ -7603,7 +7603,8 @@ impl<'a> FnAnalyzer<'a> {
     /// namespace's free functions: a reservation anywhere else moves a
     /// suffix there by a number.
     fn reserve_ideal_names(&mut self, apis: &ApiVec<PodPhase>) {
-        (self.operator_rust_names, self.withheld_operators) = Self::build_operator_rust_names(apis);
+        (self.operator_rust_names, self.withheld_operators) =
+            Self::build_operator_rust_names(apis, &self.class_graph);
         for api in apis.iter() {
             if let Api::Function { name, fun, .. } = api {
                 let bare = self.ideal_rust_name_of(name, fun);
@@ -7740,6 +7741,7 @@ impl<'a> FnAnalyzer<'a> {
     /// name for its note.
     fn build_operator_rust_names(
         apis: &ApiVec<PodPhase>,
+        class_graph: &ClassGraph,
     ) -> (HashMap<QualifiedName, String>, HashSet<QualifiedName>) {
         let mut targets: HashMap<QualifiedName, Vec<(&QualifiedName, &str)>> = HashMap::new();
         let mut calls: HashMap<QualifiedName, Vec<&QualifiedName>> = HashMap::new();
@@ -7747,11 +7749,7 @@ impl<'a> FnAnalyzer<'a> {
             HashMap::new();
         // Each name the class's other members request, in declaration order.
         let mut requests: HashMap<QualifiedName, Vec<String>> = HashMap::new();
-        let mut bases: HashMap<&QualifiedName, &HashSet<QualifiedName>> = HashMap::new();
         for api in apis.iter() {
-            if let Api::Struct { name, analysis, .. } = api {
-                bases.insert(&name.name, &analysis.bases);
-            }
             let Api::Function { name, fun, .. } = api else {
                 continue;
             };
@@ -7796,21 +7794,13 @@ impl<'a> FnAnalyzer<'a> {
             .map(|(class, requested)| (class, names_given_to(requested)))
             .collect();
         let taken = |class: &QualifiedName| -> HashSet<String> {
-            let mut taken = HashSet::new();
-            let mut pending = vec![class.clone()];
-            let mut seen = HashSet::new();
-            while let Some(class) = pending.pop() {
-                if !seen.insert(class.clone()) {
-                    continue;
-                }
-                if let Some(names) = own.get(&class) {
-                    taken.extend(names.iter().cloned());
-                }
-                if let Some(bases) = bases.get(&class) {
-                    pending.extend(bases.iter().cloned());
-                }
-            }
-            taken
+            class_graph
+                .self_and_ancestors(class, BaseNaming::Reported)
+                .into_iter()
+                .filter_map(|class| own.get(class))
+                .flatten()
+                .cloned()
+                .collect()
         };
         let mut names = HashMap::new();
         for (class, functions) in targets {
