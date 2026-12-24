@@ -6,7 +6,7 @@
 # option. This file may not be copied, modified, or distributed
 # except according to those terms.
 
-# Builds the autocxx-clang extractor against an installed LLVM 21 or 22:
+# Builds the autocxx-clang extractor against an installed LLVM 22:
 #
 #   cmake -S clang/extractor -B <build dir> -DCMAKE_BUILD_TYPE=Release \
 #         -DCMAKE_PREFIX_PATH=<LLVM prefix>
@@ -24,8 +24,8 @@ option(AUTOCXX_CLANG_WERROR "Treat compiler warnings as errors" OFF)
 
 find_package(LLVM REQUIRED CONFIG)
 find_package(Clang REQUIRED CONFIG)
-if(LLVM_VERSION_MAJOR LESS 21 OR LLVM_VERSION_MAJOR GREATER 22)
-  message(FATAL_ERROR "autocxx-clang supports LLVM 21 and 22, found ${LLVM_PACKAGE_VERSION} at ${LLVM_DIR}")
+if(NOT LLVM_VERSION_MAJOR EQUAL 22)
+  message(FATAL_ERROR "autocxx-clang supports LLVM 22 only, found LLVM ${LLVM_PACKAGE_VERSION} at ${LLVM_DIR}; set CMAKE_PREFIX_PATH to an LLVM 22 installation")
 endif()
 message(STATUS "LLVM ${LLVM_PACKAGE_VERSION} from ${LLVM_DIR}")
 

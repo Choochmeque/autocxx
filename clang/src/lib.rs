@@ -10,7 +10,7 @@
 //! declaration and type graph it reports, IR-1, validated and owned.
 //!
 //! The extractor is a separate executable built from `extractor/` in this
-//! crate against LLVM 21 or 22. Building this crate needs no LLVM:
+//! crate against LLVM 22. Building this crate needs no LLVM:
 //!
 //! ```sh
 //! cmake -S clang/extractor -B <build dir> -DCMAKE_PREFIX_PATH=<LLVM prefix>

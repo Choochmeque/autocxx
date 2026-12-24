@@ -189,10 +189,7 @@ fn version_and_protocol(clang: &Clang) -> TestResult {
         info.protocol == autocxx_clang::PROTOCOL,
         format!("{info:?}"),
     )?;
-    check(
-        info.llvm_version.starts_with("21.") || info.llvm_version.starts_with("22."),
-        &info.llvm_version,
-    )
+    check(info.llvm_version.starts_with("22."), &info.llvm_version)
 }
 
 /// The brief's table, read after the extractor has exited.
