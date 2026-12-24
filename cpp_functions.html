@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-12b3d980.js";
+            window.path_to_searchindex_js = "searchindex-dce200b2.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -743,8 +743,8 @@ operator takes the next free number: <code>to_double1</code> beside a <code>to_d
 <p>Each binding’s doc comment says which conversion operator it calls, such as
 <code>C++: conversion operator `operator double() const`.</code></p>
 <p>Directives name a conversion operator by its C++ name, the target type spelled
-as the declaration spells it or as the type a typedef names, with or without
-spaces beside <code>&amp;</code> and <code>*</code>: <code>throws!("Sloth::operator double")</code>, and
+as the declaration spells it or as the type a typedef names, spaced in any
+way (see <a href="allowlist.html">the allowlist</a>): <code>throws!("Sloth::operator double")</code>, and
 <code>throws!("Length::operator uint32_t")</code> or <code>throws!("Length::operator unsigned int")</code> for an <code>operator uint32_t()</code>. A using-declaration naming a base’s
 conversion operator, <code>using Base::operator uint32_t;</code>, binds it on the deriving
 class as <code>to_uint32_t</code>.</p>

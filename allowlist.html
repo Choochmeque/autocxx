@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-12b3d980.js";
+            window.path_to_searchindex_js = "searchindex-dce200b2.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -208,6 +208,21 @@ be generated, some placeholder item with explanatory documentation <a href="work
 so <code>generate!("::ns::Widget")</code> and <code>generate!("ns::Widget")</code> are one request, and so is a name
 inside template arguments: <code>concrete!("ns::Box&lt;::ns::Widget&gt;", WidgetBox)</code>. <code>::</code> alone names the
 global namespace, which no directive takes; <code>generate_all!()</code> generates everything in it.</p>
+<p>Spacing in a name does not matter either. <code>concrete!("ns::Box&lt;A,W&gt;", AwBox)</code>,
+<code>concrete!("ns::Box&lt;A, W&gt;", AwBox)</code> and <code>concrete!("ns::Box&lt; A , W &gt;", AwBox)</code> name one type.
+<code>generate!("ns :: Widget")</code> is <code>generate!("ns::Widget")</code>. This holds in every directive which takes
+a C++ name. Two spellings which differ only in spacing are one request. Where C++ itself needs
+the space it still counts: <code>unsigned long</code> is not <code>unsignedlong</code>, <code>operator&lt; &lt;int&gt;</code> is not
+<code>operator&lt;&lt;int&gt;</code> and spaces inside a string or character literal are part of the literal. Two <code>&gt;</code>
+which close template arguments are the same written <code>&gt;&gt;</code> or <code>&gt; &gt;</code>, within parentheses too:
+<code>std::function&lt;void(std::vector&lt;std::vector&lt;int&gt;&gt;)&gt;</code> is
+<code>std::function&lt;void(std::vector&lt;std::vector&lt;int&gt; &gt;)&gt;</code>. Within parentheses a <code>&lt;</code> right after a name
+opens template arguments and a <code>&gt;&gt;</code> closes two of them only where two are open, so in
+<code>A&lt;(a &lt; b &gt;&gt; c)&gt;</code> it is the shift operator, as C++ reads it when <code>a</code> is not a template. A <code>generate!</code>, <code>generate_pod!</code>, <code>generate_ns!</code>, <code>pod!</code> or <code>opaque!</code>
+string holding <code>.</code>, <code>*</code>, <code>|</code>, <code>?</code>, <code>+</code>, <code>^</code>, <code>$</code>, <code>\</code>, a parenthesis, a bracket or a brace is
+handed to bindgen as the regular expression you wrote; two of them which differ in spacing are two
+requests. Messages about a directive quote it as you
+wrote it.</p>
 <p>Various other directives are possible inside this macro, most notably:</p>
 <ul>
 <li>You can ask to generate all the items in a namespace using
