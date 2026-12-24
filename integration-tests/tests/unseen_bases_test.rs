@@ -99,7 +99,7 @@ fn test_class_through_a_blocked_base_notes_what_it_may_leave_out() {
         quote! { generate!("ub_D") block!("ub_B") },
         None,
         Some(make_checks(vec![make_string_finder(vec![
-            "These bindings may leave out members this class inherits: its bases reach `ub_B`, which autocxx has no class for".to_string(),
+            "These bindings may leave out members this class inherits: its bases reach `ub_B`, which autocxx does not bind".to_string(),
         ])])),
         None,
     );
@@ -415,7 +415,7 @@ fn test_override_inherited_through_a_blocked_base_is_refused_as_unknown() {
         }),
         &[
             "override_inherited!(\"ub_XD\", \"f\") cannot be obeyed",
-            "pass through `ub_XB`, which autocxx has no class for",
+            "pass through `ub_XB`, which autocxx does not bind",
         ],
     );
 }
