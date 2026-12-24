@@ -58410,6 +58410,56 @@ fn test_variadic_function_without_named_parameters_is_refused() {
     );
 }
 
+/// An inline function the headers declare and never define is not deleted,
+/// but the C++ autocxx generates cannot call it either: C++ requires an
+/// inline function's definition in every translation unit which calls it.
+#[test]
+fn test_inline_function_without_definition_is_refused() {
+    run_test_expect_fail_with_error(
+        "",
+        indoc! {"
+            #include <cstdint>
+            inline uint32_t nd_later();
+        "},
+        quote! {},
+        &["nd_later"],
+        &[],
+        "it is declared inline and the headers do not define it",
+    );
+}
+
+/// The same of member functions: an ordinary one is refused with the note
+/// and a copy constructor gives the class no copy, while the rest of the
+/// class binds.
+#[test]
+fn test_inline_member_without_definition_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct nd_S {
+            nd_S() {}
+            inline nd_S(const nd_S&);
+            inline void later();
+            uint32_t keep() const { return 4; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            static_assertions::assert_not_impl_any!(ffi::nd_S: autocxx::moveit::CopyNew);
+            let s = ffi::nd_S::new().within_unique_ptr();
+            assert_eq!(s.keep(), 4);
+        },
+        directives_from_lists(&["nd_S"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn later (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "it is declared inline and the headers do not define it".to_string(),
+        ])),
+        None,
+    );
+}
+
 #[test]
 fn test_typedef_to_enum() {
     let hdr = indoc! {"
