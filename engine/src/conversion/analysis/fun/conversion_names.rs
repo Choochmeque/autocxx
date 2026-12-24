@@ -334,14 +334,37 @@ fn type_pieces(ty: &CppType, declarator: Vec<Piece>, out: &mut Vec<Piece>) {
     }
 }
 
+/// A conversion function's target type as clang spelled it, where the
+/// model reads it back as it was printed.
+pub fn read_target(spelling: &str) -> Option<CppType> {
+    CppType::parse_clang(spelling)
+        .ok()
+        .filter(|ty| ty.render(Style::CLANG) == spelling)
+}
+
+/// The canonical target type `ty`, clang's `spelling`, as generated C++
+/// writes it after `operator`: see [`globally_qualified`].
+pub fn operator_spelling(ty: Option<&CppType>, spelling: &str) -> Option<String> {
+    ty.map_or_else(
+        || globally_qualified(spelling),
+        |ty| globally_qualified(&ty.render(Style::CLANG)),
+    )
+}
+
+/// [`operator_spelling`] of a canonical target type clang spelled
+/// `spelling`.
+pub fn operator_spelling_of(spelling: &str) -> Option<String> {
+    operator_spelling(read_target(spelling).as_ref(), spelling)
+}
+
 /// The pieces of a conversion function's target type as clang spelled it.
 /// A text the model does not read back as it was printed is read by its
 /// tokens, as a part of a type the model keeps as text is.
 fn target_pieces(spelling: &str) -> Vec<Piece> {
     let mut out = Vec::new();
-    match CppType::parse_clang(spelling) {
-        Ok(ty) if ty.render(Style::CLANG) == spelling => type_pieces(&ty, Vec::new(), &mut out),
-        _ => text_pieces(spelling, &mut out),
+    match read_target(spelling) {
+        Some(ty) => type_pieces(&ty, Vec::new(), &mut out),
+        None => text_pieces(spelling, &mut out),
     }
     out
 }
@@ -457,10 +480,12 @@ pub fn conversion_function_names(target: &ConversionTarget) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        compact, conversion_names, full_name, globally_qualified, short_name, text_pieces, to_name,
-        tokenize, type_pieces, Token,
+        compact, conversion_names, full_name, globally_qualified, operator_spelling,
+        operator_spelling_of, read_target, short_name, text_pieces, to_name, tokenize, type_pieces,
+        Token,
     };
-    use crate::conversion::cpp_type::{CppType, Style};
+    use crate::conversion::cpp_type::{CppType, GeneratedStyle, Style};
+    use crate::conversion::ConversionTarget;
 
     /// The name from the type's last name as the text spelling it reads.
     fn short_name_of_text(spelling: &str) -> String {
@@ -608,6 +633,41 @@ mod tests {
             })
             .collect();
         assert_eq!(unread, [""]);
+    }
+
+    /// The spelling after `operator` made from a target read once is the
+    /// one its text gave.
+    #[test]
+    fn operator_spellings_of_read_targets_are_those_of_their_text() {
+        for text in corpus().chain(HARD_CASES.iter().copied()) {
+            assert_eq!(
+                operator_spelling(read_target(text).as_ref(), text),
+                globally_qualified(text),
+                "{text}"
+            );
+            assert_eq!(
+                operator_spelling_of(text),
+                globally_qualified(text),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_target_is_read_where_it_is_made() {
+        let target = ConversionTarget::new("Alias".to_string(), "const ns::Unit &".to_string());
+        assert_eq!(
+            target
+                .canonical_type
+                .and_then(|ty| ty.try_render(GeneratedStyle::GLOBAL_CLANG).ok()),
+            Some("const ::ns::Unit &".to_string())
+        );
+        let unread = ConversionTarget::new("P".to_string(), "__vector float".to_string());
+        assert!(unread.canonical_type.is_none());
+        assert_eq!(
+            unread.operator_spelling().as_deref(),
+            Some("::__vector float")
+        );
     }
 
     #[test]

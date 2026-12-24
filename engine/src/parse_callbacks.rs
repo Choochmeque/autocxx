@@ -3554,10 +3554,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         if let Some(id) = function.function {
             results.conversion_function_methods.insert(
                 id,
-                ConversionTarget {
-                    written: function.target_type.to_string(),
-                    canonical: spelled_without_anonymous_namespaces(function.canonical_target_type),
-                },
+                ConversionTarget::new(
+                    function.target_type.to_string(),
+                    spelled_without_anonymous_namespaces(function.canonical_target_type),
+                ),
             );
         }
         results
