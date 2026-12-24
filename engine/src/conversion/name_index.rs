@@ -553,15 +553,16 @@ impl NameIndex {
 /// The first of `stem` (where `first` is 0) and its numbered forms from the
 /// `first`th on which is not `taken`, and whether that is a numbered form.
 pub fn first_free(stem: &str, first: usize, taken: impl Fn(&str) -> bool) -> (String, bool) {
-    let (name, n) = first_free_by(
-        first,
-        |n| match n {
-            0 => stem.to_string(),
-            n => generated_names::numbered(stem, n),
-        },
-        taken,
-    );
+    let (name, n) = first_free_by(first, |n| numbered_form(stem, n), taken);
     (name, n != 0)
+}
+
+/// `stem` for 0, its `n`th numbered form otherwise.
+fn numbered_form(stem: &str, n: usize) -> String {
+    match n {
+        0 => stem.to_string(),
+        n => generated_names::numbered(stem, n),
+    }
 }
 
 /// The first of `candidate(first)`, `candidate(first + 1)` and so on which is
@@ -576,6 +577,39 @@ pub fn first_free_by(
         .map(|n| (candidate(n), n))
         .find(|(name, _)| !taken(name))
         .unwrap_or_else(|| (candidate(usize::MAX), usize::MAX))
+}
+
+/// The places in one sequence of candidates which an outer scope leaves free,
+/// found as inner scopes ask for them: each place is asked of the outer scope
+/// at most once, so across all inner scopes the outer one answers for no more
+/// places than the furthest any of them reached. An inner scope walks these
+/// places in order checking only its own names, so it does one step plus one
+/// for each of its own names a free place meets. Valid for one sequence and
+/// one outer scope which does not change: its owner keys it by both.
+#[derive(Default)]
+pub struct OuterCandidates {
+    free: Vec<usize>,
+    /// Every place before this one has been asked.
+    asked: usize,
+}
+
+impl OuterCandidates {
+    /// The `i`th place `outer` does not hold, asking it about places not
+    /// asked yet.
+    fn nth_free(
+        &mut self,
+        i: usize,
+        candidate: impl Fn(usize) -> String,
+        outer: impl Fn(&str) -> bool,
+    ) -> usize {
+        while self.free.len() <= i && self.asked < usize::MAX {
+            if !outer(&candidate(self.asked)) {
+                self.free.push(self.asked);
+            }
+            self.asked += 1;
+        }
+        self.free.get(i).copied().unwrap_or(usize::MAX)
+    }
 }
 
 /// The names of a scope only the code generated for one item has, such as
@@ -605,17 +639,34 @@ impl LocalNames {
     /// Give `stem` or its first numbered form which is free and which `taken`,
     /// the names of other scopes it must not meet, does not hold.
     pub fn allocate_avoiding(&mut self, stem: &str, taken: impl Fn(&str) -> bool) -> String {
-        let (name, _) = first_free(stem, 0, |candidate| {
-            self.taken.contains(candidate) || taken(candidate)
-        });
-        self.taken.insert(name.clone());
-        name
+        self.allocate_from(
+            &mut OuterCandidates::default(),
+            |n| numbered_form(stem, n),
+            taken,
+        )
     }
 
     /// Give the first of `candidate(first)`, `candidate(first + 1)` and so on
     /// which is free.
     pub fn allocate_by(&mut self, first: usize, candidate: impl Fn(usize) -> String) -> String {
         let (name, _) = first_free_by(first, candidate, |name| self.taken.contains(name));
+        self.taken.insert(name.clone());
+        name
+    }
+
+    /// Give the first of `candidate(0)`, `candidate(1)` and so on which is
+    /// free and which `outer`, the names of another scope it must not meet,
+    /// does not hold, asking `outer` only through `free`.
+    pub fn allocate_from(
+        &mut self,
+        free: &mut OuterCandidates,
+        candidate: impl Fn(usize) -> String,
+        outer: impl Fn(&str) -> bool,
+    ) -> String {
+        let name = (0..=usize::MAX)
+            .map(|i| candidate(free.nth_free(i, &candidate, &outer)))
+            .find(|name| !self.taken.contains(name))
+            .unwrap_or_else(|| candidate(usize::MAX));
         self.taken.insert(name.clone());
         name
     }
@@ -648,8 +699,8 @@ const fn kind_of<P: AnalysisPhase>(api: &Api<P>) -> Kind {
 #[cfg(test)]
 mod tests {
     use super::{
-        first_free_by, Because, Derivation, Entry, Kind, LocalNames, NameIndex, Origin, Phase,
-        Scope,
+        first_free_by, Because, Derivation, Entry, Kind, LocalNames, NameIndex, Origin,
+        OuterCandidates, Phase, Scope,
     };
     use crate::types::{make_ident, Namespace, QualifiedName};
 
@@ -681,6 +732,24 @@ mod tests {
         assert_eq!(locals.allocate("b"), "b");
         let underscored = |n: usize| format!("b{}", "_".repeat(n));
         assert_eq!(locals.allocate_by(0, underscored), "b_");
+    }
+
+    /// Each place is asked of the outer scope once whatever inner scopes
+    /// walk past it, and each gets the first place free in both.
+    #[test]
+    fn test_outer_candidates_are_asked_once() {
+        let asked = std::cell::Cell::new(0);
+        let outer = |name: &str| {
+            asked.set(asked.get() + 1);
+            ["a1", "a2", "a4"].contains(&name)
+        };
+        let candidate = |n: usize| format!("a{n}");
+        let mut free = OuterCandidates::default();
+        let mut first = LocalNames::past(["a0".to_string(), "a3".to_string()]);
+        assert_eq!(first.allocate_from(&mut free, candidate, outer), "a5");
+        let mut second = LocalNames::default();
+        assert_eq!(second.allocate_from(&mut free, candidate, outer), "a0");
+        assert_eq!(asked.get(), 6);
     }
 
     #[test]
