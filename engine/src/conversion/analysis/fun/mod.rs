@@ -29,7 +29,7 @@ pub use signature_check::{
 
 use crate::conversion::access::{AccessGate, Reach};
 use crate::conversion::calling_convention::CallingConvention;
-use crate::conversion::class_graph::{BaseNaming, ClassGraph};
+use crate::conversion::class_graph::{BaseNaming, ClassGraph, Inheritance};
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::cpp_name::{ClangSpelling, CppName};
 use crate::conversion::generated_names;
@@ -955,55 +955,10 @@ struct Ancestry {
     /// what it found afterwards, so a private base still hides and still makes
     /// a name ambiguous.
     bases: HashSet<QualifiedName>,
-    /// The subset C++ inherits publicly, which is the only ancestry a member
-    /// can actually be *called* through from outside the class.
-    public_bases: HashSet<QualifiedName>,
-    /// The subset C++ inherits virtually: one base subobject however many
-    /// paths reach it.
-    virtual_bases: HashSet<QualifiedName>,
     /// Whether bindgen reported a base it could not name - a template
     /// instantiation, which it announces through no callback. Such a base may
     /// declare anything and lead anywhere, so nothing here can be counted.
     has_unnamed_base: bool,
-}
-
-impl Ancestry {
-    const fn bases(&self, inheritance: Inheritance) -> &HashSet<QualifiedName> {
-        match inheritance {
-            Inheritance::Any => &self.bases,
-            Inheritance::Public => &self.public_bases,
-        }
-    }
-}
-
-/// How many base subobjects of one class another holds, from the bases each
-/// class in the APIs declares.
-pub struct Subobjects(HashMap<QualifiedName, Ancestry>);
-
-impl Subobjects {
-    #[must_use]
-    pub fn of(apis: &ApiVec<PodPhase>) -> Self {
-        Self(FnAnalyzer::build_ancestry(apis))
-    }
-
-    /// Whether `derived` holds exactly one `ancestor` subobject, through bases
-    /// of any access: what naming a non-static member of `ancestor` on a
-    /// `derived` object needs. `ancestor` itself is one.
-    #[must_use]
-    pub fn exactly_one(&self, derived: &QualifiedName, ancestor: &QualifiedName) -> bool {
-        derived == ancestor || reached_exactly_once(&self.0, derived, ancestor, Inheritance::Any)
-    }
-}
-
-/// Which bases a walk up an ancestry may pass through.
-#[derive(Clone, Copy)]
-enum Inheritance {
-    /// Any base. A `using Base::foo;` may name a private one - re-exporting a
-    /// private base's member is what the declaration is for.
-    Any,
-    /// Only bases C++ inherits publicly, which is what an outside caller can
-    /// reach a member through without the class saying so.
-    Public,
 }
 
 /// What a using-declaration brings in beside a member function of the same
@@ -1145,7 +1100,11 @@ impl<'a> FnAnalyzer<'a> {
                     Api::Struct { name, .. } => Some(&name.name),
                     _ => None,
                 }),
-                |derived, base| reached_exactly_once(&ancestry, derived, base, Inheritance::Any),
+                |derived, base| {
+                    class_graph
+                        .subobjects(derived, base, Inheritance::Any, BaseNaming::Reported)
+                        .exactly_one()
+                },
             ),
             using_declared_bases: HashMap::new(),
             using_declared_overloads: HashMap::new(),
@@ -1846,8 +1805,6 @@ impl<'a> FnAnalyzer<'a> {
                     analysis:
                         PodAnalysis {
                             bases,
-                            public_bases,
-                            virtual_bases,
                             has_unnamed_base,
                             ..
                         },
@@ -1856,8 +1813,6 @@ impl<'a> FnAnalyzer<'a> {
                     name.name.clone(),
                     Ancestry {
                         bases: bases.clone(),
-                        public_bases: public_bases.clone(),
-                        virtual_bases: virtual_bases.clone(),
                         has_unnamed_base: *has_unnamed_base,
                     },
                 )),
@@ -2975,7 +2930,11 @@ impl<'a> FnAnalyzer<'a> {
                     &found.through_using,
                     &found.unfollowed_using,
                 ) {
-                    if hidden_by != base && reached_at_all(&self.ancestry, superclass, base) {
+                    if hidden_by != base
+                        && self
+                            .class_graph
+                            .derives_from(superclass, base, BaseNaming::Reported)
+                    {
                         self.inherited_override_refusals
                             .entry(superclass.clone())
                             .or_default()
@@ -3113,7 +3072,10 @@ impl<'a> FnAnalyzer<'a> {
             MemberLookup::Nothing => return None,
             MemberLookup::Found(found) if found != *base => return None,
             MemberLookup::Ambiguous => {
-                if !reached_at_all(&self.ancestry, superclass, base) {
+                if !self
+                    .class_graph
+                    .derives_from(superclass, base, BaseNaming::Reported)
+                {
                     return None;
                 }
                 Some(if is_pure {
@@ -3158,13 +3120,9 @@ impl<'a> FnAnalyzer<'a> {
     /// `superclass`, or of a class it derives from, whose template declares a
     /// virtual member `method`.
     fn instantiation_declaring(&self, superclass: &QualifiedName, method: &str) -> Option<String> {
-        self.ancestry
-            .iter()
-            .filter(|(class, ancestry)| {
-                ancestry.has_unnamed_base
-                    && (*class == superclass || reached_at_all(&self.ancestry, superclass, class))
-            })
-            .filter_map(|(class, _)| self.parse_callback_results.get_bases(class))
+        self.class_graph
+            .with_unnamed_base_in_ancestry(superclass, BaseNaming::Reported)
+            .filter_map(|class| self.parse_callback_results.get_bases(class))
             .flat_map(|bases| &bases.instantiations)
             .filter(|base| matches!(base.kind, InstantiationKind::Implicit))
             .find_map(|base| {
@@ -3243,8 +3201,8 @@ impl<'a> FnAnalyzer<'a> {
         rust_name_is_a_member: bool,
         is_pure: bool,
     ) -> Option<ConvertErrorFromCpp> {
-        let reached_once = reached_exactly_once(&self.ancestry, superclass, base, Inheritance::Any)
-            && reached_exactly_once(&self.ancestry, superclass, base, Inheritance::Public);
+        let reached_once = self.reached_exactly_once(superclass, base, Inheritance::Any)
+            && self.reached_exactly_once(superclass, base, Inheritance::Public);
         if !reached_once {
             return Some(if is_pure {
                 ConvertErrorFromCpp::InheritedPureVirtual(base.to_cpp_name())
@@ -3542,7 +3500,7 @@ impl<'a> FnAnalyzer<'a> {
                 // to reach this member.
                 let spelling = cpp_spellings.get(base).filter(|_| {
                     matches!(fun.facts.cpp_vis, CppVisibility::Public)
-                        && reached_exactly_once(&self.ancestry, importer, base, Inheritance::Public)
+                        && self.reached_exactly_once(importer, base, Inheritance::Public)
                 });
                 let imported_key = HidingKey::of(fun, analysis, &types);
                 let declined = match (spelling, imported_key.receiver_mutability()) {
@@ -3874,7 +3832,7 @@ impl<'a> FnAnalyzer<'a> {
             arity,
             ..
         } = member;
-        let public_once = reached_exactly_once(&self.ancestry, importer, base, Inheritance::Public);
+        let public_once = self.reached_exactly_once(importer, base, Inheritance::Public);
         let imported_key = HidingKey::of(fun, analysis, types);
         let public = matches!(fun.facts.cpp_vis, CppVisibility::Public);
         match (own, public_once, imported_key.receiver_mutability()) {
@@ -4087,9 +4045,10 @@ impl<'a> FnAnalyzer<'a> {
                 _ => None,
             })
             .filter(|name| {
-                self.ancestry
-                    .get(*name)
-                    .is_some_and(|ancestry| !ancestry.public_bases.is_empty())
+                self.class_graph
+                    .public_bases(name, BaseNaming::Reported)
+                    .next()
+                    .is_some()
             })
             // A class off the allowlist has its own members discarded, so an
             // imported one would be discarded too; and a generic class and a
@@ -4162,8 +4121,8 @@ impl<'a> FnAnalyzer<'a> {
         // resolves there.
         let inherits_name = |derived: &QualifiedName, base: &QualifiedName, cpp_name: &str| {
             derived != base
-                && reached_exactly_once(&self.ancestry, derived, base, Inheritance::Any)
-                && reached_exactly_once(&self.ancestry, derived, base, Inheritance::Public)
+                && self.reached_exactly_once(derived, base, Inheritance::Any)
+                && self.reached_exactly_once(derived, base, Inheritance::Public)
                 && matches!(
                     look_up_member(
                         &self.ancestry,
@@ -4267,7 +4226,10 @@ impl<'a> FnAnalyzer<'a> {
                     // A diamond: lookup finds the one class, and C++ the call
                     // ambiguous between its subobjects.
                     let several = derived != base
-                        && ancestor_subobjects(&self.ancestry, derived, base, Inheritance::Any)
+                        && self
+                            .class_graph
+                            .subobjects(derived, base, Inheritance::Any, BaseNaming::Reported)
+                            .count()
                             .is_some_and(|subobjects| subobjects > 1)
                         && matches!(
                             look_up_member(
@@ -10068,7 +10030,8 @@ impl<'a> FnAnalyzer<'a> {
     /// for further analysis phases.
     fn add_constructors_present(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase2> {
         let virtual_bases_held_twice = if self.msvc_target {
-            virtual_bases_held_twice(&self.ancestry)
+            self.class_graph
+                .virtual_bases_held_twice(BaseNaming::Reported)
         } else {
             HashMap::new()
         };
@@ -10472,7 +10435,7 @@ impl<'a> FnAnalyzer<'a> {
                 spelling(base)
             ));
         }
-        if !reached_exactly_once(&self.ancestry, class, base, Inheritance::Any) {
+        if !self.reached_exactly_once(class, base, Inheritance::Any) {
             return Err(format!(
                 "this class has {} as a base more than once, which C++ makes ambiguous",
                 spelling(base)
@@ -10516,6 +10479,25 @@ impl<'a> FnAnalyzer<'a> {
                 spelling(base)
             ))
         }
+    }
+
+    /// Whether `derived` holds exactly one `ancestor` base subobject reached
+    /// through the bases `inheritance` allows.
+    ///
+    /// A base a member is reached through need not be a direct one, so a
+    /// direct base list does not answer whether `ancestor` is a base at all;
+    /// and one subobject is what says the member can be called through
+    /// `derived`, because two are two base subobjects and C++ rejects the
+    /// conversion between them.
+    fn reached_exactly_once(
+        &self,
+        derived: &QualifiedName,
+        ancestor: &QualifiedName,
+        inheritance: Inheritance,
+    ) -> bool {
+        self.class_graph
+            .subobjects(derived, ancestor, inheritance, BaseNaming::Reported)
+            .exactly_one()
     }
 
     /// Whether `class` or any class it derives from has a virtual base.
@@ -10674,30 +10656,6 @@ const fn withheld_from_subclasses(analysis: &FnAnalysis) -> bool {
     )
 }
 
-/// Whether any path runs from `derived` up to `ancestor`, through bases of
-/// any access.
-fn reached_at_all(
-    ancestry: &HashMap<QualifiedName, Ancestry>,
-    derived: &QualifiedName,
-    ancestor: &QualifiedName,
-) -> bool {
-    // Bounded as in `reached_exactly_once`.
-    fn walk(
-        ancestry: &HashMap<QualifiedName, Ancestry>,
-        derived: &QualifiedName,
-        ancestor: &QualifiedName,
-        depth: usize,
-    ) -> bool {
-        depth > 0
-            && ancestry.get(derived).is_some_and(|here| {
-                here.bases
-                    .iter()
-                    .any(|base| base == ancestor || walk(ancestry, base, ancestor, depth - 1))
-            })
-    }
-    walk(ancestry, derived, ancestor, ancestry.len())
-}
-
 /// Whether cxx carries `ty` by value, as it does a `UniquePtr` or a
 /// `SharedPtr`, rather than only behind a reference or another pointer.
 pub fn smart_pointer_bridged_by_value(ty: &Type) -> bool {
@@ -10708,140 +10666,6 @@ pub fn smart_pointer_bridged_by_value(ty: &Type) -> bool {
         known_types().cxx_generic_behavior(&QualifiedName::from_type_path(path)),
         CxxGenericType::CppUniquePtr | CxxGenericType::CppSharedPtr
     )
-}
-
-/// Whether `derived` holds exactly one `ancestor` base subobject reached
-/// through the bases `inheritance` allows.
-///
-/// A base a member is reached through need not be a direct one, so a direct
-/// base list does not answer whether `ancestor` is a base at all; and one
-/// subobject is what says the member can be called through `derived`, because
-/// two are two base subobjects and C++ rejects the conversion between them.
-fn reached_exactly_once(
-    ancestry: &HashMap<QualifiedName, Ancestry>,
-    derived: &QualifiedName,
-    ancestor: &QualifiedName,
-    inheritance: Inheritance,
-) -> bool {
-    ancestor_subobjects(ancestry, derived, ancestor, inheritance) == Some(1)
-}
-
-/// How many `ancestor` base subobjects `derived` holds reached through the
-/// bases `inheritance` allows, counting no further than two. Paths count as
-/// one subobject where they meet at a base inherited virtually, which C++
-/// shares between every path reaching it.
-///
-/// `None` where a class on the way has a base bindgen could not name - a
-/// template instantiation, which it announces through no callback. Such a base
-/// may lead to `ancestor` too, so a count taken without it would be an
-/// undercount rather than an answer.
-fn ancestor_subobjects(
-    ancestry: &HashMap<QualifiedName, Ancestry>,
-    derived: &QualifiedName,
-    ancestor: &QualifiedName,
-    inheritance: Inheritance,
-) -> Option<usize> {
-    let (count, complete) = known_ancestor_subobjects(ancestry, derived, ancestor, inheritance);
-    complete.then_some(count)
-}
-
-/// As [`ancestor_subobjects`], counting only the subobjects reached through
-/// bases bindgen named, and whether those are all there are: the count is a
-/// lower bound where a class on the way has a base it could not name.
-fn known_ancestor_subobjects(
-    ancestry: &HashMap<QualifiedName, Ancestry>,
-    derived: &QualifiedName,
-    ancestor: &QualifiedName,
-    inheritance: Inheritance,
-) -> (usize, bool) {
-    /// A base subobject: the base inherited virtually which it is or sits in,
-    /// or else `derived`, then the bases inherited non-virtually down to it.
-    type Subobject = Vec<QualifiedName>;
-
-    /// Gathers the `ancestor` subobjects at or above `here`, stopping at two;
-    /// `false` where a class on the way has a base bindgen could not name.
-    // C++ forbids an inheritance cycle, but this graph is what bindgen
-    // reported rather than the compiler's own, so bound the walk by the number
-    // of classes there are: no path can be longer than that.
-    fn walk(
-        ancestry: &HashMap<QualifiedName, Ancestry>,
-        here: (&QualifiedName, &Subobject),
-        ancestor: &QualifiedName,
-        inheritance: Inheritance,
-        depth: usize,
-        found: &mut HashSet<Subobject>,
-    ) -> bool {
-        let (class, subobject) = here;
-        let Some(here) = ancestry.get(class).filter(|_| depth > 0) else {
-            return true;
-        };
-        let mut complete = !here.has_unnamed_base;
-        for base in here.bases(inheritance) {
-            if found.len() > 1 {
-                break;
-            }
-            let mut through = if here.virtual_bases.contains(base) {
-                Vec::new()
-            } else {
-                subobject.clone()
-            };
-            through.push(base.clone());
-            if base == ancestor {
-                found.insert(through);
-            } else {
-                complete &= walk(
-                    ancestry,
-                    (base, &through),
-                    ancestor,
-                    inheritance,
-                    depth - 1,
-                    found,
-                );
-            }
-        }
-        complete
-    }
-    let mut found = HashSet::new();
-    let complete = walk(
-        ancestry,
-        (derived, &vec![derived.clone()]),
-        ancestor,
-        inheritance,
-        ancestry.len(),
-        &mut found,
-    );
-    (found.len(), complete)
-}
-
-/// For each class holding a base both as a virtual base and as a base
-/// subobject of its own, one such base.
-///
-/// A class declaring or inheriting a virtual base holds the one subobject of
-/// it every virtual path shares; a non-virtual path to it is a second. Only
-/// the paths through bases bindgen named are counted: a second subobject
-/// inside a class template instantiation is not seen.
-fn virtual_bases_held_twice(
-    ancestry: &HashMap<QualifiedName, Ancestry>,
-) -> HashMap<QualifiedName, QualifiedName> {
-    let declaring_virtual_bases: Vec<(&QualifiedName, &Ancestry)> = ancestry
-        .iter()
-        .filter(|(_, here)| !here.virtual_bases.is_empty())
-        .collect();
-    ancestry
-        .keys()
-        .filter_map(|class| {
-            declaring_virtual_bases
-                .iter()
-                .filter(|(declarer, _)| {
-                    *declarer == class || reached_at_all(ancestry, class, declarer)
-                })
-                .flat_map(|(_, here)| &here.virtual_bases)
-                .find(|base| {
-                    known_ancestor_subobjects(ancestry, class, base, Inheritance::Any).0 > 1
-                })
-                .map(|base| (class.clone(), base.clone()))
-        })
-        .collect()
 }
 
 /// What C++ member name lookup finds for one name in one class.

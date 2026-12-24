@@ -23,7 +23,7 @@ use crate::{
             TypeKind,
         },
         apivec::ApiVec,
-        class_graph::ClassGraph,
+        class_graph::{BaseNaming, ClassGraph, Inheritance},
         convert_error::{ErrorContext, UnrepresentableMember},
         name_index::{Entry, Kind, NameIndex, Phase},
         parse::FunctionSignatures,
@@ -44,10 +44,7 @@ use crate::{
 
 use super::{
     cv_policy::{self, CvPosition, CvRefusal, CvShape, Decision, Object, RustForm},
-    fun::{
-        function_wrapper::{CppFunctionBody, CppFunctionKind},
-        Subobjects,
-    },
+    fun::function_wrapper::{CppFunctionBody, CppFunctionKind},
     pod::{pod_safe_types, FieldInfo, PodAnalysis, PodPhase},
     type_converter::{self, TypeConverter},
 };
@@ -142,7 +139,7 @@ pub fn add_field_accessors(
     };
     names.forget_items();
     names.note_items(apis.iter(), Phase::Accessors);
-    let subobjects = Subobjects::of(&apis);
+    let graph = ClassGraph::of(&apis);
     let structs: HashMap<&QualifiedName, (&StructDetails, &PodAnalysis)> = apis
         .iter()
         .filter_map(|api| match api {
@@ -182,7 +179,7 @@ pub fn add_field_accessors(
         // base, which Rust may not name where they are not public there.
         for import in parse_callback_results.usings().data_members_of(&name.name) {
             if let Some(accessors) =
-                imported_accessor_for(&name.name, import, &structs, &subobjects, &facts, names)
+                imported_accessor_for(&name.name, import, &structs, &graph, &facts, names)
             {
                 push(accessors);
             }
@@ -241,7 +238,7 @@ fn imported_accessor_for(
     self_ty: &QualifiedName,
     import: &DataMemberImport,
     structs: &HashMap<&QualifiedName, (&StructDetails, &PodAnalysis)>,
-    subobjects: &Subobjects,
+    graph: &ClassGraph,
     facts: &AccessorFacts,
     names: &mut NameIndex,
 ) -> Option<(Api<PodPhase>, Option<Api<PodPhase>>)> {
@@ -253,8 +250,17 @@ fn imported_accessor_for(
     }
     let base = import.declared_in.to_cpp_name();
     // C++ reads the member in the one subobject of its class, which the class
-    // has to be on the importer.
-    if !subobjects.exactly_one(self_ty, &import.declared_in) {
+    // has to be on the importer. The importer's own class is one.
+    if *self_ty != import.declared_in
+        && !graph
+            .subobjects(
+                self_ty,
+                &import.declared_in,
+                Inheritance::Any,
+                BaseNaming::Reported,
+            )
+            .exactly_one()
+    {
         let api_name = allocate_accessor_item(self_ty, &import.name, ACCESSOR_ROLE, names);
         return Some((
             refusal(

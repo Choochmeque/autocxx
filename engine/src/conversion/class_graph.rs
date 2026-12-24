@@ -68,12 +68,75 @@ pub enum Reach {
     Unknown,
 }
 
+/// Which bases a walk up an ancestry may pass through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inheritance {
+    /// Any base. A `using Base::foo;` may name a private one - re-exporting a
+    /// private base's member is what the declaration is for.
+    Any,
+    /// Only bases C++ inherits publicly, which is what an outside caller can
+    /// reach a member through without the class saying so.
+    Public,
+}
+
+impl Inheritance {
+    const fn admits(self, edge: &BaseEdge) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Public => edge.is_public,
+        }
+    }
+}
+
+/// How many base subobjects of one class another holds: see
+/// [`ClassGraph::subobjects`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Subobjects {
+    /// Those reached through bases bindgen named, counting no further than
+    /// two.
+    known: usize,
+    /// Whether those are all there are.
+    complete: bool,
+}
+
+impl Subobjects {
+    /// The subobjects reached through bases bindgen named, which is a lower
+    /// bound where the count is not complete.
+    #[must_use]
+    pub const fn known(self) -> usize {
+        self.known
+    }
+
+    /// How many there are, where every class on the way has only bases
+    /// bindgen named.
+    #[must_use]
+    pub const fn count(self) -> Option<usize> {
+        if self.complete {
+            Some(self.known)
+        } else {
+            None
+        }
+    }
+
+    /// Whether there is known to be exactly one.
+    #[must_use]
+    pub const fn exactly_one(self) -> bool {
+        matches!(self.count(), Some(1))
+    }
+}
+
+/// A base subobject: the base inherited virtually which it is or sits in, or
+/// else the most derived class, then the bases inherited non-virtually down
+/// to it.
+type Subobject = Vec<QualifiedName>;
+
 /// One direct base of a class.
 #[derive(Clone, Debug)]
 pub struct BaseEdge {
     reported: QualifiedName,
     resolved: QualifiedName,
     is_virtual: bool,
+    is_public: bool,
     /// Inherited publicly and on the allowlist. Only for such a base is it
     /// known whether it is abstract, which an upcast to it depends on.
     castable: bool,
@@ -177,6 +240,18 @@ impl ClassGraph {
             .map(move |edge| edge.name(naming))
     }
 
+    /// The direct bases of `class` C++ inherits publicly.
+    pub fn public_bases<'a>(
+        &'a self,
+        class: &QualifiedName,
+        naming: BaseNaming,
+    ) -> impl Iterator<Item = &'a QualifiedName> {
+        self.base_edges(class)
+            .iter()
+            .filter(|edge| edge.is_public)
+            .map(move |edge| edge.name(naming))
+    }
+
     /// Whether `class` has a base bindgen reported but could not name, which
     /// [`Self::bases`] leaves out.
     #[must_use]
@@ -220,6 +295,109 @@ impl ClassGraph {
         } else {
             Reach::NotReached
         }
+    }
+
+    /// Whether a path of bases of any access runs from `derived` up to
+    /// `ancestor`.
+    #[must_use]
+    pub fn derives_from(
+        &self,
+        derived: &QualifiedName,
+        ancestor: &QualifiedName,
+        naming: BaseNaming,
+    ) -> bool {
+        self.reaches(derived, naming, |base| base == ancestor) == Reach::Reached
+    }
+
+    /// How many `ancestor` base subobjects `derived` holds reached through
+    /// the bases `inheritance` allows, counting no further than two. Paths
+    /// count as one subobject where they meet at a base inherited virtually,
+    /// which C++ shares between every path reaching it.
+    ///
+    /// Not complete where a class on the way has a base bindgen could not
+    /// name - a template instantiation, which it announces through no
+    /// callback. Such a base may lead to `ancestor` too.
+    #[must_use]
+    pub fn subobjects(
+        &self,
+        derived: &QualifiedName,
+        ancestor: &QualifiedName,
+        inheritance: Inheritance,
+        naming: BaseNaming,
+    ) -> Subobjects {
+        let mut found = HashSet::new();
+        let walk = SubobjectWalk {
+            graph: self,
+            ancestor,
+            inheritance,
+            naming,
+        };
+        let complete = walk.gather(
+            (derived, &vec![derived.clone()]),
+            self.classes.len(),
+            &mut found,
+        );
+        Subobjects {
+            known: found.len(),
+            complete,
+        }
+    }
+
+    /// For each class holding a base both as a virtual base and as a base
+    /// subobject of its own, one such base.
+    ///
+    /// A class declaring or inheriting a virtual base holds the one subobject
+    /// of it every virtual path shares; a non-virtual path to it is a second.
+    /// Only the paths through bases bindgen named are counted: a second
+    /// subobject inside a class template instantiation is not seen.
+    #[must_use]
+    pub fn virtual_bases_held_twice(
+        &self,
+        naming: BaseNaming,
+    ) -> HashMap<QualifiedName, QualifiedName> {
+        let declaring_virtual_bases: Vec<(&QualifiedName, &ClassNode)> = self
+            .classes
+            .iter()
+            .filter(|(_, node)| node.bases.iter().any(BaseEdge::is_virtual))
+            .collect();
+        self.classes
+            .keys()
+            .filter_map(|class| {
+                declaring_virtual_bases
+                    .iter()
+                    .filter(|(declarer, _)| {
+                        *declarer == class || self.derives_from(class, declarer, naming)
+                    })
+                    .flat_map(|(_, node)| {
+                        node.bases
+                            .iter()
+                            .filter(|edge| edge.is_virtual)
+                            .map(|edge| edge.name(naming))
+                    })
+                    .find(|base| {
+                        self.subobjects(class, base, Inheritance::Any, naming)
+                            .known()
+                            > 1
+                    })
+                    .map(|base| (class.clone(), base.clone()))
+            })
+            .collect()
+    }
+
+    /// `class` and the classes it derives from which have a base bindgen
+    /// could not name, in the order of the graph.
+    pub fn with_unnamed_base_in_ancestry<'a>(
+        &'a self,
+        class: &'a QualifiedName,
+        naming: BaseNaming,
+    ) -> impl Iterator<Item = &'a QualifiedName> {
+        self.classes
+            .iter()
+            .filter(move |(found, node)| {
+                node.has_unnamed_base
+                    && (*found == class || self.derives_from(class, found, naming))
+            })
+            .map(|(found, _)| found)
     }
 
     /// `class`, then every class it derives from, each once, whatever the
@@ -292,6 +470,56 @@ impl ClassGraph {
     }
 }
 
+/// The walk of [`ClassGraph::subobjects`].
+struct SubobjectWalk<'a> {
+    graph: &'a ClassGraph,
+    ancestor: &'a QualifiedName,
+    inheritance: Inheritance,
+    naming: BaseNaming,
+}
+
+impl SubobjectWalk<'_> {
+    /// Gathers the `ancestor` subobjects at or above `here`, stopping at two;
+    /// `false` where a class on the way has a base bindgen could not name.
+    // C++ forbids an inheritance cycle, but this graph is what bindgen
+    // reported rather than the compiler's own, so bound the walk by the
+    // number of classes there are: no path can be longer than that.
+    fn gather(
+        &self,
+        here: (&QualifiedName, &Subobject),
+        depth: usize,
+        found: &mut HashSet<Subobject>,
+    ) -> bool {
+        let (class, subobject) = here;
+        let Some(node) = self.graph.classes.get(class).filter(|_| depth > 0) else {
+            return true;
+        };
+        let mut complete = !node.has_unnamed_base;
+        for edge in node
+            .bases
+            .iter()
+            .filter(|edge| self.inheritance.admits(edge))
+        {
+            if found.len() > 1 {
+                break;
+            }
+            let base = edge.name(self.naming);
+            let mut through = if edge.is_virtual {
+                Vec::new()
+            } else {
+                subobject.clone()
+            };
+            through.push(base.clone());
+            if base == self.ancestor {
+                found.insert(through);
+            } else {
+                complete &= self.gather((base, &through), depth - 1, found);
+            }
+        }
+        complete
+    }
+}
+
 impl ClassNode {
     fn new(pod: &PodAnalysis, typedef_targets: &HashMap<QualifiedName, QualifiedName>) -> Self {
         let bases = pod
@@ -301,6 +529,7 @@ impl ClassNode {
                 reported: base.clone(),
                 resolved: resolve_typedefs(typedef_targets, base),
                 is_virtual: pod.virtual_bases.contains(base),
+                is_public: pod.public_bases.contains(base),
                 castable: pod.castable_bases.contains(base),
             })
             .collect();
@@ -313,7 +542,7 @@ impl ClassNode {
 
 #[cfg(test)]
 mod tests {
-    use super::{BaseEdge, BaseNaming, ClassGraph, ClassNode, Reach};
+    use super::{BaseEdge, BaseNaming, ClassGraph, ClassNode, Inheritance, Reach, Subobjects};
     use crate::types::QualifiedName;
 
     fn qn(name: &str) -> QualifiedName {
@@ -326,7 +555,15 @@ mod tests {
             reported: qn(name),
             resolved: qn(name),
             is_virtual: false,
+            is_public: false,
             castable: false,
+        }
+    }
+
+    fn publicly(edge: BaseEdge) -> BaseEdge {
+        BaseEdge {
+            is_public: true,
+            ..edge
         }
     }
 
@@ -621,6 +858,154 @@ mod tests {
                     .into_iter()
             ),
             ["C", "A"]
+        );
+    }
+
+    fn subobjects(
+        g: &ClassGraph,
+        derived: &str,
+        ancestor: &str,
+        inheritance: Inheritance,
+    ) -> Subobjects {
+        g.subobjects(
+            &qn(derived),
+            &qn(ancestor),
+            inheritance,
+            BaseNaming::Reported,
+        )
+    }
+
+    #[test]
+    fn public_bases_are_the_public_subset_in_order() {
+        let g = graph(vec![(
+            "D",
+            vec![publicly(base("P")), base("Private"), publicly(base("Q"))],
+        )]);
+        assert_eq!(
+            names(g.public_bases(&qn("D"), BaseNaming::Reported)),
+            ["P", "Q"]
+        );
+        assert_eq!(g.public_bases(&qn("X"), BaseNaming::Reported).count(), 0);
+    }
+
+    #[test]
+    fn derives_from_is_a_path_of_any_access() {
+        let g = graph_with_unnamed(
+            vec![
+                ("A", Vec::new()),
+                ("B", vec![base("A")]),
+                ("C", vec![publicly(base("B"))]),
+                ("U", Vec::new()),
+            ],
+            &["U"],
+        );
+        assert!(g.derives_from(&qn("C"), &qn("A"), BaseNaming::Reported));
+        assert!(!g.derives_from(&qn("A"), &qn("C"), BaseNaming::Reported));
+        assert!(!g.derives_from(&qn("C"), &qn("C"), BaseNaming::Reported));
+        // A base it cannot see past is no path.
+        assert!(!g.derives_from(&qn("U"), &qn("A"), BaseNaming::Reported));
+    }
+
+    #[test]
+    fn one_path_is_one_subobject() {
+        let g = graph(vec![
+            ("A", Vec::new()),
+            ("B", vec![publicly(base("A"))]),
+            ("C", vec![base("B")]),
+        ]);
+        let any = subobjects(&g, "C", "A", Inheritance::Any);
+        assert_eq!(any.count(), Some(1));
+        assert!(any.exactly_one());
+        // The private step leaves no public path.
+        let public = subobjects(&g, "C", "A", Inheritance::Public);
+        assert_eq!(public.count(), Some(0));
+        assert!(!public.exactly_one());
+        assert_eq!(subobjects(&g, "A", "C", Inheritance::Any).count(), Some(0));
+    }
+
+    #[test]
+    fn a_diamond_holds_two_subobjects_and_a_virtual_one_holds_one() {
+        let g = graph(vec![
+            ("A", Vec::new()),
+            ("L", vec![base("A")]),
+            ("R", vec![base("A")]),
+            ("D", vec![base("L"), base("R")]),
+            ("VL", vec![virtually(base("A"))]),
+            ("VR", vec![virtually(base("A"))]),
+            ("VD", vec![base("VL"), base("VR")]),
+            // One virtual path and one not.
+            ("MD", vec![base("VL"), base("R")]),
+        ]);
+        assert_eq!(subobjects(&g, "D", "A", Inheritance::Any).count(), Some(2));
+        assert_eq!(subobjects(&g, "VD", "A", Inheritance::Any).count(), Some(1));
+        assert_eq!(subobjects(&g, "MD", "A", Inheritance::Any).count(), Some(2));
+    }
+
+    #[test]
+    fn subobjects_are_counted_no_further_than_two() {
+        let g = graph(vec![
+            ("A", Vec::new()),
+            ("B1", vec![base("A")]),
+            ("B2", vec![base("A")]),
+            ("B3", vec![base("A")]),
+            ("D", vec![base("B1"), base("B2"), base("B3")]),
+        ]);
+        assert_eq!(subobjects(&g, "D", "A", Inheritance::Any).known(), 2);
+    }
+
+    #[test]
+    fn an_unnamed_base_on_the_way_leaves_the_count_incomplete() {
+        let g = graph_with_unnamed(
+            vec![
+                ("A", Vec::new()),
+                ("B", vec![base("A")]),
+                ("C", vec![base("B")]),
+            ],
+            &["B"],
+        );
+        let found = subobjects(&g, "C", "A", Inheritance::Any);
+        assert_eq!(found.known(), 1);
+        assert_eq!(found.count(), None);
+        assert!(!found.exactly_one());
+    }
+
+    #[test]
+    fn virtual_bases_held_twice_finds_a_second_non_virtual_path() {
+        let g = graph(vec![
+            ("A", Vec::new()),
+            ("VL", vec![virtually(base("A"))]),
+            ("VR", vec![virtually(base("A"))]),
+            ("R", vec![base("A")]),
+            ("VD", vec![base("VL"), base("VR")]),
+            ("MD", vec![base("VL"), base("R")]),
+        ]);
+        let held_twice = g.virtual_bases_held_twice(BaseNaming::Reported);
+        let found: Vec<(String, String)> = held_twice
+            .iter()
+            .map(|(class, base)| (class.to_cpp_name(), base.to_cpp_name()))
+            .collect();
+        assert_eq!(found, [("MD".to_string(), "A".to_string())]);
+    }
+
+    #[test]
+    fn with_unnamed_base_in_ancestry_keeps_the_graph_order() {
+        let g = graph_with_unnamed(
+            vec![
+                ("U1", Vec::new()),
+                ("B", vec![base("U1")]),
+                ("U2", Vec::new()),
+                ("D", vec![base("U2"), base("B")]),
+                ("Other", Vec::new()),
+            ],
+            &["U1", "U2", "D", "Other"],
+        );
+        assert_eq!(
+            names(g.with_unnamed_base_in_ancestry(&qn("D"), BaseNaming::Reported)),
+            ["U1", "U2", "D"]
+        );
+        assert_eq!(
+            names(g.with_unnamed_base_in_ancestry(&qn("B"), BaseNaming::Reported)),
+            ["U1"]
         );
     }
 
