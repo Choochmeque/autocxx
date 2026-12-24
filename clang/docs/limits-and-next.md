@@ -32,13 +32,15 @@ that the design brief records for it: decided, proposed or open.
 
 | Item | Kind | Details |
 |---|---|---|
-| A dependent `auto` return type crashes the extractor | Defect | `collapse()` uses the null deduced type. See [results.md](results.md#extractor-crash-deduced-auto-in-a-function-template) |
+| A dependent `auto` return type crashes the extractor | Defect | `collapse()` uses the null deduced type. Reproduces on LLVM 21 and 22. See [results.md](results.md#extractor-crash-deduced-auto-in-a-function-template) |
 | A selector containing `<` is treated as an instantiation | Defect | `std::operator<` becomes `using __autocxx_inst_0 = std::operator<;`. See [results.md](results.md#extractor-defect-a-fatal-error-during-extraction) |
-| Completing an undefined specialization is a hard error | Defect | Errors from `RequireCompleteType` count toward Clang's error limit and end in a fatal error for the whole unit. The brief (r9) asks that a failed completion stay local to its request |
+| Completing an undefined specialization is a hard error | Defect | Errors from `RequireCompleteType` count toward Clang's error limit and end in a fatal error for the whole unit. Reproduces on LLVM 21 and 22, on macOS ARM64 and Linux ARM64. The brief (r9) asks that a failed completion stay local to its request |
 | Unknown request keys are checked before the protocol number | Defect | A request from a newer protocol gets `bad_request` instead of `protocol_mismatch`. See [protocol.md](protocol.md) |
 | An `extern` variable without an initializer reports `not_found` as a constant | Limit | The constant is read from the synthetic `#ifdef` lines. See [ir1.md](ir1.md) |
 | Operators cannot be selected | Limit | Selector lookup takes identifiers only. 114 engine_only entities in the full run |
 | Anonymous names contain absolute paths | Limit | They differ between hosts and checkouts. See [extractor.md](extractor.md) |
+| Names of unnamed classes and lambdas change with the LLVM version | Limit | Clang 22 prints `(unnamed struct)` and `(lambda)` where Clang 21 printed `(anonymous struct)` and `(anonymous class)`. The graph needs its own spelling for them. See [results.md](results.md#what-llvm-22-changes) |
+| `tool.resource_dir` separators on Windows | Limit | The build default is reported with `/`, the directory found beside the executable with `\` |
 | No diagnostic ranges or include stack | Limit | A diagnostic has one location |
 | No "matched but not extractable" status for a selector | Limit | A matched declaration the extractor cannot model becomes an `Unsupported` entity |
 | `no_ast` and `unstable_state` | Unknown | The codes exist. No run in these checks produced them |
@@ -65,7 +67,8 @@ that the design brief records for it: decided, proposed or open.
 | cv on array elements not normalised | Comparer gap | |
 | `concrete!` and `subclass!` names not translated | Comparer gap | |
 | Nested classes of specializations do not pair | Comparer gap | |
-| Anonymous names do not pair | Comparer gap | |
+| Anonymous names do not pair | Comparer gap | Names of unnamed classes are not translated, on either LLVM version |
+| `__va_list` against `std::__va_list` | Comparer gap | Linux ARM64: the engine drops the scope of `va_list`'s structure. 1 `function.params` and 4 `special.entity` rows |
 | Standard typedef names not resolved | Comparer gap | |
 | Template arguments of spelled types not qualified | Comparer gap | |
 | Semantic deletion compared with the written `= default` | Comparer gap | |
@@ -80,18 +83,26 @@ Each gap has a real example in [results.md](results.md#gaps-in-the-comparer).
 | Special members unknown for a class whose base is a specialization | bindgen makes the base opaque |
 | Enumerators with a duplicate value dropped | Rust enum variants cannot alias |
 | `dt_TB::Kind::KA` reported as 0 | Cause unknown |
+| `static false_type __test(...)` reported as not variadic | Linux ARM64, 2 rows. Clang is right. Cause not investigated |
 
 ## Not verified
 
+The extractor builds and the crate's tests pass on macOS ARM64 with LLVM 21
+and 22, on Linux ARM64 (Ubuntu 25.10) with LLVM 22 and on Windows 11 ARM64
+with LLVM 22. The full comparison ran on macOS and Linux. See
+[results.md](results.md#other-hosts-and-llvm-22). What remains:
+
 | Item | State |
 |---|---|
-| Build and run on Linux ARM64 | Not done with this extractor. The brief's host probes ran on that host |
-| Build and run on Windows ARM64 | Not done with this extractor. The brief's host probes ran on that host |
-| Link and run against LLVM 22 | The sources pass a syntax check against LLVM 22 headers only |
-| x86_64 hosts | Not measured |
+| x86_64 hosts | Not built. On Windows an x64 build of a smaller LibTooling tool ran under emulation |
+| The full integration suite through the comparer on Windows | Only a sample of six name filters. See [results.md](results.md#other-hosts-and-llvm-22) |
+| A Windows machine without Visual Studio | Not tried. Without it there are no MSVC standard library or SDK headers to parse |
+| A Linux program that does not need the host's libstdc++ | Not built. It needs `-static-libstdc++` against an older sysroot |
+| A Linux build without the zlib, zstd and libxml2 development packages | Not tried |
 | Generated output identical with the observer on and off | Not shown. The integration tests have a fingerprint mode (`AUTOCXX_TEST_FINGERPRINTS`) that could show it |
-| Output identical across LLVM versions and hosts | Unknown |
-| A CI job that builds the extractor | None exists |
+| Output identical across LLVM versions | On macOS ARM64 LLVM 21 and 22 give the same counts in every fact group. Five rows differ in the spelling of unnamed classes |
+| Output identical across hosts | Not expected: the standard library and the target change the facts. See [results.md](results.md#other-hosts-and-llvm-22) |
+| A CI job that builds the extractor | None exists on any host |
 | A clean machine that never had a toolchain | Not done |
 | `std::vector<Arr<float, 4>>` behind a pointer, inline and in both orders | Not tested here. The brief keeps item 8 open until it passes |
 
@@ -113,19 +124,19 @@ today.
 | On a `partial` status bind only declarations whose referenced types are all valid, transitively | Proposed (r9) | The client marks invalid nodes. Nothing reads them yet |
 | The version-skew message names both versions and the path | Proposed (r9) | Names both versions only |
 | `build.rs` never downloads. Order: path, then installed cache, then opt-in download | Proposed (r2) | Explicit path and `AUTOCXX_CLANG_PATH` only |
-| Pin LLVM 22 for release binaries | Proposed (r6) | Built and run against LLVM 21 |
+| Pin LLVM 22 for release binaries | Proposed (r6) | Built and run against LLVM 21 and 22 |
 | Installation policy, exact schema, platform guarantees, persistent sessions | Open | |
 
 Open items from the brief's list "Still open after this revision":
 
 | # | Item | State |
 |---|---|---|
-| 1 | Linux build with LLVM 22 and a glibc floor of 2.34 | Open |
+| 1 | Linux build with LLVM 22 and a glibc floor of 2.34 | Built on Linux ARM64. Highest symbol versions `GLIBC_2.34` and `GLIBCXX_3.4.30`. A program free of the host's libstdc++ is not built |
 | 2 | x86_64 Linux, Windows and Intel macOS | Open |
 | 3 | Static against dynamic parse gap on macOS | Open |
 | 4 | Root cause of the `cl` crash, or clang-cl only on Windows | Open |
 | 5 | Machines that never had a toolchain | Open |
-| 6 | Parity harness over the integration fixtures | Run once. See [results.md](results.md) |
+| 6 | Parity harness over the integration fixtures | Full runs on macOS ARM64 and Linux ARM64, a sample on Windows ARM64. See [results.md](results.md) |
 | 7 | Bitfield and virtual-base offsets for foreign targets | Open |
 | 8 | A standard-library specialization used by value in selected mode | Open |
 
@@ -232,8 +243,9 @@ The brief (r9) asks for both effects.
 The brief's decision table records LLVM 21 for the prototype. The r6
 recommendation is LLVM 22 for release binaries, because the MSVC STL
 refuses Clang versions below its minimum. The code builds and runs against
-LLVM 21. `clang/extractor/src/compat.h` covers the API differences to LLVM
-22, checked for syntax only.
+LLVM 21 and 22. `clang/extractor/src/compat.h` covers the API differences.
+Its LLVM 22 branches are linked and run on macOS ARM64, Linux ARM64 and
+Windows ARM64. See [extractor.md](extractor.md#llvm-21-and-22).
 
 ### Partial results
 

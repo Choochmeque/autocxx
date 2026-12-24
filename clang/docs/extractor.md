@@ -26,13 +26,17 @@ file by file. It also shows how to build and run it by hand.
 - [Clang and LLVM APIs used](#clang-and-llvm-apis-used)
 - [LLVM 21 and 22](#llvm-21-and-22)
 - [Building](#building)
+  - [macOS ARM64](#macos-arm64)
+  - [Linux ARM64](#linux-arm64)
+  - [Windows ARM64](#windows-arm64)
+  - [Builtin headers in captured arguments](#builtin-headers-in-captured-arguments)
 - [Running by hand](#running-by-hand)
 
 ## Files
 
 | File | Lines | Contents |
 |---|---|---|
-| [`CMakeLists.txt`](../extractor/CMakeLists.txt) | 89 | Build: LLVM version check, version string, resource directory default, compiler flags, libraries |
+| [`CMakeLists.txt`](../extractor/CMakeLists.txt) | 111 | Build: LLVM version check, version string, resource directory default, compiler flags, the DIA SDK on Windows, libraries, `libLTO` on macOS |
 | [`src/main.cpp`](../extractor/src/main.cpp) | 415 | Entry point, command line, request set-up, the Clang invocation, status and response envelope, timing |
 | [`src/request.h`](../extractor/src/request.h), [`src/request.cpp`](../extractor/src/request.cpp) | 83, 232 | Request struct, strict JSON reading, name normalisation and grouping |
 | [`src/session.h`](../extractor/src/session.h) | 165 | `Collector` (diagnostics), `FileTable`, `MutationCounter`, `Session` (state of one run) |
@@ -124,6 +128,14 @@ The argument vector is:
 
 The choice is reported as `tool.resource_dir`. A refusal reports an empty
 string.
+
+Per host:
+
+| Host | Behaviour |
+|---|---|
+| macOS ARM64 | The build default is `<prefix>/lib/clang/<major>`. After the LLVM folder moves, builtin headers such as `stddef.h` are not found. Pass `resource_dir` in the request or build again |
+| Linux ARM64 | The build default is the archive's `lib/clang/22`. A copy beside the program, as `<dir>/bin/autocxx-clang` and `<dir>/lib/clang/22/include` (16 MB), is used instead and the program then runs with the archive removed. With neither, `<string>` fails with `'stddef.h' file not found` and the status is `error` |
+| Windows ARM64 | Found beside the executable as `<exe dir>\..\lib\clang\22`, else the build default. The build default is reported with `/` separators, the directory found beside the executable with `\` |
 
 ## Passes and the settled state
 
@@ -486,8 +498,19 @@ the three differences the sources need:
 | `unwrapNameSugar(P, Inner)` | An `ElaboratedType` unwraps to its named type | A `TagType` that is not canonical unwraps to its canonical type |
 | `qualifierClass(U)` | `UsingDecl::getQualifier()` is a pointer that may be null | `getQualifier()` is a value with `getAsRecordDecl()` |
 
-The LLVM 22 branches were checked for syntax only. They were not linked or
-run.
+Both versions are linked and run. LLVM 21.1.8 and 22.1.8 were used on macOS
+ARM64. LLVM 22.1.8 was used on Linux ARM64 (Ubuntu 25.10) and Windows 11
+ARM64. The three branches give the same graphs on both versions.
+
+One difference in output comes from Clang itself, not from `compat.h`.
+Clang 22 prints an unnamed class as `(unnamed struct)` and a lambda as
+`(lambda)` where Clang 21 printed `(anonymous struct)` and
+`(anonymous class)`. Qualified names are taken from Clang's printer, so they
+change with the version. See
+[results.md](results.md#what-llvm-22-changes).
+
+On Windows the current MSVC standard library refuses Clang older than 22.
+An extractor built against LLVM 21 cannot parse it.
 
 ## Building
 
@@ -508,15 +531,141 @@ export AUTOCXX_CLANG_PATH=<build dir>/autocxx-clang
 | MSVC | The compiler must be clang-cl. Static runtime (`MultiThreaded`), `/W4 /GR- /EHs-c-`, `/STACK:10000000` |
 | Libraries | `clang-cpp` and `LLVM` shared libraries when both targets exist, otherwise the component libraries from `clangTooling` to `clangBasic` |
 | Apple Clang with component libraries | The linker gets `-lto_library` with the LLVM's own `libLTO.dylib` when it exists: the official macOS archives ship the component libraries as bitcode |
+| MSVC, DIA SDK | An entry of `LLVMDebugInfoPDB`'s link interface that names a missing `diaguids.lib` is pointed at the same architecture's library under `VSINSTALLDIR`. Without `VSINSTALLDIR`, or without the library there, configuring stops with a message that says what is missing |
 
 The comments in `CMakeLists.txt` give the reasons for the MSVC settings: the
 official Windows libraries are built by clang-cl and a cl-built tool crashes
 on the first standard library header. The stack size is the one `clang.exe`
 gets.
 
-The build used for these documents was Release, configured with
-`CMAKE_PREFIX_PATH=/opt/homebrew/opt/llvm`, LLVM 21.1.8 on macOS ARM64. It
-links dynamically to `libclang-cpp.dylib` and `libLLVM.dylib`.
+The builds used for these documents were Release:
+
+| Host | LLVM | Libraries | Executable |
+|---|---|---|---|
+| macOS ARM64 | 21.1.8 from Homebrew, `CMAKE_PREFIX_PATH=/opt/homebrew/opt/llvm` | `libclang-cpp.dylib` and `libLLVM.dylib`, dynamic | Needs that LLVM at run time |
+| macOS ARM64 | 22.1.8, official archive | Static component libraries | About 40 MB. Needs only the builtin headers from the archive at run time |
+| Linux ARM64 (Ubuntu 25.10) | 22.1.8, official archive | Static component libraries | 60 MB, 46 MB stripped. Needs `libz.so.1`, the C++ runtime and glibc |
+| Windows 11 ARM64 | 22.1.8, official package | Static component libraries, static runtime | 30 MB. Needs only system DLLs |
+
+All four build with no warning under `AUTOCXX_CLANG_WERROR=ON`.
+
+### macOS ARM64
+
+With Homebrew the LLVM prefix is `/opt/homebrew/opt/llvm`. It has the two
+shared libraries, so the extractor links them.
+
+The official release archive is unpacked and its folder given as the
+prefix:
+
+```sh
+mkdir -p ~/opt/llvm-22
+tar -xJf LLVM-22.1.8-macOS-ARM64.tar.xz -C ~/opt/llvm-22 --strip-components=1
+cmake -S clang/extractor -B <build dir> -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_PREFIX_PATH=$HOME/opt/llvm-22
+cmake --build <build dir> --parallel 4
+export AUTOCXX_CLANG_PATH=<build dir>/autocxx-clang
+```
+
+- The archive has no `libLLVM.dylib`, so the extractor links the static
+  component libraries. The tool is self-contained.
+- These libraries are LLVM bitcode. Xcode's linker cannot read them on its
+  own. When the compiler is Apple Clang, the build passes
+  `-lto_library <prefix>/lib/libLTO.dylib` to the linker. The link takes
+  about a minute and 2 GB of memory.
+- The linker prints `ignoring duplicate libraries` for several `clang`
+  component libraries. It is a linker note, not a compiler warning, so
+  `AUTOCXX_CLANG_WERROR=ON` still builds.
+- System headers come from the SDK, as for any Clang outside Xcode. See
+  [Running by hand](#running-by-hand).
+
+### Linux ARM64
+
+Measured on Ubuntu 25.10, aarch64, glibc 2.42, with GCC 15.2, CMake 3.31.6
+and Ninja 1.12.1. No source change was needed.
+
+```sh
+tar -xf LLVM-22.1.8-Linux-ARM64.tar.xz
+cmake -S clang/extractor -B <build dir> -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_PREFIX_PATH=<unpacked archive>
+cmake --build <build dir> --parallel 4
+export AUTOCXX_CLANG_PATH=<build dir>/autocxx-clang
+```
+
+- The LLVM 22 archive's static libraries are ordinary ELF objects. GNU ld
+  links them. No LTO linker is needed. The LLVM 21 archive for the same host
+  held LLVM bitcode instead.
+- The archive is 1.77 GB and unpacks to 11.8 GB. Unpack all of it, or at
+  least `include`, `lib/cmake`, `lib/clang`, `lib/*.a` and every program and
+  shared library the CMake package names (7.6 GB). CMake checks each file of
+  LLVM's exported targets. With only the libraries it stops with "The
+  imported target "llvm-tblgen" references the file … but this file does
+  not exist".
+- LLVM's CMake package looks for zlib, zstd and libxml2. With their
+  development packages (`zlib1g-dev`, `libzstd-dev`, `libxml2-dev`)
+  installed the build passes. A build without them was not tried.
+- The archive has `libclang-cpp.so` but no `libLLVM.so`, so the component
+  libraries are linked statically.
+- The build takes about 22 s on 4 jobs and 1.1 GiB of memory.
+- The program's highest symbol versions are `GLIBC_2.34` and
+  `GLIBCXX_3.4.30` (GCC 12 or newer). It needs the host's libstdc++.
+
+### Windows ARM64
+
+You need:
+
+- Visual Studio 2022 or newer (Build Tools are enough) with the ARM64 C++
+  tools. They bring CMake and Ninja.
+- clang-cl from the same LLVM release as the libraries. The official
+  libraries are built by clang-cl. A cl-built extractor crashes on the first
+  standard library header.
+- The LLVM development package
+  `clang+llvm-22.1.8-aarch64-pc-windows-msvc.tar.xz` from the LLVM release
+  page. The installer has no C++ libraries or CMake packages.
+
+In a developer command prompt for ARM64 (`vcvarsall.bat arm64`):
+
+```bat
+set LLVM=<unpacked package>
+cmake -S clang\extractor -B <build dir> -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+      -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl ^
+      -DCMAKE_PREFIX_PATH=%LLVM%
+cmake --build <build dir> --parallel 4
+set AUTOCXX_CLANG_PATH=<build dir>\autocxx-clang.exe
+```
+
+- Give clang-cl by a path without spaces, or by its 8.3 short name. A quoted
+  path with a space can be split by `cmd`.
+- The package names the DIA SDK at the path of the machine that built it.
+  The build uses the DIA SDK of your Visual Studio instead. This needs
+  `VSINSTALLDIR`, which the developer prompt sets.
+- The package's CMake files name every program in `bin`. Only the libraries,
+  the headers and `lib\clang\22` are used. The full package unpacks to
+  3.8 GB, the libraries and headers alone to 0.6 GB. To save the difference,
+  unpack only `include` and `lib` and create an empty file for each `bin`
+  program the CMake files name.
+- `Could NOT find LibXml2`, or a LibXml2 found elsewhere on `PATH`, does not
+  matter. The extractor does not link it.
+- The executable has a 10 MB stack reserve. It needs only `KERNEL32`,
+  `ntdll`, `ADVAPI32`, `VERSION`, `OLEAUT32`, `ole32` and `SHELL32`.
+
+### Builtin headers in captured arguments
+
+The extractor takes its own builtin headers from the resource directory. The
+captured arguments can name another Clang's headers ahead of them.
+
+The engine passes bindgen the `-isystem` directories of a `clang` program.
+It looks at `CLANG_PATH`, the directory of the loaded libclang,
+`llvm-config --bindir` and `PATH`, in that order. The official archives keep
+libclang in `lib` and `clang` in `bin`, so the second finds nothing. The
+extractor receives the same arguments. So both sides parse with the builtin
+headers of the first `clang` found. In the runs of
+[results.md](results.md) that was Xcode's Clang 17 on macOS and a
+distribution Clang 20 on Linux ARM64.
+
+For the integration fixtures this changes no fact: a Linux capture with
+`CLANG_PATH` set to the archive's `bin/clang` gave the same findings. Headers
+with intrinsics, such as `<arm_neon.h>`, fail with builtin headers of
+another Clang version. Set `CLANG_PATH` to the `clang` of the same LLVM.
 
 ## Running by hand
 

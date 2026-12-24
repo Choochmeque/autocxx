@@ -133,7 +133,8 @@ The engine gained one dependency change: `serde_json` is no longer optional in
 - A typed graph with three-way answers for yes-or-no facts. See
   [ir1.md](ir1.md).
 - An engine observer, an engine-only test mode and a comparer that ran over
-  every integration fixture once. See [comparison.md](comparison.md) and
+  every integration fixture on macOS ARM64 and Linux ARM64. See
+  [comparison.md](comparison.md) and
   [results.md](results.md).
 
 ## What it does not contain
@@ -142,8 +143,10 @@ The engine gained one dependency change: `serde_json` is no longer optional in
 - There is no record writer and no aligned byte-array storage for non-POD
   classes in this branch.
 - No CI job builds the extractor or runs the comparison.
-- The extractor was linked and run against LLVM 21.1.8 on macOS ARM64 only.
-  Linux ARM64, Windows ARM64 and LLVM 22 are unverified.
+- No x86_64 host is verified. The extractor was built and run against
+  LLVM 21.1.8 and 22.1.8 on macOS ARM64 and against LLVM 22.1.8 on Linux
+  ARM64 (Ubuntu 25.10) and Windows 11 ARM64. On Windows only a sample of the
+  fixtures went through the comparer.
 - There is no installation or download of the extractor. The crate finds it
   only through a path the caller passes or `AUTOCXX_CLANG_PATH`.
 - No token-level channel exists. Plain comments, unknown attributes as written

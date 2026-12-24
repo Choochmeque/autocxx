@@ -159,6 +159,19 @@ the process exited between the deadline and the kill, is not an error.
 On Windows the job object is a handle that is closed with the child. That
 kills whatever is left in it.
 
+On Windows 11 ARM64 the deadline kills the job and everything in it. Measured
+with the fake extractor and a 2 s deadline:
+
+| Test | What happened |
+|---|---|
+| `hang_is_killed` | The 60 s sleeper is gone at 2.2 s |
+| `grandchild_holding_pipes` | The grandchild that holds the pipes for 20 s is gone at 2.2 s |
+| `unread_large_request` | The sleeper that never reads 8 MB of input is gone at 2.4 s |
+
+No fake process and no temporary directory is left after the tests. A
+temporary directory cannot be deleted while a process still runs from it, so
+no grandchild survives.
+
 ## Decoding and validation
 
 `extract` decodes the output in this order. The first failing step decides
@@ -364,9 +377,13 @@ The 21 acceptance tests: `version_and_protocol`,
 `request_numbers_and_keys`, `inherited_members`, `template_defaults`,
 `special_member_slots` and `dump_snapshots`.
 
-Measured for these documents on macOS ARM64 with LLVM 21.1.8:
+Measured for these documents:
 
-| Run | Result |
-|---|---|
-| Without `AUTOCXX_CLANG_PATH` | process 38 passed. acceptance 21 ignored. comparer unit 22 passed. offline 1 passed. end-to-end 8 ignored |
-| With `AUTOCXX_CLANG_PATH` | process 38 passed. acceptance 21 passed. comparer unit 22 passed. offline 1 passed. end-to-end 8 passed |
+| Host and LLVM | Without `AUTOCXX_CLANG_PATH` | With `AUTOCXX_CLANG_PATH` |
+|---|---|---|
+| macOS ARM64, LLVM 21.1.8 | process 38 passed. acceptance 21 ignored. comparer unit 22 passed. offline 1 passed. end-to-end 8 ignored | process 38 passed. acceptance 21 passed. comparer unit 22 passed. offline 1 passed. end-to-end 8 passed |
+| macOS ARM64, LLVM 22.1.8 | Not run | The same |
+| Linux ARM64 (Ubuntu 25.10), LLVM 22.1.8 | Not run | The same |
+| Windows 11 ARM64, LLVM 22.1.8 | The same as on macOS | The same |
+
+The acceptance snapshots match on every host and with both LLVM versions.

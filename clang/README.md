@@ -65,7 +65,9 @@ cmake --build <build dir> --parallel 4
 export AUTOCXX_CLANG_PATH=<build dir>/autocxx-clang
 ```
 
-With Homebrew on macOS the LLVM prefix is `/opt/homebrew/opt/llvm`.
+With Homebrew on macOS the LLVM prefix is `/opt/homebrew/opt/llvm`. The
+official LLVM archives for macOS, Linux and Windows need a few extra steps:
+see [docs/extractor.md](docs/extractor.md#building).
 
 The crate finds the extractor through the path the caller gives or through
 `AUTOCXX_CLANG_PATH`. It searches nowhere else and downloads nothing.
@@ -134,24 +136,37 @@ Verdicts:
 ## Known problems
 
 - The extractor crashes on a function template whose return type is a deduced
-  `auto`. Two fixtures that select about 1,900 names hit this.
+  `auto`. Two fixtures that select about 1,900 names hit this on macOS.
 - On one fixture the extractor stops with a fatal error after completing
   standard-library specializations that have no definition. The client reports
   that answer as an invalid graph instead of as the fatal error.
+- Both extractor defects reproduce on LLVM 22, on macOS ARM64 and Linux
+  ARM64.
+- Clang 22 prints unnamed classes and lambdas by new names, such as
+  `(unnamed struct)` and `(lambda)`. The graph takes these names from Clang,
+  so it needs its own spelling for them to stay the same across LLVM
+  versions.
+- On Windows `tool.resource_dir` is reported with `/` for the build default
+  and with `\` for the directory found beside the executable.
 - A selected name that contains `<`, such as `std::operator<`, is taken for an
   instantiation request.
 - A header included by an absolute path outside the include directories is
   not captured.
 - The comparer does not yet translate names selected by `subclass!` and
   `concrete!`, specializations named by a typedef, nested classes of
-  specializations, anonymous enums and unions.
+  specializations, anonymous enums and unions. It does not pair `__va_list`
+  with `std::__va_list` on Linux ARM64.
 - The cross-compilation `--target` that bindgen adds on its own is not passed
   to the extractor.
-- The extractor has been linked and run against LLVM 21 on macOS only.
-  Against LLVM 22 the sources pass a syntax check.
+- The extractor is built and run against LLVM 21 and 22 on macOS ARM64 and
+  against LLVM 22 on Linux ARM64 (Ubuntu 25.10) and Windows 11 ARM64. The
+  full comparison ran on macOS and Linux. Windows ran a sample of six name
+  filters.
+- Not verified: x86_64 hosts, a Windows machine without Visual Studio, a
+  Linux program that does not need the host's libstdc++.
 - Not yet shown: that generated output is byte-identical with the observer on
   and off.
-- No CI job builds the extractor.
+- No CI job builds the extractor on any host.
 
 ## Documentation
 
