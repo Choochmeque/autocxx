@@ -604,6 +604,21 @@ const fn found_only_if_defaulted(explicit: Option<&ExplicitFound>) -> SpecialMem
     }
 }
 
+/// What a declared `T(const T&&)` is to a `const` member of the class.
+///
+/// `= default` defines it as deleted, its parameter not being the one C++
+/// would have declared ([dcl.fct.def.default]/2). Two declarations,
+/// `T(const T&&)` and `T(const volatile T&&)`, are not told apart here, so
+/// neither is taken to be callable.
+const fn const_move_found(found: ExplicitFound) -> SpecialMemberFound {
+    match found {
+        ExplicitFound::UserDefined(visibility) => SpecialMemberFound::Explicit(visibility),
+        ExplicitFound::Deleted | ExplicitFound::Defaulted(_) | ExplicitFound::Multiple => {
+            SpecialMemberFound::NotPresent
+        }
+    }
+}
+
 /// What to report when the implicit rules don't apply to this member at all,
 /// so only a user-written definition would give it to us.
 const fn found_if_user_defined(explicit: Option<&ExplicitFound>) -> SpecialMemberFound {
@@ -733,7 +748,6 @@ pub(super) fn find_constructors_present(
 ) -> HashMap<QualifiedName, ItemsFound> {
     let ExplicitItems {
         explicits,
-        const_move_constructors,
         const_volatile_copy_constructors,
         const_rvalue_constructors,
         defaults_taking_arguments,
@@ -844,6 +858,14 @@ pub(super) fn find_constructors_present(
                         && !defaults_taking_arguments.contains(&name.name),
                     implicit_copy,
                 })
+            };
+            // The declared `T(const T&&)` alone: the move constructor slot
+            // holds `T(T&&)` as well.
+            let const_move_constructor_here = || {
+                const_rvalue_constructors
+                    .get(&name.name)
+                    .and_then(|declared| declared.moves)
+                    .map(const_move_found)
             };
             // Whether the class's `T(const T&)` is certain to exist and be
             // callable: written out, public and taking `const T&`; or implicit
@@ -1359,9 +1381,7 @@ pub(super) fn find_constructors_present(
                     // Not understanding this class's fields says nothing
                     // about a constructor it declared, and the line above
                     // keeps the user-defined one.
-                    const_move_constructor: const_move_constructors
-                        .contains(&name.name)
-                        .then(|| is_explicit(ExplicitKind::MoveConstructor)),
+                    const_move_constructor: const_move_constructor_here(),
                     const_rvalue_construction: const_rvalue_construction_here(None),
                     move_constructible: is_move_constructible(
                         is_explicit(ExplicitKind::MoveConstructor),
@@ -1819,9 +1839,7 @@ pub(super) fn find_constructors_present(
                     const_copy_constructor,
                     non_const_copy_constructor,
                     move_constructor,
-                    const_move_constructor: const_move_constructors
-                        .contains(&name.name)
-                        .then_some(move_constructor),
+                    const_move_constructor: const_move_constructor_here(),
                     const_rvalue_construction: const_rvalue_construction_here(Some(
                         const_copy_constructor,
                     )),
@@ -2278,9 +2296,6 @@ pub(super) fn discard_deleted_defaulted_members(
 /// What [`find_explicit_items`] read out of the declarations bindgen gave us.
 struct ExplicitItems {
     explicits: HashMap<ExplicitType, ExplicitFound>,
-    /// The classes whose declared move constructor takes a `const T&&`. See
-    /// [`ItemsFound::const_move_constructor`].
-    const_move_constructors: HashSet<QualifiedName>,
     /// The classes whose declared copy constructor takes a `const volatile
     /// T&`. That is the only source a `volatile` member of the class can be
     /// *copied* from - it cannot be moved from, an lvalue reference to a
@@ -2329,7 +2344,6 @@ const fn explicit_found(
 
 fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
     let mut result = HashMap::new();
-    let mut const_move_constructors = HashSet::new();
     let mut const_volatile_copy_constructors = HashSet::new();
     let mut const_rvalue_constructors: HashMap<QualifiedName, ConstRvalueConstructors> =
         HashMap::new();
@@ -2480,7 +2494,6 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                     // takes a const source, which is what a `const` member of
                     // this type has to offer, so record that separately.
                     if source_is_const_rvalue_reference(&fun.inputs) {
-                        const_move_constructors.insert(impl_for.clone());
                         note_declared(
                             &mut const_rvalue_constructors
                                 .entry(impl_for.clone())
@@ -2507,7 +2520,6 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
     }
     ExplicitItems {
         explicits: result,
-        const_move_constructors,
         const_volatile_copy_constructors,
         const_rvalue_constructors,
         defaults_taking_arguments,
