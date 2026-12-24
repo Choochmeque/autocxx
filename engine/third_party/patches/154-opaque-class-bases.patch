@@ -1,0 +1,205 @@
+Subject: Report the base classes of an opaque class
+
+`denote_base_class` fired from the loop which writes the fields of the
+base classes, and an opaque class has none written, so its bases went
+unreported: `struct D : B {};` made opaque came out a class deriving
+from nothing. Opacity says how bindgen writes a type, not what the type
+derives from, and a consumer which emits C++ of its own still needs the
+bases: to call a base's member through the class, to convert to a base,
+to tell an abstract class from one it may construct.
+
+The bases of an opaque class are now reported as those of any other
+class which gives them no field: with no field name, and with no tokens
+for a specialization, which nothing writes. The report itself moves to
+`denote_base_class` in codegen, shared by both. The generated code is
+unchanged.
+
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index f65e717..53fc80e 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -32,8 +32,8 @@ use crate::ir::annotations::{
+     Annotations, FieldAccessorKind, FieldVisibilityKind,
+ };
+ use crate::ir::comp::{
+-    Bitfield, BitfieldUnit, CompInfo, CompKind, Field, FieldData, FieldMethods,
+-    Method, MethodKind,
++    Base, Bitfield, BitfieldUnit, CompInfo, CompKind, Field, FieldData,
++    FieldMethods, Method, MethodKind,
+ };
+ use crate::ir::context::{BindgenContext, ItemId, TypeId};
+ use crate::ir::derive::{
+@@ -2116,6 +2116,58 @@ pub(crate) struct FieldRepresentation {
+     pub(crate) blob: bool,
+ }
+ 
++/// Reports one base of the class `id` through
++/// [`ParseCallbacks::denote_base_class`](crate::callbacks::ParseCallbacks::denote_base_class):
++/// with the field storing it, where one is written, and the tokens that field
++/// writes for a specialization.
++fn denote_base_class(
++    ctx: &BindgenContext,
++    id: DiscoveredItemId,
++    base: &Base,
++    field_name: Option<&str>,
++    rendered: Option<&str>,
++) {
++    // `through_type_refs` so that the id names what the field would name,
++    // rather than a reference to it.
++    let resolved = base.ty.into_resolver().through_type_refs().resolve(ctx);
++    let base_id = DiscoveredItemId::new(resolved.id().as_usize());
++    let instantiation = base.instantiation.map(|kind| {
++        let template = resolved.as_type().and_then(|ty| match ty.kind() {
++            TypeKind::TemplateInstantiation(inst) => Some(DiscoveredItemId::new(
++                inst.named_template()
++                    .into_resolver()
++                    .through_type_refs()
++                    .resolve(ctx)
++                    .id()
++                    .as_usize(),
++            )),
++            _ => None,
++        });
++        BaseInstantiation {
++            rendered,
++            template,
++            kind,
++            spelling: base.spelling.as_deref(),
++        }
++    });
++    ctx.options().for_each_callback(|cb| {
++        cb.denote_base_class(
++            id,
++            BaseClassInfo {
++                base: base_id,
++                kind: if base.is_virtual() {
++                    BaseKind::Virtual
++                } else {
++                    BaseKind::Normal
++                },
++                visibility: base.visibility,
++                field_name,
++                instantiation,
++            },
++        );
++    });
++}
++
+ /// What codegen writes for a field which resolved to `item`, and how wide it
+ /// is.
+ ///
+@@ -4143,18 +4195,6 @@ impl CodeGenerator for CompInfo {
+                 let requires_storage = base.requires_storage(ctx) &&
+                     opaque_bases.is_none() &&
+                     !empty_bases;
+-                // Reported before the skip below, which is the only mention a
+-                // base with no storage would otherwise get anywhere.
+-                // `through_type_refs` so that the id names what the field
+-                // below would name, rather than a reference to it.
+-                let base_id = DiscoveredItemId::new(
+-                    base.ty
+-                        .into_resolver()
+-                        .through_type_refs()
+-                        .resolve(ctx)
+-                        .id()
+-                        .as_usize(),
+-                );
+                 // Worked out before the report below, which names a
+                 // specialization by the very tokens written for it.
+                 let field = requires_storage.then(|| {
+@@ -4179,66 +4219,22 @@ impl CodeGenerator for CompInfo {
+                     };
+                     (written, inner)
+                 });
+-                let instantiation = base.instantiation.map(|kind| {
+-                    // Writing a type is not free of side effects, so one is
+-                    // reported only where the field already writes it.
+-                    let rendered = match &field {
+-                        Some((
+-                            Some(FieldRepresentation { blob: true, .. }),
+-                            _,
+-                        )) |
+-                        None => None,
+-                        Some((_, inner)) => {
+-                            Some(inner.to_token_stream().to_string())
+-                        }
+-                    };
+-                    let template = base
+-                        .ty
+-                        .into_resolver()
+-                        .through_type_refs()
+-                        .resolve(ctx)
+-                        .as_type()
+-                        .and_then(|ty| match ty.kind() {
+-                            TypeKind::TemplateInstantiation(inst) => {
+-                                Some(DiscoveredItemId::new(
+-                                    inst.named_template()
+-                                        .into_resolver()
+-                                        .through_type_refs()
+-                                        .resolve(ctx)
+-                                        .id()
+-                                        .as_usize(),
+-                                ))
+-                            }
+-                            _ => None,
+-                        });
+-                    (rendered, template, kind)
+-                });
+-                ctx.options().for_each_callback(|cb| {
+-                    cb.denote_base_class(
+-                        id,
+-                        BaseClassInfo {
+-                            base: base_id,
+-                            kind: if base.is_virtual() {
+-                                BaseKind::Virtual
+-                            } else {
+-                                BaseKind::Normal
+-                            },
+-                            visibility: base.visibility,
+-                            field_name: requires_storage
+-                                .then_some(base.field_name.as_str()),
+-                            instantiation: instantiation.as_ref().map(
+-                                |(rendered, template, kind)| {
+-                                    BaseInstantiation {
+-                                        rendered: rendered.as_deref(),
+-                                        template: *template,
+-                                        kind: *kind,
+-                                        spelling: base.spelling.as_deref(),
+-                                    }
+-                                },
+-                            ),
+-                        },
+-                    );
+-                });
++                // Writing a type is not free of side effects, so one is reported
++                // only where the field already writes it.
++                let rendered = match &field {
++                    Some((Some(FieldRepresentation { blob: true, .. }), _)) |
++                    None => None,
++                    Some((_, inner)) => Some(inner.to_token_stream().to_string()),
++                };
++                // Reported before the skip below, which is the only mention a
++                // base with no storage would otherwise get anywhere.
++                denote_base_class(
++                    ctx,
++                    id,
++                    base,
++                    requires_storage.then_some(base.field_name.as_str()),
++                    rendered.as_deref(),
++                );
+ 
+                 let Some((written, inner)) = field else {
+                     continue;
+@@ -4295,6 +4291,12 @@ impl CodeGenerator for CompInfo {
+                     #access_spec __bindgen_padding_bases: #ty,
+                 });
+             }
++        } else {
++            // An opaque class gets no field for its bases, and derives from
++            // them all the same.
++            for base in self.base_members() {
++                denote_base_class(ctx, id, base, None, None);
++            }
+         }
+ 
+         let mut methods = vec![];
