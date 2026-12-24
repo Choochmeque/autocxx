@@ -39,7 +39,8 @@ use super::cpp_type::{
     GeneratedStyle, NamedType, Style, TemplateArg, Unestablished, Unnameable, UnnameableReason,
     OPERATORS,
 };
-use super::parse::CppRefQualifier;
+use super::parse::{marker_argument_type, CppRefQualifier};
+use crate::vendored_bindgen::callbacks::CppTypeFacts;
 
 /// Names a file to append each C++ type text clang printed to, where it
 /// reaches the engine, with its verdict: see [`observe`].
@@ -1393,6 +1394,50 @@ pub fn observe(text: &str) {
     }
 }
 
+/// Checks the structure bindgen reports for a specialization marker's
+/// argument, which `facts` builds, against `text`, the spelling the marker
+/// carries, where [`AUTOCXX_CLANG_TYPE_TEXTS`] names a file: one line, the
+/// caller's source location, the [`structure_verdict`] and the text, is
+/// appended to it. Nothing is built, read or written otherwise.
+///
+/// # Panics
+///
+/// Panics if the file cannot be opened or written, as [`observe`] does.
+#[track_caller]
+pub fn observe_marker_argument(text: &str, facts: &mut dyn FnMut() -> Option<CppTypeFacts>) {
+    if let Some(path) = std::env::var_os(AUTOCXX_CLANG_TYPE_TEXTS) {
+        let site = std::panic::Location::caller();
+        let ty = facts().map_or(Err("bindgen does not describe it"), |facts| {
+            marker_argument_type(&facts)
+        });
+        record(
+            Path::new(&path),
+            AUTOCXX_CLANG_TYPE_TEXTS,
+            &site.to_string(),
+            &structure_verdict(text, ty),
+            text,
+        );
+    }
+}
+
+/// `structure ok` where `ty` written in [`Style::MARKER`] is `text`,
+/// `structure differs` with what it writes otherwise, or `structure
+/// undescribed` and why there is no `ty`.
+#[must_use]
+pub fn structure_verdict(text: &str, ty: Result<CppType, &'static str>) -> String {
+    match ty {
+        Ok(ty) => {
+            let rendered = ty.render(Style::MARKER);
+            if rendered == text {
+                "structure ok".to_string()
+            } else {
+                format!("structure differs {rendered}")
+            }
+        }
+        Err(reason) => format!("structure undescribed {reason}"),
+    }
+}
+
 fn append(path: &Path, site: &str, text: &str) {
     record(path, AUTOCXX_CLANG_TYPE_TEXTS, site, &verdict(text), text);
 }
@@ -1418,8 +1463,8 @@ pub fn record(path: &Path, variable: &str, site: &str, verdict: &str, text: &str
 #[cfg(test)]
 mod tests {
     use super::{
-        append, verdict, verdict_as_written, written_noexcept_literal, AsWritten, CppType,
-        GeneratedStyle, Printer, Style, MAX_DEPTH, STYLES, TOO_DEEP, VECTOR,
+        append, structure_verdict, verdict, verdict_as_written, written_noexcept_literal,
+        AsWritten, CppType, GeneratedStyle, Printer, Style, MAX_DEPTH, STYLES, TOO_DEEP, VECTOR,
     };
     use crate::conversion::analysis::cv_type::Cv;
     use crate::conversion::cpp_name::{ClangSpelling, CppName, NamePosition, ScopeKind};
@@ -2221,5 +2266,30 @@ mod tests {
             .is_err(),
             "the rest of the type need not be read"
         );
+    }
+
+    #[test]
+    fn a_structure_is_checked_against_the_marker_s_text() {
+        let ty = CppType::builtin(Builtin::Int).pointer();
+        assert_eq!(structure_verdict("int*", Ok(ty.clone())), "structure ok");
+        assert_eq!(structure_verdict("int *", Ok(ty)), "structure differs int*");
+        assert_eq!(
+            structure_verdict("struct A", Err("why")),
+            "structure undescribed why"
+        );
+    }
+
+    /// The structure is built only for the record.
+    #[test]
+    fn a_structure_is_built_only_where_it_is_recorded() {
+        if std::env::var_os(super::AUTOCXX_CLANG_TYPE_TEXTS).is_some() {
+            return;
+        }
+        let mut asked = 0;
+        super::observe_marker_argument("int", &mut || {
+            asked += 1;
+            None
+        });
+        assert_eq!(asked, 0);
     }
 }

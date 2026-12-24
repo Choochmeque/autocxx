@@ -59,7 +59,13 @@
 //! writes that specialization spelled directly, so both spellings are one
 //! type; any other keeps the mark for the type converter to refuse.
 
+use crate::conversion::analysis::cv_type::Cv;
+use crate::conversion::cpp_name::ANONYMOUS_NAMESPACE;
+use crate::conversion::cpp_type::{Builtin, CppType, NamedType, TemplateArg};
 use crate::conversion::{CppName, ScopeKind};
+use crate::vendored_bindgen::callbacks::{
+    ClassKey, CppBuiltin, CppNamedType, CppScopeKind, CppTag, CppTypeFacts, CppTypeKind,
+};
 use std::cell::RefCell;
 
 use super::identity::{identity_of_marker, WrittenIdentities};
@@ -1091,6 +1097,105 @@ pub fn cpp_name_parts(argument: &Type) -> Option<(&Type, String)> {
             Some((ty, spelling))
         }
         _ => None,
+    }
+}
+
+/// The type bindgen reports the structure of for a specialization marker's
+/// argument, `facts`: see `ParseCallbacks::denote_specialization_argument`.
+/// An inline namespace, named or not, is left out, as the marker's spelling
+/// leaves it out: C++ finds what one declares through the namespace enclosing
+/// it.
+///
+/// # Errors
+///
+/// The reason, where a class or enum whose plain name is hidden was declared
+/// with no class-key or `enum` libclang reports.
+pub fn marker_argument_type(facts: &CppTypeFacts) -> Result<CppType, &'static str> {
+    let cv = Cv {
+        is_const: facts.is_const,
+        is_volatile: facts.is_volatile,
+        ..Cv::default()
+    };
+    let ty = match &facts.kind {
+        CppTypeKind::Builtin(builtin) => CppType::builtin(marker_builtin(*builtin)),
+        CppTypeKind::Pointer(pointee) => marker_argument_type(pointee)?.pointer(),
+        CppTypeKind::Named(named) => CppType::named(marker_named_type(named)?),
+    };
+    Ok(ty.qualified(cv))
+}
+
+fn marker_named_type(named: &CppNamedType) -> Result<NamedType, &'static str> {
+    let class_key = if named.is_hidden {
+        Some(match named.tag {
+            Some(CppTag::Class(ClassKey::Struct)) => "struct",
+            Some(CppTag::Class(ClassKey::Class)) => "class",
+            Some(CppTag::Class(ClassKey::Union)) => "union",
+            Some(CppTag::Enum) => "enum",
+            None => return Err("a hidden name declared with no class-key"),
+        })
+    } else {
+        None
+    };
+    let args = named
+        .template_arguments
+        .as_deref()
+        .map(|args| {
+            args.iter()
+                .map(|arg| marker_argument_type(arg).map(TemplateArg::Type))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    Ok(NamedType {
+        member_of: None,
+        name: marker_name(named),
+        args,
+        class_key,
+    })
+}
+
+/// The name of `named` in the scopes it is declared in.
+fn marker_name(named: &CppNamedType) -> CppName {
+    let scopes = named
+        .scopes
+        .iter()
+        .filter(|scope| !scope.is_inline)
+        .map(|scope| match scope.kind {
+            CppScopeKind::Namespace => (ScopeKind::Namespace, scope.name.as_str()),
+            CppScopeKind::AnonymousNamespace => {
+                (ScopeKind::AnonymousNamespace, ANONYMOUS_NAMESPACE)
+            }
+            CppScopeKind::Class(_) => (ScopeKind::Class, scope.name.as_str()),
+        });
+    CppName::in_scopes_of(scopes, &named.name)
+}
+
+const fn marker_builtin(builtin: CppBuiltin) -> Builtin {
+    match builtin {
+        CppBuiltin::Void => Builtin::Void,
+        CppBuiltin::Bool => Builtin::Bool,
+        CppBuiltin::Char => Builtin::Char,
+        CppBuiltin::SignedChar => Builtin::SignedChar,
+        CppBuiltin::UnsignedChar => Builtin::UnsignedChar,
+        CppBuiltin::WChar => Builtin::WChar,
+        CppBuiltin::Char16 => Builtin::Char16,
+        CppBuiltin::Char32 => Builtin::Char32,
+        CppBuiltin::Short => Builtin::Short,
+        CppBuiltin::UnsignedShort => Builtin::UnsignedShort,
+        CppBuiltin::Int => Builtin::Int,
+        CppBuiltin::UnsignedInt => Builtin::UnsignedInt,
+        CppBuiltin::Long => Builtin::Long,
+        CppBuiltin::UnsignedLong => Builtin::UnsignedLong,
+        CppBuiltin::LongLong => Builtin::LongLong,
+        CppBuiltin::UnsignedLongLong => Builtin::UnsignedLongLong,
+        CppBuiltin::Int128 => Builtin::Int128,
+        CppBuiltin::UnsignedInt128 => Builtin::UnsignedInt128,
+        CppBuiltin::Float => Builtin::Float,
+        CppBuiltin::Double => Builtin::Double,
+        CppBuiltin::LongDouble => Builtin::LongDouble,
+        CppBuiltin::Float16 => Builtin::Float16,
+        CppBuiltin::Float128 => Builtin::Float128,
+        CppBuiltin::Half => Builtin::Half,
+        CppBuiltin::BFloat16 => Builtin::BFloat16,
     }
 }
 
@@ -2292,6 +2397,150 @@ mod tests {
             .unwrap();
             let text = analysed(taker(&parse_quote! { *const #map }));
             assert!(!text.contains("root :: std :: map <"), "{text}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod marker_argument_type_tests {
+    use super::marker_argument_type;
+    use crate::conversion::cpp_type::Style;
+    use crate::vendored_bindgen::callbacks::{
+        ClassKey, CppBuiltin, CppNamedType, CppScope, CppScopeKind, CppTag, CppTypeFacts,
+        CppTypeKind,
+    };
+
+    fn level(kind: CppTypeKind) -> CppTypeFacts {
+        CppTypeFacts {
+            is_const: false,
+            is_volatile: false,
+            kind,
+        }
+    }
+
+    fn constant(mut ty: CppTypeFacts) -> CppTypeFacts {
+        ty.is_const = true;
+        ty
+    }
+
+    fn builtin(builtin: CppBuiltin) -> CppTypeFacts {
+        level(CppTypeKind::Builtin(builtin))
+    }
+
+    fn pointer(pointee: CppTypeFacts) -> CppTypeFacts {
+        level(CppTypeKind::Pointer(Box::new(pointee)))
+    }
+
+    fn scope(kind: CppScopeKind, name: &str) -> CppScope {
+        CppScope {
+            kind,
+            name: name.to_string(),
+            is_inline: false,
+        }
+    }
+
+    fn inline(mut scope: CppScope) -> CppScope {
+        scope.is_inline = true;
+        scope
+    }
+
+    fn named(scopes: Vec<CppScope>, name: &str, args: Option<Vec<CppTypeFacts>>) -> CppNamedType {
+        CppNamedType {
+            scopes,
+            name: name.to_string(),
+            tag: Some(CppTag::Class(ClassKey::Struct)),
+            is_hidden: false,
+            template_arguments: args,
+        }
+    }
+
+    fn of(named: CppNamedType) -> CppTypeFacts {
+        level(CppTypeKind::Named(named))
+    }
+
+    fn marker(ty: &CppTypeFacts) -> String {
+        marker_argument_type(ty)
+            .expect("the facts describe a type")
+            .render(Style::MARKER)
+    }
+
+    #[test]
+    fn writes_the_marker_s_spelling() {
+        let ns = || scope(CppScopeKind::Namespace, "ns");
+        let std = || scope(CppScopeKind::Namespace, "std");
+        let a = of(named(
+            vec![ns(), scope(CppScopeKind::Class(ClassKey::Class), "Outer")],
+            "A",
+            None,
+        ));
+        let pair = of(named(
+            vec![std(), inline(scope(CppScopeKind::Namespace, "__1"))],
+            "pair",
+            Some(vec![
+                constant(builtin(CppBuiltin::Int)),
+                constant(pointer(constant(a.clone()))),
+            ]),
+        ));
+        for (ty, expected) in [
+            (builtin(CppBuiltin::UnsignedLongLong), "unsigned long long"),
+            (constant(pointer(builtin(CppBuiltin::Char))), "char* const"),
+            (pointer(constant(a.clone())), "const ns::Outer::A*"),
+            (pair, "std::pair<const int, const ns::Outer::A* const>"),
+            (
+                of(named(
+                    vec![
+                        scope(CppScopeKind::Namespace, "n"),
+                        scope(CppScopeKind::AnonymousNamespace, ""),
+                    ],
+                    "S",
+                    None,
+                )),
+                "n::(anonymous namespace)::S",
+            ),
+            (
+                of(named(
+                    vec![
+                        scope(CppScopeKind::Namespace, "n"),
+                        inline(scope(CppScopeKind::AnonymousNamespace, "")),
+                    ],
+                    "T",
+                    None,
+                )),
+                "n::T",
+            ),
+            (of(named(vec![], "Global", Some(vec![]))), "Global<>"),
+        ] {
+            assert_eq!(marker(&ty), expected, "{ty:?}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_name_takes_its_class_key() {
+        let mut hidden = named(vec![scope(CppScopeKind::Namespace, "ns")], "A", None);
+        hidden.is_hidden = true;
+        assert_eq!(marker(&of(hidden.clone())), "struct ns::A");
+        hidden.tag = Some(CppTag::Enum);
+        assert_eq!(marker(&constant(of(hidden.clone()))), "const enum ns::A");
+        hidden.tag = None;
+        assert_eq!(
+            marker_argument_type(&of(hidden)),
+            Err("a hidden name declared with no class-key")
+        );
+    }
+
+    /// Forms the marker does not spell yet are described all the same.
+    #[test]
+    fn describes_more_than_the_marker_spells() {
+        let mut cv = builtin(CppBuiltin::UnsignedInt128);
+        cv.is_const = true;
+        cv.is_volatile = true;
+        for (ty, expected) in [
+            (cv, "const volatile unsigned __int128"),
+            (pointer(pointer(builtin(CppBuiltin::Char16))), "char16_t**"),
+            (builtin(CppBuiltin::LongDouble), "long double"),
+            (builtin(CppBuiltin::WChar), "wchar_t"),
+        ] {
+            assert_eq!(marker(&ty), expected, "{ty:?}");
         }
     }
 }
