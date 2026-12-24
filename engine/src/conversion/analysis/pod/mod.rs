@@ -104,6 +104,9 @@ pub struct PodAnalysis {
     /// explains things to the user; a base with no field (an empty one, or a
     /// virtual one) is not here.
     pub(crate) instantiation_bases: Vec<String>,
+    /// The bases of `bases` bindgen reported, in its order, which `bases`
+    /// does not keep.
+    pub(crate) reported_bases: Vec<QualifiedName>,
     /// What bindgen reported of the bases [`Self::has_unnamed_base`] stands
     /// for.
     pub(crate) unnamed_bases: UnnamedBases,
@@ -384,6 +387,7 @@ fn analyze_struct(
         .unwrap_or_default();
     let FoundBases {
         bases,
+        reported_bases,
         has_unnamed_base,
         instantiation_bases,
     } = get_bases(
@@ -459,6 +463,7 @@ fn analyze_struct(
             public_bases,
             has_unnamed_base,
             instantiation_bases,
+            reported_bases,
             unnamed_bases,
             instantiation_base_uses: InstantiationBaseUses::default(),
             virtual_bases,
@@ -697,6 +702,7 @@ fn get_bases(
         );
     }
     let reported = parse_callback_results.get_bases(name);
+    let mut reported_bases = Vec::new();
     for base in reported.iter().flat_map(|bases| bases.named.iter()) {
         // A base which is somehow this class itself would make the class its
         // own ancestor, and `fields_and_bases_first` treats that as a
@@ -707,10 +713,12 @@ fn get_bases(
         if base.name == *name {
             continue;
         }
+        reported_bases.push(base.name.clone());
         bases.insert(base.name.clone(), base.clone());
     }
     FoundBases {
         bases,
+        reported_bases,
         has_unnamed_base: has_unnamed_base || reported.is_some_and(|bases| bases.any_unnamed),
         instantiation_bases,
     }
@@ -738,6 +746,7 @@ fn is_base_field_name(name: &str) -> bool {
 /// What [`get_bases`] found.
 struct FoundBases {
     bases: HashMap<QualifiedName, BaseClass>,
+    reported_bases: Vec<QualifiedName>,
     has_unnamed_base: bool,
     instantiation_bases: Vec<String>,
 }

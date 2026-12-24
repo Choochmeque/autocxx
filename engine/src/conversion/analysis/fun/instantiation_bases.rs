@@ -40,9 +40,9 @@ use crate::{
         analysis::pod::{
             InstantiationBaseMembers, InstantiationBaseUse, InstantiationBaseUses, PodAnalysis,
         },
-        api::{Api, ApiName, FuncToConvert, TypeKind},
+        api::{Api, ApiName, FuncToConvert},
         apivec::ApiVec,
-        class_graph::{ClassGraph, InstantiationEdge, PathStep},
+        class_graph::{ClassGraph, Held, InstantiationEdge, PathStep},
         convert_error::InstantiationMemberWithheld,
         generated_names,
         name_index::{LocalNames, Scope},
@@ -80,17 +80,10 @@ enum Member {
     WithholdConversion(MemberNote),
 }
 
-/// A base C++ shares between every path reaching it: a virtual one.
-#[derive(PartialEq, Eq, Hash)]
-enum SharedBase {
-    Class(QualifiedName),
-    Instantiation(QualifiedName),
-}
-
 /// The instantiation subobjects one class holds, over every path whatever its
 /// access, as C++ counts them to convert the class to one.
 #[derive(Default)]
-struct Subobjects {
+struct InstantiationSubobjects {
     /// Of each `instantiable!` concrete type.
     counts: HashMap<QualifiedName, usize>,
     /// The template each of those instantiates and the spelling of the
@@ -112,7 +105,7 @@ struct Subobjects {
     class_names: HashSet<String>,
 }
 
-impl Subobjects {
+impl InstantiationSubobjects {
     /// Whether the class certainly holds one `concrete` subobject.
     fn is_unique(&self, concrete: &QualifiedName) -> bool {
         let (template, spelling) = self
@@ -480,58 +473,28 @@ impl FnAnalyzer<'_> {
         class: &QualifiedName,
         apis: &ApiVec<FnPrePhase1>,
         instantiables: &[Instantiable<'_>],
-    ) -> Subobjects {
-        let mut subobjects = Subobjects::default();
-        self.count_subobjects(
-            class,
-            apis,
-            instantiables,
-            &mut subobjects,
-            &mut HashSet::new(),
-            &mut vec![class.clone()],
-        );
-        subobjects
-    }
-
-    fn count_subobjects(
-        &self,
-        class: &QualifiedName,
-        apis: &ApiVec<FnPrePhase1>,
-        instantiables: &[Instantiable<'_>],
-        subobjects: &mut Subobjects,
-        shared: &mut HashSet<SharedBase>,
-        path: &mut Vec<QualifiedName>,
-    ) {
-        let Some(reported) = self.parse_callback_results.get_bases(class) else {
-            return;
-        };
-        subobjects.unseen |= reported.any_unnamed_other;
-        for base in &reported.named {
-            if path.contains(&base.name)
-                || (base.is_virtual && !shared.insert(SharedBase::Class(base.name.clone())))
-            {
-                continue;
-            }
-            // Bases are known only for a class bindgen generated: a typedef
-            // may name an instantiation, an opaque class hides its bases.
-            if !is_generated_class(apis, &base.name) {
-                subobjects.unseen = true;
-                continue;
-            }
-            subobjects
-                .class_names
-                .extend(declared_names(apis, &base.name));
-            path.push(base.name.clone());
-            self.count_subobjects(&base.name, apis, instantiables, subobjects, shared, path);
-            path.pop();
-        }
-        for base in &reported.instantiations {
+    ) -> InstantiationSubobjects {
+        let mut subobjects = InstantiationSubobjects::default();
+        // Each concrete type inherited virtually, one subobject however many
+        // paths reach it.
+        let mut shared = HashSet::new();
+        self.class_graph.base_subobjects(class, |held| {
+            let edge = match held {
+                Held::Unseen => {
+                    subobjects.unseen = true;
+                    return;
+                }
+                Held::Class(base) => {
+                    subobjects.class_names.extend(declared_names(apis, base));
+                    return;
+                }
+                Held::Instantiation(edge) => edge,
+            };
+            let base = edge.base();
             let named = self.instantiable_named_by(base, instantiables);
             if let Some(instantiable) = named {
-                if base.is_virtual
-                    && !shared.insert(SharedBase::Instantiation(instantiable.name.clone()))
-                {
-                    continue;
+                if base.is_virtual && !shared.insert(instantiable.name) {
+                    return;
                 }
                 *subobjects
                     .counts
@@ -546,7 +509,7 @@ impl FnAnalyzer<'_> {
                     .unnamed_templates
                     .push((base.template.clone(), base.spelling.clone()));
             }
-            if !self.holds_no_bases(base) {
+            if !edge.holds_no_bases() {
                 subobjects
                     .opaque
                     .push(named.map(|instantiable| instantiable.name.clone()));
@@ -567,17 +530,8 @@ impl FnAnalyzer<'_> {
                         .collect()
                 });
             subobjects.names.entry(key).or_default().extend(declared);
-        }
-    }
-
-    /// Whether an instantiation is known to have no bases of its own: one
-    /// instantiated from a class template which bindgen reported none for.
-    fn holds_no_bases(&self, base: &InstantiationBase) -> bool {
-        matches!(base.kind, InstantiationKind::Implicit)
-            && base
-                .template
-                .as_ref()
-                .is_some_and(|template| self.parse_callback_results.get_bases(template).is_none())
+        });
+        subobjects
     }
 
     /// The `instantiable!` concrete type `base` is, if it is one.
@@ -1261,15 +1215,6 @@ fn bound_instantiation_members(
             _ => None,
         })
         .collect()
-}
-
-/// Whether `class` is a class bindgen generated, so one whose bases it
-/// reported.
-fn is_generated_class(apis: &ApiVec<FnPrePhase1>, class: &QualifiedName) -> bool {
-    apis.iter().any(|api| {
-        matches!(api, Api::Struct { name, analysis, .. }
-            if name.name == *class && !matches!(analysis.kind, TypeKind::Opaque))
-    })
 }
 
 /// Every member name `class` declares in C++, which hides an inherited one.
