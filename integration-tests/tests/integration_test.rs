@@ -98085,7 +98085,7 @@ fn test_concrete_directive_naming_its_text() {
         },
         None,
         Some(make_checks(vec![Box::new(CppLineCount(
-            &["typedef Outer< uint32_t >::Inner InnerInt;"],
+            &["typedef Outer<uint32_t>::Inner InnerInt;"],
             1,
         ))])),
         None,

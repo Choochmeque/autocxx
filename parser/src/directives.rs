@@ -492,7 +492,7 @@ impl Directive for IterableDirective {
     ) -> ParseResult<()> {
         let val: syn::LitStr = args.parse()?;
         let request = DirectiveSpelling::parse(&val)?;
-        check_iterable_request(request.cpp())
+        check_iterable_request(request.written())
             .map_err(|message| syn::Error::new(val.span(), message))?;
         config.iterables.0.push(request);
         Ok(())
@@ -520,10 +520,12 @@ impl Directive for IterableDirective {
 
 /// A character which ends a declaration, opens a comment or a string, or
 /// starts a preprocessor line: no type pasted into the header bindgen parses
-/// may hold one.
+/// may hold one. Whitespace is spacing, whichever.
 fn char_outside_a_type(text: &str) -> Option<char> {
-    text.chars()
-        .find(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '#' | '"' | '\'' | '\\' | '/'))
+    text.chars().find(|c| {
+        c.is_control() && !c.is_whitespace()
+            || matches!(c, ';' | '{' | '}' | '#' | '"' | '\'' | '\\' | '/')
+    })
 }
 
 /// The request is pasted into the header bindgen parses as a type.
@@ -1121,13 +1123,16 @@ impl Directive for OverrideInheritedDirective {
             ));
         }
         let superclass = DirectiveSpelling::parse(&superclass)?;
+        let method = DirectiveSpelling::parse(&method)?;
         if !config
             .override_inherited
             .0
             .iter()
-            .any(|(held, method)| held.cpp() == superclass.cpp() && *method == method_name)
+            .any(|(held, held_method)| {
+                held.cpp() == superclass.cpp() && held_method.cpp() == method.cpp()
+            })
         {
-            config.override_inherited.0.push((superclass, method_name));
+            config.override_inherited.0.push((superclass, method));
         }
         Ok(())
     }
@@ -1141,7 +1146,7 @@ impl Directive for OverrideInheritedDirective {
             config
                 .override_inherited_requests()
                 .map(|(superclass, method)| {
-                    let superclass = superclass.written();
+                    let (superclass, method) = (superclass.written(), method.written());
                     quote! { #superclass, #method }
                 }),
         )

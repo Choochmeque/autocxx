@@ -1624,7 +1624,7 @@ fn confirm_subclass_directives_obeyed(
         if !superclasses.contains(&nested_cpp_names.name_for_spelling(superclass.cpp())) {
             return Err(ConvertErrorFromCpp::OverrideInheritedNoSubclass {
                 superclass: superclass.written().to_string(),
-                method: method.to_string(),
+                method: method.written().to_string(),
             });
         }
     }

@@ -125,8 +125,7 @@ impl<'a> ExceptionRequest<'a> {
     /// Returns the refusal message when `request` names nothing `exception!`
     /// can register.
     pub fn new(request: &'a DirectiveSpelling) -> Result<Self, String> {
-        let spelling = normalize(request.cpp());
-        let spelling = spelling.as_str();
+        let spelling = request.cpp();
         let refuse = |what: &str| {
             Err(format!(
                 "exception!(\"{}\") {what}. {ACCEPTED}",
@@ -158,18 +157,6 @@ impl<'a> ExceptionRequest<'a> {
             Ok(Self::Named(request))
         }
     }
-}
-
-/// `request` with each run of whitespace made one space and none beside a
-/// `*`, `&`, `[`, `]` or `::`.
-fn normalize(request: &str) -> String {
-    let mut spelling = request.split_whitespace().collect::<Vec<_>>().join(" ");
-    for token in ["*", "&", "[", "]", "::"] {
-        spelling = spelling
-            .replace(&format!(" {token}"), token)
-            .replace(&format!("{token} "), token);
-    }
-    spelling
 }
 
 #[cfg(test)]

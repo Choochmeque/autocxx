@@ -15,6 +15,7 @@ mod code_checkers;
 mod cpprefs_test;
 mod declarations_test;
 mod default_arguments_test;
+mod directive_spacing_test;
 mod hidden_class_names_test;
 mod implicit_move_test;
 mod inherited_members_test;

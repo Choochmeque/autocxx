@@ -27,6 +27,22 @@ so `generate!("::ns::Widget")` and `generate!("ns::Widget")` are one request, an
 inside template arguments: `concrete!("ns::Box<::ns::Widget>", WidgetBox)`. `::` alone names the
 global namespace, which no directive takes; `generate_all!()` generates everything in it.
 
+Spacing in a name does not matter either. `concrete!("ns::Box<A,W>", AwBox)`,
+`concrete!("ns::Box<A, W>", AwBox)` and `concrete!("ns::Box< A , W >", AwBox)` name one type.
+`generate!("ns :: Widget")` is `generate!("ns::Widget")`. This holds in every directive which takes
+a C++ name. Two spellings which differ only in spacing are one request. Where C++ itself needs
+the space it still counts: `unsigned long` is not `unsignedlong`, `operator< <int>` is not
+`operator<<int>` and spaces inside a string or character literal are part of the literal. Two `>`
+which close template arguments are the same written `>>` or `> >`, within parentheses too:
+`std::function<void(std::vector<std::vector<int>>)>` is
+`std::function<void(std::vector<std::vector<int> >)>`. Within parentheses a `<` right after a name
+opens template arguments and a `>>` closes two of them only where two are open, so in
+`A<(a < b >> c)>` it is the shift operator, as C++ reads it when `a` is not a template. A `generate!`, `generate_pod!`, `generate_ns!`, `pod!` or `opaque!`
+string holding `.`, `*`, `|`, `?`, `+`, `^`, `$`, `\`, a parenthesis, a bracket or a brace is
+handed to bindgen as the regular expression you wrote; two of them which differ in spacing are two
+requests. Messages about a directive quote it as you
+wrote it.
+
 Various other directives are possible inside this macro, most notably:
 
 * You can ask to generate all the items in a namespace using

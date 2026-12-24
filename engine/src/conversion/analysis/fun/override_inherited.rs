@@ -9,7 +9,7 @@
 //! What became of each `override_inherited!` directive naming a class some
 //! `subclass!` directive names.
 
-use autocxx_parser::IncludeCppConfig;
+use autocxx_parser::{same_cpp_name, IncludeCppConfig};
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
@@ -168,7 +168,10 @@ impl InheritedLookup {
 struct Request {
     /// The superclass as the directive spells it.
     written: String,
+    /// The method as the directive spells it.
     method: String,
+    /// The method as autocxx compares it with the names C++ declares.
+    method_key: String,
     /// The items made for the overrides of the method's declarations, which
     /// a later pass may still discard.
     granted: Vec<QualifiedName>,
@@ -238,7 +241,8 @@ impl Requests {
             if superclasses.contains(&superclass) {
                 by_superclass.entry(superclass).or_default().push(Request {
                     written: spelling.written().to_string(),
-                    method: method.to_string(),
+                    method: method.written().to_string(),
+                    method_key: method.canonical().to_string(),
                     granted: Vec::new(),
                     refused: None,
                     left_to_cpp: None,
@@ -252,14 +256,16 @@ impl Requests {
         self.by_superclass
             .get_mut(superclass)?
             .iter_mut()
-            .find(|request| request.method == method)
+            .find(|request| same_cpp_name(&request.method_key, method))
     }
 
     #[must_use]
     pub fn is_requested(&self, superclass: &QualifiedName, method: &str) -> bool {
-        self.by_superclass
-            .get(superclass)
-            .is_some_and(|requests| requests.iter().any(|request| request.method == method))
+        self.by_superclass.get(superclass).is_some_and(|requests| {
+            requests
+                .iter()
+                .any(|request| same_cpp_name(&request.method_key, method))
+        })
     }
 
     /// Record the items made for an override of one declaration of the
@@ -323,7 +329,7 @@ impl Requests {
                         });
                         return None;
                     }
-                    (None, false, None) => match unanswered(&superclass, &request.method) {
+                    (None, false, None) => match unanswered(&superclass, &request.method_key) {
                         Unanswered::Nothing => {
                             ConvertErrorFromCpp::OverrideInheritedNotFound(superclass.to_cpp_name())
                         }

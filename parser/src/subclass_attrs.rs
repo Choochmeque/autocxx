@@ -93,6 +93,16 @@ mod tests {
     }
 
     #[test]
+    fn superclass_may_be_spaced() {
+        let attrs =
+            parse(quote::quote! { superclass(" ns :: Listener ") }).expect("attributes refused");
+        assert_eq!(
+            attrs.superclass.as_ref().map(|s| (s.written(), s.cpp())),
+            Some((" ns :: Listener ", "ns::Listener"))
+        );
+    }
+
+    #[test]
     fn sync_is_off_unless_named() {
         let attrs = parse(quote::quote! { superclass("Listener") }).expect("attributes refused");
         assert!(!attrs.sync);

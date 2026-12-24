@@ -31,8 +31,9 @@ pub use config::{
     RustFun, SpelledMap, Subclass, ThrowsDesignation, UnmatchedDirective, UnsafePolicy,
 };
 pub use cpp_names::{
-    cpp_tokens, without_global_qualifiers, CppToken, DirectiveSpelling, GlobalQualifierError,
-    Literals, SpellingKind,
+    canonical_spacing, cpp_preprocessing_tokens, cpp_tokens, same_cpp_name,
+    without_global_qualifiers, CppToken, DirectiveSpelling, GlobalQualifierError, Literals,
+    SpellingKind,
 };
 pub use derives::DeriveMap;
 pub use directives::{
