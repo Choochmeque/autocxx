@@ -10,7 +10,7 @@
 //! class, read once and asked through one set of queries.
 
 use indexmap::map::IndexMap as HashMap;
-use std::collections::HashSet;
+use std::{collections::HashSet, convert::Infallible, ops::ControlFlow};
 
 use crate::{
     parse_callbacks::{BaseClasses, InstantiationBase, ParseCallbackResults},
@@ -145,6 +145,15 @@ pub enum MemberLookup {
 /// else the most derived class, then the bases inherited non-virtually down
 /// to it.
 type Subobject = Vec<QualifiedName>;
+
+/// Where a walk of [`ClassGraph::walk_paths`] is on a class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathStep {
+    /// Reached it, before any of its bases.
+    Enter,
+    /// Done with it, after all of its bases.
+    Leave,
+}
 
 /// One direct base of a class.
 #[derive(Clone, Debug)]
@@ -590,17 +599,85 @@ impl ClassGraph {
         I: IntoIterator<Item = &'a QualifiedName>,
     {
         let mut found = Vec::new();
-        let mut pending = vec![class];
+        let walked = Self::walk_up_with(
+            class,
+            |class| *class,
+            |class| bases_of(class),
+            |class| {
+                found.push(class);
+                ControlFlow::<Infallible>::Continue(())
+            },
+        );
+        if let Some(never) = walked {
+            match never {}
+        }
+        found
+    }
+
+    /// `start`, then every step `bases_of` leads to from it, each once by its
+    /// `class`, depth first, until `visit` breaks with an answer:
+    /// [`Self::walk_up`] with what the first path to reach each class knows
+    /// of it.
+    pub fn walk_up_with<'a, S, I, T>(
+        start: S,
+        class: impl Fn(&S) -> &'a QualifiedName,
+        mut bases_of: impl FnMut(&S) -> I,
+        mut visit: impl FnMut(S) -> ControlFlow<T>,
+    ) -> Option<T>
+    where
+        I: IntoIterator<Item = S>,
+    {
+        let mut pending = vec![start];
         // C++ forbids an inheritance cycle, but this graph is what bindgen
         // reported rather than the compiler's own.
         let mut seen = HashSet::new();
         while let Some(next) = pending.pop() {
-            if seen.insert(next) {
-                found.push(next);
-                pending.extend(bases_of(next));
+            if seen.insert(class(&next)) {
+                pending.extend(bases_of(&next));
+                if let ControlFlow::Break(answer) = visit(next) {
+                    return Some(answer);
+                }
             }
         }
-        found
+        None
+    }
+
+    /// Every path up from `class` along the bases `bases_of` gives, depth
+    /// first and in their order, each handed to `visit` as it is entered and
+    /// as it is left: the class with the classes the path passes after
+    /// `class`, itself last. A base whose class `base_class` names is not
+    /// followed where it would come back to a class on the path, and then
+    /// only where `admit` takes it, asked in the order the walk reaches it.
+    /// The walk keeps no more than the path it is on.
+    pub fn walk_paths<'a, B, I>(
+        class: &'a QualifiedName,
+        mut bases_of: impl FnMut(&'a QualifiedName) -> I,
+        base_class: impl Fn(&B) -> &'a QualifiedName,
+        mut admit: impl FnMut(&B) -> bool,
+        mut visit: impl FnMut(PathStep, &'a QualifiedName, &[&'a QualifiedName]),
+    ) where
+        I: IntoIterator<Item = B>,
+    {
+        let mut path: Vec<&QualifiedName> = Vec::new();
+        visit(PathStep::Enter, class, &path);
+        let mut frames = vec![(class, bases_of(class).into_iter())];
+        while let Some((current, bases)) = frames.last_mut() {
+            let current = *current;
+            let next = bases.find(|base| {
+                let next = base_class(base);
+                next != class && !path.contains(&next) && admit(base)
+            });
+            if let Some(base) = next {
+                let next = base_class(&base);
+                path.push(next);
+                visit(PathStep::Enter, next, &path);
+                frames.push((next, bases_of(next).into_iter()));
+            } else {
+                visit(PathStep::Leave, current, &path);
+                frames.pop();
+                path.pop();
+            }
+        }
     }
 
     /// Whether `class` inherits some direct base virtually.
@@ -713,8 +790,11 @@ impl ClassNode {
 mod tests {
     use super::{
         BaseEdge, BaseNaming, ClassGraph, ClassNode, Inheritance, InstantiationEdge, MemberLookup,
-        Reach, Subobjects, UnnamedBases,
+        PathStep, Reach, Subobjects, UnnamedBases,
     };
+    use indexmap::map::IndexMap as HashMap;
+    use std::ops::ControlFlow;
+
     use crate::{
         parse_callbacks::{BaseClass, BaseClasses, InstantiationBase, SpecializationSpelling},
         types::QualifiedName,
@@ -1354,5 +1434,192 @@ mod tests {
         let report = instantiation_report(Vec::new(), false);
         let g = graph_with_instantiations(UnnamedBases::from_report(Some(&report), |_| None));
         assert!(!g.has_other_unnamed_base(&qn("D")));
+    }
+
+    /// The bases `edges` gives `class`, in order.
+    fn edges_of<'a>(
+        edges: &'a [(QualifiedName, QualifiedName)],
+        class: &QualifiedName,
+    ) -> Vec<&'a QualifiedName> {
+        edges
+            .iter()
+            .filter(|(derived, _)| derived == class)
+            .map(|(_, base)| base)
+            .collect()
+    }
+
+    #[test]
+    fn walk_up_with_keeps_what_the_first_path_knows() {
+        // D: private L, public R; L and R: public A.
+        let edges = [
+            (qn("D"), qn("L")),
+            (qn("D"), qn("R")),
+            (qn("L"), qn("A")),
+            (qn("R"), qn("A")),
+        ];
+        let start = qn("D");
+        let mut found = Vec::new();
+        let answer = ClassGraph::walk_up_with(
+            (&start, true),
+            |(class, _)| *class,
+            |(class, public)| {
+                edges_of(&edges, class)
+                    .into_iter()
+                    .map(|base| (base, *public && !(**class == qn("D") && *base == qn("L"))))
+                    .collect::<Vec<_>>()
+            },
+            |(class, public)| {
+                found.push((class.to_cpp_name(), public));
+                ControlFlow::<()>::Continue(())
+            },
+        );
+        assert_eq!(answer, None);
+        // Depth first, last base first: A is first reached through R.
+        assert_eq!(
+            found,
+            [
+                ("D".to_string(), true),
+                ("R".to_string(), true),
+                ("A".to_string(), true),
+                ("L".to_string(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn walk_up_with_stops_at_the_first_answer() {
+        let edges = [(qn("D"), qn("L")), (qn("D"), qn("R")), (qn("R"), qn("A"))];
+        let start = qn("D");
+        let mut visited = Vec::new();
+        let answer = ClassGraph::walk_up_with(
+            &start,
+            |class| *class,
+            |class| edges_of(&edges, class),
+            |class| {
+                visited.push(class.to_cpp_name());
+                if *class == qn("R") {
+                    ControlFlow::Break("found")
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        );
+        assert_eq!(answer, Some("found"));
+        assert_eq!(visited, ["D", "R"]);
+    }
+
+    /// Each step [`ClassGraph::walk_paths`] takes over `edges` from `start`,
+    /// `+` entering and `-` leaving, with the path.
+    fn path_steps(edges: &[(QualifiedName, QualifiedName)], start: &str) -> Vec<String> {
+        let start = qn(start);
+        let mut steps = Vec::new();
+        ClassGraph::walk_paths(
+            &start,
+            |class| edges_of(edges, class),
+            |base| *base,
+            |_| true,
+            |step, class, path| {
+                let sign = if step == PathStep::Enter { '+' } else { '-' };
+                let path = names(path.iter().copied()).join(",");
+                steps.push(format!("{sign}{}[{path}]", class.to_cpp_name()));
+            },
+        );
+        steps
+    }
+
+    #[test]
+    fn walk_paths_lists_each_path_and_ends_on_a_cycle() {
+        let edges = [
+            (qn("D"), qn("L")),
+            (qn("D"), qn("R")),
+            (qn("L"), qn("A")),
+            (qn("R"), qn("A")),
+            (qn("A"), qn("D")),
+            (qn("A"), qn("R")),
+        ];
+        assert_eq!(
+            path_steps(&edges, "D"),
+            [
+                "+D[]",
+                "+L[L]",
+                "+A[L,A]",
+                "+R[L,A,R]",
+                "-R[L,A,R]",
+                "-A[L,A]",
+                "-L[L]",
+                "+R[R]",
+                "+A[R,A]",
+                "-A[R,A]",
+                "-R[R]",
+                "-D[]",
+            ]
+        );
+    }
+
+    #[test]
+    fn walk_paths_asks_admit_only_of_a_base_off_the_path() {
+        // A: B; B: A, C. The edge back to A is refused before `admit` sees it.
+        let edges = [(qn("A"), qn("B")), (qn("B"), qn("A")), (qn("B"), qn("C"))];
+        let start = qn("A");
+        let mut asked = Vec::new();
+        ClassGraph::walk_paths(
+            &start,
+            |class| edges_of(&edges, class),
+            |base| *base,
+            |base| {
+                asked.push(base.to_cpp_name());
+                true
+            },
+            |_, _, _| {},
+        );
+        assert_eq!(asked, ["B", "C"]);
+    }
+
+    #[test]
+    fn walk_paths_keeps_only_the_path_it_is_on() {
+        // A diamond of 18 levels: every class of a level derives from both
+        // of the level below, so there are 2^20 - 1 paths up from D.
+        const LEVELS: usize = 18;
+        let mut edges = Vec::new();
+        for level in 1..=LEVELS {
+            for derived in ["A", "B"] {
+                for base in ["A", "B"] {
+                    edges.push((
+                        qn(&format!("{derived}{level}")),
+                        qn(&format!("{base}{}", level - 1)),
+                    ));
+                }
+            }
+        }
+        edges.push((qn("D"), qn(&format!("A{LEVELS}"))));
+        edges.push((qn("D"), qn(&format!("B{LEVELS}"))));
+        let bases: HashMap<QualifiedName, Vec<&QualifiedName>> =
+            edges
+                .iter()
+                .fold(HashMap::new(), |mut bases, (derived, base)| {
+                    bases.entry(derived.clone()).or_default().push(base);
+                    bases
+                });
+        let start = qn("D");
+        let (mut entered, mut left, mut longest) = (0usize, 0usize, 0usize);
+        // The walk hands each path over borrowed and returns nothing, so all
+        // it holds at once is the path and an iterator per class on it.
+        ClassGraph::walk_paths(
+            &start,
+            |class| bases.get(class).into_iter().flatten().copied(),
+            |base| *base,
+            |_| true,
+            |step, _, path| {
+                longest = longest.max(path.len());
+                if step == PathStep::Enter {
+                    entered += 1;
+                } else {
+                    left += 1;
+                }
+            },
+        );
+        assert_eq!(entered, (1 << (LEVELS + 2)) - 1);
+        assert_eq!(left, entered);
+        assert_eq!(longest, LEVELS + 1);
     }
 }

@@ -24,6 +24,7 @@ use crate::conversion::cpp_name::ClangSpelling;
 use crate::conversion::refusal::MemberNote;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
+use std::ops::ControlFlow;
 use syn::Type;
 
 use super::{
@@ -41,7 +42,7 @@ use crate::{
         },
         api::{Api, ApiName, FuncToConvert, TypeKind},
         apivec::ApiVec,
-        class_graph::InstantiationEdge,
+        class_graph::{ClassGraph, InstantiationEdge, PathStep},
         convert_error::InstantiationMemberWithheld,
         generated_names,
         name_index::{LocalNames, Scope},
@@ -433,10 +434,30 @@ impl FnAnalyzer<'_> {
         derived: &QualifiedName,
         uses: &'u HashMap<QualifiedName, InstantiationBaseUses>,
     ) -> Vec<(&'u InstantiationBaseUse, Vec<QualifiedName>)> {
+        let callbacks = self.parse_callback_results;
         let mut found: Vec<(&InstantiationBaseUse, Vec<QualifiedName>)> = Vec::new();
-        let mut stack = vec![(derived.clone(), Vec::new())];
-        while let Some((class, path)) = stack.pop() {
-            if let Some(class_uses) = uses.get(&class) {
+        // bindgen's reports, which also know the classes autocxx dropped,
+        // last base first.
+        ClassGraph::walk_paths(
+            derived,
+            |class| {
+                let mut bases: Vec<&QualifiedName> = callbacks
+                    .get_bases(class)
+                    .into_iter()
+                    .flat_map(|reported| &reported.named)
+                    .filter(|base| base.is_public && !base.is_virtual)
+                    .map(|base| &base.name)
+                    .collect();
+                bases.reverse();
+                bases
+            },
+            |base| *base,
+            |_| true,
+            |step, class, path| {
+                let Some(class_uses) = uses.get(class).filter(|_| step == PathStep::Enter) else {
+                    return;
+                };
+                let path: Vec<QualifiedName> = path.iter().copied().cloned().collect();
                 found.extend(
                     class_uses
                         .uses
@@ -444,23 +465,8 @@ impl FnAnalyzer<'_> {
                         .filter(|base| base.members == InstantiationBaseMembers::Bound)
                         .map(|base| (base, path.clone())),
                 );
-            }
-            let Some(reported) = self.parse_callback_results.get_bases(&class) else {
-                continue;
-            };
-            for base in reported
-                .named
-                .iter()
-                .filter(|base| base.is_public && !base.is_virtual)
-            {
-                if base.name == *derived || path.contains(&base.name) {
-                    continue;
-                }
-                let mut next = path.clone();
-                next.push(base.name.clone());
-                stack.push((base.name.clone(), next));
-            }
-        }
+            },
+        );
         let mut seen = HashSet::new();
         found.retain(|(base, _)| seen.insert(&base.concrete));
         found
@@ -924,60 +930,71 @@ impl FnAnalyzer<'_> {
         let Some(specialization) = specialization else {
             return UNKNOWN.to_string();
         };
+        let callbacks = self.parse_callback_results;
         // Through the named bases, whatever their access, as C++ lets a
-        // using-declaration name an indirect base.
-        // Each class with whether the path to it is public and whether it
-        // crosses a virtual base.
-        let mut pending = vec![(class.clone(), true, false)];
-        let mut seen = HashSet::new();
-        while let Some((next, public, through_virtual)) = pending.pop() {
-            if !seen.insert(next.clone()) {
-                continue;
-            }
-            let Some(bases) = self.parse_callback_results.get_bases(&next) else {
-                continue;
+        // using-declaration name an indirect base: each class with whether
+        // the path to it is public and whether it crosses a virtual base.
+        // bindgen's reports, which also know the classes autocxx dropped.
+        let named = ClassGraph::walk_up_with(
+            (class, true, false),
+            |(next, _, _)| *next,
+            |(next, public, through_virtual)| {
+                callbacks
+                    .get_bases(next)
+                    .into_iter()
+                    .flat_map(|bases| &bases.named)
+                    .map(|base| {
+                        (
+                            &base.name,
+                            *public && base.is_public,
+                            *through_virtual || base.is_virtual,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            },
+            |(next, public, through_virtual)| {
+                callbacks
+                    .get_bases(next)
+                    .and_then(|bases| {
+                        bases
+                            .instantiations
+                            .iter()
+                            .find(|base| base.spelling.as_ref() == Some(specialization))
+                    })
+                    .map_or(ControlFlow::Continue(()), |base| {
+                        ControlFlow::Break((base, public, through_virtual))
+                    })
+            },
+        );
+        if let Some((base, public, through_virtual)) = named {
+            return match self.instantiable_named_by(base, instantiables) {
+                None => "autocxx binds the members of an instantiation on a class deriving \
+                         from it only where an `instantiable!` directive names the \
+                         instantiation"
+                    .to_string(),
+                Some(_) if !(public && base.is_public) => "it is not a public base of this \
+                    class, and autocxx calls the members of an instantiation on a class \
+                    deriving from it only through public bases"
+                    .to_string(),
+                Some(_) if through_virtual || base.is_virtual => "this class reaches it \
+                    through a virtual base, and autocxx binds the members of no \
+                    instantiation it reaches only through one"
+                    .to_string(),
+                Some(instantiable) => members_of(base, instantiable).refusal().map_or_else(
+                    || {
+                        "it names no public member function the class template declares, \
+                         and autocxx binds only those of an instantiation on a class \
+                         deriving from it"
+                            .to_string()
+                    },
+                    |refusal| {
+                        format!(
+                            "autocxx binds none of the instantiation's members on this \
+                             class: {refusal}"
+                        )
+                    },
+                ),
             };
-            if let Some(base) = bases
-                .instantiations
-                .iter()
-                .find(|base| base.spelling.as_ref() == Some(specialization))
-            {
-                return match self.instantiable_named_by(base, instantiables) {
-                    None => "autocxx binds the members of an instantiation on a class deriving \
-                             from it only where an `instantiable!` directive names the \
-                             instantiation"
-                        .to_string(),
-                    Some(_) if !(public && base.is_public) => "it is not a public base of this \
-                        class, and autocxx calls the members of an instantiation on a class \
-                        deriving from it only through public bases"
-                        .to_string(),
-                    Some(_) if through_virtual || base.is_virtual => "this class reaches it \
-                        through a virtual base, and autocxx binds the members of no \
-                        instantiation it reaches only through one"
-                        .to_string(),
-                    Some(instantiable) => members_of(base, instantiable).refusal().map_or_else(
-                        || {
-                            "it names no public member function the class template declares, \
-                             and autocxx binds only those of an instantiation on a class \
-                             deriving from it"
-                                .to_string()
-                        },
-                        |refusal| {
-                            format!(
-                                "autocxx binds none of the instantiation's members on this \
-                                 class: {refusal}"
-                            )
-                        },
-                    ),
-                };
-            }
-            pending.extend(bases.named.iter().map(|base| {
-                (
-                    base.name.clone(),
-                    public && base.is_public,
-                    through_virtual || base.is_virtual,
-                )
-            }));
         }
         if through_typedef(class) {
             return "this class writes that base through a typedef, and autocxx binds the \
