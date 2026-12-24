@@ -362,10 +362,7 @@ mod make_include_tests {
         assert!(bindings
             .insert(block().config_hash(), quote! { mod ffi {} })
             .is_ok());
-        write(
-            &archive,
-            &serde_json::to_string(&bindings).expect("an archive serializes"),
-        );
+        write(&archive, &bindings.to_json());
         // The first listed path which opens is the archive.
         let listed = std::env::join_paths([dir.path().join("absent.json"), archive])
             .expect("the paths can be listed");
