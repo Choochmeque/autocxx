@@ -24,7 +24,7 @@ use crate::{
         api::{AnalysisPhase, Api, ApiName, NestedCppNames, NullPhase, StructDetails, TypeKind},
         apivec::ApiVec,
         check_for_fatal_attrs,
-        class_graph::UnnamedBases,
+        class_graph::{ClassGraph, UnboundAncestry, UnnamedBases},
         convert_error::{ConvertErrorWithContext, ErrorContext},
         error_reporter::convert_apis,
         type_helpers::{
@@ -121,6 +121,10 @@ pub struct PodAnalysis {
     /// What bindgen reported of the bases [`Self::has_unnamed_base`] stands
     /// for.
     pub(crate) unnamed_bases: UnnamedBases,
+    /// The classes above this one which autocxx does not bind, such as one a
+    /// `block!` directive names, as bindgen reported them: they keep the
+    /// class's ancestry whole in the class graph.
+    pub(crate) unbound_ancestry: UnboundAncestry,
     /// What `instantiable!` directives naming the class template
     /// instantiations among its bases do for this class. Empty until the
     /// function analysis. Empty after it for a class no such directive
@@ -284,9 +288,22 @@ pub fn analyze_pod_apis(
     let byvalue_checker = ByValueChecker::new_from_apis(&apis, config, parse_callback_results)?;
     // A base class may be a nested type which the user allowlisted by the name
     // C++ gives it; see google/autocxx#1422.
-    let allowlisted_bases = AllowlistedBases {
+    let typedef_targets = typedef_targets(&apis);
+    // A typedef of a class autocxx does not bind is no API any more.
+    let mut reported_targets = parse_callback_results.alias_targets().clone();
+    reported_targets.extend(typedef_targets.clone());
+    let base_context = BaseContext {
         nested_cpp_names: NestedCppNames::new(config, apis.iter().map(Api::name_info)),
-        typedef_targets: typedef_targets(&apis),
+        reported: parse_callback_results
+            .class_graph()
+            .resolved(&reported_targets),
+        typedef_targets,
+        bound: apis
+            .iter()
+            .filter(|api| matches!(api, Api::Struct { .. }))
+            .map(Api::name)
+            .cloned()
+            .collect(),
     };
     let mut extra_apis = ApiVec::new();
     names.forget_items();
@@ -305,7 +322,7 @@ pub fn analyze_pod_apis(
                 &mut extra_apis,
                 name,
                 details,
-                &allowlisted_bases,
+                &base_context,
                 parse_callback_results,
             )
         },
@@ -328,7 +345,7 @@ pub fn analyze_pod_apis(
                 &mut more_extra_apis,
                 name,
                 details,
-                &allowlisted_bases,
+                &base_context,
                 parse_callback_results,
             )
         },
@@ -385,13 +402,17 @@ fn analyze_enum(
     Ok(Box::new(std::iter::once(Api::Enum { name, item })))
 }
 
-/// Which bases a class gets an upcast to: those the allowlist names.
-struct AllowlistedBases<'a> {
+/// What the analysis of each class's bases needs to know of the others.
+struct BaseContext<'a> {
     nested_cpp_names: NestedCppNames<'a>,
     typedef_targets: HashMap<QualifiedName, QualifiedName>,
+    /// The classes autocxx binds.
+    bound: HashSet<QualifiedName>,
+    /// Every class bindgen reported, its bases resolved through the typedefs.
+    reported: ClassGraph,
 }
 
-impl AllowlistedBases<'_> {
+impl BaseContext<'_> {
     /// Whether the allowlist names `base`. The upcast is to the class a
     /// typedef base names, which the allowlist may name either way.
     fn admits(&self, base: &QualifiedName) -> bool {
@@ -408,7 +429,7 @@ fn analyze_struct(
     extra_apis: &mut ApiVec<NullPhase>,
     name: ApiName,
     details: Box<StructDetails>,
-    allowlisted_bases: &AllowlistedBases<'_>,
+    base_context: &BaseContext<'_>,
     parse_callback_results: &ParseCallbackResults,
 ) -> Result<Box<dyn Iterator<Item = Api<PodPhase>>>, ConvertErrorWithContext> {
     let id = name.name.get_final_ident();
@@ -475,7 +496,7 @@ fn analyze_struct(
         .collect();
     let castable_bases = public_bases
         .iter()
-        .filter(|base| allowlisted_bases.admits(base))
+        .filter(|base| base_context.admits(base))
         .cloned()
         .collect();
     let virtual_bases = bases
@@ -485,6 +506,9 @@ fn analyze_struct(
         .collect();
     let num_generics = details.item.generics.params.len();
     let unnamed_bases = UnnamedBases::reported(&name.name, parse_callback_results);
+    let unbound_ancestry = base_context
+        .reported
+        .unbound_ancestry(&name.name, |class| base_context.bound.contains(class));
     Ok(Box::new(std::iter::once(Api::Struct {
         name,
         details,
@@ -496,6 +520,7 @@ fn analyze_struct(
             instantiation_bases,
             reported_bases,
             unnamed_bases,
+            unbound_ancestry,
             instantiation_base_uses: InstantiationBaseUses::default(),
             virtual_bases,
             castable_bases,

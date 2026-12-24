@@ -1029,14 +1029,24 @@ fn find_carried_attributes(
 
 /// The classes in `apis` with a member C++ may overlap with others, and those
 /// holding one of them by value or as a base: bindgen's struct for each is
-/// laid out as if nothing overlapped.
+/// laid out as if nothing overlapped. A class autocxx does not bind, such as
+/// one a `block!` directive names, passes it on as a base.
 fn classes_overlapping_members(
     apis: &ApiVec<FnPhase>,
     parse_callback_results: &ParseCallbackResults,
 ) -> HashSet<QualifiedName> {
-    let mut overlapping: HashSet<QualifiedName> = apis
+    let graph = ClassGraph::of(apis);
+    let field_deps: HashMap<&QualifiedName, &HashSet<QualifiedName>> = apis
         .iter()
-        .map(Api::name)
+        .filter_map(|api| match api {
+            Api::Struct { name, analysis, .. } => {
+                Some((&name.name, &analysis.pod.field_definition_deps))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut overlapping: HashSet<QualifiedName> = graph
+        .classes()
         .filter(|name| {
             parse_callback_results
                 .data_member_attributes(name)
@@ -1044,24 +1054,19 @@ fn classes_overlapping_members(
         })
         .cloned()
         .collect();
-    let graph = ClassGraph::of(apis);
     loop {
-        let holders: Vec<QualifiedName> = apis
-            .iter()
-            .filter_map(|api| match api {
-                Api::Struct { name, analysis, .. }
-                    if !overlapping.contains(&name.name)
-                        && analysis
-                            .pod
-                            .field_definition_deps
-                            .iter()
-                            .chain(graph.bases(&name.name))
-                            .any(|held| overlapping.contains(held)) =>
-                {
-                    Some(name.name.clone())
-                }
-                _ => None,
+        let holders: Vec<QualifiedName> = graph
+            .classes()
+            .filter(|name| {
+                !overlapping.contains(*name)
+                    && field_deps
+                        .get(name)
+                        .into_iter()
+                        .flat_map(|deps| deps.iter())
+                        .chain(graph.bases(name))
+                        .any(|held| overlapping.contains(held))
             })
+            .cloned()
             .collect();
         if holders.is_empty() {
             return overlapping;
