@@ -10,6 +10,7 @@ use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 
 use crate::attributes::{AttributeFacts, MacroReplacements};
 use crate::conversion::calling_convention::CallingConvention;
+use crate::conversion::class_graph::ClassGraph;
 use crate::conversion::using_index::{
     ClassMembers, DeclaredDataMember, EnumeratorImport, FoundThroughUsing, NamespaceScopeUsing,
     UsingDeclaration, UsingIndex,
@@ -749,8 +750,9 @@ pub struct BaseClasses {
     /// It is a base all the same, and a class with one is a class whose
     /// ancestry autocxx does not have.
     pub(crate) any_unnamed: bool,
-    /// Whether any base, named or not, is inherited virtually.
-    pub(crate) any_virtual: bool,
+    /// Whether any base whose identifier did not resolve is inherited
+    /// virtually.
+    pub(crate) any_unnamed_virtual: bool,
     /// The unnamed bases bindgen said are class template specializations.
     pub(crate) instantiations: Vec<InstantiationBase>,
     /// Whether any unnamed base is not among `instantiations`.
@@ -1295,7 +1297,7 @@ impl UnindexedParseCallbackResults {
             }
         }
 
-        let bases = self
+        let bases: HashMap<QualifiedName, BaseClasses> = self
             .bases
             .iter()
             .filter_map(|(derived, reported)| {
@@ -1304,7 +1306,6 @@ impl UnindexedParseCallbackResults {
                     ..BaseClasses::default()
                 };
                 for base in reported {
-                    bases.any_virtual |= base.is_virtual;
                     if let Some(name) = self.qualified_name(base.base) {
                         bases.named.push(BaseClass {
                             name,
@@ -1313,6 +1314,7 @@ impl UnindexedParseCallbackResults {
                         });
                     } else {
                         bases.any_unnamed = true;
+                        bases.any_unnamed_virtual |= base.is_virtual;
                         if let Some(instantiation) = &base.instantiation {
                             bases.instantiations.push(InstantiationBase {
                                 rendered: instantiation.rendered.clone(),
@@ -1332,6 +1334,8 @@ impl UnindexedParseCallbackResults {
                 Some((self.qualified_name(*derived)?, bases))
             })
             .collect();
+
+        let class_graph = ClassGraph::from_reports(bases.iter(), |template| bases.get(template));
 
         let class_members = self.class_members();
         let usings = UsingIndex::new(
@@ -1518,6 +1522,7 @@ impl UnindexedParseCallbackResults {
             internal_types,
             namespace_variables,
             constant_cpp_names,
+            class_graph,
             bases,
             usings,
             template_member_functions,
@@ -1866,6 +1871,8 @@ pub struct ParseCallbackResults {
     /// order it emitted them, each its own entry.
     constant_cpp_names: HashMap<NameAndParent, Filed<String>>,
     bases: HashMap<QualifiedName, BaseClasses>,
+    /// `bases` as a graph, built once here for every reader of it.
+    class_graph: ClassGraph,
     /// Every `using` bindgen reported.
     usings: UsingIndex,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -2692,13 +2699,10 @@ impl ParseCallbackResults {
         self.misaligned_members.contains(name)
     }
 
-    /// The types which inherit at least one base virtually, so are laid out
-    /// differently from the fields bindgen shows for them.
-    pub(crate) fn types_inheriting_virtually(&self) -> impl Iterator<Item = &QualifiedName> {
-        self.bases
-            .iter()
-            .filter(|(_, bases)| bases.any_virtual)
-            .map(|(name, _)| name)
+    /// The bases bindgen reported for every class, as a graph, for readers
+    /// that run before the POD analysis.
+    pub(crate) const fn class_graph(&self) -> &ClassGraph {
+        &self.class_graph
     }
 
     /// Every `using` bindgen reported.
@@ -2820,13 +2824,6 @@ impl ParseCallbackResults {
     /// The macros the translation unit defines.
     pub(crate) const fn macros(&self) -> &MacroReplacements {
         &self.results.macros
-    }
-    /// The types bindgen reported any base class for at all.
-    pub(crate) fn types_with_bases(&self) -> impl Iterator<Item = &QualifiedName> {
-        self.bases
-            .iter()
-            .filter(|(_, bases)| !bases.named.is_empty() || bases.any_unnamed)
-            .map(|(name, _)| name)
     }
 }
 

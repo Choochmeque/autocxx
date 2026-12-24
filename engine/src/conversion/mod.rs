@@ -13,7 +13,7 @@ mod apivec;
 mod array_witness;
 pub(crate) mod calling_convention;
 pub mod clang_type_text;
-mod class_graph;
+pub(crate) mod class_graph;
 mod codegen_cpp;
 mod codegen_rs;
 pub mod concrete_probe;

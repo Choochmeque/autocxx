@@ -229,6 +229,10 @@ pub struct UnnamedBases {
     instantiations: Vec<InstantiationEdge>,
     /// Whether any other is among them.
     any_other: bool,
+    /// How many there are, instantiations included.
+    count: usize,
+    /// Whether C++ inherits any of them virtually.
+    any_virtual: bool,
 }
 
 impl UnnamedBases {
@@ -263,6 +267,8 @@ impl UnnamedBases {
         Self {
             instantiations,
             any_other: reported.any_unnamed_other,
+            count: reported.count.saturating_sub(reported.named.len()),
+            any_virtual: reported.any_unnamed_virtual,
         }
     }
 }
@@ -310,6 +316,75 @@ impl ClassGraph {
             })
             .collect();
         Self { classes }
+    }
+
+    /// The graph of the classes in `reported`, the bases bindgen reported for
+    /// each, `bases_of` giving those of each template: what readers that run
+    /// before the POD analysis ask.
+    ///
+    /// Each base is as bindgen reported it: in its order, a duplicate or one
+    /// naming the class itself kept, none resolved through typedefs and none
+    /// castable, as nothing here knows the allowlist. No class is marked
+    /// opaque either, as nothing here knows what bindgen generated; bindgen
+    /// reports the bases of an opaque class as of any other, so they are
+    /// here and read through.
+    pub(crate) fn from_reports<'r>(
+        reported: impl Iterator<Item = (&'r QualifiedName, &'r BaseClasses)>,
+        bases_of: impl Fn(&QualifiedName) -> Option<&'r BaseClasses>,
+    ) -> Self {
+        let classes = reported
+            .map(|(class, report)| {
+                let bases = report
+                    .named
+                    .iter()
+                    .map(|base| BaseEdge {
+                        reported: base.name.clone(),
+                        resolved: base.name.clone(),
+                        is_virtual: base.is_virtual,
+                        is_public: base.is_public,
+                        castable: false,
+                    })
+                    .collect::<Vec<_>>();
+                let node = ClassNode {
+                    reported_order: (0..bases.len()).collect(),
+                    bases,
+                    has_unnamed_base: report.any_unnamed,
+                    unnamed: UnnamedBases::from_report(Some(report), &bases_of),
+                    opaque: false,
+                };
+                (class.clone(), node)
+            })
+            .collect();
+        Self { classes }
+    }
+
+    /// Every class in the graph.
+    pub fn classes(&self) -> impl Iterator<Item = &QualifiedName> {
+        self.classes.keys()
+    }
+
+    /// Whether `class` has any direct base, named or not.
+    #[must_use]
+    pub fn has_bases(&self, class: &QualifiedName) -> bool {
+        self.classes
+            .get(class)
+            .is_some_and(|node| !node.bases.is_empty() || node.has_unnamed_base)
+    }
+
+    /// Whether C++ inherits any direct base of `class` virtually, named or not.
+    #[must_use]
+    pub fn inherits_virtually(&self, class: &QualifiedName) -> bool {
+        self.classes.get(class).is_some_and(|node| {
+            node.unnamed.any_virtual || node.bases.iter().any(BaseEdge::is_virtual)
+        })
+    }
+
+    /// How many direct bases `class` has, named or not.
+    #[must_use]
+    pub fn direct_base_count(&self, class: &QualifiedName) -> usize {
+        self.classes
+            .get(class)
+            .map_or(0, |node| node.bases.len() + node.unnamed.count)
     }
 
     /// The direct bases of `class`, whatever the access. None for a class
@@ -1727,6 +1802,7 @@ mod tests {
             unnamed: UnnamedBases {
                 instantiations,
                 any_other: false,
+                ..UnnamedBases::default()
             },
             opaque,
         }
@@ -1893,5 +1969,152 @@ mod tests {
             found,
             ["L", "Some(\"S\")", "R", "Some(\"S\")", "Some(\"T\")"]
         );
+    }
+
+    /// A base bindgen reported under `name`.
+    fn reported_base(name: &str, is_virtual: bool, is_public: bool) -> BaseClass {
+        BaseClass {
+            name: qn(name),
+            is_virtual,
+            is_public,
+        }
+    }
+
+    /// The graph [`ClassGraph::from_reports`] builds from `reports`.
+    fn graph_from_reports(reports: &[(QualifiedName, BaseClasses)]) -> ClassGraph {
+        ClassGraph::from_reports(
+            reports.iter().map(|(class, report)| (class, report)),
+            |template| {
+                reports
+                    .iter()
+                    .find(|(class, _)| class == template)
+                    .map(|(_, report)| report)
+            },
+        )
+    }
+
+    #[test]
+    fn a_graph_from_reports_has_every_reported_class_in_order() {
+        let reports = [
+            (
+                qn("D"),
+                BaseClasses {
+                    named: vec![reported_base("B", false, true)],
+                    count: 1,
+                    ..BaseClasses::default()
+                },
+            ),
+            (qn("Empty"), BaseClasses::default()),
+            (qn("U"), instantiation_report(Vec::new(), true)),
+        ];
+        let g = graph_from_reports(&reports);
+        let classes: Vec<_> = g.classes().map(QualifiedName::to_cpp_name).collect();
+        assert_eq!(classes, ["D", "Empty", "U"]);
+        assert!(g.has_bases(&qn("D")));
+        assert!(g.has_bases(&qn("U")));
+        // A report with no base in it says the class has none.
+        assert!(!g.has_bases(&qn("Empty")));
+        assert!(!g.has_bases(&qn("B")));
+        assert!(g.has_unnamed_base(&qn("U")));
+        assert!(g.has_other_unnamed_base(&qn("U")));
+        assert!(!g.has_unnamed_base(&qn("D")));
+    }
+
+    #[test]
+    fn a_graph_from_reports_counts_every_direct_base() {
+        let reports = [(
+            qn("D"),
+            BaseClasses {
+                named: vec![
+                    reported_base("A", false, true),
+                    reported_base("B", false, false),
+                ],
+                any_unnamed: true,
+                count: 4,
+                instantiations: vec![instantiation(Some("S"), InstantiationKind::Implicit)],
+                any_unnamed_other: true,
+                ..BaseClasses::default()
+            },
+        )];
+        let g = graph_from_reports(&reports);
+        assert_eq!(g.direct_base_count(&qn("D")), 4);
+        assert_eq!(g.direct_base_count(&qn("Elsewhere")), 0);
+        assert_eq!(g.instantiation_bases(&qn("D")).len(), 1);
+        let public: Vec<_> = g.public_bases(&qn("D"), BaseNaming::Reported).collect();
+        assert_eq!(public, [&qn("A")]);
+    }
+
+    #[test]
+    fn a_graph_from_reports_sees_a_virtual_base_named_or_not() {
+        let named = BaseClasses {
+            named: vec![
+                reported_base("A", false, true),
+                reported_base("V", true, true),
+            ],
+            count: 2,
+            ..BaseClasses::default()
+        };
+        let mut instantiation_virtual = instantiation(Some("S"), InstantiationKind::Implicit);
+        instantiation_virtual.is_virtual = true;
+        let unnamed = BaseClasses {
+            any_unnamed: true,
+            any_unnamed_virtual: true,
+            ..instantiation_report(vec![instantiation_virtual], false)
+        };
+        let other = BaseClasses {
+            any_unnamed: true,
+            any_unnamed_virtual: true,
+            count: 1,
+            any_unnamed_other: true,
+            ..BaseClasses::default()
+        };
+        let plain = BaseClasses {
+            named: vec![reported_base("A", false, true)],
+            any_unnamed: true,
+            count: 2,
+            any_unnamed_other: true,
+            ..BaseClasses::default()
+        };
+        let reports = [
+            (qn("Named"), named),
+            (qn("Instantiation"), unnamed),
+            (qn("Other"), other),
+            (qn("Plain"), plain),
+        ];
+        let g = graph_from_reports(&reports);
+        assert!(g.inherits_virtually(&qn("Named")));
+        assert!(g.inherits_virtually(&qn("Instantiation")));
+        assert!(g.inherits_virtually(&qn("Other")));
+        assert!(!g.inherits_virtually(&qn("Plain")));
+        assert!(!g.inherits_virtually(&qn("Elsewhere")));
+    }
+
+    /// The bases kept as bindgen reported them, where the graph the POD
+    /// analysis feeds drops a base naming the class itself, keeps one edge
+    /// per name, resolves typedefs and marks the castable ones.
+    #[test]
+    fn a_graph_from_reports_keeps_the_bases_as_reported() {
+        let reports = [(
+            qn("D"),
+            BaseClasses {
+                named: vec![
+                    reported_base("Alias", false, true),
+                    reported_base("D", false, true),
+                    reported_base("Alias", false, true),
+                ],
+                count: 3,
+                ..BaseClasses::default()
+            },
+        )];
+        let g = graph_from_reports(&reports);
+        let reported: Vec<_> = g.bases(&qn("D"), BaseNaming::Reported).collect();
+        assert_eq!(reported, [&qn("Alias"), &qn("D"), &qn("Alias")]);
+        let resolved: Vec<_> = g.bases(&qn("D"), BaseNaming::Resolved).collect();
+        assert_eq!(resolved, reported);
+        assert_eq!(g.direct_base_count(&qn("D")), 3);
+        assert_eq!(g.castable_bases(&qn("D"), BaseNaming::Reported).count(), 0);
+        // `Alias` is no class of the graph, so it is unseen; the base naming
+        // the class itself closes a cycle, which the walk does not follow.
+        assert_eq!(held(&g, "D"), ["?", "?"]);
     }
 }
