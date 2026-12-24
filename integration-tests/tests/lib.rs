@@ -43,6 +43,7 @@ mod subclass_peer_test;
 mod subclass_sync_test;
 mod template_positions_test;
 mod thread_local_test;
+mod typedef_bases_test;
 mod unseen_bases_test;
 mod using_chains_test;
 mod using_declared_data_members_test;
