@@ -78,6 +78,17 @@ pub enum Extension {
     Atomic,
 }
 
+impl Extension {
+    /// The keyword clang writes the extension with.
+    #[must_use]
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Complex => "_Complex",
+            Self::Atomic => "_Atomic",
+        }
+    }
+}
+
 /// A fundamental type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Builtin {
@@ -465,6 +476,14 @@ impl Unestablished {
 }
 
 impl TemplateArg {
+    /// The argument written in `style`.
+    #[must_use]
+    pub fn render(&self, style: Style) -> String {
+        let mut out = String::new();
+        self.write(&mut out, style.into());
+        out
+    }
+
     fn write(&self, out: &mut String, style: Writing) {
         match self {
             Self::Type(ty) => out.push_str(&ty.declare("", style)),
@@ -1082,8 +1101,8 @@ impl CppType {
             Self::Extension { cv, kind, of } => {
                 let of = of.declare("", style.nested());
                 let base = match kind {
-                    Extension::Complex => format!("_Complex {of}"),
-                    Extension::Atomic => format!("_Atomic({of})"),
+                    Extension::Complex => format!("{} {of}", kind.keyword()),
+                    Extension::Atomic => format!("{}({of})", kind.keyword()),
                 };
                 with_base(&prefixed(*cv, &base), declarator, style)
             }
@@ -1133,6 +1152,13 @@ fn prefixed(cv: Cv, base: &str) -> String {
     } else {
         format!("{words} {base}")
     }
+}
+
+/// The qualifiers `cv` as clang writes them before a type:
+/// `const volatile __restrict`.
+#[must_use]
+pub fn clang_qualifiers(cv: Cv) -> String {
+    cv_words(cv, Layout::Clang)
 }
 
 /// The qualifiers' words. Before a type both layouts write `const`

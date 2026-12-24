@@ -25,6 +25,12 @@
 
 use indexmap::map::IndexMap as HashMap;
 
+use crate::conversion::analysis::cv_type::Cv;
+use crate::conversion::cpp_type::{
+    clang_qualifiers, CppType, ExceptionSpec, FunctionType, NamedType, Style, TemplateArg,
+    Unestablished,
+};
+use crate::conversion::parse::CppRefQualifier;
 use crate::conversion::{generated_names, ConversionTarget};
 
 use autocxx_parser::{cpp_tokens, CppToken as Token, Literals};
@@ -43,12 +49,6 @@ fn tokenize(spelling: &str) -> (Vec<Token<'_>>, bool) {
         })
         .collect();
     (tokens, skipped)
-}
-
-/// The words and punctuation of a C++ type's spelling, anything else passed
-/// over.
-fn tokens(spelling: &str) -> Vec<Token<'_>> {
-    tokenize(spelling).0
 }
 
 /// The words of a type's spelling which name no entity, so take no `::`.
@@ -173,36 +173,216 @@ fn to_name<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
     out
 }
 
+/// What a name is made of in one type, in the order C++ writes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Piece {
+    Word(String),
+    /// `::`.
+    Scope,
+    /// `<`.
+    Open,
+    /// `>`.
+    Close,
+    Pointer,
+    Reference,
+    RvalueReference,
+}
+
+/// The pieces of text the model keeps as text: an argument which is no
+/// type, a type clang has no name for, a segment of a name.
+fn text_pieces(text: &str, out: &mut Vec<Piece>) {
+    out.extend(
+        tokenize(text)
+            .0
+            .into_iter()
+            .filter_map(|token| match token {
+                Token::Word(word) => Some(Piece::Word(word.to_string())),
+                Token::Punct("::") => Some(Piece::Scope),
+                Token::Punct("<") => Some(Piece::Open),
+                Token::Punct(">") => Some(Piece::Close),
+                Token::Punct("*") => Some(Piece::Pointer),
+                Token::Punct("&") => Some(Piece::Reference),
+                Token::Punct("&&") => Some(Piece::RvalueReference),
+                Token::Punct(_) | Token::Other(_) | Token::Literal(_) => None,
+            }),
+    );
+}
+
+fn cv_pieces(cv: Cv, out: &mut Vec<Piece>) {
+    text_pieces(&clang_qualifiers(cv), out);
+}
+
+fn named_pieces(name: &NamedType, out: &mut Vec<Piece>) {
+    if let Some(key) = name.class_key {
+        out.push(Piece::Word(key.to_string()));
+    }
+    if let Some(outer) = &name.member_of {
+        named_pieces(outer, out);
+        out.push(Piece::Scope);
+    }
+    for (index, segment) in name.name.segments().enumerate() {
+        if index > 0 {
+            out.push(Piece::Scope);
+        }
+        text_pieces(segment, out);
+    }
+    if let Some(args) = &name.args {
+        out.push(Piece::Open);
+        for arg in args {
+            match arg {
+                TemplateArg::Type(ty) => type_pieces(ty, Vec::new(), out),
+                TemplateArg::Unestablished(Unestablished::Name(name)) => named_pieces(name, out),
+                other => text_pieces(&other.render(Style::CLANG), out),
+            }
+        }
+        out.push(Piece::Close);
+    }
+}
+
+/// What follows a function type's parameters.
+fn function_suffix_pieces(function: &FunctionType, out: &mut Vec<Piece>) {
+    for param in &function.params {
+        type_pieces(param, Vec::new(), out);
+    }
+    if let Some(attribute) = function.calling_convention.clang_attribute() {
+        text_pieces(&attribute, out);
+    }
+    cv_pieces(function.object_cv, out);
+    match function.ref_qualifier {
+        CppRefQualifier::None => {}
+        CppRefQualifier::LValue => out.push(Piece::Reference),
+        CppRefQualifier::RValue => out.push(Piece::RvalueReference),
+    }
+    let words: &[&str] = match function.exception {
+        ExceptionSpec::None => &[],
+        ExceptionSpec::Noexcept => &["noexcept"],
+        ExceptionSpec::NoexceptTrue => &["noexcept", "true"],
+        ExceptionSpec::NoexceptFalse => &["noexcept", "false"],
+        ExceptionSpec::ThrowNothing => &["throw"],
+    };
+    out.extend(words.iter().map(|word| Piece::Word((*word).to_string())));
+}
+
+/// The pieces of `ty` around `declarator`, the pieces of the levels above
+/// it: C++ writes a type inside out.
+fn type_pieces(ty: &CppType, declarator: Vec<Piece>, out: &mut Vec<Piece>) {
+    let around = |mut inner: Vec<Piece>, declarator: Vec<Piece>| {
+        inner.extend(declarator);
+        inner
+    };
+    match ty {
+        CppType::Builtin { cv, builtin } => {
+            cv_pieces(*cv, out);
+            out.extend(
+                builtin
+                    .spelling()
+                    .split(' ')
+                    .map(|word| Piece::Word(word.to_string())),
+            );
+            out.extend(declarator);
+        }
+        CppType::Named { cv, name } => {
+            cv_pieces(*cv, out);
+            named_pieces(name, out);
+            out.extend(declarator);
+        }
+        CppType::Pointer { cv, pointee } => {
+            let mut inner = vec![Piece::Pointer];
+            cv_pieces(*cv, &mut inner);
+            type_pieces(pointee, around(inner, declarator), out);
+        }
+        CppType::LvalueReference(referent) => {
+            type_pieces(referent, around(vec![Piece::Reference], declarator), out);
+        }
+        CppType::RvalueReference(referent) => {
+            type_pieces(
+                referent,
+                around(vec![Piece::RvalueReference], declarator),
+                out,
+            );
+        }
+        CppType::MemberPointer { cv, class, pointee } => {
+            let mut inner = Vec::new();
+            named_pieces(class, &mut inner);
+            inner.extend([Piece::Scope, Piece::Pointer]);
+            cv_pieces(*cv, &mut inner);
+            type_pieces(pointee, around(inner, declarator), out);
+        }
+        CppType::Array { element, size } => {
+            let mut declarator = declarator;
+            if let Some(size) = size {
+                declarator.push(Piece::Word(size.to_string()));
+            }
+            type_pieces(element, declarator, out);
+        }
+        CppType::Function(function) => {
+            let mut declarator = declarator;
+            function_suffix_pieces(function, &mut declarator);
+            type_pieces(&function.ret, declarator, out);
+        }
+        CppType::Unnameable(unnameable) => {
+            cv_pieces(unnameable.cv, out);
+            text_pieces(unnameable.spelling.as_str(), out);
+            out.extend(declarator);
+        }
+        CppType::Extension { cv, kind, of } => {
+            cv_pieces(*cv, out);
+            out.push(Piece::Word(kind.keyword().to_string()));
+            type_pieces(of, Vec::new(), out);
+            out.extend(declarator);
+        }
+    }
+}
+
+/// The pieces of a conversion function's target type as clang spelled it.
+/// A text the model does not read back as it was printed is read by its
+/// tokens, as a part of a type the model keeps as text is.
+fn target_pieces(spelling: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    match CppType::parse_clang(spelling) {
+        Ok(ty) if ty.render(Style::CLANG) == spelling => type_pieces(&ty, Vec::new(), &mut out),
+        _ => text_pieces(spelling, &mut out),
+    }
+    out
+}
+
 /// The name from the type's last name: outside any template argument list,
 /// the words after the last `::`, cv-qualifiers left out.
+#[cfg(test)]
 fn short_name(spelling: &str) -> String {
+    short_name_of(&target_pieces(spelling))
+}
+
+fn short_name_of(pieces: &[Piece]) -> String {
     let mut depth = 0usize;
     let mut words: Vec<&str> = Vec::new();
-    for token in tokens(spelling) {
-        match token {
-            Token::Punct("<") => depth += 1,
-            Token::Punct(">") => depth = depth.saturating_sub(1),
-            Token::Punct("::") if depth == 0 => words.clear(),
-            Token::Word(word) if depth == 0 && !is_cv(word) => words.push(word),
+    for piece in pieces {
+        match piece {
+            Piece::Open => depth += 1,
+            Piece::Close => depth = depth.saturating_sub(1),
+            Piece::Scope if depth == 0 => words.clear(),
+            Piece::Word(word) if depth == 0 && !is_cv(word) => words.push(word),
             _ => {}
         }
     }
     to_name(words)
 }
 
-/// The name from every word of the spelling, punctuation which changes the
-/// type read as a word too.
+/// The name from every word of the type, the levels which change the type
+/// read as words too.
+#[cfg(test)]
 fn full_name(spelling: &str) -> String {
-    let words = tokens(spelling)
-        .into_iter()
-        .filter_map(|token| match token {
-            Token::Word(word) => Some(word),
-            Token::Punct("*") => Some("ptr"),
-            Token::Punct("&") => Some("ref"),
-            Token::Punct("&&") => Some("rvalue_ref"),
-            Token::Punct(_) | Token::Other(_) | Token::Literal(_) => None,
-        });
-    to_name(words)
+    full_name_of(&target_pieces(spelling))
+}
+
+fn full_name_of(pieces: &[Piece]) -> String {
+    to_name(pieces.iter().filter_map(|piece| match piece {
+        Piece::Word(word) => Some(word.as_str()),
+        Piece::Pointer => Some("ptr"),
+        Piece::Reference => Some("ref"),
+        Piece::RvalueReference => Some("rvalue_ref"),
+        Piece::Scope | Piece::Open | Piece::Close => None,
+    }))
 }
 
 /// The name each of one class's conversion operators asks for, by the target
@@ -210,21 +390,26 @@ fn full_name(spelling: &str) -> String {
 pub(super) fn conversion_names<'a>(
     targets: impl IntoIterator<Item = &'a str>,
 ) -> HashMap<&'a str, String> {
-    let mut spellings_by_short: HashMap<String, Vec<&'a str>> = HashMap::new();
+    let mut spellings_by_short: HashMap<String, Vec<(&'a str, Vec<Piece>)>> = HashMap::new();
     for target in targets {
-        let spellings = spellings_by_short.entry(short_name(target)).or_default();
-        if !spellings.contains(&target) {
-            spellings.push(target);
+        let pieces = target_pieces(target);
+        let spellings = spellings_by_short
+            .entry(short_name_of(&pieces))
+            .or_default();
+        if !spellings.iter().any(|(spelling, _)| *spelling == target) {
+            spellings.push((target, pieces));
         }
     }
     let mut names = HashMap::new();
     for (short, spellings) in spellings_by_short {
-        if spellings.len() == 1 {
-            names.insert(spellings[0], short);
-        } else {
-            for spelling in spellings {
-                names.insert(spelling, full_name(spelling));
-            }
+        let alone = spellings.len() == 1;
+        for (spelling, pieces) in spellings {
+            let name = if alone {
+                short.clone()
+            } else {
+                full_name_of(&pieces)
+            };
+            names.insert(spelling, name);
         }
     }
     names
@@ -271,7 +456,186 @@ pub fn conversion_function_names(target: &ConversionTarget) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{compact, conversion_names, full_name, globally_qualified, short_name};
+    use super::{
+        compact, conversion_names, full_name, globally_qualified, short_name, text_pieces, to_name,
+        tokenize, type_pieces, Token,
+    };
+    use crate::conversion::cpp_type::{CppType, Style};
+
+    /// The name from the type's last name as the text spelling it reads.
+    fn short_name_of_text(spelling: &str) -> String {
+        let mut depth = 0usize;
+        let mut words: Vec<&str> = Vec::new();
+        for token in tokenize(spelling).0 {
+            match token {
+                Token::Punct("<") => depth += 1,
+                Token::Punct(">") => depth = depth.saturating_sub(1),
+                Token::Punct("::") if depth == 0 => words.clear(),
+                Token::Word(word) if depth == 0 && !matches!(word, "const" | "volatile") => {
+                    words.push(word);
+                }
+                _ => {}
+            }
+        }
+        to_name(words)
+    }
+
+    /// The name from every word of the text spelling the type.
+    fn full_name_of_text(spelling: &str) -> String {
+        to_name(
+            tokenize(spelling)
+                .0
+                .into_iter()
+                .filter_map(|token| match token {
+                    Token::Word(word) => Some(word),
+                    Token::Punct("*") => Some("ptr"),
+                    Token::Punct("&") => Some("ref"),
+                    Token::Punct("&&") => Some("rvalue_ref"),
+                    Token::Punct(_) | Token::Other(_) | Token::Literal(_) => None,
+                }),
+        )
+    }
+
+    /// Hard cases beside the corpus: cv pointers, references, nested
+    /// templates, long builtins, hidden classes, anonymous namespaces, member
+    /// pointers, function types and texts the model keeps or does not read.
+    const HARD_CASES: &[&str] = &[
+        "double",
+        "unsigned long long",
+        "const volatile unsigned long long",
+        "unsigned __int128",
+        "long double",
+        "const char *const",
+        "const char *const *",
+        "volatile int *volatile *const",
+        "int **",
+        "int *&",
+        "int *&&",
+        "const ns::Unit &",
+        "ns::Unit &&",
+        "ns::Outer::Inner",
+        "struct ns::Hidden",
+        "struct Hidden *",
+        "class Hidden &",
+        "(anonymous namespace)::Unit",
+        "a::(anonymous namespace)::Unit &",
+        "std::map<std::string, std::vector<std::pair<int, ns::Unit *>>>",
+        "ns::Box<ns::Unit, 3>::Inner *",
+        "std::pair<a::B, c::D>::first_type",
+        "ns::Box<-1>",
+        "ns::Box<'a'>",
+        "ns::Box<(ns::E)1>",
+        "ns::Box<3UL, true>",
+        "ns::Box<nullptr>",
+        "ns::Box<&ns::v>",
+        "ns::Box<sizeof(int) + 1>",
+        "std::function<void (int)>",
+        "std::array<int, 3>",
+        "int ns::C::*",
+        "const ns::A ns::C::*&",
+        "int (*)(int)",
+        "void (*)(ns::A)",
+        "void (ns::C::*)(int) const &&",
+        "int (&)[3]",
+        "int (*)() noexcept",
+        "type-parameter-0-0",
+        "type-parameter-0-0 &",
+        "const type-parameter-0-1 *",
+        "decltype(x)",
+        "int *__restrict",
+        "ns::Box<ns::A>",
+        "ns::Box<n>",
+        "ns::Box<3>",
+        "ns::Box<ns::A, 3, 'b'>",
+        "ns::Box<L'a'>",
+        "ns::Box<(signed char)'a'>",
+        "a::B::C<a::D>::E",
+        "Weird__name_",
+        "__int128",
+        "",
+    ];
+
+    fn corpus() -> impl Iterator<Item = &'static str> {
+        include_str!("../../clang_type_corpus.txt")
+            .lines()
+            .filter_map(|line| line.split_once('\t').map(|(_, text)| text))
+    }
+
+    /// A name made from a target's structure is the name its text gave.
+    #[test]
+    fn names_from_structure_are_the_names_from_text() {
+        let mut count = 0;
+        for text in corpus().chain(HARD_CASES.iter().copied()) {
+            assert_eq!(short_name(text), short_name_of_text(text), "{text}");
+            assert_eq!(full_name(text), full_name_of_text(text), "{text}");
+            count += 1;
+        }
+        assert!(count > 800, "{count} texts");
+    }
+
+    /// The structure of every text read back as clang printed it gives its
+    /// words in the order the text has them: the names above come from the
+    /// structure, not from the text read as text.
+    #[test]
+    fn structure_gives_the_words_in_clang_s_order() {
+        let mut structured = 0;
+        for text in corpus().chain(HARD_CASES.iter().copied()) {
+            let Ok(ty) = CppType::parse_clang(text) else {
+                continue;
+            };
+            if ty.render(Style::CLANG) != text {
+                continue;
+            }
+            let mut from_structure = Vec::new();
+            type_pieces(&ty, Vec::new(), &mut from_structure);
+            let mut from_text = Vec::new();
+            text_pieces(text, &mut from_text);
+            assert_eq!(from_structure, from_text, "{text}");
+            structured += 1;
+        }
+        assert!(structured > 600, "{structured} texts read as structure");
+    }
+
+    /// The hard cases which are read as structure, so the test above
+    /// covers their walk.
+    #[test]
+    fn hard_cases_read_as_structure() {
+        let unread: Vec<&str> = HARD_CASES
+            .iter()
+            .copied()
+            .filter(|text| {
+                CppType::parse_clang(text).map_or(true, |ty| ty.render(Style::CLANG) != *text)
+            })
+            .collect();
+        assert_eq!(unread, [""]);
+    }
+
+    #[test]
+    fn hard_cases_names() {
+        assert_eq!(
+            short_name("const volatile unsigned long long"),
+            "to_unsigned_long_long"
+        );
+        assert_eq!(
+            full_name("volatile int *volatile *const"),
+            "to_volatile_int_ptr_volatile_ptr_const"
+        );
+        assert_eq!(short_name("struct ns::Hidden"), "to_Hidden");
+        assert_eq!(short_name("struct Hidden *"), "to_struct_Hidden");
+        assert_eq!(short_name("(anonymous namespace)::Unit"), "to_Unit");
+        assert_eq!(
+            full_name("(anonymous namespace)::Unit"),
+            "to_anonymous_namespace_Unit"
+        );
+        assert_eq!(
+            short_name("std::pair<a::B, c::D>::first_type"),
+            "to_first_type"
+        );
+        assert_eq!(full_name("ns::Box<&ns::v>"), "to_ns_Box_ref_ns_v");
+        assert_eq!(short_name("int ns::C::*"), "to");
+        assert_eq!(short_name("type-parameter-0-0 &"), "to_type_parameter_0_0");
+        assert_eq!(full_name("int (&)[3]"), "to_int_ref_3");
+    }
 
     #[test]
     fn test_compact() {
