@@ -25,7 +25,10 @@
 //! in the order the bindings first appear, and the hash maps here are only
 //! looked up, never iterated into the output.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+};
 
 use proc_macro2::{Group, Spacing, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -36,6 +39,7 @@ use syn::{
 
 use super::tidy::is_cxx_bridge;
 use crate::conversion::{generated_names, name_index::LocalNames};
+use counted::Counted;
 
 /// How many imports a module name is followed through: generated imports
 /// chain two or three deep.
@@ -76,24 +80,33 @@ const FORMAT_MACROS: &[&str] = &[
 /// capture. A glob import's names are unknown, and generated modules make
 /// none. A binding made only inside a macro invocation is not seen.
 pub(super) fn rename_captured_bindings(items: &mut [Item], ffi_mod_name: &str) {
-    let mut tree = Tree::new(items, ffi_mod_name);
+    rename_counting(items, ffi_mod_name);
+}
+
+/// [`rename_captured_bindings`], giving the work done on its [`Counted`]
+/// collections.
+fn rename_counting(items: &mut [Item], ffi_mod_name: &str) -> usize {
+    let examined = Cell::new(0);
+    let mut tree = Tree::new(items, ffi_mod_name, &examined);
     let capturing = tree.capturing_names();
-    rename_in_module(items, &mut Vec::new(), &capturing);
+    rename_in_module(items, &mut Vec::new(), &capturing, &examined);
+    examined.get()
 }
 
 fn rename_in_module(
     items: &mut [Item],
     path: &mut Vec<String>,
-    capturing: &HashMap<Vec<String>, HashSet<String>>,
+    capturing: &Counted<HashMap<Vec<String>, Counted<HashSet<String>>>>,
+    examined: &Cell<usize>,
 ) {
-    let empty = HashSet::new();
+    let empty = Counted::new(examined);
     let names = capturing.get(path.as_slice()).unwrap_or(&empty);
     for item in items {
         match item {
             Item::Mod(m) if !is_cxx_bridge(m) => {
                 if let Some((_, content)) = &mut m.content {
                     path.push(m.ident.to_string());
-                    rename_in_module(content, path, capturing);
+                    rename_in_module(content, path, capturing, examined);
                     path.pop();
                 }
             }
@@ -125,26 +138,125 @@ enum Place {
     Outside,
 }
 
+/// The collections the pass looks names up in, which count the work done on
+/// them so that a test can bound it: each lookup, membership test and
+/// insertion counts one, an iteration one per item. Their content is reached
+/// only through these, so no scan goes uncounted.
+mod counted {
+    use std::{
+        borrow::Borrow,
+        cell::Cell,
+        collections::{HashMap, HashSet},
+        hash::Hash,
+    };
+
+    pub(super) struct Counted<'c, C> {
+        inner: C,
+        examined: &'c Cell<usize>,
+    }
+
+    impl<'c, C: Default> Counted<'c, C> {
+        pub(super) fn new(examined: &'c Cell<usize>) -> Self {
+            Self {
+                inner: C::default(),
+                examined,
+            }
+        }
+    }
+
+    impl<C> Counted<'_, C> {
+        fn count(&self) {
+            self.examined.set(self.examined.get() + 1);
+        }
+
+        pub(super) fn iter<'s>(&'s self) -> impl Iterator<Item = <&'s C as IntoIterator>::Item>
+        where
+            &'s C: IntoIterator,
+        {
+            let examined: &'s Cell<usize> = self.examined;
+            self.inner
+                .into_iter()
+                .inspect(move |_| examined.set(examined.get() + 1))
+        }
+    }
+
+    impl<K: Eq + Hash, V> Counted<'_, HashMap<K, V>> {
+        pub(super) fn get<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> Option<&V>
+        where
+            K: Borrow<Q>,
+        {
+            self.count();
+            self.inner.get(key)
+        }
+
+        pub(super) fn contains_key<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> bool
+        where
+            K: Borrow<Q>,
+        {
+            self.count();
+            self.inner.contains_key(key)
+        }
+
+        pub(super) fn insert(&mut self, key: K, value: V) {
+            self.count();
+            self.inner.insert(key, value);
+        }
+
+        /// The value of `key`, inserting the default first if there is none.
+        pub(super) fn value_mut(&mut self, key: K) -> &mut V
+        where
+            V: Default,
+        {
+            self.count();
+            self.inner.entry(key).or_default()
+        }
+    }
+
+    impl<T: Eq + Hash> Counted<'_, HashSet<T>> {
+        pub(super) fn contains<Q: Eq + Hash + ?Sized>(&self, value: &Q) -> bool
+        where
+            T: Borrow<Q>,
+        {
+            self.count();
+            self.inner.contains(value)
+        }
+
+        pub(super) fn insert(&mut self, value: T) {
+            self.count();
+            self.inner.insert(value);
+        }
+    }
+
+    impl<T> Counted<'_, Vec<T>> {
+        pub(super) fn push(&mut self, value: T) {
+            self.count();
+            self.inner.push(value);
+        }
+    }
+}
+
 /// What one module declares and imports, by name.
-#[derive(Default)]
-struct ModuleIndex {
+struct ModuleIndex<'c> {
     /// A `#[cxx::bridge]` module, which declares only functions and types.
     bridge: bool,
     /// Each declared name, and whether a declaration of it captures.
-    declared: HashMap<String, bool>,
+    declared: Counted<'c, HashMap<String, bool>>,
     /// The paths each imported name comes from.
-    imports: HashMap<String, Vec<Vec<String>>>,
+    imports: Counted<'c, HashMap<String, Vec<Vec<String>>>>,
     /// Every declared or imported name, first appearance first.
-    names: Vec<String>,
+    names: Counted<'c, Vec<String>>,
     /// The modules declared here, with their content.
-    children: HashSet<String>,
+    children: Counted<'c, HashSet<String>>,
 }
 
-impl ModuleIndex {
-    fn of(items: &[Item], bridge: bool) -> Self {
+impl<'c> ModuleIndex<'c> {
+    fn of(items: &[Item], bridge: bool, examined: &'c Cell<usize>) -> Self {
         let mut index = Self {
             bridge,
-            ..Self::default()
+            declared: Counted::new(examined),
+            imports: Counted::new(examined),
+            names: Counted::new(examined),
+            children: Counted::new(examined),
         };
         for item in items {
             match item {
@@ -168,7 +280,7 @@ impl ModuleIndex {
                         {
                             index.names.push(bound.clone());
                         }
-                        index.imports.entry(bound).or_default().push(segments);
+                        index.imports.value_mut(bound).push(segments);
                     }
                 }
                 Item::Mod(m) => {
@@ -193,67 +305,81 @@ impl ModuleIndex {
         if !self.declared.contains_key(&name) && !self.imports.contains_key(&name) {
             self.names.push(name.clone());
         }
-        *self.declared.entry(name).or_default() |= captures;
+        *self.declared.value_mut(name) |= captures;
     }
 }
 
 /// The generated modules, indexed for following imports.
 struct Tree<'a> {
-    modules: HashMap<Vec<String>, ModuleIndex>,
+    modules: Counted<'a, HashMap<Vec<String>, ModuleIndex<'a>>>,
     /// Every module's path, outermost first, in the order written.
     order: Vec<Vec<String>>,
     ffi: &'a str,
     /// Whether a name in a module captures, as found so far.
-    known: HashMap<(Vec<String>, String), bool>,
+    known: Counted<'a, HashMap<(Vec<String>, String), bool>>,
+    examined: &'a Cell<usize>,
 }
 
 impl<'a> Tree<'a> {
-    fn new(items: &[Item], ffi: &'a str) -> Self {
-        fn walk(
+    fn new(items: &[Item], ffi: &'a str, examined: &'a Cell<usize>) -> Self {
+        fn walk<'a>(
             items: &[Item],
             bridge: bool,
             path: &mut Vec<String>,
-            modules: &mut HashMap<Vec<String>, ModuleIndex>,
+            modules: &mut Counted<'a, HashMap<Vec<String>, ModuleIndex<'a>>>,
             order: &mut Vec<Vec<String>>,
+            examined: &'a Cell<usize>,
         ) {
-            modules.insert(path.clone(), ModuleIndex::of(items, bridge));
+            modules.insert(path.clone(), ModuleIndex::of(items, bridge, examined));
             order.push(path.clone());
             for item in items {
                 if let Item::Mod(m) = item {
                     if let Some((_, content)) = &m.content {
                         path.push(m.ident.to_string());
-                        walk(content, is_cxx_bridge(m), path, modules, order);
+                        walk(content, is_cxx_bridge(m), path, modules, order, examined);
                         path.pop();
                     }
                 }
             }
         }
-        let mut modules = HashMap::new();
+        let mut modules = Counted::new(examined);
         let mut order = Vec::new();
-        walk(items, false, &mut Vec::new(), &mut modules, &mut order);
+        walk(
+            items,
+            false,
+            &mut Vec::new(),
+            &mut modules,
+            &mut order,
+            examined,
+        );
         Self {
             modules,
             order,
             ffi,
-            known: HashMap::new(),
+            known: Counted::new(examined),
+            examined,
         }
     }
 
     /// For each module, the names a bare identifier pattern would resolve
     /// to.
-    fn capturing_names(&mut self) -> HashMap<Vec<String>, HashSet<String>> {
-        let mut capturing = HashMap::new();
+    fn capturing_names(
+        &mut self,
+    ) -> Counted<'a, HashMap<Vec<String>, Counted<'a, HashSet<String>>>> {
+        let mut capturing: Counted<HashMap<_, _>> = Counted::new(self.examined);
         for path in self.order.clone() {
-            let names = self
+            let names: Vec<String> = self
                 .modules
                 .get(&path)
                 .filter(|index| !index.bridge)
-                .map(|index| index.names.clone())
+                .map(|index| index.names.iter().cloned().collect())
                 .unwrap_or_default();
-            let found = names
-                .into_iter()
-                .filter(|name| self.name_captures(&path, name))
-                .collect();
+            let mut found: Counted<HashSet<String>> = Counted::new(self.examined);
+            for name in names {
+                if self.name_captures(&path, &name) {
+                    found.insert(name);
+                }
+            }
             capturing.insert(path, found);
         }
         capturing
@@ -379,7 +505,7 @@ fn use_leaves(tree: &UseTree) -> Vec<(Vec<String>, String)> {
 }
 
 fn rename_in<T: ToTokens>(
-    capturing: &HashSet<String>,
+    capturing: &Counted<HashSet<String>>,
     node: &mut T,
     visit: impl Fn(&mut dyn VisitMut, &mut T),
 ) {
@@ -418,7 +544,7 @@ fn idents_in(tokens: TokenStream, idents: &mut HashSet<String>) {
 
 /// Collects the bindings named in `capturing`, first appearance first.
 struct Captured<'c> {
-    capturing: &'c HashSet<String>,
+    capturing: &'c Counted<'c, HashSet<String>>,
     seen: HashSet<String>,
     names: Vec<String>,
 }
@@ -637,7 +763,7 @@ fn rewrite_format_string(
 
 #[cfg(test)]
 mod tests {
-    use super::rename_captured_bindings;
+    use super::{rename_captured_bindings, rename_counting};
     use quote::ToTokens;
     use syn::{parse_quote, Item};
 
@@ -892,38 +1018,25 @@ mod tests {
         items
     }
 
-    /// Four times the constants must take well under the sixteen times a
-    /// quadratic pass would; a fixed limit fails on slow or instrumented
-    /// machines. Each size keeps its fastest of several interleaved runs.
+    /// The renaming does a bounded amount of work on its collections per
+    /// constant; a lookup scanning a module's names instead does work
+    /// growing with the module.
     #[test]
-    fn many_imported_constants_take_little_time() {
-        const SMALL: usize = 2_500;
-        const LARGE: usize = 4 * SMALL;
-        const RUNS: usize = 3;
-        const MAX_RATIO: f64 = 10.0;
-        let small = many_imported_constants(SMALL);
-        let large = many_imported_constants(LARGE);
-        let mut fastest = [std::time::Duration::MAX; 2];
-        // Holds the last run's output, which is of `large`.
+    fn many_imported_constants_take_linear_work() {
+        const PER_CONSTANT: usize = 50;
         let mut out = Vec::new();
-        for _ in 0..RUNS {
-            for (input, best) in [&small, &large].into_iter().zip(&mut fastest) {
-                let mut items = input.clone();
-                let start = std::time::Instant::now();
-                rename_captured_bindings(&mut items, "ffi");
-                *best = (*best).min(start.elapsed());
-                out = items;
-            }
+        for count in [2_500, 10_000] {
+            let mut items = many_imported_constants(count);
+            let examined = rename_counting(&mut items, "ffi");
+            println!(
+                "captured_bindings over {count} imported constants: {examined} entries examined"
+            );
+            assert!(
+                examined <= PER_CONSTANT * count,
+                "{count} imported constants: {examined} entries examined, over {PER_CONSTANT} per constant"
+            );
+            out = items;
         }
-        let [small_took, large_took] = fastest;
-        let ratio = large_took.as_secs_f64() / small_took.as_secs_f64();
-        println!(
-            "captured_bindings over {SMALL} / {LARGE} imported constants: {small_took:?} / {large_took:?}, ratio {ratio:.2}"
-        );
-        assert!(
-            ratio < MAX_RATIO,
-            "{small_took:?} / {large_took:?}: {ratio:.2}"
-        );
         let out = out
             .iter()
             .rev()
