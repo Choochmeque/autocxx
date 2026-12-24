@@ -263,16 +263,9 @@ impl FunctionPointerFacts {
             ));
         }
         if let Some(function) = self.function_type() {
-            let params = function
-                .params
-                .iter()
-                .map(|param| param.render(Style::CLANG));
-            return Ok(format!(
-                "{} (*)({}){}",
-                function.ret.render(Style::CLANG),
-                params.collect::<Vec<_>>().join(", "),
-                exception_suffix(function.exception)
-            ));
+            return Ok(CppType::Function(Box::new(function))
+                .pointer()
+                .render(Style::CLANG));
         }
         Ok(format!(
             "{} (*)({}){}",
@@ -2641,6 +2634,38 @@ mod tests {
         .expect("a marker")
     }
 
+    /// `old`, the C++ type the text of `facts` gave, as clang spells it
+    /// where every part is read: no space before `(*)` after a return type
+    /// ending in `*` or `&`, and a return type with a declarator of its own
+    /// written around the pointer, where the text was no C++ a compiler
+    /// accepts.
+    fn in_clang_spelling(old: String, facts: &FunctionPointerFacts) -> String {
+        let Some(function) = facts.function_type() else {
+            return old;
+        };
+        let pointer = CppType::Function(Box::new(function.clone())).pointer();
+        let ret = &facts.ret.text;
+        let declarator = |ty: &CppType| matches!(ty, CppType::Function(_) | CppType::Array { .. });
+        let wraps = match &function.ret {
+            CppType::Pointer { pointee, .. }
+            | CppType::LvalueReference(pointee)
+            | CppType::RvalueReference(pointee)
+            | CppType::MemberPointer { pointee, .. } => declarator(pointee),
+            other => declarator(other),
+        };
+        if wraps {
+            let spelled = pointer.render(Style::CLANG);
+            if !matches!(function.ret, CppType::Function(_)) {
+                assert_eq!(CppType::parse_clang(&spelled).ok(), Some(pointer), "{old}");
+            }
+            return spelled;
+        }
+        match old.strip_prefix(ret.as_str()) {
+            Some(rest) if ret.ends_with(['*', '&']) => format!("{ret}{}", rest.trim_start()),
+            _ => old,
+        }
+    }
+
     /// Every C++ type text, read or not, as a function pointer's return type
     /// or a parameter, under each exception specification bindgen writes
     /// and each a computed one is settled by, gives the C++ type its text
@@ -2681,7 +2706,8 @@ mod tests {
                     let facts = parts.pointer.as_ref().expect("a function pointer");
                     assert_eq!(
                         facts.cpp_type().ok(),
-                        as_text::cpp_type(&settled, ret, &params),
+                        as_text::cpp_type(&settled, ret, &params)
+                            .map(|old| in_clang_spelling(old, facts)),
                         "{written} with {words}"
                     );
                     assert_eq!(
