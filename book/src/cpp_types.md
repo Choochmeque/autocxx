@@ -1454,13 +1454,18 @@ other and the class holds it once, as at the bottom of a diamond where one side
 overrides a method of the shared base. C++ finds the member of the side
 declaring it again, and `autocxx` binds that one.
 
-Some classes on the way up hide what lies past them: a base `autocxx` has no
-class for, such as one a `block!` directive names, and a class with a base
-`bindgen` does not name, such as a class template instantiation. Where the way
-up passes through one, `autocxx` cannot tell what C++ name lookup finds beyond
-it. A member it would find only there is not bound. The class's documentation
-then says it may leave out inherited members and names the class `autocxx`
-cannot see past.
+Some classes on the way up hide what lies past them. One is a base `autocxx`
+does not bind, such as one a `block!` directive names: `autocxx` knows its
+bases but not what it declares. Another is a class with a base `bindgen` does
+not name, such as a class template instantiation. Where the way up passes
+through one, `autocxx` cannot tell what C++ name lookup finds beyond it. A
+member it would find only there is not bound. The class's documentation then
+says it may leave out inherited members and names the class `autocxx` cannot
+see past.
+
+A blocked class is still a base of the classes deriving from it, with the
+bases it has itself. A using-declaration naming a member of a class above it
+binds that member as it would without the `block!` directive.
 
 A name the base overloads, with other member functions or with a member
 function template, is imported member by member. The call to each one
