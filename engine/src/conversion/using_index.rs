@@ -113,6 +113,72 @@ pub struct MemberImport {
     pub through: Vec<QualifiedName>,
 }
 
+/// Where a class-scope using-declaration leads: the class declaring the
+/// members it brings in, and the classes passed through on the way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Followed {
+    /// The class declaring the members.
+    pub declaring: QualifiedName,
+    /// The classes between, each taking the name by a using-declaration of
+    /// its own, in the order the walk passed them.
+    pub through: Vec<QualifiedName>,
+}
+
+/// What [`UsingIndex::follow`] asks of each class on its way, which each kind
+/// of member answers in its own terms.
+pub trait FollowSteps {
+    /// Whether `class` declares the members named `name` itself, which ends
+    /// the walk there.
+    fn declares(&self, class: &QualifiedName, name: &str) -> bool;
+    /// The class `using`, written in `class`, takes its name from, where the
+    /// walk may go on to it.
+    fn names(&self, class: &QualifiedName, using: &UsingDeclaration) -> Option<QualifiedName>;
+}
+
+/// [`FollowSteps`] for a member type or a data member: a class declares one
+/// where `declared` holds it, and a using-declaration names the class bindgen
+/// generated for the class C++ spells it with.
+struct DeclaredSteps<'a, T> {
+    classes: &'a ClassMembers,
+    declared: &'a HashMap<(QualifiedName, String), T>,
+}
+
+impl<T> FollowSteps for DeclaredSteps<'_, T> {
+    fn declares(&self, class: &QualifiedName, name: &str) -> bool {
+        self.declared
+            .contains_key(&(class.clone(), name.to_string()))
+    }
+
+    fn names(&self, _: &QualifiedName, using: &UsingDeclaration) -> Option<QualifiedName> {
+        using
+            .source_scope
+            .as_ref()
+            .and_then(|scope| self.classes.class(&scope.to_cpp_name()))
+            .cloned()
+    }
+}
+
+/// [`FollowSteps`] for a member function: a class declares one where it
+/// writes no using-declaration of the name among `declarations`, and a
+/// using-declaration names a base `reached_once` finds exactly once.
+struct FunctionSteps<'a, F> {
+    declarations: &'a HashMap<(&'a QualifiedName, &'a str), Vec<&'a UsingDeclaration>>,
+    reached_once: F,
+}
+
+impl<F: Fn(&QualifiedName, &QualifiedName) -> bool> FollowSteps for FunctionSteps<'_, F> {
+    fn declares(&self, class: &QualifiedName, name: &str) -> bool {
+        !self.declarations.contains_key(&(class, name))
+    }
+
+    fn names(&self, class: &QualifiedName, using: &UsingDeclaration) -> Option<QualifiedName> {
+        using
+            .source_scope
+            .clone()
+            .filter(|base| (self.reached_once)(class, base))
+    }
+}
+
 /// A member type a `using Base::T;` written in a class brings into it.
 #[derive(Debug, Clone)]
 pub struct MemberTypeImport {
@@ -277,15 +343,8 @@ impl UsingIndex {
                 if self.introduces(class, using) == Introduces::Constructors {
                     continue;
                 }
-                let Some(base) = using
-                    .source_scope
-                    .as_ref()
-                    .and_then(|scope| classes.class(&scope.to_cpp_name()))
-                else {
-                    continue;
-                };
                 if let Some((_, (target, target_is_public))) =
-                    self.declared_member(classes, base, &using.name, &classes.types)
+                    self.declared_member(classes, class, using, &classes.types)
                 {
                     let own = classes
                         .types
@@ -303,7 +362,7 @@ impl UsingIndex {
                         });
                 }
                 if let Some((declared_in, member)) =
-                    self.declared_member(classes, base, &using.name, &classes.data)
+                    self.declared_member(classes, class, using, &classes.data)
                 {
                     data_members
                         .entry(class.clone())
@@ -322,35 +381,60 @@ impl UsingIndex {
         self
     }
 
-    /// The member `name` of `class` which `declared` holds, with the class
-    /// declaring it: `class` itself, or the class the class's one
-    /// using-declaration of the name leads to, followed on. `None` where it is
-    /// neither: a member the class only inherits is left to C++, whose lookup
-    /// through bases autocxx does not repeat.
+    /// The member `using`, written in `class`, names which `declared` holds,
+    /// with the class declaring it, as [`Self::follow`] finds it. `None` where
+    /// it finds none: a member a class on the way only inherits is left to
+    /// C++, whose lookup through bases autocxx does not repeat.
     fn declared_member<T: Clone>(
         &self,
         classes: &ClassMembers,
         class: &QualifiedName,
-        name: &str,
+        using: &UsingDeclaration,
         declared: &HashMap<(QualifiedName, String), T>,
     ) -> Option<(QualifiedName, T)> {
-        let mut here = class;
+        let Followed { declaring, .. } =
+            self.follow(class, using, &DeclaredSteps { classes, declared })?;
+        let member = declared.get(&(declaring.clone(), using.name.clone()))?;
+        Some((declaring, member.clone()))
+    }
+
+    /// Whether the members `using`, written in `importer`, names become
+    /// members of `importer`, and which class declares them: the one rule each
+    /// kind of member a using-declaration brings in is imported by.
+    ///
+    /// The walk starts at the class `using` names and ends at the first class
+    /// which declares the members itself. Each class before that has to write
+    /// exactly one using-declaration of the name, which the walk follows on.
+    /// A class writing none or several, one `steps` does not let the walk go
+    /// on to, and a walk longer than the classes writing using-declarations,
+    /// which only a cycle makes, bring nothing in.
+    #[must_use]
+    pub fn follow(
+        &self,
+        importer: &QualifiedName,
+        using: &UsingDeclaration,
+        steps: &impl FollowSteps,
+    ) -> Option<Followed> {
+        let name = using.name.as_str();
+        let mut here = steps.names(importer, using)?;
+        let mut through = Vec::new();
         for _ in 0..=self.in_classes.len() {
-            if let Some(member) = declared.get(&(here.clone(), name.to_string())) {
-                return Some((here.clone(), member.clone()));
+            if steps.declares(&here, name) {
+                return Some(Followed {
+                    declaring: here,
+                    through,
+                });
             }
             let written: Vec<&UsingDeclaration> = self
-                .in_class(here)
+                .in_class(&here)
                 .iter()
-                .filter(|written| written.name == name)
+                .filter(|written| self.introduces(&here, written) == Introduces::Members(name))
                 .collect();
-            let [using] = written.as_slice() else {
+            let [next] = written.as_slice() else {
                 return None;
             };
-            here = using
-                .source_scope
-                .as_ref()
-                .and_then(|scope| classes.class(&scope.to_cpp_name()))?;
+            let next = steps.names(&here, next)?;
+            through.push(std::mem::replace(&mut here, next));
         }
         None
     }
@@ -539,11 +623,12 @@ impl UsingIndex {
     ///   nested class's name, or one reached twice, which C++ lets a
     ///   using-declaration name but rejects the conversion to at the call.
     /// - A name the base itself writes a using-declaration for is followed on
-    ///   to the class that one names, on the same terms, and so on: `C`
-    ///   writing `using B::foo;` over `B` writing `using A::foo;` imports
-    ///   `A::foo` into `C`. Whether `B` merges a `foo` of its own into the set
-    ///   is left to the caller, see [`MemberImport::through`], as is whether
-    ///   the importer declares a `foo` of its own.
+    ///   to the class that one names, on the same terms, and so on, by
+    ///   [`Self::follow`]: `C` writing `using B::foo;` over `B` writing
+    ///   `using A::foo;` imports `A::foo` into `C`. Whether `B` merges a `foo`
+    ///   of its own into the set is left to the caller, see
+    ///   [`MemberImport::through`], as is whether the importer declares a
+    ///   `foo` of its own.
     ///
     /// Inherited constructors are not member imports and are left out.
     pub fn member_imports<'a>(
@@ -564,38 +649,21 @@ impl UsingIndex {
                 }
             }
         }
-        // The class a using-declaration of `name` written in `importer` leads
-        // to, following those the classes it names write in turn, and the
-        // classes passed through.
-        let source =
-            |importer: &QualifiedName, name: &str| -> Option<(QualifiedName, Vec<QualifiedName>)> {
-                let mut class = importer;
-                let mut through = Vec::new();
-                while let Some(written) = declarations.get(&(class, name)) {
-                    let [using] = written.as_slice() else {
-                        return None;
-                    };
-                    let next = using
-                        .source_scope
-                        .as_ref()
-                        .filter(|base| reached_once(class, base))?;
-                    if next == importer || through.contains(next) {
-                        return None;
-                    }
-                    if class != importer {
-                        through.push(class.clone());
-                    }
-                    class = next;
-                }
-                Some((class.clone(), through))
-            };
+        let steps = FunctionSteps {
+            declarations: &declarations,
+            reached_once: &reached_once,
+        };
         let mut by_base: HashMap<QualifiedName, Vec<MemberImport>> = HashMap::new();
         for ((importer, name), written) in &declarations {
             let [using] = written.as_slice() else {
                 continue;
             };
-            let Some((base, through)) =
-                source(importer, name).filter(|(base, _)| reached_once(importer, base))
+            let Some(Followed {
+                declaring: base,
+                through,
+            }) = self
+                .follow(importer, using, &steps)
+                .filter(|followed| reached_once(importer, &followed.declaring))
             else {
                 continue;
             };
@@ -615,8 +683,9 @@ mod tests {
     use indexmap::map::IndexMap as HashMap;
 
     use super::{
-        ClassMembers, DeclaredDataMember, FoundThroughUsing, Introduces, NamespaceScopeUsing,
-        UsingBehindName, UsingDeclaration, UsingIndex,
+        ClassMembers, DeclaredDataMember, DeclaredSteps, Followed, FoundThroughUsing,
+        FunctionSteps, Introduces, NamespaceScopeUsing, UsingBehindName, UsingDeclaration,
+        UsingIndex,
     };
     use crate::types::QualifiedName;
     use crate::vendored_bindgen::callbacks::{NamespaceScopeUsingKind, Visibility};
@@ -719,6 +788,74 @@ mod tests {
         let classes = [class("M"), class("U"), class("K")];
         let imports = usings.member_imports(&classes, |derived, _| *derived != class("U"));
         assert!(imports.is_empty());
+    }
+
+    /// The one rule reads each step in the terms of the kind of member: a
+    /// member function's base is the class C++ spells, which for a nested
+    /// class is not the one bindgen generated, so a member function of a
+    /// nested base is not followed where a data member or a member type is.
+    #[test]
+    fn test_follow_reads_a_nested_base_as_each_kind_of_member_does() {
+        let written = using("get", "ns::Outer::In");
+        let usings = index(&[("ns::D", vec![written.clone()])]);
+        let importer = class("ns::D");
+        let generated = class("ns::Outer_In");
+        let members = ClassMembers {
+            classes: [
+                ("ns::Outer::In", "ns::Outer_In"),
+                ("ns::Outer_In", "ns::Outer_In"),
+            ]
+            .iter()
+            .map(|(spelling, name)| ((*spelling).to_string(), class(name)))
+            .collect(),
+            types: HashMap::new(),
+            data: [(
+                (generated.clone(), "get".to_string()),
+                DeclaredDataMember {
+                    is_static: false,
+                    is_public: true,
+                },
+            )]
+            .into_iter()
+            .collect(),
+        };
+        let data = DeclaredSteps {
+            classes: &members,
+            declared: &members.data,
+        };
+        assert_eq!(
+            usings.follow(&importer, &written, &data),
+            Some(Followed {
+                declaring: generated.clone(),
+                through: Vec::new(),
+            })
+        );
+        let declarations: HashMap<(&QualifiedName, &str), Vec<&UsingDeclaration>> =
+            [((&importer, "get"), vec![&written])].into_iter().collect();
+        let functions = FunctionSteps {
+            declarations: &declarations,
+            reached_once: |_: &QualifiedName, base: &QualifiedName| *base == generated,
+        };
+        assert_eq!(usings.follow(&importer, &written, &functions), None);
+    }
+
+    #[test]
+    fn test_follow_brings_nothing_in_round_a_cycle() {
+        let usings = index(&[("X", vec![using("m", "Y")]), ("Y", vec![using("m", "X")])]);
+        let members = ClassMembers {
+            classes: ["X", "Y"]
+                .iter()
+                .map(|name| ((*name).to_string(), class(name)))
+                .collect(),
+            types: HashMap::new(),
+            data: HashMap::new(),
+        };
+        let steps = DeclaredSteps {
+            classes: &members,
+            declared: &members.data,
+        };
+        let written = using("m", "Y");
+        assert_eq!(usings.follow(&class("X"), &written, &steps), None);
     }
 
     #[test]

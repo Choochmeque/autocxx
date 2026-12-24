@@ -66,7 +66,7 @@ use crate::{
             cpp_array_element, denotes_cpp_array_behind_pointer, ptr_is_mut, type_is_reference,
             unwrap_const, unwrap_has_opaque,
         },
-        using_index::{Introduces, MemberImport, UsingDeclaration, UsingIndex},
+        using_index::{FollowSteps, Introduces, MemberImport, UsingDeclaration, UsingIndex},
         CppEffectiveName, CppOriginalName,
     },
     known_types::{known_types, CxxGenericType},
@@ -10285,15 +10285,10 @@ impl<'a> FnAnalyzer<'a> {
             let funs = self.constructors_inherited_by(class, items_found, &facts, &mut notes);
             // What the class inherits is a candidate when a class deriving
             // from it inherits in turn, bound or not.
-            let bases: Vec<&QualifiedName> = self
+            let bases: Vec<QualifiedName> = self
                 .constructor_usings(class)
                 .into_iter()
-                .filter_map(|using| using.source_scope.as_ref())
-                .filter(|base| {
-                    self.ancestry
-                        .get(class)
-                        .is_some_and(|ancestry| ancestry.bases.contains(*base))
-                })
+                .filter_map(|using| self.constructors_inherited_from(class, using))
                 .collect();
             if bases
                 .iter()
@@ -10303,7 +10298,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             let candidates: Vec<ReportedConstructor> = bases
                 .iter()
-                .filter_map(|base| facts.constructors.get(*base))
+                .filter_map(|base| facts.constructors.get(base))
                 .flatten()
                 .filter(|constructor| is_candidate(constructor.fun))
                 .map(|constructor| ReportedConstructor {
@@ -10427,6 +10422,19 @@ impl<'a> FnAnalyzer<'a> {
         funs
     }
 
+    /// The base whose constructors `using`, written in `class`, inherits, as
+    /// [`UsingIndex::follow`] finds it.
+    fn constructors_inherited_from(
+        &self,
+        class: &QualifiedName,
+        using: &UsingDeclaration,
+    ) -> Option<QualifiedName> {
+        self.parse_callback_results
+            .usings()
+            .follow(class, using, &ConstructorSteps(&self.ancestry))
+            .map(|followed| followed.declaring)
+    }
+
     /// The using-declarations `class` writes which inherit constructors.
     fn constructor_usings(&self, class: &QualifiedName) -> Vec<&UsingDeclaration> {
         let index = self.parse_callback_results.usings();
@@ -10479,11 +10487,7 @@ impl<'a> FnAnalyzer<'a> {
             return Err("autocxx could not tell which base it names".to_string());
         };
         // A class template instantiation is not among them.
-        if !self
-            .ancestry
-            .get(class)
-            .is_some_and(|ancestry| ancestry.bases.contains(base))
-        {
+        if self.constructors_inherited_from(class, using).is_none() {
             return Err(format!(
                 "autocxx knows no constructors of {}: it binds none of a class template \
                  instantiation's",
@@ -12589,6 +12593,25 @@ fn reported_constructors(
         }
     }
     constructors
+}
+
+/// [`FollowSteps`] for inherited constructors: C++ inherits them from the
+/// class the using-declaration names, which has to be a base the class itself
+/// names, and follows no using-declaration of that class's.
+struct ConstructorSteps<'a>(&'a HashMap<QualifiedName, Ancestry>);
+
+impl FollowSteps for ConstructorSteps<'_> {
+    fn declares(&self, _: &QualifiedName, _: &str) -> bool {
+        true
+    }
+
+    fn names(&self, class: &QualifiedName, using: &UsingDeclaration) -> Option<QualifiedName> {
+        using.source_scope.clone().filter(|base| {
+            self.0
+                .get(class)
+                .is_some_and(|ancestry| ancestry.bases.contains(base))
+        })
+    }
 }
 
 /// The note a public `using Base::Base;` leaves when it brings in nothing,
