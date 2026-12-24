@@ -23,6 +23,7 @@ use crate::{
             TypeKind,
         },
         apivec::ApiVec,
+        class_graph::ClassGraph,
         convert_error::{ErrorContext, UnrepresentableMember},
         name_index::{Entry, Kind, NameIndex, Phase},
         parse::FunctionSignatures,
@@ -524,38 +525,35 @@ pub fn has_member(
     name: &str,
     parse_callback_results: &ParseCallbackResults,
 ) -> bool {
-    let mut seen: HashSet<QualifiedName> = HashSet::new();
-    let mut pending = vec![class.clone()];
-    while let Some(current) = pending.pop() {
-        if !seen.insert(current.clone()) {
-            continue;
-        }
-        if parse_callback_results
-            .member_address_facts(&current, name)
-            .is_some()
-            || parse_callback_results
-                .member_function_templates(&current)
-                .iter()
-                .any(|template| template.name == name)
-            || parse_callback_results
-                .usings()
-                .class_declares(&current, name)
-            || parse_callback_results
-                .template_member_functions(&current)
-                .iter()
-                .any(|function| function.name == name)
-            || parse_callback_results
-                .template_static_data_members(&current)
-                .iter()
-                .any(|member| member.is_public && member.cpp_name == name)
-        {
-            return true;
-        }
-        if let Some(bases) = parse_callback_results.get_bases(&current) {
-            pending.extend(bases.named.iter().map(|base| base.name.clone()));
-        }
-    }
-    parse_callback_results.has_public_static_data_member(class, name)
+    let bases_of = |current: &QualifiedName| {
+        parse_callback_results
+            .get_bases(current)
+            .into_iter()
+            .flat_map(|bases| bases.named.iter().map(|base| &base.name))
+    };
+    ClassGraph::walk_up(class, bases_of)
+        .into_iter()
+        .any(|current| {
+            parse_callback_results
+                .member_address_facts(current, name)
+                .is_some()
+                || parse_callback_results
+                    .member_function_templates(current)
+                    .iter()
+                    .any(|template| template.name == name)
+                || parse_callback_results
+                    .usings()
+                    .class_declares(current, name)
+                || parse_callback_results
+                    .template_member_functions(current)
+                    .iter()
+                    .any(|function| function.name == name)
+                || parse_callback_results
+                    .template_static_data_members(current)
+                    .iter()
+                    .any(|member| member.is_public && member.cpp_name == name)
+        })
+        || parse_callback_results.has_public_static_data_member(class, name)
         || parse_callback_results
             .data_members(class)
             .unwrap_or_default()

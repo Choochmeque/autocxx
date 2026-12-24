@@ -221,6 +221,75 @@ impl ClassGraph {
             Reach::NotReached
         }
     }
+
+    /// `class`, then every class it derives from, each once, whatever the
+    /// access. A base outside the graph is listed but leads nowhere.
+    #[must_use]
+    pub fn self_and_ancestors<'a>(
+        &'a self,
+        class: &'a QualifiedName,
+        naming: BaseNaming,
+    ) -> Vec<&'a QualifiedName> {
+        Self::walk_up(class, |next| self.bases(next, naming))
+    }
+
+    /// `class`, then every class `bases_of` leads to from it, each once: the
+    /// walk of [`Self::self_and_ancestors`] over bases from another source.
+    #[must_use]
+    pub fn walk_up<'a, I>(
+        class: &'a QualifiedName,
+        mut bases_of: impl FnMut(&'a QualifiedName) -> I,
+    ) -> Vec<&'a QualifiedName>
+    where
+        I: IntoIterator<Item = &'a QualifiedName>,
+    {
+        let mut found = Vec::new();
+        let mut pending = vec![class];
+        // C++ forbids an inheritance cycle, but this graph is what bindgen
+        // reported rather than the compiler's own.
+        let mut seen = HashSet::new();
+        while let Some(next) = pending.pop() {
+            if seen.insert(next) {
+                found.push(next);
+                pending.extend(bases_of(next));
+            }
+        }
+        found
+    }
+
+    /// Whether `class` inherits some direct base virtually.
+    #[must_use]
+    pub fn declares_virtual_base(&self, class: &QualifiedName) -> bool {
+        self.base_edges(class).iter().any(BaseEdge::is_virtual)
+    }
+
+    /// `classes`, each after those of its direct bases which are among them.
+    #[must_use]
+    pub fn bases_first<'c>(
+        &self,
+        classes: impl Iterator<Item = &'c QualifiedName>,
+        naming: BaseNaming,
+    ) -> Vec<&'c QualifiedName> {
+        let classes: Vec<&QualifiedName> = classes.collect();
+        let mut ordered = Vec::new();
+        let mut seen = HashSet::new();
+        // Each entry is a class and whether its bases are already placed.
+        let mut pending: Vec<(&QualifiedName, bool)> =
+            classes.iter().rev().map(|class| (*class, false)).collect();
+        while let Some((class, placed)) = pending.pop() {
+            if placed {
+                ordered.push(class);
+            } else if seen.insert(class) {
+                pending.push((class, true));
+                for base in self.bases(class, naming) {
+                    if let Some(base) = classes.iter().find(|class| **class == base) {
+                        pending.push((*base, false));
+                    }
+                }
+            }
+        }
+        ordered
+    }
 }
 
 impl ClassNode {
@@ -454,6 +523,105 @@ mod tests {
         );
         // The alias is no class, so nothing is known above it.
         assert_eq!(reaches(&g, "D", "A"), Reach::Unknown);
+    }
+
+    #[test]
+    fn self_and_ancestors_lists_each_class_once() {
+        let g = graph(vec![
+            ("A", Vec::new()),
+            ("L", vec![virtually(base("A"))]),
+            ("R", vec![virtually(base("A"))]),
+            ("D", vec![base("L"), base("R"), base("Elsewhere")]),
+        ]);
+        let mut found = names(
+            g.self_and_ancestors(&qn("D"), BaseNaming::Reported)
+                .into_iter(),
+        );
+        assert_eq!(found.first().map(String::as_str), Some("D"));
+        found.sort();
+        assert_eq!(found, ["A", "D", "Elsewhere", "L", "R"]);
+        assert_eq!(
+            names(
+                g.self_and_ancestors(&qn("X"), BaseNaming::Reported)
+                    .into_iter()
+            ),
+            ["X"]
+        );
+    }
+
+    #[test]
+    fn self_and_ancestors_follows_the_chosen_naming() {
+        let g = graph(vec![
+            ("A", Vec::new()),
+            ("B", vec![base("A")]),
+            ("D", vec![through("BAlias", base("B"))]),
+        ]);
+        assert_eq!(
+            names(
+                g.self_and_ancestors(&qn("D"), BaseNaming::Reported)
+                    .into_iter()
+            ),
+            ["D", "BAlias"]
+        );
+        assert_eq!(
+            names(
+                g.self_and_ancestors(&qn("D"), BaseNaming::Resolved)
+                    .into_iter()
+            ),
+            ["D", "B", "A"]
+        );
+    }
+
+    #[test]
+    fn walk_up_takes_bases_from_elsewhere_and_ends_on_a_cycle() {
+        let edges = [(qn("A"), qn("B")), (qn("B"), qn("A")), (qn("B"), qn("C"))];
+        let start = qn("A");
+        let found = ClassGraph::walk_up(&start, |class| {
+            edges
+                .iter()
+                .filter(move |(derived, _)| derived == class)
+                .map(|(_, base)| base)
+        });
+        assert_eq!(names(found.into_iter()), ["A", "B", "C"]);
+    }
+
+    #[test]
+    fn declares_virtual_base_is_about_direct_bases() {
+        let g = graph(vec![
+            ("A", Vec::new()),
+            ("L", vec![virtually(base("A"))]),
+            ("D", vec![base("L")]),
+        ]);
+        assert!(g.declares_virtual_base(&qn("L")));
+        assert!(!g.declares_virtual_base(&qn("D")));
+        assert!(!g.declares_virtual_base(&qn("X")));
+    }
+
+    #[test]
+    fn bases_first_orders_by_the_bases_among_the_classes() {
+        let g = graph(vec![
+            ("A", Vec::new()),
+            ("B", vec![base("A")]),
+            ("C", vec![base("B")]),
+            ("D", vec![base("Elsewhere")]),
+        ]);
+        let classes = [qn("C"), qn("D"), qn("A"), qn("B")];
+        assert_eq!(
+            names(
+                g.bases_first(classes.iter(), BaseNaming::Reported)
+                    .into_iter()
+            ),
+            ["A", "B", "C", "D"]
+        );
+        // A base left out of the classes orders nothing.
+        let classes = [qn("C"), qn("A")];
+        assert_eq!(
+            names(
+                g.bases_first(classes.iter(), BaseNaming::Reported)
+                    .into_iter()
+            ),
+            ["C", "A"]
+        );
     }
 
     #[test]

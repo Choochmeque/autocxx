@@ -23,13 +23,12 @@ use syn::{GenericArgument, PathArguments, Type};
 
 use crate::conversion::analysis::type_converter::{Annotated, TypeKind, UnwrittenVolatile};
 use crate::conversion::api::{ApiName, FuncToConvert, Provenance};
+use crate::conversion::class_graph::BaseNaming;
 use crate::conversion::type_helpers::extract_pinned_mutable_reference_type;
 use crate::types::{Namespace, QualifiedName};
 use crate::vendored_bindgen::callbacks::{Explicitness, Visibility as CppVisibility};
 
-use super::{
-    conversion_names, ArgumentAnalysis, FnAnalysis, FnAnalyzer, FnKind, Inheritance, MethodKind,
-};
+use super::{conversion_names, ArgumentAnalysis, FnAnalysis, FnAnalyzer, FnKind, MethodKind};
 use crate::parse_callbacks::CALL_OPERATOR;
 
 /// The checks for one function.
@@ -391,32 +390,20 @@ impl FnAnalyzer<'_> {
     /// template called `name` or a using-declaration of it. Also `true` where
     /// a base is one bindgen could not name, which may declare anything.
     pub(super) fn class_shares_member_name(&self, class: &QualifiedName, name: &str) -> bool {
-        let mut pending = vec![class.clone()];
-        let mut seen = std::collections::HashSet::new();
-        while let Some(class) = pending.pop() {
-            if !seen.insert(class.clone()) {
-                continue;
-            }
-            if self
-                .parse_callback_results
-                .member_function_templates(&class)
-                .iter()
-                .any(|t| t.name == name)
-                || self
-                    .parse_callback_results
-                    .usings()
-                    .class_declares(&class, name)
-            {
-                return true;
-            }
-            if let Some(ancestry) = self.ancestry.get(&class) {
-                if ancestry.has_unnamed_base {
-                    return true;
-                }
-                pending.extend(ancestry.bases(Inheritance::Any).iter().cloned());
-            }
-        }
-        false
+        self.class_graph
+            .self_and_ancestors(class, BaseNaming::Reported)
+            .into_iter()
+            .any(|class| {
+                self.parse_callback_results
+                    .member_function_templates(class)
+                    .iter()
+                    .any(|t| t.name == name)
+                    || self
+                        .parse_callback_results
+                        .usings()
+                        .class_declares(class, name)
+                    || self.class_graph.has_unnamed_base(class)
+            })
     }
 }
 

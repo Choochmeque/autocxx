@@ -29,6 +29,7 @@ pub use signature_check::{
 
 use crate::conversion::access::{AccessGate, Reach};
 use crate::conversion::calling_convention::CallingConvention;
+use crate::conversion::class_graph::{BaseNaming, ClassGraph};
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::cpp_name::{ClangSpelling, CppName};
 use crate::conversion::generated_names;
@@ -881,6 +882,8 @@ pub struct FnAnalyzer<'a> {
     /// Every class's base classes, for the two passes which have to answer
     /// what a name means when it is looked up in a derived class.
     ancestry: HashMap<QualifiedName, Ancestry>,
+    /// Which classes derive from which.
+    class_graph: ClassGraph,
     /// The enumerations C++ declared `enum class` or `enum struct`, whose
     /// enumerators are members of the enumeration rather than of the class it
     /// is nested in.
@@ -1070,6 +1073,7 @@ impl<'a> FnAnalyzer<'a> {
             names,
         );
         let ancestry = Self::build_ancestry(&apis);
+        let class_graph = ClassGraph::of(&apis);
         let scoped_enums = apis
             .iter()
             .filter_map(|api| match api {
@@ -1147,6 +1151,7 @@ impl<'a> FnAnalyzer<'a> {
             using_declared_overloads: HashMap::new(),
             using_declared_statics: HashMap::new(),
             ancestry,
+            class_graph,
             scoped_enums,
             closure_referent_classes: apis
                 .iter()
@@ -10273,7 +10278,10 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut inherited = Vec::new();
         let mut notes = Vec::new();
-        for class in self.bases_first(all_items_found.keys()) {
+        for class in self
+            .class_graph
+            .bases_first(all_items_found.keys(), BaseNaming::Reported)
+        {
             if self
                 .config
                 .is_on_constructor_blocklist(&class.to_cpp_name())
@@ -10321,32 +10329,6 @@ impl<'a> FnAnalyzer<'a> {
             self.inherit_constructor(apis, &class, *ordinal, fun);
         }
         self.file_member_notes(apis, notes);
-    }
-
-    /// `classes`, each after the bases of it among them.
-    fn bases_first<'c>(
-        &self,
-        classes: impl Iterator<Item = &'c QualifiedName>,
-    ) -> Vec<&'c QualifiedName> {
-        let classes: Vec<&QualifiedName> = classes.collect();
-        let mut ordered = Vec::new();
-        let mut seen = HashSet::new();
-        // Each entry is a class and whether its bases are already placed.
-        let mut pending: Vec<(&QualifiedName, bool)> =
-            classes.iter().rev().map(|class| (*class, false)).collect();
-        while let Some((class, placed)) = pending.pop() {
-            if placed {
-                ordered.push(class);
-            } else if seen.insert(class) {
-                pending.push((class, true));
-                for base in self.ancestry.get(class).into_iter().flat_map(|a| &a.bases) {
-                    if let Some(base) = classes.iter().find(|class| **class == base) {
-                        pending.push((*base, false));
-                    }
-                }
-            }
-        }
-        ordered
     }
 
     /// The constructors the using-declarations `class` writes give it. Adds
@@ -10432,7 +10414,7 @@ impl<'a> FnAnalyzer<'a> {
     ) -> Option<QualifiedName> {
         self.parse_callback_results
             .usings()
-            .follow(class, using, &ConstructorSteps(&self.ancestry))
+            .follow(class, using, &ConstructorSteps(&self.class_graph))
             .map(|followed| followed.declaring)
     }
 
@@ -10448,16 +10430,11 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The Rust names of `class` and of every class it derives from.
     fn class_and_ancestor_names(&self, class: &QualifiedName) -> HashSet<String> {
-        let mut names = HashSet::new();
-        let mut pending = vec![class];
-        let mut seen = HashSet::new();
-        while let Some(next) = pending.pop() {
-            if seen.insert(next) {
-                names.insert(next.get_final_item().to_string());
-                pending.extend(self.ancestry.get(next).into_iter().flat_map(|a| &a.bases));
-            }
-        }
-        names
+        self.class_graph
+            .self_and_ancestors(class, BaseNaming::Reported)
+            .into_iter()
+            .map(|next| next.get_final_item().to_string())
+            .collect()
     }
 
     /// The constructors of the base `using` names which `class` inherits, or
@@ -10543,20 +10520,10 @@ impl<'a> FnAnalyzer<'a> {
 
     /// Whether `class` or any class it derives from has a virtual base.
     fn has_virtual_base(&self, class: &QualifiedName) -> bool {
-        let mut pending = vec![class];
-        let mut seen = HashSet::new();
-        while let Some(next) = pending.pop() {
-            if seen.insert(next) {
-                let Some(ancestry) = self.ancestry.get(next) else {
-                    continue;
-                };
-                if !ancestry.virtual_bases.is_empty() {
-                    return true;
-                }
-                pending.extend(&ancestry.bases);
-            }
-        }
-        false
+        self.class_graph
+            .self_and_ancestors(class, BaseNaming::Reported)
+            .into_iter()
+            .any(|next| self.class_graph.declares_virtual_base(next))
     }
 
     /// Add to `apis` the constructor of `class` which inherits the base's
@@ -12599,7 +12566,7 @@ fn reported_constructors(
 /// [`FollowSteps`] for inherited constructors: C++ inherits them from the
 /// class the using-declaration names, which has to be a base the class itself
 /// names, and follows no using-declaration of that class's.
-struct ConstructorSteps<'a>(&'a HashMap<QualifiedName, Ancestry>);
+struct ConstructorSteps<'a>(&'a ClassGraph);
 
 impl FollowSteps for ConstructorSteps<'_> {
     fn declares(&self, _: &QualifiedName, _: &str) -> bool {
@@ -12607,11 +12574,10 @@ impl FollowSteps for ConstructorSteps<'_> {
     }
 
     fn names(&self, class: &QualifiedName, using: &UsingDeclaration) -> Option<QualifiedName> {
-        using.source_scope.clone().filter(|base| {
-            self.0
-                .get(class)
-                .is_some_and(|ancestry| ancestry.bases.contains(base))
-        })
+        using
+            .source_scope
+            .clone()
+            .filter(|base| self.0.has_base(class, base, BaseNaming::Reported))
     }
 }
 
