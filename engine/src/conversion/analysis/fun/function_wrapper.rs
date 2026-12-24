@@ -10,6 +10,7 @@ use crate::conversion::analysis::fun::signature_check::DeclaredType;
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::cpp_name::ClangSpelling;
+use crate::conversion::cpp_type::CppType;
 use crate::conversion::parse::CppRefQualifier;
 use crate::conversion::{ConvertErrorFromCpp, CppEffectiveName};
 use crate::cpp_operators::OperatorWithheld;
@@ -1433,11 +1434,11 @@ pub enum CppFunctionBody {
     /// do: it may pick a constructor of the target instead, and never calls a
     /// conversion function to the receiver's own class or to a base of it.
     ///
-    /// `target` is the canonical type with every name qualified from the
-    /// global namespace, so nothing the class declares can stand in for one;
-    /// see `conversion_names::globally_qualified`.
+    /// `target` is the canonical type, written with every name qualified
+    /// from the global namespace, so nothing the class declares can stand in
+    /// for one; see `conversion_names::follows_operator`.
     ConversionFunctionCall {
-        target: ClangSpelling,
+        target: CppType,
     },
     /// A call of a comparison operator C++ declares outside the receiver's
     /// class, with the receiver as its first operand and the argument as its

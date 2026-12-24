@@ -1160,8 +1160,9 @@ fn shape_with_facts(
     reason.map_or(shape, SignatureShape::Unsupported)
 }
 
-/// Why a part [`uncarried_part`] finds keeps a signature from a closure.
-const UNCARRIED_REASON: &str = "which the Rust signature has no way to carry: the C++ autocxx \
+/// Why a part [`uncarried_part`] finds keeps a signature from a closure
+/// and a conversion function from being bound.
+pub const UNCARRIED_REASON: &str = "which the Rust signature has no way to carry: the C++ autocxx \
      writes from it would name another type, which this one does not convert to";
 
 /// The outermost part of `ty`, a parameter or return type, which its Rust
@@ -1169,7 +1170,7 @@ const UNCARRIED_REASON: &str = "which the Rust signature has no way to carry: th
 /// double`), or one in an address space, at any level and in any template
 /// argument, which the class Rust names drops. A `__restrict` is carried:
 /// C++ converts to it at any level.
-fn uncarried_part(ty: &CppType) -> Option<&CppType> {
+pub fn uncarried_part(ty: &CppType) -> Option<&CppType> {
     let own = |cv: &Cv| cv.address_space.is_some().then_some(ty);
     match ty {
         CppType::Builtin { cv, .. } => own(cv),
