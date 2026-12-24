@@ -30,7 +30,7 @@ pub use signature_check::{
 use crate::conversion::access::{AccessGate, Reach};
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::class_graph::{
-    BaseNaming, ClassGraph, Inheritance, InstantiationEdge, MemberLookup,
+    Answer, BaseNaming, ClassGraph, Inheritance, InstantiationEdge, MemberLookup, Unseen,
 };
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::cpp_name::{ClangSpelling, CppName};
@@ -1100,10 +1100,13 @@ impl<'a> FnAnalyzer<'a> {
                     Api::Struct { name, .. } => Some(&name.name),
                     _ => None,
                 }),
+                // A base the graph cannot count is dropped as one reached
+                // twice is; the note left in its place says which it was.
                 |derived, base| {
                     class_graph
                         .subobjects(derived, base, Inheritance::Any, BaseNaming::Reported)
                         .exactly_one()
+                        .is_yes()
                 },
             ),
             using_declared_bases: HashMap::new(),
@@ -2940,10 +2943,14 @@ impl<'a> FnAnalyzer<'a> {
                     &found.through_using,
                     &found.unfollowed_using,
                 ) {
+                    // A base the superclass may derive from through a class the
+                    // graph cannot see is the abstractness analysis's to judge:
+                    // it counts that class among the superclass's unread bases.
                     if hidden_by != base
                         && self
                             .class_graph
                             .derives_from(superclass, base, BaseNaming::Reported)
+                            .is_yes()
                     {
                         self.inherited_override_refusals
                             .entry(superclass.clone())
@@ -3043,9 +3050,9 @@ impl<'a> FnAnalyzer<'a> {
         let (refusals, grants) =
             requests.settle(|superclass, method| {
                 match Self::unanswered_request(&lookup, &apis, superclass, method) {
-                    override_inherited::Unanswered::Ambiguous => {
+                    override_inherited::Unanswered::Unknown(unseen) => {
                         self.instantiation_declaring(superclass, method).map_or(
-                            override_inherited::Unanswered::Ambiguous,
+                            override_inherited::Unanswered::Unknown(unseen),
                             override_inherited::Unanswered::ThroughInstantiation,
                         )
                     }
@@ -3081,25 +3088,39 @@ impl<'a> FnAnalyzer<'a> {
             // nearer it.
             MemberLookup::Nothing => return None,
             MemberLookup::Found(found) if found != *base => return None,
-            MemberLookup::Ambiguous => {
+            // Where the superclass may not derive from the base at all, the
+            // base's declaration is none of its business: a pure virtual it
+            // might inherit that way is the abstractness analysis's, which
+            // counts the class the graph cannot see among its unread bases,
+            // and a request names the method, which settling it answers.
+            MemberLookup::Ambiguous | MemberLookup::Unknown(_)
                 if !self
                     .class_graph
                     .derives_from(superclass, base, BaseNaming::Reported)
-                {
-                    return None;
-                }
-                Some(if is_pure {
-                    ConvertErrorFromCpp::InheritedVirtualAmbiguous(base.to_cpp_name())
-                } else {
-                    ConvertErrorFromCpp::OverrideInheritedAmbiguous
-                })
+                    .is_yes() =>
+            {
+                return None;
+            }
+            MemberLookup::Ambiguous => Some(if is_pure {
+                ConvertErrorFromCpp::InheritedVirtualAmbiguous(base.to_cpp_name())
+            } else {
+                ConvertErrorFromCpp::OverrideInheritedAmbiguous
+            }),
+            MemberLookup::Unknown(unseen) => {
+                Some(Self::unseen_override_refusal(base, &unseen, is_pure))
             }
             MemberLookup::Found(_) => {
                 // The superclass numbers its overloads afresh, so a member
                 // there of the Rust name the base gave this one may take that
                 // name, and the trait item would forward to it.
-                let rust_name_is_a_member = rust_name != cpp_name
-                    && !matches!(lookup.look_up(superclass, rust_name), MemberLookup::Nothing);
+                let rust_name_is_a_member = match lookup.look_up(superclass, rust_name) {
+                    _ if rust_name == cpp_name => false,
+                    MemberLookup::Nothing => false,
+                    MemberLookup::Found(_) | MemberLookup::Ambiguous => true,
+                    MemberLookup::Unknown(unseen) => {
+                        return Some(Err(Self::unseen_override_refusal(base, &unseen, is_pure)))
+                    }
+                };
                 self.inherited_override_refusal(
                     base,
                     superclass,
@@ -3124,6 +3145,24 @@ impl<'a> FnAnalyzer<'a> {
             }
         };
         Some(refusal.map_or(Ok(()), Err))
+    }
+
+    /// Why the inherited virtual method `base` declares cannot be overridden
+    /// where lookup in the superclass, or the count of its paths to `base`,
+    /// runs into `unseen`.
+    fn unseen_override_refusal(
+        base: &QualifiedName,
+        unseen: &Unseen,
+        is_pure: bool,
+    ) -> ConvertErrorFromCpp {
+        if is_pure {
+            ConvertErrorFromCpp::InheritedVirtualUnseen {
+                class: base.to_cpp_name(),
+                unseen: unseen.describe(),
+            }
+        } else {
+            ConvertErrorFromCpp::OverrideInheritedUnseen(unseen.describe())
+        }
     }
 
     /// How C++ spells a class template instantiation among the bases of
@@ -3168,6 +3207,7 @@ impl<'a> FnAnalyzer<'a> {
         match found.lookup {
             MemberLookup::Nothing => override_inherited::Unanswered::Nothing,
             MemberLookup::Ambiguous => override_inherited::Unanswered::Ambiguous,
+            MemberLookup::Unknown(unseen) => override_inherited::Unanswered::Unknown(unseen),
             MemberLookup::Found(found) if found == *superclass => {
                 override_inherited::Unanswered::Own
             }
@@ -3211,14 +3251,22 @@ impl<'a> FnAnalyzer<'a> {
         rust_name_is_a_member: bool,
         is_pure: bool,
     ) -> Option<ConvertErrorFromCpp> {
-        let reached_once = self.reached_exactly_once(superclass, base, Inheritance::Any)
-            && self.reached_exactly_once(superclass, base, Inheritance::Public);
-        if !reached_once {
-            return Some(if is_pure {
-                ConvertErrorFromCpp::InheritedPureVirtual(base.to_cpp_name())
-            } else {
-                ConvertErrorFromCpp::OverrideInheritedPath(base.to_cpp_name())
-            });
+        let reached_once = match self.reached_exactly_once(superclass, base, Inheritance::Any) {
+            Answer::Yes => self.reached_exactly_once(superclass, base, Inheritance::Public),
+            other => other,
+        };
+        match reached_once {
+            Answer::Yes => {}
+            Answer::No => {
+                return Some(if is_pure {
+                    ConvertErrorFromCpp::InheritedPureVirtual(base.to_cpp_name())
+                } else {
+                    ConvertErrorFromCpp::OverrideInheritedPath(base.to_cpp_name())
+                })
+            }
+            Answer::Unknown(unseen) => {
+                return Some(Self::unseen_override_refusal(base, &unseen, is_pure))
+            }
         }
         (rust_name_is_a_member
             || self
@@ -3277,8 +3325,12 @@ impl<'a> FnAnalyzer<'a> {
     ) -> (ApiVec<FnPrePhase1>, BesideOwnMembers) {
         let mut beside_own_members = BesideOwnMembers::default();
         if self.using_declarations_by_base.is_empty() {
-            beside_own_members.notes =
-                unanswered_using_notes(&apis, self.parse_callback_results, &HashSet::new());
+            beside_own_members.notes = unanswered_using_notes(
+                &apis,
+                self.parse_callback_results,
+                &self.class_graph,
+                &HashSet::new(),
+            );
             return (apis, beside_own_members);
         }
         // Each (importer, name) given an import or a note here, so that every
@@ -3505,9 +3557,13 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 // Beside an own member, only a call through the base is sure
                 // to reach this member.
+                // Never unknown: the import was admitted only for a base reached
+                // once over every path, each class on which the graph sees.
                 let spelling = cpp_spellings.get(base).filter(|_| {
                     matches!(fun.facts.cpp_vis, CppVisibility::Public)
-                        && self.reached_exactly_once(importer, base, Inheritance::Public)
+                        && self
+                            .reached_exactly_once(importer, base, Inheritance::Public)
+                            .is_yes()
                 });
                 let imported_key = HidingKey::of(fun, analysis, &types);
                 let declined = match (spelling, imported_key.receiver_mutability()) {
@@ -3545,6 +3601,7 @@ impl<'a> FnAnalyzer<'a> {
         beside_own_members.notes.extend(unanswered_using_notes(
             &apis,
             self.parse_callback_results,
+            &self.class_graph,
             &answered,
         ));
         let mut results = apis;
@@ -3839,7 +3896,10 @@ impl<'a> FnAnalyzer<'a> {
             arity,
             ..
         } = member;
-        let public_once = self.reached_exactly_once(importer, base, Inheritance::Public);
+        // Never unknown, as for a single import: see `add_using_declaration_imports`.
+        let public_once = self
+            .reached_exactly_once(importer, base, Inheritance::Public)
+            .is_yes();
         let imported_key = HidingKey::of(fun, analysis, types);
         let public = matches!(fun.facts.cpp_vis, CppVisibility::Public);
         match (own, public_once, imported_key.receiver_mutability()) {
@@ -4126,10 +4186,16 @@ impl<'a> FnAnalyzer<'a> {
         let mut sources: HashSet<(QualifiedName, QualifiedName)> = HashSet::new();
         // Whether `derived` reaches `base` once, publicly, and the name
         // resolves there.
+        // A class the graph cannot see past declines every inherited name it
+        // cannot settle, and says so once on the class: see `unseen_ancestry`.
         let inherits_name = |derived: &QualifiedName, base: &QualifiedName, cpp_name: &str| {
             derived != base
-                && self.reached_exactly_once(derived, base, Inheritance::Any)
-                && self.reached_exactly_once(derived, base, Inheritance::Public)
+                && self
+                    .reached_exactly_once(derived, base, Inheritance::Any)
+                    .is_yes()
+                && self
+                    .reached_exactly_once(derived, base, Inheritance::Public)
+                    .is_yes()
                 && matches!(
                     look_up_member(
                         &self.class_graph,
@@ -4236,8 +4302,8 @@ impl<'a> FnAnalyzer<'a> {
                         && self
                             .class_graph
                             .subobjects(derived, base, Inheritance::Any, BaseNaming::Reported)
-                            .count()
-                            .is_some_and(|subobjects| subobjects > 1)
+                            .several()
+                            .is_yes()
                         && matches!(
                             look_up_member(
                                 &self.class_graph,
@@ -7858,9 +7924,12 @@ impl<'a> FnAnalyzer<'a> {
             .iter()
             .map(|(class, requested)| (class, names_given_to(requested)))
             .collect();
+        // A class the graph cannot see past gets no member bound from behind
+        // it, so takes no Rust name there.
         let taken = |class: &QualifiedName| -> HashSet<String> {
             class_graph
                 .self_and_ancestors(class, BaseNaming::Reported)
+                .classes
                 .into_iter()
                 .filter_map(|class| own.get(class))
                 .flatten()
@@ -10408,10 +10477,13 @@ impl<'a> FnAnalyzer<'a> {
             .collect()
     }
 
-    /// The Rust names of `class` and of every class it derives from.
+    /// The Rust names of `class` and of every class it derives from which the
+    /// graph sees: one behind a class it cannot see past has no binding whose
+    /// name could clash.
     fn class_and_ancestor_names(&self, class: &QualifiedName) -> HashSet<String> {
         self.class_graph
             .self_and_ancestors(class, BaseNaming::Reported)
+            .classes
             .into_iter()
             .map(|next| next.get_final_item().to_string())
             .collect()
@@ -10452,15 +10524,26 @@ impl<'a> FnAnalyzer<'a> {
                 spelling(base)
             ));
         }
-        if !self.reached_exactly_once(class, base, Inheritance::Any) {
-            return Err(format!(
-                "this class has {} as a base more than once, which C++ makes ambiguous",
-                spelling(base)
-            ));
+        match self.reached_exactly_once(class, base, Inheritance::Any) {
+            Answer::Yes => {}
+            Answer::No => {
+                return Err(format!(
+                    "this class has {} as a base more than once, which C++ makes ambiguous",
+                    spelling(base)
+                ))
+            }
+            Answer::Unknown(unseen) => {
+                return Err(format!(
+                    "autocxx cannot count how many times this class has {} as a base: {}",
+                    spelling(base),
+                    unseen.describe_from(class)
+                ))
+            }
         }
         // The most derived class initializes each virtual base itself, and
         // what that takes is not followed here.
-        if !items_found.constructors_inheritable_from.contains(base) || self.has_virtual_base(class)
+        if !items_found.constructors_inheritable_from.contains(base)
+            || !matches!(self.has_virtual_base(class), Answer::No)
         {
             return Err(
                 "C++ initializes the rest of the class as its defaulted default \
@@ -10523,18 +10606,26 @@ impl<'a> FnAnalyzer<'a> {
         derived: &QualifiedName,
         ancestor: &QualifiedName,
         inheritance: Inheritance,
-    ) -> bool {
+    ) -> Answer {
         self.class_graph
             .subobjects(derived, ancestor, inheritance, BaseNaming::Reported)
             .exactly_one()
     }
 
     /// Whether `class` or any class it derives from has a virtual base.
-    fn has_virtual_base(&self, class: &QualifiedName) -> bool {
-        self.class_graph
-            .self_and_ancestors(class, BaseNaming::Reported)
+    fn has_virtual_base(&self, class: &QualifiedName) -> Answer {
+        let ancestors = self
+            .class_graph
+            .self_and_ancestors(class, BaseNaming::Reported);
+        if ancestors
+            .classes
             .into_iter()
             .any(|next| self.class_graph.declares_virtual_base(next))
+        {
+            Answer::Yes
+        } else {
+            ancestors.unseen.map_or(Answer::No, Answer::Unknown)
+        }
     }
 
     /// Add to `apis` the constructor of `class` which inherits the base's
@@ -11342,6 +11433,7 @@ fn template_member_rust_names(
 fn unanswered_using_notes(
     apis: &ApiVec<FnPrePhase1>,
     parse_callback_results: &ParseCallbackResults,
+    class_graph: &ClassGraph,
     answered: &HashSet<(QualifiedName, String)>,
 ) -> Vec<MemberNote> {
     let usings = parse_callback_results.usings();
@@ -11524,7 +11616,21 @@ fn unanswered_using_notes(
                 }
                 _ if chained => ConvertErrorFromCpp::UsingDeclarationNotFollowed { base },
                 0 => ConvertErrorFromCpp::UsingDeclaredNonFunction { base },
-                _ => ConvertErrorFromCpp::UsingDeclarationNotFollowed { base },
+                // The import is dropped where the base is not reached exactly
+                // once, and the graph may not be able to count.
+                _ => match using.source_scope.as_ref().map(|source| {
+                    class_graph
+                        .subobjects(class, source, Inheritance::Any, BaseNaming::Reported)
+                        .exactly_one()
+                }) {
+                    Some(Answer::Unknown(unseen)) => {
+                        ConvertErrorFromCpp::UsingDeclarationThroughUnseenBase {
+                            base,
+                            unseen: unseen.describe_from(class),
+                        }
+                    }
+                    _ => ConvertErrorFromCpp::UsingDeclarationNotFollowed { base },
+                },
             };
             let (ident, cpp_name) = first.unwrap_or_else(|| {
                 (

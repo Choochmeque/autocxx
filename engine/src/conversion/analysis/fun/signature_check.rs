@@ -23,7 +23,6 @@ use syn::{GenericArgument, PathArguments, Type};
 
 use crate::conversion::analysis::type_converter::{Annotated, TypeKind, UnwrittenVolatile};
 use crate::conversion::api::{ApiName, FuncToConvert, Provenance};
-use crate::conversion::class_graph::BaseNaming;
 use crate::conversion::type_helpers::extract_pinned_mutable_reference_type;
 use crate::types::{Namespace, QualifiedName};
 use crate::vendored_bindgen::callbacks::{Explicitness, Visibility as CppVisibility};
@@ -386,24 +385,18 @@ impl FnAnalyzer<'_> {
                 .is_none_or(|facts| !facts.has_consteval && facts.attributes.address_may_be_taken())
     }
 
-    /// Whether `class`, or any class it derives from, has a member function
-    /// template called `name` or a using-declaration of it. Also `true` where
-    /// a base is one bindgen could not name, which may declare anything.
+    /// Whether `class` has a member function template called `name` or a
+    /// using-declaration of it. Asked of a class which declares the name
+    /// itself, where C++ looks no further: its bases do not matter.
     pub(super) fn class_shares_member_name(&self, class: &QualifiedName, name: &str) -> bool {
-        self.class_graph
-            .self_and_ancestors(class, BaseNaming::Reported)
-            .into_iter()
-            .any(|class| {
-                self.parse_callback_results
-                    .member_function_templates(class)
-                    .iter()
-                    .any(|t| t.name == name)
-                    || self
-                        .parse_callback_results
-                        .usings()
-                        .class_declares(class, name)
-                    || self.class_graph.has_unnamed_base(class)
-            })
+        self.parse_callback_results
+            .member_function_templates(class)
+            .iter()
+            .any(|t| t.name == name)
+            || self
+                .parse_callback_results
+                .usings()
+                .class_declares(class, name)
     }
 }
 
