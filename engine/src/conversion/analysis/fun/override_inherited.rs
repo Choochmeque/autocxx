@@ -13,9 +13,10 @@ use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
-use super::{look_up_member, Ancestry, FnPrePhase1, MemberLookup};
+use super::{look_up_member, FnPrePhase1, MemberLookup};
 use crate::conversion::api::{Api, NestedCppNames};
 use crate::conversion::apivec::ApiVec;
+use crate::conversion::class_graph::ClassGraph;
 use crate::conversion::convert_error::ConvertErrorFromCpp;
 use crate::conversion::using_index::{MemberImport, UsingIndex};
 use crate::types::QualifiedName;
@@ -24,7 +25,7 @@ use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 /// C++ member name lookup in a class, following a using-declaration to the
 /// base declarations it brings in.
 pub struct InheritedLookup {
-    ancestry: HashMap<QualifiedName, Ancestry>,
+    graph: ClassGraph,
     declared_names: HashMap<QualifiedName, HashSet<String>>,
     flat_scope: HashSet<String>,
     /// Each name a class takes by a using-declaration, with the base it takes
@@ -59,7 +60,7 @@ pub struct Found {
 
 impl InheritedLookup {
     pub fn new(
-        ancestry: HashMap<QualifiedName, Ancestry>,
+        graph: ClassGraph,
         declared: (HashMap<QualifiedName, HashSet<String>>, HashSet<String>),
         apis: &ApiVec<FnPrePhase1>,
         written: &UsingIndex,
@@ -109,7 +110,7 @@ impl InheritedLookup {
         }
         let (declared_names, flat_scope) = declared;
         Self {
-            ancestry,
+            graph,
             declared_names,
             flat_scope,
             usings,
@@ -121,7 +122,7 @@ impl InheritedLookup {
     #[must_use]
     pub fn look_up(&self, class: &QualifiedName, name: &str) -> MemberLookup {
         look_up_member(
-            &self.ancestry,
+            &self.graph,
             &self.declared_names,
             &self.flat_scope,
             class,

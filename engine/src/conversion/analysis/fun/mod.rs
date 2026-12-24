@@ -29,7 +29,7 @@ pub use signature_check::{
 
 use crate::conversion::access::{AccessGate, Reach};
 use crate::conversion::calling_convention::CallingConvention;
-use crate::conversion::class_graph::{BaseNaming, ClassGraph, Inheritance};
+use crate::conversion::class_graph::{BaseNaming, ClassGraph, Inheritance, MemberLookup};
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::cpp_name::{ClangSpelling, CppName};
 use crate::conversion::generated_names;
@@ -879,9 +879,6 @@ pub struct FnAnalyzer<'a> {
     /// How each static member a `using Base::foo;` brings in is called on
     /// the importer, by the import's name.
     using_declared_statics: HashMap<QualifiedName, StaticImport>,
-    /// Every class's base classes, for the two passes which have to answer
-    /// what a name means when it is looked up in a derived class.
-    ancestry: HashMap<QualifiedName, Ancestry>,
     /// Which classes derive from which.
     class_graph: ClassGraph,
     /// The enumerations C++ declared `enum class` or `enum struct`, whose
@@ -945,20 +942,6 @@ pub struct FnAnalyzer<'a> {
     /// are first analysed. A move constructor's source is analysed again
     /// later and given its own cast.
     refuses_volatile_object_rvalue: bool,
-}
-
-/// What one class's declaration says about where its members come from.
-#[derive(Clone)]
-struct Ancestry {
-    /// Every base bindgen named, whatever the access. This is what C++ member
-    /// name lookup walks: it finds a name first and applies access control to
-    /// what it found afterwards, so a private base still hides and still makes
-    /// a name ambiguous.
-    bases: HashSet<QualifiedName>,
-    /// Whether bindgen reported a base it could not name - a template
-    /// instantiation, which it announces through no callback. Such a base may
-    /// declare anything and lead anywhere, so nothing here can be counted.
-    has_unnamed_base: bool,
 }
 
 /// What a using-declaration brings in beside a member function of the same
@@ -1027,7 +1010,6 @@ impl<'a> FnAnalyzer<'a> {
             parse_callback_results,
             names,
         );
-        let ancestry = Self::build_ancestry(&apis);
         let class_graph = ClassGraph::of(&apis);
         let scoped_enums = apis
             .iter()
@@ -1109,7 +1091,6 @@ impl<'a> FnAnalyzer<'a> {
             using_declared_bases: HashMap::new(),
             using_declared_overloads: HashMap::new(),
             using_declared_statics: HashMap::new(),
-            ancestry,
             class_graph,
             scoped_enums,
             closure_referent_classes: apis
@@ -1792,31 +1773,6 @@ impl<'a> FnAnalyzer<'a> {
                         },
                     )
                 })
-            })
-            .collect()
-    }
-
-    /// Every class's bases, as the two import passes need them.
-    fn build_ancestry(apis: &ApiVec<PodPhase>) -> HashMap<QualifiedName, Ancestry> {
-        apis.iter()
-            .filter_map(|api| match api {
-                Api::Struct {
-                    name,
-                    analysis:
-                        PodAnalysis {
-                            bases,
-                            has_unnamed_base,
-                            ..
-                        },
-                    ..
-                } => Some((
-                    name.name.clone(),
-                    Ancestry {
-                        bases: bases.clone(),
-                        has_unnamed_base: *has_unnamed_base,
-                    },
-                )),
-                _ => None,
             })
             .collect()
     }
@@ -2877,7 +2833,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut requests =
             override_inherited::Requests::new(self.config, &nested_cpp_names, &superclasses);
         let lookup = override_inherited::InheritedLookup::new(
-            self.ancestry.clone(),
+            self.class_graph.clone(),
             self.declared_member_names(&apis),
             &apis,
             self.parse_callback_results.usings(),
@@ -4125,7 +4081,7 @@ impl<'a> FnAnalyzer<'a> {
                 && self.reached_exactly_once(derived, base, Inheritance::Public)
                 && matches!(
                     look_up_member(
-                        &self.ancestry,
+                        &self.class_graph,
                         &declared_names,
                         &flat_scope,
                         derived,
@@ -4233,7 +4189,7 @@ impl<'a> FnAnalyzer<'a> {
                             .is_some_and(|subobjects| subobjects > 1)
                         && matches!(
                             look_up_member(
-                                &self.ancestry,
+                                &self.class_graph,
                                 &declared_names,
                                 &flat_scope,
                                 derived,
@@ -10668,20 +10624,7 @@ pub fn smart_pointer_bridged_by_value(ty: &Type) -> bool {
     )
 }
 
-/// What C++ member name lookup finds for one name in one class.
-enum MemberLookup {
-    /// Neither the class nor any base declares the name.
-    Nothing,
-    /// Exactly one class does, however many paths reach it.
-    Found(QualifiedName),
-    /// More than one class does, so C++ would call the use ambiguous - or the
-    /// ancestry is not known well enough to say which.
-    Ambiguous,
-}
-
-/// Look a member name up in `class` the way C++ does: the class's own
-/// declarations hide anything a base declares, and two bases declaring it is
-/// ambiguous rather than a choice.
+/// Look a member name up in `class` as [`ClassGraph::look_up_member`] does.
 ///
 /// A declaration is anything of that name, not merely a function of it: a data
 /// member, a nested type, a nested enum and a static data member all hide an
@@ -10689,73 +10632,19 @@ enum MemberLookup {
 /// `declared` is consulted for what the class reported directly, and
 /// `flat_scope` for the rest, a member of class `X` being an item bindgen put
 /// in the enclosing mod as `X_member`.
-///
-/// Access is not consulted, because C++ does not consult it either until after
-/// the name has been found - a private member of a base still hides a public
-/// member of that base's own base.
-///
-/// The one rule left out is domination through a virtual base, which would
-/// turn some of these `Ambiguous` answers into a class. It says nothing wrong,
-/// only less: an inherited member left unbound is what happened before any of
-/// this existed.
 fn look_up_member(
-    ancestry: &HashMap<QualifiedName, Ancestry>,
+    graph: &ClassGraph,
     declared: &HashMap<QualifiedName, HashSet<String>>,
     flat_scope: &HashSet<String>,
     class: &QualifiedName,
     name: &str,
 ) -> MemberLookup {
-    // C++ forbids an inheritance cycle, but this graph is what bindgen
-    // reported rather than the compiler's own, so bound the walk by the number
-    // of classes there are: no path can be longer than that.
-    fn walk(
-        ancestry: &HashMap<QualifiedName, Ancestry>,
-        declared: &HashMap<QualifiedName, HashSet<String>>,
-        flat_scope: &HashSet<String>,
-        class: &QualifiedName,
-        name: &str,
-        depth: usize,
-    ) -> MemberLookup {
-        if depth == 0 {
-            return MemberLookup::Ambiguous;
-        }
-        if declared
+    graph.look_up_member(class, BaseNaming::Reported, |class| {
+        declared
             .get(class)
             .is_some_and(|declared| declared.contains(name))
             || flat_scope.contains(&format!("{class}_{name}"))
-        {
-            return MemberLookup::Found(class.clone());
-        }
-        let Some(here) = ancestry.get(class) else {
-            return MemberLookup::Nothing;
-        };
-        if here.has_unnamed_base {
-            return MemberLookup::Ambiguous;
-        }
-        let mut found = MemberLookup::Nothing;
-        for base in &here.bases {
-            let through_here = walk(ancestry, declared, flat_scope, base, name, depth - 1);
-            found = match (found, through_here) {
-                (MemberLookup::Ambiguous, _) | (_, MemberLookup::Ambiguous) => {
-                    return MemberLookup::Ambiguous
-                }
-                (MemberLookup::Nothing, other) | (other, MemberLookup::Nothing) => other,
-                (MemberLookup::Found(one), MemberLookup::Found(other)) if one == other => {
-                    MemberLookup::Found(one)
-                }
-                (MemberLookup::Found(_), MemberLookup::Found(_)) => return MemberLookup::Ambiguous,
-            };
-        }
-        found
-    }
-    walk(
-        ancestry,
-        declared,
-        flat_scope,
-        class,
-        name,
-        ancestry.len() + 1,
-    )
+    })
 }
 
 /// Each function value type with members: see

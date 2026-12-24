@@ -125,6 +125,18 @@ impl Subobjects {
     }
 }
 
+/// What C++ member name lookup finds for one name in one class.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberLookup {
+    /// Neither the class nor any base declares the name.
+    Nothing,
+    /// Exactly one class does, however many paths reach it.
+    Found(QualifiedName),
+    /// More than one class does, so C++ would call the use ambiguous - or the
+    /// ancestry is not known well enough to say which.
+    Ambiguous,
+}
+
 /// A base subobject: the base inherited virtually which it is or sits in, or
 /// else the most derived class, then the bases inherited non-virtually down
 /// to it.
@@ -159,7 +171,7 @@ impl BaseEdge {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ClassNode {
     /// In the order the POD analysis lists them.
     bases: Vec<BaseEdge>,
@@ -168,7 +180,7 @@ struct ClassNode {
 }
 
 /// The direct bases of every class in the APIs.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ClassGraph {
     classes: HashMap<QualifiedName, ClassNode>,
 }
@@ -400,6 +412,68 @@ impl ClassGraph {
             .map(|(found, _)| found)
     }
 
+    /// Look a member name up in `class` the way C++ does, `declares` saying
+    /// whether a class declares it: the class's own declaration hides
+    /// anything a base declares, and two bases declaring it is ambiguous
+    /// rather than a choice.
+    ///
+    /// Access is not consulted, because C++ does not consult it either until
+    /// after the name has been found - a private member of a base still hides
+    /// a public member of that base's own base.
+    ///
+    /// The one rule left out is domination through a virtual base, which
+    /// would turn some of these `Ambiguous` answers into a class. It says
+    /// nothing wrong, only less: an inherited member left unbound is what
+    /// happened before any of this existed.
+    #[must_use]
+    pub fn look_up_member(
+        &self,
+        class: &QualifiedName,
+        naming: BaseNaming,
+        declares: impl Fn(&QualifiedName) -> bool,
+    ) -> MemberLookup {
+        self.look_up_from(class, naming, &declares, self.classes.len() + 1)
+    }
+
+    // C++ forbids an inheritance cycle, but this graph is what bindgen
+    // reported rather than the compiler's own, so bound the walk by the
+    // number of classes there are: no path can be longer than that.
+    fn look_up_from(
+        &self,
+        class: &QualifiedName,
+        naming: BaseNaming,
+        declares: &impl Fn(&QualifiedName) -> bool,
+        depth: usize,
+    ) -> MemberLookup {
+        if depth == 0 {
+            return MemberLookup::Ambiguous;
+        }
+        if declares(class) {
+            return MemberLookup::Found(class.clone());
+        }
+        let Some(node) = self.classes.get(class) else {
+            return MemberLookup::Nothing;
+        };
+        if node.has_unnamed_base {
+            return MemberLookup::Ambiguous;
+        }
+        let mut found = MemberLookup::Nothing;
+        for base in node.bases.iter().map(|edge| edge.name(naming)) {
+            let through_here = self.look_up_from(base, naming, declares, depth - 1);
+            found = match (found, through_here) {
+                (MemberLookup::Ambiguous, _) | (_, MemberLookup::Ambiguous) => {
+                    return MemberLookup::Ambiguous
+                }
+                (MemberLookup::Nothing, other) | (other, MemberLookup::Nothing) => other,
+                (MemberLookup::Found(one), MemberLookup::Found(other)) if one == other => {
+                    MemberLookup::Found(one)
+                }
+                (MemberLookup::Found(_), MemberLookup::Found(_)) => return MemberLookup::Ambiguous,
+            };
+        }
+        found
+    }
+
     /// `class`, then every class it derives from, each once, whatever the
     /// access. A base outside the graph is listed but leads nowhere.
     #[must_use]
@@ -542,7 +616,9 @@ impl ClassNode {
 
 #[cfg(test)]
 mod tests {
-    use super::{BaseEdge, BaseNaming, ClassGraph, ClassNode, Inheritance, Reach, Subobjects};
+    use super::{
+        BaseEdge, BaseNaming, ClassGraph, ClassNode, Inheritance, MemberLookup, Reach, Subobjects,
+    };
     use crate::types::QualifiedName;
 
     fn qn(name: &str) -> QualifiedName {
@@ -1007,6 +1083,66 @@ mod tests {
             names(g.with_unnamed_base_in_ancestry(&qn("B"), BaseNaming::Reported)),
             ["U1"]
         );
+    }
+
+    /// Lookup of a name the classes in `declaring` declare.
+    fn look_up(g: &ClassGraph, class: &str, declaring: &[&str]) -> MemberLookup {
+        g.look_up_member(&qn(class), BaseNaming::Reported, |found| {
+            declaring.iter().any(|declarer| *found == qn(declarer))
+        })
+    }
+
+    #[test]
+    fn look_up_finds_the_nearest_declaration() {
+        let g = graph(vec![
+            ("A", Vec::new()),
+            ("B", vec![base("A")]),
+            ("C", vec![base("B")]),
+        ]);
+        assert_eq!(look_up(&g, "C", &["A"]), MemberLookup::Found(qn("A")));
+        // B's declaration hides A's.
+        assert_eq!(look_up(&g, "C", &["A", "B"]), MemberLookup::Found(qn("B")));
+        assert_eq!(look_up(&g, "C", &["C", "A"]), MemberLookup::Found(qn("C")));
+        assert_eq!(look_up(&g, "C", &[]), MemberLookup::Nothing);
+        // A class outside the graph declares only what it is said to.
+        assert_eq!(look_up(&g, "X", &["X"]), MemberLookup::Found(qn("X")));
+        assert_eq!(look_up(&g, "X", &["A"]), MemberLookup::Nothing);
+    }
+
+    #[test]
+    fn look_up_through_two_bases() {
+        let g = graph(vec![
+            ("A", Vec::new()),
+            ("L", vec![base("A")]),
+            ("R", vec![base("A")]),
+            ("D", vec![base("L"), base("R")]),
+        ]);
+        // One class however many paths reach it.
+        assert_eq!(look_up(&g, "D", &["A"]), MemberLookup::Found(qn("A")));
+        assert_eq!(look_up(&g, "D", &["L", "R"]), MemberLookup::Ambiguous);
+        assert_eq!(look_up(&g, "D", &["L"]), MemberLookup::Found(qn("L")));
+        // L hides A on one path, and A is still found on the other.
+        assert_eq!(look_up(&g, "D", &["L", "A"]), MemberLookup::Ambiguous);
+    }
+
+    #[test]
+    fn look_up_past_an_unnamed_base_is_ambiguous() {
+        let g = graph_with_unnamed(
+            vec![
+                ("A", Vec::new()),
+                ("B", vec![base("A")]),
+                ("C", vec![base("B")]),
+            ],
+            &["B"],
+        );
+        assert_eq!(look_up(&g, "C", &["A"]), MemberLookup::Ambiguous);
+        assert_eq!(look_up(&g, "C", &["B"]), MemberLookup::Found(qn("B")));
+    }
+
+    #[test]
+    fn look_up_on_a_reported_cycle_ends() {
+        let g = graph(vec![("A", vec![base("B")]), ("B", vec![base("A")])]);
+        assert_eq!(look_up(&g, "A", &[]), MemberLookup::Ambiguous);
     }
 
     #[test]
