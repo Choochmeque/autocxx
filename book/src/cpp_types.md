@@ -1428,6 +1428,14 @@ deriving class might declare under the same name. Adding the base to your
 `generate!` list is not needed for any of it - if you do, you also get the
 base's own type and an `AsRef` upcast to it, and both routes work.
 
+A base written through a typedef or an alias declaration, as in
+`struct Derived : BaseAlias`, is the class the alias names. Everything below
+holds for it as for that class. So do the upcast, `override_inherited!` and
+the pure virtual methods a Rust subclass implements.
+
+A class which holds a base more than once gets no upcast to it, since C++ finds
+that conversion ambiguous.
+
 A member is bound this way only where `autocxx` can say that
 `derived.foo(args)` would have named it, so several shapes are left alone: a
 name the deriving class declares itself, or one a class between it and the base
