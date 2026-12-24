@@ -21,9 +21,10 @@ mod variable_names;
 
 pub use anonymous_namespaces::{hoist_anonymous_namespaces, Hoisted, Unbound};
 pub use function_signatures::{
-    closure_referent, is_scalar as is_signature_scalar, read_and_strip_function_signatures,
-    uncarried_part, FunctionPointerKind, FunctionSignature, FunctionSignatures, ParamSignature,
-    Passing, SignatureShape, SignatureTypeKind, UnsupportedSignature, UNCARRIED_REASON,
+    buried_restrict_part, closure_referent, is_scalar as is_signature_scalar,
+    read_and_strip_function_signatures, uncarried_part, FunctionPointerKind, FunctionSignature,
+    FunctionSignatures, ParamSignature, Passing, SignatureShape, SignatureTypeKind,
+    UnsupportedSignature, UNCARRIED_REASON,
 };
 pub use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
 pub use opaque_constants::OpaqueTypedConstants;

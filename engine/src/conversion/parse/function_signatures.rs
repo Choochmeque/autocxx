@@ -362,6 +362,13 @@ impl FunctionSignature {
         }
     }
 
+    /// Whether a parameter or the return type of the canonical function type
+    /// has a `__restrict` beneath its top level: see [`buried_restrict`].
+    pub(crate) fn has_buried_restrict(&self) -> bool {
+        matches!(&self.canonical, ReadType::Read(CppType::Function(function))
+            if buried_restrict(function).is_some())
+    }
+
     /// The canonical function type, a function pointer's without its
     /// `noexcept`: the function value of a function pointer's signature is
     /// one `std::function` of the type without its exception specification.
@@ -1130,8 +1137,10 @@ fn settle_noexcept(
 }
 
 /// [`shape_of`], for a function pointer only where bindgen's function type
-/// has as many parameters as C++'s, and only where no part of `canonical`
-/// is one [`uncarried_part`] finds.
+/// has as many parameters as C++'s, only where no part of `canonical` is
+/// one [`uncarried_part`] finds, and for an instantiation only where none
+/// has a `__restrict` [`buried_restrict`] finds. A function pointer crosses
+/// as the `void*` it is, cast back to its own type.
 fn shape_with_facts(
     qualifiers: Qualifiers,
     function: &Type,
@@ -1151,13 +1160,77 @@ fn shape_with_facts(
     else {
         return shape;
     };
-    let part = |ty: &CppType| uncarried_part(ty).map(|part| part.render(Style::CLANG));
-    let reason = (canonical.params.iter().enumerate())
+    let reason = first_part(canonical, uncarried_part).or_else(|| {
+        pointer
+            .is_none()
+            .then(|| buried_restrict(canonical))
+            .flatten()
+    });
+    reason.map_or(shape, SignatureShape::Unsupported)
+}
+
+/// The first parameter or return type of `function` in which `find` finds a
+/// part, naming that part.
+fn first_part(
+    function: &FunctionType,
+    find: fn(&CppType) -> Option<&CppType>,
+) -> Option<UnsupportedSignature> {
+    let part = |ty| find(ty).map(|part| part.render(Style::CLANG));
+    (function.params.iter().enumerate())
         .find_map(|(index, param)| {
             part(param).map(|part| UnsupportedSignature::UncarriedParameter(index, part))
         })
-        .or_else(|| part(&canonical.ret).map(UnsupportedSignature::UncarriedReturn));
-    reason.map_or(shape, SignatureShape::Unsupported)
+        .or_else(|| part(&function.ret).map(UnsupportedSignature::UncarriedReturn))
+}
+
+/// The first parameter or return type of `function` with a part
+/// [`buried_restrict_part`] finds.
+fn buried_restrict(function: &FunctionType) -> Option<UnsupportedSignature> {
+    first_part(function, buried_restrict_part)
+}
+
+/// The outermost part beneath the top level of `ty`, a parameter or return
+/// type, which is qualified `__restrict`. g++ converts from such a type to
+/// none without the qualifier, and to one only where it qualifies the level
+/// just beneath the top, so C++ written from the Rust type, which has no
+/// `__restrict`, does not meet this one; clang converts either way.
+pub fn buried_restrict_part(ty: &CppType) -> Option<&CppType> {
+    match ty {
+        CppType::Builtin { .. } | CppType::Named { .. } | CppType::Unnameable(_) => None,
+        CppType::Pointer { pointee, .. }
+        | CppType::MemberPointer { pointee, .. }
+        | CppType::LvalueReference(pointee)
+        | CppType::RvalueReference(pointee) => restricted_part(pointee),
+        CppType::Array { element, .. } => restricted_part(element),
+        CppType::Extension { of, .. } => restricted_part(of),
+        CppType::Function(function) => function
+            .params
+            .iter()
+            .chain(std::iter::once(&function.ret))
+            .find_map(restricted_part),
+    }
+}
+
+/// `ty` where it is qualified `__restrict`, else [`buried_restrict_part`]
+/// of it.
+fn restricted_part(ty: &CppType) -> Option<&CppType> {
+    let cv = match ty {
+        CppType::Builtin { cv, .. }
+        | CppType::Named { cv, .. }
+        | CppType::Pointer { cv, .. }
+        | CppType::MemberPointer { cv, .. }
+        | CppType::Extension { cv, .. } => Some(cv),
+        CppType::Unnameable(unnameable) => Some(&unnameable.cv),
+        CppType::LvalueReference(_)
+        | CppType::RvalueReference(_)
+        | CppType::Array { .. }
+        | CppType::Function(_) => None,
+    };
+    if cv.is_some_and(|cv| cv.is_restrict) {
+        Some(ty)
+    } else {
+        buried_restrict_part(ty)
+    }
 }
 
 /// Why a part [`uncarried_part`] finds keeps a signature from a closure
@@ -1168,8 +1241,9 @@ pub const UNCARRIED_REASON: &str = "which the Rust signature has no way to carry
 /// The outermost part of `ty`, a parameter or return type, which its Rust
 /// type cannot carry: an extension's type (`_Atomic(int)`, `_Complex
 /// double`), or one in an address space, at any level and in any template
-/// argument, which the class Rust names drops. A `__restrict` is carried:
-/// C++ converts to it at any level.
+/// argument, which the class Rust names drops. A `__restrict` is not one: a
+/// function pointer, cast back to its own type, carries it; see
+/// [`buried_restrict_part`].
 pub fn uncarried_part(ty: &CppType) -> Option<&CppType> {
     let own = |cv: &Cv| cv.address_space.is_some().then_some(ty);
     match ty {
@@ -2832,6 +2906,19 @@ mod tests {
         "volatile _Complex float *const",
     ];
 
+    /// The texts of [`type_texts`] with a `__restrict` beneath the top
+    /// level, which refuse a `std::function` but no function pointer.
+    const RESTRICTED: &[&str] = &[
+        "const __restrict IP *",
+        "int **__restrict *",
+        "int *__restrict &",
+        "int *__restrict &&",
+        "int *__restrict *",
+        "int *__restrict *(*)()",
+        "int *const volatile __restrict *",
+        "void (*)(int *__restrict *)",
+    ];
+
     /// Every C++ type text, read or not, as a function pointer's return type
     /// or a parameter, under each exception specification bindgen writes
     /// and each a computed one is settled by, gives the C++ type its text
@@ -3064,6 +3151,7 @@ mod tests {
     fn identities_are_those_of_the_canonical_text() {
         let mut excluded = Vec::new();
         let mut uncarried = BTreeSet::new();
+        let mut refused = BTreeSet::new();
         let mut new_of_old = HashMap::new();
         let mut old_of_new = HashMap::new();
         // A canonical type has no nullability mark.
@@ -3103,7 +3191,8 @@ mod tests {
                     let old = as_text::identity(&canonical, pointer);
                     let signature = parts.signature();
                     // A signature with a part Rust cannot carry is refused,
-                    // and has no identity.
+                    // and has no identity; so is a `std::function`'s with a
+                    // buried `__restrict`.
                     let Some(new) = signature.identity() else {
                         assert!(
                             matches!(
@@ -3115,7 +3204,11 @@ mod tests {
                             ),
                             "{canonical}"
                         );
-                        uncarried.insert(text);
+                        if pointer {
+                            uncarried.insert(text);
+                        } else {
+                            refused.insert(text);
+                        }
                         continue;
                     };
                     if pointer && returns_function && new != old {
@@ -3137,10 +3230,15 @@ mod tests {
         }
         assert_eq!(excluded, ["int (*())(int) noexcept"]);
         assert_eq!(uncarried, BTreeSet::from_iter(UNCARRIED.iter().copied()));
+        assert_eq!(
+            refused,
+            BTreeSet::from_iter(UNCARRIED.iter().chain(RESTRICTED).copied())
+        );
     }
 
     /// A part Rust cannot carry refuses a function pointer and a
-    /// `std::function` alike, naming the part; a `__restrict` does not.
+    /// `std::function` alike, naming the part; a `__restrict` beneath the
+    /// top level of a part refuses only a `std::function`.
     #[test]
     fn parts_rust_cannot_carry_are_refused_by_name() {
         let function = "unsafe extern \"C\" fn(arg1: i32, arg2: *mut i32) -> *mut i32";
@@ -3176,15 +3274,18 @@ mod tests {
                      {UNCARRIED_REASON}"
                 ))
             );
-            assert_eq!(shape(pointer, "int *(int, int *__restrict *)"), None);
+            let restricted = (!pointer)
+                .then(|| format!("parameter 2 has `int *__restrict`, {UNCARRIED_REASON}"));
+            assert_eq!(shape(pointer, "int *(int, int *__restrict *)"), restricted);
+            assert_eq!(shape(pointer, "int *(int, int *__restrict)"), None);
         }
     }
 
-    /// Two `std::function`s over function types which differ only in which
-    /// level a `restrict` qualifies have distinct identities, as do two
-    /// whose canonical types are not read.
+    /// Two `std::function`s whose canonical types are not read have
+    /// distinct identities, and one over a function type with a `restrict`
+    /// beneath the top level of a part has none: it is refused.
     #[test]
-    fn restrict_at_another_level_is_another_identity() {
+    fn unread_types_are_distinct_identities() {
         let identity = |canonical: &str| {
             let marker = function_marker(
                 "std::function",
@@ -3197,10 +3298,8 @@ mod tests {
                 .signature()
                 .identity()
         };
-        let first = identity("void (int *__restrict **)");
-        assert!(first.is_some());
-        assert_ne!(first, identity("void (int **__restrict *)"));
-        assert_ne!(first, identity("void (int ***)"));
+        assert_eq!(identity("void (int *__restrict **)"), None);
+        assert!(identity("void (int ***)").is_some());
         let unread = identity("void (float __attribute__((ext_vector_type(4))) *)");
         assert!(unread.is_some());
         assert_ne!(

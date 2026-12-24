@@ -182,6 +182,33 @@ impl CodeCheckerFns for CppMatcher<'_> {
     }
 }
 
+/// Exactly one of two texts appears in the generated C++.
+struct CppExactlyOneOf(&'static str, &'static str);
+
+impl CodeCheckerFns for CppExactlyOneOf {
+    fn check_cpp(&self, cpp: &[PathBuf]) -> Result<(), TestError> {
+        let mut text = String::new();
+        for filename in cpp {
+            text.push_str(
+                &std::fs::read_to_string(filename)
+                    .map_err(|_| TestError::CppCodeExaminationFail)?,
+            );
+        }
+        if text.contains(self.0) == text.contains(self.1) {
+            Err(TestError::CppCodeExaminationFail)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Returns a code checker which insists that the generated C++ holds
+/// exactly one of `first` and `second`: for an outcome which depends on
+/// what the libclang reading the headers reports.
+pub fn make_cpp_exactly_one_of(first: &'static str, second: &'static str) -> CodeChecker {
+    Box::new(CppExactlyOneOf(first, second))
+}
+
 /// Runs several checkers over the generated code, and stops there rather than
 /// letting the harness build it.
 ///

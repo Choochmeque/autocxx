@@ -24,7 +24,7 @@ use super::api::{AnalysisPhase, Api, ApiName};
 use super::apivec::ApiVec;
 use super::convert_error::{ConvertErrorFromCpp, ErrorContext};
 use super::generated_names;
-use super::refusal::Note;
+use super::refusal::{pass_over, Note, Quiet};
 use crate::types::make_ident;
 
 /// Who C++ lets use a declaration from outside its class.
@@ -135,10 +135,9 @@ pub fn refuse_unreachable_aliases<P: AnalysisPhase>(
 /// it from generated code. Such a member gets no note, as a class with a
 /// private field is no failure.
 pub fn pass_over_non_public_data_member(class: &QualifiedName, cpp_name: &str) {
-    log::info!(
-        "No accessors for {}: {}",
-        class.as_cpp_name().member(cpp_name).written(),
-        ConvertErrorFromCpp::NonPublicDataMember
+    pass_over(
+        &class.as_cpp_name().member(cpp_name).written(),
+        Quiet::NonPublicDataMember,
     );
 }
 
