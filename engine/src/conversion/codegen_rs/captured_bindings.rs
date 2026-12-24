@@ -866,10 +866,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn many_imported_constants_take_little_time() {
-        const COUNT: usize = 20_000;
-        let consts = (0..COUNT).map(|n| {
+    /// The items of a module importing `count` constants from a nested one,
+    /// with ten functions taking parameters named like some of them.
+    fn many_imported_constants(count: usize) -> Vec<Item> {
+        let consts = (0..count).map(|n| {
             let id = quote::format_ident!("C{}", n);
             quote::quote! { pub const #id: u32 = 0; }
         });
@@ -880,20 +880,51 @@ mod tests {
                 }
             }
         }];
-        items.extend((0..COUNT).map(|n| {
+        items.extend((0..count).map(|n| {
             let id = quote::format_ident!("C{}", n);
             parse_quote! { pub use bindgen::root::#id; }
         }));
         items.extend((0..10_usize).map(|n| {
             let f = quote::format_ident!("f{}", n);
-            let id = quote::format_ident!("C{}", n * 1000_usize);
+            let id = quote::format_ident!("C{}", n * (count / 10));
             parse_quote! { pub fn #f(#id: u32, other: u32) -> u32 { #id + other } }
         }));
-        let start = std::time::Instant::now();
-        rename_captured_bindings(&mut items, "ffi");
-        let took = start.elapsed();
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
-        let out = items
+        items
+    }
+
+    /// Four times the constants must take well under the sixteen times a
+    /// quadratic pass would; a fixed limit fails on slow or instrumented
+    /// machines. Each size keeps its fastest of several interleaved runs.
+    #[test]
+    fn many_imported_constants_take_little_time() {
+        const SMALL: usize = 2_500;
+        const LARGE: usize = 4 * SMALL;
+        const RUNS: usize = 3;
+        const MAX_RATIO: f64 = 10.0;
+        let small = many_imported_constants(SMALL);
+        let large = many_imported_constants(LARGE);
+        let mut fastest = [std::time::Duration::MAX; 2];
+        // Holds the last run's output, which is of `large`.
+        let mut out = Vec::new();
+        for _ in 0..RUNS {
+            for (input, best) in [&small, &large].into_iter().zip(&mut fastest) {
+                let mut items = input.clone();
+                let start = std::time::Instant::now();
+                rename_captured_bindings(&mut items, "ffi");
+                *best = (*best).min(start.elapsed());
+                out = items;
+            }
+        }
+        let [small_took, large_took] = fastest;
+        let ratio = large_took.as_secs_f64() / small_took.as_secs_f64();
+        println!(
+            "captured_bindings over {SMALL} / {LARGE} imported constants: {small_took:?} / {large_took:?}, ratio {ratio:.2}"
+        );
+        assert!(
+            ratio < MAX_RATIO,
+            "{small_took:?} / {large_took:?}: {ratio:.2}"
+        );
+        let out = out
             .iter()
             .rev()
             .take(10)
@@ -904,6 +935,5 @@ mod tests {
             out.contains("pub fn f9 (autocxx_C9000 : u32 , other : u32)"),
             "{out}"
         );
-        println!("captured_bindings over {COUNT} imported constants: {took:?}");
     }
 }
