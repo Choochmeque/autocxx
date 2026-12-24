@@ -75103,6 +75103,181 @@ fn test_function_pointer_exception_specifications() {
     );
 }
 
+/// A `restrict` qualifier below the top level of a function pointer's
+/// parameter stays in its canonical type, and the pointer binds with it;
+/// one at the top level of a parameter is no part of the function type. A
+/// reference to a `restrict` pointer is refused.
+#[test]
+fn test_function_pointer_buried_restrict_parts() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rp {
+        inline int32_t restrict_param(void (*cb)(int32_t *__restrict *)) {
+            int32_t value = 1;
+            int32_t *pointer = &value;
+            cb(&pointer);
+            return value;
+        }
+        inline int32_t restrict_top(void (*cb)(int32_t *__restrict)) {
+            int32_t value = 2;
+            cb(&value);
+            return value;
+        }
+        inline int32_t restrict_reference(void (*cb)(int32_t *__restrict &)) {
+            int32_t value = 3;
+            int32_t *pointer = &value;
+            cb(pointer);
+            return value;
+        }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::rp::restrict_param(|p| unsafe { **p = 7 }), 7);
+        assert_eq!(ffi::rp::restrict_top(|p| unsafe { *p = 8 }), 8);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["rp::restrict_param", "rp::restrict_top"],
+        &[],
+    );
+    run_test_expect_fail("", hdr, quote! {}, &["rp::restrict_reference"], &[]);
+}
+
+/// A function pointer parameter's pointer with a nullability mark binds, as
+/// a Rust function and as a closure. One to an atomic type or to an object
+/// in another address space does not: the `std::function` a closure is
+/// handed through is written from the Rust signature, which has neither,
+/// and C++ makes none from the pointer. Only clang has these, and macOS is
+/// where clang compiles the generated C++. Each is a header of its own:
+/// clang wants a nullability mark on every pointer of a header which has
+/// one.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn test_function_pointer_clang_qualified_pointees() {
+    let header = |callback: &str, pointee: &str, name: &str| {
+        format!(
+            "#include <cstdint>\n\
+             namespace cq {{\n\
+             inline int32_t {name}(int32_t ({callback} cb)({pointee})) {{ return cb(nullptr) + 1; }}\n\
+             }}\n"
+        )
+    };
+    for (pointee, name) in [
+        ("_Atomic(int32_t) *", "atomic_param"),
+        ("__attribute__((address_space(1))) int32_t *", "space_param"),
+    ] {
+        run_test_expect_fail(
+            "",
+            &header("*", pointee, name),
+            quote! {},
+            &[&format!("cq::{name}")],
+            &[],
+        );
+    }
+    let rs = quote! {
+        unsafe extern "C" fn given(p: *mut i32) -> i32 {
+            assert!(p.is_null());
+            20
+        }
+        assert_eq!(unsafe { ffi::cq::nullable_param_fn(Some(given)) }, 21);
+        assert_eq!(ffi::cq::nullable_param(|p| { assert!(p.is_null()); 10 }), 11);
+    };
+    run_test(
+        "",
+        &header("* _Nonnull", "int32_t * _Nullable", "nullable_param"),
+        rs,
+        &["cq::nullable_param"],
+        &[],
+    );
+}
+
+/// Before C++17 a literal `noexcept(false)` or `noexcept(true)` written on
+/// a function pointer parameter settles its exception specification, also
+/// where another part of the written type is `restrict`-qualified.
+#[test]
+fn test_function_pointer_literal_noexcept_beside_restrict_before_cpp17() {
+    // g++ and clang warn by default that the mangled name of a function
+    // taking a non-throwing function pointer changes in C++17: such a
+    // parameter before C++17 is what this test is about.
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rx {
+        inline int32_t accept_false(void (*cb)(int32_t *__restrict) noexcept(false)) {
+            int32_t value = 0;
+            cb(&value);
+            return value;
+        }
+        #ifdef __GNUC__
+        #pragma GCC diagnostic push
+        #pragma GCC diagnostic ignored \"-Wnoexcept-type\"
+        #endif
+        inline int32_t accept_true(void (*cb)(int32_t *__restrict) noexcept(true)) {
+            int32_t value = 0;
+            cb(&value);
+            return value;
+        }
+        #ifdef __GNUC__
+        #pragma GCC diagnostic pop
+        #endif
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::rx::accept_false(|p| unsafe { *p = 3 }), 3);
+        assert_eq!(ffi::rx::accept_true(|p| unsafe { *p = 4 }), 4);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["rx::accept_false", "rx::accept_true"], &[], None),
+        make_cpp14_adder(),
+        None,
+        None,
+    );
+}
+
+/// Pointers to a complex number and to a vector type, which no C++
+/// standard names, in a function pointer's parameters, are refused where
+/// the Rust side is written: bindgen's complex type has a name cxx rejects,
+/// and a vector type arrives as an array. cl.exe has neither.
+#[cfg(not(target_env = "msvc"))]
+#[test]
+fn test_function_pointer_complex_and_vector_pointee() {
+    let hdr = indoc! {"
+        namespace cv {
+        inline float complex_param(void (*cb)(_Complex float *)) {
+            _Complex float c = 0;
+            cb(&c);
+            return __real__ c;
+        }
+        typedef float v4f __attribute__((vector_size(16)));
+        inline float vector_param(void (*cb)(v4f *)) {
+            v4f v = {0, 0, 0, 0};
+            cb(&v);
+            return v[0];
+        }
+        }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["cv::complex_param"],
+        &[],
+        "TooManyUnderscores",
+    );
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["cv::vector_param"],
+        &[],
+        "InvalidArrayPointee",
+    );
+}
+
 /// An alias in a callback's signature, through a chain of them, is what it
 /// names: a scalar, a pointer or an enum. The same holds for a
 /// `std::function`.
