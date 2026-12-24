@@ -6,7 +6,6 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::conversion::class_graph::BaseNaming;
 use crate::conversion::cpp_name::Render;
 use crate::conversion::generated_names;
 use crate::{
@@ -744,7 +743,7 @@ impl<'a> TypeConverter<'a> {
                         // instantiation - is not here to read, so a class
                         // deriving virtually from one keeps its ownership
                         // surface.
-                        graph.bases(name, BaseNaming::Reported).find_map(|base| {
+                        graph.bases(name).find_map(|base| {
                             let argument = self.destruction_blocked_by(
                                 &Type::Path(base.to_type_path()),
                                 &found,

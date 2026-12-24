@@ -31,7 +31,7 @@ use crate::{
         },
         api::{Api, ApiName, FuncToConvert},
         apivec::ApiVec,
-        class_graph::{BaseEdge, BaseNaming, ClassGraph, HeldTwice},
+        class_graph::{BaseEdge, ClassGraph, HeldTwice},
         convert_error::{ConvertErrorWithContext, ErrorContext},
         ConvertErrorFromCpp,
     },
@@ -452,8 +452,8 @@ fn unknown_dependencies(
     let name_of = |qn: &QualifiedName| format!("`{}`", qn.to_cpp_name());
     bases
         .iter()
-        .filter(|base| get_items_found(base.name(BaseNaming::Resolved)).is_none())
-        .map(|base| name_of(base.name(BaseNaming::Reported)))
+        .filter(|base| get_items_found(base.class()).is_none())
+        .map(|base| name_of(base.reported()))
         .chain(field_info.iter().filter_map(|field| match field.type_kind {
             TypeKind::Regular | TypeKind::SubclassHolder(_) => match field_type_name(field) {
                 // A field whose type we can't even name is still a field we
@@ -1409,8 +1409,8 @@ pub(super) fn find_constructors_present(
                 .iter()
                 .map_while(|base| {
                     Some((
-                        describe_base(base.name(BaseNaming::Reported)),
-                        get_subobject_items_found(base.name(BaseNaming::Resolved))?,
+                        describe_base(base.reported()),
+                        get_subobject_items_found(base.class())?,
                     ))
                 })
                 .collect();
@@ -2480,7 +2480,7 @@ pub(super) fn find_constructors_present(
                                             || items_found.default_constructor.callable_subclass())
                                 })
                         })
-                        .map(|(_, base)| base.name(BaseNaming::Reported).clone())
+                        .map(|(_, base)| base.reported().clone())
                         .collect()
                 };
                 let items_found = ItemsFound {
