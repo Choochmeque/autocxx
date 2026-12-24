@@ -635,8 +635,8 @@ Each binding's doc comment says which conversion operator it calls, such as
 ``C++: conversion operator `operator double() const`.``
 
 Directives name a conversion operator by its C++ name, the target type spelled
-as the declaration spells it or as the type a typedef names, with or without
-spaces beside `&` and `*`: `throws!("Sloth::operator double")`, and
+as the declaration spells it or as the type a typedef names, spaced in any
+way (see [the allowlist](allowlist.md)): `throws!("Sloth::operator double")`, and
 `throws!("Length::operator uint32_t")` or `throws!("Length::operator unsigned
 int")` for an `operator uint32_t()`. A using-declaration naming a base's
 conversion operator, `using Base::operator uint32_t;`, binds it on the deriving

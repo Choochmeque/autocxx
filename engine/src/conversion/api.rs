@@ -31,7 +31,9 @@ use crate::{
     },
     parse_callbacks::{CppOriginalName, FunctorSpecialization},
 };
-use autocxx_parser::{ExternCppType, IncludeCppConfig, RustFun, RustPath, UnsafePolicy};
+use autocxx_parser::{
+    same_cpp_name, ExternCppType, IncludeCppConfig, RustFun, RustPath, UnsafePolicy,
+};
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use quote::ToTokens;
@@ -2435,9 +2437,10 @@ impl<'a> NestedCppNames<'a> {
             .any(|spelling| self.config.is_on_allowlist(&spelling))
     }
 
-    /// Whether `spelling` names this item.
+    /// Whether `spelling` names this item, however either is spaced.
     pub(crate) fn answers_to(&self, name: &QualifiedName, spelling: &str) -> bool {
-        self.spellings(name).any(|own| own == spelling)
+        self.spellings(name)
+            .any(|own| same_cpp_name(&own, spelling))
     }
 
     /// The type a directive's `spelling` names: the nested type C++ spells
@@ -2448,11 +2451,12 @@ impl<'a> NestedCppNames<'a> {
             .unwrap_or_else(|| QualifiedName::new_from_cpp_name(spelling))
     }
 
-    /// The nested type C++ spells as `spelling`, if any.
+    /// The nested type C++ spells as `spelling`, however either is spaced,
+    /// if any.
     pub(crate) fn nested_name_for_spelling(&self, spelling: &str) -> Option<&QualifiedName> {
         self.spellings
             .iter()
-            .find(|(_, nested)| *nested == spelling)
+            .find(|(_, nested)| same_cpp_name(nested, spelling))
             .map(|(name, _)| name)
     }
 }
