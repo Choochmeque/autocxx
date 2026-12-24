@@ -32,7 +32,7 @@ file by file. It also shows how to build and run it by hand.
 
 | File | Lines | Contents |
 |---|---|---|
-| [`CMakeLists.txt`](../extractor/CMakeLists.txt) | 83 | Build: LLVM version check, version string, resource directory default, compiler flags, libraries |
+| [`CMakeLists.txt`](../extractor/CMakeLists.txt) | 89 | Build: LLVM version check, version string, resource directory default, compiler flags, libraries |
 | [`src/main.cpp`](../extractor/src/main.cpp) | 415 | Entry point, command line, request set-up, the Clang invocation, status and response envelope, timing |
 | [`src/request.h`](../extractor/src/request.h), [`src/request.cpp`](../extractor/src/request.cpp) | 83, 232 | Request struct, strict JSON reading, name normalisation and grouping |
 | [`src/session.h`](../extractor/src/session.h) | 165 | `Collector` (diagnostics), `FileTable`, `MutationCounter`, `Session` (state of one run) |
@@ -507,6 +507,7 @@ export AUTOCXX_CLANG_PATH=<build dir>/autocxx-clang
 | Non-MSVC flags | `-Wall -Wextra -fno-rtti -fno-exceptions` |
 | MSVC | The compiler must be clang-cl. Static runtime (`MultiThreaded`), `/W4 /GR- /EHs-c-`, `/STACK:10000000` |
 | Libraries | `clang-cpp` and `LLVM` shared libraries when both targets exist, otherwise the component libraries from `clangTooling` to `clangBasic` |
+| Apple Clang with component libraries | The linker gets `-lto_library` with the LLVM's own `libLTO.dylib` when it exists: the official macOS archives ship the component libraries as bitcode |
 
 The comments in `CMakeLists.txt` give the reasons for the MSVC settings: the
 official Windows libraries are built by clang-cl and a cl-built tool crashes

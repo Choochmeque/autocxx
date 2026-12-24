@@ -80,4 +80,10 @@ else()
   target_link_libraries(autocxx-clang PRIVATE
     clangTooling clangFrontend clangDriver clangSerialization clangParse clangSema
     clangAnalysis clangEdit clangAST clangIndex clangLex clangBasic)
+  # The official macOS archives ship these as LLVM bitcode, which Xcode's
+  # linker reads only through the libLTO of the same LLVM.
+  set(LLVM_LTO_LIBRARY "${LLVM_LIBRARY_DIR}/libLTO.dylib")
+  if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND EXISTS "${LLVM_LTO_LIBRARY}")
+    target_link_options(autocxx-clang PRIVATE "LINKER:-lto_library,${LLVM_LTO_LIBRARY}")
+  endif()
 endif()
