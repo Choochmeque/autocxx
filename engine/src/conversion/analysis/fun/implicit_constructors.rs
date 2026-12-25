@@ -902,13 +902,17 @@ impl Caller {
 /// form, since a declared one is selected and whether a `= default`ed one is
 /// deleted is not known for certain; and only where `copy_serves` says the
 /// copy constructor is certain to be there for the caller.
+/// One which is there and may not compile is selected too.
 const fn is_move_constructible(
     caller: Caller,
     move_constructor: SpecialMemberFound,
     move_declared: bool,
     copy_serves: bool,
 ) -> bool {
-    caller.may_call(move_constructor) || (!move_declared && copy_serves)
+    match move_constructor {
+        SpecialMemberFound::Unchecked => false,
+        _ => caller.may_call(move_constructor) || (!move_declared && copy_serves),
+    }
 }
 
 /// The class whose declarations are those of `ty`: the template of a
@@ -1123,6 +1127,22 @@ pub(super) fn find_constructors_present(
                             Some(_) => false,
                         }
                 };
+            // What the class's move constructor is to what holds one. C++ takes
+            // an rvalue to a constructor template where the class has no
+            // `T(T&&)` or the one it has is `= default` and deleted, and
+            // compiles the template's body only then.
+            let unless_a_template_moves = |move_constructor: SpecialMemberFound| {
+                let has_none = move_constructor.is_deleted()
+                    && matches!(
+                        find_explicit(ExplicitKind::MoveConstructor),
+                        None | Some(ExplicitFound::Defaulted(_))
+                    );
+                if has_none && own_object_templates.may_take_an_rvalue(declarations) {
+                    SpecialMemberFound::Unchecked
+                } else {
+                    move_constructor
+                }
+            };
             // `move_constructible` and `move_constructible_in_subclass`.
             let move_constructible =
                 |caller: Caller,
@@ -1495,6 +1515,17 @@ pub(super) fn find_constructors_present(
                     if field_info.has_default_initializer && initialized_by_value {
                         items_found.default_constructor = SpecialMemberFound::Implicit;
                     }
+                    // What moves a `const` or `volatile` field where neither
+                    // `M(const M&)` nor `M(M&&)` does.
+                    let moved_by_no_copy = if !field_info.holds_std_array
+                        && ty.as_ref().is_some_and(|ty| {
+                            own_object_templates
+                                .may_take_an_rvalue(declarations_of(&declared_as, ty))
+                        }) {
+                        SpecialMemberFound::Unchecked
+                    } else {
+                        SpecialMemberFound::NotPresent
+                    };
                     // The rest of this analysis asks what a type can do. A
                     // `const` field is not that type: moving from it yields a
                     // `const M&&`, which binds to `M(const M&&)` if the class
@@ -1531,7 +1562,7 @@ pub(super) fn find_constructors_present(
                         items_found.move_constructor = items_found
                             .const_move_constructor
                             .unwrap_or(if copy_is_not_picked {
-                                SpecialMemberFound::NotPresent
+                                moved_by_no_copy
                             } else {
                                 items_found.const_copy_constructor
                             });
@@ -1624,7 +1655,7 @@ pub(super) fn find_constructors_present(
                             None => SpecialMemberFound::NotPresent,
                         };
                         items_found.non_const_copy_constructor = SpecialMemberFound::NotPresent;
-                        items_found.move_constructor = SpecialMemberFound::NotPresent;
+                        items_found.move_constructor = moved_by_no_copy;
                         items_found.move_constructible = false;
                         items_found.move_constructible_in_subclass = false;
                     }
@@ -1807,7 +1838,9 @@ pub(super) fn find_constructors_present(
                     },
                     const_copy_constructor: is_explicit(ExplicitKind::ConstCopyConstructor),
                     non_const_copy_constructor: is_explicit(ExplicitKind::NonConstCopyConstructor),
-                    move_constructor: is_explicit(ExplicitKind::MoveConstructor),
+                    move_constructor: unless_a_template_moves(is_explicit(
+                        ExplicitKind::MoveConstructor,
+                    )),
                     // Not understanding this class's fields says nothing
                     // about a constructor it declared, and the line above
                     // keeps the user-defined one.
@@ -2252,7 +2285,12 @@ pub(super) fn find_constructors_present(
                             // One declared `T(const T&&)` is selected ahead of
                             // the copy constructor, whatever it is, and one
                             // taking `const volatile T&` binds to no rvalue.
+                            // Where only the blocker's definition is in
+                            // doubt, C++ did not delete the constructor.
                             |blocker| match const_move_constructor_here() {
+                                _ if !blocker.found().is_deleted() => {
+                                    (blocker.found(), Some(blocker))
+                                }
                                 Some(found) if found.callable_any() => (found, None),
                                 // One which is not public may be there after
                                 // all, the blocker being only what is known
@@ -2285,7 +2323,7 @@ pub(super) fn find_constructors_present(
                 {
                     SpecialMemberFound::Unchecked
                 } else {
-                    move_constructor
+                    unless_a_template_moves(move_constructor)
                 };
 
                 // C++'s definition of a trivial destructor, [class.dtor]: the
@@ -3005,6 +3043,14 @@ impl OwnObjectTemplates {
         self.for_rvalue
             .get(ty)
             .is_none_or(|uncallable| !uncallable && matches!(unknown, IfUnknown::LeftToCpp))
+    }
+
+    /// Whether a constructor template of `ty` may take an rvalue of it, and
+    /// not only to make C++ refuse it.
+    fn may_take_an_rvalue(&self, ty: &QualifiedName) -> bool {
+        self.for_rvalue
+            .get(ty)
+            .is_some_and(|uncallable| !uncallable)
     }
 
     /// Whether a `const` lvalue of `ty` certainly goes to its
