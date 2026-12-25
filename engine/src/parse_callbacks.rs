@@ -39,8 +39,7 @@ use crate::vendored_bindgen::callbacks::{
 };
 use crate::vendored_bindgen::callbacks::{CppLinkage, CppTypeFacts, LinkageFacts};
 use crate::vendored_bindgen::callbacks::{
-    IntKind, ItemInfo, ItemKind, NamespaceTemplateKind, ParseCallbacks, SourceLocation, Token,
-    TokenKind,
+    ItemInfo, ItemKind, NamespaceTemplateKind, ParseCallbacks, SourceLocation, Token, TokenKind,
 };
 use crate::{
     conversion::{CppEffectiveName, CppName, CppType, Style},
@@ -2855,9 +2854,6 @@ impl ParseCallbackResults {
 pub struct AutocxxParseCallbacks {
     pub(crate) rebuild_dependency_recorder: Option<Box<dyn RebuildDependencyRecorder>>,
     pub(crate) results: Rc<RefCell<UnindexedParseCallbackResults>>,
-    /// Macros whose value is an integer literal above `i64::MAX`, which
-    /// bindgen evaluates as an `i64` and so wraps.
-    unsigned_64_bit_macros: RefCell<HashSet<String>>,
 }
 
 impl AutocxxParseCallbacks {
@@ -2868,49 +2864,8 @@ impl AutocxxParseCallbacks {
         Self {
             rebuild_dependency_recorder,
             results,
-            unsigned_64_bit_macros: RefCell::default(),
         }
     }
-}
-
-/// Where `tokens`, a macro's name then its definition, define it as one
-/// integer literal, parenthesized or not, above `i64::MAX`: the literal's
-/// index, and its spelling without digit separators, which bindgen's
-/// evaluator does not read.
-fn literal_beyond_i64(tokens: &[Token]) -> Option<(usize, String)> {
-    let mut values = tokens.iter().enumerate().skip(1).filter(|(_, token)| {
-        !(token.kind == TokenKind::Punctuation && matches!(&*token.raw, b"(" | b")"))
-    });
-    let (Some((index, literal)), None) = (values.next(), values.next()) else {
-        return None;
-    };
-    if literal.kind != TokenKind::Literal || !literal.raw.first()?.is_ascii_digit() {
-        return None;
-    }
-    let spelling: String = std::str::from_utf8(&literal.raw)
-        .ok()?
-        .chars()
-        .filter(|c| *c != '\'')
-        .collect();
-    let digits = spelling.trim_end_matches(['u', 'U', 'l', 'L']);
-    let value = if let Some(hex) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        u64::from_str_radix(hex, 16)
-    } else if let Some(binary) = digits
-        .strip_prefix("0b")
-        .or_else(|| digits.strip_prefix("0B"))
-    {
-        u64::from_str_radix(binary, 2)
-    } else if let Some(octal) = digits.strip_prefix('0').filter(|rest| !rest.is_empty()) {
-        u64::from_str_radix(octal, 8)
-    } else {
-        digits.parse()
-    };
-    value
-        .is_ok_and(|value| value > i64::MAX.unsigned_abs())
-        .then_some((index, spelling))
 }
 
 /// The types and using-declarations named like `name` which the scope C++
@@ -2982,21 +2937,6 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .borrow_mut()
             .macros
             .note(name, None, replacement.iter().map(String::as_str));
-        if let Some((index, spelling)) = literal_beyond_i64(tokens) {
-            if let Some(literal) = tokens.get_mut(index) {
-                literal.raw = spelling.into_bytes().into_boxed_slice();
-            }
-            self.unsigned_64_bit_macros
-                .borrow_mut()
-                .insert(name.to_string());
-        }
-    }
-
-    fn int_macro(&self, name: &str, _value: i64) -> Option<IntKind> {
-        self.unsigned_64_bit_macros
-            .borrow()
-            .contains(name)
-            .then_some(IntKind::U64)
     }
 
     fn include_file(&self, filename: &str) {
