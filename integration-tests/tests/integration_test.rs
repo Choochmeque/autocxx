@@ -62322,11 +62322,11 @@ fn test_va_list_through_a_using_declaration_refused_on_windows() {
 }
 
 /// `<cstdint>` brings its names into `std` with using-declarations as well.
-/// These bind as the builtin type each is an alias of.
+/// The fixed-width ones bind as the Rust integer of that width, the way
+/// `int32_t` does without `std::`.
 #[test]
-fn test_fixed_width_integers_through_a_using_declaration_bind_as_builtins() {
+fn test_fixed_width_integers_through_a_using_declaration_bind_as_rust_integers() {
     let hdr = indoc! {"
-        #include <cstddef>
         #include <cstdint>
         inline std::int8_t fx_i8(std::int8_t v) { return v; }
         inline std::uint8_t fx_u8(std::uint8_t v) { return v; }
@@ -62336,42 +62336,233 @@ fn test_fixed_width_integers_through_a_using_declaration_bind_as_builtins() {
         inline std::uint32_t fx_u32(const std::uint32_t& v) { return v; }
         inline std::int64_t fx_i64(std::int64_t v) { return v; }
         inline std::uint64_t fx_u64(std::uint64_t v) { return v; }
-        inline std::size_t fx_size() { return 5; }
-        inline bool fx_is_size(std::size_t v) { return v == 5; }
     "};
-    // `int64_t` is `long` on some targets and `long long` on others, so the
-    // newtype is inferred. So is `std::size_t`'s type: it is `usize` where the
-    // standard library declares the name in `std` and a builtin's newtype where
-    // it is a using-declaration, as Microsoft's is.
     let rs = quote! {
-        assert_eq!(ffi::fx_i8(-1i8), -1i8);
-        assert_eq!(ffi::fx_u8(1u8), 1u8);
-        assert_eq!(ffi::fx_i16(autocxx::c_short(-2)), autocxx::c_short(-2));
-        assert_eq!(ffi::fx_u16(autocxx::c_ushort(2)), autocxx::c_ushort(2));
-        assert_eq!(ffi::fx_i32(autocxx::c_int(-3)), autocxx::c_int(-3));
-        assert_eq!(ffi::fx_u32(&autocxx::c_uint(3)), autocxx::c_uint(3));
-        assert_eq!(ffi::fx_i64((-4i64).into()).0, -4i64);
-        assert_eq!(ffi::fx_u64(4u64.into()).0, 4u64);
-        assert!(ffi::fx_is_size(ffi::fx_size()));
+        assert_eq!(ffi::fx_i8(i8::MIN), i8::MIN);
+        assert_eq!(ffi::fx_u8(u8::MAX), u8::MAX);
+        assert_eq!(ffi::fx_i16(i16::MIN), i16::MIN);
+        assert_eq!(ffi::fx_u16(u16::MAX), u16::MAX);
+        assert_eq!(ffi::fx_i32(i32::MIN), i32::MIN);
+        assert_eq!(ffi::fx_u32(&u32::MAX), u32::MAX);
+        assert_eq!(ffi::fx_i64(i64::MIN), i64::MIN);
+        assert_eq!(ffi::fx_u64(u64::MAX), u64::MAX);
     };
     run_test(
         "",
         hdr,
         rs,
         &[
-            "fx_i8",
-            "fx_u8",
-            "fx_i16",
-            "fx_u16",
-            "fx_i32",
-            "fx_u32",
-            "fx_i64",
-            "fx_u64",
-            "fx_size",
-            "fx_is_size",
+            "fx_i8", "fx_u8", "fx_i16", "fx_u16", "fx_i32", "fx_u32", "fx_i64", "fx_u64",
         ],
         &[],
     );
+}
+
+/// The same names as the fields of a POD struct.
+#[test]
+fn test_std_fixed_width_integer_fields_bind_as_rust_integers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Fields {
+            std::int8_t a;
+            std::uint8_t b;
+            std::int16_t c;
+            std::uint16_t d;
+            std::int32_t e;
+            std::uint32_t f;
+            std::int64_t g;
+            std::uint64_t h;
+            std::uint32_t words[2];
+        };
+        inline std::uint64_t fx_sum(const fx_Fields& v) {
+            return v.a + v.b + v.c + v.d + v.e + v.f + v.g + v.h + v.words[0] + v.words[1];
+        }
+    "};
+    let rs = quote! {
+        let fields = ffi::fx_Fields {
+            a: 1i8, b: 2u8, c: 3i16, d: 4u16, e: 5i32, f: 6u32, g: 7i64, h: 8u64,
+            words: [9u32, 10u32],
+        };
+        assert_eq!(ffi::fx_sum(&fields), 55u64);
+    };
+    run_test("", hdr, rs, &["fx_sum"], &["fx_Fields"]);
+}
+
+/// The same names as the element of a vector.
+#[test]
+fn test_std_fixed_width_integer_template_arguments_bind_as_rust_integers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <vector>
+        inline std::vector<std::int8_t> fx_v8() { return {-1, 2}; }
+        inline std::vector<std::uint16_t> fx_v16() { return {1, 2}; }
+        inline std::vector<std::int32_t> fx_v32() { return {-1, 2}; }
+        inline std::vector<std::uint32_t> fx_vu32() { return {1, 2}; }
+        inline std::vector<std::int64_t> fx_v64() { return {-1, 2}; }
+        inline std::vector<std::uint64_t> fx_vu64() { return {1, 2}; }
+        inline std::int32_t fx_first(const std::vector<std::int32_t>& v) { return v[0]; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::fx_v8().as_slice(), &[-1i8, 2]);
+        assert_eq!(ffi::fx_v16().as_slice(), &[1u16, 2]);
+        let v: cxx::UniquePtr<cxx::CxxVector<i32>> = ffi::fx_v32();
+        assert_eq!(v.as_slice(), &[-1i32, 2]);
+        assert_eq!(ffi::fx_first(&v), -1i32);
+        assert_eq!(ffi::fx_vu32().as_slice(), &[1u32, 2]);
+        assert_eq!(ffi::fx_v64().as_slice(), &[-1i64, 2]);
+        assert_eq!(ffi::fx_vu64().as_slice(), &[1u64, 2]);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_v8", "fx_v16", "fx_v32", "fx_vu32", "fx_v64", "fx_vu64", "fx_first",
+        ],
+        &[],
+    );
+}
+
+/// The same names behind a typedef, a second using-declaration and a typedef
+/// declared twice.
+#[test]
+fn test_typedefs_of_std_fixed_width_integers_bind_as_rust_integers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef std::int32_t fx_Id;
+        using fx_Stamp = std::uint64_t;
+        namespace fx_ns { using std::int16_t; }
+        typedef std::uint32_t fx_Twice;
+        namespace fx_ns { using ::fx_Twice; }
+        typedef std::uint32_t fx_Twice;
+        namespace fx_ns { using ::fx_Twice; }
+        inline fx_ns::fx_Twice fx_twice(fx_ns::fx_Twice v) { return v; }
+        inline fx_Id fx_id(fx_Id v) { return v; }
+        inline fx_Stamp fx_stamp(const fx_Stamp& v) { return v; }
+        inline fx_ns::int16_t fx_again(fx_ns::int16_t v) { return v; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::fx_id(-3i32), -3i32);
+        assert_eq!(ffi::fx_stamp(&4u64), 4u64);
+        assert_eq!(ffi::fx_again(-5i16), -5i16);
+        assert_eq!(ffi::fx_twice(6u32), 6u32);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["fx_id", "fx_stamp", "fx_again", "fx_twice"],
+        &[],
+    );
+}
+
+/// A least-width, fast or greatest-width name binds as the same Rust type with
+/// `std::` and without it. The type differs by target, being that of the
+/// typedef each is declared through, so one name's result is given to the other.
+#[test]
+fn test_std_least_and_fast_integers_bind_as_the_unqualified_names_do() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdint.h>
+        inline int_least8_t fx_l8() { return 1; }
+        inline bool fx_is_l8(std::int_least8_t v) { return v == 1; }
+        inline uint_least16_t fx_l16() { return 2; }
+        inline bool fx_is_l16(std::uint_least16_t v) { return v == 2; }
+        inline int_least32_t fx_l32() { return 3; }
+        inline bool fx_is_l32(std::int_least32_t v) { return v == 3; }
+        inline uint_least64_t fx_l64() { return 4; }
+        inline bool fx_is_l64(std::uint_least64_t v) { return v == 4; }
+        inline int_fast16_t fx_f16() { return 5; }
+        inline bool fx_is_f16(std::int_fast16_t v) { return v == 5; }
+        inline uint_fast32_t fx_f32() { return 6; }
+        inline bool fx_is_f32(std::uint_fast32_t v) { return v == 6; }
+        inline intmax_t fx_max() { return 7; }
+        inline bool fx_is_max(std::intmax_t v) { return v == 7; }
+        typedef std::int32_t fx_Id;
+        namespace fx_ns { using ::fx_Id; }
+        inline bool fx_is_id(fx_ns::fx_Id v) { return v == 8; }
+    "};
+    let rs = quote! {
+        assert!(ffi::fx_is_l8(ffi::fx_l8()));
+        assert!(ffi::fx_is_l16(ffi::fx_l16()));
+        assert!(ffi::fx_is_l32(ffi::fx_l32()));
+        assert!(ffi::fx_is_l64(ffi::fx_l64()));
+        assert!(ffi::fx_is_f16(ffi::fx_f16()));
+        assert!(ffi::fx_is_f32(ffi::fx_f32()));
+        assert!(ffi::fx_is_max(ffi::fx_max()));
+        assert!(ffi::fx_is_id(8i32));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_l8",
+            "fx_is_l8",
+            "fx_l16",
+            "fx_is_l16",
+            "fx_l32",
+            "fx_is_l32",
+            "fx_l64",
+            "fx_is_l64",
+            "fx_f16",
+            "fx_is_f16",
+            "fx_f32",
+            "fx_is_f32",
+            "fx_max",
+            "fx_is_max",
+            "fx_is_id",
+        ],
+        &[],
+    );
+}
+
+/// The pointer-sized names have no fixed width. Through `std::` they keep the
+/// builtin type each is an alias of, which differs by target.
+#[test]
+fn test_std_pointer_sized_integers_bind_as_builtins() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline std::intptr_t fx_ptr(std::intptr_t v) { return v; }
+        inline std::uintptr_t fx_uptr(std::uintptr_t v) { return v; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::fx_ptr((-3i64).into()).0, -3i64);
+        assert_eq!(ffi::fx_uptr(4u64.into()).0, 4u64);
+    };
+    run_test("", hdr, rs, &["fx_ptr", "fx_uptr"], &[]);
+}
+
+/// A library's own `int32_t` is whatever the library says it is, and keeps the
+/// builtin type through a using-declaration.
+#[test]
+fn test_int32_of_another_namespace_through_a_using_declaration_binds_as_builtin() {
+    let hdr = indoc! {"
+        namespace fx_lib { typedef long long int32_t; }
+        namespace fx_ns { using fx_lib::int32_t; }
+        inline fx_ns::int32_t fx_wide(fx_ns::int32_t v) { return v; }
+    "};
+    let rs = quote! {
+        let wide = autocxx::c_longlong(1 << 40);
+        assert_eq!(ffi::fx_wide(wide), wide);
+    };
+    run_test("", hdr, rs, &["fx_wide"], &[]);
+}
+
+/// `std::size_t` binds as one type wherever it is written. It is `usize` where
+/// the standard library declares the name in `std` and a builtin's newtype where
+/// it is a using-declaration, as Microsoft's is.
+#[test]
+fn test_std_size_t_binds_as_one_type() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        inline std::size_t fx_size() { return 5; }
+        inline bool fx_is_size(std::size_t v) { return v == 5; }
+    "};
+    let rs = quote! {
+        assert!(ffi::fx_is_size(ffi::fx_size()));
+    };
+    run_test("", hdr, rs, &["fx_size", "fx_is_size"], &[]);
 }
 
 /// Only `va_list` keeps its alias. Any other alias of a pointer, named through a
@@ -87057,15 +87248,15 @@ fn test_const_reference_to_int32_typedef_parameter() {
         inline std::int32_t fx_pick32(const std::int32_t& value) { return value; }
     "};
     let rs = quote! {
-        let value = autocxx::c_int(42);
-        assert_eq!(ffi::fx_pick32(&value), autocxx::c_int(42));
+        let value = 42i32;
+        assert_eq!(ffi::fx_pick32(&value), 42i32);
     };
     run_test("", hdr, rs, &["fx_pick32"], &[]);
 }
 
 /// The same for `std::int64_t`, whose alias resolves through a different
-/// atom - and a different one per target (`long` on LP64 Linux, `long long`
-/// elsewhere), so the test infers the newtype instead of naming it.
+/// atom on each target (`long` on LP64 Linux, `long long` elsewhere). It is
+/// the typedef `int64_t`, so it binds as `i64` on all of them.
 #[test]
 fn test_const_reference_to_int64_typedef_parameter() {
     let hdr = indoc! {"
@@ -87073,8 +87264,8 @@ fn test_const_reference_to_int64_typedef_parameter() {
         inline std::int64_t fx_pick64(const std::int64_t& value) { return value; }
     "};
     let rs = quote! {
-        let value = 42i64.into();
-        assert_eq!(ffi::fx_pick64(&value).0, 42i64);
+        let value = 42i64;
+        assert_eq!(ffi::fx_pick64(&value), 42i64);
     };
     run_test("", hdr, rs, &["fx_pick64"], &[]);
 }
@@ -87127,9 +87318,9 @@ fn test_const_reference_to_int32_typedef_method_parameter() {
     "};
     let rs = quote! {
         let settings = ffi::fx_Settings::new().within_unique_ptr();
-        let fallback = autocxx::c_int(40);
-        assert_eq!(settings.fx_get(&fallback), autocxx::c_int(40));
-        assert_eq!(settings.fx_get1(&fallback, autocxx::c_int(2)), autocxx::c_int(42));
+        let fallback = 40i32;
+        assert_eq!(settings.fx_get(&fallback), 40i32);
+        assert_eq!(settings.fx_get1(&fallback, 2i32), 42i32);
     };
     run_test("", hdr, rs, &["fx_Settings"], &[]);
 }
@@ -87165,8 +87356,8 @@ fn test_const_reference_to_int32_typedef_return() {
         inline const std::int32_t& fx_same32(const std::int32_t& value) { return value; }
     "};
     let rs = quote! {
-        let value = autocxx::c_int(42);
-        assert_eq!(*ffi::fx_same32(&value), autocxx::c_int(42));
+        let value = 42i32;
+        assert_eq!(*ffi::fx_same32(&value), 42i32);
     };
     run_test("", hdr, rs, &["fx_same32"], &[]);
 }
@@ -87862,10 +88053,10 @@ fn test_volatile_reference_to_qualified_typedef_parameter() {
         inline void fx_poke_q(volatile std::uint32_t& reg) { reg = 7; }
     "};
     let rs = quote! {
-        let mut cell = autocxx::c_uint(0);
-        let p = autocxx::VolatilePtr::new(&mut cell as *mut autocxx::c_uint);
+        let mut cell = 0u32;
+        let p = autocxx::VolatilePtr::new(&mut cell as *mut u32);
         unsafe { ffi::fx_poke_q(p) };
-        assert_eq!(cell, autocxx::c_uint(7));
+        assert_eq!(cell, 7u32);
     };
     run_test("", hdr, rs, &["fx_poke_q"], &[]);
 }
@@ -87879,10 +88070,10 @@ fn test_volatile_pointer_to_qualified_typedef_parameter() {
         inline void fx_poke_qp(volatile std::uint32_t* reg) { *reg = 9; }
     "};
     let rs = quote! {
-        let mut cell = autocxx::c_uint(0);
-        let p = autocxx::VolatilePtr::new(&mut cell as *mut autocxx::c_uint);
+        let mut cell = 0u32;
+        let p = autocxx::VolatilePtr::new(&mut cell as *mut u32);
         unsafe { ffi::fx_poke_qp(p) };
-        assert_eq!(cell, autocxx::c_uint(9));
+        assert_eq!(cell, 9u32);
     };
     run_test("", hdr, rs, &["fx_poke_qp"], &[]);
 }
@@ -87901,10 +88092,10 @@ fn test_const_volatile_reference_to_qualified_typedef_parameter() {
         }
     "};
     let rs = quote! {
-        let cell = autocxx::c_uint(3);
-        let p: autocxx::VolatileConstPtr<autocxx::c_uint> =
-            autocxx::VolatileConstPtr::new(&cell as *const autocxx::c_uint);
-        assert_eq!(unsafe { ffi::fx_read_q(p) }, autocxx::c_uint(3));
+        let cell = 3u32;
+        let p: autocxx::VolatileConstPtr<u32> =
+            autocxx::VolatileConstPtr::new(&cell as *const u32);
+        assert_eq!(unsafe { ffi::fx_read_q(p) }, 3u32);
     };
     run_test("", hdr, rs, &["fx_read_q"], &[]);
 }
@@ -87924,9 +88115,9 @@ fn test_volatile_reference_to_qualified_typedef_return() {
     "};
     let rs = quote! {
         let p = unsafe { ffi::fx_reg_q() };
-        assert_eq!(unsafe { p.read() }, autocxx::c_uint(4));
-        unsafe { p.write(autocxx::c_uint(11)) };
-        assert_eq!(unsafe { p.read() }, autocxx::c_uint(11));
+        assert_eq!(unsafe { p.read() }, 4u32);
+        unsafe { p.write(11u32) };
+        assert_eq!(unsafe { p.read() }, 11u32);
     };
     run_test(cxx, hdr, rs, &["fx_reg_q"], &[]);
 }
