@@ -529,6 +529,10 @@ pub enum ConvertErrorFromCpp {
     ClassTemplateWithoutArguments(QualifiedName),
     #[error("This class is declared in a class template instantiation, such as `Node` in `W<int>::Node`, and bindgen names it by its member name alone, which names no type in C++. Declare the class outside the template, or reach it through a function which takes or returns the enclosing instantiation instead.")]
     ClassInInstantiation,
+    #[error("This enum is declared in a class template instantiation, such as `E` in `W<int>::E`, and bindgen names it by its member name alone, which names no type in C++. Declare the enum outside the template, or reach it through a function which takes or returns the enclosing instantiation instead.")]
+    EnumInInstantiation,
+    #[error("This enum is declared in a class template, such as `E` in `template <class T> struct W {{ enum E {{ A }}; }};`. Each specialization of the template has an enum of its own, so this one names no type in C++ until a specialization is named, and autocxx does not bind an enum of a specialization. Declare the enum outside the template instead.")]
+    EnumInClassTemplate,
     #[error("This is a function template. bindgen generates nothing for a function template, and C++ makes no function of one until it is called with its template arguments, so autocxx has nothing to bind. Declare a function which calls it with the arguments you want, and generate that instead.")]
     FunctionTemplate,
     #[error("This is a variable template. bindgen generates nothing for a variable template, and C++ makes no variable of one until it is named with its template arguments, so autocxx has nothing to bind. Declare a function which returns it with the arguments you want, and generate that instead.")]

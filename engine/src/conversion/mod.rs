@@ -44,6 +44,7 @@ pub mod using_index;
 mod utilities;
 
 pub use super::parse_callbacks::CppOriginalName;
+use super::parse_callbacks::TemplateMembership;
 use crate::vendored_bindgen::callbacks::{ClassKey, Visibility as CppVisibility};
 use access::AccessGate;
 use analysis::fun::{BuildFacts, CallbackFacts, FnAnalyzer, Naming, OverrideInheritedGrant};
@@ -2122,9 +2123,17 @@ pub fn fatal_attr_besides_a_dropped_parameter(
         .anyone()
     {
         Some(ConvertErrorFromCpp::NonPublicNestedType)
-    } else if callback_results.is_class_in_specialization(name) {
-        Some(ConvertErrorFromCpp::ClassInInstantiation)
     } else {
-        None
+        callback_results
+            .template_membership(name)
+            .map(|membership| match membership {
+                TemplateMembership::ClassInSpecialization => {
+                    ConvertErrorFromCpp::ClassInInstantiation
+                }
+                TemplateMembership::EnumInSpecialization => {
+                    ConvertErrorFromCpp::EnumInInstantiation
+                }
+                TemplateMembership::EnumInClassTemplate => ConvertErrorFromCpp::EnumInClassTemplate,
+            })
     }
 }

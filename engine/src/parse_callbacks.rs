@@ -28,8 +28,8 @@ use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, BitfieldAccessorInfo, CallOperatorInfo, ClassKey, ComparisonFunction,
     ComparisonOperator, ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo,
     DeclaredName, DeclaredNameKind, DiscoveredItem, DiscoveredItemId, EnumRepresentation,
-    EnumVariantValue, EnumeratorsThroughUsingInfo, ExceptionSpecification, ExceptionSpecifications,
-    Explicitness, FoundThroughNamespaceScopeUsingInfo, InstantiationKind,
+    EnumTemplateContext, EnumVariantValue, EnumeratorsThroughUsingInfo, ExceptionSpecification,
+    ExceptionSpecifications, Explicitness, FoundThroughNamespaceScopeUsingInfo, InstantiationKind,
     MemberFunctionTemplateInfo, MemberOperator, MemberOverloadSetMemberInfo, MethodKind,
     NamespaceScopeOverloadSetMemberInfo, NamespaceScopeUsingInfo, OverloadSetMemberKind,
     OverloadedOperator, OverloadedOperatorFunction, OverriddenTemplateMember, RefQualifier,
@@ -332,6 +332,19 @@ impl CppOriginalName {
             #[cxx_name = #cpp_call_name]
         )
     }
+}
+
+/// Where a class or enum which bindgen names as if it were declared outside
+/// any template is declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateMembership {
+    /// A class in a class template specialization: `W<int>::Node`.
+    ClassInSpecialization,
+    /// An enum in a class template specialization: `W<int>::E`.
+    EnumInSpecialization,
+    /// An enum in a class template itself, which names no type until a
+    /// specialization is named: the `E` of `template <class T> struct W`.
+    EnumInClassTemplate,
 }
 
 /// How many template parameters a C++ alias template declared, and how many of
@@ -1041,6 +1054,8 @@ pub struct UnindexedParseCallbackResults {
     overridden_template_members: HashMap<DiscoveredItemId, HashSet<OverriddenMember>>,
     /// The classes declared in a class template specialization.
     classes_in_specializations: HashSet<DiscoveredItemId>,
+    /// The enums declared in a class template or in a specialization of one.
+    enum_template_contexts: HashMap<DiscoveredItemId, EnumTemplateContext>,
     /// The function and variable templates declared at namespace scope, by
     /// their qualified C++ names.
     namespace_templates: Vec<(String, NamespaceTemplateKind)>,
@@ -2592,11 +2607,20 @@ impl ParseCallbackResults {
         self.results.declared_namespaces.iter().map(String::as_str)
     }
 
-    /// Whether a class is declared in a class template specialization, which
-    /// bindgen names by its member name alone.
-    pub(crate) fn is_class_in_specialization(&self, name: &QualifiedName) -> bool {
-        self.type_id(name)
-            .is_some_and(|id| self.results.classes_in_specializations.contains(&id))
+    /// The class template, or specialization of one, a class or enum is
+    /// declared in where bindgen's name for it names no type in C++.
+    pub(crate) fn template_membership(&self, name: &QualifiedName) -> Option<TemplateMembership> {
+        let id = self.type_id(name)?;
+        if self.results.classes_in_specializations.contains(&id) {
+            return Some(TemplateMembership::ClassInSpecialization);
+        }
+        self.results
+            .enum_template_contexts
+            .get(&id)
+            .map(|context| match context {
+                EnumTemplateContext::ClassTemplate => TemplateMembership::EnumInClassTemplate,
+                EnumTemplateContext::Specialization => TemplateMembership::EnumInSpecialization,
+            })
     }
 
     pub(crate) fn discards_template_param(&self, name: &QualifiedName) -> bool {
@@ -3483,6 +3507,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         self.results.borrow_mut().scoped_enums.insert(id);
     }
 
+    fn denote_enum_template_context(&self, id: DiscoveredItemId, context: EnumTemplateContext) {
+        self.results
+            .borrow_mut()
+            .enum_template_contexts
+            .insert(id, context);
+    }
+
     fn denote_member_type_exposed_through_using(
         &self,
         id: DiscoveredItemId,
@@ -3810,11 +3841,11 @@ fn unqualified(name: &str) -> &str {
 mod tests {
     use super::{
         resolve_exception_specification, AutocxxParseCallbacks, ClassKey, ComparisonOperator,
-        ComparisonOperatorInfo, CppLinkage, DiscoveredItem, DiscoveredItemId,
+        ComparisonOperatorInfo, CppLinkage, DiscoveredItem, DiscoveredItemId, EnumTemplateContext,
         ExceptionSpecification, ExceptionSpecifications, Explicitness, FunctorSpecialization,
         LinkageFacts, ParseCallbackResults, ParseCallbacks, RefQualifier, SpecialMemberKind,
         SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-        UnindexedParseCallbackResults, Virtualness, Visibility,
+        TemplateMembership, UnindexedParseCallbackResults, Virtualness, Visibility,
     };
     use crate::types::{Namespace, QualifiedName};
     use crate::vendored_bindgen::callbacks::{DeclaredName, DeclaredNameKind};
@@ -4004,6 +4035,68 @@ mod tests {
         assert_eq!(constants("_bindgen_mod_id_10", "type_"), ["type"]);
         assert_eq!(constants("", "LIMIT"), ["LIMIT"]);
         assert_eq!(constants("_bindgen_mod_id_11", "LIMIT"), ["LIMIT"]);
+    }
+
+    /// A class or enum of a specialization, and an enum of a class template,
+    /// is a member of a template by what bindgen reported, whatever it is
+    /// called; anything else is not.
+    #[test]
+    fn template_membership_is_what_bindgen_reported() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let reporter = Reporter(AutocxxParseCallbacks::new(None, results.clone()));
+        let root = DiscoveredItemId::new(0);
+        reporter.0.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        reporter.class(1, "Node", root, ClassKey::Struct);
+        reporter
+            .0
+            .denote_class_in_specialization(DiscoveredItemId::new(1));
+        reporter.class(2, "Plain", root, ClassKey::Struct);
+        let enumeration = |id: usize, name: &str| {
+            let id = DiscoveredItemId::new(id);
+            reporter.0.new_item_found(
+                id,
+                DiscoveredItem::Enum {
+                    final_name: name.to_string(),
+                },
+                None,
+            );
+            reporter.0.denote_cpp_name(id, Some(name), Some(root));
+            id
+        };
+        let in_specialization = enumeration(3, "E");
+        reporter
+            .0
+            .denote_enum_template_context(in_specialization, EnumTemplateContext::Specialization);
+        let in_template = enumeration(4, "W_E");
+        reporter
+            .0
+            .denote_enum_template_context(in_template, EnumTemplateContext::ClassTemplate);
+        enumeration(5, "Colour");
+        drop(reporter);
+        let results = Rc::try_unwrap(results)
+            .expect("the callbacks are dropped")
+            .into_inner()
+            .index(true);
+        for (name, expected) in [
+            ("Node", Some(TemplateMembership::ClassInSpecialization)),
+            ("Plain", None),
+            ("E", Some(TemplateMembership::EnumInSpecialization)),
+            ("W_E", Some(TemplateMembership::EnumInClassTemplate)),
+            ("Colour", None),
+        ] {
+            assert_eq!(
+                results.template_membership(&QualifiedName::new_from_cpp_name(name)),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     /// A named namespace's own class is the one C++ finds by its name, so an
