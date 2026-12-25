@@ -1230,11 +1230,17 @@ members are analyzed or implement it explicitly.
 
 A `const` member with a default member initializer (`const int x = 5;`)
 keeps the default constructor which C++ would otherwise delete, and `autocxx`
-binds it.
+binds it. So does a `const` member of a class type which gives itself a value
+when default-initialized: one whose default constructor the C++ source
+provides (`C() {}`, or `C();` defined elsewhere), or one whose members each
+have an initializer or are of such a type and whose bases are such types
+too. A `const` member of a scalar type, or of a class whose implicit or
+`= default` default constructor leaves a scalar member unset, deletes it.
 
 A special member function declared `= default` which the C++ rules define as
 deleted - a member or base has no accessible version of it, or the class has a
-`const` or reference member with no initializer - is not bound; its
+reference member with no initializer or a `const` member of the kind above -
+is not bound; its
 documentation stub says why. Clang's
 [-Wdefaulted-function-deleted](https://clang.llvm.org/docs/DiagnosticsReference.html#wdefaulted-function-deleted)
 flag (enabled by default) warns about such declarations too.
