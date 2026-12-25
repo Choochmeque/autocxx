@@ -296,6 +296,8 @@ What you get:
   `S<int>::E`, directly or through a typedef, is left out with a note.
   An instantiation made from a partial specialization has the enums that
   partial specialization declares. They are left out in the same way.
+  So is a member enum explicitly specialized for one specialization,
+  `template <> enum S<int>::E : int { .. };`, which has its own enumerators.
   Declare the enum outside the template to bind it.
 * The type is generated in your crate, so you can give it methods and traits of
   your own with an `impl ffi::Colour` block.

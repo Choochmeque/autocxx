@@ -210,3 +210,62 @@ fn test_enum_of_an_instantiation_of_a_partial_specialization_is_refused() {
         &["EnumInInstantiation"],
     );
 }
+
+/// GCC's `-Wpedantic` calls both member enum declarations not ISO C++, which
+/// [temp.expl.spec]/1 and [temp.mem.enum] allow, so it is off for them.
+const EXPLICITLY_SPECIALIZED_MEMBER_ENUM: &str = indoc! {"
+    #if defined(__GNUC__) && !defined(__clang__)
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored \"-Wpedantic\"
+    #endif
+    template <class T> struct es_S { enum E : int; T t; };
+    template <> enum es_S<int>::E : int { c = 5, d = 6 };
+    template <class T> enum es_S<T>::E : int { a = 1, b = 2 };
+    #if defined(__GNUC__) && !defined(__clang__)
+    #pragma GCC diagnostic pop
+    #endif
+    inline es_S<int>::E es_i() { return es_S<int>::c; }
+    inline int es_other() { return 3; }
+"};
+
+/// An explicitly specialized member enum is the specialization's own enum,
+/// with its own enumerators, and refused as an enum of a specialization is.
+/// The class template's enum, written once outside the class, keeps the
+/// template's enumerators only.
+#[test]
+fn test_explicitly_specialized_member_enum_is_noted() {
+    run_test_ex(
+        "",
+        EXPLICITLY_SPECIALIZED_MEMBER_ENUM,
+        quote! { assert_eq!(ffi::es_other(), autocxx::c_int(3)); },
+        quote! { generate_all!() },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "E could not be generated because: This enum is declared in a class template instantiation".to_string(),
+                "pub const a : Self = root :: es_S_E (1)".to_string(),
+                "pub const b : Self = root :: es_S_E (2)".to_string(),
+            ]),
+            make_string_absence_finder(vec![
+                "root :: es_S_E (5)".to_string(),
+                "root :: es_S_E (6)".to_string(),
+                "type_id ! (\"E\")".to_string(),
+                "pub fn es_i".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// Asked for by name, a function naming it is an error saying why.
+#[test]
+fn test_explicitly_specialized_member_enum_is_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        EXPLICITLY_SPECIALIZED_MEMBER_ENUM,
+        quote! {},
+        quote! { generate!("es_i") generate!("es_other") },
+        None,
+        &["EnumInInstantiation"],
+    );
+}
