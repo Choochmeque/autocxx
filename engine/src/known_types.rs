@@ -94,6 +94,31 @@ impl Behavior {
     /// trivial. Note this is a stricter question than
     /// [`TypeDatabase::get_pod_safe_types`] asks: a `UniquePtr` is perfectly
     /// safe for Rust to hold by value, and it certainly has a destructor.
+    /// Whether the class this stands for has a default constructor the
+    /// library provides, so that default-initializing one gives it a value
+    /// ([dcl.init.general]/8) and a `const` member of it needs no
+    /// initializer. A scalar is left indeterminate, `rust::Box` has no
+    /// default constructor and `Pin` is a reference.
+    const fn provides_default_constructor(&self) -> bool {
+        match self {
+            Self::CxxString
+            | Self::CxxStringView
+            | Self::CxxContainerUniquePtr
+            | Self::CxxContainerSharedPtr
+            | Self::CxxContainerVector
+            | Self::RustStr
+            | Self::RustString => true,
+            Self::RustByValue
+            | Self::CByValue
+            | Self::CChar
+            | Self::CByValueVecSafe
+            | Self::CIntegerWrapper
+            | Self::CVoid
+            | Self::CCharacter
+            | Self::RustContainerByValueSafe => false,
+        }
+    }
+
     const fn destructor_is_trivial(&self) -> bool {
         match self {
             // Primitives, and `Pin<&T>`, which is a reference.
@@ -416,6 +441,8 @@ pub struct KnownTypeConstructorDetails {
     /// Whether destroying one of these does nothing at all, so that C++ would
     /// call the destructor of a class holding one trivial.
     pub destructor_is_trivial: bool,
+    /// Whether its default constructor is one the library provides.
+    pub provides_default_constructor: bool,
 }
 
 impl TypeDatabase {
@@ -499,6 +526,7 @@ impl TypeDatabase {
             has_move_constructor: x.has_move_constructor,
             has_const_copy_constructor: x.has_const_copy_constructor,
             destructor_is_trivial: x.behavior.destructor_is_trivial(),
+            provides_default_constructor: x.behavior.provides_default_constructor(),
         })
     }
 

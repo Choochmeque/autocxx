@@ -52,6 +52,10 @@ pub struct FieldInfo {
     pub(crate) ty: Type,
     pub(crate) type_kind: type_converter::TypeKind,
     pub(crate) bindgen_opaque_data: bool,
+    /// Whether this is a field bindgen adds which is no member of the C++
+    /// class: the `_address` byte which gives an empty class a size, or the
+    /// `vtable_` pointer of a polymorphic one.
+    pub(crate) bindgen_synthetic: bool,
     /// Whether C++ declared the field itself `const`, as opposed to it
     /// pointing at something const. Deletes the implicitly declared default
     /// constructor unless the field also has a default member initializer;
@@ -571,6 +575,7 @@ fn get_struct_field_types(
                             .ident
                             .as_ref()
                             .is_some_and(|id| id == "_bindgen_opaque_blob"),
+                        bindgen_synthetic: is_bindgen_synthetic(f, data_members),
                     });
                 }
             }
@@ -587,6 +592,7 @@ fn get_struct_field_types(
                         instantiated_template: None,
                         has_default_initializer: false,
                         bindgen_opaque_data: false,
+                        bindgen_synthetic: is_bindgen_synthetic(f, data_members),
                     });
                 }
                 facts.errors.push(e);
@@ -722,6 +728,31 @@ fn get_bases(
         has_unnamed_base: has_unnamed_base || reported.is_some_and(|bases| bases.any_unnamed),
         instantiation_bases,
     }
+}
+
+/// Whether `f` is a field bindgen writes which stands for no C++ member
+/// (`ir/comp.rs`): the `_address` byte of an empty class, the `vtable_`
+/// pointer of a polymorphic one, or the `_bitfield_N` storage of a run of
+/// bitfields and the `_bindgen_align` field aligning a class which has them
+/// (`codegen/mod.rs`), as opposed to a C++ member of that name. The
+/// bitfields are read from bindgen's report.
+fn is_bindgen_synthetic(f: &syn::Field, data_members: &[DataMember]) -> bool {
+    f.ident.as_ref().is_some_and(|id| {
+        let name = id.to_string();
+        (matches!(name.as_str(), "_address" | "vtable_" | "_bindgen_align")
+            || is_bitfield_unit_name(&name))
+            && !data_members
+                .iter()
+                .any(|member| member.name.as_deref() == Some(name.as_str()))
+    })
+}
+
+/// Whether bindgen would name a run of bitfields' storage `name`:
+/// `_bitfield_` and the run's position (`codegen/mod.rs`).
+fn is_bitfield_unit_name(name: &str) -> bool {
+    name.strip_prefix("_bitfield_").is_some_and(|position| {
+        !position.is_empty() && position.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 /// Whether bindgen's field `name` stands for a base class: named as bindgen
@@ -863,7 +894,7 @@ mod tests {
 
     use super::{
         describe_instantiation_bases, get_bases, instantiation_spelling, is_base_field_name,
-        is_member,
+        is_bindgen_synthetic, is_member,
     };
     use crate::{
         parse_callbacks::{DataMember, UnindexedParseCallbackResults},
@@ -923,6 +954,44 @@ mod tests {
         assert!(is_base_field_name("_base_12"));
         assert!(!is_base_field_name("_base_"));
         assert!(!is_base_field_name("_based"));
+    }
+
+    /// bindgen's `_address` byte, `vtable_` pointer, bitfield storage and
+    /// alignment field stand for no member, unless bindgen reported a C++
+    /// member of that name.
+    #[test]
+    fn the_fields_bindgen_adds_are_no_members() {
+        let item: ItemStruct = parse_quote! {
+            pub struct E {
+                pub _address: u8,
+                pub address: u8,
+                pub vtable_: *const E__bindgen_vtable,
+                pub _bitfield_1: __BindgenBitfieldUnit<[u8; 1usize]>,
+                pub _bindgen_align: [u32; 0],
+                pub _bitfield_: u8,
+                pub _bitfield_x: u8,
+            }
+        };
+        let fields: Vec<_> = item.fields.iter().collect();
+        assert!(is_bindgen_synthetic(fields[0], &[]));
+        assert!(!is_bindgen_synthetic(fields[1], &[]));
+        assert!(is_bindgen_synthetic(fields[2], &[]));
+        assert!(is_bindgen_synthetic(fields[3], &[]));
+        assert!(is_bindgen_synthetic(fields[4], &[]));
+        assert!(!is_bindgen_synthetic(fields[5], &[]));
+        assert!(!is_bindgen_synthetic(fields[6], &[]));
+        let member = DataMember {
+            name: Some("_address".to_owned()),
+            cpp_name: Some("_address".to_owned()),
+            is_public: true,
+            is_const: false,
+            is_volatile: false,
+            is_bitfield: false,
+            has_default_member_initializer: false,
+            instantiated_template: None,
+            offset_bits: None,
+        };
+        assert!(!is_bindgen_synthetic(fields[0], &[member]));
     }
 
     /// The fields which stand for members are the ones `get_bases` does not
