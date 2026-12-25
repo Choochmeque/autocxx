@@ -58365,6 +58365,51 @@ fn test_variadic() {
     run_test("", hdr, quote! {}, &["SomeClass"], &[]);
 }
 
+/// A C-variadic member function may declare no parameter before the
+/// ellipsis. It is refused like any other, and the rest of its class binds.
+#[test]
+fn test_variadic_method_without_named_parameters() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct vn_S {
+            uint32_t pick(...) const { return 3; }
+            uint32_t keep() const { return 4; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let s = ffi::vn_S::new().within_unique_ptr();
+            assert_eq!(s.keep(), 4);
+        },
+        directives_from_lists(&["vn_S"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn pick (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "Variadic functions are not supported".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// The same of a free function, which was bound as a function of no
+/// parameters.
+#[test]
+fn test_variadic_function_without_named_parameters_is_refused() {
+    run_test_expect_fail_with_error(
+        "",
+        indoc! {"
+            #include <cstdint>
+            inline uint32_t vn_any(...) { return 5; }
+        "},
+        quote! {},
+        &["vn_any"],
+        &[],
+        "Variadic functions are not supported",
+    );
+}
+
 #[test]
 fn test_typedef_to_enum() {
     let hdr = indoc! {"

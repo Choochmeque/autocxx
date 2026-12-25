@@ -502,7 +502,8 @@ These are refused by design, with an error or note giving the reason:
   Rust has none of;
 * a convention libclang reports only as unexposed, which `autocxx` cannot
   write in C++;
-* a variadic function, whatever its convention;
+* a variadic function, whatever its convention, also one which declares no
+  parameter before the ellipsis, `int f(...)`;
 * `__clrcall`, the convention of code compiled for the .NET runtime, which
   clang does not parse;
 * a pointer to a function or to a member function declared with any
