@@ -58832,6 +58832,71 @@ fn test_hidden_special_member_without_definition_is_uncallable() {
     );
 }
 
+/// A special member defaulted where the class declares it is defined there
+/// ([dcl.fct.def.default]/5), so hidden visibility leaves it callable: the
+/// class, one holding it and one derived from it keep their copy. libc++
+/// writes the copy constructors of `std::exception` and `std::system_error`
+/// this way.
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn test_hidden_special_members_defaulted_in_the_class_are_callable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <exception>
+        #include <system_error>
+        #define HD_HIDDEN __attribute__((visibility(\"hidden\")))
+        struct hd_S {
+            uint32_t v;
+            hd_S() : v(4) {}
+            HD_HIDDEN hd_S(const hd_S&) = default;
+            HD_HIDDEN hd_S& operator=(const hd_S&) = default;
+            HD_HIDDEN ~hd_S() = default;
+            uint32_t get() const { return v; }
+        };
+        struct hd_Holds { hd_S s; uint32_t get() const { return s.get() + 1; } };
+        struct hd_Derives : hd_S { uint32_t twice() const { return v * 2; } };
+        struct hd_Error : std::exception { uint32_t code() const { return 7; } };
+        struct hd_HoldsError {
+            std::system_error e;
+            hd_HoldsError() : e(std::error_code()) {}
+            uint32_t code() const { return uint32_t(e.code().value()) + 8; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            use autocxx::moveit::new::copy;
+            let s = ffi::hd_S::new().within_unique_ptr();
+            assert_eq!(copy(s.as_ref().expect("made above")).within_unique_ptr().get(), 4);
+            let h = ffi::hd_Holds::new().within_unique_ptr();
+            assert_eq!(copy(h.as_ref().expect("made above")).within_unique_ptr().get(), 5);
+            let d = ffi::hd_Derives::new().within_unique_ptr();
+            assert_eq!(copy(d.as_ref().expect("made above")).within_unique_ptr().twice(), 8);
+            let e = ffi::hd_Error::new().within_unique_ptr();
+            assert_eq!(copy(e.as_ref().expect("made above")).within_unique_ptr().code(), 7);
+            let e = ffi::hd_HoldsError::new().within_unique_ptr();
+            assert_eq!(copy(e.as_ref().expect("made above")).within_unique_ptr().code(), 8);
+        },
+        directives_from_lists(
+            &[
+                "hd_S",
+                "hd_Holds",
+                "hd_Derives",
+                "hd_Error",
+                "hd_HoldsError",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_string_absence_finder(vec![
+            "C++ gives it hidden visibility".to_string(),
+        ])),
+        None,
+    );
+}
+
 #[test]
 fn test_typedef_to_enum() {
     let hdr = indoc! {"
