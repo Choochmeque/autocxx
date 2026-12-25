@@ -1276,8 +1276,9 @@ fn written_names(spelling: &str) -> Vec<&str> {
 /// `BindgenContext::rust_mangle` does, and matches allowlist entries against
 /// the renamed path. The last segment is left alone: autocxx refuses an item
 /// of such a name whatever the directive says.
-/// The names bindgen escapes with a trailing `_`: Rust's keywords and the
-/// names of its primitive types.
+/// The names bindgen escapes with a trailing `_`: Rust's keywords, the
+/// names of its primitive types and `_`, which C++ allows as an identifier
+/// ([lex.name]) and Rust does not. The list is `BindgenContext::rust_mangle`'s.
 const BINDGEN_ESCAPED: &[&str] = &[
     "abstract", "alignof", "as", "async", "await", "become", "box", "break", "const", "continue",
     "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
@@ -1285,7 +1286,7 @@ const BINDGEN_ESCAPED: &[&str] = &[
     "priv", "proc", "pub", "pure", "ref", "return", "Self", "self", "sizeof", "static", "struct",
     "super", "trait", "true", "try", "type", "typeof", "unsafe", "unsized", "use", "virtual",
     "where", "while", "yield", "str", "bool", "f32", "f64", "usize", "isize", "u128", "i128",
-    "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8",
+    "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8", "_",
 ];
 
 /// The name C++ gave an identifier bindgen escaped: `type` for `type_`.
@@ -1340,7 +1341,10 @@ fn names_an_overload(directive: &str, overloaded_stems: &HashSet<String>) -> boo
 
 #[cfg(test)]
 mod tests {
-    use super::{bindgen_spelling, names_an_overload, written_names};
+    use super::{
+        bindgen_spelling, escaped_variable_spelling, names_an_overload, unescaped_keyword,
+        written_names,
+    };
     use indexmap::set::IndexSet as HashSet;
 
     #[test]
@@ -1356,6 +1360,19 @@ mod tests {
         assert_eq!(bindgen_spelling("ns::Thing"), None);
         assert_eq!(bindgen_spelling("ns::match"), None);
         assert_eq!(bindgen_spelling("type"), None);
+        assert_eq!(bindgen_spelling("_::Thing").as_deref(), Some("__::Thing"));
+    }
+
+    /// `_` is escaped as `__`, as a keyword is with its trailing `_`.
+    #[test]
+    fn test_underscore_is_escaped_like_a_keyword() {
+        assert_eq!(escaped_variable_spelling("n::_").as_deref(), Some("n::__"));
+        assert_eq!(escaped_variable_spelling("_").as_deref(), Some("__"));
+        assert_eq!(escaped_variable_spelling("n::x").as_deref(), None);
+        assert_eq!(unescaped_keyword("__").as_deref(), Some("_"));
+        assert_eq!(unescaped_keyword("type_").as_deref(), Some("type"));
+        assert_eq!(unescaped_keyword("_"), None);
+        assert_eq!(unescaped_keyword("x_"), None);
     }
 
     #[test]
