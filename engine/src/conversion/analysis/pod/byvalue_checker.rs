@@ -9,6 +9,7 @@
 use super::is_base_field_name;
 use crate::conversion::analysis::cv_policy::{self, CvPosition, CvShape, Decision, Object};
 use crate::conversion::apivec::ApiVec;
+use crate::conversion::class_graph::ClassGraph;
 use crate::{conversion::ConvertErrorFromCpp, known_types::known_types};
 use crate::{
     conversion::{
@@ -150,11 +151,16 @@ impl ByValueChecker {
         parse_callback_results: &ParseCallbackResults,
     ) -> Result<Self, ConvertErrorFromCpp> {
         let mut byvalue_checker = Self::new();
-        byvalue_checker.virtually_inherited = parse_callback_results
-            .types_inheriting_virtually()
-            .cloned()
-            .collect();
-        byvalue_checker.has_bases = parse_callback_results.types_with_bases().cloned().collect();
+        let graph = parse_callback_results.class_graph();
+        let classes_where = |holds: fn(&ClassGraph, &QualifiedName) -> bool| {
+            graph
+                .classes()
+                .filter(|class| holds(graph, class))
+                .cloned()
+                .collect()
+        };
+        byvalue_checker.virtually_inherited = classes_where(ClassGraph::inherits_virtually);
+        byvalue_checker.has_bases = classes_where(ClassGraph::has_bases);
         byvalue_checker.alignments = apis
             .iter()
             .filter_map(|api| match api {
@@ -167,10 +173,7 @@ impl ByValueChecker {
         byvalue_checker.base_counts = byvalue_checker
             .has_bases
             .iter()
-            .filter_map(|name| {
-                let bases = parse_callback_results.get_bases(name)?;
-                Some((name.clone(), bases.count))
-            })
+            .map(|name| (name.clone(), graph.direct_base_count(name)))
             .collect();
         byvalue_checker.misaligned_members = apis
             .iter()

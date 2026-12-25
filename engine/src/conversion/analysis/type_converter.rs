@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::class_graph::BaseNaming;
 use crate::conversion::cpp_name::Render;
 use crate::conversion::generated_names;
 use crate::{
@@ -699,6 +700,7 @@ impl<'a> TypeConverter<'a> {
                 _ => None,
             })
             .collect();
+        let graph = parse_callback_results.class_graph();
         let mut found: HashMap<QualifiedName, UndestroyableMember> = HashMap::new();
         loop {
             let mut added = false;
@@ -742,22 +744,18 @@ impl<'a> TypeConverter<'a> {
                         // instantiation - is not here to read, so a class
                         // deriving virtually from one keeps its ownership
                         // surface.
-                        parse_callback_results
-                            .get_bases(name)?
-                            .named
-                            .iter()
-                            .find_map(|base| {
-                                let argument = self.destruction_blocked_by(
-                                    &Type::Path(base.name.to_type_path()),
-                                    &found,
-                                    &mut HashSet::new(),
-                                    true,
-                                )?;
-                                Some(UndestroyableMember {
-                                    held: format!("its base class `{}`", base.name.to_cpp_name()),
-                                    argument,
-                                })
+                        graph.bases(name, BaseNaming::Reported).find_map(|base| {
+                            let argument = self.destruction_blocked_by(
+                                &Type::Path(base.to_type_path()),
+                                &found,
+                                &mut HashSet::new(),
+                                true,
+                            )?;
+                            Some(UndestroyableMember {
+                                held: format!("its base class `{}`", base.to_cpp_name()),
+                                argument,
                             })
+                        })
                     });
                 if let Some(culprit) = culprit {
                     found.insert(name.clone(), culprit);
