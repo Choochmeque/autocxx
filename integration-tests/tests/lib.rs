@@ -11,6 +11,7 @@ mod anonymous_namespace_test;
 mod attributes_test;
 mod builder_modifiers;
 mod calling_convention_test;
+mod class_template_enums_test;
 mod code_checkers;
 mod cpprefs_test;
 mod declarations_test;
