@@ -1916,3 +1916,59 @@ fn test_instantiable_claim_for_a_specialization_is_checked_by_cpp() {
         &["CppBuild", "sm_SpecDel", "deleted"],
     );
 }
+
+/// `rust::Str` is copied and moved by its defaulted copy constructor, and has
+/// a default constructor, in an array as on its own. Default-initializing one
+/// gives it a value, so a `const` one keeps its class's default constructor
+/// ([class.default.ctor]/2.4).
+#[test]
+fn test_special_members_with_rust_str_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <cxx.h>
+        struct sm_Strs {
+            rust::Str m[3];
+            void set() { m[0] = \"zero\"; m[1] = \"first\"; m[2] = \"second\"; }
+            uint32_t lengths() const {
+                return static_cast<uint32_t>(m[0].size() * 100 + m[1].size() * 10 + m[2].size());
+            }
+        };
+        struct sm_Str1 {
+            rust::Str m;
+            void set() { m = \"single\"; }
+            rust::Str get() const { return m; }
+        };
+        struct sm_ConstStr { const rust::Str m; bool empty() const { return m.empty(); } };
+        struct sm_HoldsConstStr1 { const sm_Str1 m; bool empty() const { return m.m.empty(); } };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut strs = ffi::sm_Strs::new().within_box();
+            assert_eq!(strs.lengths(), 0);
+            strs.as_mut().set();
+            moveit! {
+                let copied = autocxx::moveit::new::copy(strs.as_ref());
+                let moved = autocxx::moveit::new::mov(strs);
+            }
+            assert_eq!(copied.lengths(), 456);
+            assert_eq!(moved.lengths(), 456);
+            let mut one = ffi::sm_Str1::new().within_box();
+            assert_eq!(one.get(), "");
+            one.as_mut().set();
+            moveit! {
+                let copied = autocxx::moveit::new::copy(one.as_ref());
+                let moved = autocxx::moveit::new::mov(one);
+            }
+            assert_eq!(copied.get(), "single");
+            assert_eq!(moved.get(), "single");
+            assert!(ffi::sm_ConstStr::new().within_unique_ptr().empty());
+            assert!(ffi::sm_HoldsConstStr1::new().within_unique_ptr().empty());
+            static_assertions::assert_impl_all!(ffi::sm_ConstStr: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_HoldsConstStr1: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+        },
+        &["sm_Strs", "sm_Str1", "sm_ConstStr", "sm_HoldsConstStr1"],
+        &[],
+    );
+}
