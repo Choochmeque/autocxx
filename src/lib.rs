@@ -599,13 +599,19 @@ macro_rules! override_inherited {
 /// Second, the type is a concrete instantiation of a C++ class template -
 /// named either by a typedef, `typedef A<uint32_t> C;`, or by a
 /// [`concrete!`] directive. `bindgen` reports the template, never the
-/// specialization, so autocxx is told nothing about the instantiation itself:
-/// not its bases, and not one constructor it declares. Declaring it
-/// instantiable is you saying that C++ gives it a default constructor, and
-/// autocxx then generates a `new()` for it. Your C++ compiler is the arbiter:
-/// if the class hasn't really got one - because it declares a constructor of
-/// its own, or because a `const` template argument deletes it - the generated
-/// C++ fails to compile rather than misbehaving. Without the directive such a
+/// specialization, so autocxx is told nothing about the instantiation itself
+/// beyond what the class template declares. Declaring it instantiable is you
+/// saying that C++ gives it a default constructor, and autocxx then generates
+/// a `new()` for it - unless the class template declares other constructors
+/// and no default one, or declares its default constructor deleted or not
+/// public, in which case there is no `new()`. A class template with a partial
+/// or explicit specialization says nothing of which one an instantiation is,
+/// so for its instantiations `new()` is generated whatever it declares. The
+/// destructor is always claimed. Your C++ compiler is the arbiter where the
+/// template cannot tell: if the class hasn't really got a default constructor
+/// or a destructor it may call - because a specialization declares
+/// otherwise, or because a `const` template argument deletes it - the
+/// generated C++ fails to compile rather than misbehaving. Without the directive such a
 /// type keeps its previous shape, usable by reference and through the
 /// functions which return one.
 ///

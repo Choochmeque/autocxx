@@ -656,8 +656,10 @@ but not really enough to do anything else with these types yet[^templated].
 
 An
 [`instantiable!`](https://docs.rs/autocxx/latest/autocxx/macro.instantiable.html)
-directive naming one of them goes further: it gives the instantiation a `new()`
-and binds the member functions its class template declares, so that an
+directive naming one of them goes further: it gives the instantiation a `new()`,
+unless its class template declares other constructors and no default one or
+declares the default one deleted or not public, and binds the member functions
+its class template declares, so that an
 `ffi::Boba` can be made and asked to do things. `bindgen` tells `autocxx`
 nothing at all about a specialization, so that directive is you vouching for
 what it generates and your C++ compiler is the arbiter; see its documentation

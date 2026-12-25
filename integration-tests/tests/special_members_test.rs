@@ -14,7 +14,9 @@ use crate::code_checkers::{
     make_checks, make_checks_without_building, make_string_absence_finder, make_string_finder,
     CppMatcher,
 };
-use autocxx_integration_tests::{directives_from_lists, run_test, run_test_ex};
+use autocxx_integration_tests::{
+    directives_from_lists, run_test, run_test_ex, run_test_expect_fail_with_errors_ex,
+};
 use indoc::indoc;
 use quote::quote;
 
@@ -1713,5 +1715,204 @@ fn test_no_inherited_default_constructor_where_the_base_deletes_it() {
             ),
         )])),
         None,
+    );
+}
+
+/// `instantiable!` claims a default constructor for the instantiation, which
+/// the class template must declare or leave C++ to declare: one declaring
+/// only other constructors, or a default constructor deleted or not public,
+/// gets none ([class.default.ctor]/1). A template with an explicit
+/// specialization is no guide to its instantiations, which may be that
+/// specialization ([temp.expl.spec]/6), so the claim stands for them; and
+/// two instantiations of one template each keep it. So does one of which the
+/// analysis is unsure: of two constrained constructor templates C++ leaves one,
+/// and an rvalue reference member has an initializer. Each is destroyed by its
+/// destructor, whatever the template says of its constructors.
+#[test]
+fn test_instantiable_default_constructor_follows_the_template() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <type_traits>
+        template <int N> class sm_Hook {
+        public:
+            sm_Hook() : v(N) {}
+            int32_t get() const { return v; }
+        private:
+            int32_t v;
+        };
+        template <int N> class sm_NoDef {
+        public:
+            explicit sm_NoDef(int32_t x) : v(x) {}
+            int32_t get() const { return v; }
+        private:
+            int32_t v;
+        };
+        template <int N> class sm_PrivDef {
+        public:
+            int32_t get() const { return N; }
+        private:
+            sm_PrivDef() {}
+        };
+        template <int N> class sm_DelDef {
+        public:
+            sm_DelDef() = delete;
+            int32_t get() const { return N; }
+        };
+        template <int N> class sm_SpecDef {
+        public:
+            sm_SpecDef() = delete;
+            int32_t get() const { return N; }
+        };
+        template <> class sm_SpecDef<1> {
+        public:
+            sm_SpecDef() {}
+            int32_t get() const { return 1; }
+        };
+        template <int N> class sm_VarDef {
+        public:
+            template <typename... T> explicit sm_VarDef(T&&...) {}
+            int32_t get() const { return N; }
+        };
+        template <int N> class sm_ConDef {
+        public:
+            template <typename... T, typename = typename std::enable_if<(sizeof...(T) < 2)>::type>
+            sm_ConDef(T&&...) {}
+            int32_t get() const { return N; }
+        };
+        template <int N> class sm_TwoDef {
+        public:
+            template <int M = N, typename std::enable_if<M == 7, int>::type = 0> sm_TwoDef() : v(70) {}
+            template <int M = N, typename std::enable_if<M != 7, int>::type = 0> sm_TwoDef() : v(71) {}
+            int32_t get() const { return v; }
+        private:
+            int32_t v;
+        };
+        static int32_t sm_backing = 8;
+        template <typename T> class sm_RefDef {
+        public:
+            T value{};
+            int32_t&& ref = static_cast<int32_t&&>(sm_backing);
+        };
+        struct sm_HoldsRefDef { sm_RefDef<int32_t> m; };
+        template <typename T> class sm_CtorSpec {
+        public:
+            sm_CtorSpec() = delete;
+            T v;
+        };
+        template <> inline sm_CtorSpec<int32_t>::sm_CtorSpec() : v(9) {}
+        template <int N> class sm_OneDef {
+        public:
+            template <typename T> explicit sm_OneDef(T) {}
+            int32_t get() const { return N; }
+        };
+        template <typename T> class sm_SpecType {
+        public:
+            sm_SpecType() = delete;
+            T v;
+        };
+        template <> class sm_SpecType<int32_t> {
+        public:
+            sm_SpecType() : v(24) {}
+            int32_t get() const { return v; }
+            int32_t v;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::Hook2::new().get(), 2);
+            assert_eq!(ffi::Hook3::new().get(), 3);
+            assert_eq!(ffi::SpecDef1::new().get(), 1);
+            assert_eq!(ffi::VarDef4::new().get(), 4);
+            assert_eq!(ffi::ConDef5::new().get(), 5);
+            assert_eq!(ffi::TwoDef7::new().get(), 70);
+            assert_eq!(ffi::TwoDef8::new().get(), 71);
+            assert!(!ffi::RefDefInt::new().is_null());
+            assert!(!ffi::CtorSpecInt::new().is_null());
+            assert!(!ffi::SpecTypeInt::new().is_null());
+            static_assertions::assert_impl_all!(ffi::VarDef4: Drop);
+            static_assertions::assert_impl_all!(ffi::ConDef5: Drop);
+            static_assertions::assert_impl_all!(ffi::OneDef6: Drop);
+            static_assertions::assert_impl_all!(ffi::TwoDef7: Drop);
+            static_assertions::assert_impl_all!(ffi::RefDefInt: Drop);
+            static_assertions::assert_impl_all!(ffi::SpecTypeInt: Drop);
+            static_assertions::assert_impl_all!(ffi::Hook2: Drop);
+            static_assertions::assert_impl_all!(ffi::Hook3: Drop);
+            static_assertions::assert_impl_all!(ffi::SpecDef1: Drop);
+            static_assertions::assert_impl_all!(ffi::NoDef2: Drop);
+            static_assertions::assert_impl_all!(ffi::PrivDef2: Drop);
+            static_assertions::assert_impl_all!(ffi::DelDef2: Drop);
+        },
+        quote! {
+            concrete!("sm_Hook<2>", Hook2)
+            instantiable!("Hook2")
+            concrete!("sm_Hook<3>", Hook3)
+            instantiable!("Hook3")
+            concrete!("sm_SpecDef<1>", SpecDef1)
+            instantiable!("SpecDef1")
+            concrete!("sm_SpecType<int32_t>", SpecTypeInt)
+            instantiable!("SpecTypeInt")
+            concrete!("sm_VarDef<4>", VarDef4)
+            instantiable!("VarDef4")
+            concrete!("sm_ConDef<5>", ConDef5)
+            instantiable!("ConDef5")
+            concrete!("sm_TwoDef<7>", TwoDef7)
+            instantiable!("TwoDef7")
+            concrete!("sm_TwoDef<8>", TwoDef8)
+            instantiable!("TwoDef8")
+            generate!("sm_HoldsRefDef")
+            concrete!("sm_RefDef<int32_t>", RefDefInt)
+            instantiable!("RefDefInt")
+            concrete!("sm_CtorSpec<int32_t>", CtorSpecInt)
+            instantiable!("CtorSpecInt")
+            concrete!("sm_OneDef<6>", OneDef6)
+            instantiable!("OneDef6")
+            concrete!("sm_NoDef<2>", NoDef2)
+            instantiable!("NoDef2")
+            concrete!("sm_PrivDef<2>", PrivDef2)
+            instantiable!("PrivDef2")
+            concrete!("sm_DelDef<2>", DelDef2)
+            instantiable!("DelDef2")
+        },
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "OneDef6_new_autocxx".to_string(),
+            "NoDef2_new_autocxx".to_string(),
+            "PrivDef2_new_autocxx".to_string(),
+            "DelDef2_new_autocxx".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// The claim for a template with an explicit specialization is the user's, and
+/// the C++ compiler checks it: a specialization deleting the default
+/// constructor its template has fails the build, naming that constructor.
+#[test]
+fn test_instantiable_claim_for_a_specialization_is_checked_by_cpp() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> class sm_SpecDel {
+        public:
+            sm_SpecDel() {}
+            T v{};
+        };
+        template <> class sm_SpecDel<int32_t> {
+        public:
+            sm_SpecDel() = delete;
+            int32_t v;
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            concrete!("sm_SpecDel<int32_t>", SpecDelInt)
+            instantiable!("SpecDelInt")
+        },
+        None,
+        &["CppBuild", "sm_SpecDel", "deleted"],
     );
 }
