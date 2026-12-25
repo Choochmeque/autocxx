@@ -502,6 +502,15 @@ pub enum InvalidIdentError {
 /// where code will be output as part of the `#[cxx::bridge]` mod.
 pub fn validate_ident_ok_for_cxx(id: &str) -> Result<(), InvalidIdentError> {
     validate_str_ok_for_rust(id)?;
+    validate_cpp_spelling_ok_for_cxx(id)
+}
+
+/// What [`validate_ident_ok_for_cxx`] asks of a name as C++ spells it,
+/// leaving out whether Rust can write it: for a name which reaches cxx only
+/// as C++, such as a namespace in a `namespace` attribute, while Rust uses
+/// bindgen's escape of it. C++'s `_` is bindgen's `__`, which cxx would
+/// refuse as Rust but never sees.
+pub fn validate_cpp_spelling_ok_for_cxx(id: &str) -> Result<(), InvalidIdentError> {
     // Provide a couple of more specific diagnostics if we can.
     // Note there is no `__BindgenBitfieldUnit` case: a bitfield allocation
     // unit never reaches the bridge under that name, because
@@ -605,11 +614,23 @@ pub fn strip_bindgen_original_suffix_from_ident(effective_fun_name: &syn::Ident)
 #[cfg(test)]
 mod tests {
     use crate::types::{
-        dedup_name_stem, is_std_function, is_va_list, strip_bindgen_original_suffix, Namespace,
-        NamespaceSpellings,
+        dedup_name_stem, is_std_function, is_va_list, strip_bindgen_original_suffix,
+        validate_cpp_spelling_ok_for_cxx, validate_ident_ok_for_cxx, Namespace, NamespaceSpellings,
     };
 
     use super::QualifiedName;
+
+    /// C++'s `_` passes as C++, though bindgen's `__` for it is no name cxx
+    /// takes in the bridge, and a C++ name containing `__` passes neither.
+    #[test]
+    fn test_cpp_spelling_ok_for_cxx() {
+        assert!(validate_cpp_spelling_ok_for_cxx("_").is_ok());
+        assert!(validate_cpp_spelling_ok_for_cxx("type").is_ok());
+        assert!(validate_cpp_spelling_ok_for_cxx("a__b").is_err());
+        assert!(validate_cpp_spelling_ok_for_cxx("_bindgen_ty_1").is_err());
+        assert!(validate_ident_ok_for_cxx("__").is_err());
+        assert!(validate_ident_ok_for_cxx("type_").is_ok());
+    }
 
     /// The name recognition behind the MSVC half of google/autocxx#1279. It
     /// cannot be reached from an integration test on a libstdc++ or libc++

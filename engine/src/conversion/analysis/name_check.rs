@@ -17,9 +17,13 @@ use crate::{
         error_reporter::convert_item_apis,
         generated_names,
         name_index::NameIndex,
+        parse::unescaped_keyword,
         ConvertErrorFromCpp,
     },
-    types::{validate_ident_ok_for_cxx, InvalidIdentError, Namespace, NamespaceSpellings},
+    types::{
+        validate_cpp_spelling_ok_for_cxx, validate_ident_ok_for_cxx, validate_str_ok_for_rust,
+        InvalidIdentError, Namespace, NamespaceSpellings, QualifiedName,
+    },
 };
 
 use super::bridge_type_names::{declares_bridge_type, fixed_bridge_names, BridgeTypeNames};
@@ -91,10 +95,8 @@ fn check_item_name(
             }
             Ok(Box::new(std::iter::once(api)))
         }
-        // A variable's or constant's C++ name reaches C++ alone, never cxx,
-        // and may be a Rust keyword which it was renamed away from.
         Api::Static { ref name, .. } | Api::Const { ref name, .. } => {
-            validate_all_segments_ok_for_cxx(name.name.segment_iter())?;
+            check_value_name_ok_for_cxx(name)?;
             refuse_names_reserved_for_generated_ones(name)?;
             Ok(Box::new(std::iter::once(api)))
         }
@@ -103,8 +105,8 @@ fn check_item_name(
             ref superclass,
             ..
         } => {
-            validate_all_segments_ok_for_cxx(name.name.segment_iter())?;
-            validate_all_segments_ok_for_cxx(superclass.segment_iter())?;
+            check_name_ok_for_cxx(&name.name)?;
+            check_name_ok_for_cxx(superclass)?;
             Ok(Box::new(std::iter::once(api)))
         }
         Api::Function {
@@ -114,7 +116,7 @@ fn check_item_name(
             // the function analysis does an equivalent check. Instead of just rejecting
             // the function, it creates a wrapper function instead with a more
             // palatable name. That's preferable to rejecting the API entirely.
-            validate_all_segments_ok_for_cxx(name.name.segment_iter())?;
+            check_value_name_ok_for_cxx(name)?;
             if matches!(fun.provenance, Provenance::Bindgen) {
                 refuse_names_reserved_for_generated_ones(name)?;
             }
@@ -172,7 +174,7 @@ fn finish_check_names(
 /// Whether cxx can represent the name of a type, as C++ and as Rust spell
 /// it.
 pub fn check_type_name(name: &ApiName) -> Result<(), ConvertErrorFromCpp> {
-    validate_all_segments_ok_for_cxx(name.name.segment_iter())?;
+    check_name_ok_for_cxx(&name.name)?;
     refuse_names_reserved_for_generated_ones(name)?;
     if let Some(cpp_name) = name.cpp_name_if_present() {
         // The C++ name might itself be outer_type::inner_type and thus may
@@ -235,6 +237,43 @@ fn refuse_names_reserved_for_generated_ones(name: &ApiName) -> Result<(), Conver
         ));
     }
     Ok(())
+}
+
+/// Whether cxx can represent `name`: its namespace as
+/// [`check_namespace_ok_for_cxx`] asks, and its own name as Rust and C++
+/// spell it alike in the bridge.
+fn check_name_ok_for_cxx(name: &QualifiedName) -> Result<(), ConvertErrorFromCpp> {
+    check_namespace_ok_for_cxx(name.get_namespace())?;
+    validate_ident_ok_for_cxx(name.get_final_item()).map_err(ConvertErrorFromCpp::InvalidIdent)
+}
+
+/// Whether cxx can represent a function, variable or constant, none of which
+/// cxx is given under the Rust name bindgen escaped: a function enters the
+/// bridge under a name of autocxx's choosing, if at all, and a variable or
+/// constant reaches C++ alone.
+fn check_value_name_ok_for_cxx(name: &ApiName) -> Result<(), ConvertErrorFromCpp> {
+    check_namespace_ok_for_cxx(name.name.get_namespace())?;
+    check_escaped_spelling_ok_for_cxx(name.name.get_final_item())
+}
+
+/// Whether a namespace can be represented: each Rust module as bindgen names
+/// it, and each segment of the path cxx is given as C++ writes it.
+fn check_namespace_ok_for_cxx(ns: &Namespace) -> Result<(), ConvertErrorFromCpp> {
+    ns.iter().try_for_each(check_escaped_spelling_ok_for_cxx)
+}
+
+/// Whether `rust_name` is a name Rust can write and the C++ name bindgen
+/// escaped into it one cxx accepts. bindgen's escapes are read back by their
+/// rule, which is exact for `__`: C++ reserves that name ([lex.name]/3), so
+/// bindgen's `__` is C++'s `_`.
+fn check_escaped_spelling_ok_for_cxx(rust_name: &str) -> Result<(), ConvertErrorFromCpp> {
+    validate_str_ok_for_rust(rust_name)
+        .and_then(|()| {
+            validate_cpp_spelling_ok_for_cxx(
+                &unescaped_keyword(rust_name).unwrap_or_else(|| rust_name.to_string()),
+            )
+        })
+        .map_err(ConvertErrorFromCpp::InvalidIdent)
 }
 
 fn validate_all_segments_ok_for_cxx<'a>(
