@@ -1,0 +1,139 @@
+Subject: Report an enumeration declared in a class template or a specialization
+
+Each specialization of a class template has an enumeration of its own,
+so one declared in the template names no type until it is named through
+a specialization. bindgen writes the template's out once, under the
+template's name: `W_E` for `template <class T> struct W { enum E {}; };`.
+One of a specialization, reached through a signature naming `W<int>::E`,
+is written under its member name alone in the module of the template:
+`E`. A consumer which names either back to C++ by the name it was
+generated under names a type which does not exist.
+
+Record on `Enum` whether it is declared in a class template, or in a
+partial specialization of one, or else in a specialization, directly or
+in a class nested in it, and report that through an additive
+`ParseCallbacks::denote_enum_template_context`. The generated code is
+unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 6391ef6..971b85c 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -322,6 +322,25 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// Called only for the enums codegen writes out.
+     fn denote_scoped_enum(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report that an enumeration is declared in a class template, or in a
++    /// specialization of one, directly or in a class nested in it.
++    ///
++    /// Each specialization of a class template has an enumeration of its own,
++    /// so the one declared in the template names no type until it is named
++    /// through a specialization. bindgen writes the template's out once,
++    /// under the template's name, and one of a specialization, reached
++    /// through a signature naming `W<int>::E`, under its member name alone
++    /// in the module of the template: `E`. Nothing in the output says that
++    /// C++ spells either otherwise.
++    ///
++    /// Called only for the enums codegen writes out.
++    fn denote_enum_template_context(
++        &self,
++        _id: DiscoveredItemId,
++        _context: EnumTemplateContext,
++    ) {
++    }
++
+     /// Report the type an enumeration's values are represented as.
+     ///
+     /// bindgen writes that type differently by enum variation - as the
+@@ -1343,6 +1362,19 @@ pub struct FieldAttributeInfo<'a> {
+     pub field_type_name: Option<&'a str>,
+ }
+ 
++/// Where an enumeration in a class template is declared, as
++/// [`ParseCallbacks::denote_enum_template_context`] reports it.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum EnumTemplateContext {
++    /// In a class template or a partial specialization of one: `E` in
++    /// `template <class T> struct W { enum E {}; };`.
++    ClassTemplate,
++    /// In a specialization of a class template, implicit or explicit: the
++    /// `E` of `W<int>`.
++    Specialization,
++}
++
+ /// The underlying type of an enumeration, as
+ /// [`ParseCallbacks::denote_enum_representation`] reports it.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 53fc80e..4c086b3 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -6086,6 +6086,12 @@ impl CodeGenerator for Enum {
+             ctx.options()
+                 .for_each_callback(|cb| cb.denote_scoped_enum(id));
+         }
++        if let Some(context) = self.template_context() {
++            let id = DiscoveredItemId::new(item.id().as_usize());
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_enum_template_context(id, context);
++            });
++        }
+         let representation = match self
+             .repr()
+             .map(|repr| ctx.resolve_type(repr).canonical_type(ctx))
+diff --git a/ir/enum_ty.rs b/ir/enum_ty.rs
+index cf8ddcf..b2ee1f4 100644
+--- a/ir/enum_ty.rs
++++ b/ir/enum_ty.rs
+@@ -3,7 +3,7 @@
+ use super::super::codegen::EnumVariation;
+ use super::context::{BindgenContext, TypeId};
+ use super::function::Visibility;
+-use crate::callbacks::AttributeFacts;
++use crate::callbacks::{AttributeFacts, EnumTemplateContext};
+ use super::int::IntKind;
+ use super::item::Item;
+ use super::ty::{Type, TypeKind};
+@@ -50,6 +50,10 @@ pub(crate) struct Enum {
+     /// What C++ wrote on each enumerator which has anything written on it,
+     /// by the enumerator's C++ name.
+     variant_attributes: Vec<(String, AttributeFacts)>,
++
++    /// The class template, or specialization of one, this enumeration is
++    /// declared in, directly or through classes nested in it.
++    template_context: Option<EnumTemplateContext>,
+ }
+ 
+ /// The values of the enumerators of an enumeration declared in a class
+@@ -141,9 +145,16 @@ impl Enum {
+             is_scoped,
+             visibility,
+             variant_attributes: Vec::new(),
++            template_context: None,
+         }
+     }
+ 
++    /// The class template, or specialization of one, this enumeration is
++    /// declared in.
++    pub(crate) fn template_context(&self) -> Option<EnumTemplateContext> {
++        self.template_context
++    }
++
+     /// What C++ wrote on each enumerator which has anything written on it,
+     /// by the enumerator's C++ name.
+     pub(crate) fn variant_attributes(&self) -> &[(String, AttributeFacts)] {
+@@ -337,6 +348,13 @@ impl Enum {
+         let mut parsed =
+             Enum::new(repr, variants, declaration.is_scoped_enum(), visibility);
+         parsed.variant_attributes = variant_attributes;
++        parsed.template_context = if template_values.is_some() {
++            Some(EnumTemplateContext::ClassTemplate)
++        } else if definition.is_in_class_template_specialization() {
++            Some(EnumTemplateContext::Specialization)
++        } else {
++            None
++        };
+         Ok(parsed)
+     }
+ 
