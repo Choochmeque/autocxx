@@ -527,6 +527,22 @@ fn is_never_copied_or_moved(template: &str) -> bool {
     StdKind::of(&QualifiedName::new_from_cpp_name(template)) == Some(StdKind::Atomic)
 }
 
+/// The known type `rust::Str` is, where `field` holds one or an array of them.
+/// C++ holds it by value, `Str` being a pointer and a length; Rust spells it
+/// `&str`, which the type converter labels a reference.
+fn rust_str_member(field: &FieldInfo) -> Option<QualifiedName> {
+    let Type::Reference(reference) = array_element_type(&field.ty) else {
+        return None;
+    };
+    let Type::Path(path) = reference.elem.as_ref() else {
+        return None;
+    };
+    let name = QualifiedName::from_type_path(path);
+    known_types()
+        .should_dereference_in_cpp(&name)
+        .then_some(name)
+}
+
 /// What a member of a [`is_never_copied_or_moved`] template has. Its
 /// destructor is not claimed trivial, which only costs a destructor call.
 fn never_copied_or_moved_items_found(name: &ApiName) -> ItemsFound {
@@ -1256,7 +1272,7 @@ pub(super) fn find_constructors_present(
                     Type::Path(ref qn) => Some(QualifiedName::from_type_path(
                         vector_path(qn, &vector_definitions).unwrap_or(qn),
                     )),
-                    _ => None,
+                    _ => rust_str_member(field_info),
                 }
             };
             // A member of a type C++ never copies or moves, which
@@ -1286,10 +1302,11 @@ pub(super) fn find_constructors_present(
                     }
                 } else if field_info.has_default_initializer {
                     DefaultInitialization::GivesValue
-                } else if matches!(
+                } else if (matches!(
                     field_info.type_kind,
                     TypeKind::Regular | TypeKind::SubclassHolder(_)
-                ) && !field_info.holds_std_array
+                ) || rust_str_member(field_info).is_some())
+                    && !field_info.holds_std_array
                     && !field_info.holds_blob
                     && !never_copied_or_moved(field_info)
                 {
@@ -1438,6 +1455,7 @@ pub(super) fn find_constructors_present(
                 .filter_map(|field_info| {
                     let ty = field_type_name(field_info);
                     let mut items_found = match field_info.type_kind {
+                        _ if rust_str_member(field_info).is_some() => get_items_found(ty.as_ref()?),
                         _ if never_copied_or_moved(field_info) => {
                             Some(never_copied_or_moved_items_found(name))
                         }
@@ -1702,6 +1720,7 @@ pub(super) fn find_constructors_present(
                 .iter()
                 .find(|field| {
                     (!field.has_default_initializer || *specialization)
+                        && rust_str_member(field).is_none()
                         && matches!(
                             field.type_kind,
                             TypeKind::Reference
