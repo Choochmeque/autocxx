@@ -1,0 +1,170 @@
+Subject: Report where a data member's specialization is defined
+
+`DataMemberInfo::instantiated_template` names the class template a
+member's type specializes. It does not say whether the specialization's
+definition is the primary template's. For a base class
+`BaseInstantiation::kind` says so, and a member needs the same answer: a
+consumer which reads the primary template's members to decide what C++
+does with a member's specialization - whether it can be copied or moved,
+say - must not do so for an explicit or partial specialization, which
+declares members of its own.
+
+    template <typename T> struct Box { T t; };
+    template <> struct Box<char> { Box(const Box&) = delete; char t; };
+    struct Holder { Box<char> b; };
+
+`DataMemberInfo::instantiation` is the kind of specialization, read off
+the canonical type through aliases, cv-qualifiers and arrays as
+`instantiated_template` is: `Explicit` for `Holder::b` above. `None` where
+`instantiated_template` is.
+
+`DataMemberInfo` is `#[non_exhaustive]`, so the change is additive. The
+generated code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 10f8c1b..ba21b51 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1484,6 +1484,13 @@ pub struct DataMemberInfo<'a> {
+     /// template, or where the template is declared other than in a namespace.
+     pub instantiated_template: Option<&'a str>,
+ 
++    /// Where the definition of the specialization in
++    /// [`Self::instantiated_template`] comes from: the primary template, a
++    /// partial specialization or an explicit specialization. Only the first
++    /// is known to have the members the primary template declares. `None`
++    /// where `instantiated_template` is.
++    pub instantiation: Option<InstantiationKind>,
++
+     /// Where clang placed the member, in bits from the start of the struct or
+     /// union, as `clang_Cursor_getOffsetOfField` measured it. For a bitfield
+     /// that is the bitfield's own first bit, not its allocation unit's.
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 9837e50..c90f4bd 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -9011,6 +9011,7 @@ pub(crate) mod utils {
+                         has_default_member_initializer: member
+                             .has_default_member_initializer(),
+                         instantiated_template: member.instantiated_template(),
++                        instantiation: member.instantiation(),
+                         offset: member.offset(),
+                         attributes: member
+                             .name()
+diff --git a/ir/comp.rs b/ir/comp.rs
+index cf6accf..ef27b1f 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1346,6 +1346,10 @@ pub(crate) trait FieldMethods {
+     /// The qualified name of the class template the field's type is a
+     /// specialization of; see [`instantiated_template`].
+     fn instantiated_template(&self) -> Option<&str>;
++
++    /// Where the definition of the specialization the field's type is comes
++    /// from; see [`field_instantiation_kind`].
++    fn instantiation(&self) -> Option<InstantiationKind>;
+ }
+ 
+ /// A contiguous set of logical bitfields that live within the same physical
+@@ -1622,6 +1626,10 @@ impl FieldMethods for Bitfield {
+     fn instantiated_template(&self) -> Option<&str> {
+         self.data.instantiated_template()
+     }
++
++    fn instantiation(&self) -> Option<InstantiationKind> {
++        self.data.instantiation()
++    }
+ }
+ 
+ /// A raw field might be either of a plain data member or a bitfield within a
+@@ -1654,9 +1662,20 @@ impl RawField {
+             offset,
+             has_default_member_initializer,
+             instantiated_template,
++            instantiation: None,
+             dependent_qualified_types: Vec::new(),
+         })
+     }
++
++    /// The same field, its type a specialization whose definition comes from
++    /// `instantiation`.
++    fn with_instantiation(
++        mut self,
++        instantiation: Option<InstantiationKind>,
++    ) -> RawField {
++        self.0.instantiation = instantiation;
++        self
++    }
+ }
+ 
+ impl FieldMethods for RawField {
+@@ -1694,6 +1713,10 @@ impl FieldMethods for RawField {
+     fn instantiated_template(&self) -> Option<&str> {
+         self.0.instantiated_template()
+     }
++
++    fn instantiation(&self) -> Option<InstantiationKind> {
++        self.0.instantiation()
++    }
+ }
+ 
+ /// Convert the given ordered set of raw fields into a list of either plain data
+@@ -2194,6 +2217,10 @@ pub(crate) struct FieldData {
+     /// specialization of; see [`instantiated_template`].
+     instantiated_template: Option<String>,
+ 
++    /// Where the definition of the specialization the field's type is comes
++    /// from; see [`field_instantiation_kind`].
++    instantiation: Option<InstantiationKind>,
++
+     /// The dependent qualified types this field's type depends on, if any.
+     dependent_qualified_types: Vec<TypeId>,
+ }
+@@ -2234,6 +2261,10 @@ impl FieldMethods for FieldData {
+     fn instantiated_template(&self) -> Option<&str> {
+         self.instantiated_template.as_deref()
+     }
++
++    fn instantiation(&self) -> Option<InstantiationKind> {
++        self.instantiation
++    }
+ }
+ 
+ impl FieldData {
+@@ -2303,6 +2334,17 @@ fn instantiated_template(ty: &clang::Type) -> Option<String> {
+     (!name.is_empty()).then_some(name)
+ }
+ 
++/// Where the definition of the class template specialization the field type
++/// `ty` is comes from, looking through aliases, cv-qualifiers and arrays as
++/// [`instantiated_template`] does.
++fn field_instantiation_kind(ty: &clang::Type) -> Option<InstantiationKind> {
++    let mut ty = ty.canonical_type();
++    while let Some(element) = ty.elem_type() {
++        ty = element.canonical_type();
++    }
++    instantiation_kind(&ty)
++}
++
+ /// The members of class template specializations which `method` overrides,
+ /// directly or through the functions it overrides, each as the
+ /// specialization and the member of the template it was instantiated from.
+@@ -3422,6 +3464,8 @@ impl CompInfo {
+                         cur.has_default_member_initializer();
+                     let instantiated_template =
+                         instantiated_template(&cur.cur_type());
++                    let instantiation =
++                        field_instantiation_kind(&cur.cur_type());
+ 
+                     // Name can be empty if there are bitfields, for example,
+                     // see tests/headers/struct_with_bitfields.h
+@@ -3442,7 +3486,8 @@ impl CompInfo {
+                         offset,
+                         has_default_member_initializer,
+                         instantiated_template,
+-                    );
++                    )
++                    .with_instantiation(instantiation);
+                     ci.fields.append_raw_field(field);
+ 
+                     // No we look for things like attributes and stuff.
